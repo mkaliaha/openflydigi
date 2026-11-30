@@ -10,7 +10,9 @@ For games with haptic audio, enable `--motors` to play the game's haptic
 track through the grips. The base model shares the Apex 5 rotary conversion
 and all four audio tuning options below. On the Pro, the linear grips preserve
 the stereo waveform and `--gain` controls its level. HID rumble and trigger
-cues also work with haptic audio disabled.
+cues also work with haptic audio disabled. For motion, the relay reads the
+physical pad’s vendor gyro and accelerometer reports alongside its XInput
+gamepad. The `--no-motion` switch disables this input.
 Deathloop's stereo grip audio has been felt on the Pro in gameplay. Its
 weapon and vibration reports produced right-trigger waveforms while physical
 and virtual R2 both returned to zero on release. [Apex 6 relay](findings-apex6.md#implemented-usb-dualsense-integration)
@@ -133,7 +135,7 @@ binding the wrong controller.
 | `--quiet` | off | Suppress per-effect output. |
 | `--no-motion` | off | Do not enable or relay the vendor motion stream. |
 | `--gyro-scale` | `1.0` | Scale relayed gyro values. |
-| `--accel-scale` | approximately `2.441` | Scale relayed acceleration. |
+| `--accel-scale` | Apex 5 approximately `2.441`, Apex 6 approximately `2.0` | Override the raw accelerometer multiplier. Apex 6 derives each axis’s default from the virtual USB calibration. |
 | `--haptics` | off | Report per-channel haptic-audio energy. |
 | `--motors` | off | Convert haptic audio to the physical pad's two motors. |
 | `--gain` | `1.5` | DSP output gain. |

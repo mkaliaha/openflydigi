@@ -9,21 +9,47 @@ USB callbacks enqueue bounded PCM and latch HID effects per side. Physical
 trigger travel gates the waveforms sent to the Apex 6 trigger motors.
 """
 from collections import deque
+from contextlib import ExitStack
 import errno
 import math
+import os
 import select
+import struct
 import threading
 import time
 
 from . import ds5, ds5_rotary, ds5_trigger_waveform, dsmode, evdev, gpa6, haptics, identity, registry, relay, usbip, waveform
 from .device import DeviceBusy, DeviceNotFound
-from .ds5_usbip import DualSense, EP_HID_IN
+from .ds5_usbip import DualSense, EP_HID_IN, FEATURE_REPORTS
 
 PCM_WIDTH = 8  # four signed 16-bit channels
 PCM_RATE = 48000
 MAX_LATENCY = 0.040
 MAX_BYTES = int(PCM_RATE * MAX_LATENCY) * PCM_WIDTH
 NEUTRAL_GRIP = bytes([128]) * waveform.SAMPLES
+MOTION_TIMEOUT = 0.100
+
+# Encode physical rates and gravity in the calibration advertised on USB.
+# Feature 05 contains the gyro biases, +/- rotation references, reference
+# speeds, then +/- one-g readings for each accelerometer axis.
+_CAL = struct.unpack_from("<17h", FEATURE_REPORTS[0x05])
+_GYRO_UNIT = tuple((_CAL[i] - _CAL[i + 1]) / ((_CAL[9] + _CAL[10]) * 16.384)
+                   for i in (3, 5, 7))
+_ACCEL_UNIT = tuple((_CAL[i] - _CAL[i + 1]) / (2 * 4096) for i in (11, 13, 15))
+_ACCEL_CENTER = tuple((_CAL[i] + _CAL[i + 1]) / 2 for i in (11, 13, 15))
+
+
+def _apply_motion(state, sample, now, gyro_scale, accel_scale):
+    gyro, accel = sample
+    def word(value):
+        return round(max(-32768, min(32767, value)))
+
+    state.gyro = [word(_CAL[i] + value * _GYRO_UNIT[i] * gyro_scale)
+                  for i, value in enumerate(gyro)]
+    state.accel = [word(_ACCEL_CENTER[i] + value * (
+        _ACCEL_UNIT[i] if accel_scale is None else accel_scale))
+        for i, value in enumerate(accel)]
+    state.sensor_timestamp = int(now * 3_000_000) & 0xffffffff
 
 
 class InputLink(relay.PadLink):
@@ -31,18 +57,56 @@ class InputLink(relay.PadLink):
 
     MODEL_CODES = ("k6",)
 
-    def __init__(self, selector, **kwargs):
+    def __init__(self, selector, *, motion=True, **kwargs):
         if not selector:
             raise ValueError("experimental Apex 6 relay requires --device")
         super().__init__(want_ctrl=False, want_motion=False, pad=selector, **kwargs)
+        self.read_imu = motion
 
     def _verify_input_peer(self):
-        with registry.open_pad(self.path) as ctrl:
+        with ExitStack() as stack:
+            ctrl = stack.enter_context(registry.open_pad(self.path))
             info = identity.require_apex6_info(ctrl)
             if gpa6.Protocol(ctrl).uid() != self.uid:
                 raise identity.WrongDevice("selected Apex 6 UUID changed while opening input")
             if not (info["trigger_haptic"] or info["haptic_grip"]):
                 raise identity.WrongDevice("selected Apex 6 reports no waveform actuators")
+            if self.read_imu and info["imu"] and ctrl.fd is not None:
+                # One hidraw open per reader. The motor worker can drain its
+                # own ACK queue without consuming this handle's IMU reports.
+                self.ctrl = ctrl
+                self.motion_on = True
+                stack.pop_all()
+
+    def open(self):
+        connected, problem = super().open()
+        if not connected and self.ctrl is not None:
+            self._close_nodes()
+        return connected, problem
+
+    def close(self, restore=False):
+        # The feedback session owns the GPA6 routing and motor cleanup.
+        super().close(restore=False)
+
+    def read_motion(self):
+        if not self.motion_on or self.ctrl is None:
+            return None
+        latest = None
+        for _ in range(64):
+            try:
+                report = os.read(self.ctrl.fd, 65)
+            except BlockingIOError:
+                break
+            except OSError:
+                self.broken = True
+                return None
+            if not report:
+                self.broken = True
+                return None
+            sample = gpa6.parse_motion(self.ctrl.report_layout.unwrap(report))
+            if sample is not None:
+                latest = sample
+        return latest
 
     def _open_reader(self):
         # No product/name fallback outside this USB root. Receiver input PIDs
@@ -74,13 +138,16 @@ class InputLink(relay.PadLink):
 class DualSenseSession(waveform.GripSession):
     """Send trigger cues and grip feedback to the actuators reported by the pad."""
 
-    def __init__(self, ctrl, *, input_path, open_rumble, log, rotary_options, **kwargs):
+    def __init__(self, ctrl, *, input_path, open_rumble, log, rotary_options,
+                 motion=True, **kwargs):
         super().__init__(ctrl, channels=4, stream_triggers=True, **kwargs)
         self.input_path, self.open_rumble, self.log = input_path, open_rumble, log
         self.rotary = None
         self.rotary_pcm = None
         self.rotary_options = rotary_options
         self.ff_output = None
+        self.motion = motion
+        self.owns_raw_motion = False
         self.rumble = (0, 0)
         self.effects = {}
         self.travel = (0, 0)
@@ -90,18 +157,30 @@ class DualSenseSession(waveform.GripSession):
         self.active_trigger_frames = [0, 0]
 
     def _prepare_output(self):
-        if self.info["haptic_grip"]:
-            return
-        if not self.info["trigger_haptic"]:
-            raise identity.WrongDevice("selected Apex 6 reports no waveform actuators")
-        try:
-            self.ff_output = self.open_rumble(self.input_path, self.ctrl.path)
-        except OSError as exc:
-            if exc.errno not in (errno.EACCES, errno.EPERM, errno.EOPNOTSUPP):
-                raise
-            self.log(f"Rotary grip rumble unavailable: {exc}")
-        else:
-            self.rotary = ds5_rotary.RotaryGrips(self.ff_output, **self.rotary_options)
+        if not self.info["haptic_grip"]:
+            if not self.info["trigger_haptic"]:
+                raise identity.WrongDevice("selected Apex 6 reports no waveform actuators")
+            try:
+                self.ff_output = self.open_rumble(self.input_path, self.ctrl.path)
+            except OSError as exc:
+                if exc.errno not in (errno.EACCES, errno.EPERM, errno.EOPNOTSUPP):
+                    raise
+                self.log(f"Rotary grip rumble unavailable: {exc}")
+            else:
+                self.rotary = ds5_rotary.RotaryGrips(self.ff_output, **self.rotary_options)
+        if self.motion and self.info["imu"]:
+            try:
+                if not self.protocol.motion_in_use():
+                    if self.protocol.uid() != self.uid:
+                        raise identity.WrongDevice("selected Apex 6 UUID changed during motion probe")
+                    # The receiver can accept a command even if its caller
+                    # sees a transport failure. Remember to undo the attempt.
+                    self.owns_raw_motion = True
+                    self.protocol.set_raw_motion(True)
+                    if not self.protocol.motion_in_use():
+                        self.log("Apex 6 motion has not produced any raw reports")
+            except (OSError, gpa6.ProtocolError) as exc:
+                self.log(f"Apex 6 motion routing unavailable: {exc}")
 
     def feed(self, pcm, now=None):
         if not self.active:
@@ -129,11 +208,37 @@ class DualSenseSession(waveform.GripSession):
             self.rotary = None
             output.close()
 
+    def _stop_raw_motion(self):
+        # A receiver handle can survive a pad swap after the last periodic
+        # identity check. Recheck even before retrying an uncertain write.
+        for attempt in range(2):
+            try:
+                if self.protocol.uid() != self.uid:
+                    self.dirty = False
+                    self.log("Apex 6 UUID changed before cleanup")
+                    return
+            except (OSError, gpa6.ProtocolError) as exc:
+                if attempt:
+                    self.dirty = False
+                    self.log(f"Apex 6 cleanup could not verify the controller UUID: {exc}")
+                continue
+            try:
+                self.protocol.set_raw_motion(False)
+                return
+            except (OSError, gpa6.ProtocolError) as exc:
+                if attempt:
+                    self.log(f"Apex 6 raw motion cleanup failed: {exc}")
+
     def stop(self):
         try:
-            self._close_rumble()
+            if self.owns_raw_motion and self._claim is not None:
+                self._stop_raw_motion()
         finally:
-            super().stop()
+            self.owns_raw_motion = False
+            try:
+                self._close_rumble()
+            finally:
+                super().stop()
 
     def _linear_samples(self, left, right, now):
         mixed = []
@@ -203,7 +308,7 @@ class Feedback:
     input link invalidates all pending feedback. Reopening always rechecks UUID.
     """
 
-    def __init__(self, uid, *, audio=True, gain=1.0, crossover=haptics.USB_CROSSOVER_HZ,
+    def __init__(self, uid, *, audio=True, motion=True, gain=1.0, crossover=haptics.USB_CROSSOVER_HZ,
                  gate=haptics.GATE, curve=haptics.CURVE, clock=time.monotonic,
                  open_pad=None, open_rumble=None, log=None):
         # Validate before the privileged attach or worker starts.
@@ -211,6 +316,7 @@ class Feedback:
             raise ValueError("Apex 6 audio gain must be finite and between 0 and 4")
         self.rotary_options = dict(gain=gain, crossover=crossover, gate=gate, curve=curve)
         self.uid, self.audio, self.gain = uid, audio, gain
+        self.motion = motion
         self.clock, self.open_pad = clock, open_pad or _open_feedback_pad
         self.open_rumble = open_rumble or ds5_rotary.open_rumble
         self.input_path = None
@@ -352,7 +458,7 @@ class Feedback:
                 session = DualSenseSession(
                     self.ctrl, experimental=True, expected_uid=self.uid,
                     input_path=input_path, open_rumble=self.open_rumble, log=self.log,
-                    rotary_options=self.rotary_options,
+                    rotary_options=self.rotary_options, motion=self.motion,
                     gain=self.gain, clock=self.clock, max_latency=MAX_LATENCY)
                 session.start()
                 self.session = session
@@ -438,7 +544,7 @@ class Feedback:
 
 def run(args, log, diagnostics=None):
     """Run the explicitly selected experimental route without legacy writes."""
-    feedback = Feedback(None, audio=args.motors, gain=args.gain, crossover=args.crossover,
+    feedback = Feedback(None, motion=not args.no_motion, audio=args.motors, gain=args.gain, crossover=args.crossover,
                         gate=args.gate, curve=args.curve, log=log)
     # Diagnostics run on the main thread through their own bounded queue.
     meter_lock = threading.Lock()
@@ -454,7 +560,7 @@ def run(args, log, diagnostics=None):
     server = usbip.Server(device)
     with dsmode.attached(server, args, log, native=True) as (selector, publish):
         _serve(args, log, diagnostics, feedback, device, server,
-               InputLink(selector, log=log, identified=publish),
+               InputLink(selector, motion=not args.no_motion, log=log, identified=publish),
                meter_lock, meter_blocks)
 
 
@@ -480,7 +586,8 @@ def _serve(args, log, diagnostics, feedback, device, server, pad, meter_lock, me
                 loopback = evdev.Reader(path)
             else:
                 log("verify: virtual DualSense evdev node not found")
-        reports = frames = verified = 0
+        reports = frames = verified = motion_frames = 0
+        last_motion = None
         logged_iso = False
         next_report = 0.0
         next_status = time.monotonic() + 10
@@ -490,6 +597,10 @@ def _serve(args, log, diagnostics, feedback, device, server, pad, meter_lock, me
             if feedback.failed:
                 raise RuntimeError(f"Apex 6 feedback failed: {feedback.failed}")
             if pad.poll():
+                if last_motion is not None:
+                    state.sensor_timestamp = int(time.monotonic() * 3_000_000) & 0xffffffff
+                last_motion = None
+                state.gyro, state.accel = [0] * 3, [0] * 3
                 feedback.set_connected(pad.connected, pad.reader.path if pad.connected else None)
                 if pad.connected:
                     relay.build_state(pad.reader, state)
@@ -505,6 +616,16 @@ def _serve(args, log, diagnostics, feedback, device, server, pad, meter_lock, me
             if loopback and loopback.fileno() in ready and loopback.read():
                 verified += 1
             now = time.monotonic()
+            if pad.motion_on and pad.ctrl is not None and pad.ctrl.fd in ready:
+                sample = pad.read_motion()
+                if sample is not None:
+                    _apply_motion(state, sample, now, args.gyro_scale, args.accel_scale)
+                    last_motion = now
+                    motion_frames += 1
+            if last_motion is not None and now - last_motion > MOTION_TIMEOUT:
+                state.gyro, state.accel = [0] * 3, [0] * 3
+                state.sensor_timestamp = int(now * 3_000_000) & 0xffffffff
+                last_motion = None
             if now >= next_report:
                 next_report = now + 0.004
                 reports += bool(server.complete_one(EP_HID_IN, state.pack()))
@@ -516,7 +637,7 @@ def _serve(args, log, diagnostics, feedback, device, server, pad, meter_lock, me
                     diagnostics.feed(data)
             if now >= next_status:
                 next_status = now + 10
-                log(f"reports={reports} evdev={frames} motion=0 out={feedback.output_reports} "
+                log(f"reports={reports} evdev={frames} motion={motion_frames} out={feedback.output_reports} "
                     f"iso_urbs={device.haptic_urbs} pad={int(pad.connected)} drops={pad.drops} "
                     f"loopback={verified} feedback_ticks={feedback.sent} "
                     f"pcm_dropped={feedback.dropped_bytes} trigger_reports={feedback.trigger_reports} "

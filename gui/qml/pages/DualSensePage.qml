@@ -79,7 +79,7 @@ Kirigami.ScrollablePage {
                 description: App.dsmode.native
                     ? "Use XInput mode. The trigger motors vibrate with supported adaptive effects "
                       + "as you press L2 or R2. The grips play rumble and optional haptic audio. "
-                      + "Motion is unavailable. Stop emulation to edit this controller."
+                      + "Gyro and accelerometer input use the pad’s motion sensor. Stop emulation to edit this controller."
                     : "Create a virtual USB controller for this pad. Each enabled pad "
                       + "appears as a separate DualSense. Attaching it requires authentication."
                 value: App.dsmode.running

@@ -744,6 +744,31 @@ Use XInput mode. The relay binds the vendor interface and Xbox-layout evdev
 input to the same USB device, verifies the full UUID across reconnects, and
 exposes a separate virtual gamepad and USB audio device for each enabled pad.
 
+**Motion input.** When the pad advertises an IMU, the relay reads unsolicited
+`0xef` reports on a separate handle to the same vendor interface. If the
+stream is idle, command `0x11` enables raw input for the session. On exit,
+the relay releases the route it enabled. Each valid sample supplies six
+signed words starting at byte 17 of the unwrapped report. The relay maps
+gyro to `(Y, −X, −Z)` and acceleration to `(X, Z, −Y)`, then encodes
+both using the calibration in the virtual DualSense’s feature report
+`0x05`. Use `--no-motion` to skip this route. [Decoder](../flydigi/gpa6.py) · [ApexSenseBridge IMU reference](https://github.com/ReynArts/ApexSenseBridge/blob/e9cf1c0325aa67e9f7e6e1fd0662d8f1fea1a515/src/flydigi/Apex6Imu.cpp)
+
+On November 30, 2026, a receiver-connected Apex 6 Pro (SKU 150, firmware
+`9.0.6.8`) produced these peak gyro readings on the virtual DualSense.
+The operator then confirmed gyro worked in-game.
+
+| Movement from face-up | Dominant virtual axis | Outward peak (counts) | Return peak (counts) |
+|---|---|---:|---:|
+| Lift the trigger edge | X, pitch | +1,383 | −2,345 |
+| Turn left with the pad level | Y, yaw | +1,484 | −2,330 |
+| Lift the right grip | Z, roll | +1,779 | −2,650 |
+
+Other Pro reports differ on axis order. `hotuns` tested six rotations and
+posted before/after SDL captures. `wankey` said Flydigi planned a firmware
+correction. `rudanok007` later reported that a different mapping fixed
+their unit. The reports give no firmware version for selecting between the
+mappings. [SDL #16596](https://github.com/libsdl-org/SDL/issues/16596) · [ApexSenseBridge #97](https://github.com/ReynArts/ApexSenseBridge/issues/97)
+
 **Trigger feedback.** Each flagged 11-byte DualSense effect updates one
 trigger. The relay uses the native xHaptics real-time setup (command `0x53`,
 area 1, target 2, mode 3, parameters `00 40`). It renders eight samples
@@ -964,8 +989,8 @@ RAM, restores trigger entries and replays grip entries only on linear models.
 Pinned native-code fixtures cover motor setup, stop and matching cleanup.
 The relay tests exercise USB output reports, trigger routing and release,
 grip mixing, reconnect and shutdown with fake controllers. Base-model playback
-and the feel of other trigger effects remain unverified. Motion reports and
-synthesis from ordinary speaker audio remain open. [Lifecycle fixtures](../tests/fixtures/apex6-lifecycle.json) · [Relay tests](../tests/test_ds5_apex6.py)
+and the feel of other trigger effects remain unverified. Synthesis from ordinary
+speaker audio remains open. [Lifecycle fixtures](../tests/fixtures/apex6-lifecycle.json) · [Relay tests](../tests/test_ds5_apex6.py)
 
 ## Implemented read-only configuration snapshots
 

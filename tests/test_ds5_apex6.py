@@ -9,6 +9,7 @@ from pathlib import Path
 import errno
 import math
 import runpy
+import socket
 import struct
 import sys
 import threading
@@ -45,6 +46,16 @@ def rumble(left, right, flags=3):
 VIBRATION = bytes.fromhex("26 ff 03 ff ff ff 3f 00 00 17 00")
 OFF = bytes([0x05]) + bytes(10)
 NEUTRAL = bytes([128] * 8)
+# Unnumbered receiver report from a Pro on firmware 9.0.6.8.
+CAPTURED_MOTION = bytes.fromhex(
+    "5aa5ef020009000200f9ff0000000000000100f5ff0700bbffd0ff17120000a2")
+
+
+def operator_report(gyro, accel):
+    report = bytearray(CAPTURED_MOTION)
+    struct.pack_into("<6h", report, 17, *gyro, *accel)
+    report[31] = sum(report[2:31]) & 255
+    return bytes(report)
 
 
 def trigger_report(*, left=None, right=None, motors=None):
@@ -707,6 +718,141 @@ class RotaryFeedbackTests(unittest.TestCase):
 
 
 class WiringTests(unittest.TestCase):
+    def test_motion_calibration_scales_biases_saturates_and_wraps_sensor_clock(self):
+        state = ds5.InputState()
+        sample = ((12000, -5000, -15000), (4096, 0, -4096))
+        # 4096 raw counts of gravity reach each axis's advertised +/-g point.
+        bridge._apply_motion(state, sample, (2**32 - 12000) / 3_000_000, 1.0, None)
+        first = state.pack()
+        self.assertEqual(struct.unpack_from("<6h", first, 16),
+                         (12004, -4981, -14991, 8195, -26, -8220))
+        bridge._apply_motion(state, sample, (2**32 + 12000) / 3_000_000, .5, 1.0)
+        second = state.pack()
+        self.assertEqual(struct.unpack_from("<6h", second, 16),
+                         (6002, -2486, -7495, 4094, -26, -4117))
+        t1, t2 = (struct.unpack_from("<I", r, 28)[0] for r in (first, second))
+        self.assertLess(t2, t1)
+        self.assertEqual((t2 - t1) & 0xffffffff, 24000)
+        bridge._apply_motion(state, ((32768, -32768, 0), (32768, -32768, 0)),
+                             1800, 4.0, 4.0)
+        self.assertEqual(struct.unpack_from("<6h", state.pack(), 16),
+                         (32767, -32768, 0, 32767, -32768, -21))
+
+    def test_raw_motion_routing_restores_only_the_stream_this_session_enabled(self):
+        for requested, features, active in ((True, 0xf7, False), (True, 0xf7, True),
+                                            (False, 0xf7, False), (True, 0xf6, False)):
+            with self.subTest(requested=requested, features=features, active=active):
+                pad = FakeApex6(features=features)
+                pad.raw_motion = active
+                feedback = bridge.Feedback(pad.uid, open_pad=lambda _: pad, motion=requested)
+                try:
+                    feedback.set_connected(True)
+                    feedback.step()
+                    self.assertTrue(feedback.accepting)
+                    self.assertEqual(pad.raw_motion, bool(active or (requested and features & 1)))
+                finally:
+                    feedback.close()
+                self.assertEqual(pad.raw_motion, active)
+                routes = [payload for cmd, payload in pad.history if cmd == 0x11]
+                expected = ([bytes((255, value, 255, 255, 255)) + bytes(22) for value in (1, 0)]
+                            if requested and features & 1 and not active else [])
+                self.assertEqual(routes, expected)
+                self.assertFalse(any(cmd == 0x1c for cmd, _ in pad.history))
+
+    def test_motion_routing_failure_keeps_grip_feedback_available(self):
+        for command, fault in ((0x10, "drop"), (0x11, "error")):
+            with self.subTest(command=command):
+                pad = FakeApex6()
+                pad.faults[command] = deque([fault])
+                feedback = bridge.Feedback(pad.uid, open_pad=lambda _: pad, motion=True)
+                try:
+                    feedback.set_connected(True)
+                    feedback.step()
+                    feedback.on_output(rumble(255, 0))
+                    feedback.step()
+                    self.assertNotEqual(samples(pad, 0), NEUTRAL)
+                    self.assertFalse(pad.raw_motion)
+                finally:
+                    feedback.close()
+                routes = [payload[1] for cmd, payload in pad.history if cmd == 0x11]
+                self.assertEqual(routes, [] if command == 0x10 else [1, 0])
+
+    def test_motion_write_error_after_enable_still_restores_the_route(self):
+        pad = FakeApex6()
+        feedback = bridge.Feedback(pad.uid, open_pad=lambda _: pad, motion=True)
+        send = pad.send
+
+        def late_error(report, **kwargs):
+            replies = send(report, **kwargs)
+            if report[3] == 0x11 and report[6] == 1:
+                raise OSError("receiver applied route before write failed")
+            return replies
+
+        with patch.object(pad, "send", side_effect=late_error):
+            try:
+                feedback.set_connected(True)
+                feedback.step()
+                self.assertTrue(pad.raw_motion)
+                self.assertTrue(feedback.accepting)
+                pad.faults[0x11] = deque(["write_error"])
+            finally:
+                feedback.close()
+        routes = [payload[1] for cmd, payload in pad.history if cmd == 0x11]
+        self.assertEqual(routes, [1, 0, 0])
+        self.assertFalse(pad.raw_motion)
+
+    def test_motion_reader_keeps_latest_valid_sample_across_unrelated_reports(self):
+        resting = ((-11, -1, -7), (-69, 4631, 48))
+        for layout, prefix in ((gpa6.ReportLayout(0, 32), b""),
+                               (gpa6.ReportLayout(3, 64, (4,)), b"\x04")):
+            with self.subTest(layout=layout):
+                sender, receiver = socket.socketpair(type=socket.SOCK_DGRAM)
+                self.addCleanup(sender.close)
+                self.addCleanup(receiver.close)
+                sender.setblocking(False)
+                receiver.setblocking(False)
+                pad = FakeApex6(layout=layout)
+                pad.fd = receiver.fileno()
+                link = bridge.InputLink(pad.path, motion=True)
+                link.path, link.uid = pad.path, pad.uid
+                with patch.object(bridge.registry, "open_pad", return_value=pad):
+                    link._verify_input_peer()
+                link.reader = Mock()
+                self.assertIn(pad.fd, link.fds())
+
+                sender.send(prefix + CAPTURED_MOTION)
+                self.assertEqual(tuple(map(tuple, link.read_motion())), resting)
+                fresh = operator_report((700, -380, -210), (105, -900, 600))
+                corrupt = bytearray(fresh)
+                corrupt[-1] ^= 0x80
+                for data in (CAPTURED_MOTION, fresh, bytes(corrupt),
+                             b"\x5a\xa5\x53" + bytes(29), fresh[:28]):
+                    sender.send(prefix + data)
+                if prefix:
+                    sender.send(b"\x03" + CAPTURED_MOTION)
+                self.assertEqual(tuple(map(tuple, link.read_motion())),
+                                 ((-380, -700, 210), (105, 600, 900)))
+                self.assertIsNone(link.read_motion())
+
+                # Bound work per input loop even if the vendor FD stays ready.
+                for value in range(65):
+                    sender.send(prefix + operator_report((0, value, 0), (0, 0, 0)))
+                self.assertEqual(tuple(link.read_motion()[0]), (63, 0, 0))
+                self.assertEqual(tuple(link.read_motion()[0]), (64, 0, 0))
+                link.close(restore=False)
+
+    def test_motion_reader_only_opens_for_enabled_imu(self):
+        for enabled, features in ((False, 0xf7), (True, 0xf6)):
+            with self.subTest(enabled=enabled, features=features):
+                pad = FakeApex6(features=features)
+                link = bridge.InputLink(pad.path, motion=enabled)
+                link.path, link.uid = pad.path, pad.uid
+                with patch.object(bridge.registry, "open_pad", return_value=pad):
+                    link._verify_input_peer()
+                self.assertIsNone(link.ctrl)
+                self.assertIsNone(link.read_motion())
+                link.close(restore=False)
+
     def test_worker_owns_claim_and_cleanup(self):
         pad = FakeApex6()
         original = pad.runtime.copy()
@@ -847,6 +993,7 @@ class WiringTests(unittest.TestCase):
         calls = []
         args = SimpleNamespace(device="uid:" + "ab" * 16, motors=True, gain=1,
                                crossover=haptics.USB_CROSSOVER_HZ, gate=haptics.GATE, curve=haptics.CURVE,
+                               no_motion=True, gyro_scale=1.0, accel_scale=None,
                                stay_root=False, verify=False, desktop_log=False)
         server = Mock(failed=None)
         server.attach.side_effect = lambda **_: calls.append("attach") or 0
@@ -869,6 +1016,14 @@ class WiringTests(unittest.TestCase):
         clock, ctrl = Clock(), FakeApex6()
         original = ctrl.runtime.copy()
         feedback = bridge.Feedback(ctrl.uid, clock=clock, open_pad=lambda _: ctrl)
+        sender, receiver = socket.socketpair(type=socket.SOCK_DGRAM)
+        self.addCleanup(sender.close)
+        self.addCleanup(receiver.close)
+        receiver.setblocking(False)
+        read_ctrl = FakeApex6(uid=ctrl.uid)
+        read_ctrl.fd = receiver.fileno()
+        motion_link = bridge.InputLink(read_ctrl.path, motion=True)
+        motion_link.ctrl, motion_link.motion_on = read_ctrl, True
         # Run the real session state machine from select using a fake clock.
         feedback.start = feedback.step
         reader = Mock(path="/dev/input/event42", axes={})
@@ -876,9 +1031,11 @@ class WiringTests(unittest.TestCase):
         reader.axis.side_effect = lambda code, lo, hi, default: travel.get(code, default)
         reader.pressed.side_effect = lambda code: code == evdev.BTN_SOUTH
         reader.fileno.return_value = 42
-        pad = Mock(uid=ctrl.uid, connected=True, reader=reader, name="Apex 6", drops=0)
+        pad = Mock(uid=ctrl.uid, connected=True, reader=reader, ctrl=read_ctrl, motion_on=True,
+                   name="Apex 6", drops=0)
         pad.open.return_value = (True, None)
-        pad.fds.side_effect = lambda: [42] if pad.reader else []
+        pad.read_motion.side_effect = motion_link.read_motion
+        pad.fds.side_effect = lambda: [42, read_ctrl.fd] if pad.reader else []
         poll_count = 0
 
         def poll():
@@ -886,9 +1043,11 @@ class WiringTests(unittest.TestCase):
             poll_count += 1
             if poll_count == 4:
                 pad.connected, pad.reader, pad.drops = False, None, 1
+                pad.ctrl, pad.motion_on = None, False
                 return True
             if poll_count == 6:
                 pad.connected, pad.reader = True, reader
+                pad.ctrl, pad.motion_on = read_ctrl, True
                 return True
             return False
 
@@ -898,12 +1057,24 @@ class WiringTests(unittest.TestCase):
         server.complete_one.side_effect = lambda ep, report: reports.append(report) or True
 
         def select_step(*_):
-            if poll_count == 9:
+            if poll_count == 10:
                 raise KeyboardInterrupt
-            clock.now += waveform.PERIOD
+            if poll_count > 1:
+                clock.now += waveform.PERIOD
+            if poll_count == 9:
+                clock.now += .125  # the input link stays up, with no new motion
+            ready = []
+            if poll_count in (1, 2, 8):
+                data = (operator_report((700, -380, -210), (105, -900, 600))
+                        if poll_count == 2 else CAPTURED_MOTION)
+                sender.send(data)
+                ready.append(read_ctrl.fd)
             if poll_count in (1, 4, 6, 8):
                 device = server_factory.call_args.args[0]
                 device.transfer_out(EP_HID_OUT, trigger_report(left=VIBRATION, right=VIBRATION))
+                if poll_count == 1:
+                    audio = pcm()
+                    device.isochronous(EP_ISO_OUT, audio, [(0, len(audio), 0, 0)])
             feedback.step()
             self.assertEqual(server.detach.call_count, 0)
             if poll_count in (1, 2, 3, 8):
@@ -912,13 +1083,17 @@ class WiringTests(unittest.TestCase):
                 self.assertNotEqual(trigger_samples(ctrl), NEUTRAL)
             if poll_count == 7:  # no effect from the disconnected epoch
                 self.assertEqual(trigger_samples(ctrl), NEUTRAL)
+            if poll_count == 1:
+                self.assertNotEqual(samples(ctrl, 0), NEUTRAL)
+                self.assertNotEqual(samples(ctrl, 1), NEUTRAL)
             if poll_count == 2:
                 travel.update({evdev.ABS_Z: 0.0, evdev.ABS_RZ: 1.0})
-                return [42], [], []
-            return [], [], []
+                ready.append(42)
+            return ready, [], []
 
         args = SimpleNamespace(device="uid:" + ctrl.uid, motors=True, gain=1,
                                crossover=haptics.USB_CROSSOVER_HZ, gate=haptics.GATE, curve=haptics.CURVE,
+                               no_motion=False, gyro_scale=1.0, accel_scale=None,
                                stay_root=True, verify=False, desktop_log=False)
         with patch.object(bridge.dsmode.ds5_session, "claim"), \
                 patch.object(bridge, "Feedback", return_value=feedback), \
@@ -929,10 +1104,25 @@ class WiringTests(unittest.TestCase):
                 patch.object(bridge.time, "monotonic", clock):
             bridge.run(args, lambda _: None)
         self.assertEqual([bool(r[8] & ds5.CROSS) for r in reports],
-                         [True, True, True, False, False, True, True, True])
+                         [True, True, True, False, False, True, True, True, True])
         self.assertEqual([r[5:7] for r in reports],
-                         [bytes((255, 0))] + [bytes((0, 255))] * 2 + [bytes(2)] * 2 + [bytes((0, 255))] * 3)
+                         [bytes((255, 0))] + [bytes((0, 255))] * 2 + [bytes(2)] * 2 + [bytes((0, 255))] * 4)
         self.assertTrue(all(r[1:5] == bytes([128] * 4) for r in reports))
+        # Expected virtual USB values include the offsets and spans advertised
+        # by feature report 0x05. A stale/disconnected input clears every axis.
+        motion = [struct.unpack_from("<6h", r, 16) for r in reports]
+        self.assertEqual(motion[0], (-11, 9, -7, -141, 9235, 75))
+        self.assertEqual(motion[1], (-380, -689, 210, 208, 1174, 1781))
+        self.assertEqual(motion[2], motion[1])
+        self.assertEqual(motion[3:7], [(0,) * 6] * 4)
+        self.assertEqual(motion[7], motion[0])
+        self.assertEqual(motion[8], (0,) * 6)
+        stamps = [struct.unpack_from("<I", r, 28)[0] for r in reports]
+        self.assertEqual((stamps[1] - stamps[0]) & 0xffffffff, 24000)
+        self.assertGreater(stamps[3], stamps[2])
+        self.assertEqual(stamps[3:7], [stamps[3]] * 4)
+        self.assertGreater(stamps[7], stamps[2])
+        self.assertGreater(stamps[8], stamps[7])
         self.assertFalse(any(cmd == 0x53 and payload[2] == 4 for cmd, payload in ctrl.history))
         self.assertEqual(ctrl.runtime, original)
         self.assertIsNone(ctrl._grip_session)

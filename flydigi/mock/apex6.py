@@ -36,6 +36,7 @@ class FakeApex6:
         self.versions = versions
         self.present = True
         self.takeover_active = False
+        self.raw_motion = False
         self.slot = 0
         self.maps = []
         for _ in range(4):
@@ -108,6 +109,7 @@ class FakeApex6:
         self.configs = [dict(config) for config in self.stored_configs]
         self.transfer = None
         self.takeover_active = False
+        self.raw_motion = False
         self.change_profile(self.slot)
 
     def ram(self, ram_id):
@@ -193,6 +195,13 @@ class FakeApex6:
                 status[0] = self.takeover_active
                 status[4] = self.global_data[49] == 1
                 reply = self._reply(command, status)
+            elif command == 0x11:
+                if (len(payload) != 27 or payload[0] != 0xff or payload[1] not in (0, 1)
+                        or payload[2:] != b"\xff\xff\xff" + bytes(22)):
+                    raise ValueError("invalid raw motion routing request")
+                if self.features & 1:
+                    self.raw_motion = bool(payload[1])
+                return []
             elif command == 0x1c:
                 if len(payload) != 21 or payload[0] not in (0, 1):
                     raise ValueError("invalid cooperative takeover request")
@@ -342,6 +351,10 @@ class FakeApex6:
             if fault == "malformed":
                 reply = reply[:-1] + bytes([reply[-1] ^ 0xff])
             replies = [reply]
+            if command == 0x10 and self.raw_motion:
+                # One checksummed representative of the independently enabled
+                # stream. The motion observer also handles real samples.
+                replies.append(self._reply(0xef, b""))
             if until:
                 until(replies)
             return replies

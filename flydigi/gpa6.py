@@ -144,6 +144,15 @@ def _payload(body, command, size, v21=False):
     raise ProtocolError(f"malformed GPA6 reply to 0x{command:02x}")
 
 
+def parse_motion(body):
+    """Decode an unwrapped GPA6 operator frame into gyro and acceleration."""
+    if (len(body) < 32 or body[:3] != b"\x5a\xa5\xef"
+            or sum(body[2:31]) & 255 != body[31]):
+        return None
+    gx, gy, gz, ax, ay, az = struct.unpack_from("<6h", body, 17)
+    return (gy, -gx, -gz), (ax, az, -ay)
+
+
 class Protocol:
     def __init__(self, ctrl):
         if getattr(ctrl, "dialect", None) != "gpa6":
@@ -182,6 +191,30 @@ class Protocol:
 
     def versions(self):
         return struct.unpack("<3H", self.ask(7, 6))
+
+    def motion_in_use(self):
+        """Observe takeover and unsolicited EF on this handle before changing routing."""
+        # A takeover starts EF on the tested receiver. Raw-only routing can
+        # start EF independently, with no established route-state readback.
+        replies = self.ctrl.send(self.layout.wrap(frame(0x10)), wait=0.060)
+        status = None
+        streaming = False
+        for reply in replies:
+            body = self.layout.unwrap(reply)
+            if parse_motion(body) is not None:
+                streaming = True
+            elif body[:3] == b"\x5a\xa5\x10":
+                status = _payload(body, 0x10, 25)
+        if streaming:
+            return True
+        if status is None:
+            raise ReplyTimeout("no GPA6 transport status during motion probe")
+        return bool(status[0])
+
+    def set_raw_motion(self, enabled):
+        """Route raw input only, leaving the other native transport fields as they are."""
+        payload = bytes((0xff, int(enabled), 0xff, 0xff, 0xff)) + bytes(22)
+        self.write(0x11, payload)
 
     def slot(self):
         return self.config_state()[0]

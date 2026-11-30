@@ -25,7 +25,7 @@ Detailed evidence lives in [PROTOCOL.md](PROTOCOL.md) and
 |---|---|---|
 | Flydigi Apex 5 | Hardware-validated | Reference controller. Profiles, mappings, macros, sticks, gyro-to-stick, vibration, adaptive triggers, lighting, settings, display, game routes, and virtual-DualSense relays are implemented. |
 | Flydigi Vader 5 Pro | Experimental and partial | Identity, capability gating, profiles, mappings, sticks, gyro, vibration, lighting, settings, v3.2 macro-store handling, and a derived factory profile are implemented. No Vader 5 hardware has been tested. |
-| Flydigi Apex 6 / Apex 6 Pro | Experimental, with selected Pro hardware checks | GPA6 identity and snapshots, global settings, simple remapping, timing fields, lighting and profile selection/save verified on Pro firmware 9.0.6.8. Stick/trigger response editing has independent codec, fake-pad, hardware write/read-back and guided physical-input coverage. Native vibration and scene settings have storage and selected physical acceptance. Macro editing has independent codec, fake-pad, hardware storage and selected guided playback checks. Pro grip waveforms and a native game effect on both held triggers were felt on hardware. Native-engine fixtures cover game-trigger conversion, grip setup, stop and fresh motor-RAM replay. Exact live-mode restoration and a full game run remain unverified. The desktop settings, profile, button/Shift, analog, macro, feedback, gyro and lighting editors have fake-controller coverage. Profile backup/library and screen uploads are CLI-only. The desktop can enable the experimental USB relay per pad. See [findings](docs/findings-apex6.md). |
+| Flydigi Apex 6 / Apex 6 Pro | Experimental, with selected Pro hardware checks | GPA6 identity and snapshots, global settings, simple remapping, timing fields, lighting and profile selection/save verified on Pro firmware 9.0.6.8. Stick/trigger response editing has independent codec, fake-pad, hardware write/read-back and guided physical-input coverage. Native vibration and scene settings have storage and selected physical acceptance. Macro editing has independent codec, fake-pad, hardware storage and selected guided playback checks. Deathloop exercised Pro grip audio and adaptive trigger waveforms. The Pro also passed three-axis and in-game gyro checks. Native-engine fixtures cover game-trigger conversion, grip setup, stop and fresh motor-RAM replay. Exact live-mode restoration remains unverified. The desktop settings, profile, button/Shift, analog, macro, feedback, gyro and lighting editors have fake-controller coverage. Profile backup/library and screen uploads are CLI-only. The desktop can enable the experimental USB relay per pad. See [findings](docs/findings-apex6.md). |
 | Flydigi CD2 dock | Hardware-validated with one noted gap | Device identity, four settings, generated lighting, and picture/GIF sampling are hardware-validated. Nickname read/write is implemented, but nickname writing is not hardware-verified. |
 | Other Flydigi hardware | Unsupported | It may be discovered by the shared transport. Normal configuration commands refuse unsupported models; explicitly ungated developer bench tools are outside that guarantee. |
 
@@ -265,7 +265,10 @@ Deathloop's four-channel audio reached both Pro grips in gameplay and the
 operator felt the effects. Deathloop's weapon, vibration and aiming effects
 also reached the Pro's triggers. A gameplay capture showed 15 physical and
 15 virtual R2 releases with occasional double shots reported by the operator.
-Physical base-model playback, motion and uhid support remain open.
+The USB/IP relay forwards native vendor gyro and accelerometer reports. All
+three gyro axes and in-game motion were verified on Pro firmware `9.0.6.8`.
+Game-driven HID grip rumble on the Pro, physical base-model playback and
+uhid support remain open.
 [Apex 6 relay](docs/findings-apex6.md#implemented-usb-dualsense-integration)
 
 ## Known limitations
@@ -334,7 +337,7 @@ See [gui/README.md](gui/README.md) for distribution-specific Qt setup.
 |---|---|---|
 | P0 | Complete CLI v3.2 backup/restore | `flydigi-mapping backup` uses packed profile + macro-store data and remains compatible with legacy raw files |
 | P0 | Resolve selector gaps in Apex-specific tools | `flydigi-haptics` and `flydigi-run` find the first compatible Apex rather than failing when a Vader sorts first; probes either select explicitly or document their exact gate |
-| P1 | Extend experimental Apex 6 support | Complete the remaining configuration codecs through shared UI interfaces; validate trigger feel and USB DualSense in a real game, and investigate motion and ordinary-game-audio synthesis |
+| P1 | Extend experimental Apex 6 support | Complete the remaining configuration codecs, validate the ordinary Apex 6 on hardware, and investigate ordinary-game-audio synthesis. |
 | P1 | Validate Vader 5 on hardware | Identity, permissions, profile/settings I/O, macros, factory restore, lighting, motion, rumble, and reconnect paths have recorded results |
 | P1 | Generalize and validate Vader DualSense mode | Real evdev discovery, model-specific ignore ID, udev access, input, gyro, rumble, and haptic audio pass end to end |
 | P1 | Add the Vader trigger-motor page | Editor matches the stored block and has hardware verification, including live-rumble interaction |
