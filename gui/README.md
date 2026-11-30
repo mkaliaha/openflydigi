@@ -353,7 +353,8 @@ same, `tests/qml_harness.py` included.
 | `dsmode.py` | `DsModeModel` | the DualSense switch's state |
 | `games.py` | `GameListModel`, `GameFilterModel` | one row per game with its route resolved; the search text and route filter |
 | `lighting.py` | `LightingModel`, `ColourListModel` | one lighting config, edited in memory until written; the up-to-five colours an effect cycles through |
-| `profile.py` | `ProfileModel`, `ProfileListModel`, `KeyMapModel`, `MacroModel`, `MacroStepsModel`, `StickModel`, `StickSideModel`, `TriggerModel`, `TriggerSideModel`, `VibrationModel`, `VibrationSideModel`, `EffectParamsModel`, `MotionModel` | the open profile and the edits held against it; the four slots and what was read from each; one row per key, with what it sends and its turbo; the stored macros and their steps; per-side stick, trigger and vibration state; effect parameters; and motion settings |
+| `profile.py` | `ProfileModel`, `ProfileListModel`, `KeyMapModel`, `StickModel`, `StickSideModel`, `TriggerModel`, `TriggerSideModel`, `VibrationModel`, `VibrationSideModel`, `EffectParamsModel`, `MotionModel` | the open profile and the edits held against it; the four slots and what was read from each; one row per key, with what it sends and its turbo; per-side stick, trigger and vibration state; effect parameters; and motion settings |
+| `macros.py` | `MacroModel`, `MacroStepsModel` | legacy profile macros, recording state and the steps of the selected macro |
 | `imaging.py` | `CropFrame` | shared QImage-to-RGB888 conversion and crop/framing geometry for dock and screen images |
 | `screen.py` | `ScreenModel` | the picture queued for upload, and the idle display setting |
 | `settings.py` | `SettingsModel` | the command-3 block |
