@@ -54,9 +54,23 @@ protocol. Native selection does not redirect the legacy daemon preference.
 `tests/test_apex6_gui.py` covers these flows and failure cases against the native
 fake controller. The shell suite checks sidebar gating and protocol switching;
 `tests/qml/tst_apex6.qml` exercises all three pages and fails on QML warnings.
-These foundation checks used a fake controller. Later suites cover the native
-profile editors. A physical desktop acceptance run and full USB DualSense
-game run remain open. [Desktop test inventory](../gui/README.md#tests)
+Later suites cover the native profile editors. A full USB DualSense game run
+remains open. [Desktop test inventory](../gui/README.md#tests)
+
+### Two-pad desktop acceptance
+
+On 2026-11-30, the production QML window at `1c2e40e` drove an Apex 5
+(SKU 128, firmware 7.0.4.5) and an Apex 6 Pro (SKU 150, firmware 9.0.6.8).
+Both started on receivers with Profile 1 active. The Pro also ran over direct USB.
+
+- **Selection and relaunch.** The Devices page switched both ways. With the Apex 5 saved in the test preferences, a fresh window opened its verified UUID in either enumeration order. When the Apex 5 took the Pro's old HID node, selecting the Pro opened its new node.
+- **Reconnect and Reload.** Unplugging the selected Pro's receiver released the handle and left the Apex 5 unselected. The Pro returned over direct USB with the same UUID. Its unsent Buttons edit survived. Reload discarded the draft and returned the original mapping, lighting and motor bytes.
+- **Lighting Apply and Save.** Applying zero brightness on the Lighting page visibly darkened only the selected controller in each direction. Read-back confirmed the edits and the other pad's original settings. Both original brightness values were restored (Apex 5 at 20, Pro at 25). The Pro acknowledged explicit Save on the restored profile. Both passed a clean Reload.
+- **Physical slot change during refresh.** The test held the worker after the status read reported Profile 1. The operator selected Profile 2 in the Pro's onboard menu. The first queued profile read loaded Profile 2 and its bytes matched the pad. The Controller page returned the Pro to Profile 1. Its global, lighting, mapping and motor bytes and all four slot checksums matched the baseline.
+
+This session covers the desktop actions above on the measured pair. The base
+Apex 6, physical writes through the other Pro editors and multi-pad daemon
+routing still have separate validation requirements.
 
 ## Restorable profile packages and library
 

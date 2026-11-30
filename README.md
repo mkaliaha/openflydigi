@@ -436,8 +436,11 @@ read profile bytes before writing. Reconnects retain unsent mapping, feedback
 and lighting edits. Reload reads the controller's current active slot. Profile
 backup/restore, the local library, screen uploads and the experimental USB
 DualSense relay are CLI-only on Apex 6. The desktop also omits profile renaming,
-factory reset and Switch copying. Desktop editors have fake-controller and QML
-coverage. A physical desktop-app acceptance run is still pending.
+factory reset and Switch copying. A physical Apex 5 and Apex 6 Pro passed
+desktop selection in both enumeration orders, reconnect with an unsent edit,
+lighting Apply and Reload on each pad, and Save on the restored Pro profile.
+A profile switch made on the Pro during refresh also reached the desktop.
+[Two-pad desktop acceptance](docs/findings-apex6.md#two-pad-desktop-acceptance)
 
 The Apex 6 implementation is **experimental**, with receiver and direct-USB
 Apex 6 Pro checks on firmware **9.0.6.8**. All supported global setting writes

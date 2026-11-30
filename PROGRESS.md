@@ -199,7 +199,7 @@ mixed activation modes are explicit. Unsupported records are read-only and a
 malformed curve disables only curve editing. Sticks, Triggers and Gyro share
 the same curve controls. All 104 complete vendor gyro fixtures match GUI edits;
 worker checks cover guarded Apply/Save, rollback, stale context, late replies
-and reconnect/reload. No new hardware GUI acceptance run is claimed. Mouse
+and reconnect/reload. Physical testing of edits made in the Gyro page is pending. Mouse
 output/radius and precise nonlinear curves retain their existing physical limits.
 Backup/library and screen GUI workflows are still separate work. Apex 6 remains
 outside the legacy backend allowlist and selecting it does not change the
@@ -214,7 +214,7 @@ This table covers Apex 5, Vader 5 and CD2. The preceding section records
 |---|---|---|---|---|
 | Device discovery and identity | Hardware-validated | Experimental | Hardware-validated | Legacy configuration supports `k5` and `f5`; `k6` discovery is separate from opt-in grip output. Selection is separate from model/capability permission. |
 | UID, nickname, and registry selection | Hardware-validated | Simulated | Hardware-validated except nickname write | Standard selectors accept node, UID/prefix, MAC, or nickname. Dock nickname writing is implemented but not hardware-verified. Not every tool uses the registry selector. |
-| Multiple devices in desktop/daemon | Simulated plus one real pad/dock | Simulated | Simulated plus one real dock | Mock buses cover multiple pads and docks. Full multi-physical-device testing remains outstanding. |
+| Multiple devices in desktop/daemon | Desktop verified with Apex 6 Pro | Simulated | Simulated plus one real dock | Both desktop enumeration orders, reconnect and per-pad lighting passed on an Apex 5 and Apex 6 Pro. Multi-pad daemon routing has mock coverage. [Physical results](docs/findings-apex6.md#two-pad-desktop-acceptance) |
 | Profile read/write/apply/save | Hardware-validated | Experimental | Not applicable | Reading a profile switches the running slot. Unsaved changes are volatile. CLI `apply` skips stored force-trigger engagement on models without adaptive triggers. |
 | Profile backup/restore | Hardware-validated | Partial | Not applicable | Desktop packed backup includes a v3.2 macro store. The CLI raw-blob format does not. |
 | Single-slot factory restore | Hardware-validated | Experimental | Not applicable | Writes the model-specific factory profile and saves it. It is not command 175. |
