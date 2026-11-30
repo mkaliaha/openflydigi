@@ -51,23 +51,9 @@ LOG_PATH = os.path.join(
     os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"),
     "flydigi", "ds5-relay.log")
 
-# What a game has to be told, because nothing here can hide the physical pad
-# from a game that enumerates it. Both pads are present with DS mode on.
-#
-# **Both spellings, because SDL renamed the hint.** SDL2 reads
-# `SDL_GAMECONTROLLER_IGNORE_DEVICES`; SDL3 dropped the GameController API for
-# the Gamepad one and the environment variable behind
-# `SDL_HINT_JOYSTICK_IGNORE_DEVICES` is `SDL_JOYSTICK_IGNORE_DEVICES`. A game
-# built against the version that does not know a name simply ignores it, so
-# setting both costs nothing and neither is safe to drop: a launch option
-# carrying only the SDL2 name stops hiding the pad the day a title moves to
-# SDL3, and the failure is silent. The game binds the real Apex 5, the triggers
-# and the haptics never happen, and the pad goes on working -- so nothing looks
-# broken. `outputReports` staying at 0 on the DualSense page is the only tell.
-#
-# Which spelling the one validated run used (Deathloop, docs/findings-games.md)
-# was not recorded, and this host has no SDL to interrogate, so this is
-# insurance against a decay path rather than a fix for a measured break.
+# Set both SDL hints for the physical gamepad IDs. SDL2 uses the
+# GAMECONTROLLER name and SDL3 uses JOYSTICK. The filter applies to every
+# matching physical controller. Virtual Sony devices use a different VID/PID.
 IGNORE_VALUE = "0x37d7/0x2501"
 IGNORE_VARS = ("SDL_GAMECONTROLLER_IGNORE_DEVICES",   # SDL2
                "SDL_JOYSTICK_IGNORE_DEVICES")         # SDL3
@@ -80,15 +66,9 @@ def ignore_devices(native=False):
 
 IGNORE_DEVICES = ignore_devices()
 
-# The relay's own status lines, as `key=value` pairs. Parsed rather than shown
-# raw so a view can pick out the two numbers that answer "is this working":
-# `out` is output reports from the game (it has bound to our pad) and `iso_urbs`
-# is haptic audio arriving (it is using the audio path).
-#
-# `pad` is 1 while the physical Apex 5 is on the bus and 0 while it is asleep or
-# unplugged, and `drops` counts the times it has left and come back. Neither
-# says anything about the virtual pad, which stays attached throughout -- that
-# separation is the whole point of them being two numbers.
+# Both USB/IP relays log host HID writes in `out` and USB audio transfers
+# (including silence) in `iso_urbs`. `pad` and `drops` describe the physical
+# controller connection. The virtual pad can stay attached across a drop.
 STATUS_KEYS = ("reports", "evdev", "motion", "out", "iso_urbs", "loopback",
                "pad", "drops")
 

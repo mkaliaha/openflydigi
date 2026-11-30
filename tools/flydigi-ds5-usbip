@@ -4,43 +4,21 @@
 #
 # SPDX-License-Identifier: MIT
 
-"""Present a Flydigi pad as a DualSense that is a real USB device.
+"""Present a physical controller as a virtual USB DualSense through vhci-hcd.
 
-    Apex 5 ──evdev──► relay ──► virtual DualSense (usbip + vhci) ──► game
-                        ▲                    │            │
-                        └── DS5 output ◄─────┘            │
-                        │   (effects, rumble)             │
-                        ▼                                 ▼
-                  Flydigi cmd 81 / 0x12          haptic audio, ch2/ch3
+Apex 5 uses native force-trigger commands and rotary grip motors.
+Apex 6 and Apex 6 Pro require --experimental-apex6 and --device. Both use
+XInput gamepad input and render trigger effects as vibrations. The base model
+uses rotary grips. The Pro streams stereo waveforms to its linear grips.
 
-The same job as tools/flydigi-ds5, with one difference that is the entire point:
-this pad is a genuine USB device with an audio interface beside its HID one, so
-Proton can derive a matching ContainerId for both and a game will write haptics
-to it. A uhid pad has no USB parent and gets a random container id, so it never
-matches. See docs/findings-haptics.md.
+Start the USB/IP relay with sudo to attach the virtual controller. It drops
+root before opening the physical pad. Add --motors to play the game's grip
+audio and --haptics to meter USB audio channels. For model-specific commands
+and Steam launch options, see the virtual DualSense sections in README.md.
 
-Started as root, and does not stay that way:
-
-    sudo tools/flydigi-ds5-usbip --haptics --motors
-
-The attach is a privileged sysfs write and the module load may be one too, so
-both happen first -- then the process drops back to the invoking user, before it
-opens the pad, starts a thread or serves a URB. Everything after that runs with
-no more privilege than the game does. `--stay-root` opts out, for debugging.
-
-Stop it with SIGTERM (or Ctrl-C): the triggers and motors are put back, and the
-vhci port frees itself when the socket closes.
-
-The physical pad is allowed to come and go. It leaves the USB bus whenever it
-falls asleep, and the virtual DualSense is not allowed to leave with it: the
-game keeps its controller, sees every input released, and gets the pad back --
-with its trigger effects sent again, since the pad forgets those when it sleeps
--- as soon as a button press brings it round. See `flydigi.relay.PadLink`.
-
-Tell games to ignore the physical pad so they bind to the virtual one. Both
-spellings, because SDL3 renamed the hint and a game ignores the name it does
-not know:
-    SDL_GAMECONTROLLER_IGNORE_DEVICES=0x37d7/0x2501 SDL_JOYSTICK_IGNORE_DEVICES=0x37d7/0x2501 %command%
+A sleeping or disconnected pad releases its virtual inputs. On reconnect,
+Apex 5 reapplies saved trigger effects. Both Apex 6 models start with cleared
+feedback and wait for fresh game output. Stop the relay with Ctrl-C or SIGTERM.
 """
 
 import argparse
@@ -151,7 +129,7 @@ def main():
                     help="do not enable the vendor motion stream (no gyro)")
     ap.add_argument("--gyro-scale", type=float, default=1.0)
     registry.add_device_argument(
-        ap, help="which pad to relay, on a desk with more than one. It pins both\n                 halves -- the input node and the vendor node -- to one physical\n                 device, since two Apex 5s are identical to every other filter")
+        ap, help="select the physical pad for input and feedback, required on Apex 6 and Apex 6 Pro")
     ap.add_argument("--accel-scale", type=float, help="override the model's raw accelerometer scale")
     ap.add_argument("--haptics", action="store_true",
                     help="analyse the haptic stream and report peaks per channel")
@@ -210,9 +188,7 @@ def main():
     outbox = queue.Queue()
     haptics = Haptics() if args.haptics else None
 
-    # Count every output report, not just the ones that change something. The
-    # driver sends a handful at init; a game sending them is the signal that it
-    # has actually bound to this pad and is driving it.
+    # Include every host HID write, including driver initialization reports.
     out_reports = [0]
 
     def on_output(data):

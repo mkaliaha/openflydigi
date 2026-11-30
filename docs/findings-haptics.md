@@ -1,72 +1,36 @@
 # DualSense relay and haptic audio
 
-The relay matrix and game results below cover Apex 5. For an Apex 6 or Apex 6
-Pro, enable DualSense on the selected pad in the desktop or use
-`--experimental-apex6 --device uid:YOUR_UUID` with USB/IP. The relay tracks
-each side's effect and analog travel independently. It sends trigger samples at
-1 kHz, with both sides sharing one waveform selector. Releasing a trigger
-silences its cue. An unflagged side retains its current effect.
-For games with haptic audio, enable `--motors` to play the game's haptic
-track through the grips. The base model shares the Apex 5 rotary conversion
-and all four audio tuning options below. On the Pro, the linear grips preserve
-the stereo waveform and `--gain` controls its level. HID rumble and trigger
-cues also work with haptic audio disabled. For motion, the relay reads the
-physical pad’s vendor gyro and accelerometer reports alongside its XInput
-gamepad. The `--no-motion` switch disables this input.
-Deathloop's stereo grip audio has been felt on the Pro in gameplay. Its
-weapon and vibration reports produced right-trigger waveforms while physical
-and virtual R2 both returned to zero on release. [Apex 6 relay](findings-apex6.md#implemented-usb-dualsense-integration)
-
 ## Relay selection
 
-| Relay | Virtual device | Haptic audio | Privilege |
+Start one relay per physical controller before opening the game. The desktop
+uses USB/IP and starts each pad with its own virtual gamepad and USB audio
+device. The haptic-audio playback switch defaults on. The desktop leaves
+audio metering off. For terminal commands and Steam launch options, see
+[Apex 5 setup](../README.md#apex-5-virtual-dualsense) or
+[Apex 6 and Apex 6 Pro setup](../README.md#apex-6-and-apex-6-pro-virtual-dualsense).
+
+## Playback by model
+
+| Feature | Apex 5 | Apex 6 (rotary grips) | Apex 6 Pro (linear grips) |
 |---|---|---|---|
-| `tools/flydigi-ds5-usbip` | Composite USB DualSense through `vhci-hcd` | Yes | Starts as root to attach, then drops to the invoking user. |
-| `tools/flydigi-ds5` | HID-only DualSense through uhid | No | Normal user with access to uhid and controller nodes. |
+| Transport | USB/IP for input, effects and haptic audio. The uhid fallback carries input and HID effects only. | USB/IP in XInput mode. | USB/IP in XInput mode. |
+| Adaptive triggers | Independent native force-trigger commands. Flydigi's translation handles six playable wire IDs (`01`, `02`, `06`, `21`, `25`, `26`) and Off (`05`). Some parameters map to presets specific to each side. | Eleven playable wire IDs approximated with vibration. Each trigger's travel gates its effect. Both share one waveform channel. | Same trigger renderer and channel routing as Apex 6. |
+| HID grip rumble | Sends motor levels through the Flydigi vendor interface. | Sends motor levels through evdev `FF_RUMBLE`. | Adds an 80 Hz tone on the left and a 160 Hz tone on the right, scaled by the requested levels. |
+| USB grip audio (`--motors`) | Converts the two actuator channels to low/high-band rotary motor levels. | Same conversion as Apex 5, delivered through evdev. | Filters and resamples each actuator channel separately for stereo grip playback. |
+| Motion | Command 17 enables controller data and raw reports. Gyro and acceleration come from vendor report `0x04` with marker `0xef`. | Reads GPA6 `0xef` reports when the pad advertises an IMU. Reuses an existing raw stream or takeover, otherwise requests raw input only. | Same GPA6 route as Apex 6. Pitch, yaw and roll were verified on firmware `9.0.6.8`. |
+| Virtual battery | Polls every 30 seconds with motion enabled, mapping physical levels 0–5 to 0–10. | Reports a fixed full charge. | Reports a fixed full charge. |
+| Reconnect | Reapplies the last translated trigger command for each side. | Clears queued audio, trigger effects and rumble. Waits for new game output. | Same as Apex 6. |
 
-Use USB/IP when available:
+All three map SELECT to touchpad click and SELECT+START to Create. They relay
+physical sticks, buttons and trigger travel. Digital L2/R2 follow the
+corresponding nonzero analog byte. Touch positions and gestures have no
+physical source. The Apex 5's M1–M6 reach games through onboard remapping to
+standard controls. [Apex 5 trigger translation](../flydigi/relay.py) · [Apex 6 effect list and shared-channel routing](findings-apex6.md#trigger-feedback)
 
-```bash
-sudo tools/flydigi-ds5-usbip --haptics --motors [--device SELECTOR]
-```
-
-The desktop application's DualSense switch starts the same relay with motor
-conversion enabled and haptic-analysis reporting disabled.
-
-Use the uhid fallback when the kernel has no `vhci-hcd` support:
-
-```bash
-tools/flydigi-ds5 [--device SELECTOR]
-```
-
-A selector may be a hidraw path, UID or UID prefix, MAC address, or nickname.
-It pins the gamepad input node and vendor node to the same physical pad. The
-desktop passes the selected pad’s full UUID. Enable each pad separately before
-launching the game. The SDL ignore list matches vendor/product IDs, so it also
-hides physical controllers with matching IDs that have emulation turned off.
-Relays started by an earlier version predate UUID ownership records. Stop those
-sessions once using their original terminal or PID before enabling the new switches.
-
-## Apex 5 capability matrix
-
-| Capability | USB/IP | uhid | Notes |
-|---|:---:|:---:|---|
-| Buttons, sticks, analog triggers | Yes | Yes | Digital L2/R2 follow the corresponding nonzero analog report byte, as measured on a wired DualSense. |
-| Adaptive triggers | Yes | Yes | DualSense output effects are translated to Flydigi trigger modes. Pads without adaptive triggers keep the other relay functions but skip trigger writes. |
-| Compatibility rumble | Yes | Yes | HID motor fields drive the physical pad's motors. |
-| Gyroscope and accelerometer | Yes | Yes | Motion stream is enabled by default. |
-| Battery | Yes | Yes | Flydigi levels 0-5 map to DualSense levels 0-10. Polled every 30 seconds only while motion streaming is enabled. |
-| Touchpad click | Yes | Yes | SELECT maps to touchpad click; SELECT+START sends Create. No touch position or gestures are available. |
-| Haptic audio | Yes | No | Requires a USB audio interface sharing the virtual controller's USB parent. uhid has no USB parent. |
-
-The vendor motion report uses report ID `0x04` and marker `0xEF`. Sticks are at
-offsets 4/6/8/10, gyro at 18/20/22, and acceleration at 24/26/28. The default
-accelerometer scale is approximately 2.441; gyro scale defaults to 1.0 and can
-be adjusted with `--gyro-scale`.
-
-M1-M6 are not exposed by xpad and the DualSense protocol has no equivalent
-extra buttons. They reach games only through the pad's onboard remapping to
-standard controls.
+The Apex 5 motion report stores gyro at offsets 18/20/22 and acceleration
+at 24/26/28 with its report ID included. The Apex 6 and Pro decoder reads
+six signed words starting at byte 17 of the unwrapped GPA6 report.
+[Apex 6 motion input](findings-apex6.md#motion-input)
 
 ## USB/IP architecture and privilege boundary
 
@@ -92,9 +56,12 @@ controller is opened after the drop, so udev permissions remain required:
 tools/apex5-setup install-rules
 ```
 
-An unreadable evdev node is fatal. Failure to open the vendor node is reported
-separately: virtual input may continue, but physical rumble and adaptive
-triggers cannot be written.
+Both USB/IP routes need readable evdev input and a vendor interface for UUID
+verification at startup. On Apex 5, if the subsequent motor handle fails to
+open, input can continue while the relay retries. On the base Apex 6 the relay
+also needs a writable evdev gamepad with rumble support for grip output.
+Trigger output can continue if rotary grip output is unavailable. The Pro
+sends grip and trigger waveforms over its vendor interface.
 
 Granting unattended permission to attach arbitrary USB devices would be a local
 security risk because a process could emulate input devices such as a keyboard.
@@ -102,25 +69,19 @@ The game daemon therefore never enables DualSense mode automatically.
 
 ## Game configuration
 
-1. Start DualSense mode before the game. Games commonly enumerate the audio
-   endpoint only at launch; enabling the relay later can give working input and
-   triggers but silent haptics until the game is restarted.
-2. Disable Steam Input for the title. Steam Input masks the pad as an Xbox
-   controller and removes native DualSense semantics.
-3. Prevent SDL games from binding the physical Flydigi pad as a second
-   controller:
+Start the relay before the game and disable Steam Input for native DualSense
+support. A game that opens the audio device at launch may need a restart
+after the virtual controller is attached. The SDL launch options in the
+README hide every physical pad with a listed VID/PID. The Apex 5 instructions
+list `37d7:2501`. The Apex 6 and Pro instructions list both `37d7:2501`
+and `37d7:2502`. Each virtual DualSense has Sony's ID `054c:0ce6`.
 
-   ```text
-   SDL_GAMECONTROLLER_IGNORE_DEVICES=0x37d7/0x2501
-   SDL_JOYSTICK_IGNORE_DEVICES=0x37d7/0x2501
-   ```
-
-   The first name covers SDL2 and the second SDL3.
-4. Confirm the physical pad's controller-data stream is enabled. The relay does
-   not read or clear the controller's separate `third_party` flag. With motion
-   enabled, startup sends command 17 with `controller_data=1` and `raw=1`, which
-   restores the input and motion streams. `--no-motion` skips that write, so a
-   prior mode that disabled controller data can leave `evdev` at zero.
+On Apex 5, check the controller-data route if motion works but sticks and
+buttons are silent. With motion enabled, the relay requests
+`controller_data=1` and `raw=1`. With `--no-motion` it skips that write,
+so a prior configuration that disabled controller data can leave evdev silent.
+On Apex 6 and Pro, check that XInput mode exposes the gamepad axes. The relay
+leaves the controller-data route alone when enabling raw motion.
 
 `--verify` reads the relay's own virtual `054c:0ce6` evdev node and counts
 events. Use it to distinguish virtual reports not reaching the OS from a game
@@ -130,22 +91,23 @@ binding the wrong controller.
 
 | Option | Default | Meaning |
 |---|---:|---|
-| `--device SELECTOR` | first matching pad | Select and pin one physical pad. |
-| `--dump` | off | Decode output effects without driving the physical pad. |
-| `--quiet` | off | Suppress per-effect output. |
+| `--device SELECTOR` | Apex 5 route defaults to the first supported legacy pad. Required on both Apex 6 models. | Select by full UUID, UID prefix, hidraw path, MAC or nickname. Each session pins the resolved UUID. |
+| `--experimental-apex6` | off | Select the USB/IP route for an Apex 6 or Apex 6 Pro. |
+| `--dump` | off | Apex 5 only. Decode output effects without driving the physical pad. |
+| `--quiet` | off | Suppress per-effect output on the Apex 5 route. Both Apex 6 models already log periodic totals. |
 | `--no-motion` | off | Do not enable or relay the vendor motion stream. |
 | `--gyro-scale` | `1.0` | Scale relayed gyro values. |
-| `--accel-scale` | Apex 5 approximately `2.441`, Apex 6 approximately `2.0` | Override the raw accelerometer multiplier. Apex 6 derives each axis’s default from the virtual USB calibration. |
+| `--accel-scale` | Apex 5 approximately `2.441`, Apex 6 and Pro approximately `2.0` | Override the raw accelerometer multiplier. Both Apex 6 models derive each axis's default from the virtual USB calibration. |
 | `--haptics` | off | Report per-channel haptic-audio energy. |
-| `--motors` | off | Convert haptic audio to the physical pad's two motors. |
-| `--gain` | `1.5` | DSP output gain. |
-| `--crossover` | `250` Hz | Low/high band split. |
-| `--gate` | `0.015` | Ignore signal below this level. |
-| `--curve` | `0.7` | Output shaping exponent. |
+| `--motors` | off | Enable USB haptic-audio playback through the grips as described in the model table. HID rumble and triggers work independently. |
+| `--gain` | `1.5` | Audio playback gain for all three models. Both Apex 6 models accept 0 through 4. |
+| `--crossover` | `250` Hz | Low/high band split for Apex 5 and base Apex 6 rotary grips. |
+| `--gate` | `0.015` | Rotary grips only. Ignore signal below this level. |
+| `--curve` | `0.7` | Rotary grips only. Output shaping exponent. |
 | `--verify` | off | Count looped-back virtual input events. |
 | `--stay-root` | off | Keep root after attach; debugging only. |
 
-The uhid relay accepts the input-side options: `--device`, `--dump`, `--quiet`,
+The Apex 5 uhid relay accepts `--device`, `--dump`, `--quiet`,
 `--no-motion`, `--gyro-scale`, and `--accel-scale`.
 
 ## Haptic audio conversion
@@ -159,19 +121,19 @@ A DualSense USB audio device has four channels:
 | 2 | Left haptic actuator |
 | 3 | Right haptic actuator |
 
-The converter reads channels 2 and 3, sums their content, and splits it by
-frequency. Low-frequency energy drives the larger left ERM motor; high-frequency
-energy drives the smaller right motor. This preserves more of a voice-coil
-waveform's character than a left-to-left channel mapping.
-
 At each 60 Hz motor update, the Apex 5 and base Apex 6 use the newest raw
 48 kHz USB audio buffer. The shared converter averages groups of eight samples
 per haptic channel, then sums the channels and measures low- and high-band
 energy at 6 kHz. The USB relay defaults to a 250 Hz crossover. It gates and
 rescales each band's level, applies gain and shaping, and combines it with HID
-rumble by taking the stronger value for each motor. Apex 5 sends continuous
-motor updates without waiting for a command ACK. Base Apex 6 sends an evdev
+rumble by taking the stronger value for each motor. Low frequencies drive the
+left motor and high frequencies drive the right. Apex 5 sends continuous motor
+updates without waiting for a command ACK. Base Apex 6 sends an evdev
 `FF_RUMBLE` effect.
+
+The Pro preserves left/right separation. Its 350 Hz low-pass filter feeds
+a 1 kHz stereo waveform stream. Each 8 ms packet has an independent sample
+column for each grip. The relay mixes any HID rumble tones into those samples.
 
 Use `tools/ds5-channel-probe` to send a tone with an explicit
 `front-left,front-right,rear-left,rear-right` channel map. Use
@@ -208,11 +170,9 @@ explicitly accepts `--device`.
 
 ## Reconnection behavior and status counters
 
-The virtual DualSense remains attached when the physical pad sleeps or is
-unplugged. `PadLink` retries missing evdev and vendor nodes, re-enables motion,
-and reapplies the most recent trigger effects after reconnect. A selected
-`--device` is resolved again so reconnects do not silently switch to another
-pad.
+Across all three models the virtual pad stays attached while the physical pad
+is away. The relay releases held inputs and looks for the same UUID. The
+[model table](#playback-by-model) gives trigger behavior on return.
 
 The relay writes a per-run log to
 `$XDG_STATE_HOME/flydigi/ds5-relay-<uuid>.log` when the desktop starts it.
@@ -221,19 +181,30 @@ The default state directory is `~/.local/state`. Terminal launches write to stdo
 | Counter | Meaning |
 |---|---|
 | `reports` | Virtual input reports sent to the host. |
-| `evdev` | Physical gamepad events consumed. |
-| `motion` | Physical motion frames consumed. |
-| `out` | DualSense output reports received from the host/game. |
-| `iso_urbs` | Haptic-audio USB requests received. |
+| `evdev` | Physical evdev reads containing input. |
+| `motion` | Motion updates accepted by the relay. |
+| `out` | Host HID output reports, including initialization and stop commands. |
+| `iso_urbs` | USB audio transfers, including digital silence. |
 | `loopback` | Virtual input events read back with `--verify`. |
 | `pad` | `1` while physical input is connected, otherwise `0`. |
-| `drops` | Physical-pad disconnect/reconnect count. |
+| `drops` | Physical-pad disconnections detected. |
 
-`out` increasing shows that software is driving the virtual controller;
-`iso_urbs` increasing shows that audio haptics are arriving. With `--haptics`,
-the relay also reports per-channel RMS, active-window percentage, and peak.
-Peak is lifetime-high for the run, so use RMS and activity to distinguish a
-continuous stream from a single startup click.
+To identify a feedback path, compare changes during the effect. Host traffic
+counts alone cannot identify the application or the vibration source.
+
+- On all three models, add `--haptics` at launch to log RMS and activity for
+  channels 2 and 3. Nonzero RMS shows that the corresponding actuator channel
+  carried signal during that window. Peak is the maximum since launch.
+- On Apex 5, `--motors` logs the rotary levels calculated from USB audio as
+  `motors`.
+- On both Apex 6 models, `rumble_active_reports` counts host reports
+  requesting nonzero HID grip rumble. `nonneutral_trigger_frames` counts
+  waveform writes carrying signal to each trigger.
+- On the Pro, `--haptics` also logs
+  `nonneutral_grip_frames` for each grip after mixing audio and HID rumble.
+  To attribute those writes to audio, check for actuator-channel signal while
+  HID grip rumble is inactive. The [game tests](findings-games.md#dualsense-mode)
+  also record what the operator felt.
 
 The desktop application deliberately leaves an active relay running when the
 window closes. Use the DualSense switch or send a termination signal to stop it.
@@ -252,7 +223,7 @@ window closes. Use the DualSense switch or send a termination signal to stop it.
 
 ## Descriptor maintenance and tests
 
-The virtual device serves captured DualSense descriptors and feature reports
+The USB/IP virtual device serves captured DualSense descriptors and feature reports
 from `flydigi/ds5_usb.py`. Implemented feature reports are `0x05`, `0x09`,
 `0x0B`, and `0x20`; the captured data contains no `0x0C` report.
 

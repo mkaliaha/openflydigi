@@ -99,17 +99,11 @@ Kirigami.ScrollablePage {
             ModelSwitch {
                 objectName: "dsMotorsToggle"
                 text: "Reproduce haptic audio on the pad's motors"
-                // The thing nothing else does. A DualSense has no rumble
-                // motors -- its voice coils do both jobs -- and the richer PS5
-                // haptics arrive as audio, not as motor values. This splits
-                // that signal by frequency: low band to the big motor, high
-                // band to the small one.
                 description: App.dsmode.native
-                             ? "Play stereo haptics on linear grips or convert them to rumble on rotary grips."
-                             : "Games that write PS5 haptics send waveforms to "
-                             + "the controller's audio device rather than motor "
-                             + "values. Those are split by frequency and played "
-                             + "on the pad's two motors."
+                             ? "Apex 6 converts haptic audio to low/high-band rumble. "
+                               + "Apex 6 Pro plays separate left and right grip waveforms."
+                             : "The relay splits haptic audio into low and high frequencies "
+                               + "for the two rotary grip motors."
                 value: App.dsmode.motors
                 // Read once at startup, so changing it mid-session would say
                 // something the running relay is not doing.
@@ -165,36 +159,25 @@ Kirigami.ScrollablePage {
                                   + (App.dsmode.padDrops === 1
                                      ? " disconnection." : " disconnections.")
                                 : "")
-                             : "Press a button on it. The virtual DualSense "
-                               + "stays attached meanwhile, so the game keeps "
-                               + "its controller — and its haptics."
+                             : (App.dsmode.native
+                                ? "The virtual pad stays attached. On reconnect, Apex 6 waits for new game feedback."
+                                : "The virtual pad stays attached. On reconnect, the relay reapplies saved effects on pads with force triggers.")
             }
 
             FormCard.FormDelegateSeparator {}
 
             FormCard.FormTextDelegate {
                 objectName: "dsGameRow"
-                // The one number that answers "has the game actually taken
-                // it": output reports only arrive from something driving the
-                // pad. Zero with a game running means the game bound to the
-                // Apex 5 instead, which is what the launch option below fixes.
-                text: "A game is driving it"
-                description: App.dsmode.outputReports > 0
-                             ? App.dsmode.outputReports + " output reports received"
-                             : "No output reports yet — a game that has bound "
-                               + "to this pad sends them."
+                text: "Host HID output"
+                description: App.dsmode.outputReports + " output reports received"
             }
 
             FormCard.FormDelegateSeparator {}
 
             FormCard.FormTextDelegate {
                 objectName: "dsHapticRow"
-                text: "Haptic audio arriving"
-                description: App.dsmode.hapticUrbs > 0
-                             ? App.dsmode.hapticUrbs + " isochronous transfers"
-                             : "None yet — only games using the PS5 haptic path "
-                               + "write it, and it needs this pad rather than a "
-                               + "uhid one."
+                text: "USB audio transfers"
+                description: App.dsmode.hapticUrbs + " transfers received, including silence"
             }
         }
 
@@ -238,16 +221,8 @@ Kirigami.ScrollablePage {
             FormCard.FormTextDelegate {
                 objectName: "dsRestartNote"
                 text: "Turn this on before starting the game"
-                // Observed: a game opens its stream to the controller's audio
-                // device once, at launch. Switching DualSense mode on while it
-                // is already running gives it a pad it will use, and an audio
-                // endpoint it will never look for again -- so triggers work
-                // and haptics stay silent, which looks like a broken feature
-                // rather than a missed handshake.
-                description: "Games bind to the DualSense's speakers when they "
-                             + "launch. Switching this on mid-game leaves "
-                             + "haptic audio silent until the game is "
-                             + "restarted."
+                description: "Some games open the controller audio device only at launch. "
+                             + "If grip audio is silent after attaching the relay, the game may need to be restarted."
             }
 
             FormCard.FormDelegateSeparator {}
@@ -255,9 +230,8 @@ Kirigami.ScrollablePage {
             FormCard.FormTextDelegate {
                 objectName: "dsSteamInputNote"
                 text: "Turn Steam Input off for the game"
-                description: "It masks the pad as an Xbox controller, which "
-                             + "breaks DualSense semantics and the four-channel "
-                             + "audio the haptics arrive on."
+                description: "Steam Input can present an Xbox controller to the game. "
+                             + "Disable it for native DualSense feedback."
             }
         }
 

@@ -25,7 +25,7 @@ Detailed evidence lives in [PROTOCOL.md](PROTOCOL.md) and
 |---|---|---|
 | Flydigi Apex 5 | Hardware-validated | Reference controller. Profiles, mappings, macros, sticks, gyro-to-stick, vibration, adaptive triggers, lighting, settings, display, game routes, and virtual-DualSense relays are implemented. |
 | Flydigi Vader 5 Pro | Experimental and partial | Identity, capability gating, profiles, mappings, sticks, gyro, vibration, lighting, settings, v3.2 macro-store handling, and a derived factory profile are implemented. No Vader 5 hardware has been tested. |
-| Flydigi Apex 6 / Apex 6 Pro | Experimental, with selected Pro hardware checks | GPA6 identity and snapshots, global settings, simple remapping, timing fields, lighting and profile selection/save verified on Pro firmware 9.0.6.8. Stick/trigger response editing has independent codec, fake-pad, hardware write/read-back and guided physical-input coverage. Native vibration and scene settings have storage and selected physical acceptance. Macro editing has independent codec, fake-pad, hardware storage and selected guided playback checks. Deathloop exercised Pro grip audio and adaptive trigger waveforms. The Pro also passed three-axis and in-game gyro checks. Native-engine fixtures cover game-trigger conversion, grip setup, stop and fresh motor-RAM replay. Exact live-mode restoration remains unverified. The desktop settings, profile, button/Shift, analog, macro, feedback, gyro and lighting editors have fake-controller coverage. Profile backup/library and screen uploads are CLI-only. The desktop can enable the experimental USB relay per pad. See [findings](docs/findings-apex6.md). |
+| Flydigi Apex 6 / Apex 6 Pro | Experimental, with selected Pro hardware checks | GPA6 identity and snapshots, global settings, simple remapping, timing fields, lighting and profile selection/save verified on Pro firmware 9.0.6.8. Stick/trigger response editing has independent codec, fake-pad, hardware write/read-back and guided physical-input coverage. Native vibration and scene settings have storage and selected physical acceptance. Macro editing has independent codec, fake-pad, hardware storage and selected guided playback checks. The Pro passed in-game grip audio, trigger waveform and gyro checks. Native-engine fixtures cover game-trigger conversion, grip setup, stop and fresh motor-RAM replay. Exact live-mode restoration remains unverified. The desktop settings, profile, button/Shift, analog, macro, feedback, gyro and lighting editors have fake-controller coverage. Profile backup/library and screen uploads are CLI-only. The desktop can enable the experimental USB relay per pad. See [findings](docs/findings-apex6.md). |
 | Flydigi CD2 dock | Hardware-validated with one noted gap | Device identity, four settings, generated lighting, and picture/GIF sampling are hardware-validated. Nickname read/write is implemented, but nickname writing is not hardware-verified. |
 | Other Flydigi hardware | Unsupported | It may be discovered by the shared transport. Normal configuration commands refuse unsupported models; explicitly ungated developer bench tools are outside that guarantee. |
 
@@ -252,24 +252,12 @@ Route availability and counts may change when it is refreshed.
 | Virtual DualSense over USB/IP | DS5 USB device, effect translation, and haptic audio | Game-validated in Deathloop |
 | Third-party game mods | Game-side mod sends DSX packets | Interoperates through the DSX listener; mods are not shipped or supported |
 
-The two DualSense implementations are system-level relays, not per-game
-preferences. The USB/IP path supersedes uhid where `vhci-hcd` is available
-because it also exposes the audio endpoint used for PS5 haptics.
-
-The experimental Apex 6 USB/IP relay is enabled per pad in the desktop or with
-`--experimental-apex6 --device uid:YOUR_UUID`. Both variants translate DualSense
-trigger reports into waveforms gated by physical travel. A Pro hardware test
-confirmed the left and right trigger selectors. The base model uses the Apex 5
-audio-to-rumble conversion and tuning controls for its evdev rotary grips.
-Deathloop's four-channel audio reached both Pro grips in gameplay and the
-operator felt the effects. Deathloop's weapon, vibration and aiming effects
-also reached the Pro's triggers. A gameplay capture showed 15 physical and
-15 virtual R2 releases with occasional double shots reported by the operator.
-The USB/IP relay forwards native vendor gyro and accelerometer reports. All
-three gyro axes and in-game motion were verified on Pro firmware `9.0.6.8`.
-Game-driven HID grip rumble on the Pro, physical base-model playback and
-uhid support remain open.
-[Apex 6 relay](docs/findings-apex6.md#implemented-usb-dualsense-integration)
+DualSense emulation is enabled per physical controller. Apex 5 supports USB/IP
+and a HID-only uhid fallback. The base Apex 6 and Apex 6 Pro support USB/IP.
+On Pro firmware `9.0.6.8`, hardware checks covered left/right trigger routing,
+in-game trigger waveforms, stereo grip audio, all three gyro axes and in-game
+gyro. Game-driven HID grip rumble on the Pro and physical playback on the base
+model remain unverified. [Game results by model](docs/findings-games.md#dualsense-mode) · [Apex 6 hardware findings](docs/findings-apex6.md#implemented-usb-dualsense-integration)
 
 ## Known limitations
 
@@ -282,9 +270,9 @@ uhid support remain open.
 | Vader macros | Commands and layout are transcribed but unverified | The app displays an experimental warning on v3.2 profiles. |
 | Vader CLI backup | Raw profile backup omits the separate macro store | Use the desktop packed backup for complete v3.2 data. |
 | Trigger motors | Stored configuration exists without a UI or live test | Build and validate a Vader-only editor before calling the feature supported. |
-| DualSense enumeration | Games see both the physical pad and virtual DualSense | On the validated Apex path, add both SDL ignore variables from README. |
+| DualSense enumeration | Games see both the physical pad and virtual DualSense | Use the README's Steam launch options for the physical model. Apex 5 lists `2501`. Apex 6 and Pro list `2501` and `2502`. |
 | DualSense startup | Games usually open the controller audio stream once | Start DualSense mode before starting the game. |
-| Steam Input | It masks the physical pad as an Xbox controller | Disable it for games using either virtual-DualSense relay. |
+| Steam Input | It can present an Xbox controller to the game. | Disable Steam Input for titles using native DualSense feedback. |
 | Physical-pad sleep | The Apex 5 leaves the USB bus entirely | Session relays and the daemon re-resolve nodes. Short commands may report no device until a button wakes it. |
 | Apex 5 profile edits | Working-memory changes are discarded on sleep, profile change, or power loss | Use `--save` or **Apply and save** to keep an edit. |
 | Apex 6 profile edits | An applied mapping survived a slot change and controller/receiver restart on Pro firmware 9.0.6.8 without explicit Save | To undo a trial, reapply the original values or restore a profile package to the original active slot. |

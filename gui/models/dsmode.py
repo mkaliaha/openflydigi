@@ -143,12 +143,12 @@ class DsModeModel(QObject):
 
     @Property(int, notify=statsChanged)
     def outputReports(self):
-        """Output reports from the game -- proof it bound to the virtual pad."""
+        """HID output reports received from the host."""
         return self._stats.get("out", 0)
 
     @Property(int, notify=statsChanged)
     def hapticUrbs(self):
-        """Isochronous URBs -- proof a game is writing haptic audio to it."""
+        """USB audio transfers received, including silence."""
         return self._stats.get("iso_urbs", 0)
 
     @Property(int, notify=statsChanged)

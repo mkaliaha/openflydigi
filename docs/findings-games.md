@@ -1,18 +1,12 @@
 # Game detection and adaptive-trigger routes
 
-Reference for game detection, automatic route selection, controller targeting,
-integration status, and validation evidence. Counts were verified against the
-local game-list snapshot on 2026-08-23. The game runs and adaptive-trigger
-routes below cover Apex 5. The experimental Apex 6 USB DualSense relay renders
-trigger effects as waveforms at the requested travel positions. Game rumble
-and haptic audio go to the grips. In Deathloop, the operator felt the game's
-stereo haptic audio on the Pro's grips. A later gameplay run verified the
-trigger waveform path and normal R2 release during all 15 recorded taps.
-[Apex 6 relay](findings-apex6.md#implemented-usb-dualsense-integration)
+The daemon route inventory covers the Apex 5 game list. DualSense emulation
+is a separate route available to compatible games on Apex 5, Apex 6 and
+Apex 6 Pro. [Results by model](#dualsense-mode)
 
 ## Route inventory
 
-The verified snapshot contains 94 games:
+The Apex 5 game-list snapshot checked on August 23, 2026 contains 94 games.
 
 | Route | Games | Mechanism |
 |---|---:|---|
@@ -33,6 +27,19 @@ archives, so counts and route availability may change with a later snapshot.
 In this snapshot, only Fallout 4 exposes more than one daemon route: its bespoke
 mod and a vibration preset. A stored route that is no longer offered by a
 refreshed game list is ignored.
+
+### Apex 6 xHaptics catalog
+
+On November 30, 2026 the Flydigi production catalog returned 81 games for
+both requested versions, 5.0.1.4 and 5.0.2.12. Only Phantom Blade Zero
+carried `isNative=1`. Its entry had no downloadable profile or weapon
+packets. The three Forza Horizon titles carried `isRacingTelemetry=1`.
+The Helldivers 2 and Cyberpunk 2077 entries pointed to real-time audio
+packages. All 81 entries had `isMod=0`, and Deathloop was absent.
+The Helldivers 2 package matched the published SHA-256. Its default trigger
+profile detects gunfire transients in the audio and maps audio envelopes
+to motor frequencies.
+[Versioned Flydigi catalog](https://api.flydigi.com/pc/adapter_trigger/list?version=5.0.2.12) · [Helldivers 2 package](https://api-web.cdn.flydigi.com/realtime-audio/3216/e4942364c6d740948cf6e22ecdec77cdbec0d5f09d451d329934ffde909bf9b4/helldivers2_3216_2026092002.zip)
 
 ## Automatic daemon
 
@@ -209,27 +216,22 @@ helper subject to the restart policy above.
 
 ## DualSense mode
 
-Enable DualSense mode before starting a compatible game:
+Enable the relay before starting the game and disable Steam Input for native
+DualSense support. Apex 5 supports USB/IP and a HID-only uhid fallback. Both
+Apex 6 models use USB/IP. The README has the manual commands and Steam launch
+options for [Apex 5](../README.md#apex-5-virtual-dualsense) and
+[Apex 6 / Apex 6 Pro](../README.md#apex-6-and-apex-6-pro-virtual-dualsense).
 
-```bash
-sudo tools/flydigi-ds5-usbip --haptics --motors [--device SELECTOR]
-```
+| Physical pad | Game and route | What was verified |
+|---|---|---|
+| Apex 5 | Deathloop, virtual DualSense | Native force-trigger playback. The USB/IP relay also played the game's grip audio. |
+| Apex 5 | Death Stranding 2, Flydigi vibration bind | The pad used game rumble to drive its adaptive triggers through command 82. |
+| Apex 6 Pro, firmware `9.0.6.8` | Deathloop, virtual USB DualSense | The operator felt grip audio. The game sent feedback, weapon and vibration trigger blocks. The Pro received right-trigger waveform packets, and every recorded physical R2 release reached the virtual pad. The operator reported occasional double shots. |
+| Apex 6 Pro, firmware `9.0.6.8` | Death Stranding 2, virtual USB DualSense | The operator felt vibration. Both USB actuator channels carried audio. The relay wrote 945 left and 968 right grip frames with signal during the observation. The active HID grip-rumble count stayed at zero. |
 
-Use `tools/flydigi-ds5 [--device SELECTOR]` only as the uhid fallback when
-USB/IP is unavailable. Steam Input must be disabled for native DualSense
-semantics. To keep SDL games from binding the physical Flydigi pad as a second
-controller, set both SDL variables:
-
-```text
-SDL_GAMECONTROLLER_IGNORE_DEVICES=0x37d7/0x2501
-SDL_JOYSTICK_IGNORE_DEVICES=0x37d7/0x2501
-```
-
-The virtual device provides adaptive triggers, rumble, gyro, battery reporting,
-and touchpad click mapped to SELECT. USB/IP also exposes the audio interfaces
-needed for haptic audio; uhid cannot. The Apex has no touch surface, so touch
-position and gestures have no source. See
-[DualSense relay](findings-haptics.md).
+The base Apex 6 rotary-grip path has automated coverage and still needs a
+physical game test. Game-driven HID grip rumble on the Pro also awaits
+verification. [Deathloop trigger capture](findings-apex6.md#deathloop-trigger-waveform-capture) · [Reading the relay counters](findings-haptics.md#reconnection-behavior-and-status-counters)
 
 ## Integration status
 
@@ -239,7 +241,7 @@ position and gestures have no source. See
 | Forza telemetry | 311-byte and 324-byte Data Out formats supported; four game entries use the same rule set. | Enable Data Out to `127.0.0.1:5300`. Other lengths require `--accept LEN:OFFSET`. |
 | XGameMonitor | Dark Souls: Remastered is the validated configuration, using its downloaded config and Wine module base. | Requires `kernel.yama.ptrace_scope=0` or `CAP_SYS_PTRACE`; pointer chains are build-specific. |
 | DSX listener | Accepts DSX-compatible local JSON commands. | Listener and external game mod are required; see [third-party mods](third-party-mods.md). |
-| DualSense relay | Provides input, triggers, rumble, gyro, battery, and USB/IP haptic audio. | Relay must exist before the game starts; Steam Input must be off. |
+| DualSense relay | Supports compatible games independently of the daemon catalog. See [game results by model](#dualsense-mode). | Start before the game and disable Steam Input for native DualSense support. |
 
 ### Monitor bring-up
 
