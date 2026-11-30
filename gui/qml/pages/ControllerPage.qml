@@ -55,7 +55,8 @@ Kirigami.ScrollablePage {
             FormCard.FormTextDelegate {
                 objectName: "batteryRow"
                 text: "Battery"
-                description: App.device.charging
+                description: !App.padReady ? "Unavailable"
+                             : App.device.charging
                              ? "Charging"
                              : App.device.battery + " of " + App.device.batterySteps
             }
@@ -98,6 +99,7 @@ Kirigami.ScrollablePage {
                     objectName: "profileSlot" + slotRow.index
                     width: parent ? parent.width : implicitWidth
                     checked: slotRow.isCurrent
+                    enabled: App.padReady
                     onClicked: App.profile.select(slotRow.index)
 
                     contentItem: ColumnLayout {
@@ -210,7 +212,7 @@ Kirigami.ScrollablePage {
                                + "can read those back — only a Switch shows "
                                + "the result."
                 icon.name: "edit-copy"
-                enabled: App.profile.loaded
+                enabled: App.padReady && App.profile.loaded
                 onClicked: App.profile.copyToSwitch()
             }
 
@@ -238,7 +240,7 @@ Kirigami.ScrollablePage {
                 description: "Every mapping, the sticks, the triggers, the "
                              + "macros — and the name. Not the lighting."
                 icon.name: "edit-undo"
-                enabled: App.profile.loaded
+                enabled: App.padReady && App.profile.loaded
                 onClicked: resetDialog.open()
             }
 
@@ -279,7 +281,7 @@ Kirigami.ScrollablePage {
                 description: "The pad's own reset. It cannot be aimed at one "
                              + "profile — every slot goes back, names included."
                 icon.name: "edit-clear-all"
-                enabled: App.device.connected
+                enabled: App.padReady
                 onClicked: resetAllDialog.open()
             }
         }
@@ -314,6 +316,7 @@ Kirigami.ScrollablePage {
 
             ModelSwitch {
                 objectName: "thirdPartyToggle"
+                enabled: App.padReady
                 text: "Let other software take the pad over"
                 // Deliberately not sold as a preference. It is a handover: the
                 // pad hands itself to whoever asks, and Steam's native Flydigi
@@ -366,6 +369,7 @@ Kirigami.ScrollablePage {
         customFooterActions: [
             Kirigami.Action {
                 text: "Restore to factory"
+                enabled: App.padReady
                 icon.name: "edit-undo"
                 onTriggered: {
                     App.profile.resetToFactory();
@@ -391,6 +395,7 @@ Kirigami.ScrollablePage {
         customFooterActions: [
             Kirigami.Action {
                 text: "Restore all four"
+                enabled: App.padReady
                 icon.name: "edit-clear-all"
                 onTriggered: {
                     App.profile.resetAllProfiles();

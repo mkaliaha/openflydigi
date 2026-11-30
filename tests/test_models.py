@@ -2300,17 +2300,50 @@ def test_a_pad_that_goes_away_is_not_forgotten():
     model.devicesReceived([pad_entry(2, "Desk"), pad_entry(4, "Couch")])
     model.select(1)
     chosen = model.pad
+    targets = []
+    model.padSelected.connect(targets.append)
 
     model.devicesReceived([pad_entry(2, "Desk")])
     check("the selection is kept", model.pad == chosen, model.pad)
     check("while the list shows what is there", model.count == 1)
-    check("and something is shown rather than nothing",
-          model.currentIndex == 0, str(model.currentIndex))
+    check("the other pad is not marked selected", model.currentIndex == -1)
+    check("the missing pad has no active editor capabilities",
+          model.currentCode == "" and model.capabilities == {})
+    check("the worker is asked to release the missing pad", targets == [""])
 
     model.devicesReceived([pad_entry(2, "Desk"), pad_entry(4, "Couch")])
     check("and it is selected again when it returns",
           model.currentIndex == 1 and model.currentLabel == "Couch",
           f"{model.currentIndex} {model.currentLabel}")
+    check("the worker is asked to reopen its UUID", targets == ["", chosen])
+
+
+def test_saved_pad_selector_must_resolve_to_one_identified_pad():
+    _, settings = devices_model()
+    settings.set_primary_pad("name:Desk")
+    model = models.DevicesModel(settings=settings)
+    targets = []
+    model.padSelected.connect(targets.append)
+    first, second = pad_entry(2, "Desk"), pad_entry(4, "Desk")
+    dock = dock_entry(6, "Desk")
+    model.devicesReceived([first, second, dock])
+    check("an ambiguous saved nickname leaves the worker unbound",
+          targets == [] and model.currentIndex == -1)
+    model.devicesReceived([dict(first, uid=None), dock])
+    check("a pad without a UUID cannot be opened by nickname", targets == [])
+    model.devicesReceived([first, dock])
+    uid = "uid:" + first["uid"]
+    check("the restored pad is opened by its UUID even with a same-name dock",
+          model.currentIndex == 0 and model.pad == uid and targets == [uid])
+    check("restoring the GUI selection leaves the daemon preference alone",
+          settings.primary_pad() == "name:Desk")
+    model.select(1)
+    model.devicesReceived([dock, first])
+    check("moving the dock keeps its pages open and its pad available",
+          model.currentIsDock and model.currentIndex == 0 and targets == [uid])
+    model.devicesReceived([dict(second, uid=first["uid"] + "abcdef"), dock])
+    check("a longer UUID sharing the selected pad's prefix cannot replace it",
+          model.currentIsDock and model.currentCode == "" and targets == [uid, ""])
 
 
 def test_an_empty_bus_still_shows_the_pad_pages():
@@ -4273,6 +4306,7 @@ def main():
                  test_a_dock_nobody_picked_is_still_read,
                  test_the_selection_survives_a_pad_moving_to_another_node,
                  test_a_pad_that_goes_away_is_not_forgotten,
+                 test_saved_pad_selector_must_resolve_to_one_identified_pad,
                  test_an_empty_bus_still_shows_the_pad_pages,
                  test_a_dock_switch_moves_at_once_and_asks_the_worker,
                  test_a_reply_for_a_dock_nobody_is_looking_at_is_dropped,

@@ -817,6 +817,12 @@ class ScreenModel(QObject):
 
     # -- replies from the worker -------------------------------------------
 
+    def clearStatus(self):
+        """Discard the previous pad's read-back, retaining the prepared image."""
+        self._connection = ""
+        self._always_on = self._status_bar = self._supported = self._loaded = False
+        self._notify()
+
     @Slot(dict)
     def infoReceived(self, info):
         """The same command-1 reply the header lives off, for `connect_type`.

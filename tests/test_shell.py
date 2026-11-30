@@ -17,10 +17,13 @@ tests/qml/, inside a window QtQuickTest shows and activates.
 
     python3 tests/test_shell.py
 """
+from contextlib import contextmanager
+from functools import partial
 import json
 import os
 import sys
 import tempfile
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -57,6 +60,7 @@ except ImportError:
     print("PySide6 not installed -- skipping shell tests")
     sys.exit(0)
 
+from flydigi import mock, prefs
 from gui import app as gui_app
 from gui import main as gui_main
 from tests.qml_harness import TestPad
@@ -106,8 +110,25 @@ def pump(qt_app, rounds=60):
         qt_app.processEvents()
 
 
-def load_shell(qt_app, pad, controller=None):
-    """Bring the window up against `pad`, the way main.py brings it up.
+@contextmanager
+def isolated_pad_bus(*codes):
+    with tempfile.TemporaryDirectory() as directory:
+        bus = os.path.join(directory, "bus.json")
+        with open(bus, "w") as fh:
+            json.dump({"hide_real": True, "devices": [dict(kind="pad", code=code)
+                                                      for code in codes]}, fh)
+        # Prefs' default file is captured when the module is imported.
+        local_prefs = partial(prefs.Prefs, os.path.join(directory, "games.json"))
+        with patch.dict(os.environ, {mock.ENV: bus}), patch.object(prefs, "Prefs", local_prefs):
+            mock.reset()
+            try:
+                yield
+            finally:
+                mock.reset()
+
+
+def load_shell(qt_app, pad=None, controller=None):
+    """Bring the window up with the mock bus or a specialized fixture pad.
 
     `controller` stands in for the bus rather than for the pad: pass one that
     raises `DeviceNotFound` on demand and the pad can be taken away and put
@@ -119,19 +140,18 @@ def load_shell(qt_app, pad, controller=None):
 
     app_object = gui_main.app_singleton(engine)
     STARTED.append(app_object)
-    app_object.start(False)
-    worker = app_object.thread.worker
-    worker._drop()
-    # Both: the callable so a reconnect after `_drop` finds the fake again
-    # rather than opening real hardware, and `_ctrl` so the shutdown path really
-    # does call close() on it -- which is the thing worth testing about shutdown.
-    worker._controller = controller or (lambda: pad)
-    worker._ctrl = pad
-    # What the window's `App.start()` does, now that the fake is in place.
-    # Nothing else reads the pad at startup: the poll asks how it is doing and
-    # the answer pulls the rest in, so a test that skipped this would be testing
-    # an app that never looked at its pad.
-    app_object.beginPolling()
+    if pad is not None:
+        app_object.start(False)
+        worker = app_object.thread.worker
+
+        def open_fixture():
+            # Record the handle when opened after selection. Closing the app
+            # then exercises the worker's ordinary handle cleanup.
+            worker._ctrl = controller() if controller else pad
+            return worker._ctrl
+
+        worker._controller = open_fixture
+        app_object.beginPolling()
 
     engine.load(QUrl.fromLocalFile(os.path.join(gui_main.QML_DIR, "Main.qml")))
     roots = engine.rootObjects()
@@ -512,33 +532,17 @@ def test_a_changed_macro_is_applied_and_a_remap_is_not(qt_app):
 
 
 def test_a_vader_is_refused_before_anything_is_written(qt_app):
-    """The guard, exercised through the worker rather than the library.
+    """An explicitly selected Vader 4 is identified before any writer runs."""
+    from flydigi import registry
+    from gui.worker import DeviceWorker
 
-    Every Flydigi pad opens the same way -- one vendor id, one report descriptor
-    -- so this is the only thing that stops the app streaming an Apex 5 profile
-    into a Vader 4 Pro. The other cases here replace `_controller` wholesale and
-    so never reach it; this one lets the worker open a device for real, with
-    `device.Controller` standing in for the bus.
-    """
-    from gui import worker as gui_worker
-
-    pad = TestPad(device_type=85)                    # a Vader 4
-    app_object, engine, window = load_shell(qt_app, TestPad())
-    worker = app_object.thread.worker
-    # Undo the harness's shortcut so the guard is actually reached.
-    del worker._controller
-    worker._ctrl = None
-    real_controller = gui_worker.device.Controller
-    gui_worker.device.Controller = lambda *a, **k: pad
-
-    failures = []
-    # Direct, not the default queued connection: the worker lives on another
-    # thread, so a queued `failed` would sit in its event queue and never reach
-    # this assertion. `_attempt` is being called on this thread anyway.
-    from PySide6.QtCore import Qt
-    worker.failed.connect(failures.append, Qt.DirectConnection)
-    try:
-        result = worker._attempt(lambda ctrl: "written", "writing something")
+    with isolated_pad_bus(85):
+        worker = DeviceWorker()
+        worker.select_pad("uid:" + mock.instance("mock:pad0").uid)
+        failures = []
+        worker.failed.connect(failures.append)
+        with patch.object(registry, "open_pad", wraps=registry.open_pad) as opened:
+            result = worker._attempt(lambda ctrl: "written", "writing something")
         check("the write never ran", result is None, str(result))
         check("and it was reported", failures, str(failures))
         check("naming the pad that answered",
@@ -547,10 +551,8 @@ def test_a_vader_is_refused_before_anything_is_written(qt_app):
               failures and "Apex 5" in failures[0], str(failures))
         # A refusal is not a stale handle: retrying would ask the same device
         # the same question, so it must be reported on the first attempt.
-        check("without a second attempt", len(failures) == 1, str(failures))
-    finally:
-        gui_worker.device.Controller = real_controller
-    app_object.shutdown()
+        check("without a second attempt", opened.call_count == 1 and len(failures) == 1,
+              str(failures))
 
 
 def hotplug(qt_app, pad, absent, search_ms=50, info_ms=None):
@@ -796,19 +798,11 @@ def test_leaving_a_section_destroys_its_page(qt_app):
 
 
 def test_apex6_pages_and_switching_back_to_apex5(qt_app):
-    from unittest.mock import patch
-    from flydigi import registry
-    from flydigi.mock.apex6 import FakeApex6
-    native = FakeApex6()
-    native.change_profile(2)
-    legacy = TestPad()
-    active = [native]
-    native_entry = registry.probe_pad(native, registry.blank(native.path, "pad"), deep=True)
-    legacy_entry = dict(registry.blank("mock:legacy", "pad"), code="k5", model="Apex 5",
-                        uid="1234567890abcdef1234567890", supported=True)
-    with patch.object(registry, "list_devices", return_value=[native_entry, legacy_entry]):
-        app, engine, window = load_shell(qt_app, native, controller=lambda: active[0])
-        app._devices_timer.stop()
+    with isolated_pad_bus("k6", "k5"):
+        native = mock.instance("mock:pad0")
+        legacy = mock.instance("mock:pad1")
+        native.change_profile(2)
+        app, engine, window = load_shell(qt_app)
         pump(qt_app)
         check("native startup reads the current slot", app.profile.cfgId == native.slot == 2)
         check("native startup loads settings and lighting", app.settings.loaded and app.lighting.loaded)
@@ -819,18 +813,18 @@ def test_apex6_pages_and_switching_back_to_apex5(qt_app):
             pump(qt_app, rounds=5)
             check(f"native {name} page opens", window.property("openPageTitle") == name)
         app.lighting.effect = 2
-        active[0] = legacy
         app.devices.select(1)
         pump(qt_app)
-        check("Apex 5 model returns after switching", not app.profile.apex6 and app.profile.loaded)
+        check("Apex 5 model returns after switching", app.thread.worker._ctrl is legacy
+              and not app.profile.apex6 and app.profile.loaded)
         check("Apex 5 lighting replaces native edits", not app.lighting.apex6 and not app.lighting.dirty)
         check("Apex 5 sidebar returns", window.property("drawerSections").toVariant() == SECTIONS)
         window.openSection(ALL_SECTIONS.index("Buttons"))
-        active[0] = native
         app.devices.select(0)
         pump(qt_app)
         check("switching to native keeps the shared Buttons page", window.property("openPageTitle") == "Buttons")
-        check("native profile loads again", app.profile.apex6 and app.profile.loaded)
+        check("native profile loads again", app.thread.worker._ctrl is native
+              and app.profile.apex6 and app.profile.loaded)
         app.shutdown()
 
 

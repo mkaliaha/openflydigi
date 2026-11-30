@@ -58,10 +58,10 @@ class LightingConfig:
 
 class Backend:
     """Worker-side adapter bound to a full UUID for the life of the handle."""
-    def __init__(self, worker, ctrl):
+    def __init__(self, worker, ctrl, verified_uid=None):
         self.worker, self.ctrl = worker, ctrl
         self.protocol = gpa6.Protocol(ctrl)
-        self.uid = self.protocol.uid()
+        self.uid = verified_uid or self.protocol.uid()
 
     def _check(self, uid=None, slot=None):
         if (uid is not None and uid != self.uid) or self.protocol.uid() != self.uid:

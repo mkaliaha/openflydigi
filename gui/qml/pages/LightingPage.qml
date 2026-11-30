@@ -26,6 +26,7 @@ Kirigami.ScrollablePage {
 
     footer: Controls.ToolBar {
         position: Controls.ToolBar.Footer
+        enabled: App.padReady
 
         contentItem: RowLayout {
             spacing: Kirigami.Units.largeSpacing

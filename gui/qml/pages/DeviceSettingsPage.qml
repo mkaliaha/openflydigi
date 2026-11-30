@@ -25,6 +25,7 @@ Kirigami.ScrollablePage {
     id: page
     objectName: "deviceSettingsPage"
     title: "Device"
+    readonly property bool settingsReady: App.padReady && App.settings.loaded
 
     // Nothing else asks for this block on a schedule, so the page asks once
     // when it is first built. It is one exchange, and `App.reload()` refreshes
@@ -38,19 +39,19 @@ Kirigami.ScrollablePage {
             objectName: "settingsUnread"
             Layout.fillWidth: true
             Layout.margins: Kirigami.Units.largeSpacing
-            visible: !App.settings.loaded
+            visible: !page.settingsReady
             type: Kirigami.MessageType.Information
-            text: "Reading the controller's settings… If this stays up, press a "
-                  + "button on the pad — it leaves the USB bus entirely when it sleeps."
+            text: App.padReady ? "Reading the controller's settings…"
+                               : "Waiting for the selected controller. Press a button on the pad to wake it."
         }
 
         FormCard.FormHeader {
             title: "On the pad"
-            visible: App.settings.loaded
+            visible: page.settingsReady
         }
 
         FormCard.FormCard {
-            visible: App.settings.loaded
+            visible: page.settingsReady
 
             ModelSwitch {
                 objectName: "quickSwitchToggle"
@@ -72,6 +73,7 @@ Kirigami.ScrollablePage {
                 id: sleepSpin
 
                 objectName: "sleepMinutes"
+                enabled: page.settingsReady
                 label: "Sleep after (minutes)"
                 from: 0
                 to: App.settings.sleepMax
@@ -87,7 +89,8 @@ Kirigami.ScrollablePage {
                 // read-back would land as another `valueChanged` and write
                 // straight back. The delegate exposes no `valueModified`, so
                 // the timer is what stands in for one.
-                onValueChanged: sleepSettle.restart()
+                onValueChanged: if (enabled) sleepSettle.restart()
+                onEnabledChanged: if (!enabled) sleepSettle.stop()
 
                 Timer {
                     id: sleepSettle
@@ -95,7 +98,7 @@ Kirigami.ScrollablePage {
                     // The guard is what stops the loop: a change that came from
                     // the pad already matches the model, and writing it again
                     // would be an echo rather than an edit.
-                    onTriggered: if (sleepSpin.value !== App.settings.sleepMinutes)
+                    onTriggered: if (sleepSpin.enabled && sleepSpin.value !== App.settings.sleepMinutes)
                                      App.settings.sleepMinutes = sleepSpin.value
                 }
             }
@@ -113,11 +116,11 @@ Kirigami.ScrollablePage {
 
         FormCard.FormHeader {
             title: "Sticks"
-            visible: App.settings.loaded
+            visible: page.settingsReady
         }
 
         FormCard.FormCard {
-            visible: App.settings.loaded
+            visible: page.settingsReady
 
             ModelSwitch {
                 objectName: "stickDebounceToggle"
@@ -192,11 +195,11 @@ Kirigami.ScrollablePage {
 
         FormCard.FormHeader {
             title: App.settings.apex6 ? "Input" : "Reported"
-            visible: App.settings.loaded
+            visible: page.settingsReady
         }
 
         FormCard.FormCard {
-            visible: App.settings.loaded
+            visible: page.settingsReady
 
             FormCard.FormTextDelegate {
                 objectName: "reportRateRow"
@@ -259,7 +262,7 @@ Kirigami.ScrollablePage {
         }
 
         FormCard.FormCard {
-            visible: App.settings.loaded && !App.settings.apex6
+            visible: page.settingsReady && !App.settings.apex6
 
             FormCard.FormTextDelegate {
                 objectName: "screenSettingsPointer"

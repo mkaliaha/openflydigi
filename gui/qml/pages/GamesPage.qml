@@ -107,7 +107,7 @@ Kirigami.ScrollablePage {
                 objectName: "applyPresetButton"
                 text: "Load preset onto pad"
                 icon.name: "document-import"
-                enabled: page.selectedRow >= 0 && App.games.canApplyAt(page.selectedRow)
+                enabled: App.padReady && page.selectedRow >= 0 && App.games.canApplyAt(page.selectedRow)
                 onClicked: App.applyGamePreset(page.selectedRow)
             }
         }

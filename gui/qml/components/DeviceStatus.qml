@@ -29,6 +29,7 @@ ColumnLayout {
 
     readonly property bool showingDock: App.devices.currentIsDock
     readonly property bool canChoose: App.devices.count > 1
+        || (App.devices.count === 1 && App.devices.currentIndex < 0)
 
     Controls.ItemDelegate {
         id: picker
@@ -63,7 +64,7 @@ ColumnLayout {
                 implicitWidth: Kirigami.Units.iconSizes.medium
                 implicitHeight: Kirigami.Units.iconSizes.medium
                 opacity: (root.showingDock ? App.dock.present
-                                           : App.device.connected) ? 1 : 0.5
+                                           : App.padReady) ? 1 : 0.5
             }
 
             ColumnLayout {
@@ -80,7 +81,7 @@ ColumnLayout {
                     text: {
                         if (App.devices.currentLabel !== "")
                             return App.devices.currentLabel;
-                        return App.device.connected ? "Apex 5" : "No controller";
+                        return App.devices.pad ? "Selected controller offline" : "No controller";
                     }
                     elide: Text.ElideRight
                     Layout.fillWidth: true
@@ -95,8 +96,9 @@ ColumnLayout {
                         if (root.showingDock)
                             return App.dock.present ? App.dock.dockedState
                                                     : "reading the dock…";
-                        if (!App.device.connected)
-                            return "press a button to wake it";
+                        if (!App.padReady)
+                            return App.devices.currentIndex < 0 ? "press a button to wake it"
+                                                                : "waiting for the controller…";
                         if (App.device.charging)
                             return "Charging";
                         return App.device.connectionType + " · battery "
@@ -106,7 +108,7 @@ ColumnLayout {
                     font: Kirigami.Theme.smallFont
                     elide: Text.ElideRight
                     Layout.fillWidth: true
-                    color: (!root.showingDock && App.device.connected
+                    color: (!root.showingDock && App.padReady
                             && !App.device.charging && App.device.battery <= 1)
                            ? Kirigami.Theme.negativeTextColor
                            : Kirigami.Theme.disabledTextColor

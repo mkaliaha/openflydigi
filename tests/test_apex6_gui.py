@@ -4,6 +4,8 @@
 
 """Desktop foundation against the native fake controller and real Qt models."""
 from collections import deque
+from contextlib import ExitStack
+from functools import partial
 import os
 import json
 from pathlib import Path
@@ -15,7 +17,9 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp(prefix="apex6-gui-config-")
-os.environ["FLYDIGI_MOCK_BUS"] = "pad:k6"
+_BUS = Path(os.environ["XDG_CONFIG_HOME"]) / "bus.json"
+_BUS.write_text(json.dumps({"hide_real": True, "devices": [{"kind": "pad", "code": "k6"}]}))
+os.environ["FLYDIGI_MOCK_BUS"] = str(_BUS)
 try:
     from PySide6.QtCore import QCoreApplication
 except ImportError:
@@ -23,6 +27,7 @@ except ImportError:
     sys.exit(0)
 
 from flydigi import gpa6, gpa6_actions, gpa6_backup, gpa6_config, gpa6_profile, identity
+from flydigi import mock, prefs, settings
 from flydigi.mock.apex6 import FakeApex6
 from gui.app import App
 from gui.models.lighting import LightingModel
@@ -42,6 +47,167 @@ def until(predicate, timeout=5):
             return
         time.sleep(.005)
     raise AssertionError("Timed out waiting for worker/model result")
+
+
+class PickerStartupTests(unittest.TestCase):
+    def setUp(self):
+        contexts = ExitStack()
+        self.addCleanup(contexts.close)
+        directory = Path(contexts.enter_context(tempfile.TemporaryDirectory()))
+        self.bus = directory / "bus.json"
+        contexts.enter_context(patch.dict(os.environ, {mock.ENV: str(self.bus)}))
+        # The default preferences path is captured at import time. Each pair
+        # of launches shares a real file, independent of the other cases.
+        local_prefs = partial(prefs.Prefs, str(directory / "games.json"))
+        contexts.enter_context(patch.object(prefs, "Prefs", local_prefs))
+        mock.reset()
+        self.addCleanup(mock.reset)
+
+    def configure(self, codes, present):
+        devices = [dict(kind="pad", code=code, present=online)
+                   for code, online in zip(codes, present)]
+        self.bus.write_text(json.dumps({"hide_real": True, "devices": devices}))
+
+    def launch(self):
+        self.app = App()
+        self.addCleanup(self.app.shutdown)
+        self.app.start()
+        until(lambda: self.app.device.connected and self.app.settings.loaded
+              and self.app.profile.loaded and self.app.devices.count)
+
+    def select(self, row, pad):
+        self.app.devices.select(row)
+        until(lambda: self.app.thread.worker._ctrl is pad and self.app.device.connected
+              and self.app.settings.loaded and self.app.profile.loaded
+              and self.app.settings.apex6 == (getattr(pad, "dialect", None) == "gpa6"))
+
+    def wait_for_queued_write(self):
+        # Wait for a worker round trip after an edit that should be ignored.
+        scans = []
+        self.app.thread.worker.devices_changed.connect(scans.append)
+        self.app.devices.refresh()
+        until(lambda: scans)
+
+    def check_relaunch(self, codes):
+        self.configure(codes, (True, True))
+        legacy_row, native_row = codes.index("k5"), codes.index("k6")
+        legacy = mock.instance(f"mock:pad{legacy_row}")
+        native = mock.instance(f"mock:pad{native_row}")
+        self.launch()
+        self.select(legacy_row, legacy)
+        self.select(native_row, native)
+        self.select(legacy_row, legacy)
+        self.assertEqual(prefs.Prefs().primary_pad(), "uid:" + legacy.uid)
+        self.app.shutdown()
+
+        before = bytes(native.global_data)
+        self.launch()
+        picker = self.app.devices
+        self.assertEqual(picker.currentIndex, legacy_row)
+        self.assertEqual(picker.entry(picker.currentIndex)["uid"], legacy.uid)
+        self.assertEqual(picker.currentLabel, "Apex 5")
+
+        replies = []
+        worker = self.app.thread.worker
+        worker.setting_written.connect(lambda *reply: replies.append(reply))
+        self.app.settings.sleepMinutes = 23
+        until(lambda: replies)
+        self.assertEqual(replies, [("sleep_minutes", True)])
+        # Check the handle and the device bytes independently of the picker's
+        # cached row and the settings model's optimistic value.
+        self.assertEqual(worker._ctrl.uid, legacy.uid)
+        self.assertFalse(self.app.settings.apex6)
+        self.assertFalse(self.app.profile.apex6)
+        self.assertEqual(settings.read_status(legacy)["sleep_minutes"], 23)
+        self.assertEqual(bytes(native.global_data), before)
+
+    def test_relaunch_with_native_first(self):
+        self.check_relaunch(("k6", "k5"))
+
+    def test_relaunch_with_legacy_first(self):
+        self.check_relaunch(("k5", "k6"))
+
+    def test_write_before_discovery_cannot_reach_a_pad(self):
+        self.configure(("k5", "k6"), (True, True))
+        legacy = mock.instance("mock:pad0")
+        native = mock.instance("mock:pad1")
+        sleep = legacy.sleep_minutes
+        before = bytes(native.global_data)
+        app = App()
+        self.addCleanup(app.shutdown)
+        app.start()
+        # The UI thread has not received the picker's first discovery result.
+        app.settings.sleepMinutes = 23
+        until(lambda: app.profile.loaded and app.settings.loaded)
+        self.assertEqual(settings.read_status(legacy)["sleep_minutes"], sleep)
+        self.assertEqual(bytes(native.global_data), before)
+
+    def test_write_while_opening_another_pad_is_ignored(self):
+        # Both use the same writer, so a dialect check cannot mask a write
+        # from the old editor reaching the new selection.
+        self.configure(("k5", "k5"), (True, True))
+        first, second = mock.instance("mock:pad0"), mock.instance("mock:pad1")
+        self.launch()
+        before = first.sleep_minutes, second.sleep_minutes
+        self.app.devices.select(1)
+        self.app.settings.sleepMinutes = 23
+        self.wait_for_queued_write()
+        until(lambda: self.app.thread.worker._ctrl is second and self.app.settings.loaded)
+        self.assertEqual((first.sleep_minutes, second.sleep_minutes), before)
+
+    def test_opening_a_different_uid_leaves_the_new_selection_offline(self):
+        self.configure(("k5", "k5"), (True, True))
+        first, second = mock.instance("mock:pad0"), mock.instance("mock:pad1")
+        self.launch()
+        before = first.sleep_minutes, second.sleep_minutes
+        # Simulate a node being reassigned after discovery. The replacement
+        # speaks the same protocol, so only its on-handle UID distinguishes it.
+        with patch("gui.worker.registry.open_pad", return_value=first):
+            self.app.devices.select(1)
+            until(lambda: "changed while opening" in self.app.device.error)
+            self.assertEqual(self.app.devices.pad, "uid:" + second.uid)
+            self.assertIsNone(self.app.thread.worker._ctrl)
+            self.assertFalse(self.app.padReady)
+            self.assertFalse(self.app.settings.loaded)
+            self.assertFalse(self.app.profile.loaded)
+            self.app.settings.sleepMinutes = 23
+            self.wait_for_queued_write()
+        self.assertEqual((first.sleep_minutes, second.sleep_minutes), before)
+
+    def test_hotplug_keeps_the_adopted_pad(self):
+        codes = ("k6", "k5")
+        self.configure(codes, (False, True))
+        legacy = mock.instance("mock:pad1")
+        native = mock.instance("mock:pad0")
+        self.launch()
+        picker = self.app.devices
+        worker = self.app.thread.worker
+        self.assertEqual(picker.entry(picker.currentIndex)["uid"], legacy.uid)
+        self.assertEqual(worker._ctrl.uid, legacy.uid)
+
+        self.configure(codes, (True, True))
+        picker.refresh()
+        until(lambda: picker.count == 2)
+        self.assertEqual(picker.entry(picker.currentIndex)["uid"], legacy.uid)
+        self.assertEqual(worker._ctrl.uid, legacy.uid)
+
+        self.configure(codes, (True, False))
+        picker.refresh()
+        until(lambda: picker.count == 1 and not self.app.device.connected)
+        self.assertEqual(picker.currentIndex, -1)
+        self.assertEqual(picker.pad, "uid:" + legacy.uid)
+        before = bytes(native.global_data)
+        old_sleep = legacy.sleep_minutes
+        self.app.settings.sleepMinutes = 23
+        self.wait_for_queued_write()
+        self.assertEqual(bytes(native.global_data), before)
+        self.assertEqual(legacy.sleep_minutes, old_sleep)
+
+        self.configure(codes, (True, True))
+        picker.refresh()
+        until(lambda: picker.count == 2 and self.app.device.connected and self.app.settings.loaded)
+        self.assertEqual(picker.entry(picker.currentIndex)["uid"], legacy.uid)
+        self.assertEqual(worker._ctrl.uid, legacy.uid)
 
 
 class FoundationTests(unittest.TestCase):
@@ -538,6 +704,7 @@ class ValueTests(unittest.TestCase):
     def test_k6_identity_on_a_legacy_interface_is_not_admitted(self):
         worker = DeviceWorker()
         pad = TestPad(device_type=150)
+        worker.select_pad("uid:" + pad.uid)
         errors = []
         worker.failed.connect(errors.append)
         with patch("gui.worker.registry.open_pad", return_value=pad):

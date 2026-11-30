@@ -245,7 +245,7 @@ Kirigami.ScrollablePage {
                              : "The screen stays dark; the logo button wakes the "
                                + "status view for a couple of seconds."
                 value: App.screen.alwaysOn
-                enabled: App.screen.loaded && App.screen.supported && !App.screen.busy
+                enabled: App.padReady && App.screen.loaded && App.screen.supported && !App.screen.busy
                 onMoved: (wanted) => App.screen.setAlwaysOn(wanted)
             }
 
@@ -256,7 +256,7 @@ Kirigami.ScrollablePage {
                 text: "Keep the status bar up"
                 description: "Otherwise it hides itself after a moment."
                 value: App.screen.statusBarAlwaysOn
-                enabled: App.screen.loaded && !App.screen.busy
+                enabled: App.padReady && App.screen.loaded && !App.screen.busy
                 onMoved: (wanted) => App.screen.setStatusBarAlwaysOn(wanted)
             }
         }
@@ -305,7 +305,7 @@ Kirigami.ScrollablePage {
                 objectName: "screenUploadButton"
                 text: "Send to the pad"
                 icon.name: "document-send"
-                enabled: App.screen.canUpload
+                enabled: App.padReady && App.screen.canUpload
                 onClicked: App.screen.upload()
             }
         }

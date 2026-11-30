@@ -17,6 +17,7 @@ import Apex5
 Controls.ToolBar {
     id: root
     position: Controls.ToolBar.Footer
+    enabled: App.padReady
 
     contentItem: RowLayout {
         spacing: Kirigami.Units.largeSpacing

@@ -154,7 +154,9 @@ class DevicesModel(QAbstractListModel):
         self._dock_count = 0
         self._has_mock = False
         self._current = -1
-        self._pad = ""
+        # The worker may drive only a present pad with a unique UUID. Keep its
+        # target separate from the wanted pad, which survives an unplug.
+        self._available_pad = ""
         self._dock = ""
         # The preferences file, shared with the daemon and with the Games page.
         # Injectable so a test can point it somewhere that is not the user's.
@@ -269,14 +271,21 @@ class DevicesModel(QAbstractListModel):
         entries = list(entries)
         if entries == self._entries:
             return
+        previous = self._current_view()
         if self._same_devices(entries):
             self._update_in_place(entries)
-            return
-        self.beginResetModel()
-        self._set_entries(entries)
-        self.endResetModel()
-        self.countChanged.emit()
-        self._reselect()
+        else:
+            self.beginResetModel()
+            self._set_entries(entries)
+            self.endResetModel()
+            self.countChanged.emit()
+        self._reselect(previous[1])
+        if self._current_view() != previous:
+            self.currentChanged.emit()
+
+    def _current_view(self):
+        """The picker properties sharing currentChanged, before a bus update."""
+        return self._current, self.currentKind, self.currentLabel, self.currentCode
 
     def _same_devices(self, entries):
         """Whether this is the same devices in the same order as now.
@@ -321,12 +330,6 @@ class DevicesModel(QAbstractListModel):
             self.dataChanged.emit(index, index, sorted(roles))
         if tallies != (self._pad_count, self._dock_count, self._has_mock):
             self.countChanged.emit()
-        # The selection is by selector and every selector is where it was, so
-        # this settles on the same row. It runs anyway because a selector may
-        # be a nickname -- see `registry.matches` -- and a renamed device is
-        # exactly the case where "the same devices" and "the same selection"
-        # come apart.
-        self._reselect()
 
     def _moved_roles(self, was, now):
         """Which roles differ between two readings of one device."""
@@ -344,41 +347,27 @@ class DevicesModel(QAbstractListModel):
             roles.update(fed)
         return roles
 
-    def _reselect(self):
-        wanted = self._pad if self.currentKind != registry.KIND_DOCK else self._dock
-        row = self._row_for(wanted)
-        if row < 0:
-            # Whatever this kind's selection was, it is not here. Fall back to
-            # the first device of the same kind, and then to the first device
-            # at all -- an empty picker over a full bus is worse than a picker
-            # showing something the user did not last choose.
-            row = self._row_for_kind(self.currentKind)
-        if row < 0:
-            row = 0 if self._entries else -1
-        self._set_current(row, remember=False)
+    def _reselect(self, previous_kind):
+        # Choose a default only on first discovery. A missing selection keeps
+        # its UUID so it can return at a different row or on another node.
+        pad_row = (self._row_for(self._pad, registry.KIND_PAD) if self._pad
+                   else self._row_for_kind(registry.KIND_PAD))
         self._adopt_dock()
+        dock_row = self._row_for(self._dock, registry.KIND_DOCK)
+        if dock_row >= 0 and (previous_kind == registry.KIND_DOCK
+                              or (pad_row < 0 and not self._pad)):
+            self._current = dock_row
+        else:
+            self._current = pad_row
+        self._set_pad(pad_row)
 
     def _adopt_dock(self):
         """Point the dock pages at a dock nobody has explicitly chosen.
 
-        `_remember` is the only thing that fills `_dock` in, and it runs on a
-        person picking a device in the picker -- so until somebody did, the Dock
-        page sat waiting on a read that was never asked for. A pad does not have
-        this problem because `_pad` comes out of the preferences file, and the
-        dock has no equivalent there: the daemon has no use for one, so there is
-        nothing to persist.
-
-        The visible failure was narrow and reachable: with a dock attached and
-        no pad -- which is every time the pad is asleep, since it leaves the USB
-        bus entirely -- the window opens on the dock's own pages and the Dock
-        page reads "Reading the dock…" until you open the picker and choose the
-        dock that is already selected.
-
-        Adopting rather than re-emitting, because this runs on every enumeration
-        poll: once `_dock` names something on the bus this returns immediately,
-        so a dock is read once and not every few seconds.
+        The daemon has no dock preference. Opening the window with only a
+        dock attached should load the dock page as soon as discovery ends.
         """
-        if self._dock and self._row_for(self._dock) >= 0:
+        if self._row_for(self._dock, registry.KIND_DOCK) >= 0:
             return
         row = self._row_for_kind(registry.KIND_DOCK)
         if row < 0:
@@ -390,13 +379,18 @@ class DevicesModel(QAbstractListModel):
         self.dockChanged.emit()
         self.dockSelected.emit(selector)
 
-    def _row_for(self, selector):
+    def _row_for(self, selector, kind):
+        selector = selector.strip()
         if not selector:
             return -1
-        for row, entry in enumerate(self._entries):
-            if registry.matches(entry, selector):
-                return row
-        return -1
+        # Registry selectors allow prefixes. A full legacy UID is 13 bytes,
+        # so it must not match the prefix of a 16-byte Apex 6 UUID.
+        exact_uid = selector.startswith("uid:") and len(selector[4:]) in (
+            2 * identity.UID_LEN, 32)
+        matches = [row for row, entry in enumerate(self._entries)
+                   if entry["kind"] == kind and registry.matches(entry, selector)
+                   and (not exact_uid or registry.key(entry).lower() == selector.lower())]
+        return matches[0] if len(matches) == 1 else -1
 
     def _row_for_kind(self, kind):
         for row, decoded in enumerate(self._rows):
@@ -412,52 +406,28 @@ class DevicesModel(QAbstractListModel):
 
     @currentIndex.setter
     def currentIndex(self, row):
-        self._set_current(int(row), remember=True)
+        self.select(int(row))
 
-    def _set_current(self, row, remember):
-        row = row if 0 <= row < len(self._entries) else -1
-        changed = row != self._current
-        self._current = row
-        if row >= 0 and remember:
-            self._remember(row)
-        if changed:
-            self.currentChanged.emit()
-
-    def _remember(self, row):
-        """Make this device its kind's selection, and tell the worker.
-
-        The signal goes out even when the selector has not moved, because the
-        thing on the far end of it is a handle that may have been dropped --
-        re-selecting the pad you are already on is how a person asks for it to
-        be picked up again.
-        """
-        decoded = self._rows[row]
-        selector = decoded[self.SelectorRole]
-        if decoded[self.KindRole] == registry.KIND_DOCK:
-            self._dock = selector
-            self.dockChanged.emit()
-            self.dockSelected.emit(selector)
-            return
-        if selector != self._pad:
-            self._pad = selector
-            # The daemon reads this file for every route that holds one pad.
-            # Written on the change rather than at shutdown: a window that is
-            # killed should not take the choice with it.
-            #
-            # **Only a pad this project drives.** Looking at an unsupported pad
-            # is allowed -- the row is listed, and the page says what it is --
-            # but this field is not "what the window is showing", it is "which
-            # pad the routes drive", and the three drivers the daemon starts
-            # rewrite trigger effects for the length of a session. Writing a
-            # Vader 5 here would aim commands 81 and 82 at it from one click in
-            # a picker. The drivers refuse it themselves as well; this stops the
-            # preferences file ever asking them to.
-            # GUI-native support does not enable the daemon's legacy routes.
-            if self._entries[row].get("supported"):
-                self._prefs.set_primary_pad(selector)
+    def _set_pad(self, row, explicit=False):
+        """Keep the desired selector across an absence and publish the usable UUID."""
+        target = ""
+        if row >= 0:
+            decoded = self._rows[row]
+            selector = decoded[self.SelectorRole]
+            if self._pad != selector and (decoded[self.UidRole] or explicit or not self._pad):
+                self._pad = selector
+                self.padChanged.emit()
+            if decoded[self.UidRole] and self._row_for(selector, registry.KIND_PAD) == row:
+                target = selector
+            # Only explicit selections of legacy-supported pads set the
+            # daemon's primary. Selecting an Apex 6 leaves that choice intact.
+            if (explicit and target and self._entries[row].get("supported")
+                    and self._prefs.primary_pad() != target):
+                self._prefs.set_primary_pad(target)
                 self._prefs.save()
-        self.padChanged.emit()
-        self.padSelected.emit(selector)
+        if explicit or target != self._available_pad:
+            self._available_pad = target
+            self.padSelected.emit(target)
 
     @Property(str, notify=padChanged)
     def pad(self):
@@ -496,10 +466,7 @@ class DevicesModel(QAbstractListModel):
         # `_row_for` on the pad selector, not `_row_for_kind`, which answers
         # "the first pad on the bus" -- a different device the moment there are
         # two, and the wrong answer for a question about the selected one.
-        # Falls back to the first pad, for the window that has not chosen yet.
-        row = self._row_for(self._pad)
-        if row < 0:
-            row = self._row_for_kind(registry.KIND_PAD)
+        row = self._row_for(self._pad, registry.KIND_PAD)
         if not 0 <= row < len(self._rows):
             return ""
         return self._rows[row][self.CodeRole]
@@ -548,7 +515,19 @@ class DevicesModel(QAbstractListModel):
 
     @Slot(int)
     def select(self, row):
-        self._set_current(row, remember=True)
+        if not 0 <= row < len(self._entries):
+            return
+        changed = row != self._current
+        self._current = row
+        decoded = self._rows[row]
+        if decoded[self.KindRole] == registry.KIND_DOCK:
+            self._dock = decoded[self.SelectorRole]
+            self.dockChanged.emit()
+            self.dockSelected.emit(self._dock)
+        else:
+            self._set_pad(row, explicit=True)
+        if changed:
+            self.currentChanged.emit()
 
     @Slot(int, result="QVariant")
     def entry(self, row):

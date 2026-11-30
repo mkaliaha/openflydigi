@@ -53,8 +53,9 @@ class DeviceWorker(QObject):
     active_changed = Signal(int)
     profiles_reset = Signal()            # all four slots are factory again
     devices_changed = Signal(list)       # every device attached, probed
-    pad_selected = Signal(str)           # a different pad is now the open one
-    backend_changed = Signal(str, str)   # device code, native UUID (legacy: empty)
+    pad_selected = Signal(str)           # earlier requests have finished
+    pad_unavailable = Signal()           # the selected handle needs a fresh info read
+    backend_changed = Signal(str, str)   # open controller's device code and UID
     apex6_lighting_loaded = Signal(bytes, str, int)
     apex6_lighting_written = Signal(bytes, bool, str, int)
     apex6_profile_written = Signal(int, bytes, bool)
@@ -75,10 +76,9 @@ class DeviceWorker(QObject):
         # force-trigger family: 81 and 82 are for hardware a Vader has none of,
         # and Space Station's own send returns early on the same capability.
         self._code = None
-        # Which pad to open, as a selector -- see `flydigi/registry.py`. None
-        # is "whichever the bus offers first", which is what one pad means and
-        # what this did before there could be two.
-        self._selector = None
+        self._uid = None
+        # Discovery supplies a full UID. An empty picker cannot open a pad.
+        self._selector = ""
         self._stopping = False
         self._stop_recording = False
         self._apex6_backend = None
@@ -112,20 +112,27 @@ class DeviceWorker(QObject):
         is not permission to send another generation's profile format.
         """
         if self._ctrl is None:
+            if not self._selector:
+                raise device.DeviceNotFound("No controller selected")
             ctrl = registry.open_pad(self._selector)
             try:
                 # Kept, not discarded: the model decides which commands may go
                 # out at all, and this is the one place that learns it without
                 # spending an exchange of its own.
-                self._code = identity.require(ctrl, *identity.SUPPORTED, "k6")["code"]
-                if (self._code == "k6") != (getattr(ctrl, "dialect", None) == "gpa6"):
+                code = identity.require(ctrl, *identity.SUPPORTED, "k6")["code"]
+                if (code == "k6") != (getattr(ctrl, "dialect", None) == "gpa6"):
                     raise identity.WrongDevice("Controller identity and protocol do not match")
-            except identity.WrongDevice:
+                uid = identity.read_uid(ctrl)
+                if not uid or self._selector != f"uid:{uid}":
+                    raise identity.WrongDevice("Selected controller changed while opening")
+            except Exception:
                 ctrl.close()
                 raise
+            self._code = code
+            self._uid = uid
             self._ctrl = ctrl
             if self._code != "k6":
-                self.backend_changed.emit(self._code, "")
+                self.backend_changed.emit(self._code, uid)
         return self._ctrl
 
     def _apex6(self, operation, *args):
@@ -139,12 +146,15 @@ class DeviceWorker(QObject):
             if getattr(ctrl, "dialect", None) != "gpa6":
                 return False
             if self._apex6_backend is None:
-                self._apex6_backend = Apex6Backend(self, ctrl)
+                self._apex6_backend = Apex6Backend(self, ctrl, self._uid)
                 self.backend_changed.emit("k6", self._apex6_backend.uid)
             getattr(self._apex6_backend, operation)(*args)
         except Exception as exc:
-            if isinstance(exc, (OSError, identity.WrongDevice)):
+            if isinstance(exc, (OSError, device.DeviceNotFound, identity.WrongDevice)):
                 self._drop()
+                self.pad_unavailable.emit()
+            elif operation == "refresh_info":
+                self.pad_unavailable.emit()
             self.failed.emit(f"{operation.replace('_', ' ')}: {exc}")
             if operation == "load_profile":
                 self.profile_load_failed.emit(args[0])
@@ -156,6 +166,7 @@ class DeviceWorker(QObject):
 
     def _drop(self):
         self._code = None
+        self._uid = None
         self._apex6_backend = None
         if self._ctrl is not None:
             try:
@@ -177,12 +188,14 @@ class DeviceWorker(QObject):
                 # answered, and it is the wrong pad. Retrying would ask the same
                 # device the same question and hide the answer behind a delay.
                 self._drop()
+                self.pad_unavailable.emit()
                 self.failed.emit(str(exc))
                 return None
             except (OSError, device.DeviceNotFound, device.DeviceBusy,
                     blobs.ProtocolError) as exc:
                 self._drop()
                 if attempt == 2 or self._stopping:
+                    self.pad_unavailable.emit()
                     self.failed.emit(f"{what}: {exc}")
                     return None
             except Exception as exc:
@@ -192,6 +205,7 @@ class DeviceWorker(QObject):
                 # missing method on the fake pad hid a whole untested code path
                 # this way. Report it and stop -- retrying a bug just repeats it.
                 self._drop()
+                self.pad_unavailable.emit()
                 self.failed.emit(f"{what}: {exc!r}")
                 return None
         return None
@@ -234,12 +248,10 @@ class DeviceWorker(QObject):
         the next poll. Emitting from here means the requests are queued behind a
         switch that has already happened.
         """
-        selector = str(selector or "") or None
-        if selector == self._selector:
-            return
-        self._selector = selector
-        self._drop()
-        self.pad_selected.emit(selector or "")
+        if selector != self._selector:
+            self._drop()
+            self._selector = selector
+        self.pad_selected.emit(selector)
 
     # -- the charging dock --------------------------------------------------
     #

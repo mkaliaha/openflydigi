@@ -623,5 +623,8 @@ class Setup(QObject):
         app.start(False)
         app.thread.worker._drop()
         app.thread.worker._controller = lambda: pad
+        # Standalone pages do not start the shell's poll. Read the fixture's
+        # info so their controls see the same ready state as the open window.
+        app.requestInfo.emit()
         self._apps.append(app)
         engine.rootContext().setContextProperty("Fixture", Fixture(app, engine, self))

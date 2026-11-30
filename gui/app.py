@@ -81,6 +81,7 @@ class App(QObject):
     requestSettings = Signal()
     requestVibration = Signal(dict)
     fetchingChanged = Signal()
+    padReadyChanged = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -123,7 +124,7 @@ class App(QObject):
         self._devices.dockSelected.connect(self._dock.setSelector)
 
         self._info_timer = QTimer(self)
-        self._info_timer.timeout.connect(self.requestInfo)
+        self._info_timer.timeout.connect(self._poll_pad)
         self._devices_timer = QTimer(self)
         self._devices_timer.setInterval(DEVICES_INTERVAL_MS)
         self._devices_timer.timeout.connect(self._devices.refreshRequested)
@@ -133,6 +134,10 @@ class App(QObject):
         # re-evaluates, which makes it "the pad reported in" rather than "the
         # pad's connectedness moved".
         self._was_connected = False
+        self._pad_ready = False
+        self._requested_pad = ""
+        self._pending_selections = 0
+        self._pad_actions = ()
         self._backend_key = None
         self._lighting_profile = -1
         self._native_refresh_pending = False
@@ -160,37 +165,39 @@ class App(QObject):
         self.requestStatus.connect(worker.refresh_status)
         self.requestLighting.connect(worker.load_lighting)
         self.requestTransport.connect(worker.refresh_transport)
-        self._device.thirdPartyRequested.connect(worker.set_third_party)
-        self.requestVibration.connect(worker.apply_vibration)
-        self._profile.loadRequested.connect(worker.load_profile)
-        self._profile.writeRequested.connect(worker.write_profile)
-        self._profile.resetRequested.connect(worker.reset_profile)
-        self._profile.resetAllRequested.connect(worker.reset_all_profiles)
-        self._profile.switchCopyRequested.connect(worker.copy_to_switch)
-        self._profile.macros.recordRequested.connect(worker.record_macro)
-        self._lighting.writeRequested.connect(worker.write_lighting)
         self.requestScreen.connect(worker.refresh_screen)
         self.requestSettings.connect(worker.refresh_settings)
-        self._settings.writeRequested.connect(worker.write_setting)
-        self._settings.apex6WriteRequested.connect(worker.write_apex6_setting)
-        self._lighting.apex6WriteRequested.connect(worker.write_apex6_lighting)
-        self._screen.uploadRequested.connect(self._screen_upload_starting)
-        self._screen.uploadRequested.connect(worker.upload_screen)
-        self._screen.settingRequested.connect(worker.set_screen_setting)
+        # Connect these only while info from the chosen handle is on screen.
+        # Loading a profile belongs here too: it can change the running slot.
+        self._pad_actions = (
+            (self._device.thirdPartyRequested, worker.set_third_party),
+            (self.requestVibration, worker.apply_vibration),
+            (self._profile.loadRequested, worker.load_profile),
+            (self._profile.writeRequested, worker.write_profile),
+            (self._profile.resetRequested, worker.reset_profile),
+            (self._profile.resetAllRequested, worker.reset_all_profiles),
+            (self._profile.switchCopyRequested, worker.copy_to_switch),
+            (self._profile.macros.recordRequested, worker.record_macro),
+            (self._lighting.writeRequested, worker.write_lighting),
+            (self._lighting.apex6WriteRequested, worker.write_apex6_lighting),
+            (self._settings.writeRequested, worker.write_setting),
+            (self._settings.apex6WriteRequested, worker.write_apex6_setting),
+            (self._screen.uploadRequested, self._screen_upload_starting),
+            (self._screen.uploadRequested, worker.upload_screen),
+            (self._screen.settingRequested, worker.set_screen_setting),
+        )
         self._devices.refreshRequested.connect(worker.refresh_devices)
+        self._devices.padSelected.connect(self._pad_requested)
         self._devices.padSelected.connect(worker.select_pad)
         worker.pad_selected.connect(self._pad_selected)
         worker.backend_changed.connect(self._backend_changed)
+        worker.pad_unavailable.connect(self._pad_unavailable)
         self._dock.refreshRequested.connect(worker.load_dock)
         self._dock.switchRequested.connect(worker.set_dock_switch)
         self._dock.lightingRequested.connect(worker.write_dock_lighting)
 
         # -- replies in -----------------------------------------------------
-        worker.info_changed.connect(self._device.infoReceived)
-        # The Screen page needs the same reply for `connect_type`: an upload is
-        # wired-only, and it is the one page where the connection is a
-        # precondition rather than something the header mentions.
-        worker.info_changed.connect(self._screen.infoReceived)
+        worker.info_changed.connect(self._info_received)
         worker.failed.connect(self._device.failed)
         worker.status.connect(self._status)
         worker.active_changed.connect(self._active_changed)
@@ -240,17 +247,25 @@ class App(QObject):
         """
         self._polling = True
         self._resume_polling()
-        # The bus first: the pad the worker opens is the one the picker last
-        # chose, and until the list has arrived nothing knows whether that pad
-        # is here. Asking for the info in the same breath is deliberate --
-        # neither answer waits on the other, and the header should not sit
-        # blank for a whole enumeration.
+        # Discovery restores or adopts a UUID. Its worker acknowledgement
+        # triggers the first info read, including on a single-pad bus.
         self._devices_timer.start()
         self._devices.refreshRequested.emit()
-        self.requestInfo.emit()
+
+    def _poll_pad(self):
+        if self._pending_selections:
+            return
+        if self._requested_pad:
+            self.requestInfo.emit()
+        else:
+            self._devices.refresh()
 
     @Slot()
     def shutdown(self):
+        if self._polling:
+            self._polling = False
+            self._info_timer.stop()
+            self._devices_timer.stop()
         # Same reason as the fetch thread below: a running QThread that loses
         # its last reference is a qFatal, and installing rules can be sitting
         # on an authentication prompt when someone closes the window.
@@ -275,6 +290,8 @@ class App(QObject):
             # destroys a running QThread, which Qt turns into qFatal and a core
             # dump -- an ugly way to end an otherwise ordinary quit.
             if self.thread.stop():
+                self._set_pad_ready(False)
+                self._pad_actions = ()
                 self.thread = None
 
     # -- staying in touch with the pad -------------------------------------
@@ -312,13 +329,31 @@ class App(QObject):
         if connected == self._was_connected:
             return
         self._was_connected = connected
-        if not self._polling:
-            return
-        self._resume_polling()
-        if connected:
+        if self._polling:
+            self._resume_polling()
+        if connected and (self._polling or self._requested_pad):
             self._read_the_rest(keep_edits=True)
 
     # -- what QML binds to -------------------------------------------------
+
+    @Property(bool, notify=padReadyChanged)
+    def padReady(self):
+        return self._pad_ready
+
+    def _set_pad_ready(self, ready):
+        if ready == self._pad_ready:
+            return
+        self._pad_ready = ready
+        for signal, slot in self._pad_actions:
+            if ready:
+                signal.connect(slot)
+            else:
+                signal.disconnect(slot)
+        self.padReadyChanged.emit()
+
+    @Slot()
+    def _pad_unavailable(self):
+        self._set_pad_ready(False)
 
     @Property(DevicesModel, constant=True)
     def devices(self):
@@ -371,6 +406,9 @@ class App(QObject):
         Other profiles stay unread until opened, because each read makes the
         pad audibly re-seat its trigger motors.
         """
+        if self._polling and not self.padReady:
+            self._poll_pad()
+            return
         if self._profile.apex6:
             self._lighting.clear(apex6=True)
         self.requestInfo.emit()
@@ -463,41 +501,54 @@ class App(QObject):
 
     # -- worker replies that need a sentence rather than a model ------------
 
-    def _pad_selected(self, _selector):
-        """A different pad is on screen: read it as though it had just arrived.
-
-        Edits are deliberately not kept. `keep_edits` exists for a pad that
-        dozed off mid-remap and came back, where dropping the work would be the
-        app losing something nobody asked it to lose. Choosing another pad is
-        someone asking, and carrying a half-finished remap across from one pad
-        to another would be the app inventing an intention.
-        """
+    @Slot(str)
+    def _pad_requested(self, selector):
+        self._requested_pad = selector
+        self._pending_selections += 1
+        self._set_pad_ready(False)
         self._device.connected = False
-        self._backend_key = None
-        self._native_refresh_pending = False
-        self._profile.clear()
-        self._lighting.clear(self._devices.currentCode == "k6")
-        self._settings.clear()
-        self._device.versionsReceived({})
-        self._device.transportReceived({})
-        # Before the read, not after: which buttons the pad has decides how the
-        # remap table, the gyro's enable-key picker and the macro binder are
-        # built, and rebuilding them under a profile that has already landed
-        # would show the new pad's keys against the old pad's mappings for a
-        # frame. An Apex 5 has no C and no Z; every Vader declares both.
-        self._profile.modelCode = self._devices.currentCode
-        self.requestInfo.emit()
-        self._read_the_rest(keep_edits=False)
+
+    @Slot(str)
+    def _pad_selected(self, selector):
+        # Worker replies are ordered. Wait for every queued switch, even if
+        # the picker has gone A -> B -> A before the first reply arrived.
+        self._pending_selections -= 1
+        if self._pending_selections:
+            return
+        # All replies for the previous handle have arrived. Keep its drafts
+        # across an unplug, but clear them when the picker wants another pad,
+        # even if that pad subsequently fails to open.
+        if self._backend_key and self._devices.pad != f"uid:{self._backend_key[1]}":
+            self._backend_key = None
+            self._clear_pad_editors(self._devices.currentCode)
+        if selector:
+            self.requestInfo.emit()
+
+    @Slot(dict)
+    def _info_received(self, info):
+        if (self.thread is None or self._pending_selections
+                or (self._polling and not self._requested_pad)):
+            return
+        self._set_pad_ready(True)
+        self._screen.infoReceived(info)
+        self._device.infoReceived(info)
 
     def _backend_changed(self, code, uid):
+        if self._polling and self._requested_pad != f"uid:{uid}":
+            return
         key = (code, uid)
         if self._backend_key == key:
             return
         self._backend_key = key
+        self._clear_pad_editors(code)
+
+    def _clear_pad_editors(self, code):
+        self._native_refresh_pending = False
         self._profile.clear()
         self._profile.modelCode = code
         self._lighting.clear(code == "k6")
         self._settings.clear()
+        self._screen.clearStatus()
         self._device.versionsReceived({})
         self._device.transportReceived({})
 
@@ -507,6 +558,8 @@ class App(QObject):
         self._lighting_profile = slot
 
     def _active_changed(self, slot):
+        if not self.padReady:
+            return
         self._lighting.setActive(slot)
         if self._profile.apex6 and self._native_refresh_pending:
             self._native_refresh_pending = False
