@@ -220,8 +220,7 @@ Kirigami.ScrollablePage {
                 // The row's one badge, and it appears only where the label does
                 // not already carry the same fact -- a game that pairs the
                 // DualSense flag with a mod or a preset. Marked rather than
-                // offered as a choice: DualSense mode is one switch for the
-                // whole system, on its own page.
+                // offered as a choice: DualSense mode is one switch per pad, on its own page.
                 //
                 // A "pad-side" badge used to sit here too, on precisely the
                 // rows that already said "Preset — tunes the pad's
@@ -256,8 +255,7 @@ Kirigami.ScrollablePage {
 
                 // Hidden where there is no route to take. Fifteen games carry
                 // only Flydigi's DualSense flag, and that is not something the
-                // daemon does per game -- it is the DualSense switch, once, for
-                // everything. A toggle here would be an offer nothing keeps.
+                // daemon does per game. Enable DualSense on each participating pad.
                 //
                 // Not behind a Loader like the two above it, because most rows
                 // do have a route: a Loader would build a Loader *and* a Switch

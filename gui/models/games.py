@@ -48,7 +48,7 @@ ROUTE_NAMES = {
 }
 
 # `isPS5` used to be a route here, and is not one any more: DualSense mode is a
-# single switch for the whole system (the DualSense page), because unlike every
+# per-pad switch (the DualSense page), because unlike every
 # other route it needs no per-game data at all. The flag is still worth showing
 # -- it says this game reads a DualSense directly -- but it is not a choice, and
 # 23 preferences pretending otherwise was Flydigi's model leaking into a tier

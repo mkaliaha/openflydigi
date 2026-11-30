@@ -106,7 +106,7 @@ def usb_device_of_hidraw(hidraw_path):
 
 
 def find_device(name=None, vendor=None, product=None, axes=False,
-                usb_root=None):
+                usb_root=None, uniq=None):
     """Return the /dev/input/eventN path of a matching device.
 
     Numbering shifts as devices come and go, so always resolve by name or
@@ -131,6 +131,10 @@ def find_device(name=None, vendor=None, product=None, axes=False,
         try:
             with open(f"{base}/name") as fh:
                 dev_name = fh.read().strip()
+            if uniq:
+                with open(f"{base}/uniq") as fh:
+                    if fh.read().strip().lower() != uniq:
+                        continue
         except OSError:
             continue
         if usb_root and usb_device(base) != usb_root:
@@ -194,6 +198,11 @@ class Reader:
 
     def __exit__(self, *exc):
         self.close()
+
+    def belongs_to(self, root):
+        """Check the opened node as well as its current USB parent after discovery."""
+        base = f"/sys/class/input/{os.path.basename(self.path)}/device"
+        return os.path.samestat(os.fstat(self.fd), os.stat(self.path)) and usb_device(base) == root
 
     def fileno(self):
         return self.fd

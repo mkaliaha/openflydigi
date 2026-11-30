@@ -14,6 +14,7 @@ The haptic stream arrives as isochronous OUT on endpoint 0x01: 4 channels, s16le
 """
 
 import errno
+import hashlib
 import struct
 
 from . import ds5_usb
@@ -75,6 +76,18 @@ FEATURE_REPORTS = ds5_usb.FEATURE_REPORTS
 INPUT_REPORT_LEN = 64
 
 
+def feature_reports(pad=None):
+    """Give each emulated pad a stable local Bluetooth address on both transports."""
+    reports = dict(ds5_usb.FEATURE_REPORTS)
+    if pad:
+        address = bytearray(hashlib.sha256(pad.lower().encode()).digest()[:6])
+        # Pairing reports carry the Bluetooth address least significant byte first.
+        address[-1] = (address[-1] & 0xfc) | 2
+        for rid in (0x09, 0x0b):
+            reports[rid] = bytes(address) + reports[rid][6:]
+    return reports
+
+
 def neutral_report():
     """A report with nothing pressed and both sticks centred."""
     report = bytearray(INPUT_REPORT_LEN)
@@ -89,7 +102,7 @@ class DualSense:
 
     speed = 3  # USB_SPEED_HIGH
 
-    def __init__(self, on_output=None, on_haptics=None):
+    def __init__(self, on_output=None, on_haptics=None, pad=None):
         self.on_output = on_output
         self.on_haptics = on_haptics
 
@@ -100,7 +113,7 @@ class DualSense:
         # controller by that MAC and names sysfs entries after it, so a perfect
         # twin evicts the real pad -- it binds usbhid, gets no hidraw node, and
         # silently stops being a gamepad. Observed exactly that way.
-        self.features = dict(ds5_usb.FEATURE_REPORTS)
+        self.features = feature_reports(pad)
         self.configuration = 0
         self.altsetting = {}
         self.haptic_urbs = 0
@@ -119,6 +132,12 @@ class DualSense:
         # driver reads it for drop detection. Packing here advances it exactly
         # once per report that actually goes out.
         self.input_state = None
+
+    def gamepad_node(self):
+        from . import evdev
+        mac = self.features[0x09][:6][::-1].hex(":")
+        return evdev.find_device(vendor=ds5_usb.VENDOR_ID, product=ds5_usb.PRODUCT_ID,
+                                 axes=True, uniq=mac, name="Wireless Controller")
 
     # -- control ------------------------------------------------------------
 

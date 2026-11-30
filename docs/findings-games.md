@@ -3,7 +3,7 @@
 Reference for game detection, automatic route selection, controller targeting,
 integration status, and validation evidence. Counts were verified against the
 local game-list snapshot on 2026-08-23. The game runs and adaptive-trigger
-routes below cover Apex 5. Apex 6 has a CLI-only experimental USB DualSense
+routes below cover Apex 5. Apex 6 has a per-pad experimental USB DualSense
 relay. It lacks motion and adaptive-trigger translation, and a full game run
 remains open. [Apex 6 relay](findings-apex6.md#implemented-usb-dualsense-integration)
 
@@ -19,9 +19,8 @@ The verified snapshot contains 94 games:
 | `bespoke` | 11 | `flydigi-dsx` accepts DSX-compatible mod commands. |
 | `unknown` | 15 | No daemon route. These are DualSense-aware entries with no Flydigi route. |
 
-The list also marks 23 titles as DualSense-aware. DualSense mode is a global
-system switch rather than a per-game daemon route; it must be enabled before a
-game enumerates controllers. It works with compatible titles whether or not
+The list also marks 23 titles as DualSense-aware. Enable DualSense mode for each participating pad before the game enumerates
+controllers. It works with compatible titles whether or not
 they appear in Flydigi's list.
 
 `gamelist.json` is a gitignored snapshot fetched from Flydigi's public game-list

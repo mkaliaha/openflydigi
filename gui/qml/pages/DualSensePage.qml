@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// DualSense mode: one switch for the whole system.
+// Each selected pad owns one virtual USB DualSense.
 //
 // Not a per-game setting, and deliberately not on the Games page. The other
 // routes need per-game data -- which bind, which telemetry rules, which memory
@@ -59,7 +59,7 @@ Kirigami.ScrollablePage {
             objectName: "dsThirdPartyConflict"
             Layout.fillWidth: true
             Layout.margins: Kirigami.Units.largeSpacing
-            visible: App.device.thirdParty
+            visible: !App.dsmode.native && App.device.thirdParty
             type: Kirigami.MessageType.Warning
             text: "Other software is allowed to take the pad over, and that "
                   + "stops the ordinary controller input this relay reads. "
@@ -68,18 +68,20 @@ Kirigami.ScrollablePage {
         }
 
         FormCard.FormHeader {
-            title: "DualSense mode"
+            title: App.devices.currentLabel || "DualSense mode"
         }
 
         FormCard.FormCard {
             ModelSwitch {
                 objectName: "dsModeToggle"
-                text: "Present the pad as a DualSense"
-                description: "Adds a virtual DualSense that the Apex 5 drives. "
-                             + "Games get adaptive triggers, gyro and battery "
-                             + "with no per-game setup — including games "
-                             + "Flydigi has never heard of. Attaching a USB "
-                             + "device needs your password once."
+                text: App.dsmode.native ? "Present as a DualSense (experimental)"
+                                        : "Present as a DualSense"
+                description: App.dsmode.native
+                    ? "Use XInput mode on an Apex 6 with linear grips. The relay provides "
+                      + "gamepad input, grip rumble and haptic audio. Motion and adaptive-trigger "
+                      + "effects are unavailable. Stop emulation to edit this controller."
+                    : "Create a virtual USB controller for this pad. Each enabled pad "
+                      + "appears as a separate DualSense. Attaching it requires authentication."
                 value: App.dsmode.running
                 // Refused rather than warned about while another driver holds
                 // the pad: the relay's own input source is switched off in that
@@ -87,8 +89,8 @@ Kirigami.ScrollablePage {
                 // motion and dead sticks -- which reads as a broken mapping
                 // rather than as a source that was taken away. The message
                 // above says so; this makes it true.
-                enabled: App.dsmode.available && !App.dsmode.busy
-                         && (App.dsmode.running || !App.device.thirdParty)
+                enabled: !App.dsmode.busy && (App.dsmode.running || (App.dsmode.available
+                         && App.dsmode.canStart && (App.dsmode.native || !App.device.thirdParty)))
                 onMoved: (wanted) => App.dsmode.setRunning(wanted)
             }
 
@@ -102,14 +104,16 @@ Kirigami.ScrollablePage {
                 // haptics arrive as audio, not as motor values. This splits
                 // that signal by frequency: low band to the big motor, high
                 // band to the small one.
-                description: "Games that write PS5 haptics send waveforms to "
+                description: App.dsmode.native
+                             ? "Play the game’s stereo haptic audio on the voice-coil grips."
+                             : "Games that write PS5 haptics send waveforms to "
                              + "the controller's audio device rather than motor "
                              + "values. Those are split by frequency and played "
-                             + "on the Apex 5's two motors."
+                             + "on the pad's two motors."
                 value: App.dsmode.motors
                 // Read once at startup, so changing it mid-session would say
                 // something the running relay is not doing.
-                enabled: !App.dsmode.running && !App.dsmode.busy
+                enabled: App.dsmode.canStart && !App.dsmode.running && !App.dsmode.busy
                 onMoved: (wanted) => App.dsmode.motors = wanted
             }
 
@@ -153,8 +157,8 @@ Kirigami.ScrollablePage {
                 // through it. Without this row, a pad asleep on the sofa looks
                 // from here exactly like one that is working.
                 text: App.dsmode.padConnected
-                      ? "The Apex 5 is feeding it"
-                      : "The Apex 5 is asleep or unplugged"
+                      ? "The physical pad is feeding it"
+                      : "The physical pad is asleep or unplugged"
                 description: App.dsmode.padConnected
                              ? (App.dsmode.padDrops > 0
                                 ? "Back after " + App.dsmode.padDrops
@@ -224,10 +228,9 @@ Kirigami.ScrollablePage {
                 // Known and not fixable from here, so it is stated rather than
                 // worked around: nothing can hide a physical pad from a game
                 // that enumerates it.
-                description: "With this on, a game sees the Apex 5 and the "
-                             + "virtual DualSense. The launch option above "
-                             + "tells it to ignore the Apex 5; it can also be "
-                             + "set once for all games in Steam."
+                description: "Games can see the physical pad and its virtual DualSense. "
+                             + "The SDL launch option hides every physical controller with "
+                             + "a listed vendor and product ID, including other matching pads."
             }
 
             FormCard.FormDelegateSeparator {}

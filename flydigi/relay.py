@@ -15,8 +15,8 @@ import os
 import threading
 import time
 
-from . import ds5, effects, evdev, identity, motion, registry
-from .device import Controller, DeviceNotFound
+from . import ds5, ds5_session, effects, evdev, gpa6, identity, motion, registry
+from .device import DeviceBusy, DeviceNotFound
 
 FLYDIGI_VID, FLYDIGI_PID = 0x37D7, 0x2501
 
@@ -268,6 +268,7 @@ class PadLink:
     # scanning /dev/input every time is cheap and reconnects fast enough that
     # the wake feels immediate.
     RETRY_INTERVAL = 1.0
+    MODEL_CODES = identity.SUPPORTED
 
     # A dead node normally announces itself by failing a read. This is the
     # backstop for the case where nothing reads it -- an idle pad with motion
@@ -276,7 +277,7 @@ class PadLink:
     CHECK_INTERVAL = 2.0
 
     def __init__(self, want_ctrl=True, want_motion=True, log=None,
-                 clock=time.monotonic, pad=None):
+                 clock=time.monotonic, pad=None, identified=None):
         self.want_ctrl = want_ctrl
         self.want_motion = want_motion
         # Which pad, on a desk with more than one. A selector -- see
@@ -289,7 +290,10 @@ class PadLink:
         # chose the vendor node by uid and the input node by name would read
         # one pad's sticks while writing the other pad's triggers. What links
         # them is the USB device they both hang off.
+        self.identified = identified
+        self.entry = None
         self.pad = pad
+        self.uid = None
         self.usb_root = None
         self.path = None
         self.reader = None
@@ -351,7 +355,20 @@ class PadLink:
             if self.reader is None:
                 reader, name, problem = self._open_reader()
                 if reader is None:
+                    self.path = self.usb_root = None
                     return False, problem
+                if self.uid:
+                    try:
+                        self._verify_input_peer()
+                        if (evdev.usb_device_of_hidraw(self.path) != self.usb_root
+                                or not reader.belongs_to(self.usb_root)):
+                            raise DeviceNotFound("Selected input changed while opening")
+                    except (OSError, DeviceBusy, DeviceNotFound, identity.WrongDevice, gpa6.ProtocolError) as exc:
+                        reader.close()
+                        self.path = self.usb_root = None
+                        return False, str(exc)
+                    if self.identified:
+                        self.identified(self.entry)
                 self.reader, self.name = reader, name
                 self.generation += 1
                 self._next_check = self._now() + self.CHECK_INTERVAL
@@ -379,17 +396,28 @@ class PadLink:
         when the pad is away, because there is nothing to ask.
         """
         try:
-            entry = registry.find(self.pad, registry.KIND_PAD)
+            entry = registry.find(self.pad, registry.KIND_PAD, skip_busy=True)
         except DeviceNotFound:
             return (f"no controller matching {self.pad!r} is attached -- it "
                     f"leaves the USB bus entirely when it sleeps, so a button "
                     f"press may be all it needs")
+        expected = entry.get("uid")
+        if not expected or (ds5_session.full_selector(self.pad)
+                            and self.pad[4:].lower() != expected):
+            return "Selected controller UUID changed or is unavailable"
         root = evdev.usb_device_of_hidraw(entry["path"])
         if root is None:
             return (f"{entry['path']} has no USB device behind it, so its "
                     f"input node cannot be told from another pad's")
+        self.entry = entry
+        self.uid = expected
+        self.pad = "uid:" + expected
         self.path, self.usb_root = entry["path"], root
         return None
+
+    def _verify_input_peer(self):
+        ctrl, _ = registry.open_verified_pad(self.path, *self.MODEL_CODES, expected_uid=self.uid)
+        ctrl.close()
 
     def _open_reader(self):
         """(reader, name, problem). Resolved by id every time, never cached."""
@@ -420,35 +448,10 @@ class PadLink:
 
     def _open_ctrl(self):
         try:
-            # By node when this link is pinned: the path came from the same
-            # resolve that chose the input node, so both are the one device.
-            ctrl = (Controller(self.path) if self.path else Controller())
-        except DeviceNotFound:
-            return None, "vendor interface not found; effects will not be applied"
-        except OSError as exc:
-            # Permission, most likely. Not fatal: input still reaches the game
-            # through evdev, only the pad's own motors and triggers go
-            # unwritten.
-            return None, (f"vendor interface not usable ({exc}); effects will "
-                          f"not be applied -- tools/apex5-setup install-rules")
-        # This handle is written to for the length of a play session -- rumble
-        # on every report, trigger effects on every change -- and an unpinned
-        # relay takes whichever Flydigi pad answered first. Not fatal, for the
-        # same reason a permission failure is not: input still reaches the game
-        # through evdev, and only the physical pad's own motors and triggers go
-        # unwritten.
-        #
-        # `require`, not `require_capability`: both pads relay usefully, since
-        # input, rumble, haptic audio to the motors and motion are the same on
-        # each. What the capability decides is whether the *trigger* half runs,
-        # and that is `has_triggers` and the caller's business -- the caller is
-        # what turns a DualSense effect into a Flydigi one.
-        try:
-            found = identity.require(ctrl)
-        except identity.WrongDevice as exc:
-            ctrl.close()
-            return None, f"{exc} Effects will not be applied."
-        self.has_triggers = identity.can(found["code"], "adaptive_triggers")
+            ctrl, code = registry.open_verified_pad(self.path, expected_uid=self.uid)
+        except (OSError, DeviceNotFound, DeviceBusy, identity.WrongDevice) as exc:
+            return None, f"Vendor feedback unavailable: {exc}"
+        self.has_triggers = identity.can(code, "adaptive_triggers")
         return ctrl, None
 
     # -- reading ------------------------------------------------------------
@@ -542,6 +545,8 @@ class PadLink:
         """
         node = os.path.basename(self.reader.path)
         try:
+            if self.usb_root:
+                return self.reader.belongs_to(self.usb_root)
             with open(f"/sys/class/input/{node}/device/name") as handle:
                 return handle.read().strip() == self.name
         except OSError:

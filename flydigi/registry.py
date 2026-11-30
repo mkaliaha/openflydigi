@@ -204,7 +204,7 @@ def _info_request():
     return buf
 
 
-def probe(path, kind, deep=False):
+def probe(path, kind, deep=False, skip_busy=False):
     """Open one node, ask it what it is, and close it again.
 
     Never raises for a device's own sake: a node that cannot be opened, is held
@@ -217,13 +217,16 @@ def probe(path, kind, deep=False):
         with _opener(kind)(path) as handle:
             if kind == KIND_DOCK:
                 return probe_dock(handle, entry, deep=deep)
+            if skip_busy and getattr(handle, "dialect", None) == "gpa6":
+                with handle.claim(timeout=0):
+                    return probe_pad(handle, entry, deep=deep)
             return probe_pad(handle, entry, deep=deep)
     except (OSError, DeviceBusy, DeviceNotFound, ValueError) as exc:
         entry["error"] = str(exc)
         return entry
 
 
-def list_devices(kinds=KINDS, deep=False):
+def list_devices(kinds=KINDS, deep=False, skip_busy=False):
     """Everything attached, of every kind asked for, in node order per kind.
 
     Costs one exchange per device, three with `deep`. Pads come before docks
@@ -235,7 +238,7 @@ def list_devices(kinds=KINDS, deep=False):
     found = []
     for kind in kinds:
         for path in nodes(kind):
-            found.append(probe(path, kind, deep=deep))
+            found.append(probe(path, kind, deep=deep, skip_busy=skip_busy))
     return found
 
 
@@ -373,7 +376,7 @@ def matches(entry, selector):
     return bool(nickname) and nickname == selector.lower()
 
 
-def find(selector=None, kinds=KINDS, deep=True):
+def find(selector=None, kinds=KINDS, deep=True, *, skip_busy=False):
     """The one device `selector` names. Raises rather than picking for you.
 
     `deep` by default: a selector may be a nickname or a uid, and neither is
@@ -387,7 +390,11 @@ def find(selector=None, kinds=KINDS, deep=True):
     second device into an error in the tools that have not been pointed at one.
     """
     kinds = (kinds,) if isinstance(kinds, str) else tuple(kinds)
-    found = [e for e in list_devices(kinds, deep=deep) if matches(e, selector)]
+    entries = list_devices(kinds, deep=deep, skip_busy=skip_busy)
+    if selector and selector.startswith("uid:") and len(selector[4:]) in (2 * identity.UID_LEN, 32):
+        found = [e for e in entries if key(e).lower() == selector.lower()]
+    else:
+        found = [e for e in entries if matches(e, selector)]
     if not found:
         raise DeviceNotFound(_nothing_matched(selector, kinds))
     if not selector:
@@ -506,12 +513,14 @@ def open_pad(selector=None):
     return open_device(selector, KIND_PAD)
 
 
-def open_verified_pad(selector, *codes, expected_uid):
+def open_verified_pad(selector, *codes, expected_uid, skip_busy=False):
     """Open a pad and check its model, dialect and selected UID on that handle.
 
     A caller targeting a node path directly can pass expected_uid=None.
     A caller that resolved a device identity must pass the full observed UID.
     """
+    if skip_busy and selector and not _node_selector(selector):
+        selector = find(selector, KIND_PAD, skip_busy=True)["path"]
     ctrl = open_pad(selector)
     try:
         code = identity.require(ctrl, *codes)["code"]

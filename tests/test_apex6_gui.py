@@ -13,7 +13,7 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp(prefix="apex6-gui-config-")
@@ -27,7 +27,7 @@ except ImportError:
     sys.exit(0)
 
 from flydigi import gpa6, gpa6_actions, gpa6_backup, gpa6_config, gpa6_profile, identity
-from flydigi import mapping, mock, prefs, registry, settings
+from flydigi import ds5_session, dsmode, mapping, mock, prefs, registry, settings
 from flydigi.mock.apex6 import FakeApex6
 from gui.app import App
 from gui.models.lighting import LightingModel
@@ -54,6 +54,7 @@ class MockBusTests(unittest.TestCase):
         contexts = ExitStack()
         self.addCleanup(contexts.close)
         directory = Path(contexts.enter_context(tempfile.TemporaryDirectory()))
+        contexts.enter_context(patch.object(ds5_session, "_directory", return_value=directory / "relays"))
         self.bus = directory / "bus.json"
         contexts.enter_context(patch.dict(os.environ, {mock.ENV: str(self.bus)}))
         # The default preferences path is captured at import time. Each pair
@@ -128,6 +129,42 @@ class PickerStartupTests(MockBusTests):
 
     def test_relaunch_with_legacy_first(self):
         self.check_relaunch(("k5", "k6"))
+
+    def test_per_pad_relay_survives_selection_and_owns_only_its_pad(self):
+        self.configure(("k6", "k5"), (True, True))
+        native, legacy = mock.instance("mock:pad0"), mock.instance("mock:pad1")
+        a, b = "uid:" + native.uid, "uid:" + legacy.uid
+        with patch.object(dsmode.usbip, "module_available", return_value=True), \
+                patch.object(dsmode, "start", return_value=Mock(poll=lambda: None)) as start:
+            self.launch()
+            first = self.app.dsmode
+            first.motors = False
+            first.setRunning(True)
+            start.assert_called_once_with(device=a, native=True, motors=False, haptics=False)
+            self.assertTrue(first.busy)
+            self.select(1, legacy)
+            second = self.app.dsmode
+            self.assertFalse(second.busy)
+            self.assertTrue(second.motors)
+            second.setRunning(True)
+            start.assert_called_with(device=b, native=False, motors=True, haptics=False)
+            with ds5_session.claim(a, native=True), ds5_session.claim(b, motors=True):
+                self.app.devices.refresh()
+                self.app.devices.select(0)
+                first.refresh()
+                self.assertIs(self.app.dsmode, first)
+                self.assertTrue(first.running)
+                until(lambda: self.app.thread.worker._selector == "")
+                self.assertFalse(self.app.padReady)
+                with patch.object(dsmode, "stop_pad", return_value=True) as stop:
+                    first.setRunning(False)
+                    self.select(1, legacy)
+                    until(lambda: not first.busy)
+                    stop.assert_called_once_with(a)
+                second.refresh()
+                self.assertTrue(second.running)
+                self.assertTrue(second.motors)
+                self.assertNotEqual(first.logPath, second.logPath)
 
     def test_write_before_discovery_cannot_reach_a_pad(self):
         self.configure(("k5", "k6"), (True, True))

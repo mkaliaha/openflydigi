@@ -1666,14 +1666,16 @@ def make_dsmode(state, start=None):
     virtual DualSense somebody is playing a game through. It did, and the only
     trace was a graceful `[ds5] stopping` in the relay's log.
     """
-    ds_backend.state = lambda: dict(state)
+    ds_backend.state = lambda device=None: dict(state)
     ds_backend.latest_status = lambda **_: {"out": 7, "iso_urbs": 99,
                                             "reports": 5}
     ds_backend.tail = lambda **kwargs: []
-    ds_backend.stop = lambda *a, **k: (STOPS.append((a, k)), True)[1]
+    ds_backend.stop_pad = lambda *a, **k: (STOPS.append((a, k)), True)[1]
     if start is not None:
         ds_backend.start = start
-    return models.DsModeModel()
+    model = models.DsModeModel(selector="uid:" + "ab" * 13)
+    model.set_can_start(True)
+    return model
 
 
 def test_dsmode_reads_the_system_rather_than_remembering():
@@ -1801,7 +1803,7 @@ def test_dsmode_polls_only_while_it_is_asked_to():
     # Installed over the fixture's own stand-in, and *before* anything the count
     # is asserted about. Installing it after building the model would make the
     # first check below true whatever the constructor did.
-    ds_backend.state = lambda: (reads.append(None) or dict(live))
+    ds_backend.state = lambda device=None: (reads.append(None) or dict(live))
     built = len(reads)
     edges = []
     model.pollingChanged.connect(lambda: edges.append(model.polling))

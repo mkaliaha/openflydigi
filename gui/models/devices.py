@@ -34,7 +34,7 @@ from PySide6.QtCore import (Property, QAbstractListModel, QModelIndex, Qt,
                             Signal, Slot)
 from PySide6.QtQml import QmlElement
 
-from flydigi import identity, prefs, registry
+from flydigi import ds5_session, identity, prefs, registry
 
 # See gui/models/device.py for what these two names do.
 QML_IMPORT_NAME = "Apex5"
@@ -135,6 +135,7 @@ class DevicesModel(QAbstractListModel):
     countChanged = Signal()
     currentChanged = Signal()
     padChanged = Signal()
+    relayTargetChanged = Signal()
     dockChanged = Signal()
     # Asking the worker to look at the bus, since enumerating blocks.
     refreshRequested = Signal()
@@ -278,6 +279,7 @@ class DevicesModel(QAbstractListModel):
             self.endResetModel()
             self.countChanged.emit()
         self._reselect(previous[1])
+        self.relayTargetChanged.emit()
         if self._current_view() != previous:
             self.currentChanged.emit()
 
@@ -415,7 +417,8 @@ class DevicesModel(QAbstractListModel):
             if self._pad != selector and (decoded[self.UidRole] or explicit or not self._pad):
                 self._pad = selector
                 self.padChanged.emit()
-            if decoded[self.UidRole] and self._row_for(selector, registry.KIND_PAD) == row:
+            if (decoded[self.UidRole] and not self._entries[row].get("relay_only")
+                    and self._row_for(selector, registry.KIND_PAD) == row):
                 target = selector
             # Only explicit selections of legacy-supported pads set the
             # daemon's primary. Selecting an Apex 6 leaves that choice intact.
@@ -426,6 +429,17 @@ class DevicesModel(QAbstractListModel):
         if explicit or target != self._available_pad:
             self._available_pad = target
             self.padSelected.emit(target)
+
+    def relay_target(self):
+        row = self._row_for(self._pad, registry.KIND_PAD)
+        if row < 0 or self.currentIsDock:
+            return "", "", False
+        entry = self._entries[row]
+        if not ds5_session.full_selector(registry.key(entry)):
+            return "", "", False
+        supported = (entry.get("supported") or (entry.get("code") == "k6"
+                     and entry.get("features", {}).get("haptic_grip")))
+        return registry.key(entry), entry.get("code"), bool(supported and not entry.get("relay_only"))
 
     @Property(str, notify=padChanged)
     def pad(self):
@@ -524,6 +538,7 @@ class DevicesModel(QAbstractListModel):
             self.dockSelected.emit(self._dock)
         else:
             self._set_pad(row, explicit=True)
+        self.relayTargetChanged.emit()
         if changed:
             self.currentChanged.emit()
 

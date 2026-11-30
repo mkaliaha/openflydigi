@@ -34,8 +34,9 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from flydigi import (ds5, ds5_usb, dsmode, effects, motion, registry, relay,  # noqa: E402
+from flydigi import (ds5, ds5_session, ds5_usb, dsmode, effects, motion, registry, relay,  # noqa: E402
                      uhid)
+from flydigi.ds5_usbip import feature_reports  # noqa: E402
 
 
 def log(msg):
@@ -69,11 +70,20 @@ def main():
     signal.signal(signal.SIGTERM, _terminate)
     signal.signal(signal.SIGHUP, _terminate)
 
+    try:
+        selector = ds5_session.target(args.device)
+        with ds5_session.claim(selector, usb=False):
+            serve_pad(args, selector)
+    except (OSError, RuntimeError, registry.DeviceNotFound) as exc:
+        sys.exit(str(exc))
+
+
+def serve_pad(args, selector):
     # The pad, held loosely: it leaves the USB bus every time it falls asleep,
     # and the virtual DualSense must not leave with it. See
     # `flydigi.relay.PadLink`.
     pad = relay.PadLink(want_ctrl=not args.dump, want_motion=not args.no_motion,
-                        log=log, pad=args.device)
+                        log=log, pad=selector)
     connected, problem = pad.open()
     if not connected:
         sys.exit(problem)
@@ -99,7 +109,7 @@ def main():
         ds5_usb.REPORT_DESC,
         bus=uhid.BUS_USB, version=0x8111,
         feature_reports={rid: bytes([rid]) + body
-                         for rid, body in ds5_usb.FEATURE_REPORTS.items()})
+                         for rid, body in feature_reports(selector).items()})
     log("virtual DualSense created")
     log(f"games: set {dsmode.IGNORE_DEVICES}")
 

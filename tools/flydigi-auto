@@ -16,7 +16,7 @@
 The daemon re-reads the file each poll, so a change here takes effect within a
 second -- no restart.
 
-DualSense mode is not here. It is one switch for the whole system rather than a
+DualSense mode is not here. It is one switch per controller rather than a
 per-game route: `sudo tools/flydigi-ds5-usbip --haptics --motors`, or the app's
 DualSense page.
 """

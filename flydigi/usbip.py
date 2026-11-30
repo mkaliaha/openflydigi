@@ -216,7 +216,7 @@ class Device:
 class Server:
     """Serves one Device to the local kernel over a socketpair."""
 
-    def __init__(self, device, devid=0x00010002):
+    def __init__(self, device, devid=None):
         self.device = device
         self.devid = devid
         self.port = None
@@ -243,20 +243,30 @@ class Server:
         if os.geteuid() != 0:
             raise UsbIpError("attaching to vhci needs root")
 
-        self.port = free_port(self.device.speed) if port is None else port
         ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
-        self._sock, self._kernel_fd = ours, theirs
-
-        # The kernel takes a reference to the struct file behind this fd, so it
-        # stays valid after we stop referring to it here.
-        line = f"{self.port} {theirs.fileno()} {self.devid} {self.device.speed}"
         try:
-            with open(f"{VHCI_SYSFS}/attach", "w") as handle:
-                handle.write(line)
-        except OSError as exc:
+            # The kernel arbitrates the port. If another relay gets there
+            # first, reread the table and try the next free high-speed port.
+            contested = set()
+            while True:
+                selected = free_port(self.device.speed) if port is None else port
+                devid = self.devid if self.devid is not None else 0x00010002 + selected
+                line = f"{selected} {theirs.fileno()} {devid} {self.device.speed}"
+                try:
+                    with open(f"{VHCI_SYSFS}/attach", "w") as handle:
+                        handle.write(line)
+                except OSError as exc:
+                    if port is None and exc.errno == errno.EBUSY and selected not in contested:
+                        contested.add(selected)
+                        continue
+                    raise UsbIpError(f"attach failed ({line!r}): {exc}") from None
+                self.port, self.devid = selected, devid
+                self._sock, self._kernel_fd = ours, theirs
+                break
+        except BaseException:
             ours.close()
             theirs.close()
-            raise UsbIpError(f"attach failed ({line!r}): {exc}") from None
+            raise
 
         if serve:
             self.start()
@@ -270,19 +280,11 @@ class Server:
         self._thread.start()
 
     def detach(self):
-        """Take the device away, and do not depend on being allowed to.
-
-        The sysfs write needs root and the serving process deliberately may not
-        have it any more, so closing the socket is the mechanism and the write
-        is only a courtesy: vhci's receive loop sees EOF, raises VDEV_EVENT_DOWN
-        and resets the port to VDEV_ST_NULL by itself, which is exactly the
-        state `free_port` looks for. Detaching by hand only makes it immediate.
-        """
+        """Disconnect our socket. The kernel releases only its associated port."""
         self._stop.set()
-        if self.port is not None:
+        if self._sock is not None:
             try:
-                with open(f"{VHCI_SYSFS}/detach", "w") as handle:
-                    handle.write(str(self.port))
+                self._sock.shutdown(socket.SHUT_RDWR)
             except OSError:
                 pass
         for sock in (self._sock, self._kernel_fd):
@@ -292,6 +294,7 @@ class Server:
                 except OSError:
                     pass
         self._sock = self._kernel_fd = None
+        self.port = None
 
     def __enter__(self):
         self.attach()

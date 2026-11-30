@@ -25,7 +25,7 @@ Detailed evidence lives in [PROTOCOL.md](PROTOCOL.md) and
 |---|---|---|
 | Flydigi Apex 5 | Hardware-validated | Reference controller. Profiles, mappings, macros, sticks, gyro-to-stick, vibration, adaptive triggers, lighting, settings, display, game routes, and virtual-DualSense relays are implemented. |
 | Flydigi Vader 5 Pro | Experimental and partial | Identity, capability gating, profiles, mappings, sticks, gyro, vibration, lighting, settings, v3.2 macro-store handling, and a derived factory profile are implemented. No Vader 5 hardware has been tested. |
-| Flydigi Apex 6 / Apex 6 Pro | Experimental; Pro configuration partly hardware-validated | GPA6 identity and snapshots; global settings, simple remapping, timing fields, lighting and profile selection/save verified on Pro firmware 9.0.6.8. Stick/trigger response editing has independent codec, fake-pad, hardware write/read-back and guided physical-input coverage. Native vibration and scene settings have storage and selected physical acceptance. Macro editing has independent codec, fake-pad, hardware storage and selected guided playback checks. Grip waveforms were felt on hardware; the motor lifecycle matches the native engine's grip-only route, including trigger handling, fresh motor-RAM replay and no mode ACK waits. Exact live-mode restoration remains unverified. Opt-in USB DualSense input/audio/rumble has software coverage. A full game run remains open. The desktop settings, profile, button/Shift, analog, macro, feedback, gyro and lighting editors have fake-controller coverage. Profile backup/library, screen uploads and the experimental USB relay are CLI-only. See [findings](docs/findings-apex6.md). |
+| Flydigi Apex 6 / Apex 6 Pro | Experimental; Pro configuration partly hardware-validated | GPA6 identity and snapshots; global settings, simple remapping, timing fields, lighting and profile selection/save verified on Pro firmware 9.0.6.8. Stick/trigger response editing has independent codec, fake-pad, hardware write/read-back and guided physical-input coverage. Native vibration and scene settings have storage and selected physical acceptance. Macro editing has independent codec, fake-pad, hardware storage and selected guided playback checks. Grip waveforms were felt on hardware; the motor lifecycle matches the native engine's grip-only route, including trigger handling, fresh motor-RAM replay and no mode ACK waits. Exact live-mode restoration remains unverified. Opt-in USB DualSense input/audio/rumble has software coverage. A full game run remains open. The desktop settings, profile, button/Shift, analog, macro, feedback, gyro and lighting editors have fake-controller coverage. Profile backup/library and screen uploads are CLI-only. The desktop can enable the experimental USB relay per pad. See [findings](docs/findings-apex6.md). |
 | Flydigi CD2 dock | Hardware-validated with one noted gap | Device identity, four settings, generated lighting, and picture/GIF sampling are hardware-validated. Nickname read/write is implemented, but nickname writing is not hardware-verified. |
 | Other Flydigi hardware | Unsupported | It may be discovered by the shared transport. Normal configuration commands refuse unsupported models; explicitly ungated developer bench tools are outside that guarantee. |
 
@@ -256,9 +256,9 @@ The two DualSense implementations are system-level relays, not per-game
 preferences. The USB/IP path supersedes uhid where `vhci-hcd` is available
 because it also exposes the audio endpoint used for PS5 haptics.
 
-Apex 6 has a separate experimental USB/IP relay, enabled by the CLI with
+Apex 6 has a separate experimental USB/IP relay, enabled per pad in the desktop or with
 `--experimental-apex6 --device uid:YOUR_UUID`. Motion, adaptive-trigger
-translation, uhid and desktop relay activation are unavailable for Apex 6.
+translation and uhid are unavailable for Apex 6.
 A full Apex 6 game session remains unverified. [Apex 6 relay](docs/findings-apex6.md#implemented-usb-dualsense-integration)
 
 ## Known limitations
@@ -284,7 +284,7 @@ A full Apex 6 game session remains unverified. [Apex 6 relay](docs/findings-apex
 | Game configs | Monitor pointer chains are build-specific | Run `--probe` after game updates. |
 | Flatpak | Host process and relay management are incomplete | No supported Flatpak package exists yet. |
 | PySide project metadata | `pyproject.toml` omits current GUI models, pages, components, and `gui/i18n.py` | Do not treat `pyside6-project build` or PyPI packaging as supported until the manifest is synchronized and packaging metadata is defined. |
-| Multiple virtual DualSense devices | Audio identity and hardware-address handling are single-device oriented | One virtual DualSense session is supported. |
+| Multiple virtual DualSense devices | Each emulated pad has its own gamepad and USB audio device. A game controls which audio sinks receive haptics. | Enable each pad before launching the game. |
 | Third-party control | Buttons/Macros editing controls are disabled selectively, not as a whole-page invariant | Buttons Reset All and shared profile footer behavior still need alignment if full lockout is required. |
 
 ## Current test state

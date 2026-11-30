@@ -1,10 +1,10 @@
 # DualSense relay and haptic audio
 
 The relays, capability matrix and game setup below describe Apex 5. Apex 6 has
-a separate experimental USB/IP route, enabled manually with
+a separate experimental USB/IP route, available from the experimental desktop switch or with
 `--experimental-apex6 --device uid:YOUR_UUID`. It supports controller input,
 grip rumble and haptic audio. Motion and adaptive-trigger translation are
-unavailable. The desktop switch and uhid relay only start the legacy route.
+unavailable. The uhid relay supports the legacy route.
 A full Apex 6 game run remains open. [Apex 6 relay](findings-apex6.md#implemented-usb-dualsense-integration)
 
 ## Relay selection
@@ -31,9 +31,11 @@ tools/flydigi-ds5 [--device SELECTOR]
 
 A selector may be a hidraw path, UID or UID prefix, MAC address, or nickname.
 It pins the gamepad input node and vendor node to the same physical pad. The
-desktop switch currently does not pass its saved primary-pad selector; on a
-multi-pad system, start the relay manually with `--device` when deterministic
-selection is required.
+desktop passes the selected pad’s full UUID. Enable each pad separately before
+launching the game. The SDL ignore list matches vendor/product IDs, so it also
+hides physical controllers with matching IDs that have emulation turned off.
+Relays started by an earlier version predate UUID ownership records. Stop those
+sessions once using their original terminal or PID before enabling the new switches.
 
 ## Apex 5 capability matrix
 
@@ -200,8 +202,8 @@ and reapplies the most recent trigger effects after reconnect. A selected
 pad.
 
 The relay writes a per-run log to
-`$XDG_STATE_HOME/flydigi/ds5-relay.log`, normally
-`~/.local/state/flydigi/ds5-relay.log`. The desktop parser recognizes:
+`$XDG_STATE_HOME/flydigi/ds5-relay-<uuid>.log` when the desktop starts it.
+The default state directory is `~/.local/state`. Terminal launches write to stdout. The desktop parser recognizes:
 
 | Counter | Meaning |
 |---|---|
@@ -229,9 +231,10 @@ window closes. Use the DualSense switch or send a termination signal to stop it.
   device.
 - A game may choose only one of several DualSense audio sinks; the relay cannot
   force a title to distribute haptic audio across controllers.
-- Two virtual instances currently reuse the same captured pairing feature
-  report. Safe multi-instance support would require a distinct address derived
-  for each physical pad.
+- Each physical UUID supplies a stable local Bluetooth address in pairing reports
+  0x09 and 0x0B on both relay transports. A two-device Linux USB/IP check with
+  neutral inputs produced separate evdev gamepads and ALSA cards. Detaching one
+  left the other gamepad and its USB parent present.
 - The standalone audio bridge has no pad selector, as described above.
 
 ## Descriptor maintenance and tests

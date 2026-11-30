@@ -275,15 +275,20 @@ update before allowing the route to write effects.
 
 ### Apex 5 virtual DualSense
 
-The desktop application's DualSense switch starts the USB relay. The equivalent
-manual commands are:
+Select a controller in **Devices**, open **DualSense**, and enable emulation.
+Repeat for a second controller to expose two independent USB DualSense gamepads
+and two audio devices. Each switch, feedback stream and log belongs to one pad's
+UUID. Closing the window leaves the relays running. To remove one virtual pad,
+select its controller and turn its switch off.
+
+For a manual launch, use the UUID from `tools/flydigi-devices list`:
 
 ~~~bash
 # USB/IP + vhci-hcd, including haptic audio
-sudo tools/flydigi-ds5-usbip --haptics --motors
+sudo tools/flydigi-ds5-usbip --haptics --motors --device uid:YOUR_UID
 
 # uhid input/effects only, without haptic audio
-tools/flydigi-ds5
+tools/flydigi-ds5 --device uid:YOUR_UID
 ~~~
 
 Start the relay before the game. For the validated Apex 5 path, add both SDL
@@ -434,8 +439,7 @@ given a new repeat gap. Native recording is not part of this editor.
 The native GUI route checks the controller UUID, active slot and previously
 read profile bytes before writing. Reconnects retain unsent mapping, feedback
 and lighting edits. Reload reads the controller's current active slot. Profile
-backup/restore, the local library, screen uploads and the experimental USB
-DualSense relay are CLI-only on Apex 6. The desktop also omits profile renaming,
+backup/restore, the local library and screen uploads are CLI-only on Apex 6. The desktop also omits profile renaming,
 factory reset and Switch copying. A physical Apex 5 and Apex 6 Pro passed
 desktop selection in both enumeration orders, reconnect with an unsent edit,
 lighting Apply and Reload on each pad, and Save on the restored Pro profile.
@@ -789,8 +793,9 @@ filter after overflow. Disconnects release input while keeping the virtual
 DualSense attached. Reconnect and profile changes reopen the same UUID, reread
 the motor map, and discard feedback from the previous session. Motor output,
 setup and restoration run on their own thread. Trigger reports are counted but
-not translated; motion remains disabled. The uhid relay and GUI DualSense
-switch do not enable this experimental route.
+not translated and motion is unavailable. On the desktop, select the Apex 6 and
+enable **Present as a DualSense (experimental)**. Stop emulation before editing
+that pad's settings. Other pads can be configured or emulated independently.
 
 Image and GIF uploads share the existing screen converter and serial transport:
 

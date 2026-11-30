@@ -348,7 +348,8 @@ class WiringTests(unittest.TestCase):
             self.assertIsNone(link._open_reader()[0])
             reader.close.assert_called_once()
             pad.uid = "ff" * 16
-            self.assertIn("UUID changed", link._resolve())
+            with self.assertRaisesRegex(bridge.identity.WrongDevice, "UUID changed"):
+                link._verify_input_peer()
         self.assertFalse(link.want_ctrl)
         self.assertFalse(link.want_motion)
 
@@ -359,7 +360,10 @@ class WiringTests(unittest.TestCase):
                 patch.object(evdev, "usb_device_of_hidraw", return_value=None):
             self.assertIn("no USB", bridge.InputLink(pad.path)._resolve())
             pad.features &= 0x7f
-            self.assertIn("linear grips", bridge.InputLink(pad.path)._resolve())
+            link = bridge.InputLink(pad.path)
+            link.path, link.uid = pad.path, pad.uid
+            with self.assertRaisesRegex(bridge.identity.WrongDevice, "linear grips"):
+                link._verify_input_peer()
 
     def test_input_reconnect_reresolves_uuid_after_reader_failure(self):
         required = (evdev.ABS_X, evdev.ABS_Y, evdev.ABS_RX, evdev.ABS_RY,
@@ -437,14 +441,15 @@ class WiringTests(unittest.TestCase):
 
     def test_runtime_startup_failure_detaches_and_drops_privilege_before_open(self):
         calls = []
-        args = SimpleNamespace(device="uid:test", motors=True, gain=1,
-                               stay_root=False, verify=False)
+        args = SimpleNamespace(device="uid:" + "ab" * 16, motors=True, gain=1,
+                               stay_root=False, verify=False, desktop_log=False)
         server = Mock(failed=None)
         server.attach.side_effect = lambda **_: calls.append("attach") or 0
         server.start.side_effect = lambda: calls.append("serve")
         pad = Mock()
         pad.open.side_effect = lambda: calls.append("open") or (False, "missing input")
-        with patch.object(bridge.usbip, "Server", return_value=server), \
+        with patch.object(bridge.dsmode.ds5_session, "claim"), \
+                patch.object(bridge.usbip, "Server", return_value=server), \
                 patch.object(bridge.usbip, "module_loaded", return_value=True), \
                 patch.object(bridge.dsmode, "drop_privileges", side_effect=lambda: calls.append("drop") or 1000), \
                 patch.object(bridge, "InputLink", return_value=pad):
@@ -497,8 +502,9 @@ class WiringTests(unittest.TestCase):
             return [], [], []
 
         args = SimpleNamespace(device="uid:" + ctrl.uid, motors=True, gain=1,
-                               stay_root=True, verify=False)
-        with patch.object(bridge, "Feedback", return_value=feedback), \
+                               stay_root=True, verify=False, desktop_log=False)
+        with patch.object(bridge.dsmode.ds5_session, "claim"), \
+                patch.object(bridge, "Feedback", return_value=feedback), \
                 patch.object(bridge, "InputLink", return_value=pad), \
                 patch.object(bridge.usbip, "Server", return_value=server), \
                 patch.object(bridge.usbip, "module_loaded", return_value=True), \

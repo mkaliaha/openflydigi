@@ -12,7 +12,7 @@ they share `flydigi.setup`.
 **It is a switch, not a per-game route.** Tiers 1-3 need per-game data, which is
 why the gamelist exists and why the daemon picks a route per game. This tier
 needs none: it presents a DualSense, and any DS5-aware game gets it, including
-games Flydigi has never heard of. So there is one control for the whole system,
+games Flydigi has never heard of. Each physical pad has its own control,
 and `flydigi/prefs.py` no longer offers "ps5" as a per-game choice.
 
 **Privilege.** Attaching to vhci is a privileged sysfs write, and it is the only
@@ -29,13 +29,17 @@ USB devices, which is a local privilege-escalation primitive -- one of those
 devices is a keyboard. A user-driven switch costs one authentication and grants
 nothing lasting.
 """
+from contextlib import contextmanager
 import errno
+import fcntl
 import os
+import select
 import signal
 import subprocess
 import time
 
-from . import setup, usbip
+from . import ds5_session, setup, usbip
+from .ds5_usbip import feature_reports
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RELAY = os.path.join(ROOT, "tools", "flydigi-ds5-usbip")
@@ -67,7 +71,14 @@ LOG_PATH = os.path.join(
 IGNORE_VALUE = "0x37d7/0x2501"
 IGNORE_VARS = ("SDL_GAMECONTROLLER_IGNORE_DEVICES",   # SDL2
                "SDL_JOYSTICK_IGNORE_DEVICES")         # SDL3
-IGNORE_DEVICES = " ".join(f"{var}={IGNORE_VALUE}" for var in IGNORE_VARS)
+
+
+def ignore_devices(native=False):
+    value = IGNORE_VALUE + ",0x37d7/0x2502" if native else IGNORE_VALUE
+    return " ".join(f"{var}={value}" for var in IGNORE_VARS)
+
+
+IGNORE_DEVICES = ignore_devices()
 
 # The relay's own status lines, as `key=value` pairs. Parsed rather than shown
 # raw so a view can pick out the two numbers that answer "is this working":
@@ -117,9 +128,44 @@ def drop_privileges():
     return uid
 
 
-def relay_argv(haptics=True, motors=True, quiet=True, extra=()):
+def log_path(device):
+    if not ds5_session.full_selector(device):
+        raise ValueError("A relay log needs a full controller UUID")
+    return os.path.join(os.path.dirname(LOG_PATH), f"ds5-relay-{device[4:].lower()}.log")
+
+
+@contextmanager
+def attached(server, args, log, *, native=False):
+    """Attach while privileged, then bind the physical UUID before serving USB."""
+    if not usbip.module_loaded() and not usbip.load_module():
+        raise RuntimeError("vhci-hcd is not loaded and modprobe could not load it")
+    port = server.attach(serve=False)
+    try:
+        log(f"virtual DualSense attached on vhci port {port}")
+        if not args.stay_root:
+            drop_privileges()
+        selector = ds5_session.target(args.device)
+        with ds5_session.claim(selector, native=native, motors=args.motors,
+                               logged=args.desktop_log) as publish:
+            server.device.features = feature_reports(selector)
+            server.start()
+            yield selector, publish
+    finally:
+        server.detach()
+
+
+def relay_argv(haptics=True, motors=True, quiet=True, extra=(), device=None,
+               native=False):
     """The relay's own command line, without the escalation in front of it."""
     argv = [RELAY]
+    if device is not None:
+        if not ds5_session.full_selector(device):
+            raise ValueError("Choose an identified controller before starting DualSense mode")
+        argv += ["--device", device]
+    if native:
+        if not device:
+            raise ValueError("The experimental Apex 6 relay needs a selected controller")
+        argv.append("--experimental-apex6")
     if haptics:
         argv.append("--haptics")
     if motors:
@@ -247,7 +293,10 @@ def _alive(pid):
     return bool(fields) and fields[0] not in (b"Z", b"X")
 
 
-def start(log=LOG_PATH, **kwargs):
+_DEFAULT_LOG = object()
+
+
+def start(log=_DEFAULT_LOG, **kwargs):
     """Start the relay, escalating first. Returns the Popen.
 
     Output goes to a file rather than a pipe, and that is not a detail. The
@@ -264,13 +313,25 @@ def start(log=LOG_PATH, **kwargs):
     The caller keeps the handle to notice an early exit -- a cancelled
     authentication, no pad, no free vhci port -- but must not use it to answer
     "is DS mode on": the process it holds may be a `host-spawn` wrapper rather
-    than the relay itself. `running_pids()` is the state.
+    than the relay itself. The live session record identifies the relay.
     """
+    device = kwargs.get("device")
+    if log is _DEFAULT_LOG:
+        log = log_path(device) if device else LOG_PATH
+    if device and log == log_path(device):
+        kwargs["extra"] = [*kwargs.get("extra", ()), "--desktop-log"]
     argv = start_argv(**kwargs)
     if log:
         os.makedirs(os.path.dirname(log), exist_ok=True)
-        handle = open(log, "w")
+        handle = open(log, "a")
         try:
+            # Two windows may request the same pad while polkit is still open.
+            # stdout keeps the lock alive across exec and privilege drop.
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise OSError("A relay is already starting or running for this pad") from None
+            handle.truncate(0)
             return subprocess.Popen(argv, stdout=handle,
                                     stderr=subprocess.STDOUT)
         finally:
@@ -318,27 +379,48 @@ def parse_status(line):
     return out
 
 
-def state():
-    """Everything a view needs, in one reading.
+def stop_pad(device, grace=STOP_GRACE):
+    """Signal only the current USB owner of this UUID. Pin the PID across the wait."""
+    session = ds5_session.current(device)
+    if not session.get("usb"):
+        return True
+    pid = session["pid"]
+    try:
+        fd = os.pidfd_open(pid)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+    try:
+        current = ds5_session.current(device)
+        if (current.get("pid"), current.get("start")) != (pid, session["start"]):
+            return True
+        signal.pidfd_send_signal(fd, signal.SIGTERM)
+        poll = select.poll()
+        poll.register(fd, select.POLLIN)
+        return bool(poll.poll(int(grace * 1000)))
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
 
-    `available` and `loaded` are kept apart because they call for different
-    answers: an unloaded module is loaded by the relay itself at the moment DS
-    mode is switched on, and a kernel without the module cannot run DS mode at
-    all.
 
-    **One walk of /proc, not two.** `running` is the same question as `pids`
-    asked as a yes or no, and answering it through `running()` scanned the whole
-    process table a second time.
-
-    Measured here over 595 processes, median of forty calls: **2.30 ms now,
-    against 4.67 ms for the two-walk shape**, with a worst case either way of
-    about 7.6 ms when the table is being read under load. Worth knowing before
-    reaching for a thread: it is a few milliseconds on the thread that draws the
-    window, not the ten-plus the earlier note claimed -- that figure was the two
-    walks, and it outlived them.
-    """
-    pids = running_pids()
+def state(device=None):
+    """Read the selected UUID's live USB session, or all relay PIDs if omitted."""
+    if device is None:
+        pids = running_pids()
+        details = {}
+    else:
+        session = ds5_session.current(device)
+        pids = [session["pid"]] if session.get("usb") else []
+        details = {}
+        if pids:
+            details["motors"] = session["motors"]
+            details["logged"] = session["logged"]
     return {
+        **details,
         "available": usbip.module_available(),
         "loaded": usbip.module_loaded(),
         "running": bool(pids),

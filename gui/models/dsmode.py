@@ -4,7 +4,7 @@
 
 """DualSense mode as state a view can bind to.
 
-One switch for the whole system, not a per-game route: the virtual pad presents
+Each model belongs to one physical pad: the virtual pad presents
 a DualSense and any DS5-aware game gets it, including games Flydigi has never
 heard of. `flydigi.dsmode` owns everything factual here -- the command line, the
 module, what counts as running -- so this page and the CLI cannot disagree.
@@ -12,7 +12,7 @@ module, what counts as running -- so this page and the CLI cannot disagree.
 **The relay is not this window's child in any meaningful sense.** It is a device
 the system now has, so closing the settings window does not take it away from a
 running game, and the app can be started again to find DS mode already on. That
-is why the state is read back from the process table on a timer rather than
+is why the state is read back from the pad’s session record on a timer rather than
 remembered, and why nothing here holds a thread that lives as long as the relay:
 its output goes to a file, which needs no reader alive to keep it from filling.
 
@@ -29,7 +29,7 @@ from flydigi import dsmode
 QML_IMPORT_NAME = "Apex5"
 QML_IMPORT_MAJOR_VERSION = 1
 
-# How often the process table and the relay's log are re-read while the page is
+# How often the session record and the relay's log are re-read while the page is
 # open. The relay can go on its own -- the pad sleeps and leaves the bus, the
 # authentication is refused -- and a switch still showing "on" afterwards is
 # worse than one that takes two seconds to notice.
@@ -45,8 +45,12 @@ class StopThread(QThread):
 
     done = Signal(bool)
 
+    def __init__(self, selector, parent):
+        super().__init__(parent)
+        self.selector = selector
+
     def run(self):
-        self.done.emit(dsmode.stop())
+        self.done.emit(dsmode.stop_pad(self.selector))
 
 
 @QmlElement
@@ -55,6 +59,7 @@ class DsModeModel(QObject):
 
     changed = Signal()
     busyChanged = Signal()
+    sessionChanged = Signal()
     statsChanged = Signal()
     pollingChanged = Signal()
     failed = Signal(str)
@@ -64,12 +69,15 @@ class DsModeModel(QObject):
     # screen for pressing the switch off.
     note = Signal(str)
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, selector="", native=False):
         super().__init__(parent)
-        self._state = dsmode.state()
+        self.selector = selector
+        self._native = native
+        self._can_start = False
+        self._state = dsmode.state(self.selector)
         self._proc = None
         self._stopper = None
-        self._motors = True
+        self._motors = self._state.get("motors", True)
         self._stats = {}
         self._detail = ""
         self._starting = False
@@ -79,6 +87,19 @@ class DsModeModel(QObject):
         self._poll.timeout.connect(self._repoll)
 
     # -- state -------------------------------------------------------------
+
+    @Property(bool, constant=True)
+    def native(self):
+        return self._native
+
+    @Property(bool, notify=changed)
+    def canStart(self):
+        return self._can_start
+
+    def set_can_start(self, ready):
+        if ready != self._can_start:
+            self._can_start = ready
+            self.changed.emit()
 
     @Property(bool, notify=changed)
     def available(self):
@@ -105,7 +126,7 @@ class DsModeModel(QObject):
 
     @Property(bool, notify=changed)
     def motors(self):
-        """Whether haptic audio should drive the Apex 5's motors."""
+        """Whether haptic audio should drive this pad’s motors."""
         return self._motors
 
     @motors.setter
@@ -163,11 +184,11 @@ class DsModeModel(QObject):
         the Apex 5 and the virtual DualSense, and nothing can hide a physical
         pad from a game that enumerates it.
         """
-        return dsmode.IGNORE_DEVICES
+        return dsmode.ignore_devices(self.native)
 
     @Property(str, constant=True)
     def logPath(self):
-        return dsmode.LOG_PATH
+        return dsmode.log_path(self.selector) if self.selector else ""
 
     # -- actions -----------------------------------------------------------
 
@@ -194,7 +215,7 @@ class DsModeModel(QObject):
             self._stop()
 
     def _start(self):
-        if self.running or self._starting:
+        if self.running or self.busy or not self.canStart or not self.selector:
             return
         if not self.available:
             # The switch is disabled in this state, so getting here means
@@ -208,7 +229,8 @@ class DsModeModel(QObject):
         self._starting = True
         self.statsChanged.emit()
         try:
-            self._proc = dsmode.start(motors=self._motors, haptics=False)
+            self._proc = dsmode.start(device=self.selector, native=self.native,
+                                      motors=self._motors, haptics=False)
         except OSError as exc:
             self._starting = False
             self._proc = None
@@ -220,12 +242,12 @@ class DsModeModel(QObject):
         self.refresh()
 
     def _stop(self):
-        if self._stopper is not None:
+        if not self.running or self.busy:
             return
         self._asked_to_stop = True
         self._detail = "Stopping…"
         self.statsChanged.emit()
-        self._stopper = StopThread(self)
+        self._stopper = StopThread(self.selector, self)
         self._stopper.done.connect(self._stopped)
         self._stopper.start()
         self.busyChanged.emit()
@@ -238,32 +260,13 @@ class DsModeModel(QObject):
             # It is still running, so whatever it does next is not something
             # this asked for any more.
             self._asked_to_stop = False
-            self.failed.emit("Could not stop DualSense mode — a relay is still "
-                             "running. Stop it from a terminal: "
-                             "pkill -f flydigi-ds5-usbip")
+            self.failed.emit(f"The DualSense relay for {self.selector} is still running.")
 
     # -- polling -----------------------------------------------------------
 
     @Property(bool, notify=pollingChanged)
     def polling(self):
-        """Whether the process table is being re-read on a timer.
-
-        Writable, so that something with a lifetime can own the poll. Reading
-        the system costs milliseconds on the GUI thread -- see
-        `flydigi.dsmode.state` -- and the only reader that ever needs the
-        answer is a page somebody is looking at. Until this existed the poll
-        was armed from a page's `Component.onCompleted` and stopped only at
-        shutdown, and since Kirigami keeps a replaced page alive, one visit to
-        the DualSense page left /proc being scanned every two seconds for the
-        rest of the session, from whatever page the window was showing.
-
-        Nothing starts it by itself: a model that has just been built is not
-        polling, and stays that way until asked.
-
-        The timer is the state rather than a flag kept beside it, because
-        `wait()` stops the timer at shutdown and a flag would go on claiming a
-        poll that no longer runs.
-        """
+        """Poll the selected session and its log while the page is visible."""
         return self._poll.isActive()
 
     @polling.setter
@@ -282,8 +285,10 @@ class DsModeModel(QObject):
 
     def _repoll(self):
         was = dict(self._state)
-        self._state = dsmode.state()
+        self._state = dsmode.state(self.selector)
         running = self._state.get("running")
+        if running:
+            self._motors = self._state.get("motors", self._motors)
 
         if self._proc is not None and self._proc.poll() is not None:
             # It exited. Whether that is worth saying depends on what is running
@@ -297,17 +302,23 @@ class DsModeModel(QObject):
         elif running:
             self._starting = False
 
-        if running:
-            self._stats = dsmode.latest_status()
-            lines = dsmode.tail(count=1)
+        if running and self._state.get("logged", True):
+            self._stats = dsmode.latest_status(log=self.logPath)
+            lines = dsmode.tail(count=1, log=self.logPath)
             if lines and not dsmode.parse_status(lines[0]):
                 self._detail = lines[0]
             self.statsChanged.emit()
-        elif was.get("running") and not running:
+        elif running:
+            self._stats = {}
+            self._detail = "Relay output is in the terminal that started it."
+            self.statsChanged.emit()
+        elif was.get("running"):
             self._stats = {}
             self._detail = ""
             self.statsChanged.emit()
 
+        if bool(running) != bool(was.get("running")):
+            self.sessionChanged.emit()
         if self._state != was:
             self.changed.emit()
             self.busyChanged.emit()
@@ -348,11 +359,11 @@ class DsModeModel(QObject):
             self.failed.emit("DualSense mode was not started — the "
                              "authentication was cancelled or refused")
             return
-        said = [line for line in dsmode.tail(count=4)
+        said = [line for line in dsmode.tail(count=4, log=self.logPath)
                 if not dsmode.parse_status(line)]
         self.failed.emit(f"DualSense mode stopped (status {code})"
                          + (":\n" + "\n".join(said) if said else
-                            f". See {dsmode.LOG_PATH}"))
+                            f". See {self.logPath}"))
 
     # -- shutdown ----------------------------------------------------------
 
@@ -373,6 +384,5 @@ class DsModeModel(QObject):
             # QTimer. Nothing to stop in that case, and refusing to notice it
             # would turn a clean quit into a traceback.
             pass
-        if self._stopper is not None:
-            self._stopper.wait(msecs)
+        if self._stopper is not None and self._stopper.wait(msecs):
             self._stopper = None

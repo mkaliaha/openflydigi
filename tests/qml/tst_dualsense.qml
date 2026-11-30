@@ -57,7 +57,8 @@ TestCase {
         // The one state where the feature cannot work at all. A switch that
         // does nothing is worse than a sentence saying why.
         let toggle = findChild(page, "dsModeToggle");
-        compare(toggle.enabled, App.dsmode.available && !App.dsmode.busy);
+        compare(toggle.enabled, !App.dsmode.busy && (App.dsmode.running || (App.dsmode.canStart
+                && App.dsmode.available && (App.dsmode.native || !App.device.thirdParty))));
         let warning = findChild(page, "dsUnavailable");
         verify(warning, "no message for a kernel without vhci-hcd");
         compare(warning.visible, !App.dsmode.available,
@@ -134,7 +135,7 @@ TestCase {
         // would say something the running relay is not doing.
         let motors = findChild(page, "dsMotorsToggle");
         verify(motors, "no haptic-audio switch");
-        compare(motors.enabled, !App.dsmode.running && !App.dsmode.busy);
+        compare(motors.enabled, App.dsmode.canStart && !App.dsmode.running && !App.dsmode.busy);
         compare(motors.checked, App.dsmode.motors);
     }
 

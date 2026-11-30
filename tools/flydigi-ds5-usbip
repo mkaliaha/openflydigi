@@ -145,6 +145,7 @@ def main():
     ap.add_argument("--dump", action="store_true",
                     help="print decoded effects, do not drive the Apex 5")
     ap.add_argument("--quiet", action="store_true")
+    ap.add_argument("--desktop-log", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--no-motion", action="store_true",
                     help="do not enable the vendor motion stream (no gyro)")
     ap.add_argument("--gyro-scale", type=float, default=1.0)
@@ -194,7 +195,7 @@ def main():
         from flydigi import ds5_apex6
         try:
             return ds5_apex6.run(args, log, Haptics() if args.haptics else None)
-        except (OSError, RuntimeError, ValueError) as exc:
+        except (OSError, RuntimeError, ValueError, registry.DeviceNotFound, usbip.UsbIpError) as exc:
             sys.exit(str(exc))
 
     # Output reports arrive on the server's own thread. Hand them to the main
@@ -239,43 +240,23 @@ def main():
                        on_haptics=on_haptics if (haptics or args.motors) else None)
     server = usbip.Server(device)
 
-    # -- the privileged part, and the only one -------------------------------
-    #
-    # Everything root is needed for happens here, before a single device is
-    # opened and before any thread exists: load the module, take a port, hand
-    # the kernel one end of a socketpair. Then give root back. What runs for the
-    # length of a play session is an ordinary user process holding a socket the
-    # kernel already accepted -- so the pad, the DSP and the 4 ms serving loop
-    # are no more privileged than the game they serve.
-    #
-    # `serve=False` because setuid must happen while this is single-threaded.
-    if not usbip.module_loaded() and not usbip.load_module():
-        sys.exit(f"vhci-hcd is not loaded and modprobe could not load it. "
-                 f"Kernel module present: {usbip.module_available()}")
+    try:
+        with dsmode.attached(server, args, log) as (selector, publish):
+            serve_pad(args, selector, publish, server, device, haptics, haptic_q, outbox, out_reports)
+    except (OSError, RuntimeError, registry.DeviceNotFound, usbip.UsbIpError) as exc:
+        sys.exit(str(exc))
 
-    port = server.attach(serve=False)
-    log(f"virtual DualSense attached on vhci port {port}")
 
-    if not args.stay_root:
-        uid = dsmode.drop_privileges()
-        if uid is not None:
-            log(f"dropped to uid {uid}; the attach is done and nothing else "
-                f"here needs root")
-        elif os.environ.get("PKEXEC_UID") or os.environ.get("SUDO_UID"):
-            log("could not tell who invoked this -- staying root")
-
-    server.start()
+def serve_pad(args, selector, publish, server, device, haptics, haptic_q, outbox, out_reports):
     log(f"games: set {dsmode.IGNORE_DEVICES}")
-
     # The pad, held loosely: it may leave the bus at any point after this and
     # the relay carries on without it. Refused at startup all the same -- being
     # asked to present a DualSense with no Apex 5 in the machine is a mistake
     # worth reporting, not a disconnection worth waiting out.
     pad = relay.PadLink(want_ctrl=not args.dump, want_motion=not args.no_motion,
-                        log=log, pad=args.device)
+                        log=log, pad=selector, identified=publish)
     connected, problem = pad.open()
     if not connected:
-        server.detach()
         sys.exit(problem)
     log(f"input: {pad.name} ({pad.reader.path})")
     if pad.ctrl is not None:
@@ -394,7 +375,7 @@ def main():
     loopback = None
     if args.verify:
         time.sleep(1.5)  # let the input nodes appear
-        vpath, vname = evdev.find_device(vendor=0x054C, product=0x0CE6)
+        vpath, vname = device.gamepad_node()
         if vpath:
             try:
                 loopback = evdev.Reader(vpath)
@@ -651,7 +632,6 @@ def main():
         rumble_stop.set()
         rumble_wake.set()
         rumble_thread.join(timeout=1.0)
-        server.detach()
         # Motors off, triggers back to normal, motion stream off -- and none of
         # it required, because the pad may well be asleep on the other side of
         # this. `close` writes what it can and swallows what it cannot.

@@ -16,8 +16,7 @@ Flydigi's gamelist carries an `isPS5` flag per game and the rest of this module
 follows that list. It does not belong: the other routes need per-game data --
 which bind to write, which telemetry rules, which memory offsets -- and the
 DualSense tier needs none of it. It presents a DualSense, and any DS5-aware game
-gets it, including games Flydigi has never heard of. So it is one switch for the
-whole system (`flydigi/dsmode.py`) rather than 23 preferences, and the daemon
+gets it, including games Flydigi has never heard of. So it is one switch per controller (`flydigi/dsmode.py`) rather than 23 preferences, and the daemon
 never starts it: the virtual pad has to exist *before* a game enumerates pads,
 so acting on detection is already too late.
 
@@ -59,7 +58,7 @@ def routes(game):
     mod *and* a vibration preset.
 
     Eight more used to appear here, pairing `isPS5` with a mod or a preset --
-    the choice Space Station calls MapMode. DualSense mode is a global switch
+    the choice Space Station calls MapMode. DualSense mode is a per-pad switch
     now (see the module docstring), so a game's `isPS5` flag no longer produces
     a route to choose between; `games.ds5_aware()` still reports it, because it
     is worth telling someone that a game reads a DualSense directly.

@@ -11,7 +11,6 @@ Trigger translation and vendor motion reports are deliberately not enabled.
 """
 from collections import deque
 import math
-import os
 import select
 import threading
 import time
@@ -29,34 +28,18 @@ MAX_BYTES = int(PCM_RATE * MAX_LATENCY) * PCM_WIDTH
 class InputLink(relay.PadLink):
     """Use only the gamepad underneath the selected GPA6 USB device."""
 
+    MODEL_CODES = ("k6",)
+
     def __init__(self, selector, **kwargs):
         if not selector:
             raise ValueError("experimental Apex 6 relay requires --device")
         super().__init__(want_ctrl=False, want_motion=False, pad=selector, **kwargs)
-        self.uid = None
 
-    def _resolve(self):
-        try:
-            entry = registry.find(self.pad, registry.KIND_PAD, deep=True)
-            expected = self.uid or entry.get("uid")
-            if not expected:
-                raise identity.WrongDevice("selected controller did not report a UUID")
-            with registry.open_pad(entry["path"]) as ctrl:
-                identity.require(ctrl, "k6")
-                protocol = gpa6.Protocol(ctrl)
-                if protocol.uid() != expected:
-                    raise identity.WrongDevice("selected UUID changed while opening input")
-                if not protocol.info()["haptic_grip"]:
-                    raise identity.WrongDevice("selected Apex 6 does not report linear grips")
-            root = evdev.usb_device_of_hidraw(entry["path"])
-            if root is None:
-                return "selected Apex 6 has no USB input device"
-            self.uid = expected
-            self.pad = "uid:" + expected
-            self.path, self.usb_root = entry["path"], root
-        except (OSError, DeviceNotFound, DeviceBusy, identity.WrongDevice, gpa6.ProtocolError) as exc:
-            return str(exc)
-        return None
+    def _verify_input_peer(self):
+        ctrl, _ = registry.open_verified_pad(self.path, "k6", expected_uid=self.uid)
+        with ctrl:
+            if not gpa6.Protocol(ctrl).info()["haptic_grip"]:
+                raise identity.WrongDevice("selected Apex 6 does not report linear grips")
 
     def _open_reader(self):
         # No product/name fallback outside this USB root. Receiver input PIDs
@@ -84,13 +67,6 @@ class InputLink(relay.PadLink):
         self.path = self.usb_root = None
         return None, None, problem
 
-    def _node_present(self):
-        if not super()._node_present():
-            return False
-        node = os.path.basename(self.reader.path)
-        return evdev.usb_device(f"/sys/class/input/{node}/device") == self.usb_root
-
-
 class DualSenseSession(waveform.GripSession):
     """Combine game PCM with an approximate, independent HID rumble source.
 
@@ -114,6 +90,11 @@ class DualSenseSession(waveform.GripSession):
         super()._write_samples(*mixed, now)
 
 
+def _open_feedback_pad(selector):
+    entry = registry.find(selector, registry.KIND_PAD, skip_busy=True)
+    return registry.open_verified_pad(entry["path"], "k6", expected_uid=selector[4:])[0]
+
+
 class Feedback:
     """Bounded cross-thread inbox plus a single-owner session state machine.
 
@@ -123,12 +104,12 @@ class Feedback:
     """
 
     def __init__(self, uid, *, audio=True, gain=1.0, clock=time.monotonic,
-                 open_pad=registry.open_pad, log=None):
+                 open_pad=None, log=None):
         # Validate before the privileged attach or worker starts.
         if not math.isfinite(gain) or not 0 <= gain <= 4:
             raise ValueError("Apex 6 audio gain must be finite and between 0 and 4")
         self.uid, self.audio, self.gain = uid, audio, gain
-        self.clock, self.open_pad = clock, open_pad
+        self.clock, self.open_pad = clock, open_pad or _open_feedback_pad
         self.log = log or (lambda _msg: None)
         self.lock = threading.Lock()
         self.blocks = deque()
@@ -318,7 +299,6 @@ class Feedback:
 def run(args, log, diagnostics=None):
     """Run the explicitly selected experimental route without legacy writes."""
     feedback = Feedback(None, audio=args.motors, gain=args.gain, log=log)
-    pad = InputLink(args.device, log=log)
     # Diagnostics run on the main thread through their own bounded queue.
     meter_lock = threading.Lock()
     meter_blocks = deque(maxlen=8)
@@ -331,19 +311,15 @@ def run(args, log, diagnostics=None):
 
     device = DualSense(on_output=feedback.on_output, on_haptics=on_haptics)
     server = usbip.Server(device)
+    with dsmode.attached(server, args, log, native=True) as (selector, publish):
+        _serve(args, log, diagnostics, feedback, device, server,
+               InputLink(selector, log=log, identified=publish),
+               meter_lock, meter_blocks)
+
+
+def _serve(args, log, diagnostics, feedback, device, server, pad, meter_lock, meter_blocks):
     loopback = None
     try:
-        if not usbip.module_loaded() and not usbip.load_module():
-            raise RuntimeError("vhci-hcd is not loaded and modprobe could not load it")
-        port = server.attach(serve=False)
-        log(f"virtual DualSense attached on vhci port {port}")
-        if not args.stay_root:
-            uid = dsmode.drop_privileges()
-            if uid is not None:
-                log(f"dropped to uid {uid}")
-        # Answer enumeration as soon as privilege has been dropped; device
-        # discovery and motor setup can block for several command timeouts.
-        server.start()
         connected, problem = pad.open()
         if not connected:
             raise RuntimeError(problem)
@@ -353,11 +329,10 @@ def run(args, log, diagnostics=None):
         log(f"experimental Apex 6 input: {pad.name} ({pad.reader.path}); UUID {pad.uid}")
         log(f"grip audio {'enabled' if args.motors else 'disabled (use --motors)'}; "
             "synthesized HID rumble enabled; adaptive triggers and motion unavailable")
-        ignore = ",".join((dsmode.IGNORE_VALUE, "0x37d7/0x2502"))
-        log("games: set " + " ".join(f"{var}={ignore}" for var in dsmode.IGNORE_VARS))
+        log("games: set " + dsmode.ignore_devices(native=True))
         if args.verify:
             time.sleep(1.5)
-            path, _ = evdev.find_device(vendor=0x054C, product=0x0CE6)
+            path, _ = device.gamepad_node()
             if path:
                 loopback = evdev.Reader(path)
             else:
@@ -408,11 +383,8 @@ def run(args, log, diagnostics=None):
         try:
             feedback.close()
         finally:
-            try:
-                pad.close(restore=False)
-                if loopback:
-                    loopback.close()
-            finally:
-                server.detach()
+            pad.close(restore=False)
+            if loopback:
+                loopback.close()
     if feedback.failed:
         raise RuntimeError(f"Apex 6 feedback cleanup failed: {feedback.failed}")

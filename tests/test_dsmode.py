@@ -14,6 +14,8 @@ part of this that a mock would make vacuous.
     python3 tests/test_dsmode.py
 """
 import os
+from pathlib import Path
+from unittest.mock import patch
 import subprocess
 import sys
 import tempfile
@@ -21,7 +23,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from flydigi import dsmode, usbip  # noqa: E402
+from flydigi import ds5_session, ds5_usb, ds5_usbip, dsmode, usbip  # noqa: E402
 
 
 def check(name, ok, detail=""):
@@ -38,8 +40,62 @@ def modules_dep(tmp, release, lines):
     return path
 
 
+def per_pad(results):
+    first, second = "uid:" + "12" * 13, "uid:" + "34" * 16
+    one = ds5_usbip.DualSense(pad=first)
+    two = ds5_usbip.DualSense(pad=second)
+    addresses = [dev.features[9][:6] for dev in (one, two)]
+    results.append(check("two host-visible controllers have distinct pairing addresses",
+                         addresses[0] != addresses[1]))
+    for dev, mac in zip((one, two), addresses):
+        results.append(check("both pairing reports carry the local unicast address",
+                             dev.features[11][:6] == mac and mac[-1] & 3 == 2))
+    results.append(check("a reconnect derives the same address",
+                         ds5_usbip.DualSense(pad=first).features == one.features))
+    results.append(check("the captured descriptors remain reusable",
+                         ds5_usb.FEATURE_REPORTS[9][:6] not in addresses))
+    child = """
+from pathlib import Path
+from flydigi import ds5_session
+import sys, time
+ds5_session._directory = lambda: Path(sys.argv[1])
+with ds5_session.claim(sys.argv[2], native=sys.argv[3] == "native"):
+    print("ready", flush=True)
+    time.sleep(30)
+"""
+    with tempfile.TemporaryDirectory() as tmp, patch.object(
+            ds5_session, "_directory", return_value=Path(tmp)):
+        children = []
+        try:
+            for selector, mode in ((first, "legacy"), (second, "native")):
+                proc = subprocess.Popen([sys.executable, "-c", child, tmp, selector, mode],
+                                        cwd=dsmode.ROOT, stdout=subprocess.PIPE, text=True)
+                children.append(proc)
+                assert proc.stdout.readline() == "ready\n"
+            results.append(check("a fresh reader finds both live owners",
+                                 set(ds5_session.usb_sessions()) == {first, second}))
+            try:
+                with ds5_session.claim(first):
+                    duplicate = True
+            except RuntimeError:
+                duplicate = False
+            results.append(check("a second relay cannot take the same pad", not duplicate))
+            results.append(check("stop targets just the first relay",
+                                 dsmode.stop_pad(first) and children[1].poll() is None))
+            results.append(check("a stale file cannot claim an exited relay",
+                                 not dsmode.state(first)["running"]
+                                 and dsmode.state(second)["pids"] == [children[1].pid]))
+        finally:
+            for proc in children:
+                if proc.poll() is None:
+                    proc.terminate()
+                proc.wait(timeout=5)
+                proc.stdout.close()
+
+
 def main():
     results = []
+    per_pad(results)
 
     # -- the module ---------------------------------------------------------
     #

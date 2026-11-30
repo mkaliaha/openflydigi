@@ -82,6 +82,7 @@ class App(QObject):
     requestVibration = Signal(dict)
     fetchingChanged = Signal()
     padReadyChanged = Signal()
+    dsModeChanged = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -97,19 +98,15 @@ class App(QObject):
         self._screen = ScreenModel(self)
         self._settings = SettingsModel(self)
         self._setup = SetupModel(self)
-        self._dsmode = DsModeModel(self)
+        self._dsmodels = {}
+        self._dsmode = self._relay_model("", False)
         # A failed setup action is the same kind of news as a failed device
         # one, so it goes to the same inline message rather than a second
         # channel the user has to learn to look at.
         self._setup.failed.connect(self._setup_failed)
-        self._dsmode.failed.connect(self._setup_failed)
         # A macro the pad cannot hold, or a recording that caught nothing, is
         # the same kind of news -- it goes to the same banner.
         self._profile.macros.refused.connect(self._setup_failed)
-        # And its ordinary news goes where every other passing message goes,
-        # rather than through the error banner: stopping DualSense mode is
-        # something the user asked for, not something that went wrong.
-        self._dsmode.note.connect(self._status)
 
         self._profile.setSlotCount(PROFILE_COUNT)
         self._games.load()
@@ -141,6 +138,8 @@ class App(QObject):
         self._backend_key = None
         self._lighting_profile = -1
         self._native_refresh_pending = False
+        self._devices.relayTargetChanged.connect(self._select_relay)
+        self.padReadyChanged.connect(self._select_relay)
         self._device.connectedChanged.connect(self._connection_changed)
         self._profile.cfgIdChanged.connect(self._profile_loading)
 
@@ -277,7 +276,8 @@ class App(QObject):
         # The relay is deliberately not stopped: it is a device the system has
         # now, and closing this window is no reason to take a pad away from a
         # game. Only the model's own short-lived thread is waited for.
-        self._dsmode.wait(5000)
+        for model in self._dsmodels.values():
+            model.wait(6000)
         # The picture encode, for the same reason. It is the one most likely to
         # be running when a window closes -- it starts on every crop gesture --
         # and this is the path that has to stop it, not `aboutToQuit`: nothing
@@ -397,7 +397,30 @@ class App(QObject):
     def setup(self):
         return self._setup
 
-    @Property(DsModeModel, constant=True)
+    def _relay_model(self, selector, native):
+        key = selector, native
+        if key not in self._dsmodels:
+            model = DsModeModel(self, selector=selector, native=native)
+            model.failed.connect(lambda message: self._setup_failed(
+                f"{selector}: {message}" if model is not self._dsmode else message))
+            model.note.connect(self._status)
+            if native:
+                model.sessionChanged.connect(self._devices.refresh)
+            self._dsmodels[key] = model
+        return self._dsmodels[key]
+
+    def _select_relay(self):
+        selector, code, supported = self._devices.relay_target()
+        model = self._relay_model(selector, code == "k6")
+        if model is not self._dsmode:
+            self._dsmode.polling = False
+            self._dsmode.set_can_start(False)
+            self._dsmode = model
+            model._repoll()
+            self.dsModeChanged.emit()
+        model.set_can_start(bool(supported and self.padReady and self._requested_pad == selector))
+
+    @Property(DsModeModel, notify=dsModeChanged)
     def dsmode(self):
         return self._dsmode
 

@@ -1,0 +1,105 @@
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+#
+# SPDX-License-Identifier: MIT
+
+"""One relay per physical controller, identifiable after the desktop restarts."""
+import contextlib
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+
+from . import registry
+
+
+def full_selector(value):
+    return bool(re.fullmatch(r"uid:(?:[0-9a-f]{26}|[0-9a-f]{32})", value or "", re.I))
+
+
+def target(selector):
+    """Resolve CLI nicknames, paths and the single-pad default once, before serving."""
+    if full_selector(selector):
+        return selector.lower()
+    if selector:
+        entry = registry.find(selector, registry.KIND_PAD, skip_busy=True)
+    else:
+        # The unqualified CLI is the legacy relay, even on a mixed desk.
+        pads = [e for e in registry.list_devices(registry.KIND_PAD, deep=True, skip_busy=True)
+                if e["supported"]]
+        if not pads:
+            raise registry.DeviceNotFound("No supported legacy controller is attached")
+        entry = pads[0]
+    key = registry.key(entry)
+    if not full_selector(key):
+        raise registry.DeviceNotFound("The selected controller did not report its UUID")
+    return key
+
+
+def _directory():
+    # pkexec strips XDG variables. Both sides need the invoking user's same
+    # directory, even when the desktop runs inside a distrobox.
+    runtime = Path("/run/user") / str(os.getuid())
+    return (runtime if runtime.is_dir() else Path.home() / ".cache") / "flydigi-relays"
+
+
+def _start_time(pid):
+    # Field 22 of /proc/PID/stat. The command in parentheses can contain spaces.
+    stat = (Path("/proc") / str(pid) / "stat").read_bytes()
+    return int(stat.rsplit(b")", 1)[1].split()[19])
+
+
+@contextlib.contextmanager
+def claim(selector, *, native=False, motors=False, usb=True, logged=False):
+    """Publish ownership while holding the lock, including through sleep and cleanup."""
+    if not full_selector(selector):
+        raise ValueError("A relay needs a full controller UUID")
+    directory = _directory()
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = directory / selector[4:].lower()
+    with os.fdopen(os.open(path, os.O_RDWR | os.O_CREAT, 0o600), "r+") as record:
+        try:
+            fcntl.flock(record, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError(f"DualSense emulation is already running for {selector}") from None
+        info = dict(pid=os.getpid(), start=_start_time(os.getpid()),
+                    native=native, motors=motors, usb=usb, logged=logged)
+
+        def publish(entry=None):
+            if entry:
+                info["pad"] = {k: entry.get(k) for k in ("path", "model", "nickname", "code")}
+            # A single short write. A trailing newline delimits the record if
+            # the next update is shorter. Keep the locked inode across runs.
+            record.seek(0)
+            record.write(json.dumps(info) + "\n")
+            record.flush()
+
+        publish()
+        yield publish
+
+
+def current(selector):
+    """A dead relay leaves an unlocked file. Its old PID must never be signalled."""
+    if not full_selector(selector):
+        return {}
+    try:
+        with (_directory() / selector[4:].lower()).open() as record:
+            try:
+                fcntl.flock(record, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                info = json.loads(record.readline())
+                if _start_time(info["pid"]) == info["start"]:
+                    return info
+    except (OSError, ValueError, KeyError, IndexError, TypeError):
+        pass
+    return {}
+
+
+def usb_sessions():
+    sessions = {}
+    for file in _directory().glob("*"):
+        selector = "uid:" + file.name
+        record = current(selector)
+        if record.get("usb"):
+            sessions[selector] = record
+    return sessions

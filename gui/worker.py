@@ -18,7 +18,7 @@ from PySide6.QtCore import QObject, QThread, Signal, Slot
 
 import time
 
-from flydigi import (blobs, charger, device, effects, identity, lighting,
+from flydigi import (blobs, charger, device, ds5_session, effects, identity, lighting,
                      macros, mapping, motion, profile_write, registry, screen,
                      screen_ota, settings)
 
@@ -118,7 +118,8 @@ class DeviceWorker(QObject):
             if kind != "uid" or not uid:
                 raise device.DeviceNotFound("No controller selected")
             ctrl, code = registry.open_verified_pad(
-                self._selector, *identity.SUPPORTED, "k6", expected_uid=uid)
+                self._selector, *identity.SUPPORTED, "k6", expected_uid=uid,
+                skip_busy=bool(ds5_session.usb_sessions()))
             self._code = code
             self._uid = uid
             self._ctrl = ctrl
@@ -218,7 +219,29 @@ class DeviceWorker(QObject):
         what the list should show.
         """
         try:
-            entries = registry.list_devices(deep=True)
+            sessions = ds5_session.usb_sessions()
+            entries = registry.list_devices(deep=True, skip_busy=bool(sessions))
+            # A native relay owns the vendor interface for its whole grip
+            # session. Keep it selectable for Stop, including after app restart.
+            for key, session in sessions.items():
+                info = session.get("pad", {})
+                match = next((e for e in entries if registry.key(e) == key), None)
+                if match is not None:
+                    if session["native"]:
+                        match["relay_only"] = True
+                    continue
+                # An exclusive grip session can leave only an unidentified
+                # node in this scan. The relay row can stop emulation, never
+                # grant access to settings on a potentially reused path.
+                match = next((e for e in entries if not e.get("uid")
+                              and e["path"] == info.get("path")), None)
+                if match is None:
+                    match = {}
+                    entries.append(match)
+                match.update(kind="pad", uid=key[4:], path=info.get("path") or key,
+                             code=info.get("code") or ("k6" if session["native"] else ""),
+                             nickname=info.get("nickname"), model=info.get("model") or "DualSense relay",
+                             error="DualSense emulation active", relay_only=True)
         except OSError as exc:
             self.failed.emit(f"looking for devices: {exc}")
             return
