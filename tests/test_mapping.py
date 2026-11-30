@@ -11,6 +11,7 @@ import importlib.util
 import io
 import os
 import sys
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -130,14 +131,18 @@ def test_apply_and_save():
     check("save captures every slot", len(pad.saved) == 4)
 
 
-def test_cli_apply_skips_force_trigger_replay_on_vader():
+def mapping_tool():
     path = os.path.join(os.path.dirname(os.path.dirname(__file__)),
                         "tools", "flydigi-mapping")
     loader = importlib.machinery.SourceFileLoader("flydigi_mapping_tool", path)
     spec = importlib.util.spec_from_loader(loader.name, loader)
     tool = importlib.util.module_from_spec(spec)
     loader.exec_module(tool)
+    return tool
 
+
+def test_cli_apply_skips_force_trigger_replay_on_vader():
+    tool = mapping_tool()
     pad = FakePad(device_type=130)
     pad.device_code = "f5"
     output = io.StringIO()
@@ -162,14 +167,7 @@ def test_cli_read_replays_the_effect_its_profile_read_reseats():
     profile in and re-seats the motors; the live command has to follow even
     though the stored bytes themselves are unchanged.
     """
-    path = os.path.join(os.path.dirname(os.path.dirname(__file__)),
-                        "tools", "flydigi-mapping")
-    loader = importlib.machinery.SourceFileLoader(
-        "flydigi_mapping_read_tool", path)
-    spec = importlib.util.spec_from_loader(loader.name, loader)
-    tool = importlib.util.module_from_spec(spec)
-    loader.exec_module(tool)
-
+    tool = mapping_tool()
     pad = FakePad()
     pad.device_code = "k5"
     config = mapping.MappingConfig(pad.blobs[0], 0)
@@ -184,6 +182,61 @@ def test_cli_read_replays_the_effect_its_profile_read_reseats():
           pad.live_effects.get(device.SIDE_RIGHT, (None,))[0]
           == effects.MODE_LOCK,
           str(pad.live_effects))
+
+
+def test_cli_slot_change_during_write_skips_save_and_live_effects():
+    tool = mapping_tool()
+    pad = FakePad()
+    pad.device_code = "k5"
+    before_other = bytes(pad.blobs[1])
+    write = mapping.write_config
+
+    def switch_after_write(*args, **kwargs):
+        packets = write(*args, **kwargs)
+        pad.active = 1
+        # The CLI replays effects when it initially reads slot 0. From here
+        # on, a replay would hit slot 1.
+        pad.live_effects.clear()
+        return packets
+
+    refused = False
+    with patch.object(tool, "open_pad", return_value=pad), \
+            patch.object(sys, "argv", ["flydigi-mapping", "rename", "0", "Bench", "--save"]), \
+            patch.object(mapping, "write_config", switch_after_write), \
+            contextlib.redirect_stdout(io.StringIO()):
+        try:
+            tool.main()
+        except SystemExit as exc:
+            refused = "Active profile changed" in str(exc)
+    check("CLI refuses a save after a hardware profile switch", refused)
+    check("CLI staged the addressed edit before the switch",
+          mapping.MappingConfig(pad.blobs[0]).title == "Bench")
+    check("CLI leaves the newly active slot alone",
+          pad.active == 1 and pad.blobs[1] == before_other and not pad.saved
+          and not pad.live_effects)
+
+
+def test_cli_macro_edit_reapplies_and_saves():
+    tool = mapping_tool()
+    pad = FakePad()
+    pad.device_code = "k5"
+    original_version = mapping.MappingConfig(pad.blobs[1]).data_version
+    args = ["flydigi-mapping", "macro-set", "1", "m1", "press:a", "wait:80",
+            "release:a", "--save"]
+    output = io.StringIO()
+    with patch.object(tool, "open_pad", return_value=pad), \
+            patch.object(sys, "argv", args), \
+            patch.object(mapping, "apply_config", wraps=mapping.apply_config) as apply, \
+            contextlib.redirect_stdout(output):
+        tool.main()
+    check("CLI reactivates the edited macro's slot once",
+          apply.call_count == 1 and apply.call_args.args == (pad, 1))
+    saved = mapping.MappingConfig(pad.saved[1])
+    check("CLI saves the macro and reports the new version tag",
+          saved.macros()[0]["key"] == "m1" and pad.saved_version != original_version
+          and f"saved to flash (slot tag now {pad.saved_version})" in output.getvalue())
+    check("CLI reports the live trigger replay",
+          "engaged the stored trigger effect on: left, right" in output.getvalue())
 
 
 def test_a_models_keys_are_its_own():
@@ -1978,6 +2031,8 @@ def main():
                  test_unchanged_write_sends_nothing, test_apply_and_save,
                  test_cli_apply_skips_force_trigger_replay_on_vader,
                  test_cli_read_replays_the_effect_its_profile_read_reseats,
+                 test_cli_slot_change_during_write_skips_save_and_live_effects,
+                 test_cli_macro_edit_reapplies_and_saves,
                  test_reading_switches_the_pad, test_browsing_puts_the_pad_back,
                  test_browsing_the_running_profile_restores_nothing,
                  test_a_failed_browse_still_puts_the_pad_back,

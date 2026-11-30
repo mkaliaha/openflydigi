@@ -576,6 +576,13 @@ def stick_bank(center=0, edge=0, point1=(63, 63), point2=(127, 127)):
     return bank
 
 
+def logical_slot(cfg_id):
+    """Map Switch-bank IDs 4..7 to their corresponding logical slots 0..3."""
+    if SWITCH_BANK <= cfg_id < SWITCH_BANK + SLOTS:
+        return cfg_id - SWITCH_BANK
+    return cfg_id
+
+
 def read_status(ctrl, wait=1.0, slots=4):
     """Which profile is active, and a version id for each.
 
@@ -591,7 +598,7 @@ def read_status(ctrl, wait=1.0, slots=4):
         raw = body[5]
         # Slots are reported across two banks of four; the second bank reports
         # 4..7 for the same profiles.
-        active = raw - 4 if 3 < raw <= 7 else (raw if raw <= 7 else 0)
+        active = logical_slot(raw) if raw < SWITCH_BANK + SLOTS else 0
         versions = [(body[7 + 2 * i] << 8) | body[6 + 2 * i] for i in range(slots)]
         return {"active": active, "versions": versions}
     return None

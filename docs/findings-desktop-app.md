@@ -49,9 +49,13 @@ view. Command 171 is implemented only for copying the running profile into its
 matching Switch-bank slot (4-7); it is not a substitute for saving an XInput
 slot with command 166, and writes to XInput destinations 0-3 remain unmeasured.
 
-The worker holds one controller claim across the complete profile write,
-optional save, and trigger-effect replay. This prevents another application
-write from changing working memory between the update and command 166.
+The desktop worker and `flydigi-mapping` share one profile-write function. It
+holds the controller claim across the packet writes, macro reactivation, Save
+and trigger-effect replay. It rechecks the active slot after the packet writes
+because the pad's own buttons can switch profiles while the claim is held.
+A switch at that point can leave the edit staged in its addressed slot. The
+operation reports the switch and skips Save and live effects.
+[Shared profile writer](../flydigi/profile_write.py)
 
 Lighting uses the same two labels but is not profile-slot-specific. Its save
 button is gated by `dirty || saveNeeded`, without `canSaveToFlash`. Hardware

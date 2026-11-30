@@ -30,7 +30,7 @@ import sys
 sys.path.insert(0, __file__.rsplit("/", 2)[0])
 
 from flydigi import (device, effects, identity, macros as macro_recorder,
-                     mapping, registry)
+                     mapping, profile_write, registry)
 
 MACRO_TYPES = {"once": mapping.MACRO_ONCE,
                "held": mapping.MACRO_WHILE_HELD,
@@ -162,43 +162,31 @@ def show_macros(config):
 
 
 def commit(ctrl, cfg_id, new, old, save):
-    sent = mapping.write_config(ctrl, cfg_id, new, old=old)
-    print(f"wrote {sent} packet(s) to profile {cfg_id}")
-    # A changed macro is stored but not played until the profile is paged in
-    # again -- verified on hardware. Only then, since applying makes the pad
-    # re-seat its trigger motors.
-    if sent and new.macro_page != old.macro_page:
-        mapping.apply_config(ctrl, cfg_id)
+    # None opts bench tools into ungated trigger replay. The CLI requires a
+    # known capable model, including when a caller supplies its own handle.
+    code = getattr(ctrl, "device_code", None) or ""
+    try:
+        result = profile_write.write_profile(
+            ctrl, cfg_id, new, old, code=code, save=save,
+            expected_active=mapping.logical_slot(cfg_id))
+    except profile_write.ProfileWriteRefused as exc:
+        sys.exit(f"error: {exc}")
+
+    print(f"wrote {result.packets} packet(s) to profile {cfg_id}")
+    if result.macro_reapplied:
         print("re-applied the profile so the pad plays the new macro")
-    if save:
-        # A *fresh* tag, not the config's own. Command 166 writes whatever it
-        # is given into the slot's version tag, and `read_status` reports that
-        # tag as how anything knows whether a cached copy is still current --
-        # so saving with 0 answers "has this changed?" with a lie, and saving
-        # with the previous value answers it with a different one. Measured:
-        # renaming a slot and re-committing its old tag left every other
-        # application showing the name it had cached.
-        version = mapping.next_data_version(new.data_version)
-        if mapping.save_config(ctrl, version):
-            new.data_version = version
-            print(f"saved to flash (slot tag now {version})")
-        else:
-            print("warning: no reply to save -- change may be lost on power cycle")
+    if result.saved:
+        print(f"saved to flash (slot tag now {new.data_version})")
+    elif save:
+        print("warning: no reply to save -- change may be lost on power cycle")
     else:
         print("not saved -- pass --save to keep it across a power cycle")
-    # Storing a trigger effect does not start it. Space Station replays the
-    # stored block as a live command 81 per side after every applied-config
-    # read; without that the triggers stay loose whatever the profile says.
-    code = getattr(ctrl, "device_code", None)
-    if not identity.can(code, "adaptive_triggers"):
-        # Not silence: the profile still carries a stored effect, and saying
-        # nothing here would look like the replay had happened.
+    if identity.can(code, "adaptive_triggers"):
+        engaged = ", ".join(result.engaged_sides)
+        print(f"engaged the stored trigger effect on: {engaged or 'neither trigger'}")
+    else:
         print("no force triggers on this model, so nothing was engaged -- the "
               "stored effect is in the profile and this pad cannot play it")
-    else:
-        engaged = ", ".join(
-            name for name, ok in effects.engage_stored(ctrl, new, code) if ok)
-        print(f"engaged the stored trigger effect on: {engaged or 'neither trigger'}")
 
 
 def apply_profile(ctrl, cfg_id):

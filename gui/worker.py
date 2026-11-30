@@ -19,8 +19,8 @@ from PySide6.QtCore import QObject, QThread, Signal, Slot
 import time
 
 from flydigi import (blobs, charger, device, effects, identity, lighting,
-                     macros, mapping, motion, registry, screen, screen_ota,
-                     settings)
+                     macros, mapping, motion, profile_write, registry, screen,
+                     screen_ota, settings)
 
 # The one piece of user-facing text this file needs. It lives with the model
 # because a label that only existed in a QML page would leave the status line
@@ -621,73 +621,20 @@ class DeviceWorker(QObject):
             return
         self.status.emit(f"Writing profile {cfg_id + 1}…")
 
-        def still_on_slot(ctrl):
-            status = mapping.read_status(ctrl)
-            if status is None or status["active"] != active:
-                self.profile_write_refused.emit("Active profile changed or unavailable. Reload before applying.")
-                return False
-            return True
-
         def work(ctrl):
-            # Write and commit as one exchange: the save command commits
-            # whatever is in the pad's working memory, so anything of ours that
-            # got between the two would be committed along with this profile.
-            with ctrl.claim():
-                if identity.read_uid(ctrl) != uid:
-                    self.profile_write_refused.emit("Controller changed. Reload before applying the profile.")
-                    return
-                if not still_on_slot(ctrl):
-                    return
-                if save and cfg_id != active:
-                    self.profile_write_refused.emit("Switch to the edited profile before saving.")
-                    return
-                new = mapping.unpack_config(blob, cfg_id)
-                old = mapping.unpack_config(previous, cfg_id) if previous else None
-                sent = mapping.write_config(ctrl, cfg_id, new, old=old)
-                # An Apply to a known inactive slot only stages its addressed
-                # packets. Applying macros, saving, and engaging effects all
-                # affect the running profile.
-                if cfg_id != active:
-                    return sent, False
-                if not still_on_slot(ctrl):
-                    return
-                # A changed macro needs the profile paged in again before the
-                # firmware will play it -- a write alone leaves it stored and
-                # silent, which is measured, not assumed. Only when the macro
-                # bytes moved: applying makes the pad re-seat its trigger
-                # motors audibly, and a remap has no need of it.
-                if sent and (old is None or new.macro_page != old.macro_page):
-                    mapping.apply_config(ctrl, cfg_id)
-                    if not still_on_slot(ctrl):
-                        return
-                # Roll a fresh slot tag rather than re-committing the old one.
-                # The tag is the only thing that tells another application its
-                # cached copy of this profile is stale, so saving under the
-                # previous value writes the change and announces that nothing
-                # changed -- which is why a rename made here never showed up
-                # anywhere else. Space Station rerolls on every save too.
-                version = mapping.next_data_version(new.data_version)
-                saved = mapping.save_config(ctrl, version) if save else False
-                if saved:
-                    new.data_version = version
-                # A stored trigger effect is inert until a live command starts
-                # it -- writing the block and applying the config engages
-                # nothing, which is measured, not assumed. Space Station
-                # replays it as command 81 per side after every applied-config
-                # read, so we do the same after a write. Unconditional, like
-                # theirs: live effect state survives a config apply, so "the
-                # trigger bytes did not change" does not mean the pad is
-                # running them.
-                if save and not still_on_slot(ctrl):
-                    return
-                effects.engage_stored(ctrl, new, self._code)
-            return sent, saved
+            new = mapping.unpack_config(blob, cfg_id)
+            old = mapping.unpack_config(previous, cfg_id) if previous else None
+            try:
+                return profile_write.write_profile(
+                    ctrl, cfg_id, new, old, code=self._code, save=save,
+                    expected_active=active, expected_uid=uid)
+            except profile_write.ProfileWriteRefused as exc:
+                self.profile_write_refused.emit(str(exc))
+                return None
 
         result = self._attempt(work, f"writing profile {cfg_id + 1}")
-        if result is None:
-            return
-        sent, saved = result
-        self.profile_written.emit(cfg_id, sent, saved)
+        if result is not None:
+            self.profile_written.emit(cfg_id, result.packets, result.saved)
 
     @Slot(dict)
     def apply_vibration(self, game):
