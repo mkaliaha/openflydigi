@@ -141,6 +141,27 @@ class HapticTests(unittest.TestCase):
         self.assertEqual(pad.maps[0][2],99)
         self.assertEqual(sum(cmd==0x53 for cmd,_ in pad.history),1)
 
+    def test_external_mapping_change_after_motor_write_blocks_motor_rollback(self):
+        pad = captured_pad()
+        other_edit = self.config()
+        other_edit.set_vibration("grips", level=1)
+        other_mapping = bytes(other_edit.mapping.blob)
+        self.assertNotEqual(other_mapping, pad.ram(5))
+        configure = gpa6.Protocol.configure_trigger
+
+        def lose_ack(protocol, side, mode, params):
+            configure(protocol, side, mode, params)
+            if mode == 0:
+                pad.configs[0][5] = other_mapping
+                raise gpa6.ReplyTimeout("motor ACK lost after external mapping edit")
+
+        with patch.object(gpa6.Protocol, "configure_trigger", lose_ack):
+            with self.assertRaisesRegex(gpa6.ProtocolError, "rollback incomplete"):
+                haptics.edit(pad, lambda config: config.set_vibration("left", enabled=False))
+        self.assertEqual(pad.ram(5), other_mapping)
+        self.assertEqual(pad.ram(6)[1:12], bytes(11))
+        self.assertEqual(sum(cmd == 0x53 for cmd, _ in pad.history), 1)
+
     def test_profile_switch_and_uuid_change_prevent_restore_to_wrong_target(self):
         for change in ('slot','uid'):
             pad=captured_pad();send=pad.send;other=pad.ram(6)

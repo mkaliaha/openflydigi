@@ -379,6 +379,7 @@ class Fixture(QObject):
         # Connected after each model's own handler, so by the time a counter
         # moves the model already holds the new config.
         app.thread.worker.profile_loaded.connect(self._count_profile_read)
+        app.thread.worker.apex6_current_profile_loaded.connect(self._count_profile_read)
         app.thread.worker.lighting_loaded.connect(self._count_lighting_read)
         app.thread.worker.screen_status.connect(self._count_screen_read)
         app.thread.worker.settings_changed.connect(self._count_settings_read)
@@ -401,7 +402,7 @@ class Fixture(QObject):
         worker = self._app.thread.worker
         worker._drop()
         worker._controller = self._legacy_controller
-        self._app._backend_changed("k5", "")
+        self._app._backend_changed("k5", self._legacy_controller().uid)
         self._app.reload()
 
     @Property("QVariantMap", notify=changed)
@@ -618,11 +619,16 @@ class Setup(QObject):
         engine.rootContext().setContextProperty("QmlDir", QML_DIR)
 
         app = engine.singletonInstance(qmlTypeId("Apex5", 1, 0, "App"))
+        # Setup owns the singleton until cleanupTestCase can stop its worker.
+        # The individual test file's engine is destroyed before that hook.
+        QQmlEngine.setObjectOwnership(app, QQmlEngine.CppOwnership)
+        app.setParent(self)
         # Start without the polling timer, then put the fake pad behind the
         # worker before anything asks the real one for something.
         app.start(False)
         app.thread.worker._drop()
         app.thread.worker._controller = lambda: pad
+        app._backend_changed("k5", pad.uid)
         # Standalone pages do not start the shell's poll. Read the fixture's
         # info so their controls see the same ready state as the open window.
         app.requestInfo.emit()

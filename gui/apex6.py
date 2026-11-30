@@ -116,15 +116,25 @@ class Backend:
             config = gpa6_backup.read_config(self.ctrl, expected_uid=self.uid)
             if config.cfg_id != slot:
                 raise gpa6.ProtocolError("Active profile changed during read")
-        self.worker.profile_loaded.emit(slot, gpa6_backup.pack_config(config), config.name)
+        self._profile_read(config, self.worker.profile_loaded)
+
+    def load_current_profile(self):
+        config = gpa6_backup.read_config(self.ctrl, expected_uid=self.uid)
+        self._profile_read(config, self.worker.apex6_current_profile_loaded)
+
+    def _profile_read(self, config, signal):
+        slot = config.cfg_id
+        signal.emit(slot, gpa6_backup.pack_config(config), config.name)
         self.worker.active_changed.emit(slot)
         self.worker.apex6_lighting_loaded.emit(config.lighting, self.uid, slot)
         self.worker.status.emit(f"Profile {slot + 1} read")
 
-    def write_profile(self, slot, blob, previous, save):
+    def write_profile(self, slot, blob, previous, save, uid):
         old = gpa6_backup.unpack_config(previous, slot)
         config = gpa6_backup.unpack_config(blob, slot)
-        self._check(old.source["uid"], slot)
+        self._check(uid, slot)
+        if (old.source["uid"], old.source["slot"]) != (uid, slot):
+            raise gpa6.ProtocolError("Profile source changed. Reload before writing.")
         if config.source != old.source or config.lighting != old.lighting:
             raise gpa6.ProtocolError("This editor only changes the current profile's mappings and feedback")
         gpa6_backup.write_config(self.ctrl, config, save=save, expected_uid=self.uid,

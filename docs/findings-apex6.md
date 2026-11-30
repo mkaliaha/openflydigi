@@ -4,7 +4,10 @@ Initial research: 2026-09-22. **Hardware update: 2026-11-07, Apex 6 Pro over rec
 and direct USB, firmware 9.0.6.8.** Identity, snapshots, global setting writes,
 lighting, physical button remapping, quick profile switching, stick precision
 and XInput Home are verified on that unit.
-CLI settings/profile editing is implemented. The GUI now covers settings, profile selection/save and lighting; richer editors remain pending.
+The CLI and desktop app edit settings and profiles. Desktop editors cover
+button and Shift mappings, response curves and zones, macros, gyro, grip and
+trigger feedback, scenes and lighting. Backup/library and screen uploads are
+CLI-only. [Desktop editor coverage](../gui/README.md#apex-6-routing)
 Left/right/stereo grip output stopped correctly, but mode-1 restoration was
 refused. Ordinary game rumble still worked afterward. Some setting effects and
 the complete USB DualSense relay remain unverified. See the hardware findings
@@ -51,9 +54,9 @@ protocol. Native selection does not redirect the legacy daemon preference.
 `tests/test_apex6_gui.py` covers these flows and failure cases against the native
 fake controller. The shell suite checks sidebar gating and protocol switching;
 `tests/qml/tst_apex6.qml` exercises all three pages and fails on QML warnings.
-These are software checks over the already verified backend, not a new
-hardware GUI acceptance run. Richer editors, backup/library GUI, screen GUI and
-Linux game integration remain separate work.
+These foundation checks used a fake controller. Later suites cover the native
+profile editors. A physical desktop acceptance run and full USB DualSense
+game run remain open. [Desktop test inventory](../gui/README.md#tests)
 
 ## Restorable profile packages and library
 
@@ -222,7 +225,8 @@ timed out during the final snapshot after restoration. A separate fresh
 snapshot confirmed exact restoration; only the remaining cases were resumed,
 with bounded read-only retries. Evidence is under
 `work/apex6-haptics-20261107/`. Storage checks are distinct from the subsequent
-guided physical acceptance below; GUI integration remains pending.
+guided physical acceptance below. The desktop Vibration and Triggers pages
+now expose the feedback and scene settings.
 
 ### Guided feedback acceptance
 
@@ -742,9 +746,8 @@ during setup/streaming/cleanup, profile changes, runtime disconnect/reconnect,
 privilege-drop ordering and final restoration. No kernel module, hardware or
 vendor binary is required for these tests.
 
-Adaptive-trigger translation, new motion reports, ordinary-game-audio synthesis
-and GUI configuration remain separate milestones; CLI configuration editing is
-documented below. Bluetooth
+Adaptive-trigger translation, motion reports, ordinary-game-audio synthesis
+and launching this relay from the desktop remain open. Bluetooth
 HID waveform transport is not implemented by this USB relay. Neither the uhid
 relay nor the GUI enables the Apex 6 route. No configuration/UI parity or
 hardware acceptance is implied.
@@ -927,7 +930,7 @@ profile. Each hardware profile can hold different values. They are not per-butto
 fields or controller-wide global settings. The captured defaults were 300/400 ms.
 The vendor's mapping UI describes long press as activation after holding for the
 configured duration, and double press as two presses within the time limit.
-Our Apex 6 CLI edits these fields and timed activators; our GUI does not expose them.
+The Apex 6 CLI and desktop Buttons page edit these fields and timed activators.
 No equivalent fields have been identified in the decoded Apex 5 profile format;
 macro delays and repeat intervals are separate settings.
 
@@ -1082,7 +1085,8 @@ exited 0, releasing the HID claim and evdev reader. Evidence and event sequences
 `work/apex6-activators-20261107/physical/results.json` and per-phase logs.
 
 Trigger zones and stick zones use the same target records. Their editor is
-described below; dedicated WASD/mouse presets and GUI workflows remain separate.
+described below. The desktop Sticks and Triggers pages edit these zones.
+Dedicated WASD/mouse presets remain separate work.
 
 ### Trigger and stick action-zone editor
 
@@ -1226,7 +1230,7 @@ the first two native activation buttons, with LT/RT using IDs 22/23. The full
 four-slot view is available in `activation_slots`; mixed activation types return
 `enable_type=None`. These settings apply across the profile, not per Shift layer.
 The Apex 5 sensitivity/deadzone/use-mode fields have no direct native equivalents
-and are not exposed. Existing GUI models still need an Apex 6 adapter.
+and are not exposed. The desktop Gyro page uses the native motion and curve methods.
 
 The web controls are off/left stick/right stick/mouse, hold/toggle, primary and
 optional secondary button, two inversion flags, a response curve with at most
@@ -1450,7 +1454,8 @@ coordinates are permitted for step responses, and output need not be monotonic.
 The native curve is also included in `stick()`/`trigger_curve()` under `curve`.
 The stick's nine-value `bank` is an interpolated UI preview on the existing
 50–150 display scale (`bank_is_preview=True`), not a stored firmware sample bank
-or measured response. A future GUI must use that description when displaying it.
+or measured response. The desktop Sticks and Triggers pages plot the stored
+native points as a preview.
 
 `set_trigger_curve(zero=..., end=...)` uses the existing 0–255 travel-window
 convention and produces a linear response when the window changes.
@@ -1474,9 +1479,8 @@ and zero/one/two midpoints. `tests/test_apex6_response.py` also checks complex
 layer preservation, reserved bytes, UI facade units, malformed data, CLI gating,
 verified transactions, lost-commit rollback and exact restoration with the fake
 pad. The Qt model suite also exercises existing `StickModel` controls and the
-travel properties of `TriggerModel` over this facade. Profile loading, dirty-state
-coordination and device writes still need explicit GPA6 routing before GUI use;
-the Apex 5 force-effect methods are not part of this interface.
+travel properties of `TriggerModel` over this facade. The native desktop
+adapter handles editing and writes through the GPA6 profile package.
 
 On 2026-11-07, four cases passed write/read-back on the connected Apex 6 Pro
 (UUID `1420c56eaa1e00000000043401000000`, firmware 9.0.6.8):
@@ -1651,9 +1655,9 @@ Local mapping and center auto-adjust have only been verified by
 write/read-back/restoration, accepted for settings support without further
 physical checks. Third-party permission was subsequently tested as described
 below. Stick/trigger response editing was subsequently added with independent
-codec, fake-pad and guided physical-input coverage as described above. Snapshot import
-and GUI configuration remain outside this implementation. Native motor configuration
-editing was added later; see [native feedback](#native-vibration-and-trigger-scenes).
+codec, fake-pad and guided physical-input coverage as described above. Diagnostic
+snapshot import remains unavailable. Desktop configuration and native motor
+editing were added later. [Desktop editor coverage](../gui/README.md#apex-6-routing) · [Native feedback](#native-vibration-and-trigger-scenes)
 
 ### Third-party takeover permission
 

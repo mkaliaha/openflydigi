@@ -118,7 +118,7 @@ def isolated_pad_bus(*codes):
             json.dump({"hide_real": True, "devices": [dict(kind="pad", code=code)
                                                       for code in codes]}, fh)
         # Prefs' default file is captured when the module is imported.
-        local_prefs = partial(prefs.Prefs, os.path.join(directory, "games.json"))
+        local_prefs = partial(prefs.Prefs, path=os.path.join(directory, "games.json"))
         with patch.dict(os.environ, {mock.ENV: bus}), patch.object(prefs, "Prefs", local_prefs):
             mock.reset()
             try:
@@ -147,7 +147,10 @@ def load_shell(qt_app, pad=None, controller=None):
         def open_fixture():
             # Record the handle when opened after selection. Closing the app
             # then exercises the worker's ordinary handle cleanup.
-            worker._ctrl = controller() if controller else pad
+            handle = controller() if controller else pad
+            if worker._ctrl is not handle:
+                worker.backend_changed.emit("k5", handle.uid)
+            worker._ctrl = handle
             return worker._ctrl
 
         worker._controller = open_fixture
@@ -855,7 +858,11 @@ def main():
                      test_apex6_pages_and_switching_back_to_apex5,
                      test_loading_the_window_is_warning_free):
             try:
-                test(qt_app)
+                # A picker test may save the second pad as primary. Each
+                # subsequent window starts with its own selection history.
+                path = os.path.join(_CONFIG_HOME, test.__name__ + ".json")
+                with patch.object(prefs, "Prefs", partial(prefs.Prefs, path=path)):
+                    test(qt_app)
             except Exception as exc:                  # a broken test, not a failure
                 FAILED.append(test.__name__)
                 print(f"  ERROR {test.__name__}: {exc!r}")

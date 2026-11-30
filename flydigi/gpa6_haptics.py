@@ -293,8 +293,8 @@ def read(ctrl, *, expected_uid=None):
 def edit(ctrl, transform, *, save=False, expected_uid=None):
     """Apply a pure HapticConfig edit with verified, reversible ordered writes.
 
-    On failure, restore only a step whose exact candidate is still on the same
-    UUID/profile. Concurrent edits and uncertain partial writes are reported,
+    On failure, restore only when the mapping and motor blocks still match our
+    expected state on the same UUID/profile. Concurrent edits are reported,
     never overwritten. Explicit save errors remain outside rollback, like the
     other configuration editors. Applied edits may persist without --save.
     """
@@ -303,7 +303,6 @@ def edit(ctrl, transform, *, save=False, expected_uid=None):
         config = _read(protocol)
         expected = {5: bytes(config.mapping.blob), 6: bytes(config.motors.blob)}
         transform(config)
-        journal = []
 
         def check_identity():
             if protocol.uid() != uid:
@@ -311,45 +310,9 @@ def edit(ctrl, transform, *, save=False, expected_uid=None):
             if protocol.slot() != config.cfg_id:
                 raise gpa6.ProtocolError("profile changed during haptic edit")
 
-        def write(ram, data, side, previous):
-            if ram == 5:
-                protocol.write_ram(5, data, expected=(config.cfg_id, len(previous), zlib.crc32(previous)))
-            else:
-                entry = MotorConfig(data).trigger(side)
-                protocol.configure_trigger(SIDES.index(side), entry["mode"], entry["params"])
-
-        try:
-            for step in config._steps:
-                ram, before, after, side = step
-                check_identity()
-                if any(protocol.read_ram(key) != value for key, value in expected.items()):
-                    raise gpa6.ProtocolError("haptic settings changed before write")
-                journal.append(step)  # include a write whose ACK may be lost
-                write(ram, after, side, before)
-                check_identity()
-                expected[ram] = after
-                if any(protocol.read_ram(key) != value for key, value in expected.items()):
-                    raise gpa6.ProtocolError("haptic configuration read-back mismatch")
-        except BaseException as exc:
-            try:
-                for ram, before, after, side in reversed(journal):
-                    check_identity()
-                    current = protocol.read_ram(ram)
-                    if current == before:
-                        continue
-                    if current != after:
-                        raise gpa6.ProtocolError("concurrent/partial change: automatic rollback refused")
-                    write(ram, before, side, after)
-                    if protocol.read_ram(ram) != before:
-                        raise gpa6.ProtocolError("haptic rollback read-back mismatch")
-            except BaseException as cleanup:
-                raise gpa6.ProtocolError(f"{exc}; rollback incomplete: {cleanup}") from exc
-            raise
-        if save:
-            check_identity()
-            if any(protocol.read_ram(key) != value for key, value in expected.items()):
-                raise gpa6.ProtocolError("haptic settings changed before save")
-            protocol.save_slot(config.cfg_id)
+        if config._steps or save:
+            gpa6_config.write_profile_steps(protocol, config.cfg_id, expected, config._steps,
+                check_identity=check_identity, read_ram=protocol.read_ram, save=save)
         return config
 
 

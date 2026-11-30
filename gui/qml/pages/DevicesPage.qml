@@ -188,9 +188,10 @@ Kirigami.ScrollablePage {
             // Said here because it is the one consequence of choosing a pad
             // that happens somewhere else entirely, and a person who has just
             // picked one should not have to find that out from a log.
-            text: "The pad shown here is the one the background daemon drives "
-                + "for routes that hold a single controller. Its game vibration "
-                + "presets go to every attached pad that supports them."
+            text: "Choosing an Apex 5 or Vader 5 Pro also sets the daemon’s "
+                + "preferred pad for single-controller game routes. Choosing "
+                + "an Apex 6 changes only the pad shown in this window. Game "
+                + "vibration presets go to every compatible attached pad."
         }
     }
 }

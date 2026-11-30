@@ -27,7 +27,7 @@ except ImportError:
     sys.exit(0)
 
 from flydigi import gpa6, gpa6_actions, gpa6_backup, gpa6_config, gpa6_profile, identity
-from flydigi import mock, prefs, settings
+from flydigi import mapping, mock, prefs, registry, settings
 from flydigi.mock.apex6 import FakeApex6
 from gui.app import App
 from gui.models.lighting import LightingModel
@@ -49,7 +49,7 @@ def until(predicate, timeout=5):
     raise AssertionError("Timed out waiting for worker/model result")
 
 
-class PickerStartupTests(unittest.TestCase):
+class MockBusTests(unittest.TestCase):
     def setUp(self):
         contexts = ExitStack()
         self.addCleanup(contexts.close)
@@ -81,6 +81,8 @@ class PickerStartupTests(unittest.TestCase):
               and self.app.settings.loaded and self.app.profile.loaded
               and self.app.settings.apex6 == (getattr(pad, "dialect", None) == "gpa6"))
 
+
+class PickerStartupTests(MockBusTests):
     def wait_for_queued_write(self):
         # Wait for a worker round trip after an edit that should be ignored.
         scans = []
@@ -155,14 +157,19 @@ class PickerStartupTests(unittest.TestCase):
         until(lambda: self.app.thread.worker._ctrl is second and self.app.settings.loaded)
         self.assertEqual((first.sleep_minutes, second.sleep_minutes), before)
 
-    def test_opening_a_different_uid_leaves_the_new_selection_offline(self):
-        self.configure(("k5", "k5"), (True, True))
+    def check_reused_node(self, code, read_settings):
+        self.configure((code, code), (True, True))
         first, second = mock.instance("mock:pad0"), mock.instance("mock:pad1")
         self.launch()
-        before = first.sleep_minutes, second.sleep_minutes
-        # Simulate a node being reassigned after discovery. The replacement
-        # speaks the same protocol, so only its on-handle UID distinguishes it.
-        with patch("gui.worker.registry.open_pad", return_value=first):
+        before = read_settings(first), read_settings(second)
+        find = registry.find
+
+        def reused_node(selector, kinds):
+            entry = find(selector, kinds)
+            # The resolved node now opens the other pad of the same model.
+            return {**entry, "path": first.path}
+
+        with patch.object(registry, "find", side_effect=reused_node):
             self.app.devices.select(1)
             until(lambda: "changed while opening" in self.app.device.error)
             self.assertEqual(self.app.devices.pad, "uid:" + second.uid)
@@ -172,7 +179,13 @@ class PickerStartupTests(unittest.TestCase):
             self.assertFalse(self.app.profile.loaded)
             self.app.settings.sleepMinutes = 23
             self.wait_for_queued_write()
-        self.assertEqual((first.sleep_minutes, second.sleep_minutes), before)
+        self.assertEqual((read_settings(first), read_settings(second)), before)
+
+    def test_opening_a_different_uid_leaves_the_new_selection_offline(self):
+        self.check_reused_node("k5", lambda pad: pad.sleep_minutes)
+
+    def test_reused_native_node_cannot_receive_settings(self):
+        self.check_reused_node("k6", lambda pad: bytes(pad.global_data))
 
     def test_hotplug_keeps_the_adopted_pad(self):
         codes = ("k6", "k5")
@@ -208,6 +221,127 @@ class PickerStartupTests(unittest.TestCase):
         until(lambda: picker.count == 2 and self.app.device.connected and self.app.settings.loaded)
         self.assertEqual(picker.entry(picker.currentIndex)["uid"], legacy.uid)
         self.assertEqual(worker._ctrl.uid, legacy.uid)
+
+
+class QueuedProfileTests(MockBusTests):
+    def launch_pads(self, *codes):
+        self.configure(codes, [True] * len(codes))
+        self.launch()
+        self.worker = self.app.thread.worker
+        self.first = mock.instance("mock:pad0")
+        self.assertIs(self.worker._ctrl, self.first)
+
+    def hold_apply(self, save):
+        profile = self.app.profile
+        if profile.apex6:
+            profile.nativeButtons.addAction()
+            signal, writer = profile.apex6WriteRequested, self.worker.write_apex6_profile
+        else:
+            profile.title = "Edited"
+            signal, writer = profile.writeRequested, self.worker.write_profile
+        # Keep the exact signal arguments produced by Apply until after the
+        # picker and worker have finished switching. Delivery then goes
+        # through the ordinary queued Qt connection on the worker thread.
+        submitted = []
+        def capture(*args):
+            submitted.append(args)
+
+        signal.disconnect(writer)
+        signal.connect(capture)
+        try:
+            profile.write(save)
+        finally:
+            signal.disconnect(capture)
+            signal.connect(writer)
+        self.assertEqual(len(submitted), 1)
+        return signal, submitted[0]
+
+    def check_device_switch(self, source, destination):
+        self.launch_pads(source, destination)
+        signal, request = self.hold_apply(save=True)
+        second = mock.instance("mock:pad1")
+        self.select(1, second)
+        refusals = []
+        self.worker.profile_write_refused.connect(refusals.append)
+        with patch("gui.worker.mapping.write_config") as legacy_write, \
+                patch("gui.apex6.gpa6_backup.write_config") as native_write:
+            signal.emit(*request)
+            until(lambda: refusals)
+            legacy_write.assert_not_called()
+            native_write.assert_not_called()
+        self.assertTrue(self.app.padReady)
+        self.assertTrue(self.app.device.connected)
+        self.assertFalse(self.app.profile.writing)
+        self.assertFalse(self.app.profile.dirty)
+
+    def test_native_apply_after_switch_to_legacy(self):
+        self.check_device_switch("k6", "k5")
+
+    def test_legacy_apply_after_switch_to_native(self):
+        self.check_device_switch("k5", "k6")
+
+    def test_apply_after_switch_to_another_legacy_pad(self):
+        self.check_device_switch("k5", "k5")
+
+    def test_apply_after_switch_to_another_native_pad(self):
+        self.check_device_switch("k6", "k6")
+
+    def test_legacy_save_after_hardware_slot_change_preserves_both_slots(self):
+        self.launch_pads("k5")
+        signal, request = self.hold_apply(save=True)
+        before = {slot: bytes(blob) for slot, blob in self.first.blobs.items()}
+        self.first.active = 1
+        refusals = []
+        self.worker.profile_write_refused.connect(refusals.append)
+        signal.emit(*request)
+        until(lambda: refusals)
+        self.assertEqual(self.first.blobs, before)
+        self.assertFalse(self.first.saved)
+        self.assertEqual(self.first.active, 1)
+        self.assertTrue(self.app.profile.dirty)
+        self.first.active = 0
+        self.app.profile.write(True)
+        until(lambda: not self.app.profile.dirty)
+        self.assertEqual(self.first.saved[0], self.first.blobs[0])
+        self.assertNotEqual(self.first.saved[0], before[0])
+
+    def test_legacy_apply_to_known_inactive_slot_only_writes_that_slot(self):
+        self.launch_pads("k5")
+        active_before = bytes(self.first.blobs[1])
+        self.first.active = 1
+        self.app.requestStatus.emit()
+        until(lambda: self.app.profile.slots.active == 1)
+        self.assertEqual(self.app.profile.cfgId, 0)
+        self.app.profile.title = "Bench"
+        with patch("gui.worker.effects.engage_stored") as engage:
+            self.app.profile.write(False)
+            until(lambda: not self.app.profile.dirty)
+            engage.assert_not_called()
+        self.assertEqual(mapping.MappingConfig(self.first.blobs[0]).title, "Bench")
+        self.assertEqual(self.first.active, 1)
+        self.assertEqual(self.first.blobs[1], active_before)
+        self.assertFalse(self.first.saved)
+
+    def test_slot_change_during_legacy_write_skips_save_and_live_effects(self):
+        self.launch_pads("k5")
+        write = mapping.write_config
+
+        def switch_after_write(*args, **kwargs):
+            sent = write(*args, **kwargs)
+            self.first.active = 1
+            return sent
+
+        refusals = []
+        self.worker.profile_write_refused.connect(refusals.append)
+        self.app.profile.title = "Bench"
+        with patch.object(mapping, "write_config", switch_after_write), \
+                patch("gui.worker.effects.engage_stored") as engage:
+            self.app.profile.write(True)
+            until(lambda: refusals)
+            engage.assert_not_called()
+        self.assertEqual(self.first.active, 1)
+        self.assertFalse(self.first.saved)
+        self.assertTrue(self.app.profile.dirty)
 
 
 class FoundationTests(unittest.TestCase):
@@ -370,6 +504,29 @@ class FoundationTests(unittest.TestCase):
         self.assertEqual(self.pad.slot, 3)
         self.assertFalse(any(cmd == 0xa2 for cmd, _ in self.pad.history))
 
+    def test_quick_switch_after_refresh_status_keeps_new_profile_and_lighting(self):
+        self.pad.configs[3][4] = gpa6_config.encode_lighting({
+            "base": {"mode": 4, "config": {"brightness": 27, "speed": 50}},
+            "vibration": False})
+        backend = self.worker._apex6_backend
+        refresh_status = backend.refresh_status
+
+        def switch_after_status():
+            refresh_status()
+            self.pad.change_profile(3)
+
+        with patch.object(backend, "refresh_status", side_effect=switch_after_status):
+            self.pad.history.clear()
+            self.app._read_the_rest(keep_edits=True)
+            until(lambda: self.app.lighting.brightness == 27 or
+                  any(cmd == 0xa2 for cmd, _ in self.pad.history))
+        self.assertFalse(any(cmd == 0xa2 for cmd, _ in self.pad.history))
+        self.assertEqual(self.pad.slot, 3)
+        self.assertEqual(self.app.profile.cfgId, 3)
+        self.assertEqual(self.app.profile.nativeConfig.cfg_id, 3)
+        self.assertEqual(self.app.profile.slots.active, 3)
+        self.assertEqual(self.app.lighting.brightness, 27)
+
     def test_dirty_reconnect_to_other_slot_preserves_edit_but_disables_apply(self):
         self.app.lighting.effect = 2
         self.pad.change_profile(3)
@@ -401,7 +558,7 @@ class FoundationTests(unittest.TestCase):
         legacy = TestPad()
         self.worker._drop()
         self.worker._controller = lambda: legacy
-        self.app._backend_changed("k5", "")
+        self.app._backend_changed("k5", legacy.uid)
         self.app.reload()
         until(lambda: self.app.profile.loaded and self.app.lighting.loaded and self.app.settings.loaded)
         self.assertFalse(self.app.profile.apex6)
@@ -675,12 +832,13 @@ class ButtonModelTests(unittest.TestCase):
 
     def test_pending_write_confirms_submitted_bytes_and_blocks_duplicates(self):
         requests = []
-        self.model.writeRequested.connect(lambda *args: requests.append(args))
+        self.model.apex6WriteRequested.connect(lambda *args: requests.append(args))
         self.editor.addAction()
         self.model.write(False)
         self.model.write(True)
         self.assertEqual(len(requests), 1)
-        slot, blob, _, _ = requests[0]
+        slot, blob, _, _, uid = requests[0]
+        self.assertEqual(uid, self.package.source["uid"])
         self.editor.activator = 2
         self.assertTrue(self.model.apex6Written(slot, blob, False))
         self.assertTrue(self.model.dirty)

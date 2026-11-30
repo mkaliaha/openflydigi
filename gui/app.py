@@ -142,7 +142,7 @@ class App(QObject):
         self._lighting_profile = -1
         self._native_refresh_pending = False
         self._device.connectedChanged.connect(self._connection_changed)
-        self._profile.loadRequested.connect(self._profile_loading)
+        self._profile.cfgIdChanged.connect(self._profile_loading)
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -173,7 +173,9 @@ class App(QObject):
             (self._device.thirdPartyRequested, worker.set_third_party),
             (self.requestVibration, worker.apply_vibration),
             (self._profile.loadRequested, worker.load_profile),
+            (self._profile.loadCurrentRequested, worker.load_current_profile),
             (self._profile.writeRequested, worker.write_profile),
+            (self._profile.apex6WriteRequested, worker.write_apex6_profile),
             (self._profile.resetRequested, worker.reset_profile),
             (self._profile.resetAllRequested, worker.reset_all_profiles),
             (self._profile.switchCopyRequested, worker.copy_to_switch),
@@ -202,11 +204,13 @@ class App(QObject):
         worker.status.connect(self._status)
         worker.active_changed.connect(self._active_changed)
         worker.profile_loaded.connect(self._profile.profileLoaded)
+        worker.apex6_current_profile_loaded.connect(self._profile.currentProfileLoaded)
         worker.profile_load_failed.connect(self._profile.loadFailed)
         worker.profiles_reset.connect(self._profile.forget)
         worker.profile_written.connect(self._written)
         worker.apex6_profile_written.connect(self._apex6_profile_written)
         worker.apex6_profile_write_failed.connect(self._profile.apex6WriteFailed)
+        worker.profile_write_refused.connect(self._setup_failed)
         worker.macro_recorded.connect(self._profile.macros.recorded)
         worker.transport_changed.connect(self._device.transportReceived)
         worker.third_party_written.connect(self._device.thirdPartyFinished)
@@ -540,11 +544,11 @@ class App(QObject):
         if self._backend_key == key:
             return
         self._backend_key = key
-        self._clear_pad_editors(code)
+        self._clear_pad_editors(code, uid)
 
-    def _clear_pad_editors(self, code):
+    def _clear_pad_editors(self, code, uid=""):
         self._native_refresh_pending = False
-        self._profile.clear()
+        self._profile.clear(uid)
         self._profile.modelCode = code
         self._lighting.clear(code == "k6")
         self._settings.clear()
@@ -552,7 +556,8 @@ class App(QObject):
         self._device.versionsReceived({})
         self._device.transportReceived({})
 
-    def _profile_loading(self, slot):
+    def _profile_loading(self):
+        slot = self._profile.cfgId
         if self._profile.apex6 and slot != self._lighting_profile:
             self._lighting.clear(apex6=True)
         self._lighting_profile = slot

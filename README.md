@@ -1,11 +1,12 @@
 # OpenFlydigi
 
 OpenFlydigi provides native Linux support for the Flydigi Apex 5 controller and
-CD2 charging dock. It replaces the controller-facing parts of Flydigi's
-Windows-only Space Station application: profiles, button remapping, macros,
+CD2 charging dock, plus experimental support for the Apex 6 family and Vader 5 Pro.
+It replaces the controller-facing parts of Flydigi's Windows-only Space Station
+application. On Apex 5 it configures profiles, button remapping, macros,
 sticks, gyro-to-stick mapping, vibration, ForceAdapt adaptive triggers,
-lighting, device settings, the 160×80 display, per-game trigger routes, and the
-dock's settings and lighting.
+lighting, device settings, the 160×80 display and per-game trigger routes.
+It also configures the dock's settings and lighting.
 
 The backend under `flydigi/` uses only the Python standard library. The desktop
 application adds PySide6, Qt, Kirigami, and Kirigami Addons.
@@ -151,9 +152,10 @@ Some Apex-specific tools do not yet select by compatible model:
 - Bench probes vary and some are ungated; use each tool's `--help` before
   attaching multiple pads.
 
-The desktop application has separate remembered selections for a pad and a
-dock. The daemon reads the selected primary pad for single-pad routes; the
-pad-side vibration-bind route is applied to every compatible pad.
+The desktop application selects pads and docks independently. Explicitly
+choosing an Apex 5 or Vader 5 Pro also sets the daemon's preferred pad for
+single-pad routes. Choosing an Apex 6 changes only the desktop selection.
+The daemon applies game vibration presets to every compatible pad.
 
 To exercise multi-device paths without hardware:
 
@@ -166,7 +168,20 @@ No mock devices appear unless it is set.
 
 ## Common workflows
 
-### Inspect the controller
+Use the selector from `tools/flydigi-devices list` when several pads are attached.
+The settings and profile formats depend on the model.
+
+| Workflow | Apex 5 | Apex 6 / Apex 6 Pro |
+|---|---|---|
+| Read settings | `tools/flydigi-settings --device uid:YOUR_UID show` | `tools/flydigi-apex6 --device uid:YOUR_UUID settings` |
+| Back up a profile | `tools/flydigi-mapping --device uid:YOUR_UID backup 0 profile0.bin` reads slot 0 | `tools/flydigi-apex6 --device uid:YOUR_UUID backup profile.json` reads the active slot |
+| Try a profile change | Apply edits working memory. Save to keep the edit after a slot switch or power loss. | An applied mapping survived both a slot switch and a restart on Pro firmware 9.0.6.8. To undo a trial, reapply the original values or restore the saved profile package to its original slot. |
+| Display upload | Screen page or `tools/flydigi-screen`, over USB | CLI only, with `tools/flydigi-screen`, `--experimental-apex6` and a wired connection |
+
+The [Apex 6 guide](#experimental-apex-6--apex-6-pro) covers native desktop editors,
+profile restoration, the local CLI library, and the experimental USB DualSense relay.
+
+### Inspect an Apex 5
 
 ~~~bash
 python3 tools/hid_probe.py
@@ -216,7 +231,7 @@ names, and cannot be undone. Both commands ask for confirmation unless their
 explicit bypass option is supplied. Lighting is not part of a profile restore
 and is left unchanged.
 
-### Device settings
+### Apex 5 device settings
 
 ~~~bash
 tools/flydigi-settings sleep 30
@@ -228,7 +243,7 @@ Every settings write except `restart` is followed by a full read-back. The
 `report-rate` and `xbox-home` commands require `--i-know` because their behavior
 is unmeasured or ambiguous on the reference hardware.
 
-### Per-game routes
+### Apex 5 per-game routes
 
 After fetching game data:
 
@@ -258,7 +273,7 @@ newer packet layout.
 Memory-monitor pointer chains are game-build-specific. Probe after a game
 update before allowing the route to write effects.
 
-### Virtual DualSense
+### Apex 5 virtual DualSense
 
 The desktop application's DualSense switch starts the USB relay. The equivalent
 manual commands are:
@@ -285,7 +300,7 @@ haptic-audio recovery have been confirmed in a real game.
 The launch identifier and complete relay path are not validated for Vader 5.
 Do not treat the Apex-specific launch option as a confirmed Vader instruction.
 
-### Display
+### Apex 5 display
 
 The Apex 5 display upload must be wired. A wireless upload can switch the
 display chip into bootloader mode without exposing the serial device needed to
@@ -323,7 +338,7 @@ single firmware mode byte. Uploads therefore take several seconds.
 | `tools/flydigi-devices` | List, inspect, and nickname attached pads and docks |
 | `tools/flydigi-mapping` | Profiles, backup/restore, remapping, macros, gyro mapping, single-slot reset, all-slot reset, and Switch-bank copy |
 | `tools/flydigi-settings` | Read and write device settings |
-| `tools/flydigi-screen` | Inspect, encode, preview, and upload Apex 5 display content |
+| `tools/flydigi-screen` | Inspect the Apex 5 screen, convert and preview images, and upload content to a wired Apex 5 or an explicitly selected Apex 6 |
 | `tools/flydigi-charger` | Read and configure the CD2 dock |
 | `tools/flydigid` / `tools/flydigi-auto` | Per-game detection, route policy, and automatic application |
 | `tools/flydigi-run` | Apex-specific Steam launch wrapper for vibration presets |
@@ -353,7 +368,7 @@ sudo dnf install python3-pyside6 kf6-kirigami kf6-kirigami-addons \
 python3 -m gui
 ~~~
 
-The application provides device selection, profiles, remapping, macros, sticks,
+For Apex 5, the application provides device selection, profiles, remapping, macros, sticks,
 gyro, vibration, triggers, lighting, display, game routes, DualSense mode, dock
 configuration, and system setup. Pages that require adaptive triggers or a
 display are hidden on models without that capability.
@@ -370,7 +385,7 @@ and `gui/i18n.py` before relying on `pyside6-project build` or its static checks
 ## Experimental Apex 6 / Apex 6 Pro
 
 The desktop app now reuses its **Controller**, **Device**, **Buttons**, **Sticks**,
-**Triggers**, **Macros**, **Vibration** and **Lighting** pages
+**Triggers**, **Macros**, **Gyro**, **Vibration** and **Lighting** pages
 for Apex 6. It reads the active profile, selects any of the four slots, saves
 the selected profile, edits supported global settings, and configures all six
 native lighting effects with up to eight colours. Settings apply immediately;
@@ -418,12 +433,11 @@ given a new repeat gap. Native recording is not part of this editor.
 
 The native GUI route checks the controller UUID, active slot and previously
 read profile bytes before writing. Reconnects retain unsent mapping, feedback
-and lighting edits; Reload
-reads the controller's current active slot. Profile names, factory reset,
-Switch copying, gyro, file/library workflows, screen uploads
-and DualSense remain outside this GUI slice; their existing CLI support is
-unchanged. The new GUI flow is fake-controller and QML-tested, with no new
-hardware GUI acceptance claim.
+and lighting edits. Reload reads the controller's current active slot. Profile
+backup/restore, the local library, screen uploads and the experimental USB
+DualSense relay are CLI-only on Apex 6. The desktop also omits profile renaming,
+factory reset and Switch copying. Desktop editors have fake-controller and QML
+coverage. A physical desktop-app acceptance run is still pending.
 
 The Apex 6 implementation is **experimental**, with receiver and direct-USB
 Apex 6 Pro checks on firmware **9.0.6.8**. All supported global setting writes
@@ -521,8 +535,8 @@ The macro editor has independent vendor fixtures, fake-pad failure tests,
 eight hardware storage/restoration checks and six guided playback checks on Pro
 9.0.6.8. Selected checks verified all four playback modes, Shift-layer trigger
 and stick output, and deletion preserving an unrelated button action. Each
-check restored the original settings. Other typed targets, GUI wiring and an
-Apex 6 recording command remain separate work. See the
+check restored the original settings. The desktop Macros page supports manual
+authoring. Native recording and physical checks for other typed targets remain open. See the
 [macro interface and validation](docs/findings-apex6.md#macro-editor).
 
 `bind BUTTON` reads its explicit activators; add repeated `--action TYPE TARGET`
@@ -610,9 +624,9 @@ explicit curve options in the same command override it. Selecting off or the
 same target retains the curve. The web's separate remembered-curve cache is not
 implemented. Read-only queries need no opt-in; edits require `--experimental`.
 Original settings must be explicitly restored for a temporary test because
-writes may persist without `--save`. See the [gyro findings](docs/findings-apex6.md#gyro-configuration)
-for independent fixtures, hardware verification and physical scope. GUI wiring
-remains pending.
+writes may persist without `--save`. The desktop Gyro page edits activation
+keys, targets, inversion, mouse radius and response curves. See the
+[gyro findings](docs/findings-apex6.md#gyro-configuration).
 
 Native feedback settings match the web Space Station controls:
 
@@ -654,7 +668,8 @@ settings need no opt-in; writes and tests require `--experimental`.
 The backend/CLI has independent encoder comparisons, fake-pad failure coverage
 and Pro 9.0.6.8 hardware write/read-back/restoration checks. Guided physical checks
 also covered grip output, trigger binding, selected scene travel/frequency and
-mode transitions, with original settings restored. GUI wiring remains pending. See the
+mode transitions, with original settings restored. The desktop Vibration page
+edits grip and trigger feedback, and the Triggers page edits scenes. See the
 [native feedback findings](docs/findings-apex6.md#native-vibration-and-trigger-scenes).
 
 Restorable profile packages include mapping (with macros, layers, zones, gyro and
@@ -818,7 +833,7 @@ Run every backend test, including newly added files, with:
 status=0
 for t in tests/test_*.py; do
     case "$t" in
-        tests/test_models.py|tests/test_qml.py|tests/test_shell.py|tests/test_apex6_gui.py|tests/test_apex6_analog_gui.py|tests/test_apex6_macros_gui.py|tests/test_apex6_haptics_gui.py) continue ;;
+        tests/test_models.py|tests/test_qml.py|tests/test_shell.py|tests/test_apex6*_gui.py) continue ;;
     esac
     python3 "$t" || status=1
 done
@@ -832,8 +847,8 @@ no controller or dock.
 The Qt-dependent tests are:
 
 - `tests/test_models.py`, `tests/test_apex6_gui.py`,
-  `tests/test_apex6_analog_gui.py`, `tests/test_apex6_macros_gui.py`, and
-  `tests/test_apex6_haptics_gui.py`:
+  `tests/test_apex6_analog_gui.py`, `tests/test_apex6_macros_gui.py`,
+  `tests/test_apex6_haptics_gui.py`, and `tests/test_apex6_gyro_gui.py`:
   distribution PySide6;
 - `tests/test_shell.py` and `tests/test_qml.py`: PySide6 and Kirigami.
 

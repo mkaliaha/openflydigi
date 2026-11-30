@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 import struct
 import tempfile
+import zlib
 
 from . import gpa6, identity
 
@@ -206,6 +207,65 @@ def encode_lighting(config):
     header = b"LGHT" + struct.pack("<HI", 2, len(payload))
     return wrap_blob(header + struct.pack("<H", sum(header) & 0xffff)
                      + payload + struct.pack("<H", sum(payload) & 0xffff))
+
+
+def write_profile_steps(protocol, slot, initial, steps, *, check_identity, read_ram, save):
+    """Apply ordered mapping, lighting and trigger writes under the caller's claim.
+
+    The caller supplies its participating blocks and read/identity guards.
+    Journal each command before sending it, since a lost ACK can follow a
+    successful write. Restore a step only when every block still matches it.
+    """
+    from .gpa6_haptics import MotorConfig, SIDES
+
+    def read_state():
+        check_identity()
+        state = {ram: read_ram(ram) for ram in initial}
+        check_identity()
+        return state
+
+    def verify(expected):
+        if read_state() != expected:
+            raise gpa6.ProtocolError("concurrent or partial profile change during configuration write")
+
+    def write(ram, side, old, new):
+        if ram == 6:
+            trigger = MotorConfig(new).trigger(side)
+            protocol.configure_trigger(SIDES.index(side), trigger["mode"], trigger["params"])
+        else:
+            protocol.write_ram(ram, new, expected=(slot, len(old), zlib.crc32(old)))
+
+    expected = initial
+    journal = []
+    try:
+        for ram, old, new, side in steps:
+            verify(expected)
+            prior = expected
+            expected = {**prior, ram: new}
+            journal.append((ram, side, prior, expected))
+            write(ram, side, old, new)
+            verify(expected)
+        if not steps:
+            verify(expected)
+    except BaseException as exc:
+        try:
+            for ram, side, prior, after in reversed(journal):
+                current = read_state()
+                if current == prior:
+                    continue
+                if current != after:
+                    raise gpa6.ProtocolError("concurrent or partial profile change; automatic rollback refused")
+                write(ram, side, after[ram], prior[ram])
+                verify(prior)
+        except BaseException as cleanup:
+            raise gpa6.ProtocolError(f"{exc}; rollback incomplete: {cleanup}") from exc
+        raise
+
+    if save:
+        # Save failure leaves verified RAM in place. Firmware may persist edits
+        # even before the explicit save.
+        verify(expected)
+        protocol.save_slot(slot)
 
 
 def edit_ram(ctrl, ram_id, transform, *, save=False, expected_uid=None):

@@ -2216,8 +2216,10 @@ class ProfileModel(QObject):
 
     # These mirror the worker's slot signatures exactly, so wiring is a
     # straight connect with no adapter in between.
-    writeRequested = Signal(int, bytes, bytes, bool)   # cfg_id, blob, previous, save
+    writeRequested = Signal(int, bytes, bytes, bool, str, int)  # legacy: UID, observed active slot
+    apex6WriteRequested = Signal(int, bytes, bytes, bool, str)  # native package and source UUID
     loadRequested = Signal(int)
+    loadCurrentRequested = Signal()
     resetRequested = Signal(int)         # cfg_id -- write the factory blob
     resetAllRequested = Signal()         # command 175, which hits all four
     switchCopyRequested = Signal(int)    # cfg_id -- command 171
@@ -2228,10 +2230,12 @@ class ProfileModel(QObject):
         super().__init__(parent)
         self._edited = None
         self._cfg_id = -1
+        self._follow_current = False
         self._saved = True
         self._generation = 0
         self._dirty = False
         self._native_pending = None
+        self._uid = ""
         # Which pad's buttons these pages are editing. The Apex 5 until told
         # otherwise, because that is the only model this project drives and a
         # window with no device chosen yet still has to draw something.
@@ -2298,8 +2302,10 @@ class ProfileModel(QObject):
     def apex6(self):
         return self._model_code == "k6"
 
-    def clear(self):
+    def clear(self, uid=""):
         """A new controller has its own active slot, cache and pending reads."""
+        self._follow_current = False
+        self._uid = uid
         self._replace(None)
         self._native_pending = None
         self.writingChanged.emit()
@@ -2331,7 +2337,7 @@ class ProfileModel(QObject):
         """Read the native active slot without switching back to a cached one."""
         self._slots.forget()
         self._slots.setActive(cfg_id)
-        self.select(cfg_id)
+        self._load(cfg_id, current=True)
 
     @Slot(bytes, bool, str, int)
     def apex6LightingWritten(self, blob, saved, uid, slot):
@@ -2589,8 +2595,8 @@ class ProfileModel(QObject):
             return "Reading this profile from the pad…"
         if self.dirty:
             if not self.canSaveToFlash:
-                return ("Unsaved changes. Apply takes effect now. To save it, "
-                        "switch the pad to this profile first — the pad "
+                return ("Apply updates this slot in memory. To use or save it, "
+                        "switch the pad to this profile first. The pad "
                         "commits whichever profile it is running.")
             return ("Unsaved changes. Apply takes effect now; "
                     "saving also keeps it across a power cycle.")
@@ -2611,9 +2617,13 @@ class ProfileModel(QObject):
 
     @Slot(int)
     def select(self, cfg_id):
+        self._load(cfg_id, current=False)
+
+    def _load(self, cfg_id, *, current):
         cfg_id = int(cfg_id)
         if not 0 <= cfg_id < self._slots.count:
             return
+        self._follow_current = current
         # Re-selecting the open profile would rebuild it from the cached blob
         # and throw away every unsaved edit -- silently, with no device traffic
         # to hint at it. A radio delegate emits clicked() even for the row that
@@ -2631,17 +2641,9 @@ class ProfileModel(QObject):
         self.writingChanged.emit()
         self._slots.setCurrent(cfg_id)
         self.cfgIdChanged.emit()
-        # Deliberately not served from the cache, however recently the profile
-        # was read. Reading a config is what switches the pad to it, so opening
-        # one from memory would leave the page describing a profile the pad is
-        # not running: the Triggers page would name effects that were never
-        # engaged, and an Apply would land correctly in a slot nothing is
-        # playing. Space Station caches here, and this is exactly where its own
-        # picker comes apart -- switch to a profile it has already read and the
-        # pad stays where it was.
-        #
-        # The cost is real and is the price of the invariant: every switch is a
-        # device read, and the pad audibly re-seats its trigger motors doing it.
+        # A picker click must reach the pad to activate the chosen profile.
+        # During a native refresh, the snapshot supplies the running slot,
+        # which can change on the pad after the last status reply.
         self._replace(None)
         self._recompute_dirty()
         self.loadedChanged.emit()
@@ -2649,7 +2651,9 @@ class ProfileModel(QObject):
         # showing the profile the user has navigated away from.
         self.titleChanged.emit()
         self.dirtyChanged.emit()
-        if not self._slots.isPending(cfg_id):
+        if current:
+            self.loadCurrentRequested.emit()
+        elif not self._slots.isPending(cfg_id):
             self._slots.markPending(cfg_id)
             self.loadRequested.emit(cfg_id)
 
@@ -2682,13 +2686,24 @@ class ProfileModel(QObject):
         self._slots.forget()
         target = self._cfg_id if self._cfg_id >= 0 else self._slots.active
         if target >= 0:
-            self.select(target)
+            self._load(target, current=self.apex6)
 
     @Slot(int, bytes, str)
     def profileLoaded(self, cfg_id, blob, title):
         self._slots.setStored(cfg_id, blob, title)
         if cfg_id == self._cfg_id:
             self._open(blob)
+
+    @Slot(int, bytes, str)
+    def currentProfileLoaded(self, cfg_id, blob, title):
+        # A newer picker click takes precedence over a queued automatic read.
+        if not self._follow_current or not self.apex6:
+            return
+        if self._cfg_id != cfg_id:
+            self._cfg_id = cfg_id
+            self._slots.setCurrent(cfg_id)
+            self.cfgIdChanged.emit()
+        self.profileLoaded(cfg_id, blob, title)
 
     @Slot(int)
     def setActive(self, cfg_id):
@@ -2701,7 +2716,7 @@ class ProfileModel(QObject):
         # opening slot 0 by default would switch the pad away from the profile
         # in use and back again, for nothing.
         if self._cfg_id < 0 and cfg_id >= 0:
-            self.select(cfg_id)
+            self._load(cfg_id, current=self.apex6)
 
     # -- editing -----------------------------------------------------------
 
@@ -2750,9 +2765,13 @@ class ProfileModel(QObject):
             if not self.canSaveToFlash:
                 self.saveRefused.emit("The active profile changed. Reload before applying edits.")
                 return
-            self._native_pending = (self._cfg_id, blob)
+            slot, uid = self._cfg_id, self._edited.source["uid"]
+            self._native_pending = (slot, blob)
             self.writingChanged.emit()
-        self.writeRequested.emit(self._cfg_id, blob, previous, bool(save))
+            self.apex6WriteRequested.emit(slot, blob, previous, bool(save), uid)
+        else:
+            self.writeRequested.emit(self._cfg_id, blob, previous, bool(save),
+                                     self._uid, self._slots.active)
 
     @Slot(int, bool)
     def confirmWritten(self, cfg_id, saved=False):

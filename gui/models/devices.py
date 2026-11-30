@@ -23,11 +23,9 @@ what decides which pages the window offers, while `pad` and `dock` each remember
 the last device of their kind. Selecting one of a kind is what changes that
 kind's selector, and nothing else.
 
-**The pad selection is written to the preferences file**, which is how the
-daemon learns it: `flydigi/prefs.py:primary_pad` is read by `tools/flydigid`
-for every route that holds one pad. The tier-1 vibration bind ignores it and
-goes to every pad that takes one, because that route has nothing host-side in
-the loop and so has no reason to choose.
+Explicitly selecting a supported legacy pad updates `Prefs.primary_pad()` for
+the daemon's single-pad routes. Selecting an Apex 6 changes the window's pad
+only. Tier-1 vibration presets apply to every compatible attached pad.
 
 Nothing here opens a device. Enumerating costs an exchange per device and
 blocks; `gui/worker.py` does it on its thread and hands the result here.

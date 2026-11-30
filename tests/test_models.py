@@ -592,7 +592,8 @@ def test_write_carries_the_blob_and_the_previous_copy():
     profile.writeRequested.connect(lambda *args: seen.append(args))
     profile.write(False)
     check("write emits one request", len(seen) == 1, str(len(seen)))
-    cfg_id, blob, previous, save = seen[0]
+    cfg_id, blob, previous, save, uid, active = seen[0]
+    check("write carries the observed running slot", active == profile.slots.active)
     check("write names the open slot", cfg_id == 0, str(cfg_id))
     check("write sends the edited blob", blob == bytes(profile.config.blob))
     check("write sends the pad's copy as the diff base", previous == before)

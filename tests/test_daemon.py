@@ -38,7 +38,7 @@ SPEC = {
         {"kind": "pad", "code": "k5", "nickname": "Desk",
          "mac": "02:00:00:01"},
         {"kind": "pad", "code": "k5", "nickname": "Couch",
-         "mac": "02:00:00:02"},
+         "mac": "00:00:00:00"},
         # On the same desk and not driven by this project. It must be
         # enumerated, named, and left alone.
         {"kind": "pad", "code": "f5", "nickname": "Vader",
@@ -147,8 +147,9 @@ def run():
     check("initial refresh records acknowledged pad identities",
           daemon.refresh_bindings(game, bound), str(bound))
     desk_id = "mac:02:00:00:01"
-    couch_id = "mac:02:00:00:02"
-    check("both attached pads are recorded", bound == {desk_id, couch_id},
+    couch_id = "uid:" + pads["Couch"].uid
+    check("the zero-MAC pad is recorded by UID alongside the MAC of the other pad",
+          bound == {desk_id, couch_id},
           str(bound))
 
     spec["devices"][1]["present"] = False
@@ -168,11 +169,12 @@ def run():
     try:
         spec["devices"][1]["present"] = True
         daemon.refresh_bindings(game, bound)
+        daemon.refresh_bindings(game, bound)
     finally:
         daemon.effects.apply_game = real_apply_game
     check("the reconnected pad is rebound", pads["Couch"].live_binds != {},
           str(pads["Couch"].live_binds))
-    check("the pad that stayed present is not rewritten",
+    check("only the reconnected pad is bound and the next poll does not rebind it",
           calls == [pads["Couch"].path], str(calls))
 
     calls.clear()

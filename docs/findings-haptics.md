@@ -1,7 +1,11 @@
 # DualSense relay and haptic audio
 
-Reference for presenting a Flydigi pad as a virtual DualSense and translating
-DualSense output to the physical controller.
+The relays, capability matrix and game setup below describe Apex 5. Apex 6 has
+a separate experimental USB/IP route, enabled manually with
+`--experimental-apex6 --device uid:YOUR_UUID`. It supports controller input,
+grip rumble and haptic audio. Motion and adaptive-trigger translation are
+unavailable. The desktop switch and uhid relay only start the legacy route.
+A full Apex 6 game run remains open. [Apex 6 relay](findings-apex6.md#implemented-usb-dualsense-integration)
 
 ## Relay selection
 
@@ -31,7 +35,7 @@ desktop switch currently does not pass its saved primary-pad selector; on a
 multi-pad system, start the relay manually with `--device` when deterministic
 selection is required.
 
-## Capability matrix
+## Apex 5 capability matrix
 
 | Capability | USB/IP | uhid | Notes |
 |---|:---:|:---:|---|

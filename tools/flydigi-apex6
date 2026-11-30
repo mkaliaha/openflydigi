@@ -50,15 +50,8 @@ def open_selected(selector):
         if not expected_uid:
             raise identity.WrongDevice("selected controller did not report a UUID")
         selector = entry["path"]
-    ctrl = registry.open_pad(selector)
-    try:
-        identity.require(ctrl, "k6")
-        if expected_uid is not None and gpa6.Protocol(ctrl).uid() != expected_uid:
-            raise identity.WrongDevice("selected UUID changed while opening the device")
-        return ctrl
-    except BaseException:
-        ctrl.close()
-        raise
+    ctrl, _code = registry.open_verified_pad(selector, "k6", expected_uid=expected_uid)
+    return ctrl
 
 
 def main():
@@ -566,10 +559,13 @@ def main():
                           else {"brightness": brightness, "speed": speed})
                 return gpa6_config.encode_lighting({"base": {"mode": mode, "config": config},
                     "vibration": current["vibration"] if args.vibration is None else args.vibration == "on"})
-            data = (gpa6_config.edit_ram(ctrl, 4, edit_light, save=args.save, expected_uid=uid)
-                    if light_write else protocol.read_ram(4))
-            if args.save and not light_write:
-                protocol.save_slot(protocol.slot())
+            if light_write or args.save:
+                # Save-only keeps the original bytes and the slot fingerprint
+                # that edit_ram verified when reading them.
+                transform = edit_light if light_write else bytes
+                data = gpa6_config.edit_ram(ctrl, 4, transform, save=args.save, expected_uid=uid)
+            else:
+                data = protocol.read_ram(4)
             if light_write or args.save:
                 print("Profile save acknowledged." if args.save else "Applied and verified; this firmware can retain edits without explicit save.", file=sys.stderr)
             print(json.dumps(gpa6_config.lighting_config(data), indent=2))

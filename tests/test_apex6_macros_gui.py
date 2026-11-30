@@ -110,7 +110,7 @@ class MacroModelTests(unittest.TestCase):
         editor.create(7)
         before = self.model._pack()
         sent, refused = [], []
-        self.model.writeRequested.connect(lambda *a: sent.append(a))
+        self.model.apex6WriteRequested.connect(lambda *a: sent.append(a))
         self.model.saveRefused.connect(refused.append)
         editor.setField(0, 1)  # Press B, but release A until its partner is edited.
         self.assertTrue(editor.draftDirty)

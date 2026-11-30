@@ -15,7 +15,6 @@ from pathlib import Path
 import re
 import time
 import uuid
-import zlib
 
 from . import gpa6, gpa6_config, gpa6_haptics, gpa6_profile, identity
 
@@ -248,7 +247,6 @@ def write_config(ctrl, config, *, save=False, expected_uid=None, expected_slot=N
             raise gpa6.ProtocolError("profile changed before restore")
         steps = _plan(before, wanted, snapshot["info"]["trigger_haptic"])
         expected = {block["ram_id"]: bytes.fromhex(block["data_hex"]) for block in snapshot["blocks"].values()}
-        journal = []
 
         def check_identity():
             if _read_retry(protocol.uid) != uid:
@@ -256,48 +254,13 @@ def write_config(ctrl, config, *, save=False, expected_uid=None, expected_slot=N
             if _read_retry(protocol.slot) != slot or list(_read_retry(protocol.versions)) != before.source["format_versions"]:
                 raise gpa6.ProtocolError("slot/format changed during profile restore")
 
-        def check_state(state):
-            check_identity()
-            if any(_read_retry(protocol.read_ram, ram) != blob for ram, blob in state.items()):
-                raise gpa6.ProtocolError("concurrent/partial configuration change; restore or rollback refused")
-            check_identity()
-
-        def write(ram, data, side, previous):
-            if ram in (4, 5):
-                protocol.write_ram(ram, data, expected=(slot, len(previous), zlib.crc32(previous)))
-            else:
-                entry = gpa6_haptics.MotorConfig(data).trigger(side)
-                protocol.configure_trigger(gpa6_haptics.SIDES.index(side), entry["mode"], entry["params"])
+        def read_ram(ram):
+            return _read_retry(protocol.read_ram, ram)
 
         if steps and before_write is not None:
             before_write(before.copy())
-        try:
-            for ram, old, new, side in steps:
-                check_state(expected)
-                prior = expected.copy()
-                expected[ram] = new
-                journal.append((ram, old, new, side, prior, expected.copy()))
-                write(ram, new, side, old)
-                check_state(expected)
-            check_state(expected)
-        except BaseException as exc:
-            try:
-                for ram, old, new, side, prior, after in reversed(journal):
-                    check_identity()
-                    current = {key: _read_retry(protocol.read_ram, key) for key in after}
-                    check_identity()
-                    if current == prior:
-                        continue  # attempted command did not change the profile
-                    if current != after:
-                        raise gpa6.ProtocolError("concurrent/partial configuration change; automatic rollback refused")
-                    write(ram, old, side, new)
-                    check_state(prior)
-            except BaseException as cleanup:
-                raise gpa6.ProtocolError(f"{exc}; rollback incomplete: {cleanup}") from exc
-            raise
-        if save:
-            check_state(expected)
-            protocol.save_slot(slot)
+        gpa6_config.write_profile_steps(protocol, slot, expected, steps,
+            check_identity=check_identity, read_ram=read_ram, save=save)
         wanted.cfg_id = wanted.mapping.cfg_id = slot
         return wanted
 

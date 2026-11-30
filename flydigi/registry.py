@@ -506,5 +506,24 @@ def open_pad(selector=None):
     return open_device(selector, KIND_PAD)
 
 
+def open_verified_pad(selector, *codes, expected_uid):
+    """Open a pad and check its model, dialect and selected UID on that handle.
+
+    A caller targeting a node path directly can pass expected_uid=None.
+    A caller that resolved a device identity must pass the full observed UID.
+    """
+    ctrl = open_pad(selector)
+    try:
+        code = identity.require(ctrl, *codes)["code"]
+        if (code == "k6") != (getattr(ctrl, "dialect", None) == "gpa6"):
+            raise identity.WrongDevice("Controller identity and protocol do not match")
+        if expected_uid is not None and identity.read_uid(ctrl) != expected_uid:
+            raise identity.WrongDevice("Selected controller UUID changed while opening")
+        return ctrl, code
+    except BaseException:
+        ctrl.close()
+        raise
+
+
 def open_dock(selector=None):
     return open_device(selector, KIND_DOCK)

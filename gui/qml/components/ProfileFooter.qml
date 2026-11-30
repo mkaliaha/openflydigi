@@ -45,6 +45,7 @@ Controls.ToolBar {
             Controls.ToolTip.visible: hovered
             Controls.ToolTip.text: App.profile.apex6
                 ? "Takes effect at once. The controller may retain applied changes without saving."
+                : !App.profile.canSaveToFlash ? "Updates the edited slot in memory. Switch to it to use it."
                 : "Takes effect at once. Confirmed on hardware: "
                                    + "an applied change is lost when the pad sleeps."
         }

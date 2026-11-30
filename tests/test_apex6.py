@@ -659,9 +659,11 @@ class IntegrationTests(unittest.TestCase):
         pad = FakeApex6(uid="bb" * 16)
         entry = {"path": pad.path, "uid": "aa" * 16}
         with patch("flydigi.registry.find", return_value=entry), \
-                patch("flydigi.registry.open_pad", return_value=pad):
+                patch("flydigi.registry.open_pad", return_value=pad), \
+                patch.object(pad, "close", wraps=pad.close) as close:
             with self.assertRaisesRegex(identity.WrongDevice, "UUID changed"):
                 tool["open_selected"]("uid:" + "aa" * 16)
+            close.assert_called_once_with()
         self.assertFalse(any(c == 0x53 for c, _ in pad.history))
 
     def test_mixed_bus_discovery_and_legacy_filters(self):

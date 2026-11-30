@@ -300,7 +300,7 @@ class FeedbackWorkerTests(unittest.TestCase):
                         "color": {"r": 1, "g": 2, "b": 3}, "brightness": 50}}, "vibration": False})
                 self.pad.history.clear()
                 self.errors.clear()
-                self.worker.write_profile(0, gpa6_backup.pack_config(config), old, False)
+                self.worker.write_apex6_profile(0, gpa6_backup.pack_config(config), old, False, self.pad.uid)
                 until(lambda: bool(self.errors))
                 self.assertFalse(any(cmd in (0x53, 0xa4, 0xa7) for cmd, _ in self.pad.history))
 

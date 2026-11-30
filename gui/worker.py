@@ -57,9 +57,11 @@ class DeviceWorker(QObject):
     pad_unavailable = Signal()           # the selected handle needs a fresh info read
     backend_changed = Signal(str, str)   # open controller's device code and UID
     apex6_lighting_loaded = Signal(bytes, str, int)
+    apex6_current_profile_loaded = Signal(int, bytes, str)
     apex6_lighting_written = Signal(bytes, bool, str, int)
     apex6_profile_written = Signal(int, bytes, bool)
     apex6_profile_write_failed = Signal(int, bytes)
+    profile_write_refused = Signal(str)  # stale request; the current pad is still connected
     profile_load_failed = Signal(int)
     dock_state = Signal(dict)            # one dock's whole state
     dock_switch = Signal(str, str, bool)  # selector, switch name, did it land
@@ -112,22 +114,11 @@ class DeviceWorker(QObject):
         is not permission to send another generation's profile format.
         """
         if self._ctrl is None:
-            if not self._selector:
+            kind, _, uid = self._selector.partition(":")
+            if kind != "uid" or not uid:
                 raise device.DeviceNotFound("No controller selected")
-            ctrl = registry.open_pad(self._selector)
-            try:
-                # Kept, not discarded: the model decides which commands may go
-                # out at all, and this is the one place that learns it without
-                # spending an exchange of its own.
-                code = identity.require(ctrl, *identity.SUPPORTED, "k6")["code"]
-                if (code == "k6") != (getattr(ctrl, "dialect", None) == "gpa6"):
-                    raise identity.WrongDevice("Controller identity and protocol do not match")
-                uid = identity.read_uid(ctrl)
-                if not uid or self._selector != f"uid:{uid}":
-                    raise identity.WrongDevice("Selected controller changed while opening")
-            except Exception:
-                ctrl.close()
-                raise
+            ctrl, code = registry.open_verified_pad(
+                self._selector, *identity.SUPPORTED, "k6", expected_uid=uid)
             self._code = code
             self._uid = uid
             self._ctrl = ctrl
@@ -436,6 +427,11 @@ class DeviceWorker(QObject):
         self.active_changed.emit(cfg_id)
         self.status.emit(f"Profile {cfg_id + 1} read")
 
+    @Slot()
+    def load_current_profile(self):
+        """Read the current native profile without selecting a slot."""
+        self._apex6("load_current_profile")
+
     @Slot(int)
     def reset_profile(self, cfg_id):
         """Restore one profile by writing the factory bytes into it.
@@ -600,21 +596,61 @@ class DeviceWorker(QObject):
         if status:
             self.active_changed.emit(status["active"])
 
-    @Slot(int, bytes, bytes, bool)
-    def write_profile(self, cfg_id, blob, previous, save):
-        """Write a profile, sending only packets that differ from `previous`."""
-        if self._apex6("write_profile", cfg_id, blob, previous, save):
+    def _profile_target_matches(self, uid):
+        # Reject a known picker mismatch before opening anything. Both
+        # writers also verify the UUID on the handle before any mutation.
+        if uid and (not self._selector or self._selector == f"uid:{uid}"):
+            return True
+        self.profile_write_refused.emit("Controller changed. Reload before applying the profile.")
+        return False
+
+    @Slot(int, bytes, bytes, bool, str)
+    def write_apex6_profile(self, cfg_id, blob, previous, save, uid):
+        # The native backend verifies the package's source UUID and slot.
+        # A switch to a legacy pad must never reinterpret that package.
+        if not self._profile_target_matches(uid):
+            self.apex6_profile_write_failed.emit(cfg_id, blob)
+        elif not self._apex6("write_profile", cfg_id, blob, previous, save, uid):
+            self.profile_write_refused.emit("Controller changed. Reload before applying the profile.")
+            self.apex6_profile_write_failed.emit(cfg_id, blob)
+
+    @Slot(int, bytes, bytes, bool, str, int)
+    def write_profile(self, cfg_id, blob, previous, save, uid, active):
+        """Apply a legacy draft to the pad and slot it was submitted for."""
+        if not self._profile_target_matches(uid):
             return
         self.status.emit(f"Writing profile {cfg_id + 1}…")
-        new = mapping.unpack_config(blob, cfg_id)
-        old = mapping.unpack_config(previous, cfg_id) if previous else None
+
+        def still_on_slot(ctrl):
+            status = mapping.read_status(ctrl)
+            if status is None or status["active"] != active:
+                self.profile_write_refused.emit("Active profile changed or unavailable. Reload before applying.")
+                return False
+            return True
 
         def work(ctrl):
             # Write and commit as one exchange: the save command commits
             # whatever is in the pad's working memory, so anything of ours that
             # got between the two would be committed along with this profile.
             with ctrl.claim():
+                if identity.read_uid(ctrl) != uid:
+                    self.profile_write_refused.emit("Controller changed. Reload before applying the profile.")
+                    return
+                if not still_on_slot(ctrl):
+                    return
+                if save and cfg_id != active:
+                    self.profile_write_refused.emit("Switch to the edited profile before saving.")
+                    return
+                new = mapping.unpack_config(blob, cfg_id)
+                old = mapping.unpack_config(previous, cfg_id) if previous else None
                 sent = mapping.write_config(ctrl, cfg_id, new, old=old)
+                # An Apply to a known inactive slot only stages its addressed
+                # packets. Applying macros, saving, and engaging effects all
+                # affect the running profile.
+                if cfg_id != active:
+                    return sent, False
+                if not still_on_slot(ctrl):
+                    return
                 # A changed macro needs the profile paged in again before the
                 # firmware will play it -- a write alone leaves it stored and
                 # silent, which is measured, not assumed. Only when the macro
@@ -622,6 +658,8 @@ class DeviceWorker(QObject):
                 # motors audibly, and a remap has no need of it.
                 if sent and (old is None or new.macro_page != old.macro_page):
                     mapping.apply_config(ctrl, cfg_id)
+                    if not still_on_slot(ctrl):
+                        return
                 # Roll a fresh slot tag rather than re-committing the old one.
                 # The tag is the only thing that tells another application its
                 # cached copy of this profile is stale, so saving under the
@@ -640,6 +678,8 @@ class DeviceWorker(QObject):
                 # theirs: live effect state survives a config apply, so "the
                 # trigger bytes did not change" does not mean the pad is
                 # running them.
+                if save and not still_on_slot(ctrl):
+                    return
                 effects.engage_stored(ctrl, new, self._code)
             return sent, saved
 

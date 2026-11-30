@@ -24,7 +24,7 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from flydigi import device, effects, games, monitor, prefs, registry  # noqa: E402
+from flydigi import device, effects, games, identity, monitor, prefs, registry  # noqa: E402
 from flydigi.device import DeviceNotFound  # noqa: E402
 
 
@@ -289,38 +289,45 @@ def driver_argv(game, route, pad=None):
     return None
 
 
-def _pad_identity(entry):
-    """Stable identity for reconnect tracking, from the shallow pad probe."""
-    mac = entry.get("mac")
-    return f"mac:{str(mac).lower()}" if mac else None
-
-
 def _binding_succeeded(results):
     """Whether every side that was attempted acknowledged its bind."""
     attempted = [ok for _side, ok in results if ok is not None]
     return bool(attempted) and all(ok is True for ok in attempted)
 
 
-def _apply_bindings(game, pads):
-    """Apply to `pads`; return (any fully acknowledged, stable bound ids)."""
+def _apply_bindings(game, pads, already_bound=()):
+    """Return (any new bind acknowledged, IDs still bound among present pads)."""
     name = game.get("enGameName")
     acknowledged = False
     bound = set()
     for entry in pads:
+        mac = entry.get("mac")
+        key = f"mac:{mac.lower()}" if mac else None
+        if key in already_bound:
+            bound.add(key)
+            continue
         # The node too: with two pads and no nicknames set, "Apex 5" twice
         # is a log nobody can act on.
         label = f"{registry.label(entry)} ({entry['path']})"
         try:
             with registry.open_device(entry["path"], registry.KIND_PAD) as ctrl:
+                identity.require_capability(ctrl, "adaptive_triggers")
+                if key is None:
+                    # The Apex 5 receiver can report zero MAC bytes. Use the
+                    # UID from this handle before deciding whether to bind it.
+                    uid = identity.read_uid(ctrl)
+                    key = f"uid:{uid}" if uid else None
+                    if key in already_bound:
+                        bound.add(key)
+                        continue
                 results = effects.apply_game(ctrl, game)
-        except (DeviceNotFound, OSError) as exc:
+        except (DeviceNotFound, device.DeviceBusy, identity.WrongDevice, OSError) as exc:
             log(f"could not apply to {label}: {exc}")
             continue
         complete = _binding_succeeded(results)
         acknowledged = acknowledged or complete
-        identity = _pad_identity(entry)
-        if complete and identity is not None:
-            bound.add(identity)
+        if complete and key is not None:
+            bound.add(key)
         outcome = "applied" if complete else "bind incomplete"
         log(f"{outcome} for {name} on {label}: " + ", ".join(
             f"{s}={'ok' if ok else 'no-ack' if ok is False else 'skip'}"
@@ -365,7 +372,7 @@ def apply_for(game, tier=None):
 def refresh_bindings(game, bound, reassert=False):
     """Reconcile acknowledged vibration binds with the attached pad set.
 
-    `bound` is mutated in place and contains shallow-probe MAC identities. A
+    `bound` is mutated in place and contains MACs or, when missing, UIDs. A
     pad that disappears is removed immediately. A present pad not in the set
     is attempted on every call until all of its configured sides acknowledge.
     `reassert` attempts every compatible attached pad, including bound ones.
@@ -373,22 +380,9 @@ def refresh_bindings(game, bound, reassert=False):
     Returns whether at least one attached pad is currently marked bound.
     """
     pads = registry.drivable_pads(capability="adaptive_triggers")
-    present = {_pad_identity(entry) for entry in pads}
-    present.discard(None)
-    bound.intersection_update(present)
-
-    if reassert:
-        targets = pads
-        # Reassertion is also a fresh observation: a pad that does not
-        # acknowledge now remains eligible for the next ordinary poll.
-        bound.difference_update(present)
-    else:
-        targets = [entry for entry in pads
-                   if _pad_identity(entry) not in bound]
-
-    if targets:
-        _acknowledged, newly_bound = _apply_bindings(game, targets)
-        bound.update(newly_bound)
+    _, currently_bound = _apply_bindings(game, pads, () if reassert else bound)
+    bound.clear()
+    bound.update(currently_bound)
     return bool(bound)
 
 
@@ -460,7 +454,7 @@ def pad_present():
     A sleeping Apex 5 leaves USB entirely, so this is also how "the pad went
     to sleep mid-game" looks. Costs two small reads per hidraw node and opens
     nothing. Reconnect binding uses `refresh_bindings`, which needs the stable
-    identity from each compatible pad's shallow registry probe instead.
+    identity of each compatible pad instead.
     """
     # `find_nodes` is a generator: truth-testing it would be true even for an
     # empty bus, which reads as "the pad is always here" and would have quietly

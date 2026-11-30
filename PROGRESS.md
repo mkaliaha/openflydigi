@@ -25,7 +25,7 @@ Detailed evidence lives in [PROTOCOL.md](PROTOCOL.md) and
 |---|---|---|
 | Flydigi Apex 5 | Hardware-validated | Reference controller. Profiles, mappings, macros, sticks, gyro-to-stick, vibration, adaptive triggers, lighting, settings, display, game routes, and virtual-DualSense relays are implemented. |
 | Flydigi Vader 5 Pro | Experimental and partial | Identity, capability gating, profiles, mappings, sticks, gyro, vibration, lighting, settings, v3.2 macro-store handling, and a derived factory profile are implemented. No Vader 5 hardware has been tested. |
-| Flydigi Apex 6 / Apex 6 Pro | Experimental; Pro configuration partly hardware-validated | GPA6 identity and snapshots; global settings, simple remapping, timing fields, lighting and profile selection/save verified on Pro firmware 9.0.6.8. Stick/trigger response editing has independent codec, fake-pad, hardware write/read-back and guided physical-input coverage. Native vibration and scene settings have storage and selected physical acceptance. Macro editing has independent codec, fake-pad, hardware storage and selected guided playback checks. Grip waveforms were felt on hardware; the motor lifecycle matches the native engine's grip-only route, including trigger handling, fresh motor-RAM replay and no mode ACK waits. Exact live-mode restoration remains unverified. Opt-in USB DualSense input/audio/rumble has software coverage; a full game run, motion, trigger translation, uhid and richer GUI editors remain outstanding; the desktop settings/profile-selection/button/Shift/analog/macro/feedback/gyro/lighting workflow is implemented and fake-controller-tested. See [findings](docs/findings-apex6.md). |
+| Flydigi Apex 6 / Apex 6 Pro | Experimental; Pro configuration partly hardware-validated | GPA6 identity and snapshots; global settings, simple remapping, timing fields, lighting and profile selection/save verified on Pro firmware 9.0.6.8. Stick/trigger response editing has independent codec, fake-pad, hardware write/read-back and guided physical-input coverage. Native vibration and scene settings have storage and selected physical acceptance. Macro editing has independent codec, fake-pad, hardware storage and selected guided playback checks. Grip waveforms were felt on hardware; the motor lifecycle matches the native engine's grip-only route, including trigger handling, fresh motor-RAM replay and no mode ACK waits. Exact live-mode restoration remains unverified. Opt-in USB DualSense input/audio/rumble has software coverage. A full game run remains open. The desktop settings, profile, button/Shift, analog, macro, feedback, gyro and lighting editors have fake-controller coverage. Profile backup/library, screen uploads and the experimental USB relay are CLI-only. See [findings](docs/findings-apex6.md). |
 | Flydigi CD2 dock | Hardware-validated with one noted gap | Device identity, four settings, generated lighting, and picture/GIF sampling are hardware-validated. Nickname read/write is implemented, but nickname writing is not hardware-verified. |
 | Other Flydigi hardware | Unsupported | It may be discovered by the shared transport. Normal configuration commands refuse unsupported models; explicitly ungated developer bench tools are outside that guarantee. |
 
@@ -103,8 +103,8 @@ and switching a scene back to vibration. An A-gated comparison confirmed trigger
 feedback follows its own movement while the rumble request stays constant.
 Active-playback status reads caused rearming and now wait until idle; evdev
 overrun recovery was also fixed. All sessions exited and original settings were
-restored exactly. GUI integration remains pending; precise physical limits and
-diagnostic observations are retained in the findings.
+restored exactly. The desktop Vibration and Triggers pages expose these settings.
+The findings record the physical limits and diagnostic observations.
 
 Macro editing now has a lossless backend and CLI. The profile object reuses
 `macros`, `macro`, `set_macro`, `set_macros`, `clear_macro` and `macro_limits`,
@@ -116,7 +116,8 @@ eight hardware storage cases passed with all original RAM blocks restored.
 Six guided playback checks also passed: once, immediate-stop loop,
 finish-current-sequence loop, held chord, Shift-layer trigger/stick output and
 deletion preserving an unrelated action. All phases restored the original slot
-and four RAM blocks. Other typed targets and GUI wiring remain unverified.
+and four RAM blocks. The desktop Macros editor has fixture and mock coverage.
+Physical behavior of other typed targets remains unverified.
 
 Gyro configuration now has a backend/CLI with shared motion method names,
 target/activation IDs and button names. Native curves, LT/RT activation,
@@ -206,6 +207,9 @@ daemon's legacy pad preference.
 
 ## Feature status
 
+This table covers Apex 5, Vader 5 and CD2. The preceding section records
+[Apex 6 support and validation](#apex-6-configuration-gaps).
+
 | Feature | Apex 5 | Vader 5 | CD2 | Notes |
 |---|---|---|---|---|
 | Device discovery and identity | Hardware-validated | Experimental | Hardware-validated | Legacy configuration supports `k5` and `f5`; `k6` discovery is separate from opt-in grip output. Selection is separate from model/capability permission. |
@@ -238,7 +242,7 @@ daemon's legacy pad preference.
 The current fetched game list is external data, not a repository constant.
 Route availability and counts may change when it is refreshed.
 
-| Route | Mechanism | Validation |
+| Route | Mechanism | Apex 5 validation |
 |---|---|---|
 | Vibration bind | Pad-side command 82, driven by game rumble | Game-validated in Death Stranding 2 |
 | Forza telemetry | UDP Data Out on port 5300 into the rule engine | Game-validated in Forza |
@@ -251,6 +255,11 @@ Route availability and counts may change when it is refreshed.
 The two DualSense implementations are system-level relays, not per-game
 preferences. The USB/IP path supersedes uhid where `vhci-hcd` is available
 because it also exposes the audio endpoint used for PS5 haptics.
+
+Apex 6 has a separate experimental USB/IP relay, enabled by the CLI with
+`--experimental-apex6 --device uid:YOUR_UUID`. Motion, adaptive-trigger
+translation, uhid and desktop relay activation are unavailable for Apex 6.
+A full Apex 6 game session remains unverified. [Apex 6 relay](docs/findings-apex6.md#implemented-usb-dualsense-integration)
 
 ## Known limitations
 
@@ -267,9 +276,10 @@ because it also exposes the audio endpoint used for PS5 haptics.
 | DualSense startup | Games usually open the controller audio stream once | Start DualSense mode before starting the game. |
 | Steam Input | It masks the physical pad as an Xbox controller | Disable it for games using either virtual-DualSense relay. |
 | Physical-pad sleep | The Apex 5 leaves the USB bus entirely | Session relays and the daemon re-resolve nodes. Short commands may report no device until a button wakes it. |
-| Unsaved configuration | Working-memory changes are discarded on sleep, profile change, or power loss | Use `--save` or **Apply and save** when persistence is intended. |
-| Display upload | Wireless mode exposes no serial bootloader device | Normal uploads are refused unless the controller is wired. |
-| Display speed | Upload is about 25 seconds per frame | Keep animations short and review the time estimate before starting. |
+| Apex 5 profile edits | Working-memory changes are discarded on sleep, profile change, or power loss | Use `--save` or **Apply and save** to keep an edit. |
+| Apex 6 profile edits | An applied mapping survived a slot change and controller/receiver restart on Pro firmware 9.0.6.8 without explicit Save | To undo a trial, reapply the original values or restore a profile package to the original active slot. |
+| Apex 5 display | Wired serial uploads take about 25 seconds per frame | Keep animations short and review the time estimate before starting. |
+| Apex 6 display | Wired serial uploads are CLI-only and accept up to 150 frames. The 137-frame stock upload took about four minutes on Pro firmware 9.0.6.8. | Use `flydigi-screen` with `--experimental-apex6` and the selected pad's UUID. Leave the pad connected during synchronization. |
 | Memory monitor | Container boundaries prevent the required host process read | Run the route on the host with `ptrace_scope = 0`. |
 | Game configs | Monitor pointer chains are build-specific | Run `--probe` after game updates. |
 | Flatpak | Host process and relay management are incomplete | No supported Flatpak package exists yet. |
@@ -279,16 +289,13 @@ because it also exposes the audio endpoint used for PS5 haptics.
 
 ## Current test state
 
-The intended test contract is a hardware-free backend suite plus six
-Qt-dependent Python scripts.
+The hardware-free test suite includes the following checks.
 
-Current inventory:
-
-- 31 backend `tests/test_*.py` scripts;
-- 7 Qt-dependent Python scripts: `test_models.py`, `test_shell.py`,
+- 31 backend `tests/test_*.py` scripts.
+- 8 Qt-dependent Python scripts: `test_models.py`, `test_shell.py`,
   `test_qml.py`, `test_apex6_gui.py`, `test_apex6_analog_gui.py`,
-  `test_apex6_macros_gui.py`, and `test_apex6_haptics_gui.py`;
-- 16 QML files under `tests/qml/tst_*.qml`.
+  `test_apex6_macros_gui.py`, `test_apex6_haptics_gui.py`, and `test_apex6_gyro_gui.py`.
+- 17 QML files under `tests/qml/tst_*.qml`.
 
 Run the [discovered backend set](README.md#tests) rather than maintaining a
 hand-written filename list. All 31 backend scripts are hardware-free. The
@@ -304,6 +311,7 @@ python3 tests/test_apex6_gui.py
 python3 tests/test_apex6_analog_gui.py
 python3 tests/test_apex6_macros_gui.py
 python3 tests/test_apex6_haptics_gui.py
+python3 tests/test_apex6_gyro_gui.py
 python3 tests/test_shell.py
 python3 tests/test_qml.py
 tools/generate-qmltypes
@@ -339,9 +347,9 @@ These constraints should remain true through future changes:
 - A configuration write is preceded by identity/capability validation unless
   the tool is explicitly documented as an ungated bench tool.
 - Command 175 is always described as an all-profile reset.
-- The normal screen-upload path checks for a wired controller before entering
-  bootloader mode. The explicit `--i-know` escape hatch skips this check and is
-  documented as potentially stranding a wireless pad until it is power-cycled.
+- Both models check for a wired connection before entering the screen
+  bootloader. On Apex 5, `--i-know` skips this check and can strand a wireless
+  pad until it is power-cycled. The Apex 6 serial route rejects the override.
 - Firmware update for controller program chips is not implemented.
 - A profile save commits the currently running slot; the UI refuses to imply
   that another slot can be saved in place.

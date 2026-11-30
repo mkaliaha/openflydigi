@@ -11,18 +11,19 @@ Implementation sources: [profile model](../gui/models/profile.py),
 
 ## Apex 6 foundation
 
-The existing Controller, Device and Lighting pages also have an explicit GPA6
-route. Profiles support reading, selecting and saving; richer editing and
-file/library actions are not yet exposed. Settings are verified immediately.
-Lighting uses native effect parameters and retains dirty edits through a
-reconnect. Writes check the UUID, active slot and original bytes, and successful
-replies confirm the submitted bytes rather than any newer local edits.
+The Apex 6 desktop pages support settings, slot selection and saving, button
+and Shift mappings, stick and trigger response and zones, macros, gyro, grip
+and trigger feedback, trigger scenes and lighting. Profile backup/restore,
+the local library and screen uploads are CLI-only. Settings are verified
+immediately. Profile and lighting writes check the UUID, slot and original
+bytes. Reconnect retains unsent edits. [Native GUI implementation](../gui/README.md#apex-6-routing)
 
-Unlike Apex 5, **Apex 6 Apply may persist without a separate save**. The native
-footers say so. Save sends A7 for the active profile; it is never implemented
-by sending legacy command 166. See [native GUI scope](findings-apex6.md#desktop-foundation-2026-11-08).
+**Apex 6 Apply may persist without a separate save.** A mapping survived a
+slot switch and a controller/receiver restart on Pro firmware 9.0.6.8. To
+undo a trial, reapply the original values or restore a profile backup to its
+original active slot. Save sends A7 for the active profile. [Hardware findings](findings-apex6.md#apex-6-pro-hardware-findings-2026-11-07)
 
-## Apply and save
+## Apex 5 and Vader 5 Apply and save
 
 For Apex 5 and Vader 5, profile changes have two persistence levels:
 

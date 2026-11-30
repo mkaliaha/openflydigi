@@ -24,7 +24,7 @@ access to the physical controller and its input nodes. PySide6 is imported by
 this directory, by `tools/generate-qmltypes` and by the GUI test files
 (`tests/test_models.py`, `tests/test_shell.py`, `tests/test_qml.py`,
 `tests/test_apex6_gui.py`, `tests/test_apex6_analog_gui.py`, `tests/test_apex6_macros_gui.py`,
-`tests/test_apex6_haptics_gui.py`,
+`tests/test_apex6_haptics_gui.py`, `tests/test_apex6_gyro_gui.py`,
 `tests/qml_harness.py`), and nowhere else. Code outside `gui/` that needs to
 know whether PySide6 is present asks a subprocess (`python3 -c "import
 PySide6"`) rather than importing it.

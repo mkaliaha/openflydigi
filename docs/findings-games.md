@@ -2,7 +2,10 @@
 
 Reference for game detection, automatic route selection, controller targeting,
 integration status, and validation evidence. Counts were verified against the
-local game-list snapshot on 2026-08-23.
+local game-list snapshot on 2026-08-23. The game runs and adaptive-trigger
+routes below cover Apex 5. Apex 6 has a CLI-only experimental USB DualSense
+relay. It lacks motion and adaptive-trigger translation, and a full game run
+remains open. [Apex 6 relay](findings-apex6.md#implemented-usb-dualsense-integration)
 
 ## Route inventory
 
@@ -43,7 +46,7 @@ tools/flydigid [--interval SECONDS] [--reassert SECONDS] [--device SELECTOR]
 | `--reassert` | `0` | Periodically reapply a vibration preset while the pad is present. Zero disables it. |
 | `--device` | saved primary pad, then first matching pad | Pad used by single-pad monitor, telemetry, and bespoke routes. A selector may be a node path, UID or UID prefix, MAC address, or nickname. |
 
-The explicit selector overrides the primary pad selected in the desktop app.
+The explicit selector overrides the daemon's saved primary pad.
 The saved selector is stored as top-level `primary_pad` in
 `$XDG_CONFIG_HOME/flydigi/games.json`, normally
 `~/.config/flydigi/games.json`.
@@ -261,6 +264,6 @@ entries are skipped. Game updates can invalidate offsets.
 - Each DualSense relay represents one physical pad. Haptic audio is also
   single-device per relay session.
 
-The desktop device picker writes the primary-pad selector used when the daemon
-next starts a single-pad route. An explicit tool `--device` remains the
-authoritative override.
+Choosing an Apex 5 or Vader 5 Pro in the desktop picker sets the primary pad
+for the daemon's next single-pad route. Choosing an Apex 6 changes only the
+desktop selection. An explicit tool `--device` overrides the daemon preference.

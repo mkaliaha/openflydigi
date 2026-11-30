@@ -4,9 +4,12 @@
 
 """Captured-wire regressions and transactional Apex 6 settings tests."""
 from collections import deque
+from contextlib import redirect_stderr, redirect_stdout
+import io
 import json
 import os
 from pathlib import Path
+import runpy
 import struct
 import subprocess
 import sys
@@ -341,6 +344,26 @@ class CommandTests(unittest.TestCase):
             result = self.run_command(*args)
             self.assertEqual(result.returncode, 2)
             self.assertIn("require --experimental", result.stderr)
+
+    def test_light_save_refuses_a_profile_switch_after_read(self):
+        main = runpy.run_path(str(ROOT / "tools/flydigi-apex6"))["main"]
+        pad = FakeApex6()
+        read_ram = gpa6.Protocol.read_ram
+        def switch_after_read(protocol, ram_id, **kwargs):
+            data = read_ram(protocol, ram_id, **kwargs)
+            pad.change_profile(1)
+            return data
+
+        output, errors = io.StringIO(), io.StringIO()
+        with patch.dict(main.__globals__, {"open_selected": lambda _: pad}), \
+                patch.object(sys, "argv", ["flydigi-apex6", "--experimental", "light", "--save"]), \
+                patch.object(gpa6.Protocol, "read_ram", switch_after_read), \
+                redirect_stdout(output), redirect_stderr(errors):
+            with self.assertRaisesRegex(gpa6.ProtocolError, "active profile changed before save"):
+                main()
+        self.assertFalse(any(cmd in (0xa4, 0xa7) for cmd, _ in pad.history))
+        self.assertEqual(output.getvalue(), "")
+        self.assertNotIn("save acknowledged", errors.getvalue())
 
     def test_invalid_color_is_a_clean_error_and_valid_edit_is_reported(self):
         result = self.run_command("--experimental", "light", "--mode", "solid", "--color", "00 0f ")
