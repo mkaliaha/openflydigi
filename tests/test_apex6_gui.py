@@ -130,6 +130,17 @@ class PickerStartupTests(MockBusTests):
     def test_relaunch_with_legacy_first(self):
         self.check_relaunch(("k5", "k6"))
 
+    def test_base_apex6_can_start_its_native_relay(self):
+        self.configure(("k6",), (True,))
+        pad = mock.instance("mock:pad0")
+        pad.device_type, pad.features = 149, 0x10  # trigger VCMs and rotary grips
+        with patch.object(dsmode.usbip, "module_available", return_value=True), \
+                patch.object(dsmode, "start", return_value=Mock(poll=lambda: None)) as start:
+            self.launch()
+            self.assertTrue(self.app.dsmode.canStart)
+            self.app.dsmode.setRunning(True)
+            start.assert_called_once_with(device="uid:" + pad.uid, native=True, motors=True, haptics=False)
+
     def test_per_pad_relay_survives_selection_and_owns_only_its_pad(self):
         self.configure(("k6", "k5"), (True, True))
         native, legacy = mock.instance("mock:pad0"), mock.instance("mock:pad1")

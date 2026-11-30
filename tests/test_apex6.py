@@ -197,12 +197,13 @@ class ProtocolTests(unittest.TestCase):
         fixtures = json.loads((ROOT / "tests/fixtures/apex6-lifecycle.json").read_text())
         for case in fixtures["lifecycle"]:
             with self.subTest(case=case):
-                pad = FakeApex6()
+                pad = FakeApex6(features=0xf7 if case["linear_grips"] else 0x77)
                 if case["fail_write"]:
                     pad.faults[0x53] = deque([None] * (case["fail_write"] - 1) + ["write_error"])
                 with patch.object(pad, "send", wraps=pad.send) as send:
                     try:
-                        gpa6.Protocol(pad).grip_stream(case["action"] == "setup")
+                        gpa6.Protocol(pad).grip_stream(case["action"] == "setup",
+                                                       linear_grips=case["linear_grips"])
                         success = True
                     except OSError:
                         success = False
@@ -256,7 +257,7 @@ class ProtocolTests(unittest.TestCase):
 
                 with patch.object(pad, "send", side_effect=transfer):
                     try:
-                        gpa6.Protocol(pad).restore_motors()
+                        gpa6.Protocol(pad).restore_motors(linear_grips=case["linear_grips"])
                         success = True
                     except (OSError, gpa6.ProtocolError):
                         success = False

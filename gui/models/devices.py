@@ -437,8 +437,9 @@ class DevicesModel(QAbstractListModel):
         entry = self._entries[row]
         if not ds5_session.full_selector(registry.key(entry)):
             return "", "", False
+        features = entry.get("features", {})
         supported = (entry.get("supported") or (entry.get("code") == "k6"
-                     and entry.get("features", {}).get("haptic_grip")))
+                     and (features.get("trigger_haptic") or features.get("haptic_grip"))))
         return registry.key(entry), entry.get("code"), bool(supported and not entry.get("relay_only"))
 
     @Property(str, notify=padChanged)

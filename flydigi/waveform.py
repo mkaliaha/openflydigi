@@ -71,12 +71,13 @@ class ProfileChanged(gpa6.ProtocolError):
 class GripSession:
     """Exclusive, UID-bound grip session with disable and replay on every exit.
 
-    Motor setup, stop and restore follow the native grip-only route, including
-    trigger disable and replay. Cleanup reads current RAM, decodes all four
-    motors and replays without ACKs; it does not verify live-mode restoration.
+    By default setup disables triggers. The DualSense relay enables their
+    waveform channel on capable pads. Cleanup disables streaming, reads
+    current motor RAM and replays the decoded settings without ACKs.
     """
     def __init__(self, ctrl, *, experimental=False, expected_uid=None,
-                 channels=2, gain=1.0, clock=time.monotonic, max_latency=0.040):
+                 channels=2, gain=1.0, clock=time.monotonic, max_latency=0.040,
+                 stream_triggers=False):
         if not experimental:
             raise identity.WrongDevice("Apex 6 grip output requires explicit experimental opt-in")
         if not PERIOD <= max_latency <= 0.100 or not math.isfinite(max_latency):
@@ -85,6 +86,8 @@ class GripSession:
         self.expected_uid, self.clock = expected_uid, clock
         self.resampler = StereoResampler(channels, gain)
         self.max_latency = max_latency
+        self.stream_triggers = stream_triggers
+        self.period = PERIOD
         self.capacity = int(max_latency * RATE)
         self.queue = deque()
         self.active = self.dirty = False
@@ -104,25 +107,19 @@ class GripSession:
         self.ctrl._grip_session = self
         self._claim = claim
         try:
-            try:
-                identity.require(self.ctrl, "k6")
-            except identity.WrongDevice as exc:
-                # The shared identity API wraps unanswered reads too. A grip
-                # session must distinguish those from a real model mismatch.
-                if isinstance(exc.__cause__, gpa6.ReplyTimeout):
-                    raise gpa6.ReplyTimeout(str(exc)) from exc
-                raise
-            self.info = self.protocol.info()
-            if not self.info["haptic_grip"]:
-                raise identity.WrongDevice("this Apex 6 reports rotary grips, not hapticGrip")
+            # Command 1 identifies both the model and its actuators. Some
+            # firmware suppresses an immediate duplicate of the same query.
+            self.info = identity.require_apex6_info(self.ctrl)
             self.uid = self.protocol.uid()
             if self.expected_uid is not None and self.uid != self.expected_uid:
                 raise identity.WrongDevice("selected Apex 6 UUID changed; refusing replacement pad")
             self.versions = self.protocol.versions()
             self.slot = self.protocol.slot()
+            self._prepare_output()
             # A partial setup can change the pad even if a later write fails.
             self.dirty = True
-            self.protocol.grip_stream(True)
+            self.protocol.grip_stream(True, linear_grips=self.info["haptic_grip"],
+                                      triggers=self.stream_triggers and self.info["trigger_haptic"])
             self.active = True
             self.queue.clear()
             self.resampler.reset()
@@ -133,6 +130,10 @@ class GripSession:
         except BaseException as exc:
             self._stop_after_error(exc)
             raise
+
+    def _prepare_output(self):
+        if not self.info["haptic_grip"]:
+            raise identity.WrongDevice("this Apex 6 reports rotary grips, not hapticGrip")
 
     def __enter__(self):
         return self.start()
@@ -166,6 +167,18 @@ class GripSession:
             self.queue.popleft()
             self.dropped += 1
 
+    def _update_controls(self, now):
+        if now < self.next_check:
+            return
+        if self.protocol.uid() != self.uid:
+            # The routed device changed. Release our claim without applying
+            # the old session's lifecycle to the replacement.
+            self.dirty = False
+            raise identity.WrongDevice("selected Apex 6 UUID changed")
+        if self.protocol.slot() != self.slot:
+            raise ProfileChanged("profile changed; restart the grip session")
+        self.next_check = max(now, self.clock()) + 0.25
+
     def tick(self, now=None):
         if not self.active:
             raise RuntimeError("grip session is not active")
@@ -173,35 +186,14 @@ class GripSession:
         if now + 1e-9 < self.next_packet:
             return False
         try:
-            if now >= self.next_check:
-                if self.protocol.uid() != self.uid:
-                    # The routed device has changed. Release our claim without
-                    # applying the old session's lifecycle to its replacement.
-                    self.dirty = False
-                    raise identity.WrongDevice("selected Apex 6 UUID changed")
-                if self.protocol.slot() != self.slot:
-                    raise ProfileChanged("profile changed; restart the grip session")
-                # Queries can block. Age samples and schedule from their
-                # completion, even when the caller supplied the tick time.
-                now = max(now, self.clock())
-                self.next_check = now + 0.25
+            self._update_controls(now)
+            # Identity reads can block. Age PCM from the end of those exchanges.
+            now = max(now, self.clock())
             # Do not burst old packets after a scheduler stall.
-            missed = int(max(0, now - self.next_packet) / PERIOD)
-            for _ in range(min(len(self.queue), missed * SAMPLES)):
-                self.queue.popleft()
-                self.dropped += 1
-            while self.queue and now - self.queue[0][0] > self.max_latency:
-                self.queue.popleft()
-                self.dropped += 1
-            left, right = [], []
-            for _ in range(min(SAMPLES, len(self.queue))):
-                _, l, r = self.queue.popleft()
-                left.append(l)
-                right.append(r)
-            self.underruns += SAMPLES - len(left)
-            self._write_samples(left, right, now)
+            missed = int(max(0, now - self.next_packet) / self.period)
+            self._write_due(now, missed)
             self.sent += 1
-            self.next_packet += (missed + 1) * PERIOD
+            self.next_packet += (missed + 1) * self.period
             return True
         except BaseException as exc:
             self._stop_after_error(exc)
@@ -218,8 +210,30 @@ class GripSession:
                     raise exc from cleanup
             raise gpa6.ProtocolError(f"{exc}; cleanup failed: {cleanup}") from exc
 
-    def _write_samples(self, left, right, now):
-        self.ctrl.send(self.protocol.layout.wrap(gpa6.waveform(left=left, right=right)), wait=0)
+    def _take_samples(self, now, missed):
+        for _ in range(min(len(self.queue), missed * SAMPLES)):
+            self.queue.popleft()
+            self.dropped += 1
+        while self.queue and now - self.queue[0][0] > self.max_latency:
+            self.queue.popleft()
+            self.dropped += 1
+        left, right = [], []
+        for _ in range(min(SAMPLES, len(self.queue))):
+            _, l, r = self.queue.popleft()
+            left.append(l)
+            right.append(r)
+        self.underruns += SAMPLES - len(left)
+        return left, right
+
+    def _write_due(self, now, missed):
+        self._write_samples(*self._take_samples(now, missed))
+
+    def _write_samples(self, left, right, *, trigger=(), selector=0):
+        linear = self.info["haptic_grip"]
+        frame = gpa6.waveform(trigger, left, right, selector=selector,
+                              enabled=(bool(trigger), linear, linear))
+        self.ctrl.send(self.protocol.layout.wrap(frame), wait=0)
+        return frame
 
     def stop(self):
         self.active = False
@@ -229,10 +243,10 @@ class GripSession:
             return
         try:
             if self.dirty:
-                self.protocol.grip_stream(False)
+                self.protocol.grip_stream(False, linear_grips=self.info["haptic_grip"])
                 # Native restoration runs only after successful stop writes,
                 # always rereads RAM and stops replay at the first write error.
-                self.protocol.restore_motors()
+                self.protocol.restore_motors(linear_grips=self.info["haptic_grip"])
         finally:
             self.dirty = False
             claim, self._claim = self._claim, None

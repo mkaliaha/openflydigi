@@ -17,7 +17,7 @@ application adds PySide6, Qt, Kirigami, and Kirigami Addons.
 |---|---|---|---|
 | Flydigi Apex 5 | Hardware-validated | All controller features, adaptive triggers, display, game routes, and both virtual-DualSense relays | Display uploads require a wired connection. Steam Input must be disabled for virtual-DualSense games. |
 | Flydigi Vader 5 Pro | Experimental, partially implemented | Identity, profiles, buttons, sticks, gyro, vibration, lighting, settings, the v3.2 macro-store implementation, and a derived factory profile | No Vader 5 has been tested. It has trigger motors rather than force triggers and has no display. The trigger-motor editor is not built. The v3.2 macro store is unverified on hardware. The DualSense relay, evdev discovery, permissions, and SDL ignore identifier are not validated end to end. |
-| Flydigi Apex 6 / Apex 6 Pro | Experimental; Pro partly verified over receiver and direct USB | SKU/UUID/capabilities, active-RAM snapshots, CLI global settings, button remapping, press timings, lighting, profile selection/saving, stick and trigger response curves, macros, gyro configuration, native vibration and trigger scenes, restorable profile packages and local library; experimental grip waveforms and USB DualSense relay | Tested on Pro firmware 9.0.6.8; selected stick/trigger response effects are physically verified through evdev. The GUI supports settings, profile selection/save, button/Shift mappings, stick/trigger response and zones, macro authoring, native vibration/scenes, gyro and lighting with fake-controller coverage; backup/library and screen GUI workflows, diagnostic-snapshot restoration, adaptive-trigger translation and relay motion remain unavailable. Grip cleanup follows native best-effort mode replay; exact live-mode restoration is unverified, although ordinary rumble worked afterward. Some setting effects and the complete DualSense relay remain unverified. |
+| Flydigi Apex 6 / Apex 6 Pro | Experimental; Pro partly verified over receiver and direct USB | SKU/UUID/capabilities, active-RAM snapshots, CLI global settings, button remapping, press timings, lighting, profile selection/saving, stick and trigger response curves, macros, gyro configuration, native vibration and trigger scenes, restorable profile packages and local library; experimental per-pad USB DualSense with trigger vibration, grip rumble and haptic audio | Tested on Pro firmware 9.0.6.8; selected stick/trigger response effects are physically verified through evdev. The GUI supports settings, profile selection/save, button/Shift mappings, stick/trigger response and zones, macro authoring, native vibration/scenes, gyro and lighting with fake-controller coverage; backup/library and screen GUI workflows, diagnostic-snapshot restoration and relay motion remain unavailable. Grip cleanup follows native best-effort mode replay; exact live-mode restoration is unverified, although ordinary rumble worked afterward. Some setting effects and the complete DualSense relay remain unverified. |
 | Flydigi CD2 charging dock | Hardware-validated with one noted gap | Identity, four settings, eight generated lighting effects, and picture/GIF sampling onto 162 LEDs; nickname read/write is implemented | Nickname writing is not hardware-verified. The dock is a separate USB device and uses its own selector. |
 | Other Flydigi controllers and accessories | Not driven | Devices may be discovered and identified when they use the current transport | Normal configuration commands, including nickname writes, refuse unsupported models. Developer bench tools explicitly documented as ungated can send raw commands. |
 
@@ -763,15 +763,17 @@ firmware 9.0.4.1. Successful cleanup means the stop and replay writes completed,
 not that firmware accepted the replay. No profile selection or configuration
 write is used as a substitute. See the
 [native-engine comparison](docs/findings-apex6.md#native-engine-restoration-investigation).
-The complete DualSense relay has not been hardware-verified.
+Deathloop's stereo grip haptics have been verified through USB/IP on an Apex 6 Pro.
 
-The USB DualSense relay also has an explicit Apex 6 route:
+For the Apex 6 and Apex 6 Pro, select the pad in **Devices → DualSense** and
+enable **Present as a DualSense (experimental)** before starting the game.
+The equivalent USB/IP command is
 
 ~~~bash
 sudo tools/flydigi-ds5-usbip --experimental-apex6 --device uid:YOUR_UUID --motors --haptics --gain 1
 ~~~
 
-Use XInput mode; the selected device must expose Xbox-style evdev axes. Both
+Use XInput mode so the selected device exposes Xbox-style evdev axes. Both
 input and output are pinned to its full UUID, and input must belong to the same
 USB device. The relay drops root after attaching the virtual USB controller.
 Disable Steam Input for the game and use these launch options:
@@ -780,22 +782,32 @@ Disable Steam Input for the game and use these launch options:
 SDL_GAMECONTROLLER_IGNORE_DEVICES=0x37d7/0x2501,0x37d7/0x2502 SDL_JOYSTICK_IGNORE_DEVICES=0x37d7/0x2501,0x37d7/0x2502 %command%
 ~~~
 
-The relay preserves fresh PCM blocks on channels 2/3 and streams them through
-the stereo filter. `--motors` enables this audio source; `--gain` controls its
-amplitude (0–4). HID rumble works independently: left/right intensities produce
-80/160 Hz grip tones with maximum amplitude 0.35, added to the audio and clipped
-to the motor range. This is an approximate application-defined rumble conversion,
-not a reproduction of the original motors. Legacy `--crossover`, `--gate` and
-`--curve` controls do not apply to this route.
+Both models render **11 DualSense adaptive-trigger effect types** on their
+trigger voice coils. These cover three feedback modes, three weapon modes,
+two vibration modes, bow, galloping and machine. Two stop commands and three
+factory/debug codes silence the addressed trigger. Physical
+trigger travel controls where vibration starts and stops. A resistance zone
+becomes a buzz, a weapon break becomes a short kick, and vibration effects
+use the game's frequency. The renderer also handles bow, galloping and
+machine effects. The triggers share one waveform channel. When both sides
+request different samples, the louder block plays on its requested side.
+Grip feedback has separate channels.
 
-The worker bounds incoming PCM to 40 ms, discards stale samples, and resets its
-filter after overflow. Disconnects release input while keeping the virtual
-DualSense attached. Reconnect and profile changes reopen the same UUID, reread
-the motor map, and discard feedback from the previous session. Motor output,
-setup and restoration run on their own thread. Trigger reports are counted but
-not translated and motion is unavailable. On the desktop, select the Apex 6 and
-enable **Present as a DualSense (experimental)**. Stop emulation before editing
-that pad's settings. Other pads can be configured or emulated independently.
+| Model | What the grips play |
+|---|---|
+| Apex 6 | The rotary grips play HID rumble. With `--motors`, they also use the Apex 5 audio-to-rumble conversion, with the same `--gain`, `--gate`, `--curve` and `--crossover` controls. Each motor takes the stronger of its HID and audio levels. |
+| Apex 6 Pro | With `--motors`, linear grips preserve the game's stereo haptic waveform. Use `--gain` to adjust the audio level. HID rumble adds 80 Hz on the left and 160 Hz on the right. |
+
+Keep haptic audio enabled for games that supply a DualSense audio track.
+The base model needs write access to its gamepad input node for rotary rumble.
+Each enabled pad has its own virtual gamepad and audio device. Disconnecting
+the physical controller releases its inputs, and reconnecting the same UUID
+starts with fresh feedback. Stop emulation to edit that pad's settings.
+On the Pro, Deathloop played grip audio and trigger effects. All 15 recorded
+R2 pulls released on both the physical pad and the virtual DualSense. The
+operator reported occasional double shots. Physical base-model playback
+still needs verification. Relay motion remains unavailable.
+[Effect support and native evidence](docs/findings-apex6.md#implemented-usb-dualsense-integration)
 
 Image and GIF uploads share the existing screen converter and serial transport:
 
@@ -825,7 +837,7 @@ followed by synchronization/restart. Other variants remain experimental.
 
 LCD animation-display/status-bar flags are documented only. Screen GUI wiring
 remains pending. Legacy Apex 5 commands remain refused on Apex 6. Nickname
-editing, trigger translation, motion, and ordinary-game-audio synthesis are
+editing, motion, and ordinary-game-audio synthesis are
 later milestones. Complete input layouts, receiver timing and
 the remaining actuator behavior still require hardware validation.
 Protocol evidence, emulator assumptions and

@@ -20,9 +20,6 @@ from .device import DeviceBusy, DeviceNotFound
 
 FLYDIGI_VID, FLYDIGI_PID = 0x37D7, 0x2501
 
-# xpad exposes no BTN_TL2/TR2, so the digital L2/R2 come from the analog axes.
-TRIGGER_DIGITAL_THRESHOLD = 0.12
-
 # Positional mapping: Xbox layout -> DualSense layout.
 #
 # Use BTN_X / BTN_Y, not the BTN_NORTH / BTN_WEST aliases: on Xbox-layout pads
@@ -184,10 +181,8 @@ def build_state(reader, state, select_is_touchpad=True):
     state.ly = int(reader.axis(evdev.ABS_Y, 0, 255, 128))
     state.rx = int(reader.axis(evdev.ABS_RX, 0, 255, 128))
     state.ry = int(reader.axis(evdev.ABS_RY, 0, 255, 128))
-    l2 = reader.axis(evdev.ABS_Z, 0.0, 1.0, 0.0)
-    r2 = reader.axis(evdev.ABS_RZ, 0.0, 1.0, 0.0)
-    state.l2 = int(l2 * 255)
-    state.r2 = int(r2 * 255)
+    state.l2 = int(reader.axis(evdev.ABS_Z, 0.0, 1.0, 0.0) * 255)
+    state.r2 = int(reader.axis(evdev.ABS_RZ, 0.0, 1.0, 0.0) * 255)
 
     hat_x = reader.axes.get(evdev.ABS_HAT0X, 0)
     hat_y = reader.axes.get(evdev.ABS_HAT0Y, 0)
@@ -197,8 +192,9 @@ def build_state(reader, state, select_is_touchpad=True):
     for code, mask, group in FACE_BUTTONS:
         state.set(mask, group, reader.pressed(code))
 
-    state.set(ds5.L2, 1, l2 > TRIGGER_DIGITAL_THRESHOLD)
-    state.set(ds5.R2, 1, r2 > TRIGGER_DIGITAL_THRESHOLD)
+    # A wired DualSense sets each trigger button at the first nonzero report byte.
+    state.set(ds5.L2, 1, state.l2 > 0)
+    state.set(ds5.R2, 1, state.r2 > 0)
 
     # While the chord is held, suppress the buttons that compose it so the game
     # sees only Create -- otherwise SELECT+START would also fire Options.

@@ -4,6 +4,7 @@
   "lifecycle": [
     {
       "action": "setup",
+      "linear_grips": true,
       "fail_write": null,
       "success": true,
       "frames": [
@@ -13,6 +14,7 @@
     },
     {
       "action": "setup",
+      "linear_grips": true,
       "fail_write": 1,
       "success": false,
       "frames": [
@@ -22,6 +24,7 @@
     },
     {
       "action": "setup",
+      "linear_grips": true,
       "fail_write": 2,
       "success": false,
       "frames": [
@@ -31,6 +34,7 @@
     },
     {
       "action": "stop",
+      "linear_grips": true,
       "fail_write": null,
       "success": true,
       "frames": [
@@ -40,6 +44,7 @@
     },
     {
       "action": "stop",
+      "linear_grips": true,
       "fail_write": 1,
       "success": false,
       "frames": [
@@ -49,11 +54,48 @@
     },
     {
       "action": "stop",
+      "linear_grips": true,
       "fail_write": 2,
       "success": false,
       "frames": [
         "5aa553050102000000000000000000000000000000000000000000000000005b",
         "5aa553050112000000000000000000000000000000000000000000000000006b"
+      ]
+    },
+    {
+      "action": "setup",
+      "linear_grips": false,
+      "fail_write": null,
+      "success": true,
+      "frames": [
+        "5aa553050102000000000000000000000000000000000000000000000000005b"
+      ]
+    },
+    {
+      "action": "setup",
+      "linear_grips": false,
+      "fail_write": 1,
+      "success": false,
+      "frames": [
+        "5aa553050102000000000000000000000000000000000000000000000000005b"
+      ]
+    },
+    {
+      "action": "stop",
+      "linear_grips": false,
+      "fail_write": null,
+      "success": true,
+      "frames": [
+        "5aa553050102000000000000000000000000000000000000000000000000005b"
+      ]
+    },
+    {
+      "action": "stop",
+      "linear_grips": false,
+      "fail_write": 1,
+      "success": false,
+      "frames": [
+        "5aa553050102000000000000000000000000000000000000000000000000005b"
       ]
     }
   ],
@@ -533,6 +575,7 @@
     "mapping": "02020040060000000000000002004006000000000000000140014000000000000200000000000000000000000000000000000000000000000000000000000000",
     "cases": [
       {
+        "linear_grips": true,
         "fail_write": null,
         "fail_read": null,
         "chunk_size": 20,
@@ -572,6 +615,7 @@
         ]
       },
       {
+        "linear_grips": true,
         "fail_write": 1,
         "fail_read": null,
         "chunk_size": 20,
@@ -582,6 +626,7 @@
         "reads": []
       },
       {
+        "linear_grips": true,
         "fail_write": 2,
         "fail_read": null,
         "chunk_size": 20,
@@ -598,6 +643,7 @@
         ]
       },
       {
+        "linear_grips": true,
         "fail_write": 3,
         "fail_read": null,
         "chunk_size": 20,
@@ -619,6 +665,7 @@
         ]
       },
       {
+        "linear_grips": true,
         "fail_write": 4,
         "fail_read": null,
         "chunk_size": 20,
@@ -645,6 +692,7 @@
         ]
       },
       {
+        "linear_grips": true,
         "fail_write": 5,
         "fail_read": null,
         "chunk_size": 20,
@@ -676,6 +724,7 @@
         ]
       },
       {
+        "linear_grips": true,
         "fail_write": 6,
         "fail_read": null,
         "chunk_size": 20,
@@ -712,6 +761,7 @@
         ]
       },
       {
+        "linear_grips": true,
         "fail_write": 7,
         "fail_read": null,
         "chunk_size": 20,
@@ -749,6 +799,7 @@
         ]
       },
       {
+        "linear_grips": true,
         "fail_write": 8,
         "fail_read": null,
         "chunk_size": 20,
@@ -787,6 +838,7 @@
         ]
       },
       {
+        "linear_grips": true,
         "fail_write": 9,
         "fail_read": null,
         "chunk_size": 20,
@@ -826,6 +878,7 @@
         ]
       },
       {
+        "linear_grips": true,
         "fail_write": null,
         "fail_read": 1,
         "chunk_size": 20,
@@ -841,6 +894,7 @@
         ]
       },
       {
+        "linear_grips": true,
         "fail_write": null,
         "fail_read": 2,
         "chunk_size": 20,
@@ -861,6 +915,7 @@
         ]
       },
       {
+        "linear_grips": true,
         "fail_write": null,
         "fail_read": 3,
         "chunk_size": 20,
@@ -886,6 +941,7 @@
         ]
       },
       {
+        "linear_grips": true,
         "fail_write": null,
         "fail_read": 4,
         "chunk_size": 20,
@@ -916,6 +972,7 @@
         ]
       },
       {
+        "linear_grips": true,
         "fail_write": null,
         "fail_read": 5,
         "chunk_size": 20,
@@ -951,6 +1008,7 @@
         ]
       },
       {
+        "linear_grips": true,
         "fail_write": null,
         "fail_read": null,
         "chunk_size": 16,
@@ -990,6 +1048,7 @@
         ]
       },
       {
+        "linear_grips": true,
         "fail_write": null,
         "fail_read": null,
         "chunk_size": 7,
@@ -1038,6 +1097,44 @@
           },
           {
             "command": 163,
+            "timeout_ms": 1500
+          },
+          {
+            "command": 163,
+            "timeout_ms": 1500
+          },
+          {
+            "command": 163,
+            "timeout_ms": 1500
+          },
+          {
+            "command": 163,
+            "timeout_ms": 1500
+          },
+          {
+            "command": 163,
+            "timeout_ms": 1500
+          }
+        ]
+      },
+      {
+        "linear_grips": false,
+        "fail_write": null,
+        "fail_read": null,
+        "chunk_size": 20,
+        "success": true,
+        "frames": [
+          "5aa5a102000000000000000000000000000000000000000000000000000000a3",
+          "5aa5a306000600140000000000000000000000000000000000000000000000c3",
+          "5aa5a306000601140000000000000000000000000000000000000000000000c4",
+          "5aa5a306000602140000000000000000000000000000000000000000000000c5",
+          "5aa5a306000603140000000000000000000000000000000000000000000000c6",
+          "5aa55308010002004006000000000000000000000000000000000000000000a4",
+          "5aa55308010102004006000000000000000000000000000000000000000000a5"
+        ],
+        "reads": [
+          {
+            "command": 161,
             "timeout_ms": 1500
           },
           {

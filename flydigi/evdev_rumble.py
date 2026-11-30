@@ -2,10 +2,29 @@
 # SPDX-License-Identifier: MIT
 
 """Small Linux FF_RUMBLE output adapter, using the native input.h ABI."""
+from array import array
 import ctypes as C
+import errno
 import fcntl
 import os
 import struct
+
+from . import evdev
+
+EV_FF, FF_RUMBLE = 0x15, 0x50
+
+
+def _read_evdev(fd, number, buffer):
+    size = len(buffer) * buffer.itemsize
+    request = (2 << 30) | (size << 16) | (ord("E") << 8) | number
+    fcntl.ioctl(fd, request, buffer, True)
+
+
+def _has_codes(fd, event_type, *codes):
+    word_bits = C.sizeof(C.c_ulong) * 8
+    mask = array("L", [0]) * (max(codes) // word_bits + 1)
+    _read_evdev(fd, 0x20 + event_type, mask)  # EVIOCGBIT
+    return all(mask[code // word_bits] & (1 << (code % word_bits)) for code in codes)
 
 
 class _Periodic(C.Structure):
@@ -35,6 +54,19 @@ class RumbleOutput:
         self.effect_id = -1
         self._uploaded = None
 
+    def require_gamepad_rumble(self):
+        """Check the opened fd supplies gamepad axes/buttons and uploadable rumble."""
+        if (not _has_codes(self.fd, evdev.EV_KEY, evdev.BTN_SOUTH)
+                or not _has_codes(self.fd, evdev.EV_ABS, evdev.ABS_X, evdev.ABS_Y,
+                                  evdev.ABS_Z, evdev.ABS_RZ)):
+            raise OSError(errno.ENODEV, "selected evdev node is not the gamepad")
+        if not _has_codes(self.fd, EV_FF, FF_RUMBLE):
+            raise OSError(errno.EOPNOTSUPP, "selected gamepad does not support FF_RUMBLE")
+        slots = array("i", [0])
+        _read_evdev(self.fd, 0x84, slots)  # EVIOCGEFFECTS
+        if slots[0] <= 0:
+            raise OSError(errno.EOPNOTSUPP, "selected gamepad has no force-feedback slots")
+
     def play(self, strong, weak, duration_ms=150):
         """Start/update an effect; duration 0 holds until stop or fd closure."""
         if (any(type(v) is not int or not 0 <= v <= 65535 for v in (strong, weak))
@@ -43,7 +75,7 @@ class RumbleOutput:
         wanted = strong, weak, duration_ms
         if self._uploaded != wanted:
             effect = _Effect()
-            effect.type, effect.id = 0x50, self.effect_id
+            effect.type, effect.id = FF_RUMBLE, self.effect_id
             effect.replay[0] = duration_ms
             effect.u.rumble.strong, effect.u.rumble.weak = strong, weak
             data = bytearray(bytes(effect))
@@ -52,11 +84,11 @@ class RumbleOutput:
             self._uploaded = wanted
         # Playback restarts the finite effect's stop timer. Re-upload only
         # when parameters change, avoiding redundant kernel effect updates.
-        os.write(self.fd, struct.pack('llHHi', 0, 0, 0x15, self.effect_id, 1))
+        os.write(self.fd, struct.pack('llHHi', 0, 0, EV_FF, self.effect_id, 1))
 
     def stop(self):
         if self.fd is not None and self.effect_id >= 0:
-            os.write(self.fd, struct.pack('llHHi', 0, 0, 0x15, self.effect_id, 0))
+            os.write(self.fd, struct.pack('llHHi', 0, 0, EV_FF, self.effect_id, 0))
 
     def close(self):
         try:

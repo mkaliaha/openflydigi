@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: MIT
 
-"""Convert DualSense haptic audio into Apex 5 rumble.
+"""Convert DualSense haptic audio into rotary motor levels.
 
 Some games drive the DualSense's voice coils by writing waveforms to the
 controller's USB audio device rather than using the HID motor fields. Deathloop
@@ -70,6 +70,11 @@ CURVE = 0.7
 # decimation folds everything above the new Nyquist back down into the band
 # being measured, which inflates the high band with energy that was never there.
 DECIMATE = 8
+
+# USB relay defaults for the Apex 5 and rotary-grip Apex 6.
+RUMBLE_HZ = 60
+USB_CROSSOVER_HZ = 250.0
+USB_GAIN = 1.5
 
 
 def unpack_s16(buf, stride=CHANNELS, decimate=1, channels=HAPTIC_CHANNELS):
@@ -180,3 +185,29 @@ def unpack(buf, stride=CHANNELS):
 def levels_to_motors(low, high, gain, gate=GATE, curve=CURVE):
     """Low band -> left (large, low-frequency), high band -> right (small)."""
     return to_motor(low, gain, gate, curve), to_motor(high, gain, gate, curve)
+
+
+class UsbRumble:
+    """Convert the newest 48 kHz, four-channel DualSense audio URB to ERM levels."""
+
+    def __init__(self, *, gain, crossover, gate, curve):
+        self.splitter = Splitter(rate=RATE // DECIMATE, crossover=crossover)
+        self.gain, self.gate, self.curve = gain, gate, curve
+        self.levels = (0, 0)
+
+    def reset(self):
+        self.splitter.low_state = 0.0
+        self.levels = (0, 0)
+
+    def update(self, pcm):
+        """Hold the latest levels between USB buffers."""
+        if pcm is not None:
+            samples = unpack_s16(pcm, decimate=DECIMATE)
+            low, high = self.splitter.process(samples)
+            self.levels = levels_to_motors(low, high, self.gain, self.gate, self.curve)
+        return self.levels
+
+
+def mix_rumble(hid, audio):
+    """Use the stronger of the two sources for each rotary motor."""
+    return max(hid[0], audio[0]), max(hid[1], audio[1])

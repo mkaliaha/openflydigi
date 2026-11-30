@@ -77,9 +77,9 @@ Kirigami.ScrollablePage {
                 text: App.dsmode.native ? "Present as a DualSense (experimental)"
                                         : "Present as a DualSense"
                 description: App.dsmode.native
-                    ? "Use XInput mode on an Apex 6 with linear grips. The relay provides "
-                      + "gamepad input, grip rumble and haptic audio. Motion and adaptive-trigger "
-                      + "effects are unavailable. Stop emulation to edit this controller."
+                    ? "Use XInput mode. The trigger motors vibrate with supported adaptive effects "
+                      + "as you press L2 or R2. The grips play rumble and optional haptic audio. "
+                      + "Motion is unavailable. Stop emulation to edit this controller."
                     : "Create a virtual USB controller for this pad. Each enabled pad "
                       + "appears as a separate DualSense. Attaching it requires authentication."
                 value: App.dsmode.running
@@ -105,7 +105,7 @@ Kirigami.ScrollablePage {
                 // that signal by frequency: low band to the big motor, high
                 // band to the small one.
                 description: App.dsmode.native
-                             ? "Play the game’s stereo haptic audio on the voice-coil grips."
+                             ? "Play stereo haptics on linear grips or convert them to rumble on rotary grips."
                              : "Games that write PS5 haptics send waveforms to "
                              + "the controller's audio device rather than motor "
                              + "values. Those are split by frequency and played "

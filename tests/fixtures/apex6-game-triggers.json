@@ -1,0 +1,818 @@
+{
+  "engine_sha256": "176f4ee36ba66d818d2c785cc7688ff7608d2a3e50b5d87ce20d1cbd49c444a6",
+  "source": "Offline xHaptics Engine 5.0.1.4 RVAs 229890, 1fd0e0, 1fd1d0 and 223ac0",
+  "cases": [
+    {
+      "side": 1,
+      "mode": 0,
+      "params": [
+        37,
+        63,
+        89,
+        123,
+        7
+      ],
+      "fault": null,
+      "frames": [
+        "5aa5530501000000000000000000000000000000000000000000000000000059"
+      ],
+      "waits": [
+        {
+          "command": 83,
+          "timeout_ms": 500
+        }
+      ],
+      "success": [
+        true
+      ]
+    },
+    {
+      "side": 1,
+      "mode": 1,
+      "params": [
+        37,
+        63,
+        89,
+        123,
+        7
+      ],
+      "fault": null,
+      "frames": [
+        "5aa5530501000000000000000000000000000000000000000000000000000059"
+      ],
+      "waits": [
+        {
+          "command": 83,
+          "timeout_ms": 500
+        }
+      ],
+      "success": [
+        true
+      ]
+    },
+    {
+      "side": 1,
+      "mode": 2,
+      "params": [
+        37,
+        63,
+        89,
+        123,
+        7
+      ],
+      "fault": null,
+      "frames": [
+        "5aa5530901000400597b2500000000000000000000000000000000000000005a"
+      ],
+      "waits": [
+        {
+          "command": 83,
+          "timeout_ms": 500
+        }
+      ],
+      "success": [
+        true
+      ]
+    },
+    {
+      "side": 1,
+      "mode": 3,
+      "params": [
+        37,
+        63,
+        89,
+        123,
+        7
+      ],
+      "fault": null,
+      "frames": [
+        "5aa5530901000401593f3f000000000000000000000000000000000000000039"
+      ],
+      "waits": [
+        {
+          "command": 83,
+          "timeout_ms": 500
+        }
+      ],
+      "success": [
+        true
+      ]
+    },
+    {
+      "side": 1,
+      "mode": 4,
+      "params": [
+        37,
+        63,
+        89,
+        123,
+        7
+      ],
+      "fault": null,
+      "frames": [
+        "5aa5530501000000000000000000000000000000000000000000000000000059"
+      ],
+      "waits": [
+        {
+          "command": 83,
+          "timeout_ms": 500
+        }
+      ],
+      "success": [
+        true
+      ]
+    },
+    {
+      "side": 1,
+      "mode": 5,
+      "params": [
+        37,
+        63,
+        89,
+        123,
+        7
+      ],
+      "fault": null,
+      "frames": [
+        "5aa5530501000000000000000000000000000000000000000000000000000059"
+      ],
+      "waits": [
+        {
+          "command": 83,
+          "timeout_ms": 500
+        }
+      ],
+      "success": [
+        true
+      ]
+    },
+    {
+      "side": 2,
+      "mode": 0,
+      "params": [
+        37,
+        63,
+        89,
+        123,
+        7
+      ],
+      "fault": null,
+      "frames": [
+        "5aa553050101000000000000000000000000000000000000000000000000005a"
+      ],
+      "waits": [
+        {
+          "command": 83,
+          "timeout_ms": 500
+        }
+      ],
+      "success": [
+        true
+      ]
+    },
+    {
+      "side": 2,
+      "mode": 1,
+      "params": [
+        37,
+        63,
+        89,
+        123,
+        7
+      ],
+      "fault": null,
+      "frames": [
+        "5aa553050101000000000000000000000000000000000000000000000000005a"
+      ],
+      "waits": [
+        {
+          "command": 83,
+          "timeout_ms": 500
+        }
+      ],
+      "success": [
+        true
+      ]
+    },
+    {
+      "side": 2,
+      "mode": 2,
+      "params": [
+        37,
+        63,
+        89,
+        123,
+        7
+      ],
+      "fault": null,
+      "frames": [
+        "5aa5530901010400597b2500000000000000000000000000000000000000005b"
+      ],
+      "waits": [
+        {
+          "command": 83,
+          "timeout_ms": 500
+        }
+      ],
+      "success": [
+        true
+      ]
+    },
+    {
+      "side": 2,
+      "mode": 3,
+      "params": [
+        37,
+        63,
+        89,
+        123,
+        7
+      ],
+      "fault": null,
+      "frames": [
+        "5aa5530901010401593f3f00000000000000000000000000000000000000003a"
+      ],
+      "waits": [
+        {
+          "command": 83,
+          "timeout_ms": 500
+        }
+      ],
+      "success": [
+        true
+      ]
+    },
+    {
+      "side": 2,
+      "mode": 4,
+      "params": [
+        37,
+        63,
+        89,
+        123,
+        7
+      ],
+      "fault": null,
+      "frames": [
+        "5aa553050101000000000000000000000000000000000000000000000000005a"
+      ],
+      "waits": [
+        {
+          "command": 83,
+          "timeout_ms": 500
+        }
+      ],
+      "success": [
+        true
+      ]
+    },
+    {
+      "side": 2,
+      "mode": 5,
+      "params": [
+        37,
+        63,
+        89,
+        123,
+        7
+      ],
+      "fault": null,
+      "frames": [
+        "5aa553050101000000000000000000000000000000000000000000000000005a"
+      ],
+      "waits": [
+        {
+          "command": 83,
+          "timeout_ms": 500
+        }
+      ],
+      "success": [
+        true
+      ]
+    },
+    {
+      "side": 3,
+      "mode": 0,
+      "params": [
+        37,
+        63,
+        89,
+        123,
+        7
+      ],
+      "fault": null,
+      "frames": [
+        "5aa5530501000000000000000000000000000000000000000000000000000059",
+        "5aa553050101000000000000000000000000000000000000000000000000005a"
+      ],
+      "waits": [
+        {
+          "command": 83,
+          "timeout_ms": 500
+        },
+        {
+          "command": 83,
+          "timeout_ms": 500
+        }
+      ],
+      "success": [
+        true,
+        true
+      ]
+    },
+    {
+      "side": 3,
+      "mode": 1,
+      "params": [
+        37,
+        63,
+        89,
+        123,
+        7
+      ],
+      "fault": null,
+      "frames": [
+        "5aa5530501000000000000000000000000000000000000000000000000000059",
+        "5aa553050101000000000000000000000000000000000000000000000000005a"
+      ],
+      "waits": [
+        {
+          "command": 83,
+          "timeout_ms": 500
+        },
+        {
+          "command": 83,
+          "timeout_ms": 500
+        }
+      ],
+      "success": [
+        true,
+        true
+      ]
+    },
+    {
+      "side": 3,
+      "mode": 2,
+      "params": [
+        37,
+        63,
+        89,
+        123,
+        7
+      ],
+      "fault": null,
+      "frames": [
+        "5aa5530901000400597b2500000000000000000000000000000000000000005a",
+        "5aa5530901010400597b2500000000000000000000000000000000000000005b"
+      ],
+      "waits": [
+        {
+          "command": 83,
+          "timeout_ms": 500
+        },
+        {
+          "command": 83,
+          "timeout_ms": 500
+        }
+      ],
+      "success": [
+        true,
+        true
+      ]
+    },
+    {
+      "side": 3,
+      "mode": 3,
+      "params": [
+        37,
+        63,
+        89,
+        123,
+        7
+      ],
+      "fault": null,
+      "frames": [
+        "5aa5530901000401593f3f000000000000000000000000000000000000000039",
+        "5aa5530901010401593f3f00000000000000000000000000000000000000003a"
+      ],
+      "waits": [
+        {
+          "command": 83,
+          "timeout_ms": 500
+        },
+        {
+          "command": 83,
+          "timeout_ms": 500
+        }
+      ],
+      "success": [
+        true,
+        true
+      ]
+    },
+    {
+      "side": 3,
+      "mode": 4,
+      "params": [
+        37,
+        63,
+        89,
+        123,
+        7
+      ],
+      "fault": null,
+      "frames": [
+        "5aa5530501000000000000000000000000000000000000000000000000000059",
+        "5aa553050101000000000000000000000000000000000000000000000000005a"
+      ],
+      "waits": [
+        {
+          "command": 83,
+          "timeout_ms": 500
+        },
+        {
+          "command": 83,
+          "timeout_ms": 500
+        }
+      ],
+      "success": [
+        true,
+        true
+      ]
+    },
+    {
+      "side": 3,
+      "mode": 5,
+      "params": [
+        37,
+        63,
+        89,
+        123,
+        7
+      ],
+      "fault": null,
+      "frames": [
+        "5aa5530501000000000000000000000000000000000000000000000000000059",
+        "5aa553050101000000000000000000000000000000000000000000000000005a"
+      ],
+      "waits": [
+        {
+          "command": 83,
+          "timeout_ms": 500
+        },
+        {
+          "command": 83,
+          "timeout_ms": 500
+        }
+      ],
+      "success": [
+        true,
+        true
+      ]
+    },
+    {
+      "side": 1,
+      "mode": 2,
+      "params": [],
+      "fault": null,
+      "frames": [],
+      "waits": [],
+      "success": []
+    },
+    {
+      "side": 1,
+      "mode": 2,
+      "params": [
+        1,
+        2,
+        3
+      ],
+      "fault": null,
+      "frames": [],
+      "waits": [],
+      "success": []
+    },
+    {
+      "side": 1,
+      "mode": 2,
+      "params": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "fault": null,
+      "frames": [
+        "5aa5530901000400000000000000000000000000000000000000000000000061"
+      ],
+      "waits": [
+        {
+          "command": 83,
+          "timeout_ms": 500
+        }
+      ],
+      "success": [
+        true
+      ]
+    },
+    {
+      "side": 1,
+      "mode": 2,
+      "params": [
+        255,
+        255,
+        255,
+        255
+      ],
+      "fault": null,
+      "frames": [
+        "5aa5530901000400ffffff00000000000000000000000000000000000000005e"
+      ],
+      "waits": [
+        {
+          "command": 83,
+          "timeout_ms": 500
+        }
+      ],
+      "success": [
+        true
+      ]
+    },
+    {
+      "side": 1,
+      "mode": 2,
+      "params": [
+        0,
+        1,
+        2,
+        3,
+        256
+      ],
+      "fault": null,
+      "frames": [],
+      "waits": [],
+      "success": []
+    },
+    {
+      "side": 1,
+      "mode": 2,
+      "params": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        256
+      ],
+      "fault": null,
+      "frames": [
+        "5aa5530901000400020300000000000000000000000000000000000000000066"
+      ],
+      "waits": [
+        {
+          "command": 83,
+          "timeout_ms": 500
+        }
+      ],
+      "success": [
+        true
+      ]
+    },
+    {
+      "side": 1,
+      "mode": 3,
+      "params": [],
+      "fault": null,
+      "frames": [],
+      "waits": [],
+      "success": []
+    },
+    {
+      "side": 1,
+      "mode": 3,
+      "params": [
+        1,
+        2,
+        3
+      ],
+      "fault": null,
+      "frames": [],
+      "waits": [],
+      "success": []
+    },
+    {
+      "side": 1,
+      "mode": 3,
+      "params": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "fault": null,
+      "frames": [
+        "5aa5530901000401000101000000000000000000000000000000000000000064"
+      ],
+      "waits": [
+        {
+          "command": 83,
+          "timeout_ms": 500
+        }
+      ],
+      "success": [
+        true
+      ]
+    },
+    {
+      "side": 1,
+      "mode": 3,
+      "params": [
+        255,
+        255,
+        255,
+        255
+      ],
+      "fault": null,
+      "frames": [
+        "5aa5530901000401ffffff00000000000000000000000000000000000000005f"
+      ],
+      "waits": [
+        {
+          "command": 83,
+          "timeout_ms": 500
+        }
+      ],
+      "success": [
+        true
+      ]
+    },
+    {
+      "side": 1,
+      "mode": 3,
+      "params": [
+        0,
+        1,
+        2,
+        3,
+        256
+      ],
+      "fault": null,
+      "frames": [],
+      "waits": [],
+      "success": []
+    },
+    {
+      "side": 1,
+      "mode": 3,
+      "params": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        256
+      ],
+      "fault": null,
+      "frames": [
+        "5aa5530901000401020101000000000000000000000000000000000000000066"
+      ],
+      "waits": [
+        {
+          "command": 83,
+          "timeout_ms": 500
+        }
+      ],
+      "success": [
+        true
+      ]
+    },
+    {
+      "side": 2,
+      "mode": 0,
+      "params": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "fault": "write_error",
+      "frames": [
+        "5aa553050101000000000000000000000000000000000000000000000000005a"
+      ],
+      "waits": [],
+      "success": [
+        false
+      ]
+    },
+    {
+      "side": 2,
+      "mode": 0,
+      "params": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "fault": "drop",
+      "frames": [
+        "5aa553050101000000000000000000000000000000000000000000000000005a"
+      ],
+      "waits": [
+        {
+          "command": 83,
+          "timeout_ms": 500
+        }
+      ],
+      "success": [
+        false
+      ]
+    },
+    {
+      "side": 2,
+      "mode": 0,
+      "params": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "fault": "error",
+      "frames": [
+        "5aa553050101000000000000000000000000000000000000000000000000005a"
+      ],
+      "waits": [
+        {
+          "command": 83,
+          "timeout_ms": 500
+        }
+      ],
+      "success": [
+        false
+      ]
+    },
+    {
+      "side": 2,
+      "mode": 2,
+      "params": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "fault": "write_error",
+      "frames": [
+        "5aa553090101040003040100000000000000000000000000000000000000006a"
+      ],
+      "waits": [],
+      "success": [
+        false
+      ]
+    },
+    {
+      "side": 2,
+      "mode": 2,
+      "params": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "fault": "drop",
+      "frames": [
+        "5aa553090101040003040100000000000000000000000000000000000000006a"
+      ],
+      "waits": [
+        {
+          "command": 83,
+          "timeout_ms": 500
+        }
+      ],
+      "success": [
+        false
+      ]
+    },
+    {
+      "side": 2,
+      "mode": 2,
+      "params": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "fault": "error",
+      "frames": [
+        "5aa553090101040003040100000000000000000000000000000000000000006a"
+      ],
+      "waits": [
+        {
+          "command": 83,
+          "timeout_ms": 500
+        }
+      ],
+      "success": [
+        false
+      ]
+    }
+  ]
+}

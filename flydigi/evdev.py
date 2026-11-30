@@ -17,6 +17,7 @@ import fcntl
 import glob
 import os
 import select
+import stat
 import struct
 
 # struct input_event { struct timeval time; __u16 type, code; __s32 value; }
@@ -103,6 +104,16 @@ def usb_device_of_hidraw(hidraw_path):
     """
     node = os.path.basename(str(hidraw_path))
     return usb_device(f"/sys/class/hidraw/{node}/device")
+
+
+def input_belongs_to(fd, path, root):
+    """Check the opened character device's USB parent and current pathname."""
+    opened = os.fstat(fd)
+    if not root or not stat.S_ISCHR(opened.st_mode):
+        return False
+    major, minor = os.major(opened.st_rdev), os.minor(opened.st_rdev)
+    return (usb_device(f"/sys/dev/char/{major}:{minor}/device") == root
+            and os.path.samestat(opened, os.stat(path)))
 
 
 def find_device(name=None, vendor=None, product=None, axes=False,
@@ -200,9 +211,7 @@ class Reader:
         self.close()
 
     def belongs_to(self, root):
-        """Check the opened node as well as its current USB parent after discovery."""
-        base = f"/sys/class/input/{os.path.basename(self.path)}/device"
-        return os.path.samestat(os.fstat(self.fd), os.stat(self.path)) and usb_device(base) == root
+        return input_belongs_to(self.fd, self.path, root)
 
     def fileno(self):
         return self.fd

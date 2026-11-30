@@ -341,10 +341,13 @@ def main():
                          f"l2={state.l2} buttons1={state.buttons1:#x}"))
     results.append(check("released R2 stays clear",
                          not state.buttons1 & ds5.R2 and state.r2 == 0))
-    state = relay.build_state(
-        FakeReader(analog={evdev.ABS_Z: 0.05}), ds5.InputState())
-    results.append(check("light L2 touch below threshold stays digital-off",
-                         not state.buttons1 & ds5.L2))
+    for left, right in [(1, 0), (0, 1), (1, 255), (0, 0)]:
+        reader = FakeReader(analog={evdev.ABS_Z: left / 255, evdev.ABS_RZ: right / 255})
+        report = relay.build_state(reader, state).pack()
+        bits = (ds5.L2 if left else 0) | (ds5.R2 if right else 0)
+        results.append(check(f"trigger bytes {left}/{right} set their own button bits",
+                             report[5:7] == bytes((left, right))
+                             and report[9] & (ds5.L2 | ds5.R2) == bits))
 
     # Dpad
     state = relay.build_state(

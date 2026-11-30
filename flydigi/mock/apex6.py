@@ -7,7 +7,7 @@
 The wire decoder is independent of the production encoder. Area 1 is assumed
 volatile; area-0 trigger writes update RAM 6 and clear unused record bytes,
 as measured on Pro 9.0.6.8. Profile selection resets live motor modes.
-Frames require setup, and the trigger column is intentionally unsupported.
+Grip and trigger waveform channels require their respective runtime setup.
 No claim is made about actuator response, receiver timing or selector routing.
 In particular, the emulator accepts grip mode-1 restoration, which the tested
 Pro firmware 9.0.6.8 refuses; passing lifecycle tests do not resolve that gap.
@@ -291,7 +291,15 @@ class FakeApex6:
                 if valid:
                     target, mode, params = payload[1], payload[2], payload[3:]
                     if target <= 2:
-                        valid = mode < 3 and len(params) == (0, 10, 3)[mode]
+                        if mode == 3:
+                            valid = (payload[0] == 1 and len(params) == 2
+                                     and self.features & 0x10)
+                        elif mode == 4:
+                            valid = (payload[0] == 1 and target in (0, 1)
+                                     and len(params) == 4 and params[0] in (0, 1)
+                                     and self.features & 0x10)
+                        else:
+                            valid = mode < 3 and len(params) == (0, 10, 3)[mode]
                     else:
                         valid = payload[0] == 1 and ((mode == 0 and not params)
                                  or (mode == 1 and len(params) == 1)
@@ -305,16 +313,25 @@ class FakeApex6:
                             self.maps[self.slot][offset:offset + 11] = bytes([mode]) + params.ljust(10, b"\0")
                 reply = self._reply(command, bytes([0 if valid else 1]))
             elif command == 0x57:
-                if len(payload) != 25 or payload[0] & 0xe4 != 0x80:
-                    raise ValueError("invalid control byte or unsupported trigger output")
+                if len(payload) != 25 or payload[0] & 0xe0 != 0x80:
+                    raise ValueError("invalid waveform control byte")
+                selector = payload[0] & 3
+                if payload[0] & 4:
+                    if selector > 2 or not self.features & 0x10:
+                        raise ValueError("unsupported trigger waveform target")
+                    targets = (0, 1) if selector == 2 else (selector,)
+                    if any(self.trigger_runtime[t][0] != 3 for t in targets):
+                        raise ValueError("waveform received before trigger setup")
+                elif any(x != 128 for x in payload[1::3]):
+                    raise ValueError("disabled trigger column must be neutral")
+                if payload[0] & 0x18 and not self.features & 0x80:
+                    raise ValueError("rotary grips have no waveform channels")
                 for bit, side in ((8, 16), (16, 17)):
                     if payload[0] & bit and self.runtime[side][0] != 2:
                         # Neutral cleanup is accepted after partial setup too.
                         column = 2 if side == 16 else 3
                         if any(x != 128 for x in payload[column::3]):
                             raise ValueError("waveform received before grip setup")
-                if any(x != 128 for x in payload[1::3]):
-                    raise ValueError("trigger samples must be neutral")
                 self.frames.append(body)
                 self.frame_count += 1
                 return []

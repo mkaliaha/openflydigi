@@ -1,11 +1,19 @@
 # DualSense relay and haptic audio
 
-The relays, capability matrix and game setup below describe Apex 5. Apex 6 has
-a separate experimental USB/IP route, available from the experimental desktop switch or with
-`--experimental-apex6 --device uid:YOUR_UUID`. It supports controller input,
-grip rumble and haptic audio. Motion and adaptive-trigger translation are
-unavailable. The uhid relay supports the legacy route.
-A full Apex 6 game run remains open. [Apex 6 relay](findings-apex6.md#implemented-usb-dualsense-integration)
+The relay matrix and game results below cover Apex 5. For an Apex 6 or Apex 6
+Pro, enable DualSense on the selected pad in the desktop or use
+`--experimental-apex6 --device uid:YOUR_UUID` with USB/IP. The relay tracks
+each side's effect and analog travel independently. It sends trigger samples at
+1 kHz, with both sides sharing one waveform selector. Releasing a trigger
+silences its cue. An unflagged side retains its current effect.
+For games with haptic audio, enable `--motors` to play the game's haptic
+track through the grips. The base model shares the Apex 5 rotary conversion
+and all four audio tuning options below. On the Pro, the linear grips preserve
+the stereo waveform and `--gain` controls its level. HID rumble and trigger
+cues also work with haptic audio disabled.
+Deathloop's stereo grip audio has been felt on the Pro in gameplay. Its
+weapon and vibration reports produced right-trigger waveforms while physical
+and virtual R2 both returned to zero on release. [Apex 6 relay](findings-apex6.md#implemented-usb-dualsense-integration)
 
 ## Relay selection
 
@@ -41,7 +49,7 @@ sessions once using their original terminal or PID before enabling the new switc
 
 | Capability | USB/IP | uhid | Notes |
 |---|:---:|:---:|---|
-| Buttons, sticks, analog triggers | Yes | Yes | Digital L2/R2 are synthesized at 12% analog travel because xpad exposes no digital trigger buttons. |
+| Buttons, sticks, analog triggers | Yes | Yes | Digital L2/R2 follow the corresponding nonzero analog report byte, as measured on a wired DualSense. |
 | Adaptive triggers | Yes | Yes | DualSense output effects are translated to Flydigi trigger modes. Pads without adaptive triggers keep the other relay functions but skip trigger writes. |
 | Compatibility rumble | Yes | Yes | HID motor fields drive the physical pad's motors. |
 | Gyroscope and accelerometer | Yes | Yes | Motion stream is enabled by default. |
@@ -154,11 +162,14 @@ frequency. Low-frequency energy drives the larger left ERM motor; high-frequency
 energy drives the smaller right motor. This preserves more of a voice-coil
 waveform's character than a left-to-left channel mapping.
 
-The DSP runs at 48 kHz, decimates by 8, applies a noise gate, rescales the
-remaining range, and applies the shaping curve. Continuous motor updates use
-zero-wait writes; waiting for the normal 100 ms acknowledgement introduces
-unacceptable latency. The relay uses a bounded audio queue and drops the oldest
-block when it falls behind.
+At each 60 Hz motor update, the Apex 5 and base Apex 6 use the newest raw
+48 kHz USB audio buffer. The shared converter averages groups of eight samples
+per haptic channel, then sums the channels and measures low- and high-band
+energy at 6 kHz. The USB relay defaults to a 250 Hz crossover. It gates and
+rescales each band's level, applies gain and shaping, and combines it with HID
+rumble by taking the stronger value for each motor. Apex 5 sends continuous
+motor updates without waiting for a command ACK. Base Apex 6 sends an evdev
+`FF_RUMBLE` effect.
 
 Use `tools/ds5-channel-probe` to send a tone with an explicit
 `front-left,front-right,rear-left,rear-right` channel map. Use

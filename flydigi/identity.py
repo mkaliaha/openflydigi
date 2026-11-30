@@ -282,6 +282,20 @@ def require(ctrl, *codes, wait=0.6):
     return identity
 
 
+def require_apex6_info(ctrl):
+    """Read the native model and its actuator flags in a single exchange."""
+    from . import gpa6
+    try:
+        info = gpa6.Protocol(ctrl).info()
+    except gpa6.ReplyTimeout:
+        raise  # the relay retries a sleeping or temporarily busy device
+    except gpa6.ProtocolError as exc:
+        raise WrongDevice(str(exc)) from exc
+    if code_for(info["device_type"]) != "k6":
+        raise WrongDevice("selected controller is not an Apex 6")
+    return info
+
+
 # --------------------------------------------------------------------------
 # Which pad, rather than which model
 # --------------------------------------------------------------------------

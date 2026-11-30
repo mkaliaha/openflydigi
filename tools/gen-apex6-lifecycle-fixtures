@@ -46,14 +46,14 @@ class Native(Emulator):
         else:
             super().hook(u, addr, size, arg)
 
-    def modes(self, action):
+    def modes(self, action, *, linear_grips=True):
         obj = self.alloc(0x400)
         if action == 'setup':
-            # trigger output off, grips on, both-trigger selector, hapticGrip.
-            ok = self.call(0x21dfd0, (obj, 0, 1, 2), (1,)) & 255
+            ok = self.call(0x21dfd0, (obj, 0, linear_grips, 2), (linear_grips,)) & 255
         else:
-            ok = self.call(0x21e410, (obj, 1)) & 255
-        return {'action': action, 'fail_write': self.fail_write, 'success': bool(ok),
+            ok = self.call(0x21e410, (obj, linear_grips)) & 255
+        return {'action': action, 'linear_grips': linear_grips,
+                'fail_write': self.fail_write, 'success': bool(ok),
                 'frames': [frame.hex() for frame in self.writes]}
 
     def decode(self, raw):
@@ -112,14 +112,15 @@ class Restore(Native):
         else:
             super().hook(u, addr, size, arg)
 
-    def run(self):
+    def run(self, *, linear_grips=True):
         obj, result = self.alloc(0x400), self.alloc(0x80)
         try:
-            self.call(0x222dc0, (obj, result, 1))
+            self.call(0x222dc0, (obj, result, linear_grips))
         except Exception:
             print('failure at', hex(self.u.reg_read(UC_X86_REG_RIP)), 'writes', len(self.writes))
             raise
-        return {'fail_write': self.fail_write, 'fail_read': self.fail_read, 'chunk_size': self.chunk_size,
+        return {'linear_grips': linear_grips, 'fail_write': self.fail_write,
+                'fail_read': self.fail_read, 'chunk_size': self.chunk_size,
                 'success': bool(self.u.mem_read(result,1)[0]),
                 'frames': [f.hex() for f in self.writes], 'reads': self.reads}
 
@@ -127,6 +128,11 @@ lifecycle = [Native(fail).modes(action) for action in ('setup', 'stop') for fail
 assert [bytes.fromhex(f)[4:7].hex() for f in lifecycle[0]['frames']] == ['010200', '011202']
 assert [bytes.fromhex(f)[4:7].hex() for f in lifecycle[3]['frames']] == ['010200', '011200']
 assert all(len(c['frames']) == 2 and c['success'] == (c['fail_write'] is None) for c in lifecycle)
+for action in ('setup', 'stop'):
+    for fail in (None, 1):
+        case = Native(fail).modes(action, linear_grips=False)
+        assert case['success'] == (fail is None) and len(case['frames']) == 1
+        lifecycle.append(case)
 decodes = []
 for left in (0, 1, 2):
     for right in (0, 1, 2):
@@ -156,9 +162,13 @@ cases.append(Restore(raw, chunk_size=7).run())
 assert cases[0]['success'] and len(cases[0]['frames']) == 9
 assert all(c['success'] for c in cases[-2:])
 assert all(not c['success'] for c in cases[1:-2])
+rotary = Restore(raw).run(linear_grips=False)
+assert rotary['success'] and rotary['frames'] == cases[0]['frames'][:-2]
+cases.append(rotary)
 result['restore'] = {'mapping': raw.hex(), 'cases': cases}
 result['source'] += '; full restore RVA 222dc0 with reply-wait stub and native packet builders/decoders'
 destination = ROOT/'tests/fixtures/apex6-lifecycle.json'
 destination.write_text(json.dumps(result, indent=2)+'\n')
-print(f'PASS: {len(lifecycle)} setup/stop cases, {len(decodes)} decodes, {len(cases)} restore cases')
+print(f'PASS: {len(lifecycle)} setup/stop cases, '
+      f'{len(decodes)} decodes, {len(cases)} restore cases')
 print(destination)

@@ -157,10 +157,10 @@ def main():
     ap.add_argument("--motors", action="store_true",
                     help="drive the controller's grip motors from the haptic stream")
     ap.add_argument("--experimental-apex6", action="store_true",
-                    help="opt into Apex 6/6 Pro linear grips: USB audio and HID rumble; "
-                         "requires --device; no adaptive triggers or motion")
-    ap.add_argument("--gain", type=float, default=1.5)
-    ap.add_argument("--crossover", type=float, default=250.0)
+                    help="enable Apex 6/6 Pro trigger vibration and grip rumble, with optional "
+                         "haptic audio on linear or rotary grips (requires --device)")
+    ap.add_argument("--gain", type=float, default=haptics_dsp.USB_GAIN)
+    ap.add_argument("--crossover", type=float, default=haptics_dsp.USB_CROSSOVER_HZ)
     ap.add_argument("--gate", type=float, default=haptics_dsp.GATE)
     ap.add_argument("--curve", type=float, default=haptics_dsp.CURVE)
     ap.add_argument("--stay-root", action="store_true",
@@ -266,11 +266,6 @@ def serve_pad(args, selector, publish, server, device, haptics, haptic_q, outbox
     if pad.ctrl is not None and not args.no_motion:
         log(f"motion stream: {'enabled' if pad.motion_on else 'FAILED to enable'}")
 
-    # The DSP runs on decimated audio, so the filter must know the real rate.
-    # The Apex 5's motors are ERMs with a mechanical spin-up; they cannot
-    # express changes faster than this, so anything quicker is pure cost.
-    RUMBLE_HZ = 60
-
     # Writing rumble means claim() + _drain() + write on the vendor node, and
     # _drain() has to eat whatever the 300 Hz motion stream has queued. Doing
     # that on the main loop cost 36% of wall-clock and produced a 601 ms stall
@@ -318,7 +313,7 @@ def serve_pad(args, selector, publish, server, device, haptics, haptic_q, outbox
                 # only when the motor value also changed, so effects were
                 # applied at whatever moment rumble happened to move.
                 hid, haptic = rumble_src["hid"], rumble_src["haptic"]
-                value = (max(hid[0], haptic[0]), max(hid[1], haptic[1]))
+                value = haptics_dsp.mix_rumble(hid, haptic)
                 try:
                     while True:
                         try:
@@ -336,13 +331,13 @@ def serve_pad(args, selector, publish, server, device, haptics, haptic_q, outbox
                     # descriptors and is the only thing allowed to close one
                     # while it is selecting on it.
                     pad.broken = True
-            rumble_stop.wait(1.0 / RUMBLE_HZ)
+            rumble_stop.wait(1.0 / haptics_dsp.RUMBLE_HZ)
 
     rumble_thread = threading.Thread(target=rumble_worker, daemon=True)
     rumble_thread.start()
 
-    splitter = haptics_dsp.Splitter(
-        rate=haptics_dsp.RATE // haptics_dsp.DECIMATE, crossover=args.crossover)
+    grip_audio = haptics_dsp.UsbRumble(gain=args.gain, crossover=args.crossover,
+                                      gate=args.gate, curve=args.curve)
     last_motors = None
     dropped = [0]
 
@@ -506,12 +501,8 @@ def serve_pad(args, selector, publish, server, device, haptics, haptic_q, outbox
                 # writes at 60 Hz, so per-URB DSP was eighteen times more work
                 # than could ever reach a motor.
                 if args.motors and newest is not None and now >= next_dsp:
-                    next_dsp = now + 1.0 / RUMBLE_HZ
-                    low, high = splitter.process(
-                        haptics_dsp.unpack_s16(newest,
-                                               decimate=haptics_dsp.DECIMATE))
-                    motors = haptics_dsp.levels_to_motors(
-                        low, high, args.gain, args.gate, args.curve)
+                    next_dsp = now + 1.0 / haptics_dsp.RUMBLE_HZ
+                    motors = grip_audio.update(newest)
                     if motors != last_motors:
                         last_motors = motors
                         # Post, never write. The worker owns the vendor node.

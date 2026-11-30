@@ -6,6 +6,7 @@
 """Apex 6 USB feedback integration without hardware, root or vendor files."""
 from collections import deque
 from pathlib import Path
+import errno
 import math
 import runpy
 import struct
@@ -19,7 +20,7 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from flydigi import ds5, ds5_apex6 as bridge, evdev, gpa6, identity, waveform
+from flydigi import ds5, ds5_apex6 as bridge, evdev, gpa6, haptics, identity, waveform
 from flydigi.ds5_usbip import DualSense, EP_HID_OUT, EP_ISO_OUT
 from flydigi.mock.apex6 import FakeApex6
 
@@ -41,8 +42,27 @@ def rumble(left, right, flags=3):
     return bytes(report)
 
 
+VIBRATION = bytes.fromhex("26 ff 03 ff ff ff 3f 00 00 17 00")
+OFF = bytes([0x05]) + bytes(10)
+NEUTRAL = bytes([128] * 8)
+
+
+def trigger_report(*, left=None, right=None, motors=None):
+    report = bytearray(rumble(*motors) if motors is not None else rumble(0, 0, flags=0))
+    for effect, flag, offset in ((left, ds5.FLAG0_LEFT_TRIGGER, 22),
+                                 (right, ds5.FLAG0_RIGHT_TRIGGER, 11)):
+        if effect is not None:
+            report[1] |= flag
+            report[offset:offset + 11] = effect
+    return bytes(report)
+
+
 def samples(pad, side):
     return pad.frames[-1][6 + side:29:3]
+
+
+def trigger_samples(pad):
+    return pad.frames[-1][5:29:3]
 
 
 class FeedbackTests(unittest.TestCase):
@@ -73,15 +93,19 @@ class FeedbackTests(unittest.TestCase):
         self.assertEqual(samples(self.pad, 0), bytes(gpa6.quantize(l) for l, _ in expected))
         self.assertEqual(samples(self.pad, 1), bytes(gpa6.quantize(r) for _, r in expected))
         self.assertEqual(self.pad.frames[-1][5:29:3], bytes([128] * 8))
+        self.assertEqual(self.feedback.session.active_grip_frames, [1, 1])
         self.assertEqual(self.pad.frames[-1][4], 0x98)
         self.assertEqual(self.feedback.dropped_bytes, 0)
 
-    def test_packet_offsets_and_failed_packets(self):
-        data = pcm(frames=192) + b"padding!" + pcm(frames=192)
-        self.audio(data, [(0, 1536, 0, 0), (1544, 1536, 0, -1)])
-        expected = waveform.StereoResampler(channels=4).feed(data[:1536] + bytes(1536))
+    def test_linux_pending_iso_packets_preserve_stereo_across_padding(self):
+        first = pcm(left=12000, right=0, frames=192)
+        second = pcm(left=0, right=-9000, frames=192)
+        self.audio(first + b"padding!" + second,
+                   [(0, len(first), 0, -errno.EXDEV), (1544, len(second), 0, -errno.EXDEV)])
+        expected = waveform.StereoResampler(channels=4).feed(first + second)
         self.feedback.step()
         self.assertEqual(samples(self.pad, 0), bytes(gpa6.quantize(l) for l, _ in expected))
+        self.assertEqual(samples(self.pad, 1), bytes(gpa6.quantize(r) for _, r in expected))
 
     def test_hid_rumble_without_audio_and_explicit_stop(self):
         self.device.transfer_out(EP_HID_OUT, rumble(255, 0))
@@ -92,6 +116,8 @@ class FeedbackTests(unittest.TestCase):
         self.device.transfer_out(EP_HID_OUT, rumble(0, 0))
         self.feedback.step()
         self.assertEqual(samples(self.pad, 0), bytes([128] * 8))
+        self.assertEqual(self.feedback.rumble_active_reports, 1)
+        self.assertEqual(self.feedback.session.active_grip_frames, [1, 0])
 
     def test_audio_and_hid_rumble_are_independent_and_additive(self):
         self.device.transfer_out(EP_HID_OUT, rumble(0, 255))
@@ -115,13 +141,207 @@ class FeedbackTests(unittest.TestCase):
         self.assertFalse(self.feedback.blocks)
         self.assertTrue(any(x != 128 for x in samples(self.pad, 0)))
 
-    def test_triggers_and_invalid_reports_never_send_legacy_commands(self):
-        self.device.transfer_out(EP_HID_OUT, rumble(0, 0, flags=12))
-        self.device.transfer_out(EP_HID_OUT, b"\x02\xff")
+    def test_setup_enables_trigger_stream_once_and_releases_gate_each_side(self):
+        self.assertIn((0x53, bytes.fromhex("01 02 03 00 40")), self.pad.history)
+        self.device.transfer_out(EP_HID_OUT, trigger_report(left=VIBRATION, right=VIBRATION))
+        for tick, (travel, control) in enumerate((
+            ((0, 0), 0x98), ((255, 0), 0x9c), ((0, 255), 0x9d),
+            ((0, 0), 0x98), ((255, 255), 0x9e), ((255, 255), 0x9e),
+        )):
+            with self.subTest(travel=travel, tick=tick):
+                self.clock.now = tick * waveform.PERIOD
+                self.feedback.set_travel(*travel)
+                self.feedback.step()
+                self.assertEqual(self.pad.frames[-1][4], control)
+                self.assertEqual(trigger_samples(self.pad) == NEUTRAL, control == 0x98)
+        mode_writes = [payload for cmd, payload in self.pad.history if cmd == 0x53]
+        self.assertEqual(mode_writes.count(bytes.fromhex("01 02 03 00 40")), 1)
+        self.assertFalse(any(payload[2] == 4 for payload in mode_writes))
+
+    def test_duplicate_effects_preserve_phase_and_pads_advance_independently(self):
+        other_pad = FakeApex6(uid="ff" * 16)
+        other = bridge.Feedback(other_pad.uid, clock=self.clock, open_pad=lambda _: other_pad)
+        self.addCleanup(other.close)
+        other.set_connected(True)
+        other.set_travel(255, 0)  # initial hold predates output setup
+        other.step()
+        self.feedback.set_travel(255, 0)
+        report = trigger_report(left=VIBRATION)
+        self.feedback.on_output(report)
+        other.on_output(report)
+        frames = []
+        for tick in range(12):
+            self.clock.now = tick * waveform.PERIOD
+            self.device.transfer_out(EP_HID_OUT, report)
+            self.feedback.step()
+            other.step()  # the reference pad only ever received the first report
+            self.assertEqual(self.pad.frames[-1][4], 0x9c)
+            self.assertEqual(self.pad.frames[-1], other_pad.frames[-1])
+            frames.append(trigger_samples(self.pad))
+        self.assertGreater(len(set(frames)), 2)
+        other.set_travel(0, 0)
+        self.clock.now += waveform.PERIOD
         self.feedback.step()
-        self.assertEqual(self.feedback.ignored_triggers, 2)
-        self.assertTrue(all(cmd in (1, 4, 7, 0xa1, 0xa3, 0x53, 0x57)
-                            for cmd, _ in self.pad.history))
+        other.step()
+        self.assertNotEqual(trigger_samples(self.pad), NEUTRAL)
+        self.assertEqual(trigger_samples(other_pad), NEUTRAL)
+
+    def test_off_unknown_and_unflagged_effects_remain_independent(self):
+        self.feedback.set_travel(255, 255)
+        report = trigger_report(left=VIBRATION, right=VIBRATION)
+        self.device.transfer_out(EP_HID_OUT, report)
+        self.feedback.step()
+        self.assertEqual(self.pad.frames[-1][4], 0x9e)
+        # Fill the unflagged right field with an off effect, as a game may
+        # reuse a whole output buffer while updating just the left trigger.
+        report = bytearray(trigger_report(left=OFF, right=OFF))
+        report[1] &= ~ds5.FLAG0_RIGHT_TRIGGER
+        self.device.transfer_out(EP_HID_OUT, bytes(report))
+        self.clock.now += waveform.PERIOD
+        self.feedback.step()
+        self.assertEqual(self.pad.frames[-1][4], 0x9d)
+        self.assertNotEqual(trigger_samples(self.pad), NEUTRAL)
+        self.device.transfer_out(EP_HID_OUT, trigger_report(right=bytes([0xff]) + bytes(10)))
+        self.clock.now += waveform.PERIOD
+        self.feedback.step()
+        self.assertEqual(self.pad.frames[-1][4], 0x9d)
+        self.assertNotEqual(trigger_samples(self.pad), NEUTRAL)
+        self.device.transfer_out(EP_HID_OUT, trigger_report(right=OFF))
+        self.clock.now += waveform.PERIOD
+        self.feedback.step()
+        self.assertEqual(self.pad.frames[-1][4], 0x98)
+        self.assertEqual(trigger_samples(self.pad), NEUTRAL)
+
+    def test_vibration_mask_uses_the_current_trigger_zone(self):
+        # Only the last of the ten travel zones is enabled, at strength 8.
+        end_zone = bytes.fromhex("26 00 02 00 00 00 38 00 00 17 00")
+        self.device.transfer_out(EP_HID_OUT, trigger_report(right=end_zone))
+        for tick, (position, active) in enumerate(((191, False), (250, True), (100, False), (0, False))):
+            self.clock.now = tick * waveform.PERIOD
+            self.feedback.set_travel(0, position)
+            self.feedback.step()
+            self.assertEqual(self.pad.frames[-1][4], 0x9d if active else 0x98)
+            self.assertEqual(trigger_samples(self.pad) != NEUTRAL, active)
+
+    def test_weapon_break_rearms_on_release_even_with_repeated_usb_reports(self):
+        # Weapon starts at zone 2 and breaks at zone 3 with strength 8.
+        weapon = bytes.fromhex("25 0c 00 07 00 00 00 00 00 00 00")
+        report = trigger_report(right=weapon)
+        for tick, (position, active) in enumerate((
+                (0, False), (60, False), (255, True), (0, False),
+                (255, True), (255, True), (255, True), (255, True), (255, True),
+                (255, False), (255, False))):
+            self.clock.now = tick * waveform.PERIOD
+            self.device.transfer_out(EP_HID_OUT, report)
+            self.feedback.set_travel(0, position)
+            self.feedback.step()
+            self.assertEqual(self.pad.frames[-1][4], 0x9d if active else 0x98)
+            self.assertEqual(trigger_samples(self.pad) != NEUTRAL, active)
+
+    def test_deathloop_usb_effects_during_a_pull_and_release(self):
+        # Captured on the virtual DualSense while firing the LIMP-10.
+        left = bytes.fromhex("21 ff 03 00 00 00 00 00 00 00 00")
+        weapon = bytes.fromhex("25 0c 00 00 00 00 00 00 00 00 00")
+        recoil = bytes.fromhex("26 ff 03 24 49 92 24 00 00 17 00")
+
+        def step(position, effect):
+            self.device.transfer_out(EP_HID_OUT, trigger_report(left=left, right=effect))
+            self.feedback.set_travel(180, position)
+            self.clock.now += waveform.PERIOD
+            self.feedback.step()
+            return self.pad.frames[-1]
+
+        self.assertEqual(step(0, weapon)[4], 0x9c)
+        step(130, weapon)
+        # With both fingers down, the right recoil wins over the left buzz.
+        # The tuned 5/8 amplitude is 0.71875, a 92-code peak excursion.
+        frames = [step(150, recoil) for _ in range(6)]
+        right = [f for f in frames if f[4] == 0x9d]
+        self.assertEqual(max(abs(v - 128) for f in right for v in f[5:29:3]), 92)
+        # Keep the game's recoil command armed across release.
+        self.assertEqual(step(0, recoil)[4], 0x9c)
+        self.feedback.set_travel(0, 0)
+        self.clock.now += waveform.PERIOD
+        self.feedback.step()
+        self.assertEqual(trigger_samples(self.pad), NEUTRAL)
+
+    def test_simple_and_zoned_reports_drive_equivalent_full_strength_effects(self):
+        resistance = bytes.fromhex("21 ff 03 ff ff ff 3f 00 00 00 00")
+        weapon = bytes.fromhex("25 0c 00 07 00 00 00 00 00 00 00")
+        for index, (simple, zoned) in enumerate((
+                (bytes((0x01, 0, 255)) + bytes(8), resistance),
+                (bytes((0x06, 23, 255, 0)) + bytes(7), VIBRATION),
+                (bytes((0x02, 52, 77, 255)) + bytes(7), weapon))):
+            with self.subTest(kind=simple[0]):
+                self.clock.now = 2 * index * waveform.PERIOD
+                self.feedback.set_travel(0, 0)
+                self.device.transfer_out(EP_HID_OUT, trigger_report(left=simple, right=zoned))
+                self.feedback.step()
+                self.assertEqual(trigger_samples(self.pad), NEUTRAL)
+                self.clock.now += waveform.PERIOD
+                self.feedback.set_travel(255, 255)
+                self.feedback.step()
+                self.assertEqual(self.pad.frames[-1][4], 0x9e)
+                self.assertNotEqual(trigger_samples(self.pad), NEUTRAL)
+
+    def test_simultaneous_different_strengths_stream_the_stronger_side(self):
+        # The same 23 Hz signal with every zone at strength 1 instead of 8.
+        weak = bytes.fromhex("26 ff 03 00 00 00 00 00 00 17 00")
+        self.feedback.set_travel(255, 255)
+        for tick, (left, right, selector) in enumerate((
+                (weak, VIBRATION, 1), (VIBRATION, weak, 0))):
+            self.clock.now = tick * waveform.PERIOD
+            self.device.transfer_out(EP_HID_OUT, trigger_report(left=left, right=right))
+            self.feedback.step()
+            self.assertEqual(self.pad.frames[-1][4], 0x9c | selector)
+            self.assertNotEqual(trigger_samples(self.pad), NEUTRAL)
+
+    def test_stream_write_failure_restores_profile_and_drops_effects_before_retry(self):
+        self.pad.maps[0][1:12] = bytes([1]) + bytes(range(10))
+        self.pad.maps[0][12:16] = bytes((2, 0, 64, 6))
+        profile = bytes(self.pad.maps[0])
+        self.feedback.set_travel(255, 0)
+        self.feedback.on_output(trigger_report(left=VIBRATION))
+        self.pad.faults[0x57] = deque(["write_error"])
+        self.feedback.step()
+        self.assertFalse(self.feedback.accepting)
+        self.assertIsNone(self.pad._grip_session)
+        self.assertEqual(self.pad.trigger_runtime, {0: (1, bytes(range(10))), 1: (2, bytes((0, 64, 6)))})
+        self.assertEqual(self.pad.runtime, self.original)
+        self.assertEqual(bytes(self.pad.maps[0]), profile)
+        self.clock.now += 1
+        self.feedback.step()
+        self.feedback.step()
+        self.assertTrue(self.feedback.accepting)
+        self.assertEqual(trigger_samples(self.pad), NEUTRAL)
+
+    def test_linear_grips_mix_rumble_and_pcm_while_trigger_output_is_active(self):
+        self.feedback.set_travel(255, 0)
+        self.device.transfer_out(EP_HID_OUT, trigger_report(left=VIBRATION, motors=(64, 0)))
+        data = pcm(left=3500, right=-2000)
+        self.audio(data)
+        expected_pcm = waveform.StereoResampler(channels=4).feed(data)
+        self.feedback.step()
+        self.assertEqual(self.pad.frames[-1][4], 0x9c)
+        self.assertNotEqual(trigger_samples(self.pad), NEUTRAL)
+        self.assertEqual(samples(self.pad, 1), bytes(gpa6.quantize(r) for _, r in expected_pcm))
+        self.assertEqual(samples(self.pad, 0), bytes(gpa6.quantize(
+            l + .35 * 64 / 255 * math.sin(2 * math.pi * 80 * i / waveform.RATE))
+            for i, (l, _) in enumerate(expected_pcm)))
+
+    def test_grip_only_pad_ignores_trigger_output(self):
+        pad = FakeApex6(features=0x80)
+        feedback = bridge.Feedback(pad.uid, clock=self.clock, open_pad=lambda _: pad)
+        self.addCleanup(feedback.close)
+        feedback.set_connected(True)
+        feedback.step()
+        feedback.set_travel(255, 255)
+        feedback.on_output(trigger_report(left=VIBRATION, right=VIBRATION, motors=(255, 0)))
+        feedback.step()
+        self.assertNotIn((0x53, bytes.fromhex("01 02 03 00 40")), pad.history)
+        self.assertEqual(pad.frames[-1][4], 0x98)
+        self.assertEqual(trigger_samples(pad), NEUTRAL)
+        self.assertNotEqual(samples(pad, 0), NEUTRAL)
 
     def test_oversized_and_stale_pcm_are_bounded(self):
         self.audio(pcm(frames=48000))
@@ -155,30 +375,53 @@ class FeedbackTests(unittest.TestCase):
 
     def test_callbacks_do_not_write_or_wait_for_hid_owner(self):
         before = list(self.pad.history)
-        thread = threading.Thread(target=lambda: (self.audio(pcm()),
-                                                    self.feedback.on_output(rumble(255, 0))))
+        finished = threading.Event()
+
+        def callbacks():
+            self.feedback.set_travel(255, 0)
+            self.audio(pcm())
+            self.feedback.on_output(trigger_report(left=VIBRATION, motors=(255, 0)))
+            finished.set()
+
+        thread = threading.Thread(target=callbacks)
         thread.start()
         thread.join(1)
-        self.assertFalse(thread.is_alive())
+        self.assertTrue(finished.is_set())
+        self.assertEqual(self.feedback.queued_bytes, len(pcm()))
+        self.assertEqual(self.feedback.output_reports, 1)
         self.assertEqual(list(self.pad.history), before)
 
-    def test_disconnect_clears_audio_and_rumble_and_restores(self):
+    def test_disconnect_clears_audio_rumble_trigger_effects_and_travel(self):
+        self.feedback.set_travel(255, 255)
         self.audio(pcm())
-        self.feedback.on_output(rumble(255, 255))
+        self.feedback.on_output(trigger_report(left=VIBRATION, motors=(255, 255)))
+        self.feedback.step()
+        self.assertNotEqual(trigger_samples(self.pad), NEUTRAL)
         self.feedback.set_connected(False)
         self.feedback.step()
         self.assertEqual(self.pad.runtime, self.original)
         self.assertFalse(self.feedback.accepting)
         self.audio(pcm())
-        self.feedback.on_output(rumble(255, 255))
+        self.feedback.on_output(trigger_report(right=VIBRATION, motors=(255, 255)))
         self.feedback.set_connected(True)
         self.feedback.step()
         self.feedback.step()
         self.assertEqual(self.pad.frames[-1][5:29], bytes([128] * 24))
+        self.feedback.on_output(trigger_report(left=VIBRATION, right=VIBRATION))
+        self.clock.now += waveform.PERIOD
+        self.feedback.step()
+        self.assertEqual(trigger_samples(self.pad), NEUTRAL)
+        self.feedback.set_travel(0, 255)
+        self.clock.now += waveform.PERIOD
+        self.feedback.step()
+        self.assertEqual(self.pad.frames[-1][4], 0x9d)
+        self.assertNotEqual(trigger_samples(self.pad), NEUTRAL)
         self.assertEqual(self.opener.call_count, 2)
         self.opener.assert_called_with("uid:" + self.pad.uid)
 
-    def test_profile_change_restores_new_profile_and_restarts(self):
+    def test_profile_change_restores_new_profile_and_drops_queued_effects(self):
+        self.feedback.set_travel(255, 0)
+        self.feedback.on_output(trigger_report(left=VIBRATION))
         self.pad.maps[1][23:27] = bytes((0, 0, 1, 22))
         self.pad.change_profile(1)
         self.feedback.step()
@@ -187,6 +430,13 @@ class FeedbackTests(unittest.TestCase):
         self.clock.now = 1
         self.feedback.step()
         self.assertTrue(self.feedback.session.active)
+        self.feedback.step()
+        self.assertEqual(trigger_samples(self.pad), NEUTRAL)
+        self.clock.now += waveform.PERIOD
+        self.feedback.on_output(trigger_report(left=VIBRATION))
+        self.feedback.step()
+        self.assertEqual(self.pad.frames[-1][4], 0x9c)
+        self.assertNotEqual(trigger_samples(self.pad), NEUTRAL)
 
     def test_native_replay_refusal_does_not_fail_disconnect_or_reconnect(self):
         self.pad.faults[0x53] = deque([None] * 2 + ["packet_error"] * 4)
@@ -306,6 +556,156 @@ class FeedbackTests(unittest.TestCase):
         self.assertEqual(self.pad.runtime, self.original)
 
 
+class RotaryFeedbackTests(unittest.TestCase):
+    period = 1 / haptics.RUMBLE_HZ
+
+    def connect(self, *outputs, **options):
+        self.clock = Clock()
+        pad = FakeApex6(device_type=149, features=0x77)
+        feedback = bridge.Feedback(pad.uid, clock=self.clock, open_pad=lambda _: pad,
+                                   open_rumble=Mock(side_effect=outputs), **options)
+        self.addCleanup(feedback.close)
+        feedback.set_connected(True, input_path="/dev/input/event42")
+        feedback.step()
+        feedback.open_rumble.assert_called_once_with("/dev/input/event42", pad.path)
+        return pad, feedback
+
+    def test_rotary_grips_use_selected_evdev_rumble_and_independent_trigger_stream(self):
+        output, reconnected = Mock(), Mock()
+        pad, feedback = self.connect(output, reconnected)
+        feedback.set_travel(0, 255)
+        feedback.on_output(trigger_report(right=VIBRATION, motors=(255, 0)))
+        feedback.step()
+        self.assertEqual(output.play.call_args.args[:2], (65535, 0))
+        self.assertEqual(pad.frames[-1][4], 0x85)
+        self.assertNotEqual(trigger_samples(pad), NEUTRAL)
+        self.assertEqual((samples(pad, 0), samples(pad, 1)), (NEUTRAL, NEUTRAL))
+
+        # Speaker channels alone leave both FF motors quiet.
+        feedback.on_output(rumble(0, 0))
+        self.clock.now += self.period
+        speakers = pcm(left=0, right=0)
+        feedback.on_haptics(speakers, [(0, len(speakers), 0, 0)])
+        feedback.step()
+        output.stop.assert_called_once()
+        output.play.reset_mock()
+        for _ in range(4):
+            self.clock.now += self.period
+            data = pcm(left=16000, right=16000)
+            feedback.on_haptics(data, [(0, len(data), 0, 0)])
+            feedback.step()
+        self.assertTrue(any(max(call.args[:2]) > 0 for call in output.play.call_args_list))
+        self.assertEqual(pad.frames[-1][4], 0x85)
+        self.assertNotEqual(trigger_samples(pad), NEUTRAL)
+        self.assertTrue(all(frame[4] & 0x18 == 0 for frame in pad.frames))
+        feedback.set_connected(False)
+        feedback.step()
+        output.close.assert_called_once()
+
+        feedback.set_connected(True, input_path="/dev/input/event63")
+        feedback.step()
+        feedback.open_rumble.assert_called_with("/dev/input/event63", pad.path)
+        feedback.step()
+        reconnected.play.assert_not_called()
+        self.assertEqual(trigger_samples(pad), NEUTRAL)
+        feedback.on_output(rumble(0, 255))
+        self.clock.now += self.period
+        feedback.step()
+        self.assertEqual(reconnected.play.call_args.args[:2], (0, 65535))
+
+    def test_trigger_packets_at_125_hz_and_rotary_grips_at_60_hz(self):
+        output = Mock()
+        pad, feedback = self.connect(output)
+        feedback.set_travel(0, 255)
+        feedback.on_output(trigger_report(right=VIBRATION))
+        trigger_times, ff_times = [], []
+        output.play.side_effect = lambda *a, **k: ff_times.append(self.clock.now)
+        for ms in range(101):
+            self.clock.now = ms / 1000
+            feedback.on_output(rumble(ms + 1, 0))
+            count = pad.frame_count
+            feedback.step()
+            if pad.frame_count > count:
+                trigger_times.append(ms)
+                self.assertEqual(pad.frames[-1][4], 0x85)
+        self.assertEqual(trigger_times, list(range(0, 101, 8)))
+        self.assertIn(len(ff_times), (6, 7))
+        for index, timestamp in enumerate(ff_times):
+            self.assertAlmostEqual(timestamp, index / haptics.RUMBLE_HZ, delta=.0011)
+        self.assertFalse(any(cmd == 0x53 and payload[2] == 4 for cmd, payload in pad.history))
+
+    def test_latest_complete_urb_uses_apex5_tuning_and_cadence(self):
+        output = Mock()
+        pad, feedback = self.connect(output, gain=.8, crossover=620, gate=.025, curve=1.25)
+        device = DualSense(on_output=feedback.on_output, on_haptics=feedback.on_haptics)
+        feedback.step()  # begin an idle 60 Hz interval
+        # A fresh URB supersedes the first one. All three submitted packets
+        # carry audio. The USB transfer buffer includes padding after the first.
+        older = pcm(32000, 32000)
+        device.isochronous(EP_ISO_OUT, older, [(0, len(older), 0, 0)])
+        self.clock.now = .008
+        feedback.step()
+        output.play.assert_not_called()
+        first = pcm(12000, 6000, 48)
+        second = pcm(-4000, -9000, 96)
+        data = first + b"padding!" + second + first
+        last = len(first) + 8 + len(second)
+        packets = [(0, len(first), 0, -errno.EXDEV), (len(first) + 8, len(second), 0, -errno.EXDEV),
+                   (last, len(first), 0, -errno.EXDEV)]
+        device.isochronous(EP_ISO_OUT, data, packets)
+        self.clock.now = self.period
+        feedback.step()
+        low, high = haptics.Splitter(rate=6000, crossover=620).process(
+            haptics.unpack_s16(first + second + first, decimate=8))
+        levels = haptics.levels_to_motors(low, high, .8, .025, 1.25)
+        output.play.assert_called_once_with(levels[0] * 257, levels[1] * 257, duration_ms=0)
+        self.assertFalse(any(frame[4] & 0x18 for frame in pad.frames))
+        # Maintain the measured levels through the next tick, then clear the
+        # FF effect when the stream becomes stale.
+        self.clock.now = 2 * self.period
+        feedback.step()
+        output.stop.assert_not_called()
+        self.clock.now = 4 * self.period
+        feedback.step()
+        output.stop.assert_called_once_with()
+
+    def test_unavailable_rotary_rumble_preserves_trigger_feedback(self):
+        pad, feedback = self.connect(OSError(errno.EOPNOTSUPP, "missing FF_RUMBLE"))
+        feedback.set_travel(255, 0)
+        feedback.on_output(trigger_report(left=VIBRATION, motors=(128, 128)))
+        feedback.step()
+        self.assertTrue(feedback.accepting)
+        self.assertEqual(pad.frames[-1][4], 0x84)
+        self.assertNotEqual(trigger_samples(pad), NEUTRAL)
+
+    def test_full_rotary_effect_table_keeps_triggers_running_until_reconnect(self):
+        full, available = Mock(), Mock()
+        full.play.side_effect = OSError(errno.ENOSPC, "effect slots are occupied")
+        pad, feedback = self.connect(full, available)
+        feedback.set_travel(255, 0)
+        feedback.on_output(trigger_report(left=VIBRATION, motors=(255, 0)))
+        feedback.step()
+        full.play.assert_called_once()
+        self.assertTrue(feedback.accepting)
+        self.assertEqual(pad.frames[-1][4], 0x84)
+        self.assertNotEqual(trigger_samples(pad), NEUTRAL)
+        self.clock.now += self.period
+        feedback.on_output(rumble(0, 255))
+        feedback.step()
+        full.play.assert_called_once()
+        self.assertEqual(pad.frames[-1][4], 0x84)
+        self.assertNotEqual(trigger_samples(pad), NEUTRAL)
+
+        feedback.set_connected(False)
+        feedback.step()
+        full.close.assert_called_once()
+        feedback.set_connected(True, input_path="/dev/input/event63")
+        feedback.step()
+        feedback.on_output(rumble(0, 255))
+        feedback.step()
+        self.assertEqual(available.play.call_args.args[:2], (0, 65535))
+
+
 class WiringTests(unittest.TestCase):
     def test_worker_owns_claim_and_cleanup(self):
         pad = FakeApex6()
@@ -353,16 +753,20 @@ class WiringTests(unittest.TestCase):
         self.assertFalse(link.want_ctrl)
         self.assertFalse(link.want_motion)
 
-    def test_input_requires_usb_topology_and_linear_grips(self):
+    def test_input_requires_usb_topology_and_reported_haptic_hardware(self):
         pad = FakeApex6()
         with patch.object(bridge.registry, "find", return_value={"path": pad.path, "uid": pad.uid}), \
                 patch.object(bridge.registry, "open_pad", return_value=pad), \
                 patch.object(evdev, "usb_device_of_hidraw", return_value=None):
             self.assertIn("no USB", bridge.InputLink(pad.path)._resolve())
-            pad.features &= 0x7f
             link = bridge.InputLink(pad.path)
             link.path, link.uid = pad.path, pad.uid
-            with self.assertRaisesRegex(bridge.identity.WrongDevice, "linear grips"):
+            for features in (0x80, 0x10, 0x90):
+                with self.subTest(features=features):
+                    pad.features = features
+                    link._verify_input_peer()
+            pad.features = 0
+            with self.assertRaises(bridge.identity.WrongDevice):
                 link._verify_input_peer()
 
     def test_input_reconnect_reresolves_uuid_after_reader_failure(self):
@@ -442,6 +846,7 @@ class WiringTests(unittest.TestCase):
     def test_runtime_startup_failure_detaches_and_drops_privilege_before_open(self):
         calls = []
         args = SimpleNamespace(device="uid:" + "ab" * 16, motors=True, gain=1,
+                               crossover=haptics.USB_CROSSOVER_HZ, gate=haptics.GATE, curve=haptics.CURVE,
                                stay_root=False, verify=False, desktop_log=False)
         server = Mock(failed=None)
         server.attach.side_effect = lambda **_: calls.append("attach") or 0
@@ -467,7 +872,8 @@ class WiringTests(unittest.TestCase):
         # Run the real session state machine from select using a fake clock.
         feedback.start = feedback.step
         reader = Mock(path="/dev/input/event42", axes={})
-        reader.axis.side_effect = lambda code, lo, hi, default: default
+        travel = {evdev.ABS_Z: 1.0, evdev.ABS_RZ: 0.0}
+        reader.axis.side_effect = lambda code, lo, hi, default: travel.get(code, default)
         reader.pressed.side_effect = lambda code: code == evdev.BTN_SOUTH
         reader.fileno.return_value = 42
         pad = Mock(uid=ctrl.uid, connected=True, reader=reader, name="Apex 6", drops=0)
@@ -478,10 +884,10 @@ class WiringTests(unittest.TestCase):
         def poll():
             nonlocal poll_count
             poll_count += 1
-            if poll_count == 2:
+            if poll_count == 4:
                 pad.connected, pad.reader, pad.drops = False, None, 1
                 return True
-            if poll_count == 4:
+            if poll_count == 6:
                 pad.connected, pad.reader = True, reader
                 return True
             return False
@@ -492,27 +898,42 @@ class WiringTests(unittest.TestCase):
         server.complete_one.side_effect = lambda ep, report: reports.append(report) or True
 
         def select_step(*_):
-            if poll_count == 5:
+            if poll_count == 9:
                 raise KeyboardInterrupt
-            clock.now += .008
-            feedback.on_output(rumble(255, 0))
-            feedback.on_haptics(pcm(), [(0, 3072, 0, 0)])
+            clock.now += waveform.PERIOD
+            if poll_count in (1, 4, 6, 8):
+                device = server_factory.call_args.args[0]
+                device.transfer_out(EP_HID_OUT, trigger_report(left=VIBRATION, right=VIBRATION))
             feedback.step()
             self.assertEqual(server.detach.call_count, 0)
+            if poll_count in (1, 2, 3, 8):
+                # Held L2 on first open, then held R2 after evdev changes.
+                self.assertEqual(ctrl.frames[-1][4], 0x9c if poll_count < 3 else 0x9d)
+                self.assertNotEqual(trigger_samples(ctrl), NEUTRAL)
+            if poll_count == 7:  # no effect from the disconnected epoch
+                self.assertEqual(trigger_samples(ctrl), NEUTRAL)
+            if poll_count == 2:
+                travel.update({evdev.ABS_Z: 0.0, evdev.ABS_RZ: 1.0})
+                return [42], [], []
             return [], [], []
 
         args = SimpleNamespace(device="uid:" + ctrl.uid, motors=True, gain=1,
+                               crossover=haptics.USB_CROSSOVER_HZ, gate=haptics.GATE, curve=haptics.CURVE,
                                stay_root=True, verify=False, desktop_log=False)
         with patch.object(bridge.dsmode.ds5_session, "claim"), \
                 patch.object(bridge, "Feedback", return_value=feedback), \
                 patch.object(bridge, "InputLink", return_value=pad), \
-                patch.object(bridge.usbip, "Server", return_value=server), \
+                patch.object(bridge.usbip, "Server", return_value=server) as server_factory, \
                 patch.object(bridge.usbip, "module_loaded", return_value=True), \
                 patch.object(bridge.select, "select", side_effect=select_step), \
                 patch.object(bridge.time, "monotonic", clock):
             bridge.run(args, lambda _: None)
-        self.assertEqual([bool(r[8] & ds5.CROSS) for r in reports], [True, False, False, True])
+        self.assertEqual([bool(r[8] & ds5.CROSS) for r in reports],
+                         [True, True, True, False, False, True, True, True])
+        self.assertEqual([r[5:7] for r in reports],
+                         [bytes((255, 0))] + [bytes((0, 255))] * 2 + [bytes(2)] * 2 + [bytes((0, 255))] * 3)
         self.assertTrue(all(r[1:5] == bytes([128] * 4) for r in reports))
+        self.assertFalse(any(cmd == 0x53 and payload[2] == 4 for cmd, payload in ctrl.history))
         self.assertEqual(ctrl.runtime, original)
         self.assertIsNone(ctrl._grip_session)
         server.attach.assert_called_once_with(serve=False)

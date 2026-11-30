@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+#
+# SPDX-License-Identifier: MIT
+
+"""Replay game TriggerUpdate conversion and mode writes in xHaptics Engine 5.0.1.4.
+
+Optional generator using the local Unicorn harness and SHA-pinned executable.
+Only JSON object lookup, allocation, diagnostics and OS/device calls are stubbed.
+The native normalizer, target selection, controller methods, packet construction
+and acknowledgement status checks run offline.
+"""
+import hashlib
+import json
+from pathlib import Path
+import struct
+
+ROOT = Path(__file__).resolve().parents[1]
+source = ROOT / 'work/apex6-research/verify_engine_packets.py'
+ns = {'__file__': str(source)}
+exec(compile(source.read_text().split('rng = random.Random(6)')[0], str(source), 'exec'), ns)
+BASE = ns['BASE']
+for name, value in ns.items():
+    if name.startswith('UC_X86_REG_'):
+        globals()[name] = value
+
+
+class TriggerUpdate(ns['Emulator']):
+    def __init__(self, side, mode, params, fault=None):
+        super().__init__()
+        self.params = [0, side, 0, mode, *params]
+        # 16-byte nlohmann JSON values (integer type 5, array type 2).
+        self.type_value = self.blob(struct.pack('<B7xq', 5, 1))
+        elements = self.vec(b''.join(struct.pack('<B7xq', 5, value) for value in self.params))
+        self.array_value = self.blob(struct.pack('<B7xQ', 2, elements))
+        self.fault = fault
+        self.operations = []
+        self.waits = []
+
+    def hook(self, u, addr, size, arg):
+        rva = addr - BASE
+        rcx, rdx, r8, r9 = [u.reg_read(reg) for reg in
+                            (UC_X86_REG_RCX, UC_X86_REG_RDX, UC_X86_REG_R8, UC_X86_REG_R9)]
+        if rva == 0x22a3b0:  # object lookup for "type" / "parameters"
+            self.ret(self.type_value if self.readq(rdx + 8) == 4 else self.array_value)
+        elif rva == 0x2290c0:  # copy normalized action vector
+            start, end = struct.unpack('<QQ', u.mem_read(rdx, 16))
+            new = self.blob(bytes(u.mem_read(start, end - start)))
+            u.mem_write(rcx, struct.pack('<QQQ', new, new + end - start, new + end - start))
+            self.ret(rcx)
+        elif rva == 0x1fd240:  # capture controller method arguments for the driver's 223ac0
+            sp = u.reg_read(UC_X86_REG_RSP)
+            mode = self.readq(sp + 0x28) & 255
+            span = self.readq(sp + 0x30)
+            start, length = struct.unpack('<QQ', u.mem_read(span, 16))
+            data = bytes(u.mem_read(start, length)) if length else b''
+            self.operations.append((r8 & 255, r9 & 255, mode, data))
+            self.ret(rcx)
+        elif rva == 0x220b50:  # connected HID handle
+            self.ret(1)
+        elif rva == 0x1b6200:  # reserve a byte vector
+            ptr = self.alloc(rdx)
+            u.mem_write(rcx, struct.pack('<QQQ', ptr, ptr, ptr + rdx))
+            self.ret(rcx)
+        elif rva == 0x2268d0:  # capture the actual report, no HID access
+            start, end = struct.unpack('<QQ', u.mem_read(rdx, 16))
+            self.writes.append(bytes(u.mem_read(start, end - start)))
+            self.ret(int(self.fault != 'write_error'))
+        elif rva == 0x221c00:  # private reply wait, fixture supplies decoded status bytes
+            self.waits.append({'command': r8 & 255, 'timeout_ms': r9})
+            if self.fault == 'drop':
+                u.mem_write(rdx, bytes(32))
+            else:
+                status = self.blob(bytes([int(self.fault == 'error')]))
+                u.mem_write(rdx, struct.pack('<QQQB7x', status, status + 1, status + 1, 1))
+            self.ret(rdx)
+        elif rva in (0x002e40, 0x011ff0, 0x011ee0):
+            self.ret(rcx)  # diagnostic string assignment
+        elif rva == 0x2365f0:
+            self.ret(u.reg_read(UC_X86_REG_RAX))  # stack cookie preserves return value
+        else:
+            super().hook(u, addr, size, arg)
+
+    def execute(self):
+        result = self.alloc(32)
+        self.call(0x229890, (result, self.alloc(16)))
+        if self.u.mem_read(result + 24, 1)[0]:
+            start, end = struct.unpack('<QQ', self.u.mem_read(result, 16))
+            for ptr in range(start, end, 20):
+                controller, status = self.alloc(16), self.alloc(112)
+                if self.u.mem_read(ptr + 16, 1)[0]:
+                    self.call(0x1fd0e0, (controller, status, ptr + 4))
+                else:
+                    target = struct.unpack('<I', self.u.mem_read(ptr, 4))[0]
+                    self.call(0x1fd1d0, (controller, status, target))
+
+        results = []
+        for area, target, mode, data in self.operations:
+            driver, result = self.alloc(0x400), self.alloc(112)
+            span = self.blob(struct.pack('<QQ', self.blob(data), len(data)))
+            self.call(0x223ac0, (driver, result, area, target), (mode, span))
+            results.append(bool(self.u.mem_read(result, 1)[0]))
+        return {'side': self.params[1], 'mode': self.params[3], 'params': self.params[4:],
+                'fault': self.fault, 'frames': [f.hex() for f in self.writes],
+                'waits': self.waits, 'success': results}
+
+
+cases = [TriggerUpdate(side, mode, [37, 63, 89, 123, 7]).execute()
+         for side in (1, 2, 3) for mode in range(6)]
+for mode in (2, 3):
+    for params in ([], [1, 2, 3], [0, 0, 0, 0], [255, 255, 255, 255],
+                   [0, 1, 2, 3, 256], [0, 1, 2, 3, 4, 256]):
+        cases.append(TriggerUpdate(1, mode, params).execute())
+for mode in (0, 2):
+    for fault in ('write_error', 'drop', 'error'):
+        cases.append(TriggerUpdate(2, mode, [1, 2, 3, 4], fault).execute())
+destination = ROOT / 'tests/fixtures/apex6-game-triggers.json'
+result = {'engine_sha256': hashlib.sha256(ns['EXE'].read_bytes()).hexdigest(),
+          'source': 'Offline xHaptics Engine 5.0.1.4 RVAs 229890, 1fd0e0, 1fd1d0 and 223ac0',
+          'cases': cases}
+destination.write_text(json.dumps(result, indent=2) + '\n')
+print(f'Generated {len(cases)} native game trigger cases')

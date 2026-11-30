@@ -3,9 +3,12 @@
 Reference for game detection, automatic route selection, controller targeting,
 integration status, and validation evidence. Counts were verified against the
 local game-list snapshot on 2026-08-23. The game runs and adaptive-trigger
-routes below cover Apex 5. Apex 6 has a per-pad experimental USB DualSense
-relay. It lacks motion and adaptive-trigger translation, and a full game run
-remains open. [Apex 6 relay](findings-apex6.md#implemented-usb-dualsense-integration)
+routes below cover Apex 5. The experimental Apex 6 USB DualSense relay renders
+trigger effects as waveforms at the requested travel positions. Game rumble
+and haptic audio go to the grips. In Deathloop, the operator felt the game's
+stereo haptic audio on the Pro's grips. A later gameplay run verified the
+trigger waveform path and normal R2 release during all 15 recorded taps.
+[Apex 6 relay](findings-apex6.md#implemented-usb-dualsense-integration)
 
 ## Route inventory
 

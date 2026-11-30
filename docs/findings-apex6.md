@@ -13,11 +13,10 @@ refused. Ordinary game rumble still worked afterward. Some setting effects and
 the complete USB DualSense relay remain unverified. See the hardware findings
 below for the precise scope.
 
-The new haptics are explicitly present in Flydigi's shipping software. Support
-looks feasible, including a route from our virtual DualSense audio to linear
-grip haptics. It requires a new transport/configuration dialect and a waveform
-output backend. Merely accepting `k6` or reusing the old SDK's `K6Trigger*`
-packets would be insufficient.
+The experimental USB DualSense relay renders effects into the trigger
+waveform channel on both models. The Pro's linear grips receive
+stereo waveforms. The base model's rotary grips use Linux force feedback.
+[USB DualSense integration](#implemented-usb-dualsense-integration)
 
 ## Desktop foundation (2026-11-08)
 
@@ -514,9 +513,8 @@ Offsets below exclude the leading HID placeholder:
 | 31 | Sum of bytes 2 through 30, modulo 256 |
 
 Control is `0x80 | (selector & 3)`, plus bit 2 for trigger, bit 3 for left grip,
-and bit 4 for right grip. The physical meaning of each trigger-selector value
-remains unverified. There is one trigger sample column per packet, not four
-independently encoded actuator columns.
+and bit 4 for right grip. The engine selects left (0), right (1), or both (2)
+for the single trigger sample column. Each grip has its own sample column.
 
 Samples are clamped to `[-1, 1]`, scaled as `(x + 1) * 127.5` with float32
 arithmetic, rounded half up, and clamped to `[0, 255]`. Neutral is **128**.
@@ -526,9 +524,21 @@ Eight samples at the reported 1 kHz imply nominal **8 ms / 125 packets per
 second**; actual delivery cadence, receiver buffering and jitter tolerance are
 unmeasured.
 
-A separate racing reference-report path emits 33 bytes beginning `03 5a a5`,
-with a calculated checksum at report offset 32. It must not be confused with
-the ordinary path.
+**Forza Horizon trigger output.** In xHaptics Engine 5.0.1.4 the native
+Forza telemetry module evaluates brake and accelerator effects separately.
+Its real-time output routine (RVA `19c620`) sets up both triggers with
+`0x53`, area 1, target 2, mode 3, parameters `06 40`. It then builds
+`0x57` reports containing eight trigger waveform samples and a selector for
+left, right or both. Neutral trigger samples are `80`. Each Windows HID
+write includes the leading report ID `03` and the checksum at offset 32.
+
+Offline execution of Flydigi's own builders and racing validator produced
+the setup prefix `03 5a a5 53 07 01 02 03 06 40` (checksum `a6`).
+The validator accepted this report and a right-trigger waveform report.
+It rejected both captured Deathloop mode-4 commands when supplied with the
+racing report ID and their correct checksums. Those two commands come from
+the separate game-trigger translator. Physical XInput travel during the
+Forza waveform remains unmeasured.
 
 Mode command **0x53 / 83** now takes `[area, target, mode, ...params]`, confirmed
 in both web and native code. The engine's general motor-setting API checks ACK
@@ -551,6 +561,8 @@ RVA anchors in the pinned executable (image base `0x140000000`):
 | `22cbf0` | Private-frame padding, length and checksum |
 | `2268d0` | Zero HID placeholder + private frame → Windows `WriteFile` |
 | `19f0a0`, `19eea0` | Racing reference-report builder and checksum |
+| `19dbad`, `19dcbb` | Forza real-time trigger setup and waveform call sites |
+| `19f250`, `19f290`, `226640` | Forza trigger setup builder, racing report validation and 33-byte write |
 | `223ac0` | Generic 0x53 configuration + ACK path |
 | `0e573e`, `0ef6a8` | 1000 Hz values in status/DSP diagnostics |
 
@@ -684,23 +696,22 @@ Additional static anchors from the same pinned native executable:
 
 | RVA | Recovered behavior |
 |---|---|
-| `21dfd0` | Grip-only setup disables both triggers before enabling grip streaming; both writes attempted without ACK waits |
+| `21dfd0` | Enables both trigger VCMs with `01 02 03 00 40` when requested, or disables them with `01 02 00`. Only linear-grip models receive the subsequent grip command. |
 | `21e27d` | Grip stream setup: command `53`, payload `01 12 02 40 00` |
-| `21e410` | Stop disables both triggers, then both grips; both writes attempted without ACK waits |
+| `21e410` | Stop disables both triggers, then any linear grips. The engine checks each write without waiting for an ACK. |
 | `21e5b5` | Grip disable: command `53`, payload `01 12 00` |
 | `222ee0` | Read RAM ID 6 using command `A3` (native chunk size 20; web default 16) |
 | `22cd00`, `22c780` | Layout 2: triggers at offsets 1/12 (modes 0/1/2, parameter lengths 0/10/3); grips at 23/25 (modes 0/1, parameter lengths 0/1) |
 | `223366` | Area-1 replay, targets `00`, `01`, `10`, `11`; checks write success only and stops on the first failed write |
 | `223f70` | Separate general motor-setting API checks command-53 ACK payload status; not called by the restore loop |
 
-The emulator explicitly assumes area-1 writes are volatile, RAM 6 retains the
-persistent profile mapping, changing profiles resets live modes, and an enabled
-non-neutral grip waveform requires realtime setup. Those state transitions are
-software acceptance contracts; they are not firmware observations. The session
-matches the native grip-only route: trigger modes are disabled during streaming
-and included in restoration. The trigger waveform column stays neutral. Stop
-sends only the native mode commands, with no additional neutral/off waveform
-packets. Mode ACKs are ignored throughout setup, stop and replay.
+The emulator models area-1 writes as volatile and RAM 6 as the persistent
+motor mapping. It resets live modes when the profile changes and requires
+realtime setup on each selected waveform target. The standalone grip CLI
+disables trigger output during playback. The USB relay uses a separate
+acknowledged command for game effects on pads reporting trigger haptics.
+Session cleanup uses native stop commands and replays the fresh motor
+mapping without waiting for mode ACKs.
 
 The DSP accepts 48 kHz stereo PCM or the two haptic channels from four-channel
 DualSense PCM. It uses a 769-tap Blackman-windowed sinc low-pass at 350 Hz before
@@ -727,44 +738,234 @@ assets, are stored in the fixture.
 
 ## Implemented USB DualSense integration
 
-`flydigi/ds5_apex6.py` connects the existing virtual USB DualSense to the grip
-backend, enabled only by `tools/flydigi-ds5-usbip --experimental-apex6 --device
-SELECTOR`. `--motors` enables game haptic audio; HID rumble remains independent.
-This uses the existing evdev Xbox-layout mapping, gated on the required axes,
-and resolves input under the selected vendor node's USB root. It does not claim
-to decode new vendor input or motion reports. The hardware checks below cover
-selected buttons and stick axes; the complete input layout and in-game relay
-remain unverified. Both input and feedback are pinned to the full UUID on reconnect.
+Enable **Present as a DualSense (experimental)** for the selected pad, or start
+`tools/flydigi-ds5-usbip --experimental-apex6 --device uid:YOUR_UUID`.
+Use XInput mode. The relay binds the vendor interface and Xbox-layout evdev
+input to the same USB device, verifies the full UUID across reconnects, and
+exposes a separate virtual gamepad and USB audio device for each enabled pad.
 
-The output worker owns its HID handle and claim from setup through restoration.
-USB callbacks enqueue PCM with arrival timestamps into a 40 ms inbox, respecting
-isochronous packet offsets and substituting silence for failed packets. The
-worker consumes every fresh block in order; overflow or stale data resets
-queued samples and filter history. The existing session independently bounds
-the filtered queue and checks sample age after blocking identity reads. These
-are software queue bounds, not a measured end-to-end hardware latency guarantee.
+**Trigger feedback.** Each flagged 11-byte DualSense effect updates one
+trigger. The relay uses the native xHaptics real-time setup (command `0x53`,
+area 1, target 2, mode 3, parameters `00 40`). It renders eight samples
+every 8 ms into the trigger lane of packet `0x57`. Physical XInput travel
+drives both the virtual input and the effect gate. Grip channels are
+independent. The ordinary Apex 6 keeps its own 60 Hz rotary grip output.
+The decoder recognizes **16 wire type IDs**. Eleven produce tactile effects,
+two stop playback, and three factory/debug IDs silence the addressed side.
+Slopes and per-zone strengths are variations of the same wire types.
 
-HID rumble intensities synthesize left/right 80/160 Hz tones at maximum amplitude
-0.35 and mix additively with the audio before clipping. Those frequencies and
-gain are our approximation, not recovered vendor behavior. Zero rumble updates
-stop that source; audio underruns do not clear HID levels. Disconnects, profile
-changes and reconnects discard both sources' previous state. A single worker
-performs setup, output and cleanup, while USB enumeration/input serving continues
-independently. A physical-pad disconnect releases buttons and axes without
-detaching the virtual USB controller.
+| DualSense effect | Trigger waveform |
+|---|---|
+| Feedback (`01`, `11`, `21`) | An 85 Hz buzz gated by position, using the requested strength for the active zone. Ten-zone reports can describe slopes and isolated zones. |
+| Weapon (`02`, `12`, `25`) | A short, decaying 95 Hz kick when travel crosses the break point. Returning below the start rearms it. |
+| Vibration (`06`, `26`) | A tone at the requested frequency and strength, gated by start position or individual zone levels. |
+| Bow (`22`) | A rising draw cue followed by a snap, using the two supplied strengths. |
+| Galloping (`23`) and Machine (`27`) | Timed pulses or amplitude changes inside the requested travel interval. |
+| Stop or Off (`00`, `05`), factory/debug (`fc`–`fe`) | Silence on the addressed side. Unflagged sides and unrecognized type IDs retain their previous effect. |
 
-`tests/test_ds5_apex6.py` exercises the actual DualSense endpoint callbacks,
-stereo continuity, simultaneous sources, packet offsets, queue overflow,
-underruns, malformed input, worker ownership, UUID replacement, lost replies
-during setup/streaming/cleanup, profile changes, runtime disconnect/reconnect,
-privilege-drop ordering and final restoration. No kernel module, hardware or
-vendor binary is required for these tests.
+The carriers and their envelopes are tactile approximations. The trigger
+stream carries one waveform at a time. Following the native Forza mixer,
+matching active blocks play on both sides. If the blocks differ, the side
+with the larger encoded peak plays, with the right side winning a tie.
+The relay samples the current effects and travel once per block. A stop
+and reapplication between samples can merge into one continuous cue.
+[Renderer](../flydigi/ds5_trigger_waveform.py) · [DualSense effect fields](https://gist.github.com/Nielk1/6d54cc2c00d2201ccb8c2720ad7538db) · [PadForge carrier frequencies](https://padforge.org/docs/reference/flydigi-apex-internals/#apex-6-pro)
 
-Adaptive-trigger translation, motion reports, ordinary-game-audio synthesis
-and launching this relay from the desktop remain open. Bluetooth
-HID waveform transport is not implemented by this USB relay. Neither the uhid
-relay nor the GUI enables the Apex 6 route. No configuration/UI parity or
-hardware acceptance is implied.
+**Deathloop waveform check, November 30, 2026.** Simultaneous USB captures
+on the Pro and its virtual DualSense recorded these game-supplied blocks.
+
+| Trigger | Effect | Raw 11-byte block |
+|---|---|---|
+| Left | Ten zones of feedback at strength 1/8 | `21 ff 03 00 00 00 00 00 00 00 00` |
+| Right | Weapon spanning zones 2–3 at strength 1/8 | `25 0c 00 00 00 00 00 00 00 00 00` |
+| Right | All ten zones vibrating at 23 Hz and amplitude 5/8 | `26 ff 03 24 49 92 24 00 00 17 00` |
+
+Across 15 pulls from 21:51:34 to 21:51:51 local time, physical R2 rose and
+returned to zero in 43–297 ms. The virtual reports showed exactly 15 presses
+and releases. The R2 button bit agreed with analog travel in every sampled
+report. The Pro received right-trigger waveform packets during 12 pulls.
+The operator reported occasional double shots. The captures do not contain
+round counts. Following this run, the trigger amplitude curve was raised to
+`level + 0.4 × level × (1 − level)`. This raises the captured recoil from
+62.5% to 71.875% of full scale and the aiming cue from 12.5% to 16.875%.
+After restarting the Pro relay, four more physical R2 pulls returned to
+zero. The USB capture measured peak recoil excursions of 91–92 sample
+codes, up from 80 in the first run.
+
+On November 30, 2026 the Flydigi production catalog returned 81 games for
+both requested versions, 5.0.1.4 and 5.0.2.12. Only Phantom Blade Zero
+carried `isNative=1`. Its entry had no downloadable profile or weapon
+packets. The three Forza Horizon titles carried `isRacingTelemetry=1`.
+The Helldivers 2 and Cyberpunk 2077 entries pointed to real-time audio
+packages. All 81 entries had `isMod=0`, and Deathloop was absent.
+The Helldivers 2 package matched the published SHA-256. Its default trigger
+profile detects gunfire transients in the audio and maps audio envelopes
+to motor frequencies.
+[Versioned Flydigi catalog](https://api.flydigi.com/pc/adapter_trigger/list?version=5.0.2.12) · [Helldivers 2 package](https://api-web.cdn.flydigi.com/realtime-audio/3216/e4942364c6d740948cf6e22ecdec77cdbec0d5f09d451d329934ffde909bf9b4/helldivers2_3216_2026092002.zip)
+
+**Earlier mode-4 experiments.** The previous relay joined the desktop
+Apex 5 decoder to the xHaptics game-mod `TriggerUpdate` handler. It sent
+legacy modes 2 and 3 as volatile mode-4 commands and cleared resistance.
+Fixture execution verified the target, parameters and ACK timeout.
+The physical Deathloop and isolated-release measurements below concern
+that earlier path. [Conversion](../flydigi/ds5_trigger.py) · [Game-trigger fixtures](../tests/fixtures/apex6-game-triggers.json)
+
+**Pro hardware check, November 30, 2026.** The feature probe identified an
+Apex 6 Pro (SKU 150). Trying the stored scene-table format in runtime area 1,
+mode 1 returned device error 1 twice. The experiment made no profile writes.
+The first mode-4 samples used arbitrary parameters to check the wire format.
+The operator felt a weak left kick with `00 59 7b 25` and felt nothing on the
+right with `01 59 3f 3f`.
+
+The 15-second USB output callback test used the Fallout 4 F4SE mod's
+`Automatic` right-trigger preset. Its legacy mode 2 parameters
+`[0, 1, 255, 10]` convert to `00 ff 0a 00`. A DualSense simple vibration
+report (`0x06`) producing those same four bytes was applied to each side.
+The second back-to-back command missed its ACK. With 100 ms between commands,
+both starts and both clears received ACKs, and the operator felt both triggers.
+Both travel readings stayed at 255 throughout the test, so the activation
+threshold remains unmeasured. Motor RAM and configuration fingerprints matched
+before and after.
+
+A separate mode-3 waveform experiment addressed one motor at a time under a
+light hold. The operator identified left then right before learning the order.
+This verified the selectors used for trigger waveform playback.
+
+**Grip feedback.** On the Pro, the relay filters and resamples the game's
+stereo haptic channels for the linear grips. It adds HID rumble as 80 Hz
+left and 160 Hz right tones at up to 0.35 amplitude per side, clipping at the
+encoder. The Pro's audio tuning control is `--gain`.
+
+On November 30, 2026, the USB audio callback on a physical Pro received four
+one-second 80 Hz pulses at 20% PCM amplitude and the default gain of 1.5.
+The first pair occupied the left haptic channel and the second pair occupied
+the right. The operator felt the pairs in that order at similar strength.
+The relay accepted all 1,150 submitted audio buffers. Of the waveform frames
+written, 209 carried signal only on the left, 210 only on the right, and 565
+were neutral. Trigger samples stayed neutral throughout. Output ended in
+silence, and the motor RAM and profile fingerprints matched after cleanup.
+
+In the first Deathloop run on the Pro, PipeWire showed a dedicated 48 kHz
+four-channel VoidEngine stream routed to the virtual DualSense. The relay
+measured signal on both grip channels (RMS 3,092 left and 3,002 right in
+one ten-second window) and zero on the headphone and speaker channels. The
+operator felt no grip feedback. The earlier callback pulse test supplied
+status zero in its USB descriptors. Linux USB/IP submits audio packets with
+initial status `-EXDEV` and actual length zero. The relay had treated this
+initial status as a completed failure and replaced the audio with silence.
+Playback now reads the submitted offsets and lengths on both grip types.
+[Linux USB submission code](https://codebrowser.dev/linux/linux/drivers/usb/core/urb.c.html#486)
+
+After the fix, a direct PipeWire test played the same 80 Hz left and right
+pulse pairs through the virtual DualSense's four-channel audio sink. The
+first submitted packets each had length 384, actual length zero and status
+`-18`. The relay wrote 201 waveform frames containing signal to each grip.
+HID rumble and trigger counts stayed zero, and the operator felt the pulses
+and described them as somewhat weak at 20% input amplitude and gain 1.5.
+
+The operator then felt the grip effects in Deathloop. PipeWire showed a
+four-channel VoidEngine stream on the virtual DualSense alongside separate
+stereo sound on the laptop speakers. After subtracting the direct-test
+baseline, the relay wrote 11,117 game waveform frames with signal on the
+left and 10,822 on the right. HID rumble stayed at zero. Each side received
+8,009 trigger effect fields, all Off (`0x05`). The run ended before an
+active trigger effect could be verified.
+
+In a later Deathloop session, the relay received active trigger effects.
+The operator reported continued firing after releasing R2 following an
+in-game weapon jam and reload. A follow-up trace recorded 13 physical R2
+releases. On all 13, the virtual DualSense reported both zero analog travel
+and a released R2 button within approximately 4 ms of the observed physical
+release. The trace did not measure the game's firing state, so the cause
+of the continued firing remains unconfirmed.
+
+On Proton Hotfix, a light Apex R2 input peaked at 92/255 and returned to
+zero in 56 ms in a separate Windows HID reader in the game's Wine session.
+During the reported recurrence the physical Apex input jumped directly to
+255 and stayed there for 3.10 s. L2 returned to zero 2.27 s before R2.
+Both the virtual USB reports and the Windows reader followed the physical
+R2 hold. Pausing and resuming stopped firing until the next R2 touch.
+
+A physical wired DualSense on a separate USB port fired exactly one shot
+in the same game. During slow squeezes its L2 and R2 button bits each
+turned on at 1/255 and cleared at zero. The relay previously set those bits
+at 31/255. It now derives each bit from its corresponding analog report byte.
+The digital threshold difference cannot account for a physical reading
+held at 255. The cause of that Apex reading remains open.
+
+A repeat capture on the Pro traced the physical USB XInput endpoint,
+the vendor command and reply endpoints, and the virtual DualSense. The
+operator estimated a tap of at most half a second. The first full R2
+report arrived 1.070 s after the relay sent right-trigger mode 4 with
+parameters `01 0c 01 01`. The relay sent the next mode-4 effect,
+`00 78 17 00`, 39 ms *after* that first full report. Across 1.831 s,
+255 physical input packets reported R2 at 255. The controller continued
+reporting full R2 while the Pause button went down and up. The first
+zero arrived 8.3 ms after the relay sent the right-trigger clear and
+2.0 ms after its ACK. All four motor commands received successful replies
+within 5.8–8.1 ms. These timings establish the order of events. The
+capture does not measure the physical trigger position or establish which
+effect, if either, prolonged the full-scale reporting.
+
+Offline execution of the pinned xHaptics routines reproduced both
+captured mode-4 packets and their checksums. Flydigi's game-effect
+driver also waits for a `0x53` response, with a 500 ms deadline.
+Space Station 4.2.2.3 marks Apex 5 and Apex 6 as force-trigger capable.
+Its DS-mode input handler takes analog travel and separate button bits
+from Flydigi's vendor origin report. Our relay reads XInput trigger travel
+and derives the button bits from it. Whether the Pro's origin report
+reflects release earlier than XInput during this symptom remains unmeasured.
+
+The same Deathloop comparison on the Apex 5 (firmware 7.0.4.5) fired
+normally. Its physical USB capture recorded the right-trigger legacy mode 3
+parameters `46 00 0c 00 00`, mode 2 parameters `00 01 78 17 00`, and a
+clear. Feeding those recorded commands into the pinned xHaptics executable
+offline reproduced all three full Apex 6 Pro packets, including checksums.
+During the Apex 5 firing effect, physical R2 fell through 250, 220, 183,
+147, 101, 53, 1 and 0. Release preceded the next right-trigger command by
+24 ms. On the Pro, 61 physical packets still reported zero after arming
+the first effect. The first full-scale reading came 1.064 s after its ACK.
+
+In a separate test, the Pro received each of those right-trigger mode-4
+commands by itself. USB capture verified the full command and successful
+ACK. The operator tapped R2, took their finger off and clicked the left
+stick to mark release. For both commands, physical XInput R2 was 255 at
+the marker and stayed at 255 for the next two seconds until the test
+cleared the effect. R2 returned to zero 6.6 ms after the clear for
+`01 0c 01 01` and 7.6 ms after the clear for `00 78 17 00`. The operator
+felt no effect in the first trial. After the final clear, two pulls
+produced 122 and 178 distinct nonzero R2 values and returned to zero
+without another motor command. This establishes the behavior for the two
+Deathloop effects tested on this Pro.
+
+The attached Pro also advertised `FF_RUMBLE` and 16 effect slots on its
+XInput gamepad node. This was a read-only check. The relay selects stereo
+streaming from the Pro's native `haptic_grip` flag.
+
+The base Apex 6 uses the Apex 5 rotary conversion. At 60 Hz it takes the
+newest raw 48 kHz USB audio buffer, averages groups of eight samples from
+each haptic channel (2 and 3), then sums the channels and splits the signal
+at 6 kHz sample rate. It shares the Apex 5 `--crossover` (250 Hz default),
+`--gain`, `--gate` and `--curve` controls. Each rotary motor takes the
+stronger of its HID and audio levels. The relay sends these as an evdev
+`FF_RUMBLE` effect. The base relay clears the audio contribution after a
+40 ms gap and preserves any active HID rumble. If the gamepad node lacks
+write permission or rumble support, the relay reports this and continues
+serving trigger feedback.
+`--motors` enables the game haptic audio source on either variant. HID rumble
+and trigger effects operate independently.
+
+For the Pro's linear grips, USB callbacks queue up to 40 ms of PCM. The
+output worker discards stale blocks and resets the filter after overflow.
+Disconnects release input on
+the virtual pad and clear previous feedback. Session cleanup rereads motor
+RAM, restores trigger entries and replays grip entries only on linear models.
+
+Pinned native-code fixtures cover motor setup, stop and matching cleanup.
+The relay tests exercise USB output reports, trigger routing and release,
+grip mixing, reconnect and shutdown with fake controllers. Base-model playback
+and the feel of other trigger effects remain unverified. Motion reports and
+synthesis from ordinary speaker audio remain open. [Lifecycle fixtures](../tests/fixtures/apex6-lifecycle.json) · [Relay tests](../tests/test_ds5_apex6.py)
 
 ## Implemented read-only configuration snapshots
 
@@ -1800,7 +2001,7 @@ Reproduction evidence is local and ignored under
 `work/apex6-grip-restoration-20261107/`: `verify_restore.py`,
 `native-restore-verification.json`, `check_native_order.py`,
 `hardware-native-order.json`, before/after snapshots, and the issue/comments.
-The implementation now matches the native engine's **grip-only motor lifecycle**:
+The standalone grip CLI follows the native engine's **grip-only motor lifecycle**.
 
 1. Setup (`21dfd0`) sends command 53 with `01 02 00` (triggers disabled), then
    `01 12 02 40 00` (grip streaming enabled).
@@ -1816,14 +2017,16 @@ The implementation now matches the native engine's **grip-only motor lifecycle**
    without ACK waits, stopping at the first failed HID write. A stop-write,
    restore-read or decode failure prevents replay.
 
-`Protocol.grip_stream()` and `restore_motors()` implement this sequence;
-`GripSession` uses them for both CLI and DualSense output. Device selection,
+`Protocol.grip_stream()` and `restore_motors()` implement this sequence.
+The base model skips the linear grip commands during setup, stop and RAM
+replay. DualSense sessions select trigger mode 3 during setup and stream
+trigger updates in the same 8 ms packet format on both models. Device selection,
 exclusive claims and periodic identity/profile monitoring remain the Linux
 routing layer. The separate explicit `Protocol.mode()` API still checks ACKs
 by default, like the native general motor-settings API.
 
 `tests/fixtures/apex6-lifecycle.json` records independent native execution of
-six setup/stop cases, 23 motor decodes and 17 complete restore cases. The restore
+10 setup/stop cases, 23 motor decodes and 18 complete restore cases. The restore
 routine runs from entry through return with mocked HID writes/reply waits;
 its packet builders, RAM decoder, motor decoder and control flow execute from
 the pinned binary. Cases include failure at every write/read and shorter RAM
@@ -1835,10 +2038,20 @@ packets or identity queries.
 optional research harness as the waveform generator, without production codecs
 or hardware access. Normal tests require only the committed JSON fixtures.
 
-Successful cleanup means that stop and replay reports were written, **not that
-firmware accepted them or saved live modes were verified**. Refused, missing or
-malformed mode ACKs do not fail playback. Read and transport failures still do.
-No profile selection or persistent configuration write substitutes for replay.
+For game trigger commands, `tools/gen-apex6-game-trigger-fixtures` executes the
+pinned engine's `TriggerUpdate` normalizer (RVA 229890), trigger controller
+methods (1fd0e0 and 1fd1d0) and motor driver (223ac0). The 36 cases in
+`tests/fixtures/apex6-game-triggers.json` cover both sides and the native
+500 ms ACK wait. For input bytes `p0…p3`, legacy mode 2 produces mode 4 with
+`00 p2 p3 p0`. Legacy mode 3 produces mode 4 with `01 p2 n n`, where
+`n = max(1, p1)`. Legacy modes 0, 1, 4 and 5 clear the addressed trigger.
+The wire prefix is `53`, runtime area 1, and target 0 (left) or 1 (right).
+A both-sides update issues two reports in left-to-right order.
+
+Cleanup reports success once the stop and replay writes finish. It checks for
+read and transport failures, and sends lifecycle mode writes without waiting
+for ACKs. Firmware acceptance and exact live-mode restoration remain unverified.
+Cleanup uses the current motor mapping without changing the profile.
 
 The shorter cleanup also exposed a repeat-read timing edge on the receiver.
 During immediate same-handle restart, the two identity requests were about

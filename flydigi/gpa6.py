@@ -278,16 +278,13 @@ class Protocol:
             raise ProtocolError("motor map length mismatch")
         return slot, bytes(data)
 
-    def grip_stream(self, enabled):
-        """Native grip-only setup/stop (RVAs 21dfd0/21e410).
-
-        Both operations disable trigger output, then enable/disable grips.
-        Attempt both HID writes, checking transport completion only.
-        """
+    def grip_stream(self, enabled, *, linear_grips=True, triggers=False):
+        """Set up or stop the native real-time motor stream."""
+        commands = [(2, 3, b"\x00\x40") if enabled and triggers else (2, 0, b"")]
+        if linear_grips:
+            commands.append((0x12, 2, b"\x40\x00") if enabled else (0x12, 0, b""))
         errors = []
-        for target, mode, params in ((2, 0, b""),
-                                     (0x12, 2 if enabled else 0,
-                                      b"\x40\x00" if enabled else b"")):
+        for target, mode, params in commands:
             try:
                 self.mode(target, mode, params, wait_for_ack=False)
             except OSError as exc:
@@ -295,11 +292,12 @@ class Protocol:
         if errors:
             raise OSError("motor mode write failed: " + "; ".join(map(str, errors))) from errors[0]
 
-    def restore_motors(self):
-        """Native restoration: fresh RAM, all four motors, stop on write failure."""
+    def restore_motors(self, *, linear_grips=True):
+        """Replay fresh RAM for both triggers and any linear grips."""
         _, mapping = self.motor_map()
         for target, mode, params in motor_restore(mapping):
-            self.mode(target, mode, params, wait_for_ack=False)
+            if target < 0x10 or linear_grips:
+                self.mode(target, mode, params, wait_for_ack=False)
 
     def set_global(self, field, data):
         if not 0 <= field <= 255 or not 1 <= len(data) <= 26:
@@ -406,7 +404,7 @@ class Protocol:
         if not wait_for_ack:
             self.write(0x53, payload)
             return
-        status = self.ask(0x53, 1, payload)[0]
+        status = self.ask(0x53, 1, payload, timeout=0.5)[0]
         if status != 0:
             raise ProtocolError(f"motor configuration refused: status {status}")
 
@@ -464,8 +462,8 @@ def quantize(sample):
 def waveform(trigger=(), left=(), right=(), *, enabled=(False, True, True), selector=0):
     """Eight 1 kHz sample triples, exactly matching the native streaming builder.
 
-    Selector values are preserved for fixture comparisons, but the grip session
-    never enables the trigger column: its physical routing is not validated.
+    The trigger column can address left (0), right (1) or both (2).
+    The two grip columns are independent.
     """
     if selector not in range(4) or len(enabled) != 3:
         raise ValueError("invalid waveform selector/channel enables")
