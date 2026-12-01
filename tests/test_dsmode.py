@@ -212,6 +212,11 @@ def main():
                          "--motors" in argv and "--haptics" in argv))
     results.append(check("motors can be left off",
                          "--motors" not in dsmode.relay_argv(motors=False)))
+    selected = "uid:" + "ab" * 13
+    results.append(check("physical masking is opt-in and keeps the selected UUID",
+                         "--hide-physical" not in argv and
+                         dsmode.relay_argv(device=selected, hide_physical=True)[1:4] ==
+                         ["--device", selected, "--hide-physical"]))
     full = dsmode.start_argv()
     results.append(check("the app escalates rather than assuming root",
                          "pkexec" in full, str(full)))

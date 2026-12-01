@@ -13,8 +13,10 @@ uses rotary grips. The Pro streams stereo waveforms to its linear grips.
 
 Start the USB/IP relay with sudo to attach the virtual controller. It drops
 root before opening the physical pad. Add --motors to play the game's grip
-audio and --haptics to meter USB audio channels. For model-specific commands
-and Steam launch options, see the virtual DualSense sections in README.md.
+audio and --haptics to meter USB audio channels. Use --hide-physical with
+--device to hide the selected physical pad from newly launched games. See the
+virtual DualSense sections in README.md for model-specific commands and Steam
+launch options.
 
 A sleeping or disconnected pad releases its virtual inputs. On reconnect,
 Apex 5 reapplies saved trigger effects. Both Apex 6 models start with cleared
@@ -135,6 +137,8 @@ def main():
                     help="analyse the haptic stream and report peaks per channel")
     ap.add_argument("--motors", action="store_true",
                     help="drive the controller's grip motors from the haptic stream")
+    ap.add_argument("--hide-physical", action="store_true",
+                    help="hide the selected physical pad from newly launched games during emulation")
     ap.add_argument("--experimental-apex6", action="store_true",
                     help="enable Apex 6/6 Pro trigger vibration and grip rumble, with optional "
                          "haptic audio on linear or rotary grips (requires --device)")
@@ -150,6 +154,8 @@ def main():
                     help="read our own virtual pad back from evdev, to prove "
                          "input reaches the OS independently of any game")
     args = ap.parse_args()
+    if args.hide_physical and not args.device:
+        ap.error("--hide-physical requires --device")
     if args.experimental_apex6:
         if not args.device:
             ap.error("--experimental-apex6 requires --device (see flydigi-devices list)")
@@ -222,20 +228,21 @@ def main():
     server = usbip.Server(device)
 
     try:
-        with dsmode.attached(server, args, log) as (selector, publish):
-            serve_pad(args, selector, publish, server, device, haptics, haptic_q, outbox, out_reports)
+        with dsmode.attached(server, args, log) as (selector, publish, mask):
+            serve_pad(args, selector, publish, mask, server, device, haptics, haptic_q, outbox, out_reports)
     except (OSError, RuntimeError, registry.DeviceNotFound, usbip.UsbIpError) as exc:
         sys.exit(str(exc))
 
 
-def serve_pad(args, selector, publish, server, device, haptics, haptic_q, outbox, out_reports):
-    log(f"games: set {dsmode.IGNORE_DEVICES}")
+def serve_pad(args, selector, publish, mask, server, device, haptics, haptic_q, outbox, out_reports):
+    if not mask:
+        log(f"games: set {dsmode.IGNORE_DEVICES}")
     # The pad, held loosely: it may leave the bus at any point after this and
     # the relay carries on without it. Refused at startup all the same -- being
     # asked to present a DualSense with no Apex 5 in the machine is a mistake
     # worth reporting, not a disconnection worth waiting out.
     pad = relay.PadLink(want_ctrl=not args.dump, want_motion=not args.no_motion,
-                        log=log, pad=selector, identified=publish)
+                        log=log, pad=selector, identified=publish, mask=mask)
     connected, problem = pad.open()
     if not connected:
         sys.exit(problem)

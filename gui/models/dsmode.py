@@ -20,7 +20,7 @@ Starting is a `fork`+`exec` and returns at once -- the polkit dialog blocks the
 *relay*, not us -- so only stopping needs a thread, because it waits for the
 relay to put the pad's motors and triggers back.
 """
-from PySide6.QtCore import Property, QObject, QThread, QTimer, Signal, Slot
+from PySide6.QtCore import Property, QObject, QSettings, QThread, QTimer, Signal, Slot
 from PySide6.QtQml import QmlElement
 
 from flydigi import dsmode
@@ -73,6 +73,9 @@ class DsModeModel(QObject):
         super().__init__(parent)
         self.selector = selector
         self._native = native
+        self._settings = QSettings("openflydigi", "openflydigi")
+        self._hide_key = f"dualsense/{selector}/hidePhysical"
+        self._hide = self._settings.value(self._hide_key, False, type=bool) if selector else False
         self._can_start = False
         self._state = dsmode.state(self.selector)
         self._proc = None
@@ -136,6 +139,24 @@ class DsModeModel(QObject):
             self._motors = value
             self.changed.emit()
 
+    @Property(bool, notify=changed)
+    def hidePhysical(self):
+        if self.running:
+            return self._state.get("hide_physical", False)
+        return self._hide
+
+    @hidePhysical.setter
+    def hidePhysical(self, value):
+        if self.selector and not self.running and not self.busy and self._hide != bool(value):
+            self._hide = bool(value)
+            self._settings.setValue(self._hide_key, self._hide)
+            self._settings.sync()
+            self.changed.emit()
+
+    @Property(bool, notify=changed)
+    def physicalHidden(self):
+        return self._state.get("masked", False)
+
     @Property(str, notify=statsChanged)
     def detail(self):
         """The relay's own last word, shown rather than paraphrased."""
@@ -178,12 +199,7 @@ class DsModeModel(QObject):
 
     @Property(str, constant=True)
     def ignoreDevices(self):
-        """The launch option, from the backend rather than restated here.
-
-        Part of the feature, not a footnote: with DS mode on a game sees both
-        the Apex 5 and the virtual DualSense, and nothing can hide a physical
-        pad from a game that enumerates it.
-        """
+        """SDL fallback when the selected physical pad remains visible."""
         return dsmode.ignore_devices(self.native)
 
     @Property(str, constant=True)
@@ -230,7 +246,7 @@ class DsModeModel(QObject):
         self.statsChanged.emit()
         try:
             self._proc = dsmode.start(device=self.selector, native=self.native,
-                                      motors=self._motors, haptics=False)
+                                      motors=self._motors, haptics=False, hide_physical=self._hide)
         except OSError as exc:
             self._starting = False
             self._proc = None

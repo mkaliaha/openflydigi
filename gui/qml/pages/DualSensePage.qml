@@ -9,10 +9,6 @@
 // offsets -- and this one needs none: it presents a DualSense, and any
 // DS5-aware game gets it, including games Flydigi has never heard of.
 //
-// The launch option is part of the feature rather than a footnote. Nothing can
-// hide a physical pad from a game that enumerates it, so with this on a game
-// sees two pads unless it is told to ignore one.
-
 pragma ComponentBehavior: Bound
 
 import QtQuick
@@ -92,6 +88,20 @@ Kirigami.ScrollablePage {
                 enabled: !App.dsmode.busy && (App.dsmode.running || (App.dsmode.available
                          && App.dsmode.canStart && (App.dsmode.native || !App.device.thirdParty)))
                 onMoved: (wanted) => App.dsmode.setRunning(wanted)
+            }
+
+            FormCard.FormDelegateSeparator {}
+
+            ModelSwitch {
+                objectName: "dsHidePhysicalToggle"
+                text: "Hide this physical controller during emulation"
+                description: App.dsmode.running && App.dsmode.hidePhysical
+                             ? (App.dsmode.physicalHidden ? "Hidden. You can start the game."
+                                : "Waiting to hide the selected controller…")
+                             : "Start emulation before opening the game. The game can use the virtual DualSense."
+                value: App.dsmode.hidePhysical
+                enabled: App.dsmode.canStart && !App.dsmode.running && !App.dsmode.busy
+                onMoved: (wanted) => App.dsmode.hidePhysical = wanted
             }
 
             FormCard.FormDelegateSeparator {}
@@ -188,6 +198,7 @@ Kirigami.ScrollablePage {
         FormCard.FormCard {
             FormCard.FormTextDelegate {
                 objectName: "dsLaunchOption"
+                visible: !App.dsmode.hidePhysical
                 text: "Steam launch options"
                 description: App.dsmode.ignoreDevices + " %command%"
                 trailing: Controls.Button {
@@ -203,20 +214,18 @@ Kirigami.ScrollablePage {
                 }
             }
 
-            FormCard.FormDelegateSeparator {}
+            FormCard.FormDelegateSeparator { visible: !App.dsmode.hidePhysical }
 
             FormCard.FormTextDelegate {
                 objectName: "dsBothPadsNote"
+                visible: !App.dsmode.hidePhysical
                 text: "Both pads are visible to a game"
-                // Known and not fixable from here, so it is stated rather than
-                // worked around: nothing can hide a physical pad from a game
-                // that enumerates it.
                 description: "Games can see the physical pad and its virtual DualSense. "
                              + "The SDL launch option hides every physical controller with "
                              + "a listed vendor and product ID, including other matching pads."
             }
 
-            FormCard.FormDelegateSeparator {}
+            FormCard.FormDelegateSeparator { visible: !App.dsmode.hidePhysical }
 
             FormCard.FormTextDelegate {
                 objectName: "dsRestartNote"

@@ -270,7 +270,7 @@ playback on the base model remains unverified. [Game results by model](docs/find
 | Vader macros | Commands and layout are transcribed but unverified | The app displays an experimental warning on v3.2 profiles. |
 | Vader CLI backup | Raw profile backup omits the separate macro store | Use the desktop packed backup for complete v3.2 data. |
 | Trigger motors | Stored configuration exists without a UI or live test | Build and validate a Vader-only editor before calling the feature supported. |
-| DualSense enumeration | Games see both the physical pad and virtual DualSense | Use the README's Steam launch options for the physical model. Apex 5 lists `2501`. Apex 6 and Pro list `2501` and `2502`. |
+| DualSense enumeration | With an Apex 5 and a Pro masked, SDL2 listed two virtual DualSense pads and rumble reached each selected pad. | [Mask a physical pad before launching the game](README.md#masking-the-physical-pad-for-games). |
 | DualSense startup | Games usually open the controller audio stream once | Start DualSense mode before starting the game. |
 | Steam Input | It can present an Xbox controller to the game. | Disable Steam Input for titles using native DualSense feedback. |
 | Physical-pad sleep | The Apex 5 leaves the USB bus entirely | Session relays and the daemon re-resolve nodes. Short commands may report no device until a button wakes it. |

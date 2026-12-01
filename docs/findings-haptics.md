@@ -5,7 +5,7 @@
 Start one relay per physical controller before opening the game. The desktop
 uses USB/IP and starts each pad with its own virtual gamepad and USB audio
 device. The haptic-audio playback switch defaults on. The desktop leaves
-audio metering off. For terminal commands and Steam launch options, see
+audio metering off. For model-specific terminal commands, see
 [Apex 5 setup](../README.md#apex-5-virtual-dualsense) or
 [Apex 6 and Apex 6 Pro setup](../README.md#apex-6-and-apex-6-pro-virtual-dualsense).
 
@@ -15,7 +15,7 @@ audio metering off. For terminal commands and Steam launch options, see
 |---|---|---|---|
 | Transport | USB/IP for input, effects and haptic audio. The uhid fallback carries input and HID effects only. | USB/IP in XInput mode. | USB/IP in XInput mode. |
 | Adaptive triggers | Independent native force-trigger commands. Flydigi's translation handles six playable wire IDs (`01`, `02`, `06`, `21`, `25`, `26`) and Off (`05`). Some parameters map to presets specific to each side. | Eleven playable wire IDs approximated with vibration. Each trigger's travel gates its effect. Both share one waveform channel. | Same trigger renderer and channel routing as Apex 6. |
-| HID grip rumble | Sends motor levels through the Flydigi vendor interface. | Sends motor levels through evdev `FF_RUMBLE`. | Adds an 80 Hz tone on the left and a 160 Hz tone on the right, scaled by the requested levels. |
+| HID grip rumble | Sends motor levels through the Flydigi vendor interface. | Sends motor levels through evdev `FF_RUMBLE`. | Adds an 80 Hz tone on the left and a 160 Hz tone on the right. A full-strength request uses 45% peak waveform amplitude on either grip. |
 | USB grip audio (`--motors`) | Converts the two actuator channels to low/high-band rotary motor levels. | Same conversion as Apex 5, delivered through evdev. | Filters and resamples each actuator channel separately for stereo grip playback. |
 | Motion | Command 17 enables controller data and raw reports. Gyro and acceleration come from vendor report `0x04` with marker `0xef`. | Reads GPA6 `0xef` reports when the pad advertises an IMU. Reuses an existing raw stream or takeover, otherwise requests raw input only. | Same GPA6 route as Apex 6. Pitch, yaw and roll were verified on firmware `9.0.6.8`. |
 | Virtual battery | Polls every 30 seconds with motion enabled, mapping physical levels 0–5 to 0–10. | Reports a fixed full charge. | Reports a fixed full charge. |
@@ -57,8 +57,8 @@ tools/apex5-setup install-rules
 ```
 
 Both USB/IP routes need readable evdev input and a vendor interface for UUID
-verification at startup. On Apex 5, if the subsequent motor handle fails to
-open, input can continue while the relay retries. On the base Apex 6 the relay
+verification at startup. With masking off, Apex 5 input can continue if the
+motor handle fails to open while the relay retries. On the base Apex 6 the relay
 also needs a writable evdev gamepad with rumble support for grip output.
 Trigger output can continue if rotary grip output is unavailable. The Pro
 sends grip and trigger waveforms over its vendor interface.
@@ -67,14 +67,45 @@ Granting unattended permission to attach arbitrary USB devices would be a local
 security risk because a process could emulate input devices such as a keyboard.
 The game daemon therefore never enables DualSense mode automatically.
 
+### Per-pad masking
+
+For the launch sequence, Steam settings and commands for each model, see
+[Masking the physical pad for games](../README.md#masking-the-physical-pad-for-games).
+
+The desktop switch **Hide this physical controller during emulation** remembers
+its setting by UUID and defaults to off. Both relay CLIs accept `--hide-physical`
+with `--device`. The relay verifies the pad and opens its input and feedback
+handles first. A separate privileged helper then restricts new opens of that USB
+device’s input, hidraw, hiddev and USB bus nodes. It keeps references to the
+original inodes for restoration when the relay disconnects or exits, including
+loss of the relay process. Reconnection verifies the selected UUID again.
+Processes that opened the device earlier can retain access.
+
+On December 1, 2026 a wired Apex 6 Pro on firmware `9.0.6.8` exposed 11
+physical nodes. Fresh SDL2 and SDL3 clients listed only the virtual DualSense
+during masking. Inside Steam’s Flatpak, the virtual gamepad and hidraw node
+were readable and the corresponding physical nodes were inaccessible. The
+relay read back virtual input, accepted one HID rumble request and wrote 26
+active frames per grip. After stopping it, the physical gamepad appeared again
+and all 11 original modes and POSIX access ACLs matched the baseline.
+
+With an Apex 5 receiver attached alongside the Pro, hiding the Pro left the
+Apex 5 accessible. With both hidden, SDL2 listed two virtual DualSense pads.
+We sent a one-second full-strength HID rumble request to each virtual pad in
+turn. The operator felt the Pro first and the Apex 5 second, and reported
+stronger rumble on the Apex 5. The Apex 5 passes the requested levels to its
+rotary motors. The Pro used 35% peak waveform amplitude during this test.
+Stopping the Pro relay restored its 11 nodes while the Apex 5's nine nodes
+stayed masked. After both stopped, the permission modes,
+POSIX access ACLs and SDL2 device list matched the two-pad baseline.
+
 ## Game configuration
 
 Start the relay before the game and disable Steam Input for native DualSense
 support. A game that opens the audio device at launch may need a restart
-after the virtual controller is attached. The SDL launch options in the
-README hide every physical pad with a listed VID/PID. The Apex 5 instructions
-list `37d7:2501`. The Apex 6 and Pro instructions list both `37d7:2501`
-and `37d7:2502`. Each virtual DualSense has Sony's ID `054c:0ce6`.
+after the virtual controller is attached. Each virtual DualSense has Sony's ID
+`054c:0ce6`. With per-pad masking off, SDL games can filter physical controllers
+by their USB IDs. [SDL launch options by model](../README.md#sdl-launch-options-when-masking-is-off)
 
 On Apex 5, check the controller-data route if motion works but sticks and
 buttons are silent. With motion enabled, the relay requests
@@ -92,6 +123,7 @@ binding the wrong controller.
 | Option | Default | Meaning |
 |---|---:|---|
 | `--device SELECTOR` | Apex 5 route defaults to the first supported legacy pad. Required on both Apex 6 models. | Select by full UUID, UID prefix, hidraw path, MAC or nickname. Each session pins the resolved UUID. |
+| `--hide-physical` | off | Mask the selected physical controller while serving the virtual DualSense. Requires `--device`. |
 | `--experimental-apex6` | off | Select the USB/IP route for an Apex 6 or Apex 6 Pro. |
 | `--dump` | off | Apex 5 only. Decode output effects without driving the physical pad. |
 | `--quiet` | off | Suppress per-effect output on the Apex 5 route. Both Apex 6 models already log periodic totals. |
@@ -107,7 +139,7 @@ binding the wrong controller.
 | `--verify` | off | Count looped-back virtual input events. |
 | `--stay-root` | off | Keep root after attach; debugging only. |
 
-The Apex 5 uhid relay accepts `--device`, `--dump`, `--quiet`,
+The Apex 5 uhid relay accepts `--device`, `--hide-physical`, `--dump`, `--quiet`,
 `--no-motion`, `--gyro-scale`, and `--accel-scale`.
 
 ## Haptic audio conversion

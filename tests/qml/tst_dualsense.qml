@@ -91,8 +91,7 @@ TestCase {
     }
 
     function test_the_launch_option_is_shown_and_copyable() {
-        // Part of the feature, not a footnote: nothing can hide the physical
-        // pad from a game that enumerates it, so a game sees two pads.
+        // The SDL fallback remains available when physical masking is off.
         let row = findChild(page, "dsLaunchOption");
         verify(row, "no launch-option row");
         // Both spellings. SDL3 renamed the hint, and a launch option carrying
@@ -128,6 +127,13 @@ TestCase {
         let row = findChild(page, "dsSteamInputNote");
         verify(row, "nothing says Steam Input has to be off");
         verify(row.description.indexOf("Xbox") >= 0, row.description);
+    }
+
+    function test_mask_switch_and_launch_options_follow_the_selected_pad() {
+        let mask = findChild(page, "dsHidePhysicalToggle");
+        compare(mask.enabled, App.dsmode.canStart && !App.dsmode.running && !App.dsmode.busy);
+        compare(mask.checked, App.dsmode.hidePhysical);
+        compare(findChild(page, "dsLaunchOption").visible, !App.dsmode.hidePhysical);
     }
 
     function test_the_haptic_switch_is_locked_while_the_relay_runs() {

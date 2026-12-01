@@ -834,7 +834,7 @@ codes, up from 80 in the first run.
 
 On the Pro, the relay filters and resamples the game's
 stereo haptic channels for the linear grips. It adds HID rumble as 80 Hz
-left and 160 Hz right tones at up to 0.35 amplitude per side, clipping at the
+left and 160 Hz right tones at up to 45% peak amplitude per side, clipping at the
 encoder. The Pro's audio tuning control is `--gain`.
 
 On November 30, 2026, the USB audio callback on a physical Pro received four

@@ -28,6 +28,7 @@ MAX_LATENCY = 0.040
 MAX_BYTES = int(PCM_RATE * MAX_LATENCY) * PCM_WIDTH
 NEUTRAL_GRIP = bytes([128]) * waveform.SAMPLES
 MOTION_TIMEOUT = 0.100
+HID_RUMBLE_PEAK = 0.45  # fraction of full-scale linear grip waveform
 
 # Encode physical rates and gravity in the calibration advertised on USB.
 # Feature 05 contains the gyro biases, +/- rotation references, reference
@@ -243,9 +244,10 @@ class DualSenseSession(waveform.GripSession):
     def _linear_samples(self, left, right, now):
         mixed = []
         for values, level, hz in zip((left, right), self.rumble, (80, 160)):
+            amplitude = HID_RUMBLE_PEAK * level / 255
             mixed.append([
                 (values[i] if i < len(values) else 0.0)
-                + 0.35 * level / 255 * math.sin(2 * math.pi * hz * (now + i / waveform.RATE))
+                + amplitude * math.sin(2 * math.pi * hz * (now + i / waveform.RATE))
                 for i in range(waveform.SAMPLES)
             ])
         return mixed
@@ -315,6 +317,7 @@ class Feedback:
         if not math.isfinite(gain) or not 0 <= gain <= 4:
             raise ValueError("Apex 6 audio gain must be finite and between 0 and 4")
         self.rotary_options = dict(gain=gain, crossover=crossover, gate=gate, curve=curve)
+        self.mask = None
         self.uid, self.audio, self.gain = uid, audio, gain
         self.motion = motion
         self.clock, self.open_pad = clock, open_pad or _open_feedback_pad
@@ -442,6 +445,8 @@ class Feedback:
         finally:
             if ctrl is not None:
                 ctrl.close()
+            if self.mask:
+                self.mask.restore()
 
     def step(self):
         with self.lock:
@@ -462,6 +467,8 @@ class Feedback:
                     gain=self.gain, clock=self.clock, max_latency=MAX_LATENCY)
                 session.start()
                 self.session = session
+                if self.mask:
+                    self.mask.hide(self.ctrl.fd)
                 self.session_epoch = epoch
                 with self.lock:
                     self._clear()
@@ -513,6 +520,10 @@ class Feedback:
 
     def _run(self):
         try:
+            if self.mask:
+                self.step()
+                if self.session is None:
+                    raise RuntimeError(f"Could not open feedback for physical masking: {self._problem}")
             while not self.stop_event.is_set():
                 self.step()
                 self.stop_event.wait(0.002)
@@ -558,7 +569,8 @@ def run(args, log, diagnostics=None):
 
     device = DualSense(on_output=feedback.on_output, on_haptics=on_haptics)
     server = usbip.Server(device)
-    with dsmode.attached(server, args, log, native=True) as (selector, publish):
+    with dsmode.attached(server, args, log, native=True) as (selector, publish, mask):
+        feedback.mask = mask
         _serve(args, log, diagnostics, feedback, device, server,
                InputLink(selector, motion=not args.no_motion, log=log, identified=publish),
                meter_lock, meter_blocks)
@@ -578,7 +590,8 @@ def _serve(args, log, diagnostics, feedback, device, server, pad, meter_lock, me
         log(f"experimental Apex 6 input: {pad.name} ({pad.reader.path}); UUID {pad.uid}")
         log(f"grip audio {'enabled' if args.motors else 'disabled (use --motors)'}; "
             "HID rumble and trigger vibration follow the pad's capabilities")
-        log("games: set " + dsmode.ignore_devices(native=True))
+        if not feedback.mask:
+            log("games: set " + dsmode.ignore_devices(native=True))
         if args.verify:
             time.sleep(1.5)
             path, _ = device.gamepad_node()

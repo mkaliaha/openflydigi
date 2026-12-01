@@ -20,9 +20,11 @@ tree.
     tools/flydigi-ds5              # run
     tools/flydigi-ds5 --dump       # decode effects, do not drive the pad
 
-Tell games to ignore the physical pad so they bind to the virtual one. Both
-spellings, because SDL3 renamed the hint and a game ignores the name it does
-not know:
+To hide the selected physical controller while the relay runs, use
+    sudo tools/flydigi-ds5 --device uid:YOUR_UUID --hide-physical
+
+With masking off, SDL games can filter every controller with the Apex 5 USB ID
+using these launch options.
     SDL_GAMECONTROLLER_IGNORE_DEVICES=0x37d7/0x2501 SDL_JOYSTICK_IGNORE_DEVICES=0x37d7/0x2501 %command%
 """
 import argparse
@@ -34,7 +36,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from flydigi import (ds5, ds5_session, ds5_usb, dsmode, effects, motion, registry, relay,  # noqa: E402
+from flydigi import (ds5, ds5_session, ds5_usb, dsmode, effects, motion, pad_mask, registry, relay,  # noqa: E402
                      uhid)
 from flydigi.ds5_usbip import feature_reports  # noqa: E402
 
@@ -59,7 +61,11 @@ def main():
                     help=f"scale factor applied to accelerometer values "
                          f"(default {motion.ACCEL_SCALE:.3f}, derived from the "
                          f"DualSense calibration we advertise)")
+    ap.add_argument("--hide-physical", action="store_true",
+                    help="hide this physical pad during emulation (requires sudo and --device)")
     args = ap.parse_args()
+    if args.hide_physical and not args.device:
+        ap.error("--hide-physical requires --device")
 
     # Turn SIGTERM into the same clean shutdown as Ctrl-C. Without this, being
     # killed leaves the controller streaming raw data and any trigger effect
@@ -71,19 +77,28 @@ def main():
     signal.signal(signal.SIGHUP, _terminate)
 
     try:
-        selector = ds5_session.target(args.device)
-        with ds5_session.claim(selector, usb=False):
-            serve_pad(args, selector)
+        with pad_mask.mask_session(args.hide_physical, log) as mask:
+            if mask:
+                dsmode.drop_privileges()
+            selector = ds5_session.target(args.device)
+            with ds5_session.claim(selector, usb=False, hide_physical=args.hide_physical) as publish:
+                if mask:
+                    mask.changed = publish
+                try:
+                    serve_pad(args, selector, mask)
+                finally:
+                    if mask:
+                        mask.restore()
     except (OSError, RuntimeError, registry.DeviceNotFound) as exc:
         sys.exit(str(exc))
 
 
-def serve_pad(args, selector):
+def serve_pad(args, selector, mask=None):
     # The pad, held loosely: it leaves the USB bus every time it falls asleep,
     # and the virtual DualSense must not leave with it. See
     # `flydigi.relay.PadLink`.
     pad = relay.PadLink(want_ctrl=not args.dump, want_motion=not args.no_motion,
-                        log=log, pad=selector)
+                        log=log, pad=selector, mask=mask)
     connected, problem = pad.open()
     if not connected:
         sys.exit(problem)
@@ -111,7 +126,8 @@ def serve_pad(args, selector):
         feature_reports={rid: bytes([rid]) + body
                          for rid, body in feature_reports(selector).items()})
     log("virtual DualSense created")
-    log(f"games: set {dsmode.IGNORE_DEVICES}")
+    if not mask:
+        log(f"games: set {dsmode.IGNORE_DEVICES}")
 
     state = ds5.InputState()
     applied = {}

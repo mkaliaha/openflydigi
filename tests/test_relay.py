@@ -15,6 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import json                                        # noqa: E402
 import tempfile                                     # noqa: E402
+from unittest.mock import Mock                      # noqa: E402
 
 from flydigi import ds5, evdev, mock, relay  # noqa: E402
 
@@ -258,6 +259,29 @@ def link_tests(results):
                          link.poll() is True and link.ctrl is not None))
     results.append(check("...and counts as a new generation",
                          link.generation > generation))
+
+    bus = FakeBus()
+    bus.ctrl_present = False
+    mask = Mock()
+    link = FakeLink(bus, want_motion=False, mask=mask)
+    connected, _ = link.open()
+    results.append(check("masking waits for both physical handles",
+                         not connected and not link.connected and not mask.hide.called))
+    bus.ctrl_present = True
+    link.poll()
+    results.append(check("the mask receives the open gamepad descriptor",
+                         mask.hide.call_args.args == (link.reader.fileno(),)))
+    mask.reset_mock()
+    bus.present = False
+    bus.tick(relay.PadLink.CHECK_INTERVAL + .01)
+    link.poll()
+    results.append(check("a disconnected pad releases its mask",
+                         not link.connected and mask.restore.call_count == 1))
+    bus.present = True
+    bus.tick(relay.PadLink.RETRY_INTERVAL + .01)
+    link.poll()
+    results.append(check("a returning pad is masked again", link.connected and mask.hide.called))
+    link.close(restore=False)
 
     # Motion is re-enabled by the reopen, not left to the caller to remember.
     bus = FakeBus()

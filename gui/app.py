@@ -404,8 +404,7 @@ class App(QObject):
             model.failed.connect(lambda message: self._setup_failed(
                 f"{selector}: {message}" if model is not self._dsmode else message))
             model.note.connect(self._status)
-            if native:
-                model.sessionChanged.connect(self._devices.refresh)
+            model.sessionChanged.connect(self._devices.refresh)
             self._dsmodels[key] = model
         return self._dsmodels[key]
 

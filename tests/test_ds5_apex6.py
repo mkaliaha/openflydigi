@@ -138,7 +138,7 @@ class FeedbackTests(unittest.TestCase):
         self.feedback.step()
         self.assertEqual(samples(self.pad, 0), bytes([128] * 8))
         self.assertEqual(samples(self.pad, 1), bytes(
-            gpa6.quantize(r + .35 * math.sin(2 * math.pi * 160 * i / 1000))
+            gpa6.quantize(r + .45 * math.sin(2 * math.pi * 160 * i / 1000))
             for i, (_, r) in enumerate(expected)))
         self.clock.now += .008
         self.feedback.step()  # audio underrun does not cancel HID rumble
@@ -337,7 +337,7 @@ class FeedbackTests(unittest.TestCase):
         self.assertNotEqual(trigger_samples(self.pad), NEUTRAL)
         self.assertEqual(samples(self.pad, 1), bytes(gpa6.quantize(r) for _, r in expected_pcm))
         self.assertEqual(samples(self.pad, 0), bytes(gpa6.quantize(
-            l + .35 * 64 / 255 * math.sin(2 * math.pi * 80 * i / waveform.RATE))
+            l + .45 * 64 / 255 * math.sin(2 * math.pi * 80 * i / waveform.RATE))
             for i, (l, _) in enumerate(expected_pcm)))
 
     def test_grip_only_pad_ignores_trigger_output(self):
@@ -853,10 +853,12 @@ class WiringTests(unittest.TestCase):
                 self.assertIsNone(link.read_motion())
                 link.close(restore=False)
 
-    def test_worker_owns_claim_and_cleanup(self):
+    def test_masked_worker_owns_claim_and_cleanup(self):
         pad = FakeApex6()
+        pad.fd = 42
         original = pad.runtime.copy()
         feedback = bridge.Feedback(pad.uid, open_pad=lambda _: pad)
+        mask = feedback.mask = Mock()
         feedback.set_connected(True)
         try:
             feedback.start()
@@ -871,6 +873,8 @@ class WiringTests(unittest.TestCase):
         finally:
             feedback.close()
         self.assertIsNone(feedback.failed)
+        mask.hide.assert_called_once_with(42)
+        mask.restore.assert_called_once_with()
         self.assertIsNone(pad._grip_session)
         self.assertEqual(pad.runtime, original)
 

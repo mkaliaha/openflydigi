@@ -273,7 +273,7 @@ class PadLink:
     CHECK_INTERVAL = 2.0
 
     def __init__(self, want_ctrl=True, want_motion=True, log=None,
-                 clock=time.monotonic, pad=None, identified=None):
+                 clock=time.monotonic, pad=None, identified=None, mask=None):
         self.want_ctrl = want_ctrl
         self.want_motion = want_motion
         # Which pad, on a desk with more than one. A selector -- see
@@ -286,6 +286,7 @@ class PadLink:
         # chose the vendor node by uid and the input node by name would read
         # one pad's sticks while writing the other pad's triggers. What links
         # them is the USB device they both hang off.
+        self.mask = mask
         self.identified = identified
         self.entry = None
         self.pad = pad
@@ -382,6 +383,11 @@ class PadLink:
                         # thread would mean two threads racing to be the first
                         # to talk to a pad that has just woken.
                         self.motion_on = motion.enable(self.ctrl)
+            if self.mask:
+                if self.want_ctrl and self.ctrl is None:
+                    self._close_nodes()
+                    return False, problem
+                self.mask.hide(self.reader.fileno())
             return True, problem
 
     def _resolve(self):
@@ -565,6 +571,8 @@ class PadLink:
             return True
 
     def _close_nodes(self):
+        if self.mask:
+            self.mask.restore()
         for handle in (self.reader, self.ctrl):
             if handle is not None:
                 try:

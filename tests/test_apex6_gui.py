@@ -139,7 +139,7 @@ class PickerStartupTests(MockBusTests):
             self.launch()
             self.assertTrue(self.app.dsmode.canStart)
             self.app.dsmode.setRunning(True)
-            start.assert_called_once_with(device="uid:" + pad.uid, native=True, motors=True, haptics=False)
+            start.assert_called_once_with(device="uid:" + pad.uid, native=True, motors=True, haptics=False, hide_physical=False)
 
     def test_per_pad_relay_survives_selection_and_owns_only_its_pad(self):
         self.configure(("k6", "k5"), (True, True))
@@ -150,21 +150,28 @@ class PickerStartupTests(MockBusTests):
             self.launch()
             first = self.app.dsmode
             first.motors = False
+            first.hidePhysical = True
+            self.addCleanup(first._settings.remove, first._hide_key)
+            self.assertTrue(type(first)(selector=a, native=True).hidePhysical)
             first.setRunning(True)
-            start.assert_called_once_with(device=a, native=True, motors=False, haptics=False)
+            start.assert_called_once_with(device=a, native=True, motors=False,
+                                         haptics=False, hide_physical=True)
             self.assertTrue(first.busy)
             self.select(1, legacy)
             second = self.app.dsmode
             self.assertFalse(second.busy)
             self.assertTrue(second.motors)
             second.setRunning(True)
-            start.assert_called_with(device=b, native=False, motors=True, haptics=False)
-            with ds5_session.claim(a, native=True), ds5_session.claim(b, motors=True):
+            start.assert_called_with(device=b, native=False, motors=True, haptics=False, hide_physical=False)
+            with ds5_session.claim(a, native=True, hide_physical=True) as publish, ds5_session.claim(b, motors=True):
+                publish(masked=True)
                 self.app.devices.refresh()
                 self.app.devices.select(0)
                 first.refresh()
                 self.assertIs(self.app.dsmode, first)
                 self.assertTrue(first.running)
+                self.assertTrue(first.physicalHidden)
+                self.assertFalse(second.hidePhysical)
                 until(lambda: self.app.thread.worker._selector == "")
                 self.assertFalse(self.app.padReady)
                 with patch.object(dsmode, "stop_pad", return_value=True) as stop:

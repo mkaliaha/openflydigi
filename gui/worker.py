@@ -227,7 +227,7 @@ class DeviceWorker(QObject):
                 info = session.get("pad", {})
                 match = next((e for e in entries if registry.key(e) == key), None)
                 if match is not None:
-                    if session["native"]:
+                    if session["native"] or session.get("hide_physical"):
                         match["relay_only"] = True
                     continue
                 # An exclusive grip session can leave only an unidentified

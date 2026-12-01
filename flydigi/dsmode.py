@@ -15,13 +15,11 @@ needs none: it presents a DualSense, and any DS5-aware game gets it, including
 games Flydigi has never heard of. Each physical pad has its own control,
 and `flydigi/prefs.py` no longer offers "ps5" as a per-game choice.
 
-**Privilege.** Attaching to vhci is a privileged sysfs write, and it is the only
-privileged thing here. The relay is started through pkexec, does the attach as
-root, and then drops back to the invoking user before it opens the pad or serves
-a single URB -- so what runs for the length of a play session is an ordinary
-user process. Stopping is therefore a plain SIGTERM from the session that
-started it, and the port comes back on its own: vhci resets a port to
-VDEV_ST_NULL when its socket closes.
+**Privilege.** The relay starts through pkexec and attaches to vhci as root.
+When physical masking is requested, a separate helper retains the privileges
+to restrict and restore the selected device nodes. The relay drops back to the
+invoking user before opening the pad or serving USB requests. The session can
+stop it with SIGTERM. Closing the socket returns the vhci port to VDEV_ST_NULL.
 
 That is also why there is no unit and no standing polkit rule. An unattended
 attach would mean granting the desktop session permanent permission to emulate
@@ -38,7 +36,7 @@ import signal
 import subprocess
 import time
 
-from . import ds5_session, setup, usbip
+from . import ds5_session, pad_mask, setup, usbip
 from .ds5_usbip import feature_reports
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -122,20 +120,28 @@ def attached(server, args, log, *, native=False):
     port = server.attach(serve=False)
     try:
         log(f"virtual DualSense attached on vhci port {port}")
-        if not args.stay_root:
-            drop_privileges()
-        selector = ds5_session.target(args.device)
-        with ds5_session.claim(selector, native=native, motors=args.motors,
-                               logged=args.desktop_log) as publish:
-            server.device.features = feature_reports(selector)
-            server.start()
-            yield selector, publish
+        hide = getattr(args, 'hide_physical', False)
+        with pad_mask.mask_session(hide, log) as mask:
+            if not args.stay_root:
+                drop_privileges()
+            selector = ds5_session.target(args.device)
+            with ds5_session.claim(selector, native=native, motors=args.motors,
+                                   logged=args.desktop_log, hide_physical=hide) as publish:
+                if mask:
+                    mask.changed = publish
+                server.device.features = feature_reports(selector)
+                server.start()
+                try:
+                    yield selector, publish, mask
+                finally:
+                    if mask:
+                        mask.restore()
     finally:
         server.detach()
 
 
 def relay_argv(haptics=True, motors=True, quiet=True, extra=(), device=None,
-               native=False):
+               native=False, hide_physical=False):
     """The relay's own command line, without the escalation in front of it."""
     argv = [RELAY]
     if device is not None:
@@ -146,6 +152,10 @@ def relay_argv(haptics=True, motors=True, quiet=True, extra=(), device=None,
         if not device:
             raise ValueError("The experimental Apex 6 relay needs a selected controller")
         argv.append("--experimental-apex6")
+    if hide_physical:
+        if not device:
+            raise ValueError("Physical masking needs a selected controller")
+        argv.append("--hide-physical")
     if haptics:
         argv.append("--haptics")
     if motors:
@@ -399,6 +409,8 @@ def state(device=None):
         if pids:
             details["motors"] = session["motors"]
             details["logged"] = session["logged"]
+            details["hide_physical"] = session.get("hide_physical", False)
+            details["masked"] = session.get("masked", False)
     return {
         **details,
         "available": usbip.module_available(),

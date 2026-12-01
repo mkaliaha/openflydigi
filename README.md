@@ -59,6 +59,7 @@ acted on. The setup command also removes the obsolete
 | Memory-monitor game route | `kernel.yama.ptrace_scope = 0` and execution on the host, not inside a container |
 | Apex 5 virtual DualSense over uhid | Writable `/dev/uhid` |
 | Virtual DualSense with USB audio/haptics | The `vhci-hcd` kernel module and one authentication to attach the virtual USB device |
+| Hide a physical pad during DualSense emulation | OpenFlydigi's bundled helper, started by the relay with desktop authentication or `sudo`. Works without InputPlumber. |
 | Standalone haptic-audio bridge | `parec` and `pactl` from pulseaudio-utils |
 
 Disable Steam Input for games that should use the virtual DualSense directly.
@@ -271,31 +272,52 @@ newer packet layout.
 Memory-monitor pointer chains are game-build-specific. Probe after a game
 update before allowing the route to write effects.
 
+### Masking the physical pad for games
+
+Enable masking when you want a game to see a single DualSense for each Apex
+you emulate. The setting defaults to off and is remembered per controller UUID.
+
+1. Select the physical pad in **Devices** and open **DualSense**. Use XInput
+   mode on the Apex 6 and Apex 6 Pro.
+2. With emulation stopped, enable **Hide this physical controller during
+   emulation**. Turn on **Present as a DualSense** (labelled **experimental**
+   on Apex 6 models) and authenticate when prompted.
+3. Wait for **Hidden. You can start the game.** For a Steam game with native
+   DualSense support, disable Steam Input for that title. Remove
+   `SDL_GAMECONTROLLER_IGNORE_DEVICES` and `SDL_JOYSTICK_IGNORE_DEVICES`
+   from its launch options if you added them for the Apex. Preserve any
+   unrelated launch options. Repeat the pad setup now for a second player
+   using DualSense emulation.
+4. Launch the game, or restart it if it was already open. Masking applies
+   when a process opens the controller.
+
+Other physical controllers stay available. Each virtual DualSense created
+from the app gets its own inputs, feedback and USB audio device. Closing the app
+window leaves emulation running. To restore access to one physical pad,
+select it and turn off **Present as a DualSense**.
+
+For terminal use, get the pad's `uid:…` selector from
+`tools/flydigi-devices list` and use the masked command for its model below.
+Wait for `Physical controller masked for new opens` before launching the
+game. On the Apex 5 uhid route, also wait for `virtual DualSense created`.
+Ctrl-C stops that relay and restores the pad.
+
 ### Apex 5 virtual DualSense
 
-Select a controller in **Devices**, open **DualSense**, and enable emulation.
-Repeat for a second controller to expose two independent USB DualSense gamepads
-and two audio devices. Each switch, feedback stream and log belongs to one pad's
-UUID. Closing the window leaves the relays running. To remove one virtual pad,
-select its controller and turn its switch off. For an Apex 6 or Apex 6 Pro,
-use the [Apex 6 launch instructions](#apex-6-and-apex-6-pro-virtual-dualsense).
-
-For a manual launch, use the UUID from `tools/flydigi-devices list`:
+For input, triggers, rumble and game haptic audio, use USB/IP. The uhid
+alternative carries input and HID effects. To start either relay with
+masking enabled, substitute the selected controller's UUID.
 
 ~~~bash
 # USB/IP + vhci-hcd, including haptic audio
-sudo tools/flydigi-ds5-usbip --motors --device uid:YOUR_UUID
+sudo tools/flydigi-ds5-usbip --device uid:YOUR_UUID --hide-physical --motors
 
 # uhid input/effects only, without haptic audio
-tools/flydigi-ds5 --device uid:YOUR_UUID
+sudo tools/flydigi-ds5 --device uid:YOUR_UUID --hide-physical
 ~~~
 
-Start the relay before the game and disable Steam Input for the title. These
-Steam launch options hide all physical controllers with the Apex 5 USB ID from SDL.
-
-~~~bash
-SDL_GAMECONTROLLER_IGNORE_DEVICES=0x37d7/0x2501 SDL_JOYSTICK_IGNORE_DEVICES=0x37d7/0x2501 %command%
-~~~
+Omit `--hide-physical` to keep the physical pad visible. In that case the
+uhid relay can run as your usual user with write access to `/dev/uhid`.
 
 The Apex 5 translates DualSense effects into native force-trigger commands.
 On USB/IP, `--motors` converts haptic audio to low- and high-frequency levels
@@ -314,17 +336,12 @@ enabling **Present as a DualSense (experimental)**. For a terminal launch with
 those playback settings, use the UUID from `tools/flydigi-devices list`.
 
 ~~~bash
-sudo tools/flydigi-ds5-usbip --experimental-apex6 --device uid:YOUR_UUID --motors
+sudo tools/flydigi-ds5-usbip --experimental-apex6 --device uid:YOUR_UUID --hide-physical --motors
 ~~~
 
-Both Apex 6 models use USB/IP. Start the relay before the game, disable
-Steam Input for the title, and set these Steam launch options. The SDL
-filter covers all physical pads matching either listed ID, including an
-Apex 5 on the same system.
-
-~~~text
-SDL_GAMECONTROLLER_IGNORE_DEVICES=0x37d7/0x2501,0x37d7/0x2502 SDL_JOYSTICK_IGNORE_DEVICES=0x37d7/0x2501,0x37d7/0x2502 %command%
-~~~
+Both Apex 6 models use USB/IP. The command above enables per-pad masking.
+Omit `--hide-physical` to keep the physical pad visible.
+See [Masking the physical pad for games](#masking-the-physical-pad-for-games) for the desktop and Steam settings.
 
 Both models approximate **11 DualSense trigger effect types** with vibration
 gated by physical trigger travel. For example, a resistance zone produces a
@@ -340,6 +357,24 @@ Gyro and accelerometer input are enabled by default when the pad reports an
 IMU. Use `--no-motion` to disable them. On reconnect, both Apex 6 models
 release old effects and wait for fresh game output. Stop emulation before
 editing the selected pad's settings. [Playback and diagnostics](docs/findings-haptics.md) · [Game results by model](docs/findings-games.md#dualsense-mode)
+
+### SDL launch options when masking is off
+
+To filter physical pads for just one SDL game, use the matching Steam launch
+option below. SDL filters by USB vendor and product ID, so every pad with a
+listed ID is hidden from that game, including a second player's matching pad.
+
+Apex 5 (`37d7:2501`)
+
+~~~text
+SDL_GAMECONTROLLER_IGNORE_DEVICES=0x37d7/0x2501 SDL_JOYSTICK_IGNORE_DEVICES=0x37d7/0x2501 %command%
+~~~
+
+Apex 6 and Apex 6 Pro (`37d7:2501` and `37d7:2502`, also matches Apex 5)
+
+~~~text
+SDL_GAMECONTROLLER_IGNORE_DEVICES=0x37d7/0x2501,0x37d7/0x2502 SDL_JOYSTICK_IGNORE_DEVICES=0x37d7/0x2501,0x37d7/0x2502 %command%
+~~~
 
 ### Apex 5 display
 
