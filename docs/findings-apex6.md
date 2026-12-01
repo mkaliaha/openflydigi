@@ -10,8 +10,8 @@ trigger feedback, scenes and lighting. Backup/library and screen uploads are
 CLI-only. [Desktop editor coverage](../gui/README.md#apex-6-routing)
 Left/right/stereo grip output stopped correctly, but mode-1 restoration was
 refused. Ordinary game rumble still worked afterward. On this Pro the USB/IP relay
-delivered grip audio, trigger waveforms and gyro in-game. Physical playback
-on the base Apex 6 and game-driven HID grip rumble on the Pro remain open.
+delivered grip audio, HID grip rumble, trigger waveforms and gyro in-game.
+Physical playback on the base Apex 6 remains open.
 [Game results by model](findings-games.md#dualsense-mode)
 
 The experimental USB DualSense relay renders effects into the trigger

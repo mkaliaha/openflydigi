@@ -228,10 +228,15 @@ options for [Apex 5](../README.md#apex-5-virtual-dualsense) and
 | Apex 5 | Death Stranding 2, Flydigi vibration bind | The pad used game rumble to drive its adaptive triggers through command 82. |
 | Apex 6 Pro, firmware `9.0.6.8` | Deathloop, virtual USB DualSense | The operator felt grip audio. The game sent feedback, weapon and vibration trigger blocks. The Pro received right-trigger waveform packets, and every recorded physical R2 release reached the virtual pad. The operator reported occasional double shots. |
 | Apex 6 Pro, firmware `9.0.6.8` | Death Stranding 2, virtual USB DualSense | The operator felt vibration. Both USB actuator channels carried audio. The relay wrote 945 left and 968 right grip frames with signal during the observation. The active HID grip-rumble count stayed at zero. |
+| Apex 6 Pro, firmware `9.0.6.8` | Forza Horizon 6 (build `26910878`), Steam Input through the virtual USB DualSense | The operator felt grip rumble. The relay counted 354 nonzero HID rumble reports and wrote 3,145 left and 2,043 right grip frames with signal. Grip audio playback was disabled. USB audio transfers and trigger effect reports both stayed at zero. |
+
+On December 1, 2026, a separate control test sent one one-second rumble pulse
+to each side of the virtual Sony gamepad, left first. The operator felt vibration.
+The relay counted two nonzero HID requests and 110 grip frames with signal per side.
+The Forza run started with fresh counters.
 
 The base Apex 6 rotary-grip path has automated coverage and still needs a
-physical game test. Game-driven HID grip rumble on the Pro also awaits
-verification. [Deathloop trigger capture](findings-apex6.md#deathloop-trigger-waveform-capture) · [Reading the relay counters](findings-haptics.md#reconnection-behavior-and-status-counters)
+physical game test. [Deathloop trigger capture](findings-apex6.md#deathloop-trigger-waveform-capture) · [Reading the relay counters](findings-haptics.md#reconnection-behavior-and-status-counters)
 
 ## Integration status
 

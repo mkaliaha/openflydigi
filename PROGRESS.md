@@ -256,8 +256,8 @@ DualSense emulation is enabled per physical controller. Apex 5 supports USB/IP
 and a HID-only uhid fallback. The base Apex 6 and Apex 6 Pro support USB/IP.
 On Pro firmware `9.0.6.8`, hardware checks covered left/right trigger routing,
 in-game trigger waveforms, stereo grip audio, all three gyro axes and in-game
-gyro. Game-driven HID grip rumble on the Pro and physical playback on the base
-model remain unverified. [Game results by model](docs/findings-games.md#dualsense-mode) · [Apex 6 hardware findings](docs/findings-apex6.md#implemented-usb-dualsense-integration)
+gyro. Forza Horizon 6 verified HID grip rumble through Steam Input. Physical
+playback on the base model remains unverified. [Game results by model](docs/findings-games.md#dualsense-mode) · [Apex 6 hardware findings](docs/findings-apex6.md#implemented-usb-dualsense-integration)
 
 ## Known limitations
 
