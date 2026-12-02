@@ -1362,7 +1362,10 @@ def test_restoring_one_profile_writes_the_factory_bytes_instead():
     mapping.write_config(pad, 1, config, old=None)
     check("the edit landed first", mapping.read_config(pad, 1).title == "Racing")
 
-    restored, saved = mapping.reset_config(pad, 1)
+    with patch.object(pad, "send", wraps=pad.send) as send:
+        restored, saved = mapping.reset_config(pad, 1)
+    check("Apex 5 keeps its separate lighting", lighting.CMD_WRITE_START not in
+          [call.args[0][3] for call in send.call_args_list])
     check("it is saved to flash", saved is True)
     check("the restored profile carries the factory title",
           restored.title == mapping.MappingConfig(
@@ -1447,6 +1450,58 @@ def test_a_restore_writes_this_model_s_profile_and_not_the_other_s():
 
     check("and the firmware's own reset still works on it",
           mapping.reset_all_configs(vader) is True)
+
+
+def test_factory_lighting_follows_the_vader_edition_and_slot():
+    for sku in (130, 144, 145):
+        pad = FakePad(device_type=sku)
+        for slot in range(4):
+            pad.macro_blobs[slot][-1] = 0  # force one changed macro packet
+            before = [bytes(lighting.read_config(pad, i).blob) for i in range(4)]
+            with patch.object(pad, "send", wraps=pad.send) as send:
+                _, saved = mapping.reset_config(pad, slot)
+            commands = [call.args[0][3] for call in send.call_args_list]
+            actual = lighting.read_config(pad, slot)
+            expected = factory_config.lighting_for_slot(sku, slot)
+            check(f"SKU {sku} slot {slot} saved once", saved and commands.count(mapping.CMD_SAVE) == 1)
+            check("other slots keep their lighting", all(
+                lighting.read_config(pad, i).blob == before[i] for i in range(4) if i != slot))
+            if slot == 2:
+                check("missing factory preset preserves the lights", expected is None
+                      and actual.blob == before[slot] and lighting.CMD_WRITE_START not in commands)
+                continue
+            check("complete factory RGB reached this slot", actual.blob == expected
+                  and actual.frames == actual.led_count == 10)
+            check("RGB follows mapping and precedes macros and save",
+                  commands.index(mapping.CMD_WRITE_PACK) < commands.index(lighting.CMD_WRITE_START)
+                  < commands.index(lighting.CMD_WRITE_PACK) < commands.index(mapping.CMD_WRITE_MACROS_START)
+                  < commands.index(mapping.CMD_SAVE))
+            if slot < 2:
+                color = (255, 30, 0) if sku == 144 and slot == 0 else (255, 54, 60)
+                check("factory first frame matches this edition", actual.led(0, 0) == color
+                      and actual.brightness == 100)
+            else:
+                check("fourth slot restores the factory animation", actual.brightness == 20
+                      and actual.loop == (0, 9))
+
+
+def test_an_interrupted_factory_rgb_write_never_commits():
+    pad = FakePad(device_type=130)
+    pad.macro_blobs[1][-1] = 0
+    with patch.object(pad, "_write_pack_led", return_value=[]), patch.object(pad, "send", wraps=pad.send) as send:
+        try:
+            mapping.reset_config(pad, 1)
+        except mapping.ProtocolError:
+            pass
+        else:
+            raise AssertionError("RGB write without its acknowledgement succeeded")
+    commands = [call.args[0][3] for call in send.call_args_list]
+    check("RGB failure stops the restore before macros and flash",
+          lighting.CMD_WRITE_PACK in commands and mapping.CMD_WRITE_MACROS_START not in commands
+          and mapping.CMD_SAVE not in commands)
+    _, saved = mapping.reset_config(pad, 1)
+    check("retry finishes the interrupted slot", saved
+          and lighting.read_config(pad, 1).blob == factory_config.lighting_for_slot(130, 1))
 
 
 def test_a_model_with_no_factory_profile_is_refused_the_per_slot_restore():
@@ -2098,6 +2153,8 @@ def main():
                  test_the_factory_blob_is_one_blob_and_a_digit,
                  test_the_force_trigger_family_is_gated_on_the_hardware,
                  test_a_restore_writes_this_model_s_profile_and_not_the_other_s,
+                 test_factory_lighting_follows_the_vader_edition_and_slot,
+                 test_an_interrupted_factory_rgb_write_never_commits,
                  test_a_model_with_no_factory_profile_is_refused_the_per_slot_restore,
                  test_a_switch_save_is_aimed_at_the_second_bank,
                  test_a_switch_save_commits_the_running_profile_under_a_new_tag,

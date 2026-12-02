@@ -280,6 +280,7 @@ class Controller:
     # consulted. `flydigi/charger.py:Dock` is the one subclass.
     FAMILY = FAMILY_PAD
     dialect = "legacy"
+    unnumbered_legacy = False
 
     def __new__(cls, path=None):
         """Resolve which device this is, and hand back a fake for a fake one.
@@ -316,8 +317,15 @@ class Controller:
         ids = hid_ids(node)
         if ids and ids[0] == VID and ids[1] in gpa6.PRODUCT_IDS:
             with open(f"/sys/class/hidraw/{node}/device/report_descriptor", "rb") as fh:
-                self.report_layout = gpa6.report_layout(fh.read())
-            self.dialect = "gpa6"
+                descriptor = fh.read()
+            # 2401 is shared. The Vader uses the same legacy commands as the
+            # Apex 5, with a 32-byte unnumbered report in each direction.
+            if ids[1] == 0x2401 and "vader" in hid_name(node).lower():
+                gpa6.report_layout(descriptor, unnumbered_size=PACKET_LEN)
+                self.unnumbered_legacy = True
+            else:
+                self.report_layout = gpa6.report_layout(descriptor)
+                self.dialect = "gpa6"
         self.fd = os.open(self.path, os.O_RDWR | os.O_NONBLOCK)
         # flock is per *open file description*, so two Controllers in one
         # process already exclude each other -- but two threads sharing one
@@ -423,6 +431,29 @@ class Controller:
         minutes. Pass `until` there and the wait becomes a ceiling rather than a
         cost.
         """
+        if not self.unnumbered_legacy:
+            return self._send_report(buf, wait, until)
+        if len(buf) != PACKET_LEN or buf[:3] != bytes((REPORT_ID_OUT, MAGIC1, MAGIC2)):
+            raise ValueError("Expected a 32-byte legacy vendor command")
+        report = b"\0" + bytes(buf[1:])
+        # Space Station retries acknowledged commands, including each macro
+        # packet, up to three attempts. A fire-and-forget write runs once.
+        attempts = 3 if until is not None and wait > 0 else 1
+        with self.claim():
+            for attempt in range(attempts):
+                replies = self._send_report(report, wait, until)
+                if replies:
+                    return replies
+                # PR #3 measured suppression of consecutive identical reads.
+                # A different read lets a retry through even across handles.
+                # Keep these probes out of write sequences.
+                if attempt == 0 and attempts > 1 and buf[3] in (1, 2, 3, 4, 16, 161, 163, 167, 172):
+                    from . import blobs
+                    separator = blobs.build(1 if buf[3] == 16 else 16)
+                    self._send_report(b"\0" + separator[1:], 0.25, bool)
+        return []
+
+    def _send_report(self, buf, wait, until):
         if self.dialect == "gpa6":
             from .gpa6 import ProtocolError
             if (len(buf) != self.report_layout.output_size + 1
@@ -454,6 +485,10 @@ class Controller:
                 if not ready:
                     continue
                 data = os.read(self.fd, 65 if self.dialect == "gpa6" else 64)
+                if self.unnumbered_legacy:
+                    if len(data) != PACKET_LEN or data[:3] != buf[1:4]:
+                        continue
+                    data = b"\x04" + data  # existing legacy parsers include the report ID
                 if data:
                     if self.dialect == "gpa6" and buf[3] != 0x57:
                         reply = self.report_layout.unwrap(data)

@@ -29,7 +29,7 @@ import sys
 
 sys.path.insert(0, __file__.rsplit("/", 2)[0])
 
-from flydigi import (device, effects, identity, macros as macro_recorder,
+from flydigi import (device, effects, factory_config, identity, macros as macro_recorder,
                      mapping, profile_write, registry)
 
 MACRO_TYPES = {"once": mapping.MACRO_ONCE,
@@ -67,6 +67,7 @@ def open_pad(selector=None):
     # Kept rather than discarded: which buttons the pad has decides what
     # "remapped" can even mean, and this read is the only thing that knows.
     ctrl.device_code = found["code"]
+    ctrl.device_type = found["device_type"]
     return ctrl
 
 
@@ -340,14 +341,16 @@ def main():
         if not args.yes:
             print(f"Profile {args.cfg} goes back to factory: every mapping, the "
                   f"sticks, the triggers, the macros -- and its name.")
-            print("Lighting is left alone: it is not in the profile, and the "
-                  "factory lighting differs between editions of one pad.")
+            if factory_config.lighting_for_slot(ctrl.device_type, args.cfg) is not None:
+                print("This also restores the factory lighting for this edition and slot.")
+            else:
+                print("This slot keeps its current lighting.")
             if input("Type yes to continue: ").strip().lower() != "yes":
                 print("nothing sent")
                 return
         try:
             restored, saved = mapping.reset_config(ctrl, args.cfg)
-        except identity.WrongDevice as exc:
+        except (identity.WrongDevice, mapping.ProtocolError) as exc:
             sys.exit(f"error: {exc}")
         print(f"profile {args.cfg} restored to {restored.title!r}"
               + ("" if saved else " -- but the save was not acknowledged, so it "
@@ -401,7 +404,7 @@ def main():
         print(f"profile {args.cfg}: {config.title!r}")
         print(f"  protocol v{version}, {len(config.blob)} bytes, "
               f"data version {config.data_version}")
-        for key in mapping.APEX5_KEYS:
+        for key in mapping.keys_for(ctrl.device_code):
             target, mode, frequency = config.mapping(key)
             note = "" if target == key and not frequency else "   <-- remapped"
             turbo = f" turbo {frequency}" if frequency else ""

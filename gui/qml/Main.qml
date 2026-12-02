@@ -77,10 +77,6 @@ Kirigami.ApplicationWindow {
         // into a controller and choose that game's route.
         {name: "Games", icon: "applications-games", url: "pages/GamesPage.qml",
          kinds: ["pad"], needs: "adaptive_triggers"},
-        // Not gated on the triggers, unlike Games: input, rumble, haptic audio
-        // to the motors and the gyro are the same on both pads, so a Vader
-        // relays usefully -- it simply gets no adaptive triggers out of it.
-        // `PadLink.has_triggers` is what skips that half.
         {name: "DualSense", icon: "input-gaming-symbolic", url: "pages/DualSensePage.qml",
          kinds: ["pad"]},
         // The charging dock's own pages. `kinds` is what keeps them and the pad's
@@ -119,17 +115,18 @@ Kirigami.ApplicationWindow {
         const kinds = section.kinds
         if (kinds && kinds.indexOf(App.devices.currentKind) < 0)
             return false
+        if (section.name === "DualSense")
+            return supportsDualSense
         if (App.profile.apex6 && section.name === "Screen")
             return App.screen.nativePanel
         if (App.profile.apex6 && kinds && kinds.indexOf("pad") >= 0)
             // Native Triggers uses scenes and response/zones through GPA6.
-            return ["Controller", "Device", "Buttons", "Macros", "Sticks", "Gyro", "Vibration", "Triggers", "Lighting", "DualSense"].indexOf(section.name) >= 0
+            return ["Controller", "Device", "Buttons", "Macros", "Sticks", "Gyro", "Vibration", "Triggers", "Lighting"].indexOf(section.name) >= 0
         // `needs` is hardware, where `kinds` is which sort of device. A Vader
         // is a pad and gets the pad's pages, but it has no screen and no force
         // triggers -- so a Screen page for a panel it does not have, or the six
         // trigger effects it cannot play, would be the window offering to
-        // configure something that is not there. Games and DualSense go with
-        // the triggers: every route in both exists to deliver trigger effects.
+        // configure something that is not there.
         return !section.needs || App.devices.capabilities[section.needs] === true
     }
 
@@ -146,7 +143,12 @@ Kirigami.ApplicationWindow {
     // and stops there, so it reads as assigning the wrong type.
     readonly property string deviceKind: App.devices.currentKind
     readonly property bool nativeProfile: App.profile.apex6
-    onNativeProfileChanged: {
+    readonly property string selectedCode: App.devices.currentCode
+    readonly property bool supportsDualSense: App.devices.capabilities.dualsense_relay === true
+    onSupportsDualSenseChanged: leaveHiddenPadPage()
+    onSelectedCodeChanged: leaveHiddenPadPage()
+    onNativeProfileChanged: leaveHiddenPadPage()
+    function leaveHiddenPadPage() {
         if (currentSection >= 0 && !sectionVisible(currentSection))
             openSection(indexOfSection("Controller"))
     }

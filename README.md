@@ -16,13 +16,14 @@ application adds PySide6, Qt, Kirigami, and Kirigami Addons.
 | Hardware | Support level | Available features | Important limits |
 |---|---|---|---|
 | Flydigi Apex 5 | Hardware-validated | All controller features, adaptive triggers, display, game routes, and both virtual-DualSense relays | Display uploads require a wired connection. Steam Input must be disabled for virtual-DualSense games. |
-| Flydigi Vader 5 Pro | Experimental, partially implemented | Identity, profiles, buttons, sticks, gyro, vibration, lighting, settings, the v3.2 macro-store implementation, and a derived factory profile | No Vader 5 has been tested. It has trigger motors rather than force triggers and has no display. The trigger-motor editor is not built. The v3.2 macro store is unverified on hardware. The DualSense relay, evdev discovery, permissions, and SDL ignore identifier are not validated end to end. |
+| Flydigi Vader 5 Pro | Experimental, 2.4 GHz receiver (`37d7:2401`) | Existing legacy profile, button, stick, gyro, vibration, lighting, settings and v3.2 macro editors | A contributor verified identity, settings, profile, macro-store and lighting reads on one receiver. Writes still need hardware verification. A single-profile restore stalled during the macro transfer. The controller has trigger vibration, no force triggers or display, and no DualSense relay. |
 | Flydigi Apex 6 / Apex 6 Pro | Experimental; Pro partly verified over receiver and direct USB | SKU/UUID/capabilities, active-RAM snapshots, CLI global settings, button remapping, press timings, lighting, profile selection/saving, stick and trigger response curves, macros, gyro configuration, native vibration and trigger scenes, restorable profile packages and local library; experimental per-pad USB DualSense with trigger vibration, grip rumble, haptic audio and motion | Tested on Pro firmware 9.0.6.8 and 9.0.8.6. Mapping protocol 110 adds tilt to stick, stick to mouse and per-zone native output controls. Selected stick/trigger response effects are physically verified through evdev. The GUI supports settings, profile selection/save, button/Shift mappings, stick/trigger response and zones, macro authoring, native vibration/scenes, gyro and lighting with fake-controller coverage. The app also supports portable profile backups and wired screen uploads. Diagnostic snapshots are read-only. Grip cleanup follows native best-effort mode replay; exact live-mode restoration is unverified, although ordinary rumble worked afterward. Some setting effects still need physical testing. Forza Horizon 6 verified HID grip rumble on the Pro through Steam Input. Base-model playback still needs a hardware test. |
 | Flydigi CD2 charging dock | Hardware-validated with one noted gap | Identity, four settings, eight generated lighting effects, and picture/GIF sampling onto 162 LEDs; nickname read/write is implemented | Nickname writing is not hardware-verified. The dock is a separate USB device and uses its own selector. |
 | Other Flydigi controllers and accessories | Not driven | Devices may be discovered and identified when they use the current transport | Normal configuration commands, including nickname writes, refuse unsupported models. Developer bench tools explicitly documented as ungated can send raw commands. |
 
-The Apex 5 is the reference hardware. Treat Vader 5 support as an invitation to
-test and report results, not as a hardware-validated compatibility claim.
+The Apex 5 is the reference hardware. The Vader receiver measurements came from
+[PR #3](https://github.com/mkaliaha/openflydigi/pull/3), with controller firmware
+7.1.4.4 and receiver firmware 0.4.6.7. Reading a profile can make that slot active.
 
 ## Requirements
 
@@ -31,7 +32,8 @@ test and report results, not as a hardware-validated compatibility claim.
 - Linux with hidraw support.
 - Python 3.9 or newer.
 - Read and write access to the controller or dock's vendor hidraw node.
-- The udev rules in `udev/72-flydigi-apex5.rules`. They cover:
+- For systems that restrict device access, `udev/72-flydigi-apex5.rules` covers:
+  - the Vader 5 Pro receiver’s vendor interface (`37d7:2401`, interface 01);
   - the Apex 5 vendor interface (`37d7:2501`);
   - the experimental Apex 6 vendor interface (`37d7:2502`);
   - the CD2 dock (`37d7:6001`);
@@ -39,7 +41,10 @@ test and report results, not as a hardware-validated compatibility claim.
   - `/dev/uhid`;
   - the virtual DualSense input sub-devices.
 
-Install the rules with:
+If your account can already read and write the vendor hidraw node, ordinary
+configuration needs no additional rule. DualSense emulation uses separate virtual
+device nodes, and wired screen uploads need access to the bootloader’s
+`/dev/ttyACM*` serial port. Install the rules when those permissions are needed:
 
 ~~~bash
 tools/apex5-setup install-rules
@@ -85,7 +90,7 @@ Run commands from the repository root.
    tools/apex5-setup
    ~~~
 
-2. Install or refresh the udev rules:
+2. Install or refresh the udev rules if your chosen features need device access:
 
    ~~~bash
    tools/apex5-setup install-rules
@@ -271,8 +276,10 @@ tools/flydigi-mapping reset-all
 
 `reset-all` is destructive, resets all four XInput profiles, removes their
 names, and cannot be undone. Both commands ask for confirmation unless their
-explicit bypass option is supplied. Lighting is not part of a profile restore
-and is left unchanged.
+explicit bypass option is supplied. A single-slot Vader 5 Pro reset also writes
+the edition's factory RGB preset for profiles 1, 2, and 4 (CLI slots 0, 1, and 3).
+Space Station 4.2.3.1 supplies no RGB preset for profile 3, so its lighting is
+preserved. A single-slot Apex 5 reset also preserves the separate RGB settings.
 
 ### Apex 5 device settings
 
@@ -368,9 +375,6 @@ On USB/IP, `--motors` converts haptic audio to low- and high-frequency levels
 for its two rotary grip motors. The uhid relay supports HID rumble and triggers.
 If the Apex 5 sleeps, the virtual pad stays attached. On reconnect, the relay
 reapplies the last trigger effect for each side.
-
-The launch identifier and complete relay path are not validated for Vader 5.
-Do not treat the Apex-specific launch option as a confirmed Vader instruction.
 
 ### Apex 6 and Apex 6 Pro virtual DualSense
 
@@ -494,7 +498,7 @@ configuration, and system setup. Pages that require adaptive triggers or a
 display are hidden on models without that capability.
 
 Vader-specific pages remain experimental. In particular, the trigger-motor
-editor is not implemented and DualSense mode is not hardware-validated.
+editor is not implemented.
 
 Development setup, QML architecture, type generation, and static checks are in
 [gui/README.md](gui/README.md). The current `pyproject.toml` is PySide tooling

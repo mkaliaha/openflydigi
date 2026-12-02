@@ -17,7 +17,7 @@ import json                                        # noqa: E402
 import tempfile                                     # noqa: E402
 from unittest.mock import Mock                      # noqa: E402
 
-from flydigi import ds5, evdev, mock, relay  # noqa: E402
+from flydigi import ds5, ds5_session, evdev, mock, registry, relay  # noqa: E402
 
 
 def open_ctrl_tests(results):
@@ -58,19 +58,22 @@ def open_ctrl_tests(results):
             ctrl.close()
 
     def a_pad_we_do_not():
-        # A Vader relays perfectly well -- input, rumble, haptic audio to the
-        # motors and the gyro are the same on both pads. What it has not got is
-        # force triggers, so it is the trigger half that is switched off and
-        # not the session, which is what `has_triggers` is for.
         link = relay.PadLink()
         ctrl, error = link._open_ctrl()
-        results.append(check("a Vader opens for the relay too",
-                             ctrl is not None and error is None, str(error)))
-        results.append(check("but its trigger half is off",
-                             not link.has_triggers))
-        if ctrl is not None:
-            ctrl.close()
+        results.append(check("a Vader is refused for legacy DualSense feedback",
+                             ctrl is None and "Vader 5 Pro" in error, str(error)))
 
+    def mixed_desk():
+        apex = registry.find("Desk", registry.KIND_PAD)
+        results.append(check("an unqualified relay skips a Vader listed first",
+                             ds5_session.target(None) == registry.key(apex)))
+        vader = registry.find("Vader", registry.KIND_PAD)
+        link = relay.PadLink(pad=registry.key(vader))
+        results.append(check("a Vader UUID is refused before opening an input node",
+                             "Vader 5 Pro" in link._resolve()))
+
+    with_bus([{"kind": "pad", "code": "f5", "nickname": "Vader"},
+              {"kind": "pad", "code": "k5", "nickname": "Desk"}], mixed_desk)
     with_bus([{"kind": "pad", "code": "k5", "nickname": "Desk"}], a_pad_we_drive)
     with_bus([{"kind": "pad", "code": "f5", "nickname": "Vader"}], a_pad_we_do_not)
 

@@ -802,7 +802,7 @@ def test_leaving_a_section_destroys_its_page(qt_app):
 
 
 def test_apex6_pages_and_switching_back_to_apex5(qt_app):
-    with isolated_pad_bus("k6", "k5"):
+    with isolated_pad_bus("k6", "k5", "f5"):
         native = mock.instance("mock:pad0")
         legacy = mock.instance("mock:pad1")
         native.features |= 1 << gpa6.FEATURES.index("screen")
@@ -830,6 +830,17 @@ def test_apex6_pages_and_switching_back_to_apex5(qt_app):
         check("switching to native keeps the shared Buttons page", window.property("openPageTitle") == "Buttons")
         check("native profile loads again", app.thread.worker._ctrl is native
               and app.profile.apex6 and app.profile.loaded)
+        window.openSection(ALL_SECTIONS.index("DualSense"))
+        check("native DualSense works without adaptive triggers",
+              not app.devices.capabilities.get("adaptive_triggers") and app.devices.relay_target()[2])
+        app.devices.select(2)
+        pump(qt_app)
+        check("switching to Vader leaves the relay page",
+              window.property("openPageTitle") == "Controller"
+              and "DualSense" not in window.property("drawerSections").toVariant()
+              and not app.devices.relay_target()[2])
+        check("Vader offers the vendor's factory lighting slots",
+              app.devices.capabilities["factory_lighting_slots"] == [0, 1, 3])
         app.shutdown()
 
 

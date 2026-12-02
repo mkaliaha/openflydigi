@@ -34,7 +34,7 @@ from PySide6.QtCore import (Property, QAbstractListModel, QModelIndex, Qt,
                             Signal, Slot)
 from PySide6.QtQml import QmlElement
 
-from flydigi import ds5_session, identity, prefs, registry
+from flydigi import ds5_session, factory_config, identity, prefs, registry
 
 # See gui/models/device.py for what these two names do.
 QML_IMPORT_NAME = "Apex5"
@@ -64,6 +64,13 @@ def detail(entry):
     elif not entry.get("supported"):
         parts.append("not driven by this app")
     return " · ".join(parts)
+
+
+def _supports_dualsense(entry):
+    if entry.get("code") == "k6":
+        features = entry.get("features", {})
+        return bool(features.get("trigger_haptic") or features.get("haptic_grip"))
+    return bool(entry.get("supported") and entry.get("code") in ds5_session.LEGACY_MODELS)
 
 
 @QmlElement
@@ -285,7 +292,7 @@ class DevicesModel(QAbstractListModel):
 
     def _current_view(self):
         """The picker properties sharing currentChanged, before a bus update."""
-        return self._current, self.currentKind, self.currentLabel, self.currentCode
+        return self._current, self.currentKind, self.currentLabel, self.currentCode, self.capabilities
 
     def _same_devices(self, entries):
         """Whether this is the same devices in the same order as now.
@@ -437,10 +444,8 @@ class DevicesModel(QAbstractListModel):
         entry = self._entries[row]
         if not ds5_session.full_selector(registry.key(entry)):
             return "", "", False
-        features = entry.get("features", {})
-        supported = (entry.get("supported") or (entry.get("code") == "k6"
-                     and (features.get("trigger_haptic") or features.get("haptic_grip"))))
-        return registry.key(entry), entry.get("code"), bool(supported and not entry.get("relay_only"))
+        can_start = _supports_dualsense(entry) and not entry.get("relay_only")
+        return registry.key(entry), entry.get("code"), can_start
 
     @Property(str, notify=padChanged)
     def pad(self):
@@ -498,7 +503,16 @@ class DevicesModel(QAbstractListModel):
         useful state. A dock being selected does not empty it, because
         `currentCode` follows the pad.
         """
-        return dict(identity.CAPABILITIES.get(self.currentCode, {}))
+        row = self._row_for(self._pad, registry.KIND_PAD)
+        if row < 0:
+            return {}
+        entry = self._entries[row]
+        caps = dict(identity.CAPABILITIES.get(entry.get("code"), {}))
+        # A running relay can own the HID interface. Keep its Stop control visible.
+        caps["dualsense_relay"] = bool(_supports_dualsense(entry) or entry.get("relay_only"))
+        presets = factory_config.FACTORY_LIGHTING.get(entry.get("device_type"), ())
+        caps["factory_lighting_slots"] = [i for i, preset in enumerate(presets) if preset is not None]
+        return caps
 
     @Property(str, notify=currentChanged)
     def currentLabel(self):
