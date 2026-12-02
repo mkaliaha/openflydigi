@@ -29,6 +29,11 @@ KERNEL=="hidraw*", ATTRS{idVendor}=="37d7", ATTRS{idProduct}=="2501", TAG+="uacc
 # Apex 6 family; 37d7:2502 observed with the Pro wired and via receiver (2026-11-07).
 KERNEL=="hidraw*", ATTRS{idVendor}=="37d7", ATTRS{idProduct}=="2502", TAG+="uaccess"
 
+# Vader 5 Pro receiver, vendor interface 01. The USB device and interface
+# attributes live on different parents, so match them in separate rules.
+KERNEL=="hidraw*", ATTRS{idVendor}=="37d7", ATTRS{idProduct}=="2401", ENV{.OPENFLYDIGI_2401}="1"
+ENV{.OPENFLYDIGI_2401}=="1", ATTRS{bInterfaceNumber}=="01", TAG+="uaccess"
+
 # CD2 charging dock: its switches and its lighting. A separate product id
 # rather than a second interface on the pad, and a separate rule for the same
 # reason -- the two are unrelated devices that happen to share a vendor.

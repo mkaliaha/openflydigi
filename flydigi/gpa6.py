@@ -52,7 +52,7 @@ class ReportLayout:
         return bytes(report[1:])
 
 
-def report_layout(descriptor):
+def report_layout(descriptor, *, unnumbered_size=None):
     """Read HID global items and vendor collections; never assume report ID 3.
 
     Reject ambiguous/undersized outputs instead of guessing a Linux framing.
@@ -107,6 +107,10 @@ def report_layout(descriptor):
         raise ProtocolError("unsupported GPA6 input report size/id")
     if 0 in inputs and inputs != (0,):
         raise ProtocolError("mixed numbered/unnumbered HID input reports")
+    if unnumbered_size is not None and (
+            rid != 0 or inputs != (0,) or bits != 8 * unnumbered_size
+            or sizes[(8, 0)] != 8 * unnumbered_size):
+        raise ProtocolError(f"Expected unnumbered {unnumbered_size}-byte input and output reports")
     return ReportLayout(rid, bits // 8, inputs)
 
 

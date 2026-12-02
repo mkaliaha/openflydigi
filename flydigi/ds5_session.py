@@ -14,6 +14,10 @@ import threading
 from . import registry
 
 
+# Models with a legacy DualSense feedback implementation.
+LEGACY_MODELS = ("k5",)
+
+
 def full_selector(value):
     return bool(re.fullmatch(r"uid:(?:[0-9a-f]{26}|[0-9a-f]{32})", value or "", re.I))
 
@@ -27,10 +31,12 @@ def target(selector):
     else:
         # The unqualified CLI is the legacy relay, even on a mixed desk.
         pads = [e for e in registry.list_devices(registry.KIND_PAD, deep=True, skip_busy=True)
-                if e["supported"]]
+                if e["supported"] and e.get("code") in LEGACY_MODELS]
         if not pads:
             raise registry.DeviceNotFound("No supported legacy controller is attached")
         entry = pads[0]
+    if entry.get("code") == "f5":
+        raise registry.DeviceNotFound("DualSense emulation is unavailable for Vader 5 Pro")
     key = registry.key(entry)
     if not full_selector(key):
         raise registry.DeviceNotFound("The selected controller did not report its UUID")

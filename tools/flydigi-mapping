@@ -401,7 +401,7 @@ def main():
         print(f"profile {args.cfg}: {config.title!r}")
         print(f"  protocol v{version}, {len(config.blob)} bytes, "
               f"data version {config.data_version}")
-        for key in mapping.APEX5_KEYS:
+        for key in mapping.keys_for(ctrl.device_code):
             target, mode, frequency = config.mapping(key)
             note = "" if target == key and not frequency else "   <-- remapped"
             turbo = f" turbo {frequency}" if frequency else ""

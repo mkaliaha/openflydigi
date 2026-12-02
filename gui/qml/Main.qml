@@ -77,12 +77,8 @@ Kirigami.ApplicationWindow {
         // into a controller and choose that game's route.
         {name: "Games", icon: "applications-games", url: "pages/GamesPage.qml",
          kinds: ["pad"], needs: "adaptive_triggers"},
-        // Not gated on the triggers, unlike Games: input, rumble, haptic audio
-        // to the motors and the gyro are the same on both pads, so a Vader
-        // relays usefully -- it simply gets no adaptive triggers out of it.
-        // `PadLink.has_triggers` is what skips that half.
         {name: "DualSense", icon: "input-gaming-symbolic", url: "pages/DualSensePage.qml",
-         kinds: ["pad"]},
+         kinds: ["pad"], needs: "adaptive_triggers"},
         // The charging dock's own pages. `kinds` is what keeps them and the pad's
         // apart: a sidebar offering Buttons and Macros while a dock is
         // selected would be offering to edit something that is not on screen.
@@ -146,7 +142,10 @@ Kirigami.ApplicationWindow {
     // and stops there, so it reads as assigning the wrong type.
     readonly property string deviceKind: App.devices.currentKind
     readonly property bool nativeProfile: App.profile.apex6
-    onNativeProfileChanged: {
+    readonly property string selectedCode: App.devices.currentCode
+    onSelectedCodeChanged: leaveHiddenPadPage()
+    onNativeProfileChanged: leaveHiddenPadPage()
+    function leaveHiddenPadPage() {
         if (currentSection >= 0 && !sectionVisible(currentSection))
             openSection(indexOfSection("Controller"))
     }
