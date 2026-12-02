@@ -7,11 +7,14 @@ from collections import deque
 import json
 from pathlib import Path
 import sys
+import threading
+import time
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from test_apex6_gui import QT, until
-from flydigi import gpa6_actions as actions, gpa6_backup, gpa6_config, gpa6_macros, gpa6_profile, mapping
+from test_apex6_gui import MockBusTests, QT, until
+from flydigi import gpa6_actions as actions, gpa6_backup, gpa6_config, gpa6_macros, gpa6_profile, macros, mapping, mock
 from flydigi.mock.apex6 import FakeApex6
 from gui.app import App
 from gui.models.profile import ProfileModel
@@ -148,6 +151,28 @@ class MacroModelTests(unittest.TestCase):
         editor.current = 0
         editor.create(7)
         self.assertIn("already used", editor.error)
+        self.assertEqual(self.model._pack(), before)
+
+    def test_recorded_draft_can_be_discarded_and_bad_captures_preserve_profile(self):
+        editor = self.editor
+        editor.create(0)
+        before = self.model._pack()
+        steps = [dict(key="rt", delay=0, event=1), dict(key="rt", delay=93, event=0)]
+        for invalid in ([], steps * 17, [dict(key="home", delay=0, event=1)]):
+            editor.recorded(0, 1, invalid)
+            self.assertTrue(editor.error)
+            self.assertFalse(editor.draftDirty)
+            self.assertEqual(editor.macroId, 0)
+        editor.recorded(0, 1, steps)
+        self.assertTrue(editor.canCommit)
+        self.assertTrue(editor.editable)
+        self.assertEqual(editor.duration, 93)
+        self.assertIn("Trigger", editor.stepNames[0])
+        self.assertEqual(self.model._pack(), before)
+        editor.discard()
+        self.assertEqual(editor.macroId, 0)
+        self.assertEqual(len(editor.macroNames), 1)
+        self.assertFalse(editor.draftDirty)
         self.assertEqual(self.model._pack(), before)
 
     def test_copy_limits_ids_layers_and_names(self):
@@ -352,6 +377,77 @@ class MacroModelTests(unittest.TestCase):
         self.assertEqual(self.macro()["interval"], 30)
         editor.discard()
         self.assertEqual(editor.interval, 30)
+
+
+class SelectedRecordingTests(MockBusTests):
+    def setUp(self):
+        super().setUp()
+        self.configure(("k5", "k6"), (True, True))
+        self.launch()
+        self.legacy = mock.instance("mock:pad0")
+        self.native = mock.instance("mock:pad1")
+
+    def test_selected_pad_supplies_each_recording_and_native_stop_stages_a_draft(self):
+        entered = threading.Event()
+        def capture(ctrl, seconds, should_stop):
+            if ctrl is self.native:
+                entered.set()
+                deadline = time.monotonic() + 2
+                while not should_stop() and time.monotonic() < deadline:
+                    time.sleep(.005)
+                key = "x"
+            else:
+                key = "b"
+            return [dict(key=key, event=1, delay=0), dict(key=key, event=0, delay=80)]
+
+        with patch.object(macros, "record_from_pad", side_effect=capture) as recorder:
+            self.select(0, self.legacy)
+            profile = self.app.profile
+            profile.macros.record(profile.padKeys.index("m1"))
+            until(lambda: not self.app.macroRecording)
+            self.assertIs(recorder.call_args.args[0], self.legacy)
+            self.assertEqual(profile.config.macros()[0]["steps"][0]["key"], "b")
+            self.select(1, self.native)
+            editor = profile.nativeMacros
+            editor.layer = 2
+            editor.createLayer()
+            before = profile._pack()
+            self.app.recordNativeMacro()
+            until(entered.is_set)
+            self.app.stopMacroRecording()
+            until(lambda: not self.app.macroRecording)
+            self.assertIs(recorder.call_args.args[0], self.native)
+            self.assertEqual(profile._pack(), before)
+            self.assertTrue(editor.canCommit)
+            editor.step = 1
+            editor.delay = 123
+            editor.commit()
+            profile.write(False)
+            until(lambda: not profile.writing)
+            config = gpa6_profile.MappingConfig(self.native.ram(5))
+            self.assertEqual(config.macro(0, layer=2)["steps"], [
+                dict(key="x", event=1, delay=0), dict(key="x", event=0, delay=123)])
+            self.assertFalse(config.macros(layer=0))
+
+    def test_switching_pads_discards_in_flight_capture(self):
+        entered, release = threading.Event(), threading.Event()
+        def capture(ctrl, seconds, should_stop):
+            entered.set()
+            release.wait(2)
+            return [dict(key="a", event=1, delay=0), dict(key="a", event=0, delay=100)]
+
+        self.select(1, self.native)
+        with patch.object(macros, "record_from_pad", side_effect=capture):
+            self.app.recordNativeMacro()
+            until(entered.is_set)
+            self.app.devices.select(0)
+            self.assertFalse(self.app.macroRecording)
+            release.set()
+            until(lambda: self.app.padReady and self.app.profile.loaded and not self.app.profile.apex6)
+            self.assertFalse(self.app.profile.config.macros())
+            self.select(1, self.native)
+            self.assertFalse(self.app.profile.dirty)
+            self.assertEqual(self.app.profile.nativeMacros.macroId, -1)
 
 
 class MacroWorkerTests(unittest.TestCase):

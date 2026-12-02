@@ -34,10 +34,9 @@ Kirigami.ScrollablePage {
         Kirigami.Action {
             objectName: "recordAction"
             text: "Record a macro"
-            visible: !App.profile.apex6
             icon.name: "media-record"
-            enabled: App.profile.loaded && App.profile.macros.canAdd
-                     && !page.blocked && !App.profile.macros.recording
+            enabled: App.padReady && App.profile.loaded && !page.blocked && !App.macroRecording
+                     && (App.profile.apex6 ? App.profile.nativeMacros.canAdd : App.profile.macros.canAdd)
             onTriggered: recordDialog.open()
         },
         // Building one is the other half of the same job, and the reason it is
@@ -480,18 +479,23 @@ Kirigami.ScrollablePage {
         id: recordDialog
         objectName: "recordDialog"
         title: "Record a macro"
+        closePolicy: recordDialog.recording ? Controls.Popup.NoAutoClose : Controls.Popup.CloseOnEscape
         preferredWidth: Kirigami.Units.gridUnit * 24
         standardButtons: Kirigami.Dialog.NoButton
 
         customFooterActions: [
             Kirigami.Action {
                 objectName: "recordStartAction"
-                text: App.profile.macros.recording ? "Stop" : "Start recording"
-                icon.name: App.profile.macros.recording
+                text: recordDialog.recording ? "Stop" : "Start recording"
+                icon.name: recordDialog.recording
                            ? "media-playback-stop" : "media-record"
+                enabled: recordDialog.recording || (App.padReady && App.profile.loaded && !page.blocked
+                         && (App.profile.apex6 ? App.profile.nativeMacros.canAdd : App.profile.macros.canAdd))
                 onTriggered: {
-                    if (App.profile.macros.recording)
+                    if (recordDialog.recording)
                         App.stopMacroRecording();
+                    else if (App.profile.apex6)
+                        App.recordNativeMacro();
                     else
                         App.profile.macros.record(keyPicker.currentIndex);
                 }
@@ -500,21 +504,12 @@ Kirigami.ScrollablePage {
                 objectName: "recordCancelAction"
                 text: "Close"
                 icon.name: "dialog-close"
-                enabled: !App.profile.macros.recording
+                enabled: !recordDialog.recording
                 onTriggered: recordDialog.close()
             }
         ]
 
-        // Recording ends by itself after half a minute, or when Stop is
-        // pressed; either way the steps are in the profile by the time this
-        // changes, so the dialog has nothing left to show.
-        //
-        // A mirrored property rather than a Connections on the model: the
-        // generated qmltypes give the model QAbstractListModel as its
-        // superclass and qmllint cannot follow that back to QObject, so it
-        // refuses the target assignment. This says the same thing and type
-        // checks.
-        readonly property bool recording: App.profile.macros.recording
+        readonly property bool recording: App.macroRecording
         onRecordingChanged: if (!recording) recordDialog.close()
 
         ColumnLayout {
@@ -524,9 +519,13 @@ Kirigami.ScrollablePage {
                 Layout.fillWidth: true
                 Layout.margins: Kirigami.Units.largeSpacing
                 wrapMode: Text.WordWrap
-                text: App.profile.macros.recording
+                text: recordDialog.recording
                       ? "Recording — play the sequence on the pad. Anything "
                         + "still held down is released at the end."
+                      : App.profile.apex6
+                      ? "Record macro " + App.profile.nativeMacros.nextId + " in "
+                        + App.profile.nativeMacros.layerNames[App.profile.nativeMacros.layer]
+                        + ". After recording, review the steps and choose Update macro."
                       : "Pick the key that will run it, press Start, then play "
                         + "the sequence on the pad. Paddles are the usual "
                         + "choice: they can run a macro, and a macro cannot "
@@ -536,12 +535,13 @@ Kirigami.ScrollablePage {
             Controls.ComboBox {
                 id: keyPicker
                 objectName: "macroKeyPicker"
+                visible: !App.profile.apex6
                 Layout.fillWidth: true
                 Layout.leftMargin: Kirigami.Units.largeSpacing
                 Layout.rightMargin: Kirigami.Units.largeSpacing
                 Layout.bottomMargin: Kirigami.Units.largeSpacing
                 model: App.profile.macros.triggerKeys
-                enabled: !App.profile.macros.recording
+                enabled: !recordDialog.recording
                 // Scrolling here would move the picker rather than the dialog,
                 // and Start recording passes `currentIndex` straight to
                 // `record()` -- so a stray notch records the macro onto a key

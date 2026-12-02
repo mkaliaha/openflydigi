@@ -117,7 +117,7 @@ def input_belongs_to(fd, path, root):
 
 
 def find_device(name=None, vendor=None, product=None, axes=False,
-                usb_root=None, uniq=None):
+                usb_root=None, uniq=None, require_gamepad=False):
     """Return the /dev/input/eventN path of a matching device.
 
     Numbering shifts as devices come and go, so always resolve by name or
@@ -173,6 +173,17 @@ def find_device(name=None, vendor=None, product=None, axes=False,
             except OSError:
                 continue
             if not mask or int(mask, 16) == 0:
+                continue
+        if require_gamepad:
+            # Touchpads and motion sensors can also have absolute axes.
+            # sysfs prints capability words most significant first.
+            word, bit = divmod(BTN_SOUTH, struct.calcsize("L") * 8)
+            try:
+                with open(f"{base}/capabilities/key") as fh:
+                    words = fh.read().split()
+                if len(words) <= word or not int(words[-1 - word], 16) & (1 << bit):
+                    continue
+            except OSError:
                 continue
         return path, dev_name
     return None, None

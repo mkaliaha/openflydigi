@@ -182,8 +182,8 @@ playback modes, typed outputs and step/timing editing. Complete draft sequences
 are validated before entering the profile; pending drafts survive navigation
 and reconnect and block Apply/Save. Unknown bodies remain readable and preserved
 during metadata-only edits. Deletion cleans matching same-layer bindings.
-GUI edits match all 43 independent macro fixtures. Native recording remains
-separate. Native Vibration now edits paired grip levels and independent trigger
+GUI edits match all 43 independent macro fixtures. Live recording captures
+the selected pad into a new macro draft. Native Vibration edits paired grip levels and independent trigger
 feedback, while Triggers adds the 12 native scenes and travel/frequency controls.
 The editors use the existing haptics backend and share the guarded profile
 transaction for mapping and motor changes. Scene/feedback conflicts and Normal's

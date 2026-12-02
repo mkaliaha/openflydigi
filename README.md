@@ -544,7 +544,10 @@ Unfinished drafts survive page navigation and reconnect and block profile writes
 until updated or discarded. Bind definitions on Buttons, Sticks or Triggers in
 the same layer. Deleting a definition removes only its matching bindings in that
 layer. Unsupported stored bodies remain readable and unchanged when renamed or
-given a new repeat gap. Native recording is not part of this editor.
+given a new repeat gap. **Record a macro** captures up to 30 seconds from the
+selected controller. Press **Stop** to finish early. Buttons, D-pad directions
+and trigger presses become an editable draft in the current layer. Choose
+**Update macro**, then bind the macro and apply or save the profile.
 
 The native GUI route checks the controller UUID, active slot and previously
 read profile bytes before writing. Reconnects retain unsent mapping, feedback
@@ -656,7 +659,7 @@ eight hardware storage/restoration checks and six guided playback checks on Pro
 9.0.6.8. Selected checks verified all four playback modes, Shift-layer trigger
 and stick output, and deletion preserving an unrelated button action. Each
 check restored the original settings. The desktop Macros page supports manual
-authoring. Native recording and physical checks for other typed targets remain open. See the
+authoring and live recording. Physical checks for other typed targets remain open. See the
 [macro interface and validation](docs/findings-apex6.md#macro-editor).
 
 `bind BUTTON` reads its explicit activators; add repeated `--action TYPE TARGET`

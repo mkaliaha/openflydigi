@@ -53,7 +53,7 @@ class DeviceWorker(QObject):
     screen_finished = Signal(bool)
     lighting_loaded = Signal(bytes)
     lighting_written = Signal(int, bool)
-    macro_recorded = Signal(list)        # steps; empty means nothing was played
+    macro_recorded = Signal(object, object, str)  # request, steps or None, error
     active_changed = Signal(int)
     profiles_reset = Signal()            # all four slots are factory again
     devices_changed = Signal(list)       # every device attached, probed
@@ -88,19 +88,7 @@ class DeviceWorker(QObject):
         # Discovery supplies a full UID. An empty picker cannot open a pad.
         self._selector = ""
         self._stopping = False
-        self._stop_recording = False
         self._apex6_backend = None
-
-    def request_stop_recording(self):
-        """End a recording early. Called straight from the UI thread.
-
-        Deliberately not a slot. This thread is inside the recorder's own poll
-        loop for the whole recording, so a queued slot call would not be
-        delivered until the recording it is meant to stop had already ended.
-        A plain bool, set from one thread and read from the other, is what
-        `request_stop` does for the same reason.
-        """
-        self._stop_recording = True
 
     def request_stop(self):
         """Stop retrying. Called from the owning thread as the app quits.
@@ -825,28 +813,19 @@ class DeviceWorker(QObject):
             self.setting_written.emit(name, False)
             self.failed.emit("Controller changed; reload before writing Apex 6 settings")
 
-    @Slot(float)
-    def record_macro(self, seconds):
-        """Watch the pad and turn what is played into macro steps.
-
-        Not routed through `_attempt`: this touches the evdev node rather than
-        the hidraw one, so there is no stale handle to reconnect, and a silent
-        second attempt would start a recording nobody asked for. It runs on
-        this thread because it blocks -- for as long as someone keeps playing.
-        """
-        self._stop_recording = False
-        self.status.emit("Recording — play the sequence on the pad")
+    @Slot(float, str, object)
+    def record_macro(self, seconds, selector, stop):
+        """One capture on the selected handle. A failed capture cannot be retried."""
+        steps, error = None, ""
         try:
-            steps = macros.record(seconds,
-                                  should_stop=lambda: self._stop_recording
-                                  or self._stopping)
-        except OSError as exc:
-            self.failed.emit(f"recording a macro: {exc}")
-            self.macro_recorded.emit([])
-            return
-        self.macro_recorded.emit(steps)
-        self.status.emit(f"Recorded {len(steps)} step(s)" if steps
-                         else "Nothing was recorded")
+            if not selector or selector != self._selector:
+                raise identity.WrongDevice("The selected controller changed before recording.")
+            if not stop.is_set() and not self._stopping:
+                steps = macros.record_from_pad(self._controller(), seconds,
+                                               should_stop=lambda: stop.is_set() or self._stopping)
+        except Exception as exc:
+            error = f"Could not record a macro: {exc}"
+        self.macro_recorded.emit(stop, steps, error)
 
     # -- device settings ----------------------------------------------------
 

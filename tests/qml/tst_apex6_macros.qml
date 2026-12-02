@@ -52,7 +52,12 @@ TestCase {
         verify(page);
         waitForRendering(page);
         verify(!App.profile.dirty);
-        verify(!findChild(page, "recordAction").visible);
+        let record = findChild(page, "recordAction");
+        verify(record.visible && record.enabled);
+        record.trigger();
+        tryCompare(findChild(page, "recordDialog"), "opened", true);
+        verify(!findChild(page, "macroKeyPicker").visible);
+        findChild(page, "recordCancelAction").trigger();
         verify(!findChild(page, "buildAction").visible);
         findChild(page, "nativeMacroCreate").clicked();
         let editor = App.profile.nativeMacros;

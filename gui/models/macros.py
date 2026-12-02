@@ -885,6 +885,8 @@ class MacroModel(QAbstractListModel):
         key, self._record_key = self._record_key, ""
         self._recording = False
         self.recordingChanged.emit()
+        if steps is None:
+            return  # the request was cancelled or its input failed
         config = self._profile.edited()
         if config is None or not key:
             return

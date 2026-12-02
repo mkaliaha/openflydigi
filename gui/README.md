@@ -186,10 +186,9 @@ initialization path. Reconnect reads retain unsaved edits through
 
 Requests reach the worker as signals rather than direct calls: calling a slot on
 an object living in another thread runs it on the caller's thread, which puts
-blocking HID traffic back on the UI thread. The two exceptions are
-`DeviceWorker.request_stop_recording()` and `DeviceWorker.request_stop()`, plain
-calls that set a bool, because the worker is inside a poll loop and a queued call
-would arrive only once the loop had ended.
+blocking HID traffic back on the UI thread. Macro recording uses a per-request
+stop event so Stop also works while capture is queued. Worker shutdown sets a
+flag directly so a running poll can exit.
 
 `worker.py` imports only `QtCore` from Qt and has one view dependency: it builds
 user-facing status strings from `SETTING_LABELS` and `describe_setting` in
@@ -238,7 +237,9 @@ backend's same-layer reference cleanup. Copying creates an unbound definition.
 Drafts count as profile edits for reconnect, survive page navigation and block
 Apply/Save until updated or discarded. Selection cannot silently abandon a
 draft. Explicit reload, profile selection and controller changes discard it.
-Native recording is not routed through the legacy recorder.
+Both macro editors capture from the gamepad input paired with the selected
+controller's USB device. On Apex 6, Stop opens a new unbound draft in the
+selected layer. Changing pads or reloading the profile cancels the recording.
 `Apex6HapticsModel` and its three `Apex6FeedbackModel` children adapt the native
 `HapticConfig` without duplicating its codecs or transition rules. Grip controls
 apply to both motors, with strength tables selected by the captured capability

@@ -18,6 +18,7 @@ behind the picker; `device` and the pages under it are whichever pad is chosen,
 and `dock` is whichever charging dock is. Two selections, because a pad and a
 dock are not alternatives -- see `gui/models/devices.py`.
 """
+from functools import partial
 from threading import Event
 
 from PySide6.QtCore import Property, QObject, QThread, QTimer, Signal, Slot
@@ -29,6 +30,7 @@ from .models import (DeviceModel, DevicesModel, DockModel, DsModeModel,
                      GameFilterModel, GameListModel, LightingModel,
                      ProfileLibraryModel, ProfileModel, ScreenModel, SettingsModel, SetupModel)
 from .worker import DeviceThread
+from .models.macros import RECORD_SECONDS
 
 # See gui/models/device.py for what these two names do.
 QML_IMPORT_NAME = "Apex5"
@@ -86,6 +88,8 @@ class App(QObject):
     requestVibration = Signal(dict)
     requestVibrationTest = Signal(str, object)
     vibrationTestChanged = Signal()
+    requestMacroRecording = Signal(float, str, object)
+    macroRecordingChanged = Signal()
     fetchingChanged = Signal()
     padReadyChanged = Signal()
     dsModeChanged = Signal()
@@ -95,6 +99,8 @@ class App(QObject):
         self.thread = None
         self._fetch = None
         self._vibration_stop = None
+        self._macro_stop = None
+        self._macro_recipient = None
         self._devices = DevicesModel(self)
         self._dock = DockModel(self)
         self._device = DeviceModel(self)
@@ -118,6 +124,7 @@ class App(QObject):
         # A macro the pad cannot hold, or a recording that caught nothing, is
         # the same kind of news -- it goes to the same banner.
         self._profile.macros.refused.connect(self._setup_failed)
+        self._profile.macros.recordRequested.connect(self._record_legacy_macro)
 
         self._profile.setSlotCount(PROFILE_COUNT)
         self._games.load()
@@ -153,6 +160,7 @@ class App(QObject):
         self.padReadyChanged.connect(self._select_relay)
         self._device.connectedChanged.connect(self._connection_changed)
         self._profile.cfgIdChanged.connect(self._profile_loading)
+        self._profile.loadedChanged.connect(self._cancel_macro_recording)
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -183,6 +191,7 @@ class App(QObject):
         self.requestScreen.connect(worker.refresh_screen)
         self.requestScreenUpload.connect(worker.upload_screen)
         self.requestVibrationTest.connect(worker.test_vibration)
+        self.requestMacroRecording.connect(worker.record_macro)
         worker.vibration_test_finished.connect(self._vibration_test_finished)
         self.requestSettings.connect(worker.refresh_settings)
         # Connect these only while info from the chosen handle is on screen.
@@ -197,7 +206,6 @@ class App(QObject):
             (self._profile.resetRequested, worker.reset_profile),
             (self._profile.resetAllRequested, worker.reset_all_profiles),
             (self._profile.switchCopyRequested, worker.copy_to_switch),
-            (self._profile.macros.recordRequested, worker.record_macro),
             (self._lighting.writeRequested, worker.write_lighting),
             (self._lighting.apex6WriteRequested, worker.write_apex6_lighting),
             (self._settings.writeRequested, worker.write_setting),
@@ -228,7 +236,7 @@ class App(QObject):
         worker.apex6_profile_written.connect(self._apex6_profile_written)
         worker.apex6_profile_write_failed.connect(self._profile.apex6WriteFailed)
         worker.profile_write_refused.connect(self._setup_failed)
-        worker.macro_recorded.connect(self._profile.macros.recorded)
+        worker.macro_recorded.connect(self._macro_recorded)
         worker.transport_changed.connect(self._device.transportReceived)
         worker.third_party_written.connect(self._device.thirdPartyFinished)
         worker.versions_changed.connect(self._device.versionsReceived)
@@ -284,6 +292,7 @@ class App(QObject):
     @Slot()
     def shutdown(self):
         self.stopVibrationTest()
+        self._cancel_macro_recording()
         if self._polling:
             self._polling = False
             self._info_timer.stop()
@@ -368,6 +377,8 @@ class App(QObject):
         if ready == self._pad_ready:
             return
         self._pad_ready = ready
+        if not ready:
+            self._cancel_macro_recording()
         for signal, slot in self._pad_actions:
             if ready:
                 signal.connect(slot)
@@ -544,17 +555,50 @@ class App(QObject):
         self._vibration_stop = None
         self.vibrationTestChanged.emit()
 
+    @Property(bool, notify=macroRecordingChanged)
+    def macroRecording(self):
+        return self._macro_stop is not None
+
+    @Slot(float)
+    def _record_legacy_macro(self, seconds):
+        self._start_macro_recording(seconds, self._profile.macros.recorded)
+
+    @Slot()
+    def recordNativeMacro(self):
+        editor = self._profile.nativeMacros
+        if editor.canAdd and not self.macroRecording:
+            self._start_macro_recording(RECORD_SECONDS, partial(editor.recorded, editor.layer, editor.nextId))
+
+    def _start_macro_recording(self, seconds, recipient):
+        if not self.padReady or not self._requested_pad or self.macroRecording:
+            recipient(None)
+            return
+        self._macro_stop = Event()
+        self._macro_recipient = recipient
+        self.requestMacroRecording.emit(seconds, self._requested_pad, self._macro_stop)
+        self.macroRecordingChanged.emit()
+
     @Slot()
     def stopMacroRecording(self):
-        """End a recording early.
+        if self._macro_stop is not None:
+            self._macro_stop.set()
 
-        A direct call and not a signal, on purpose: the worker thread is inside
-        the recorder's poll loop, so anything queued would only arrive once the
-        recording had finished by itself. Setting a bool is what the shutdown
-        path does for the same reason.
-        """
-        if self.thread is not None:
-            self.thread.worker.request_stop_recording()
+    def _cancel_macro_recording(self):
+        if self._macro_stop is not None:
+            self.stopMacroRecording()
+            self._macro_recorded(self._macro_stop, None, "")
+
+    @Slot(object, object, str)
+    def _macro_recorded(self, request, steps, error):
+        # A late result belongs to its original pad, profile and editor.
+        if request is not self._macro_stop:
+            return
+        recipient = self._macro_recipient
+        self._macro_stop = self._macro_recipient = None
+        recipient(steps)
+        if error:
+            self._device.error = error
+        self.macroRecordingChanged.emit()
 
     @Slot(int)
     def applyGamePreset(self, row):

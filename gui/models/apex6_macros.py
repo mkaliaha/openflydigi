@@ -85,7 +85,7 @@ class Apex6MacrosModel(QObject):
         if self._selected() != self._baseline:
             raise ValueError("This definition changed. Discard the draft and reopen it before editing.")
         changes = {k: v for k, v in self._draft.items()
-                   if k != "macro_id" and v != self._baseline[k]}
+                   if k != "macro_id" and (self._baseline is None or v != self._baseline[k])}
         if "type" in changes:
             changes["macro_type"] = changes.pop("type")
         if "name" in changes:
@@ -193,10 +193,15 @@ class Apex6MacrosModel(QObject):
 
     @Property("QStringList", notify=changed)
     def macroNames(self):
-        return [f"{m['macro_id']} · {m['name'] or 'Unnamed macro'}" for m in self._read()["macros"]]
+        names = [f"{m['macro_id']} · {m['name'] or 'Unnamed macro'}" for m in self._read()["macros"]]
+        if self._draft is not None and self._baseline is None:
+            names.append(f"{self._id} · Recorded draft")
+        return names
 
     @Property(int, notify=changed)
     def current(self):
+        if self._draft is not None and self._baseline is None:
+            return len(self._read()["macros"])
         return next((i for i, m in enumerate(self._read()["macros"]) if m["macro_id"] == self._id), -1)
 
     @current.setter
@@ -220,6 +225,28 @@ class Apex6MacrosModel(QObject):
     def canAdd(self):
         return (self.layerExists and not self.readIssue and not self.draftDirty
                 and len(self._read()["macros"]) < macros.LIMITS.slots)
+
+    def recorded(self, layer, macro_id, steps):
+        """Open a validated capture as an unbound draft in its original layer."""
+        if steps is None:
+            return
+        try:
+            if not steps:
+                raise ValueError("Nothing was recorded from the selected controller.")
+            if self._layer != layer or not self.canAdd:
+                raise ValueError("The macro layer or draft changed during recording.")
+            config = self._config().copy()
+            if config.macro(macro_id, layer=layer) is not None:
+                raise ValueError("The recorded macro ID is already in use.")
+            config.set_macro(macro_id, steps=steps, layer=layer)
+            draft = config.macro(macro_id, layer=layer)
+        except (ValueError, KeyError, gpa6.ProtocolError) as exc:
+            self._error = str(exc)
+            self.changed.emit()
+            return
+        self._id, self._step = macro_id, 0
+        self._baseline, self._draft = None, draft
+        self._changed_draft()
 
     @Slot(int)
     def create(self, macro_id):
@@ -294,7 +321,9 @@ class Apex6MacrosModel(QObject):
     def editable(self):
         # Check support, not timeline balance: an intermediate draft can have
         # unmatched presses while its partner step is being edited.
-        if self._baseline is None or self._baseline["type"] not in macros.MODES:
+        if self._baseline is None:
+            return self._draft is not None  # a new, validated recording
+        if self._baseline["type"] not in macros.MODES:
             return False
         try:
             for step in self._baseline["steps"]:

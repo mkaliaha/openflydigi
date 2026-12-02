@@ -59,16 +59,6 @@ TRIGGERS = {evdev.ABS_Z: "lt", evdev.ABS_RZ: "rt"}
 TRIGGER_THRESHOLD = 0.5
 
 
-def find_pad():
-    """The gamepad node, or (None, None).
-
-    `axes=True` because the pad publishes keyboard, mouse and gamepad nodes
-    under one vendor/product id and the keyboard sorts first -- matching on ids
-    alone records from a node that never sends a gamepad event.
-    """
-    return evdev.find_device(name="apex", axes=True)
-
-
 class Recorder:
     """Turns what is played on the pad into macro steps.
 
@@ -136,28 +126,29 @@ class Recorder:
         return self.steps
 
 
-def record(seconds, reader=None, clock=time.monotonic, should_stop=None):
-    """Record for up to `seconds`, or until `should_stop()` says otherwise.
+def record(seconds, reader, clock=time.monotonic, should_stop=None):
+    """Capture a timed sequence from an already opened input reader."""
+    recorder = Recorder(reader, clock=clock)
+    deadline = clock() + seconds
+    while clock() < deadline and not (should_stop and should_stop()):
+        recorder.poll(timeout=0.05)
+    return recorder.finish()
 
-    Opens the pad's evdev node when no reader is given. Returns the steps.
-    """
-    own = reader is None
-    if own:
-        path, _name = find_pad()
-        if path is None:
-            raise OSError("no Apex 5 gamepad node -- is the pad awake?")
-        reader = evdev.Reader(path)
-    try:
-        recorder = Recorder(reader, clock=clock)
-        deadline = clock() + seconds
-        while clock() < deadline:
-            recorder.poll(timeout=0.05)
-            if should_stop is not None and should_stop():
-                break
-        return recorder.finish()
-    finally:
-        if own:
-            reader.close()
+
+def record_from_pad(ctrl, seconds, should_stop=None):
+    """Pair the selected open controller with its physical gamepad input."""
+    root = evdev.usb_device_of_hidraw(ctrl.path)
+    if not root:
+        raise OSError("Cannot locate the selected controller's USB device.")
+    path, _ = evdev.find_device(usb_root=root, axes=True, require_gamepad=True)
+    if not path:
+        raise OSError("No gamepad input for the selected controller. Check its connection and input mode.")
+    with evdev.Reader(path) as reader:
+        # Either pathname could have been reused between discovery and open.
+        if not (evdev.input_belongs_to(ctrl.fd, ctrl.path, root)
+                and evdev.input_belongs_to(reader.fileno(), path, root)):
+            raise OSError("The selected controller changed while opening its gamepad input.")
+        return record(seconds, reader, should_stop=should_stop)
 
 
 def describe(steps):

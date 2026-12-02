@@ -446,7 +446,7 @@ def main():
             print(f"Recording for {args.seconds:g} s — play the sequence on "
                   "the pad now. Anything still held is released at the end.")
             try:
-                steps = macro_recorder.record(args.seconds)
+                steps = macro_recorder.record_from_pad(ctrl, args.seconds)
             except OSError as exc:
                 sys.exit(f"error: {exc}")
             if not steps:
