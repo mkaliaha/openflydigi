@@ -232,9 +232,10 @@ class FakePad:
         self.led_blob[lighting.OFF_LOOP_TIME] = 4
         for i in range(lighting.OFF_FRAMES, len(self.led_blob)):
             self.led_blob[i] = 0
-        self.led_slots = {0: self.led_blob}
+        # Slot zero stays in led_blob, which fixtures can replace on reset.
+        self.led_slots = {}
         if identity.code_for(device_type) == "f5":
-            self.led_slots.update((i, self.led_blob.copy()) for i in range(1, slots))
+            self.led_slots = {i: self.led_blob.copy() for i in range(1, slots)}
         self.active = 0
         self.saved = {}
         self.saved_macros = {}
