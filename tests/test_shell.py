@@ -60,7 +60,7 @@ except ImportError:
     print("PySide6 not installed -- skipping shell tests")
     sys.exit(0)
 
-from flydigi import mock, prefs
+from flydigi import gpa6, mock, prefs
 from gui import app as gui_app
 from gui import main as gui_main
 from tests.qml_harness import TestPad
@@ -804,14 +804,15 @@ def test_apex6_pages_and_switching_back_to_apex5(qt_app):
     with isolated_pad_bus("k6", "k5"):
         native = mock.instance("mock:pad0")
         legacy = mock.instance("mock:pad1")
+        native.features |= 1 << gpa6.FEATURES.index("screen")
         native.change_profile(2)
         app, engine, window = load_shell(qt_app)
         pump(qt_app)
         check("native startup reads the current slot", app.profile.cfgId == native.slot == 2)
         check("native startup loads settings and lighting", app.settings.loaded and app.lighting.loaded)
         check("native sidebar offers only wired editors",
-              window.property("drawerSections").toVariant() == ["Devices", "Controller", "Device", "Buttons", "Macros", "Sticks", "Gyro", "Vibration", "Triggers", "Lighting", "DualSense", "Setup"])
-        for name in ("Controller", "Device", "Buttons", "Macros", "Sticks", "Gyro", "Vibration", "Triggers", "Lighting", "DualSense"):
+              window.property("drawerSections").toVariant() == ["Devices", "Controller", "Device", "Buttons", "Macros", "Sticks", "Gyro", "Vibration", "Triggers", "Lighting", "Screen", "DualSense", "Setup"])
+        for name in ("Controller", "Device", "Buttons", "Macros", "Sticks", "Gyro", "Vibration", "Triggers", "Lighting", "Screen", "DualSense"):
             window.openSection(ALL_SECTIONS.index(name))
             pump(qt_app, rounds=5)
             check(f"native {name} page opens", window.property("openPageTitle") == name)

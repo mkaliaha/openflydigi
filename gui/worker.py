@@ -18,9 +18,9 @@ from PySide6.QtCore import QObject, QThread, Signal, Slot
 
 import time
 
-from flydigi import (blobs, charger, device, ds5_session, effects, identity, lighting,
-                     macros, mapping, motion, profile_write, registry, screen,
-                     screen_ota, settings)
+from flydigi import (blobs, charger, device, ds5_session, effects, gpa6_backup, gpa6_haptics,
+                     gpa6_screen, identity, lighting, macros, mapping, motion,
+                     profile_write, registry, screen, screen_ota, settings)
 
 # The one piece of user-facing text this file needs. It lives with the model
 # because a label that only existed in a QML page would leave the status line
@@ -37,7 +37,10 @@ class DeviceWorker(QObject):
     # store behind it where the pad has one. One value, because a signal
     # with two halves is a signal something reconnects with one.
     profile_loaded = Signal(int, bytes, str)   # cfg_id, packed config, title
+    library_finished = Signal(list, str)
+    library_restored = Signal(str, int)
     profile_written = Signal(int, int, bool)   # cfg_id, packets, saved to flash
+    vibration_test_finished = Signal()
     vibration_applied = Signal(str, str)       # game name, sides applied
     transport_changed = Signal(dict)     # third-party flag + who holds the pad
     third_party_written = Signal(bool)   # did the takeover flag land
@@ -627,6 +630,64 @@ class DeviceWorker(QObject):
         self.profile_write_refused.emit("Controller changed. Reload before applying the profile.")
         return False
 
+    def _native_target(self, selector):
+        if not selector.startswith("uid:") or not selector[4:] or selector != self._selector:
+            raise ValueError("The selected controller changed.")
+        ctrl = self._controller()
+        if getattr(ctrl, "dialect", None) != "gpa6" or self._uid != selector[4:]:
+            raise ValueError("Select the original Apex 6 controller.")
+        return ctrl
+
+    @Slot(dict)
+    def profile_library(self, request):
+        library = gpa6_backup.Library()
+        action = request["action"]
+        recovery = ""
+        message = ""
+        entries = []
+
+        def before_write(config):
+            nonlocal recovery
+            entry = library.add(config, name=f"Before restore — profile {config.cfg_id + 1}")
+            recovery = str(library.directory / (entry + ".json"))
+
+        try:
+            if action == "import":
+                library.import_file(request["path"])
+                message = "Profile imported."
+            elif action == "export":
+                library.export(request["entry"], request["path"])
+                message = "Profile exported."
+            elif action == "remove":
+                library.remove(request["entry"])
+                message = "Library entry removed."
+            elif action in ("backup", "restore"):
+                selector, slot = request["selector"], request["slot"]
+                ctrl = self._native_target(selector)
+                if action == "backup":
+                    config = gpa6_backup.read_config(ctrl, expected_uid=selector[4:])
+                    if config.cfg_id != slot:
+                        raise ValueError("Active slot changed before backup.")
+                    library.add(config, name=request["name"] or None)
+                    message = f"Profile {slot + 1} backed up."
+                else:
+                    config = library.get(request["entry"])
+                    gpa6_backup.write_config(ctrl, config, expected_uid=selector[4:],
+                                             expected_slot=slot, before_write=before_write)
+                    message = f"Restored {config.name} to Profile {slot + 1}."
+                    self.library_restored.emit(selector, slot)
+        except Exception as exc:
+            message = f"Profile library: {exc}"
+        if recovery:
+            message += f" Recovery copy: {recovery}"
+        try:
+            entries = library.list()
+            for entry in entries:
+                entry["label"] = entry.get("name") or f"Invalid package · {entry['id']}"
+        except (ValueError, OSError) as exc:
+            message += f" Could not read the library: {exc}"
+        self.library_finished.emit(entries, message.strip())
+
     @Slot(int, bytes, bytes, bool, str)
     def write_apex6_profile(self, cfg_id, blob, previous, save, uid):
         # The native backend verifies the package's source UUID and slot.
@@ -658,6 +719,22 @@ class DeviceWorker(QObject):
         result = self._attempt(work, f"writing profile {cfg_id + 1}")
         if result is not None:
             self.profile_written.emit(cfg_id, result.packets, result.saved)
+
+    @Slot(str, object)
+    def test_vibration(self, selector, stop):
+        try:
+            if stop.is_set():
+                return
+            ctrl = self._native_target(selector)
+            with gpa6_haptics.VibrationTest(ctrl, expected_uid=selector[4:]) as test:
+                deadline = time.monotonic() + 10
+                while not stop.is_set() and time.monotonic() < deadline:
+                    test.tick()
+                    stop.wait(.05)
+        except Exception as exc:
+            self.profile_write_refused.emit(f"Vibration test: {exc}")
+        finally:
+            self.vibration_test_finished.emit()
 
     @Slot(dict)
     def apply_vibration(self, game):
@@ -842,8 +919,8 @@ class DeviceWorker(QObject):
                                  if block["status_bar_always_on"]
                                  else "Status bar hides itself")
 
-    @Slot(list, int, bool)
-    def upload_screen(self, frames, interval, restore):
+    @Slot(list, int, bool, str, str)
+    def upload_screen(self, frames, interval, restore, selector, code):
         """Put a picture on the screen, over Space Station's own serial route.
 
         Not routed through `_attempt`, and deliberately: that retries once, and
@@ -851,47 +928,60 @@ class DeviceWorker(QObject):
         pad into upgrade mode is a decision for a person. A failure here leaves
         the pad reachable on its tty, so the honest thing is to say so and stop.
         """
+        if not selector or selector != self._selector or code != self._code:
+            self.profile_write_refused.emit("The controller changed before screen upload.")
+            self.screen_finished.emit(False)
+            return
         self.status.emit("Switching the screen into upgrade mode…")
         try:
-            if self._code == "k6" or self._apex6_backend is not None:
-                raise screen_ota.OtaError("Screen uploads are not yet available in the Apex 6 GUI")
-            port = screen_ota.find_port()
-            if port is None:
-                # Asked again here, and not left to the model. Command 31 is
-                # the irreversible half of this: measured on the dongle, the
-                # pad takes it, switches its screen chip over and then reaches
-                # the PC not at all, because the dongle does not relay the
-                # bootloader's serial device. It stays in upgrade mode until it
-                # is power-cycled. One exchange against six minutes of upload,
-                # and it also covers a cable pulled between the button and here.
-                ctrl = self._controller()
-                identity.require(ctrl)  # legacy screen route, including cold calls
-                info = motion.read_info(ctrl)
-                if (info or {}).get("connect_type") != "wired":
-                    raise screen_ota.OtaError(
-                        "the pad is not on a cable. On the dongle it takes "
-                        "command 31, switches to upgrade mode and then nothing "
-                        "reaches the PC, which strands it until it is "
-                        "power-cycled at its own switch.")
-                screen_ota.enter_upgrade_mode(self._controller())
-                # The pad keeps its HID nodes but the handle is no longer worth
-                # holding across a reboot it is about to do.
-                self._drop()
-                time.sleep(screen_ota.SWITCH_SETTLE)
-                port = screen_ota.wait_for_port()
-            self.status.emit(f"Writing {len(frames)} frame(s) over {port}…")
-            with screen_ota.OtaLink(port) as link:
-                screen_ota.upload(link, frames, interval_ms=interval,
-                                  restore_default=restore,
-                                  progress=self.screen_progress.emit)
-        except (screen_ota.OtaError, OSError, device.DeviceNotFound, identity.WrongDevice) as exc:
+            if code == "k6":
+                ctrl = self._native_target(selector)
+                gpa6_screen.upload_picture(ctrl, frames, interval, restore,
+                                           self.screen_progress.emit, expected_uid=selector[4:])
+            else:
+                self._upload_legacy_screen(frames, interval, restore)
+        except Exception as exc:
             self._drop()
-            self.failed.emit(f"screen upload: {exc}")
+            self.pad_unavailable.emit()
+            self.failed.emit(f"Screen upload: {exc}")
             self.screen_finished.emit(False)
             return
         self._drop()
+        if code == "k6":
+            self.pad_unavailable.emit()
         self.screen_finished.emit(True)
-        self.status.emit("Screen written — the pad reboots itself in about 15 seconds")
+        self.status.emit("Screen written. Leave the pad plugged in while it synchronizes and restarts.")
+
+    def _upload_legacy_screen(self, frames, interval, restore):
+        port = screen_ota.find_port()
+        if port is None:
+            # Asked again here, and not left to the model. Command 31 is
+            # the irreversible half of this: measured on the dongle, the
+            # pad takes it, switches its screen chip over and then reaches
+            # the PC not at all, because the dongle does not relay the
+            # bootloader's serial device. It stays in upgrade mode until it
+            # is power-cycled. One exchange against six minutes of upload,
+            # and it also covers a cable pulled between the button and here.
+            ctrl = self._controller()
+            identity.require(ctrl)  # legacy screen route, including cold calls
+            info = motion.read_info(ctrl)
+            if (info or {}).get("connect_type") != "wired":
+                raise screen_ota.OtaError(
+                    "the pad is not on a cable. On the dongle it takes "
+                    "command 31, switches to upgrade mode and then nothing "
+                    "reaches the PC, which strands it until it is "
+                    "power-cycled at its own switch.")
+            screen_ota.enter_upgrade_mode(self._controller())
+            # The pad keeps its HID nodes but the handle is no longer worth
+            # holding across a reboot it is about to do.
+            self._drop()
+            time.sleep(screen_ota.SWITCH_SETTLE)
+            port = screen_ota.wait_for_port()
+        self.status.emit(f"Writing {len(frames)} frame(s) over {port}…")
+        with screen_ota.OtaLink(port) as link:
+            screen_ota.upload(link, frames, interval_ms=interval,
+                              restore_default=restore,
+                              progress=self.screen_progress.emit)
 
     @Slot()
     def shutdown(self):

@@ -83,8 +83,9 @@ class SetupWorker(QThread):
             error = str(exc)
         try:
             checks = setup.checks()
-        except Exception:                         # a broken check must not
-            checks = []                           # hide the action's result
+        except Exception as exc:
+            checks = []
+            error = " ".join(filter(None, (error, f"Could not check setup: {exc}")))
         self.done.emit(self._action, checks, error)
 
 
@@ -96,6 +97,8 @@ class SetupChecksModel(QAbstractListModel):
     LabelRole = Qt.UserRole + 2
     StateRole = Qt.UserRole + 3
     DetailRole = Qt.UserRole + 4
+
+    FixRole = Qt.UserRole + 5
 
     countChanged = Signal()
 
@@ -113,6 +116,7 @@ class SetupChecksModel(QAbstractListModel):
             # property of that name shadows it.
             self.StateRole: b"checkState",
             self.DetailRole: b"detail",
+            self.FixRole: b"fix",
         }
 
     def rowCount(self, parent=QModelIndex()):
@@ -128,25 +132,13 @@ class SetupChecksModel(QAbstractListModel):
             return check.id
         if role == self.StateRole:
             return check.state
+        if role == self.FixRole:
+            return check.fix or ""
         if role == self.DetailRole:
             return check.detail
         return None
 
     def setChecks(self, checks):
-        """The one place the rows move, so the one place the index is built.
-
-        `_state_by_id` is assigned here and nowhere else, and only ever from
-        the list assigned on the line above it, so there is no ordering in
-        which the two can disagree. `_checks` is not handed out and the rows
-        are `setup.Check` namedtuples, so nothing outside can edit a state
-        behind the index's back.
-
-        `setdefault` rather than a comprehension so that a repeated id keeps
-        the first row's state, which is what a scan for it found. `checks()`
-        never emits one -- every id is a single if/elif chain -- but this takes
-        whatever list it is handed, and a silent change of which duplicate wins
-        is not worth saving a line.
-        """
         self.beginResetModel()
         self._checks = list(checks or [])
         self._state_by_id = {}
@@ -156,15 +148,10 @@ class SetupChecksModel(QAbstractListModel):
         self.countChanged.emit()
 
     def state(self, check_id):
-        """One requirement's state, or UNKNOWN if it was not reported.
-
-        A lookup rather than a scan of the rows. Seven of `SetupModel`'s
-        properties are answered from here and all seven hang off one `changed`,
-        so a reading of the checklist asks this up to fourteen times -- `ready`
-        alone asks up to five, `rulesNeeded` up to four -- and each of those
-        was a walk of the ten rows looking for an id.
-        """
         return self._state_by_id.get(check_id, setup.UNKNOWN)
+
+    def needs(self, fix):
+        return any(check.state == setup.FAIL and check.fix == fix for check in self._checks)
 
     @Property(int, notify=countChanged)
     def count(self):
@@ -202,12 +189,6 @@ class SetupModel(QObject):
     def loaded(self):
         """False until the first reading arrives, so the page can say so."""
         return self._loaded
-
-    @Property(bool, notify=changed)
-    def ready(self):
-        return self._loaded and not any(
-            self._checks.state(c) == setup.FAIL
-            for c in ("hidraw", "uhid", "input", "rules", "unit"))
 
     @Property(bool, notify=changed)
     def unitInstalled(self):
@@ -253,20 +234,11 @@ class SetupModel(QObject):
 
     @Property(bool, notify=changed)
     def rulesNeeded(self):
-        """Whether anything actually calls for the privileged step.
+        return self._checks.needs("install-rules")
 
-        The rules were once not a requirement in themselves -- on this system
-        the hidraw nodes are already world-accessible, and asking for root when
-        nothing is broken is how a checklist teaches people to click through it.
-        That held while every device they cover could be tested at rest. It
-        stopped holding with the screen: its bootloader is a tty that exists
-        only while an upload has the pad switched over, so a missing rule cannot
-        be seen from here and shows up instead as an upload that dies with the
-        pad off the HID bus. `setup.checks` now fails an absent rules file for
-        that reason, and this follows it.
-        """
-        return any(self._checks.state(c) == setup.FAIL
-                   for c in ("hidraw", "uhid", "input", "rules"))
+    @Property(bool, notify=changed)
+    def unitPresent(self):
+        return self._checks.state("unit") in (setup.OK, setup.FAIL)
 
     @Property(bool, notify=changed)
     def rulesInstalled(self):

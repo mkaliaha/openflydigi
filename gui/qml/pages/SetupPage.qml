@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// What the system needs for auto mode, and the switches that provide it.
+// Controller access, feature prerequisites and the optional Apex 5 game daemon.
 //
 // The daemon runs on the host rather than in here. It has to see the host's
 // process table to notice a game starting, which this app -- in a distrobox
@@ -49,12 +49,61 @@ Kirigami.ScrollablePage {
         Kirigami.InlineMessage {
             objectName: "setupSummary"
             Layout.fillWidth: true
-            visible: App.setup.loaded
-            type: App.setup.ready ? Kirigami.MessageType.Positive
-                                  : Kirigami.MessageType.Warning
-            text: App.setup.ready
-                  ? "Everything auto mode needs is in place."
-                  : "Something below needs attention before auto mode will work."
+            visible: App.setup.loaded && App.setup.checks.count === 0
+            type: Kirigami.MessageType.Warning
+            text: "Setup checks are unavailable. Choose Check again to retry."
+        }
+
+        Kirigami.Separator { Layout.fillWidth: true }
+
+        Repeater {
+            objectName: "checkList"
+            model: App.setup.checks
+
+            delegate: RowLayout {
+                id: checkRow
+
+                required property int index
+                required property string checkId
+                required property string label
+                required property string checkState
+                required property string detail
+                required property string fix
+
+                objectName: "check_" + checkRow.checkId
+                Layout.fillWidth: true
+                spacing: Kirigami.Units.largeSpacing
+
+                Kirigami.Icon {
+                    source: {
+                        if (checkRow.checkState === "ok") return "dialog-ok";
+                        if (checkRow.checkState === "fail") return "dialog-error";
+                        return "dialog-information";
+                    }
+                    implicitWidth: Kirigami.Units.iconSizes.small
+                    implicitHeight: Kirigami.Units.iconSizes.small
+                }
+
+                ColumnLayout {
+                    spacing: 0
+                    Layout.fillWidth: true
+
+                    Controls.Label {
+                        text: checkRow.label
+                        elide: Text.ElideRight
+                        Layout.fillWidth: true
+                    }
+
+                    Controls.Label {
+                        text: checkRow.detail + (checkRow.fix === "install-rules"
+                              ? " Install or refresh the udev rules." : "")
+                        font: Kirigami.Theme.smallFont
+                        color: Kirigami.Theme.disabledTextColor
+                        wrapMode: Text.WordWrap
+                        Layout.fillWidth: true
+                    }
+                }
+            }
         }
 
         Kirigami.FormLayout {
@@ -62,13 +111,13 @@ Kirigami.ScrollablePage {
 
             Kirigami.Separator {
                 Kirigami.FormData.isSection: true
-                Kirigami.FormData.label: "The daemon"
+                Kirigami.FormData.label: "Apex 5 game auto mode"
             }
 
             Controls.Label {
                 objectName: "daemonExplanation"
-                text: "Watches for a game starting and does what that game's "
-                      + "Auto setting says. Runs on the host, outside this app."
+                text: "The optional Apex 5 daemon watches for a game and applies its "
+                      + "Auto setting. It runs on the host."
                 wrapMode: Text.WordWrap
                 color: Kirigami.Theme.disabledTextColor
                 font: Kirigami.Theme.smallFont
@@ -78,10 +127,19 @@ Kirigami.ScrollablePage {
             Controls.Button {
                 objectName: "installUnitButton"
                 Kirigami.FormData.label: "Service:"
-                text: App.setup.unitInstalled ? "Reinstall" : "Install"
+                text: App.setup.unitPresent ? "Reinstall" : "Install"
                 icon.name: "install"
                 enabled: !App.setup.busy
                 onClicked: App.setup.installUnit()
+            }
+
+            Controls.Button {
+                objectName: "removeUnitButton"
+                text: "Remove daemon"
+                icon.name: "list-remove"
+                visible: App.setup.unitPresent
+                enabled: !App.setup.busy
+                onClicked: App.setup.removeUnit()
             }
 
             Controls.Switch {
@@ -158,65 +216,9 @@ Kirigami.ScrollablePage {
             Controls.Label {
                 objectName: "rulesNotNeeded"
                 Kirigami.FormData.label: "udev rules:"
-                // Two different good states, and saying the wrong one is how a
-                // page teaches you not to read it: installed, or genuinely not
-                // called for. The screen upload needs them even when every
-                // other device is reachable without.
-                text: App.setup.rulesInstalled
-                      ? "Installed."
-                      : "Not needed — the devices are already reachable."
+                text: "Installed."
                 color: Kirigami.Theme.disabledTextColor
-                visible: !App.setup.rulesNeeded && App.setup.loaded
-            }
-        }
-
-        Kirigami.Separator { Layout.fillWidth: true }
-
-        Repeater {
-            objectName: "checkList"
-            model: App.setup.checks
-
-            delegate: RowLayout {
-                id: checkRow
-
-                required property int index
-                required property string checkId
-                required property string label
-                required property string checkState
-                required property string detail
-
-                objectName: "check_" + checkRow.checkId
-                Layout.fillWidth: true
-                spacing: Kirigami.Units.largeSpacing
-
-                Kirigami.Icon {
-                    source: {
-                        if (checkRow.checkState === "ok") return "dialog-ok";
-                        if (checkRow.checkState === "fail") return "dialog-error";
-                        return "dialog-information";
-                    }
-                    implicitWidth: Kirigami.Units.iconSizes.small
-                    implicitHeight: Kirigami.Units.iconSizes.small
-                }
-
-                ColumnLayout {
-                    spacing: 0
-                    Layout.fillWidth: true
-
-                    Controls.Label {
-                        text: checkRow.label
-                        elide: Text.ElideRight
-                        Layout.fillWidth: true
-                    }
-
-                    Controls.Label {
-                        text: checkRow.detail
-                        font: Kirigami.Theme.smallFont
-                        color: Kirigami.Theme.disabledTextColor
-                        wrapMode: Text.WordWrap
-                        Layout.fillWidth: true
-                    }
-                }
+                visible: !App.setup.rulesNeeded && App.setup.rulesInstalled
             }
         }
 

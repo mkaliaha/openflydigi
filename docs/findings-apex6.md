@@ -6,8 +6,7 @@ lighting, physical button remapping, quick profile switching, stick precision
 and XInput Home are verified on that unit.
 The CLI and desktop app edit settings and profiles. Desktop editors cover
 button and Shift mappings, response curves and zones, macros, gyro, grip and
-trigger feedback, scenes and lighting. Backup/library and screen uploads are
-CLI-only. [Desktop editor coverage](../gui/README.md#apex-6-routing)
+trigger feedback, scenes and lighting. The desktop also supports profile backups, the offline library and wired screen uploads. [Desktop editor coverage](../gui/README.md#apex-6-routing)
 Left/right/stereo grip output stopped correctly, but mode-1 restoration was
 refused. Ordinary game rumble still worked afterward. On this Pro the USB/IP relay
 delivered grip audio, HID grip rumble, trigger waveforms and gyro in-game.
@@ -395,6 +394,14 @@ for reconnection rather than treating 20 s as sufficient. All sessions exited;
 the stock animation is restored. Screen flash itself has no read-back API, so
 the display claims combine acknowledged transfers with the user's observations.
 Interrupted-upload recovery remains software-tested only.
+
+On December 2, 2026 the desktop Screen page sent the two-frame test to the
+same wired Pro at 500 ms per frame. The transfer took 8.6 seconds and the
+operator saw both numbered frames alternate. **Restore stock image** sent the
+137-frame resource in 224.7 seconds. After synchronization the operator
+confirmed the normal animation was back. An independent profile read matched
+the original controller UUID, active slot, and mapping, lighting and motor
+checksums. [Local desktop acceptance record](../work/desktop-screen-20261202/)
 
 The captured official page maps both SKU 149 and 150 to
 [this stock animation](https://space_station.flydigi.com/assets/default_screen_image_149-CKZaevgU.bin),

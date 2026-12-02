@@ -11,6 +11,7 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import Mock, patch
@@ -21,7 +22,7 @@ _BUS = Path(os.environ["XDG_CONFIG_HOME"]) / "bus.json"
 _BUS.write_text(json.dumps({"hide_real": True, "devices": [{"kind": "pad", "code": "k6"}]}))
 os.environ["FLYDIGI_MOCK_BUS"] = str(_BUS)
 try:
-    from PySide6.QtCore import QCoreApplication
+    from PySide6.QtCore import QCoreApplication, QUrl
 except ImportError:
     print("PySide6 not installed -- skipping Apex 6 GUI tests")
     sys.exit(0)
@@ -276,6 +277,93 @@ class PickerStartupTests(MockBusTests):
         until(lambda: picker.count == 2 and self.app.device.connected and self.app.settings.loaded)
         self.assertEqual(picker.entry(picker.currentIndex)["uid"], legacy.uid)
         self.assertEqual(worker._ctrl.uid, legacy.uid)
+
+
+class DesktopBacklogTests(MockBusTests):
+    def setUp(self):
+        super().setUp()
+        env = patch.dict(os.environ, XDG_DATA_HOME=str(self.bus.parent))
+        env.start()
+        self.addCleanup(env.stop)
+        self.configure(("k6", "k6"), (True, True))
+        self.launch()
+        self.library = self.app.library
+        self.selector = self.app.devices.pad
+        self.pad = mock.instance("mock:pad0")
+
+    def completed(self):
+        until(lambda: not self.library.busy)
+        return self.library.message
+
+    def backup(self):
+        self.library.backup(self.selector, 0, "Desk")
+        self.assertIn("backed up", self.completed())
+        return self.library.entries[0]["id"]
+
+    def test_offline_export_remove_import(self):
+        entry = self.backup()
+        self.configure(("k6", "k6"), (False, False))
+        self.app.devices.refresh()
+        until(lambda: not self.app.padReady)
+        target = QUrl.fromLocalFile(str(self.bus.parent / "export.json"))
+        self.library.exportFile(entry, target)
+        self.assertIn("exported", self.completed())
+        self.library.remove(entry)
+        self.assertIn("removed", self.completed())
+        self.assertFalse(self.library.entries)
+        self.library.importFile(target)
+        self.assertIn("imported", self.completed())
+        self.assertEqual(self.library.entries[0]["name"], "Desk")
+
+    def test_restore_and_recovery_path_after_failure(self):
+        original = self.app.profile.nativeConfig.blocks()
+        entry = self.backup()
+        self.app.profile.nativeButtons.addAction()
+        self.app.profile.write(False)
+        until(lambda: not self.app.profile.writing)
+        modified = self.app.profile.nativeConfig.blocks()
+        self.assertNotEqual(original, modified)
+        with patch.object(gpa6_config, "write_profile_steps", side_effect=OSError("lost ACK")):
+            self.library.restore(self.selector, 0, entry)
+            result = self.completed()
+            self.assertIn("lost ACK", result)
+            recovery = Path(result.split("Recovery copy: ")[1])
+            self.assertEqual(gpa6_backup.load_config(recovery).blocks(), modified)
+        self.library.restore(self.selector, 0, entry)
+        self.assertIn("Restored Desk", self.completed())
+        until(lambda: self.app.profile.loaded and self.app.profile.nativeConfig.blocks() == original)
+        self.assertEqual(gpa6_backup.read_config(self.pad).blocks(), original)
+
+    def test_delayed_restore_refuses_changed_slot_and_changed_controller(self):
+        entry = self.backup()
+        self.pad.change_profile(1)
+        self.library.restore(self.selector, 0, entry)
+        self.assertIn("slot", self.completed())
+        second = mock.instance("mock:pad1")
+        self.select(1, second)
+        with patch.object(gpa6_backup, "write_config") as write:
+            self.library.restore(self.selector, 0, entry)
+            self.assertIn("controller changed", self.completed())
+            write.assert_not_called()
+        self.assertEqual(len(self.library.entries), 1)
+
+    def test_delayed_screen_upload_cannot_follow_picker(self):
+        self.select(1, mock.instance("mock:pad1"))
+        with patch("gui.worker.gpa6_screen.upload_picture") as upload:
+            self.app.requestScreenUpload.emit([], 100, False, self.selector, "k6")
+            until(lambda: "changed before screen" in self.app.device.error)
+            upload.assert_not_called()
+
+    def test_vibration_can_be_stopped_while_worker_owns_pad(self):
+        started = threading.Event()
+        with patch("gui.worker.gpa6_haptics.VibrationTest") as test:
+            test.return_value.__enter__.return_value.tick.side_effect = started.set
+            self.app.startVibrationTest()
+            until(started.is_set)
+            self.app.stopVibrationTest()
+            until(lambda: not self.app.vibrationTesting)
+            test.assert_called_once_with(self.pad, expected_uid=self.pad.uid)
+            test.return_value.__exit__.assert_called_once()
 
 
 class QueuedProfileTests(MockBusTests):
@@ -979,7 +1067,7 @@ class ValueTests(unittest.TestCase):
         native = FakeApex6()
         worker._controller = lambda: native
         with patch("gui.worker.screen_ota.find_port", return_value=None):
-            worker.upload_screen([], 100, False)
+            worker.upload_screen([], 100, False, "uid:" + native.uid, "k6")
         self.assertFalse(any(cmd == 31 for cmd, _ in native.history))
 
 

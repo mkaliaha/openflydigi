@@ -40,10 +40,8 @@ Kirigami.ApplicationWindow {
     // `sectionVisible` -- so choosing a dock does not leave Buttons and
     // Macros on offer for a pad nobody is looking at.
     //
-    // `needs` is the second filter and a different question: not what sort of
-    // device this is, but what that particular model actually has. Both pads
-    // this project drives are pads, and only one of them has a screen or force
-    // triggers. See `identity.CAPABILITIES`.
+    // Legacy pad capabilities come from identity.CAPABILITIES. The native
+    // Apex 6 reports its screen capability directly.
     readonly property var sections: [
         // Every Flydigi device attached, and which pad and dock the rest of the
         // window is showing. First because it is the answer to "what am I
@@ -96,6 +94,13 @@ Kirigami.ApplicationWindow {
          kinds: null}
     ]
 
+    onClosing: (event) => {
+        if (App.screen.busy) {
+            event.accepted = false
+            root.showPassiveNotification("The screen upload is still running. Keep the app open until it finishes.")
+        }
+    }
+
     property int currentSection: -1
 
     function indexOfSection(name) {
@@ -114,6 +119,8 @@ Kirigami.ApplicationWindow {
         const kinds = section.kinds
         if (kinds && kinds.indexOf(App.devices.currentKind) < 0)
             return false
+        if (App.profile.apex6 && section.name === "Screen")
+            return App.screen.nativePanel
         if (App.profile.apex6 && kinds && kinds.indexOf("pad") >= 0)
             // Native Triggers uses scenes and response/zones through GPA6.
             return ["Controller", "Device", "Buttons", "Macros", "Sticks", "Gyro", "Vibration", "Triggers", "Lighting", "DualSense"].indexOf(section.name) >= 0

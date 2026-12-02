@@ -6,7 +6,7 @@
 
 Two unrelated halves, and the page keeps them apart because their costs are
 nothing alike. The **display setting** is one packet and instant. An **upload**
-takes about 25 seconds a frame and cannot be cancelled once the pad is across,
+takes about 25 seconds a frame on Apex 5 and cannot be cancelled once the pad is across,
 so everything here is arranged to make that cost visible before it is paid: the
 frame count and the estimate are on screen next to the button, not discovered
 afterwards.
@@ -30,9 +30,9 @@ from PySide6.QtCore import (Property, QCoreApplication, QObject, QSize,
 from PySide6.QtGui import QImage, QImageReader
 from PySide6.QtQml import QmlElement
 
-from flydigi import screen, screen_ota
+from flydigi import gpa6, gpa6_screen, screen, screen_ota
 
-from . import imaging
+from gui.models import imaging
 from .imaging import ZOOM_MAX, ZOOM_MIN, CropFrame, rgb_bytes
 
 # See gui/models/device.py for what these two names do.
@@ -60,7 +60,7 @@ SECONDS_PER_FRAME = 25.0
 DEFAULT_INTERVAL_MS = 100
 
 
-def estimate_text(count):
+def estimate_text(count, native=False):
     """How long an upload of `count` frames takes, in words.
 
     Kept apart from the property that shows it so it can be worked out once,
@@ -68,7 +68,8 @@ def estimate_text(count):
     """
     if not count:
         return ""
-    seconds = int(count * SECONDS_PER_FRAME)
+    # Pro measurements include entry but exclude the final screen synchronization.
+    seconds = round(5.5 + count * 1.75) if native else int(count * SECONDS_PER_FRAME)
     if seconds < 90:
         return f"about {seconds} seconds"
     minutes = seconds / 60.0
@@ -108,7 +109,7 @@ class EncodeWorker(QThread):
 
     done = Signal(int, object, object)   # serial, frames, preview paths
 
-    def __init__(self, serial, images, frame, folder, parent=None):
+    def __init__(self, serial, images, frame, folder, parent=None, *, encoded=()):
         super().__init__(parent)
         self._serial = int(serial)
         self._images = images
@@ -118,7 +119,7 @@ class EncodeWorker(QThread):
         # Accumulated as the work goes rather than returned at the end, so that
         # a frame the encoder chokes on still leaves the files already written
         # somewhere `run` can find and remove them.
-        self._frames = []
+        self._frames = list(encoded)
         self._written = []
 
     def cancel(self):
@@ -223,6 +224,9 @@ class ScreenModel(QObject):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self._native = False
+        self._has_panel = False
+        self._stock = False
         self._images = []
         self._frames = []
         self._interval = DEFAULT_INTERVAL_MS
@@ -307,7 +311,7 @@ class ScreenModel(QObject):
     def _set_frames(self, frames):
         """The encoded frames, and the estimate that follows from how many."""
         self._frames = frames
-        self._estimate = estimate_text(len(frames))
+        self._estimate = estimate_text(len(frames), self._native)
 
     def _set_previews(self, paths):
         """The preview files, the URLs for them, and the removal of the last set.
@@ -340,6 +344,7 @@ class ScreenModel(QObject):
         path = url.toLocalFile() if isinstance(url, QUrl) else str(url)
         if not path:
             return False
+        self._stock = False
         reader = QImageReader(path)
         reader.setAutoTransform(True)
         # What is kept is bounded by what the window can reach at full zoom --
@@ -351,7 +356,10 @@ class ScreenModel(QObject):
         if limit != (stated.width(), stated.height()):
             reader.setScaledSize(QSize(*limit))
         frames, delays = [], []
-        while len(frames) < MAX_FRAMES:
+        limit_frames = gpa6_screen.MAX_FRAMES if self._native else MAX_FRAMES
+        if self._native and reader.imageCount() > limit_frames:
+            return self._file_error(f"Apex 6 supports up to {limit_frames} frames.")
+        while len(frames) < limit_frames:
             image = reader.read()
             if image.isNull():
                 break
@@ -360,15 +368,9 @@ class ScreenModel(QObject):
             if not reader.supportsAnimation():
                 break
         if not frames:
-            self._message = f"Qt could not read {os.path.basename(path)}"
-            self._abandon()
-            self._encoding = False
-            self._set_source("")
-            self._set_images([])
-            self._set_frames([])
-            self._set_previews([])
-            self._notify()
-            return False
+            return self._file_error(f"Qt could not read {os.path.basename(path)}")
+        if self._native and len(frames) == limit_frames and reader.canRead():
+            return self._file_error(f"Apex 6 supports up to {limit_frames} frames.")
 
         truncated = reader.imageCount() > MAX_FRAMES
         self._set_source(path)
@@ -376,7 +378,7 @@ class ScreenModel(QObject):
         # A GIF states its own delay; a still image has none, and 100 ms is what
         # Space Station assumes too.
         moving = [d for d in delays if d]
-        self._interval = max(moving) if moving else DEFAULT_INTERVAL_MS
+        self._interval = self._bound_interval(max(moving) if moving else DEFAULT_INTERVAL_MS)
         self._message = (
             f"Only the first {MAX_FRAMES} frames were taken — the frame count is "
             "one byte on the wire" if truncated else "")
@@ -388,6 +390,32 @@ class ScreenModel(QObject):
         self._set_frames([])
         self._set_previews([])
         self._reencode()
+        return True
+
+    def _file_error(self, message):
+        self.clear()
+        self._message = message
+        self._notify()
+        return False
+
+    @Slot(QUrl, result=bool)
+    def openStock(self, url):
+        if not self._native or self._busy:
+            return False
+        path = url.toLocalFile()
+        try:
+            with open(path, "rb") as stream:
+                data = stream.read(gpa6_screen.MAX_FRAMES * screen.FRAME_LEN + 1)
+            if len(data) > gpa6_screen.MAX_FRAMES * screen.FRAME_LEN:
+                raise ValueError(f"Apex 6 supports up to {gpa6_screen.MAX_FRAMES} frames.")
+            frames = gpa6_screen.validate_frames(screen.split_frames(data))
+        except (OSError, ValueError, screen.ScreenError, screen_ota.OtaError) as exc:
+            return self._file_error(str(exc))
+        self.clear()
+        self._set_source(path)
+        self._stock = True
+        self._interval = DEFAULT_INTERVAL_MS
+        self._reencode(encoded=frames)
         return True
 
     # -- turning a framing into frames -------------------------------------
@@ -415,7 +443,7 @@ class ScreenModel(QObject):
     # And the newest framing is never lost: it is either running or in
     # `_queued`, and `_worker_finished` starts whatever is in `_queued`.
 
-    def _reencode(self):
+    def _reencode(self, *, encoded=()):
         """Ask for the current framing, in the pad's format, off this thread."""
         self._abandon()
         self._encode_serial += 1
@@ -428,7 +456,7 @@ class ScreenModel(QObject):
             # Resolved here rather than in the worker only because it is the one
             # thing it would otherwise have to ask Qt for.
             QStandardPaths.writableLocation(QStandardPaths.CacheLocation),
-            self)
+            self, encoded=encoded)
         job.done.connect(self._encoded)
         job.finished.connect(self._worker_finished)
         if self._worker is None:
@@ -537,6 +565,7 @@ class ScreenModel(QObject):
 
     @Slot()
     def clear(self):
+        self._stock = False
         self._abandon()
         self._encoding = False
         self._set_source("")
@@ -691,10 +720,27 @@ class ScreenModel(QObject):
 
     @interval.setter
     def interval(self, value):
-        value = max(10, min(2550, int(value)))
+        value = self._bound_interval(value)
         if value != self._interval:
             self._interval = value
             self._notify()
+
+    def _bound_interval(self, value):
+        return max(1, min(2500, int(value))) if self._native else max(10, min(2550, int(value)))
+
+    @Property(int, notify=changed)
+    def previewInterval(self):
+        if self._native:
+            return max(10, ((self._interval + 5) // 10) * 10)
+        return self._interval
+
+    @Property(bool, notify=changed)
+    def stock(self):
+        return self._stock
+
+    @Property(bool, notify=changed)
+    def nativePanel(self):
+        return self._native and self._has_panel
 
     @Property(int, notify=changed)
     def fitMode(self):
@@ -704,7 +750,7 @@ class ScreenModel(QObject):
     def fitMode(self, index):
         # Re-encoded straight away rather than on a settle: picking from a combo
         # box is one discrete act, so there is no gesture to wait for the end of.
-        if self._frame.set_fit(index):
+        if not self._stock and self._frame.set_fit(index):
             self._reencode()
 
     @Property(list, constant=True)
@@ -735,7 +781,7 @@ class ScreenModel(QObject):
         the pad cannot be interrupted once it is across.
         """
         return (bool(self._frames) and not self._busy and not self._encoding
-                and self.wired)
+                and self.wired and not self.uploadBlocked)
 
     @Property(str, notify=changed)
     def uploadBlocked(self):
@@ -744,6 +790,12 @@ class ScreenModel(QObject):
         Only the connection: an empty picture and a running upload both explain
         themselves from the rest of the page.
         """
+        if self._native and not self._has_panel:
+            return "This controller does not report a screen."
+        if self._native and len(self._frames) > gpa6_screen.MAX_FRAMES:
+            return f"Apex 6 supports up to {gpa6_screen.MAX_FRAMES} frames."
+        if self._stock and not self._native:
+            return "Select an Apex 6 to restore this stock image."
         if self._frames and not self._busy and not self.wired:
             return ("Plug the pad in with a cable — the screen is written over "
                     "a USB serial link the dongle does not carry.")
@@ -805,7 +857,7 @@ class ScreenModel(QObject):
         self._busy = True
         self._done = self._total = 0
         self._notify()
-        self.uploadRequested.emit(list(self._frames), self._interval, False)
+        self.uploadRequested.emit(list(self._frames), self._interval, self._stock)
 
     @Slot(bool)
     def setAlwaysOn(self, value):
@@ -820,6 +872,7 @@ class ScreenModel(QObject):
     def clearStatus(self):
         """Discard the previous pad's read-back, retaining the prepared image."""
         self._connection = ""
+        self._has_panel = False
         self._always_on = self._status_bar = self._supported = self._loaded = False
         self._notify()
 
@@ -831,7 +884,12 @@ class ScreenModel(QObject):
         takes the reply itself instead of reaching across to `DeviceModel`.
         """
         connection = info.get("connect_type", "")
-        if connection != self._connection:
+        native = info.get("device_type") in gpa6.SKUS
+        panel = bool(info.get("screen"))
+        if (connection, native, panel) != (self._connection, self._native, self._has_panel):
+            self._native, self._has_panel = native, panel
+            self._interval = self._bound_interval(self._interval)
+            self._estimate = estimate_text(len(self._frames), native)
             self._connection = connection
             self._notify()
 

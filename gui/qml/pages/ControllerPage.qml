@@ -28,6 +28,9 @@ Kirigami.ScrollablePage {
     // This page edits the profile too -- its name -- so it needs the same
     // apply and save the other profile pages have.
     footer: ProfileFooter {}
+    ProfileLibraryDialog { id: library }
+    DiscardProfileDialog { id: discard }
+
 
     // The conflict warning below reads DS mode's state, which is only current
     // once something has asked for it -- the model polls rather than being
@@ -68,7 +71,7 @@ Kirigami.ScrollablePage {
                 text: "Reload from pad"
                 description: "Re-reads device info, the open profile and the lighting"
                 icon.name: "view-refresh"
-                onClicked: App.reload()
+                onClicked: discard.request(-1)
             }
         }
 
@@ -98,9 +101,13 @@ Kirigami.ScrollablePage {
 
                     objectName: "profileSlot" + slotRow.index
                     width: parent ? parent.width : implicitWidth
+                    autoExclusive: false
                     checked: slotRow.isCurrent
                     enabled: App.padReady
-                    onClicked: App.profile.select(slotRow.index)
+                    onClicked: {
+                        discard.request(slotRow.index)
+                        checked = Qt.binding(() => slotRow.isCurrent)
+                    }
 
                     contentItem: ColumnLayout {
                         spacing: 0
@@ -128,6 +135,17 @@ Kirigami.ScrollablePage {
                         }
                     }
                 }
+            }
+        }
+
+        FormCard.FormCard {
+            visible: App.profile.apex6 || !App.padReady
+            FormCard.FormButtonDelegate {
+                objectName: "openProfileLibrary"
+                text: "Apex 6 profile library…"
+                description: "Back up the active slot, import, export or restore a saved profile."
+                icon.name: "folder-open"
+                onClicked: library.open()
             }
         }
 

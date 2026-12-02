@@ -34,7 +34,7 @@ from PySide6.QtQml import QmlElement
 
 from flydigi import charger
 
-from . import imaging
+from gui.models import imaging
 # The three fit modes are imported rather than referred to through `imaging`
 # because `IMAGE_FIT_MODES` below is a list indexed by them.
 from .imaging import (FIT_FILL, FIT_INSIDE, FIT_STRETCH,  # noqa: F401

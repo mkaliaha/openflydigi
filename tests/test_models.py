@@ -1879,27 +1879,76 @@ def failing(check_id):
     return system_setup.Check(check_id, check_id, system_setup.FAIL, "", "fix")
 
 
-def test_setup_reports_ready_only_when_nothing_fails():
-    model = make_setup(ok("hidraw"), ok("uhid"), ok("input"), ok("rules"),
-                       ok("unit"))
-    check("all green reads as ready", model.ready)
+def test_setup_reports_access_for_each_attached_device():
+    from contextlib import ExitStack
+    from unittest.mock import patch
 
-    model = make_setup(ok("hidraw"), failing("unit"))
-    check("a failure is not ready", not model.ready)
+    nodes = {system_setup.device.FAMILY_PAD: ["/pad/a", "/pad/b"],
+             system_setup.device.FAMILY_DOCK: ["/dock/a"]}
+    info = dict(info={"screen": True}, features={"screen": True}, code="k6", connect_type="dongle")
+    real_open = os.open
 
-    # A skipped check is a state, not a fault: an unplugged pad and a rules
-    # file nobody needs both report as skipped.
-    model = make_setup(system_setup.Check("hidraw", "", system_setup.SKIP,
-                                          "", None))
-    check("a skipped check does not block ready", model.ready)
+    def open_node(path, flags):
+        if path == "/pad/a":
+            return real_open(os.devnull, flags)
+        raise PermissionError(path)
+
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".rules") as rules, ExitStack() as stack:
+        old = [line for line in system_setup._rule_lines(system_setup.RULES_SOURCE)
+               if '"2502"' not in line]
+        rules.write("\n".join(old))
+        rules.flush()
+        stack.enter_context(patch.object(system_setup, "RULES_TARGET", rules.name))
+        stack.enter_context(patch.object(system_setup, "host_path", side_effect=lambda p: p))
+        stack.enter_context(patch.object(system_setup.device, "find_nodes", side_effect=nodes.get))
+        stack.enter_context(patch.object(system_setup.os, "open", side_effect=open_node))
+        stack.enter_context(patch.object(system_setup.os.path, "exists", return_value=False))
+        stack.enter_context(patch.object(system_setup.registry, "probe", return_value=info))
+        for name in ("unit_installed", "desktop_installed", "is_running", "is_enabled"):
+            stack.enter_context(patch.object(system_setup, name, return_value=False))
+        stack.enter_context(patch.object(system_setup.usbip, "module_loaded", return_value=False))
+        stack.enter_context(patch.object(system_setup.usbip, "module_available", return_value=True))
+        rows = {c.id: c for c in system_setup.checks()}
+        info["connect_type"] = "wired"
+        wired = {c.id: c for c in system_setup.checks()}
+    check("older rules can provide wired screen access", wired["screen:/pad/a"].state == system_setup.OK
+          and wired["rules"].state == system_setup.FAIL)
+    check("first pad is accessible", rows["hidraw:/pad/a"].state == system_setup.OK)
+    check("second pad needs rules", rows["hidraw:/pad/b"].fix == "install-rules")
+    check("receiver screen upload needs a cable", rows["screen:/pad/a"].state == system_setup.SKIP
+          and "cable" in rows["screen:/pad/a"].detail)
+    check("inaccessible dock needs rules", rows["dock:/dock/a"].fix == "install-rules")
+    check("USB DualSense can load its module on demand", rows["vhci"].state == system_setup.OK)
+    check("missing uhid affects its own route", rows["uhid"].state == system_setup.FAIL
+          and rows["uhid"].fix is None)
 
 
 def test_setup_asks_for_root_only_when_something_needs_it():
-    model = make_setup(ok("hidraw"), ok("uhid"), ok("input"), ok("rules"))
-    check("nothing broken means no password prompt", not model.rulesNeeded)
+    model = make_setup(ok("rules"), failing("vhci"), failing("uhid"))
+    check("a missing module does not ask for rules", not model.rulesNeeded)
+    model = make_setup(system_setup.Check("dock:/dock/a", "", system_setup.FAIL, "", "install-rules"))
+    check("an unreachable dock asks for rules", model.rulesNeeded)
+    empty = make_setup()
+    check("an empty checklist reports no usable results", empty.checks.count == 0)
 
-    model = make_setup(failing("hidraw"))
-    check("an unreachable device asks for the rules", model.rulesNeeded)
+
+def test_failed_setup_refresh_clears_previous_results():
+    from unittest.mock import patch
+    model = make_setup(ok("rules"), ok("unit"))
+    errors = []
+    model.failed.connect(errors.append)
+    try:
+        with patch.object(system_setup, "checks", side_effect=OSError("probe unavailable")):
+            model.refresh()
+            for _ in range(200):
+                if not model.busy:
+                    break
+                spin(10)
+        check("failed refresh clears the previous installation verdict",
+              model.loaded and model.checks.count == 0 and not model.unitInstalled)
+        check("failed probe reaches the user", errors and "probe unavailable" in errors[0])
+    finally:
+        model.wait()
 
 
 def test_setup_keeps_running_and_starting_at_login_apart():
@@ -2866,6 +2915,44 @@ def test_a_picture_is_encoded_as_it_is_loaded():
     check("the interval came from the file", model.interval == 120, model.interval)
 
 
+def test_native_screen_limits_and_stock_resource():
+    from pathlib import Path
+    from unittest.mock import patch
+    from PySide6.QtCore import QUrl
+    from gui.models import screen as model_screen
+    from flydigi import screen
+
+    model, _ = screen_model_with(4)
+    native = {"device_type": 150, "screen": True, "connect_type": "dongle"}
+    model.infoReceived(native)
+    check("receiver cannot start a native upload", not model.canUpload and "cable" in model.uploadBlocked)
+    model.infoReceived(dict(native, connect_type="wired"))
+    check("wired native panel can upload", model.nativePanel and model.canUpload)
+    model.interval = 2550
+    check("native interval caps at 2500 ms", model.interval == 2500)
+    model.interval = 15
+    check("native preview matches half-up rounding on the wire", model.previewInterval == 20)
+    model.infoReceived(dict(native, connect_type="wired", screen=False))
+    check("screen capability is required", not model.canUpload)
+    model.infoReceived(dict(native, connect_type="wired"))
+    with patch.object(model_screen.QImageReader, "imageCount", return_value=151):
+        check("oversized animation is refused before encoding", not model.open(model.source)
+              and not model.canUpload and "150" in model.message)
+    with tempfile.TemporaryDirectory() as folder:
+        raw = screen.frame_header() + bytes(screen.FRAME_LEN - 4)
+        file = Path(folder) / "stock.bin"
+        file.write_bytes(raw * 2)
+        check("stock resource opens", model.openStock(QUrl.fromLocalFile(str(file))))
+        screen_settled(model)
+        sent = []
+        model.uploadRequested.connect(lambda *args: sent.append(args))
+        model.upload()
+        check("stock uploads preserve original bytes and set the stock flag",
+              sent == [([raw, raw], 100, True)])
+        model.uploadFinished(True)
+        model.clear()
+
+
 def test_the_frames_handed_over_are_ones_the_pad_would_accept():
     """A malformed frame would only surface minutes into an upload."""
     from flydigi import screen
@@ -3287,17 +3374,17 @@ def test_a_second_setup_reading_replaces_the_checklist():
     """
     model = make_setup(ok("hidraw"), ok("uhid"), ok("input"), ok("rules"),
                        ok("unit"))
-    check("all green reads as ready", model.ready)
+    check("installed unit is present", model.unitInstalled)
 
     model._checks.setChecks([failing("unit")])
-    check("the later reading is the one that counts", not model.ready)
+    check("the later reading is the one that counts", not model.unitInstalled)
     check("a check the reading no longer mentions is unknown, not what it was",
           model._checks.state("hidraw") == system_setup.UNKNOWN,
           model._checks.state("hidraw"))
 
     model._checks.setChecks([ok("unit"), ok("hidraw"), ok("uhid"),
                              ok("input"), ok("rules")])
-    check("and a fixed requirement goes green", model.ready)
+    check("and a fixed requirement goes green", model.unitInstalled)
 
 
 def test_the_launcher_command_is_worked_out_once():
@@ -4276,9 +4363,10 @@ def main():
                  test_dsmode_says_so_when_the_relay_goes_by_itself,
                  test_dsmode_polls_only_while_it_is_asked_to,
                  test_dsmode_reports_a_cancelled_authentication,
-                 test_setup_reports_ready_only_when_nothing_fails,
+                 test_setup_reports_access_for_each_attached_device,
                  test_setup_asks_for_root_only_when_something_needs_it,
                  test_setup_keeps_running_and_starting_at_login_apart,
+                 test_failed_setup_refresh_clears_previous_results,
                  test_device_folds_in_an_info_reply,
                  test_an_info_reply_notifies_once_per_thing_that_moved,
                  test_a_profile_read_does_not_rebuild_macros_that_did_not_change,
@@ -4288,6 +4376,7 @@ def main():
                  test_device_reports_a_failure,
                  test_battery_is_clamped,
                  test_a_picture_is_encoded_as_it_is_loaded,
+                 test_native_screen_limits_and_stock_resource,
                  test_the_frames_handed_over_are_ones_the_pad_would_accept,
                  test_an_upload_in_flight_locks_everything_that_would_disturb_it,
                  test_changing_the_fit_changes_the_pixels,

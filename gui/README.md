@@ -271,10 +271,12 @@ Lighting acknowledgements update only lighting in the profile's baseline, so
 they cannot confirm unsent mapping or motor edits. The app coordinates active-slot reads
 and lighting refreshes; explicit reload discards edits, reconnect keeps them.
 The native sidebar currently exposes Controller, Device, Buttons, Macros, Sticks,
-Gyro, Vibration, Triggers and Lighting, alongside installation-wide sections.
+Gyro, Vibration, Triggers, Lighting and DualSense. A controller that advertises a screen also gets the Screen page.
 Apex 5/Vader pages retain their existing routes.
 Native Triggers exposes scenes and response/zones without depending on the legacy
-force-effect capability flag. Backup/library and screen workflows remain separate work.
+force-effect capability flag. Profile library actions reuse `gpa6_backup.Library`.
+Native screen uploads reuse `gpa6_screen.upload_picture` with the submitting UUID.
+The Vibration page uses the CLI rumble test with a ten-second limit and a Stop button.
 
 ## The QML shell
 
@@ -482,7 +484,7 @@ anything a view binds to. `collect()` discovers QObject subclasses exported by
 `gui.models.__all__`, so a new QML model must be imported and listed in
 `gui/models/__init__.py`; there is no second hand-maintained generator list.
 
-`pyside6-project build --qml-module` is not the supported static-checking route:
+`pyside6-project --qml-module build` is not the supported static-checking route:
 `pyside6-metaobjectdump` parses Python source and cannot see `constant=True`.
 Constant properties consequently reach qmllint as merely read-only and produce
 false "binding might not update when the property changes" warnings.
@@ -491,6 +493,6 @@ correct, and passes the result to Qt's own `qmltyperegistrar` unchanged.
 
 The repository root's `pyproject.toml` describes `gui/` to `pyside6-project`
 (`build`, `qmllint`, `run`) and pins `requires-python = ">=3.9"`. Its explicit
-`files` list does not cover every current model, component, and page, so it is
-not the source of truth for static checking. The two commands above scan the
-current tree and are the supported route.
+`files` list includes the GUI Python modules, QML pages and components. Run
+`pyside6-project --qml-module build` to check a clean project build. Use the
+live type generator and qmllint commands above for static checking.

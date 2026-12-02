@@ -21,6 +21,7 @@ from .dsmode import DsModeModel
 from .games import (ALL_ROUTES, APPLIABLE_ROUTE, ROUTE_NAMES, TIER_LABELS,
                     GameFilterModel, GameListModel, game_name, route_detail,
                     route_name)
+from .library import ProfileLibraryModel
 from .lighting import (CYCLE_MAX, CYCLE_MIN, EFFECT_NAMES, EFFECTS,
                        KEEP_CURRENT, ColourListModel, LightingModel, from_hex,
                        invert_cycle, to_hex)
@@ -60,7 +61,7 @@ __all__ = [
     "DockModel", "DsModeModel", "EffectParamsModel", "GameFilterModel",
     "GameListModel", "KeyMapModel", "LightingModel", "MacroModel",
     "MacroStepsModel",
-    "MotionModel", "ProfileListModel", "ProfileModel",
+    "MotionModel", "ProfileLibraryModel", "ProfileListModel", "ProfileModel",
     "ScreenModel", "SettingsModel", "SetupChecksModel", "SetupModel",
     "StickModel", "StickSideModel", "TriggerModel", "TriggerSideModel",
     "VibrationModel", "VibrationSideModel",

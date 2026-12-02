@@ -25,7 +25,7 @@ Detailed evidence lives in [PROTOCOL.md](PROTOCOL.md) and
 |---|---|---|
 | Flydigi Apex 5 | Hardware-validated | Reference controller. Profiles, mappings, macros, sticks, gyro-to-stick, vibration, adaptive triggers, lighting, settings, display, game routes, and virtual-DualSense relays are implemented. |
 | Flydigi Vader 5 Pro | Experimental and partial | Identity, capability gating, profiles, mappings, sticks, gyro, vibration, lighting, settings, v3.2 macro-store handling, and a derived factory profile are implemented. No Vader 5 hardware has been tested. |
-| Flydigi Apex 6 / Apex 6 Pro | Experimental, with selected Pro hardware checks | GPA6 identity and snapshots, global settings, simple remapping, timing fields, lighting and profile selection/save verified on Pro firmware 9.0.6.8. Stick/trigger response editing has independent codec, fake-pad, hardware write/read-back and guided physical-input coverage. Native vibration and scene settings have storage and selected physical acceptance. Macro editing has independent codec, fake-pad, hardware storage and selected guided playback checks. The Pro passed in-game grip audio, trigger waveform and gyro checks. Native-engine fixtures cover game-trigger conversion, grip setup, stop and fresh motor-RAM replay. Exact live-mode restoration remains unverified. The desktop settings, profile, button/Shift, analog, macro, feedback, gyro and lighting editors have fake-controller coverage. Profile backup/library and screen uploads are CLI-only. The desktop can enable the experimental USB relay per pad. See [findings](docs/findings-apex6.md). |
+| Flydigi Apex 6 / Apex 6 Pro | Experimental, with selected Pro hardware checks | GPA6 identity and snapshots, global settings, simple remapping, timing fields, lighting and profile selection/save verified on Pro firmware 9.0.6.8. Stick/trigger response editing has independent codec, fake-pad, hardware write/read-back and guided physical-input coverage. Native vibration and scene settings have storage and selected physical acceptance. Macro editing has independent codec, fake-pad, hardware storage and selected guided playback checks. The Pro passed in-game grip audio, trigger waveform and gyro checks. Native-engine fixtures cover game-trigger conversion, grip setup, stop and fresh motor-RAM replay. Exact live-mode restoration remains unverified. The desktop settings, profile, button/Shift, analog, macro, feedback, gyro and lighting editors have fake-controller coverage. The app and CLI support the profile library and wired screen uploads. The desktop can enable the experimental USB relay per pad. See [findings](docs/findings-apex6.md). |
 | Flydigi CD2 dock | Hardware-validated with one noted gap | Device identity, four settings, generated lighting, and picture/GIF sampling are hardware-validated. Nickname read/write is implemented, but nickname writing is not hardware-verified. |
 | Other Flydigi hardware | Unsupported | It may be discovered by the shared transport. Normal configuration commands refuse unsupported models; explicitly ungated developer bench tools are outside that guarantee. |
 
@@ -201,7 +201,7 @@ the same curve controls. All 104 complete vendor gyro fixtures match GUI edits;
 worker checks cover guarded Apply/Save, rollback, stale context, late replies
 and reconnect/reload. Physical testing of edits made in the Gyro page is pending. Mouse
 output/radius and precise nonlinear curves retain their existing physical limits.
-Backup/library and screen GUI workflows are still separate work. Apex 6 remains
+The desktop includes profile backup/restore and wired screen uploads. Apex 6 remains
 outside the legacy backend allowlist and selecting it does not change the
 daemon's legacy pad preference.
 
@@ -277,7 +277,7 @@ playback on the base model remains unverified. [Game results by model](docs/find
 | Apex 5 profile edits | Working-memory changes are discarded on sleep, profile change, or power loss | Use `--save` or **Apply and save** to keep an edit. |
 | Apex 6 profile edits | An applied mapping survived a slot change and controller/receiver restart on Pro firmware 9.0.6.8 without explicit Save | To undo a trial, reapply the original values or restore a profile package to the original active slot. |
 | Apex 5 display | Wired serial uploads take about 25 seconds per frame | Keep animations short and review the time estimate before starting. |
-| Apex 6 display | Wired serial uploads are CLI-only and accept up to 150 frames. The 137-frame stock upload took about four minutes on Pro firmware 9.0.6.8. | Use `flydigi-screen` with `--experimental-apex6` and the selected pad's UUID. Leave the pad connected during synchronization. |
+| Apex 6 display | The Screen page and CLI accept up to 150 frames over USB. The 137-frame stock upload took about four minutes on Pro firmware 9.0.6.8. | Use the Screen page or `flydigi-screen` with `--experimental-apex6` and the selected pad's UUID. Leave the pad connected during synchronization. |
 | Memory monitor | Container boundaries prevent the required host process read | Run the route on the host with `ptrace_scope = 0`. |
 | Game configs | Monitor pointer chains are build-specific | Run `--probe` after game updates. |
 | Flatpak | Host process and relay management are incomplete | No supported Flatpak package exists yet. |

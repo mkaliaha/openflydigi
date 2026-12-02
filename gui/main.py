@@ -20,7 +20,7 @@ from PySide6.QtGui import QGuiApplication, QIcon
 from PySide6.QtQml import QQmlApplicationEngine, qmlTypeId
 from PySide6.QtQuickControls2 import QQuickStyle
 
-from . import i18n, watchdog
+from gui import i18n, watchdog
 from .app import App  # noqa: F401  -- registers the Apex5 QML module
 
 QML_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "qml")

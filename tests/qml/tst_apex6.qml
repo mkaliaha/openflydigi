@@ -66,6 +66,40 @@ TestCase {
         tryVerify(() => Fixture.nativeSettings.usb_report_rate_hz === 125, 5000);
     }
 
+    function test_dirty_slot_switch_waits_for_confirmation() {
+        let page = createTemporaryObject(controller, suite)
+        waitForRendering(page)
+        let current = App.profile.cfgId
+        let target = (current + 1) % 4
+        App.profile.nativeButtons.addAction()
+        verify(App.profile.dirty)
+        mouseClick(findChild(page, "profileSlot" + target))
+        let prompt = findChild(page, "discardProfileDialog")
+        tryCompare(prompt, "visible", true)
+        compare(App.profile.cfgId, current)
+        compare(findChild(page, "profileSlot" + target).checked, false)
+        compare(findChild(page, "profileSlot" + current).checked, true)
+        prompt.close()
+        verify(App.profile.dirty)
+        mouseClick(findChild(page, "profileSlot" + target))
+        prompt.customFooterActions[0].trigger()
+        tryCompare(App.profile, "loaded", true, 5000)
+        compare(App.profile.cfgId, target)
+        verify(!App.profile.dirty)
+    }
+
+    function test_library_dialog_shows_offline_and_controller_actions() {
+        let page = createTemporaryObject(controller, suite)
+        waitForRendering(page)
+        findChild(page, "openProfileLibrary").clicked()
+        let dialog = findChild(page, "profileLibraryDialog")
+        tryCompare(dialog, "visible", true)
+        tryCompare(App.library, "busy", false, 5000)
+        verify(findChild(dialog.contentItem, "libraryImport").enabled)
+        verify(findChild(dialog.contentItem, "libraryBackup").enabled)
+        dialog.close()
+    }
+
     function test_profiles_switch_and_save_without_legacy_actions() {
         let page = createTemporaryObject(controller, suite);
         verify(page);

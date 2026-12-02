@@ -36,7 +36,7 @@ import os
 import shutil
 import subprocess
 
-from . import usbip
+from . import device, identity, registry, usbip
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -471,15 +471,18 @@ def effective_rules(text):
             if line.strip() and not line.lstrip().startswith("#")]
 
 
+def _rule_lines(path):
+    try:
+        with open(path) as fh:
+            return effective_rules(fh.read())
+    except OSError:
+        return []
+
+
 def rules_installed():
     """True when the installed rules do what this checkout's copy would."""
-    try:
-        with open(RULES_SOURCE) as fh:
-            want = effective_rules(fh.read())
-        with open(host_path(RULES_TARGET)) as fh:
-            return effective_rules(fh.read()) == want
-    except OSError:
-        return False
+    expected = _rule_lines(RULES_SOURCE)
+    return bool(expected) and _rule_lines(host_path(RULES_TARGET)) == expected
 
 
 def install_rules():
@@ -502,40 +505,31 @@ def install_rules():
 # --------------------------------------------------------------------------
 # live access -- what the rules are for, asked of the devices themselves
 
-def _writable(path):
-    try:
-        fd = os.open(path, os.O_RDWR)
-    except OSError:
-        return False
-    os.close(fd)
-    return True
+def _access(key, label, node):
+    if not device.is_mock(node):
+        try:
+            fd = os.open(node, os.O_RDWR)
+            os.close(fd)
+        except PermissionError:
+            return Check(key, label, FAIL, f"{node} needs read/write access", "install-rules")
+        except OSError as exc:
+            return Check(key, label, UNKNOWN, f"{node}: {exc.strerror}", None)
+    return Check(key, label, OK, node, None)
 
 
-def _vendor_node():
-    """The Apex 5 vendor node, or None when the pad is away.
-
-    Imported lazily so this module stays usable on a machine with no pad and no
-    intention of touching one.
-    """
-    from . import device
-    try:
-        return device.find_device()
-    except device.DeviceNotFound:
-        return None
-
-
-def _dock_node():
-    """A charging dock's command node, or None when none is attached.
-
-    The first one, not all of them: this is a permissions check, and a
-    permission that applies to one dock's node applies to every dock's -- the
-    rule matches on the product id, not on the device.
-    """
-    from . import device
-    try:
-        return device.find_device(device.FAMILY_DOCK)
-    except device.DeviceNotFound:
-        return None
+def _screen_readiness(path, bootloader_ready):
+    pad = registry.probe(path, registry.KIND_PAD, skip_busy=True)
+    label = f"Screen upload · {pad.get('model') or path}"
+    key = f"screen:{path}"
+    if not pad.get("info"):
+        return Check(key, label, UNKNOWN, f"{path}: {pad.get('error') or 'no controller info'}", None)
+    if not (pad.get("features", {}).get("screen") or identity.can(pad["code"], "screen")):
+        return Check(key, label, SKIP, f"{path}: no supported screen", None)
+    if pad.get("connect_type") != "wired":
+        return Check(key, label, SKIP, f"{path}: connect this controller by USB cable", None)
+    if not bootloader_ready:
+        return Check(key, label, FAIL, f"{path}: screen bootloader needs udev access", "install-rules")
+    return Check(key, label, OK, f"{path}: wired controller and bootloader rules available", None)
 
 
 def _dualsense_event_nodes():
@@ -560,6 +554,18 @@ def _dualsense_event_nodes():
 # --------------------------------------------------------------------------
 # the checklist
 
+def _rules_check(expected, installed):
+    if os.path.exists(host_path(STALE_RULES)):
+        detail = "The obsolete 99- rules are still installed."
+    elif expected and expected == installed:
+        return Check("rules", "udev rules", OK, RULES_TARGET, None)
+    elif installed:
+        detail = "The installed copy differs from this checkout."
+    else:
+        detail = "The rules for controller, dock and bootloader access are missing."
+    return Check("rules", "udev rules", FAIL, detail, "install-rules")
+
+
 def checks():
     """Every requirement, in the order a person would fix them.
 
@@ -569,40 +575,31 @@ def checks():
     """
     out = []
 
-    node = _vendor_node()
-    if node is None:
-        out.append(Check("hidraw", "Controller access", SKIP,
-                         "no pad on the bus -- it also leaves when it sleeps", None))
-    elif _writable(node):
-        out.append(Check("hidraw", "Controller access", OK, node, None))
-    else:
-        out.append(Check("hidraw", "Controller access", FAIL,
-                         f"{node} is not writable", "install-rules"))
+    expected = _rule_lines(RULES_SOURCE)
+    installed = _rule_lines(host_path(RULES_TARGET))
+    # Older installs can already cover the screen tty while missing a pad PID.
+    bootloader_ready = any(line in installed for line in expected
+                           if 'ATTRS{idVendor}=="ffaa"' in line and 'ATTRS{idProduct}=="5555"' in line)
+    for family, key, label in ((device.FAMILY_PAD, "hidraw", "Controller access"),
+                               (device.FAMILY_DOCK, "dock", "Charging dock access")):
+        nodes = list(device.find_nodes(family))
+        if not nodes:
+            out.append(Check(key, label, SKIP, "No device attached or awake", None))
+            if family == device.FAMILY_PAD:
+                out.append(Check("screen", "Screen uploads", SKIP,
+                                 "Connect a screen-equipped controller by USB cable.", None))
+        for path in nodes:
+            name = device.hid_name(os.path.basename(path)) or path
+            access = _access(f"{key}:{path}", f"{label} · {name}", path)
+            out.append(access)
+            if family == device.FAMILY_PAD and access.state == OK:
+                out.append(_screen_readiness(path, bootloader_ready))
 
-    # The dock's own node. The rules file has covered it since the dock was
-    # first driven, and nothing checked it -- so on a distribution where hidraw
-    # nodes are not world-accessible, a dock would fail to open with a
-    # checklist reporting everything green. The dock needs nothing else from
-    # this page: udev rules, the daemon's unit and the menu entry all belong to
-    # the installation rather than to a device, and the daemon drives pads.
-    dock = _dock_node()
-    if dock is None:
-        out.append(Check("dock", "Charging dock access", SKIP,
-                         "no dock on the bus", None))
-    elif _writable(dock):
-        out.append(Check("dock", "Charging dock access", OK, dock, None))
+    label = "Legacy HID-only DualSense (/dev/uhid)"
+    if os.path.exists("/dev/uhid"):
+        out.append(_access("uhid", label, "/dev/uhid"))
     else:
-        out.append(Check("dock", "Charging dock access", FAIL,
-                         f"{dock} is not writable", "install-rules"))
-
-    if not os.path.exists("/dev/uhid"):
-        out.append(Check("uhid", "Virtual DualSense (/dev/uhid)", FAIL,
-                         "missing -- the uhid module is not loaded", None))
-    elif _writable("/dev/uhid"):
-        out.append(Check("uhid", "Virtual DualSense (/dev/uhid)", OK, "/dev/uhid", None))
-    else:
-        out.append(Check("uhid", "Virtual DualSense (/dev/uhid)", FAIL,
-                         "/dev/uhid is not writable", "install-rules"))
+        out.append(Check("uhid", label, FAIL, "Load the host uhid module for this route", None))
 
     # DualSense mode's own requirement. Not loading it here: the relay does
     # that as root at the moment the switch is turned on, so an unloaded module
@@ -610,16 +607,15 @@ def checks():
     # kernel without one at all is worth saying, since nothing else here would
     # explain a switch that cannot be turned on.
     if usbip.module_loaded():
-        out.append(Check("vhci", "DualSense over USB (vhci-hcd)", OK,
+        out.append(Check("vhci", "USB DualSense (vhci-hcd)", OK,
                          "loaded", None))
     elif usbip.module_available():
-        out.append(Check("vhci", "DualSense over USB (vhci-hcd)", SKIP,
+        out.append(Check("vhci", "USB DualSense (vhci-hcd)", OK,
                          "in this kernel, not loaded -- DualSense mode loads "
                          "it when you turn it on", None))
     else:
-        out.append(Check("vhci", "DualSense over USB (vhci-hcd)", FAIL,
-                         "not in this kernel -- haptic audio needs it, and "
-                         "nothing here can install a module", None))
+        out.append(Check("vhci", "USB DualSense (vhci-hcd)", FAIL,
+                         "Use a host kernel that provides vhci-hcd for USB DualSense", None))
 
     nodes = _dualsense_event_nodes()
     unreadable = [n for n in nodes if not os.access(n, os.R_OK)]
@@ -633,48 +629,16 @@ def checks():
         out.append(Check("input", "DualSense input nodes", OK,
                          f"{len(nodes)} readable", None))
 
-    if os.path.exists(host_path(STALE_RULES)):
-        # Reported even when the new file is in place: the old one sorts after
-        # systemd's seat rules, so it never did anything, and leaving it around
-        # invites the same confusion again.
-        out.append(Check("rules", "udev rules", FAIL,
-                         "the old 99- rules are still installed and never "
-                         "applied — they sort after systemd's seat rules",
-                         "install-rules"))
-    elif rules_installed():
-        out.append(Check("rules", "udev rules", OK, RULES_TARGET, None))
-    elif os.path.exists(host_path(RULES_TARGET)):
-        out.append(Check("rules", "udev rules", FAIL,
-                         "installed copy differs from this checkout", "install-rules"))
-    else:
-        # This used to be SKIP, "only needed if a check above fails", and that
-        # was true while every device the rules cover could be tested at rest.
-        # The screen chip's bootloader cannot be: it appears as a tty only while
-        # an upload has the pad switched into upgrade mode, and discovering the
-        # rule is missing at *that* point leaves the pad mid-transfer. So an
-        # absent rules file is a problem here even when everything visible is
-        # already reachable -- which on this system it is, since the hidraw
-        # nodes are world-accessible.
-        #
-        # **Revisit this when a second model is supported.** The rules exist for
-        # two features, and neither is universal: DualSense emulation (uhid and
-        # the input nodes) applies to the Apex 4 and 5, and the screen bootloader
-        # to the Apex 5 alone. A Vader or a Direwolf has neither, so failing this
-        # for one would be a false alarm about a file it does not need. The check
-        # is unconditional only because the project drives one model.
-        out.append(Check("rules", "udev rules", FAIL,
-                         "not installed -- the screen bootloader (ttyACM "
-                         "ffaa:5555) exists only during an upload, so nothing "
-                         "here can check it in advance",
-                         "install-rules"))
+    out.append(_rules_check(expected, installed))
 
     if unit_installed():
-        out.append(Check("unit", "Daemon installed", OK, UNIT_PATH, None))
+        out.append(Check("unit", "Apex 5 game auto mode · daemon", OK, UNIT_PATH, None))
     elif os.path.exists(UNIT_PATH):
-        out.append(Check("unit", "Daemon installed", FAIL,
+        out.append(Check("unit", "Apex 5 game auto mode · daemon", FAIL,
                          "unit is out of date", "install-unit"))
     else:
-        out.append(Check("unit", "Daemon installed", FAIL, "no unit", "install-unit"))
+        out.append(Check("unit", "Apex 5 game auto mode · daemon", SKIP,
+                         "Optional. Install to use game auto mode.", "install-unit"))
 
     if desktop_installed():
         out.append(Check("desktop", "Menu entry", OK, DESKTOP_PATH, None))
@@ -713,4 +677,5 @@ def checks():
 
 def ready():
     """True when nothing is failing. SKIP is a choice, not a fault."""
-    return not any(c.state == FAIL for c in checks())
+    results = checks()
+    return bool(results) and all(c.state in (OK, SKIP) for c in results)

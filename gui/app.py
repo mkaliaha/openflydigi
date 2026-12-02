@@ -18,6 +18,8 @@ behind the picker; `device` and the pages under it are whichever pad is chosen,
 and `dock` is whichever charging dock is. Two selections, because a pad and a
 dock are not alternatives -- see `gui/models/devices.py`.
 """
+from threading import Event
+
 from PySide6.QtCore import Property, QObject, QThread, QTimer, Signal, Slot
 from PySide6.QtQml import QmlElement, QmlSingleton
 
@@ -25,7 +27,7 @@ from flydigi import games
 
 from .models import (DeviceModel, DevicesModel, DockModel, DsModeModel,
                      GameFilterModel, GameListModel, LightingModel,
-                     ProfileModel, ScreenModel, SettingsModel, SetupModel)
+                     ProfileLibraryModel, ProfileModel, ScreenModel, SettingsModel, SetupModel)
 from .worker import DeviceThread
 
 # See gui/models/device.py for what these two names do.
@@ -78,8 +80,11 @@ class App(QObject):
     requestLighting = Signal()
     requestTransport = Signal()
     requestScreen = Signal()
+    requestScreenUpload = Signal(list, int, bool, str, str)
     requestSettings = Signal()
     requestVibration = Signal(dict)
+    requestVibrationTest = Signal(str, object)
+    vibrationTestChanged = Signal()
     fetchingChanged = Signal()
     padReadyChanged = Signal()
     dsModeChanged = Signal()
@@ -88,10 +93,12 @@ class App(QObject):
         super().__init__(parent)
         self.thread = None
         self._fetch = None
+        self._vibration_stop = None
         self._devices = DevicesModel(self)
         self._dock = DockModel(self)
         self._device = DeviceModel(self)
         self._profile = ProfileModel(self)
+        self._library = ProfileLibraryModel(self)
         self._lighting = LightingModel(self)
         self._games = GameListModel(self)
         self._games_view = GameFilterModel(self._games, self)
@@ -160,11 +167,17 @@ class App(QObject):
         worker = self.thread.worker
 
         # -- requests out ---------------------------------------------------
+        self._library.requested.connect(worker.profile_library)
+        worker.library_finished.connect(self._library.finished)
+        worker.library_restored.connect(self._library_restored)
         self.requestInfo.connect(worker.refresh_info)
         self.requestStatus.connect(worker.refresh_status)
         self.requestLighting.connect(worker.load_lighting)
         self.requestTransport.connect(worker.refresh_transport)
         self.requestScreen.connect(worker.refresh_screen)
+        self.requestScreenUpload.connect(worker.upload_screen)
+        self.requestVibrationTest.connect(worker.test_vibration)
+        worker.vibration_test_finished.connect(self._vibration_test_finished)
         self.requestSettings.connect(worker.refresh_settings)
         # Connect these only while info from the chosen handle is on screen.
         # Loading a profile belongs here too: it can change the running slot.
@@ -184,7 +197,6 @@ class App(QObject):
             (self._settings.writeRequested, worker.write_setting),
             (self._settings.apex6WriteRequested, worker.write_apex6_setting),
             (self._screen.uploadRequested, self._screen_upload_starting),
-            (self._screen.uploadRequested, worker.upload_screen),
             (self._screen.settingRequested, worker.set_screen_setting),
         )
         self._devices.refreshRequested.connect(worker.refresh_devices)
@@ -265,6 +277,7 @@ class App(QObject):
 
     @Slot()
     def shutdown(self):
+        self.stopVibrationTest()
         if self._polling:
             self._polling = False
             self._info_timer.stop()
@@ -377,6 +390,16 @@ class App(QObject):
     def profile(self):
         return self._profile
 
+    @Property(ProfileLibraryModel, constant=True)
+    def library(self):
+        return self._library
+
+    @Slot(str, int)
+    def _library_restored(self, selector, slot):
+        if (self.padReady and self._requested_pad == selector and self._profile.cfgId == slot
+                and not (self._profile.dirty or self._lighting.dirty)):
+            self.reload()
+
     @Property(LightingModel, constant=True)
     def lighting(self):
         return self._lighting
@@ -475,6 +498,28 @@ class App(QObject):
         if not (keep_edits and self._profile.dirty):
             self._profile.forget()
 
+    @Property(bool, notify=vibrationTestChanged)
+    def vibrationTesting(self):
+        return self._vibration_stop is not None
+
+    @Slot()
+    def startVibrationTest(self):
+        if not (self.padReady and self._profile.apex6 and self._requested_pad) or self.vibrationTesting:
+            return
+        self._vibration_stop = Event()
+        self.vibrationTestChanged.emit()
+        self.requestVibrationTest.emit(self._requested_pad, self._vibration_stop)
+
+    @Slot()
+    def stopVibrationTest(self):
+        if self._vibration_stop is not None:
+            self._vibration_stop.set()
+
+    @Slot()
+    def _vibration_test_finished(self):
+        self._vibration_stop = None
+        self.vibrationTestChanged.emit()
+
     @Slot()
     def stopMacroRecording(self):
         """End a recording early.
@@ -529,6 +574,7 @@ class App(QObject):
 
     @Slot(str)
     def _pad_requested(self, selector):
+        self.stopVibrationTest()
         self._requested_pad = selector
         self._pending_selections += 1
         self._set_pad_ready(False)
@@ -599,8 +645,15 @@ class App(QObject):
             return  # a read queued before a newer profile selection
         self._lighting.apex6ConfigLoaded(blob, uid, slot)
 
-    def _screen_upload_starting(self, _frames, _interval, _restore):
+    def _screen_upload_starting(self, frames, interval, restore):
+        if not self._backend_key:
+            self._screen.uploadFinished(False)
+            self._setup_failed("Select a controller before uploading.")
+            return
+        code, uid = self._backend_key
         self._info_timer.stop()
+        self._devices_timer.stop()
+        self.requestScreenUpload.emit(frames, interval, restore, f"uid:{uid}", code)
 
     def _status(self, message):
         self._device.status = message
@@ -635,8 +688,9 @@ class App(QObject):
         """
         self._screen.uploadFinished(ok)
         if self._polling:
+            self._devices_timer.start()
             self._resume_polling()
-        if ok:
+        if ok and not self._profile.apex6:
             self.requestScreen.emit()
 
     def _vibration_applied(self, name, sides):

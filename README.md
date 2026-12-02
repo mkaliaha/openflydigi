@@ -17,7 +17,7 @@ application adds PySide6, Qt, Kirigami, and Kirigami Addons.
 |---|---|---|---|
 | Flydigi Apex 5 | Hardware-validated | All controller features, adaptive triggers, display, game routes, and both virtual-DualSense relays | Display uploads require a wired connection. Steam Input must be disabled for virtual-DualSense games. |
 | Flydigi Vader 5 Pro | Experimental, partially implemented | Identity, profiles, buttons, sticks, gyro, vibration, lighting, settings, the v3.2 macro-store implementation, and a derived factory profile | No Vader 5 has been tested. It has trigger motors rather than force triggers and has no display. The trigger-motor editor is not built. The v3.2 macro store is unverified on hardware. The DualSense relay, evdev discovery, permissions, and SDL ignore identifier are not validated end to end. |
-| Flydigi Apex 6 / Apex 6 Pro | Experimental; Pro partly verified over receiver and direct USB | SKU/UUID/capabilities, active-RAM snapshots, CLI global settings, button remapping, press timings, lighting, profile selection/saving, stick and trigger response curves, macros, gyro configuration, native vibration and trigger scenes, restorable profile packages and local library; experimental per-pad USB DualSense with trigger vibration, grip rumble, haptic audio and motion | Tested on Pro firmware 9.0.6.8; selected stick/trigger response effects are physically verified through evdev. The GUI supports settings, profile selection/save, button/Shift mappings, stick/trigger response and zones, macro authoring, native vibration/scenes, gyro and lighting with fake-controller coverage; backup/library and screen GUI workflows and diagnostic-snapshot restoration remain unavailable. Grip cleanup follows native best-effort mode replay; exact live-mode restoration is unverified, although ordinary rumble worked afterward. Some setting effects still need physical testing. Forza Horizon 6 verified HID grip rumble on the Pro through Steam Input. Base-model playback still needs a hardware test. |
+| Flydigi Apex 6 / Apex 6 Pro | Experimental; Pro partly verified over receiver and direct USB | SKU/UUID/capabilities, active-RAM snapshots, CLI global settings, button remapping, press timings, lighting, profile selection/saving, stick and trigger response curves, macros, gyro configuration, native vibration and trigger scenes, restorable profile packages and local library; experimental per-pad USB DualSense with trigger vibration, grip rumble, haptic audio and motion | Tested on Pro firmware 9.0.6.8; selected stick/trigger response effects are physically verified through evdev. The GUI supports settings, profile selection/save, button/Shift mappings, stick/trigger response and zones, macro authoring, native vibration/scenes, gyro and lighting with fake-controller coverage. The app also supports portable profile backups and wired screen uploads. Diagnostic snapshots are read-only. Grip cleanup follows native best-effort mode replay; exact live-mode restoration is unverified, although ordinary rumble worked afterward. Some setting effects still need physical testing. Forza Horizon 6 verified HID grip rumble on the Pro through Steam Input. Base-model playback still needs a hardware test. |
 | Flydigi CD2 charging dock | Hardware-validated with one noted gap | Identity, four settings, eight generated lighting effects, and picture/GIF sampling onto 162 LEDs; nickname read/write is implemented | Nickname writing is not hardware-verified. The dock is a separate USB device and uses its own selector. |
 | Other Flydigi controllers and accessories | Not driven | Devices may be discovered and identified when they use the current transport | Normal configuration commands, including nickname writes, refuse unsupported models. Developer bench tools explicitly documented as ungated can send raw commands. |
 
@@ -70,6 +70,9 @@ before that packaging target is viable.
 
 ## Setup
 
+Game auto mode is currently available on Apex 5. Apex 6 auto mode is deferred until
+the audio engine is implemented.
+
 Run commands from the repository root.
 
 1. Inspect the current machine:
@@ -84,7 +87,7 @@ Run commands from the repository root.
    tools/apex5-setup install-rules
    ~~~
 
-3. Optionally install the user service and desktop-menu entry:
+3. Optionally install the Apex 5 game auto-mode service and the desktop-menu entry:
 
    ~~~bash
    tools/apex5-setup install-unit
@@ -173,12 +176,12 @@ The settings and profile formats depend on the model.
 | Workflow | Apex 5 | Apex 6 / Apex 6 Pro |
 |---|---|---|
 | Read settings | `tools/flydigi-settings --device uid:YOUR_UID show` | `tools/flydigi-apex6 --device uid:YOUR_UUID settings` |
-| Back up a profile | `tools/flydigi-mapping --device uid:YOUR_UID backup 0 profile0.bin` reads slot 0 | `tools/flydigi-apex6 --device uid:YOUR_UUID backup profile.json` reads the active slot |
+| Back up a profile | `tools/flydigi-mapping --device uid:YOUR_UID backup 0 profile0.bin` reads slot 0 | Controller → Apex 6 profile library → Back up active slot, or `tools/flydigi-apex6 --device uid:YOUR_UUID backup profile.json` |
 | Try a profile change | Apply edits working memory. Save to keep the edit after a slot switch or power loss. | An applied mapping survived both a slot switch and a restart on Pro firmware 9.0.6.8. To undo a trial, reapply the original values or restore the saved profile package to its original slot. |
-| Display upload | Screen page or `tools/flydigi-screen`, over USB | CLI only, with `tools/flydigi-screen`, `--experimental-apex6` and a wired connection |
+| Display upload | Screen page or `tools/flydigi-screen`, over USB | Screen page over USB, or `tools/flydigi-screen` with `--experimental-apex6` |
 
 The [Apex 6 guide](#experimental-apex-6--apex-6-pro) covers native desktop editors,
-profile restoration, the local CLI library, and the experimental USB DualSense relay.
+profile restoration, the local profile library, and the experimental USB DualSense relay.
 
 ### Inspect an Apex 5
 
@@ -509,9 +512,12 @@ given a new repeat gap. Native recording is not part of this editor.
 
 The native GUI route checks the controller UUID, active slot and previously
 read profile bytes before writing. Reconnects retain unsent mapping, feedback
-and lighting edits. Reload reads the controller's current active slot. Profile
-backup/restore, the local library and screen uploads are CLI-only on Apex 6. The desktop also omits profile renaming,
-factory reset and Switch copying. A physical Apex 5 and Apex 6 Pro passed
+and lighting edits. Reload and slot selection ask before discarding pending edits or a macro draft.
+Open **Apex 6 profile library** on Controller to back up the active slot under a local name
+or restore a saved profile to the displayed controller and slot. The library is also
+available from Devices while disconnected for import, export and removal.
+Restores that change the slot create a recovery entry before writing.
+On-device renaming, factory reset and Switch copying remain unavailable. A physical Apex 5 and Apex 6 Pro passed
 desktop selection in both enumeration orders, reconnect with an unsent edit,
 lighting Apply and Reload on each pad, and Save on the restored Pro profile.
 A profile switch made on the Pro during refresh also reached the desktop.
@@ -837,7 +843,10 @@ write is used as a substitute. See the
 
 ### Apex 6 screen uploads
 
-Image and GIF uploads share the existing screen converter and serial transport:
+Select a wired controller and open **Screen**. Choose a picture or animation, adjust
+its crop and timing, then choose **Send to the pad**. To restore a supplied stock
+resource, choose **Choose stock file…**, preview it, then choose **Restore stock image**.
+The CLI accepts the same inputs.
 
 ~~~bash
 tools/flydigi-screen show picture.png --experimental-apex6 --device uid:YOUR_UUID
@@ -863,8 +872,7 @@ Apex 6 Pro firmware 9.0.6.8, with display output confirmed and the original
 configuration preserved. The 137-frame stock upload took about four minutes,
 followed by synchronization/restart. Other variants remain experimental.
 
-LCD animation-display/status-bar flags are documented only. Screen GUI wiring
-remains pending. Legacy Apex 5 commands remain refused on Apex 6. Nickname
+LCD animation-display/status-bar flags are documented only. Legacy Apex 5 commands remain refused on Apex 6. Nickname
 editing and synthesis from ordinary game audio are later milestones.
 Complete input layouts, receiver timing and
 the remaining actuator behavior still require hardware validation.

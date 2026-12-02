@@ -13,8 +13,7 @@ Implementation sources: [profile model](../gui/models/profile.py),
 
 The Apex 6 desktop pages support settings, slot selection and saving, button
 and Shift mappings, stick and trigger response and zones, macros, gyro, grip
-and trigger feedback, trigger scenes and lighting. Profile backup/restore,
-the local library and screen uploads are CLI-only. Settings are verified
+and trigger feedback, trigger scenes and lighting. The profile library supports offline import/export and guarded restoration to the active slot. The Screen page uploads pictures and stock files over USB. Settings are verified
 immediately. Profile and lighting writes check the UUID, slot and original
 bytes. Reconnect retains unsent edits. [Native GUI implementation](../gui/README.md#apex-6-routing)
 

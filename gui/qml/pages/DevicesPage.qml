@@ -14,12 +14,21 @@ import QtQuick.Layouts
 import QtQuick.Controls as Controls
 import org.kde.kirigami as Kirigami
 import Apex5
+import "../components"
 
 Kirigami.ScrollablePage {
     id: page
     title: "Devices"
 
+    ProfileLibraryDialog { id: library }
+
     actions: [
+        Kirigami.Action {
+            objectName: "offlineLibrary"
+            text: "Apex 6 profile library"
+            icon.name: "folder-open"
+            onTriggered: library.open()
+        },
         Kirigami.Action {
             objectName: "rescanDevices"
             text: "Look again"

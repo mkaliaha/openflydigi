@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // The 160x80 screen. Two halves with very different costs: the display
-// settings are one packet, and an upload is about 25 seconds a frame over a
-// serial link that cannot be interrupted once it starts. The page puts the
+// settings on Apex 5 are one packet, and an upload uses a serial link
+// that cannot be interrupted once it starts. The page puts the
 // frame count and the estimate next to the button for that reason.
 
 pragma ComponentBehavior: Bound
@@ -34,7 +34,7 @@ Kirigami.ScrollablePage {
         // The pad's own frame interval, so the preview runs at the speed the
         // picture will. Floored because a spin box can ask for faster than a
         // QML timer will honour.
-        interval: Math.max(20, App.screen.interval)
+        interval: App.screen.previewInterval
         repeat: true
         onTriggered: page.previewFrame =
             (page.previewFrame + 1) % Math.max(1, App.screen.frameCount)
@@ -54,6 +54,14 @@ Kirigami.ScrollablePage {
         nameFilters: ["Images and animations (*.png *.jpg *.jpeg *.gif *.bmp *.webp)",
                       "All files (*)"]
         onAccepted: App.screen.open(selectedFile)
+    }
+
+    Dialogs.FileDialog {
+        id: stockDialog
+        objectName: "screenStockDialog"
+        title: "Choose the stock screen image for your controller"
+        nameFilters: ["Stock screen resources (*.bin)"]
+        onAccepted: App.screen.openStock(selectedFile)
     }
 
     ColumnLayout {
@@ -140,6 +148,14 @@ Kirigami.ScrollablePage {
                         }
 
                         Controls.Button {
+                            objectName: "screenStockButton"
+                            text: "Choose stock file…"
+                            visible: App.profile.apex6
+                            enabled: !App.screen.busy
+                            onClicked: stockDialog.open()
+                        }
+
+                        Controls.Button {
                             objectName: "screenClearButton"
                             text: "Clear"
                             icon.name: "edit-clear"
@@ -162,7 +178,7 @@ Kirigami.ScrollablePage {
                 objectName: "screenCropRow"
                 background: null
                 hoverEnabled: false
-                visible: App.screen.frameCount > 0
+                visible: App.screen.frameCount > 0 && !App.screen.stock
 
                 contentItem: CropStage {
                     prefix: "screen"
@@ -181,6 +197,7 @@ Kirigami.ScrollablePage {
 
             FormComboBox {
                 objectName: "screenFitMode"
+                visible: !App.screen.stock
                 text: "How it fits"
                 description: "The panel is 160x80 — twice as wide as it is tall, "
                              + "so most pictures have to give something up."
@@ -195,9 +212,9 @@ Kirigami.ScrollablePage {
             FormSpinBox {
                 objectName: "screenInterval"
                 label: "Milliseconds per frame"
-                from: 10
-                to: 2550
-                stepSize: 10
+                from: App.profile.apex6 ? 1 : 10
+                to: App.profile.apex6 ? 2500 : 2550
+                stepSize: App.profile.apex6 ? 1 : 10
                 value: App.screen.interval
                 enabled: App.screen.animated && !App.screen.busy
                 onValueChanged: App.screen.interval = value
@@ -222,17 +239,19 @@ Kirigami.ScrollablePage {
                     // The estimate is the point of this line. An upload cannot
                     // be stopped once the pad is switched over, so the cost
                     // belongs on screen before the button is pressed.
-                    return "Writing this takes " + App.screen.estimate
+                    return (App.profile.apex6 ? "Estimated on the Pro: " : "Writing this takes ") + App.screen.estimate
                            + ", and the pad restarts itself afterwards.";
                 }
             }
         }
 
         FormCard.FormHeader {
+            visible: !App.profile.apex6
             title: "While the pad is idle"
         }
 
         FormCard.FormCard {
+            visible: !App.profile.apex6
             ModelSwitch {
                 objectName: "screenAlwaysOn"
                 text: "Keep the picture on screen"
@@ -291,8 +310,7 @@ Kirigami.ScrollablePage {
                     // button is off that the rest of the page does not show.
                     if (App.screen.uploadBlocked !== "")
                         return App.screen.uploadBlocked;
-                    return "Sends over the pad's own upgrade link; it restarts "
-                           + "itself when done.";
+                    return "Uploading replaces the current picture. The pad cannot read it back.";
                 }
                 // Wraps rather than elides: the reason an upload is refused is
                 // an instruction, and half of one is no use.
@@ -303,7 +321,7 @@ Kirigami.ScrollablePage {
 
             Controls.Button {
                 objectName: "screenUploadButton"
-                text: "Send to the pad"
+                text: App.screen.stock ? "Restore stock image" : "Send to the pad"
                 icon.name: "document-send"
                 enabled: App.padReady && App.screen.canUpload
                 onClicked: App.screen.upload()

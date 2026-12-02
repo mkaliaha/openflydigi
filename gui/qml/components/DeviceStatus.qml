@@ -27,6 +27,8 @@ ColumnLayout {
     id: root
     spacing: Kirigami.Units.smallSpacing
 
+    DiscardProfileDialog { id: discard }
+
     readonly property bool showingDock: App.devices.currentIsDock
     readonly property bool canChoose: App.devices.count > 1
         || (App.devices.count === 1 && App.devices.currentIndex < 0)
@@ -176,7 +178,7 @@ ColumnLayout {
             if (root.showingDock)
                 App.dock.reload();
             else
-                App.reload();
+                discard.request(-1);
         }
 
         Controls.ToolTip.visible: hovered
