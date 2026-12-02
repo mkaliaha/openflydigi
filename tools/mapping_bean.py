@@ -149,8 +149,7 @@ def text(msg, number):
 # From the `GeneratedClrTypeInfo` table in `Flydigi.SharedResources`, where the
 # name list is in field-number order. Only what the blob needs is named:
 # `LedConfigBean` is field 11 of a config bean and is not in the blob at all --
-# it goes out over commands 168/169 -- which is why the biggest sub-message in
-# the file is also the one this ignores.
+# it goes out over commands 168/169 -- separately from the mapping blob.
 
 CFG_ID, PROTO_VERSION, PACKAGE_COUNT, DATA_VERSION, TITLE = 1, 2, 3, 4, 5
 JOYSTICK, KEYS, VIBRATION, TRIGGER, MOTION = 6, 7, 8, 9, 10
@@ -169,6 +168,28 @@ FILL = 0xFF
 def beans(data):
     """Every config bean in a `.dat` file, in slot order. Four, in practice."""
     return [parse(raw) for raw in parse(bytes(data)).get(1, ())]
+
+
+def lighting_from_bean(bean):
+    """The separate v3 RGB report from a factory profile, if the file supplies it."""
+    if not has(bean, LED):
+        return None
+    led = sub(bean, LED)
+    version = one(led, 1)
+    if version != 0x0300:
+        raise ValueError(f"unsupported factory RGB version {version:#06x}")
+    header = struct.pack("<H8B", version, *(one(led, n) for n in (2, 3, 4, 5, 6, 7, 8, 10)))
+    data = bytearray(header + bytes([FILL]) * 10)
+    groups = subs(led, 9)
+    if not groups or not one(led, 7):
+        raise ValueError("factory RGB preset has no frames or LEDs")
+    for group in groups:
+        colors = subs(group, 1)
+        if len(colors) != one(led, 7):
+            raise ValueError("factory RGB frame does not match the LED count")
+        for color in colors:
+            data.extend(one(color, channel) for channel in (1, 2, 3))
+    return bytes(data)
 
 
 def blob_from_bean(bean):

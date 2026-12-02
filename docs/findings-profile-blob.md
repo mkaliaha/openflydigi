@@ -747,7 +747,7 @@ A further mismatch is intentionally treated as a validation failure:
 135/136 differ only at 154 -- so one k5 factory blob covers every edition, and the one committed
 here, read off a DeviceType 128, is it. The files themselves differ by up to 2 KB and almost all of
 it is `LedConfigBean`, which is **not in the blob**: factory brightness is 20 on the base model and
-100 on the Eva edition. That is why `reset_config` restores the profile and not the lighting --
+100 on the Eva edition. That is why the Apex 5 single-slot reset preserves the separate RGB settings. On this model,
 matching Space Station, whose restore also writes the LED config over 168/169, would mean shipping
 one LED blob per model, and a single k5 one would put the base model's lighting on every themed pad
 that restored a slot. The ten legacy LED bytes that *are* in the blob, at offset 3, are identical

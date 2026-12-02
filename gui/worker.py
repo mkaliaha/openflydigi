@@ -483,6 +483,9 @@ class DeviceWorker(QObject):
         config, saved = result
         self.profile_loaded.emit(cfg_id, mapping.pack_config(config), config.title)
         self.active_changed.emit(cfg_id)
+        # The legacy Lighting editor reads RGB slot zero.
+        if self._code == "f5" and cfg_id == 0:
+            self.load_lighting()
         self.status.emit(
             f"Profile {cfg_id + 1} restored to factory — it is called "
             f"{config.title!r} again"

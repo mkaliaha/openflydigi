@@ -216,11 +216,12 @@ class FakePad:
                             for i in range(slots)}
         self._pending_macro_write = None
         # Lighting is a separate config with the same transfer shape.
-        self.led_blob = bytearray(b"\xff" * 380)
+        leds = 10 if identity.code_for(device_type) == "f5" else 12
+        self.led_blob = bytearray(b"\xff" * (lighting.OFF_FRAMES + 10 * leds * 3))
         self.led_blob[lighting.OFF_VERSION] = 0x00
         self.led_blob[lighting.OFF_VERSION + 1] = 0x03
         self.led_blob[lighting.OFF_BRIGHTNESS] = 20
-        self.led_blob[lighting.OFF_LED_COUNT] = 12
+        self.led_blob[lighting.OFF_LED_COUNT] = leds
         self.led_blob[lighting.OFF_MODE] = 7
         self.led_blob[lighting.OFF_CLICK_FEEDBACK] = 0
         # On, as the pad on the desk reports it -- the vibration light effect
@@ -231,6 +232,9 @@ class FakePad:
         self.led_blob[lighting.OFF_LOOP_TIME] = 4
         for i in range(lighting.OFF_FRAMES, len(self.led_blob)):
             self.led_blob[i] = 0
+        self.led_slots = {0: self.led_blob}
+        if identity.code_for(device_type) == "f5":
+            self.led_slots.update((i, self.led_blob.copy()) for i in range(1, slots))
         self.active = 0
         self.saved = {}
         self.saved_macros = {}
@@ -634,17 +638,19 @@ class FakePad:
         return replies
 
     def _read_led(self, payload):
-        return self._stream(lighting.CMD_READ, self.led_blob, payload[0], payload[1])
+        blob = self.led_slots.get(payload[0], self.led_blob)
+        return self._stream(lighting.CMD_READ, blob, payload[0], payload[1])
 
     def _write_start_led(self, payload):
-        self._pending_led = (payload[1], payload[2])
+        self._pending_led = (payload[0], payload[1])
         return [self._ack(lighting.CMD_WRITE_START)]
 
     def _write_pack_led(self, payload):
-        start, _count = getattr(self, "_pending_led", (0, 0))
+        slot, start = self._pending_led
         index = start + payload[0]
         chunk = payload[1:]
-        self.led_blob[index * mapping.PKG_SIZE : index * mapping.PKG_SIZE + len(chunk)] = chunk
+        blob = self.led_slots.get(slot, self.led_blob)
+        blob[index * mapping.PKG_SIZE : index * mapping.PKG_SIZE + len(chunk)] = chunk
         self.packets_received += 1
         return [self._ack(lighting.CMD_WRITE_PACK)]
 
