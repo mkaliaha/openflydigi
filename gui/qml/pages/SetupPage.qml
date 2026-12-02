@@ -111,13 +111,13 @@ Kirigami.ScrollablePage {
 
             Kirigami.Separator {
                 Kirigami.FormData.isSection: true
-                Kirigami.FormData.label: "Apex 5 game auto mode"
+                Kirigami.FormData.label: "Host helper"
             }
 
             Controls.Label {
                 objectName: "daemonExplanation"
-                text: "The optional Apex 5 daemon watches for a game and applies its "
-                      + "Auto setting. It runs on the host."
+                text: "The host helper manages DualSense relays. Game detection watches for "
+                      + "Apex 5 games with Auto enabled."
                 wrapMode: Text.WordWrap
                 color: Kirigami.Theme.disabledTextColor
                 font: Kirigami.Theme.smallFont
@@ -129,22 +129,23 @@ Kirigami.ScrollablePage {
                 Kirigami.FormData.label: "Service:"
                 text: App.setup.unitPresent ? "Reinstall" : "Install"
                 icon.name: "install"
+                visible: App.setup.manageHelper
                 enabled: !App.setup.busy
                 onClicked: App.setup.installUnit()
             }
 
             Controls.Button {
                 objectName: "removeUnitButton"
-                text: "Remove daemon"
+                text: "Remove helper"
                 icon.name: "list-remove"
-                visible: App.setup.unitPresent
+                visible: App.setup.unitPresent && App.setup.manageHelper
                 enabled: !App.setup.busy
                 onClicked: App.setup.removeUnit()
             }
 
             Controls.Switch {
                 objectName: "runningSwitch"
-                Kirigami.FormData.label: "Running now:"
+                Kirigami.FormData.label: "Game detection:"
                 checked: App.setup.running
                 enabled: !App.setup.busy && App.setup.unitInstalled
                 onToggled: App.setup.setRunning(checked)
@@ -152,7 +153,7 @@ Kirigami.ScrollablePage {
 
             Controls.Switch {
                 objectName: "startAtLoginSwitch"
-                Kirigami.FormData.label: "Start at login:"
+                Kirigami.FormData.label: "Detect games at login:"
                 checked: App.setup.startAtLogin
                 enabled: !App.setup.busy && App.setup.unitInstalled
                 // Separate from "running now" on purpose: turning this on does

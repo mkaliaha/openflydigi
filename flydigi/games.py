@@ -10,24 +10,47 @@ Refresh with fetch_gamelist().
 """
 import json
 import os
+from pathlib import Path
+import tempfile
 import urllib.request
 
 API_URL = "https://api.flydigi.com/pc/adapter_trigger/list"
-DEFAULT_PATH = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "gamelist.json"
-)
+SOURCE_DIR = Path(__file__).resolve().parents[1]
+DATA_DIR = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "openflydigi"
+DEFAULT_PATH = str(DATA_DIR / "gamelist.json")
 
 
-def fetch_gamelist(path=DEFAULT_PATH, timeout=30):
+def data_path(relative):
+    """Read shared downloads first, including existing checkout data as a fallback."""
+    path = DATA_DIR / relative
+    if path.exists():
+        return path
+    return SOURCE_DIR / relative
+
+
+def write_download(path, data):
+    """Replace a download only after it can be read in full by another process."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as temp:
+        try:
+            temp.write(data)
+            temp.flush()
+            os.replace(temp.name, path)
+        finally:
+            Path(temp.name).unlink(missing_ok=True)
+
+
+def fetch_gamelist(path=None, timeout=30):
     with urllib.request.urlopen(API_URL, timeout=timeout) as resp:
         payload = json.load(resp)
-    with open(path, "w") as fh:
-        json.dump(payload, fh)
-    return payload["data"]
+    entries = payload["data"]
+    write_download(path or DEFAULT_PATH, json.dumps(payload).encode())
+    return entries
 
 
-def load(path=DEFAULT_PATH):
-    with open(path) as fh:
+def load(path=None):
+    with open(path or data_path("gamelist.json")) as fh:
         return json.load(fh)["data"]
 
 

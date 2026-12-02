@@ -23,7 +23,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from flydigi import setup  # noqa: E402
+from flydigi import host_client, setup  # noqa: E402
 
 MARK = {setup.OK: "ok", setup.FAIL: "FAIL", setup.SKIP: "--", setup.UNKNOWN: "?"}
 
@@ -69,21 +69,32 @@ def main():
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd")
     for name, help_text in (
+            ("sessions", "list active USB DualSense relays by controller UUID"),
             ("check", "report what is set up and what is not (default)"),
-            ("install-unit", "write the daemon's systemd unit and reload"),
+            ("install-unit", "install the per-user host helper and game detector"),
             ("remove-unit", "stop, disable and delete the unit"),
             ("install-desktop", "add the app to the application menu"),
             ("remove-desktop", "remove it from the application menu"),
             ("enable", "start the daemon at login"),
             ("disable", "stop starting the daemon at login"),
-            ("start", "start the daemon now"),
-            ("stop", "stop the daemon now"),
+            ("start", "start game detection now"),
+            ("stop", "stop game detection and keep the host helper available"),
             ("install-rules", "copy the udev rules into /etc (needs root)"),
     ):
         sub.add_parser(name, help=help_text)
+    sub.add_parser("stop-relay", help="stop one USB DualSense relay").add_argument("uuid")
     args = ap.parse_args()
 
     cmd = args.cmd or "check"
+    if cmd == "sessions":
+        for uid, record in host_client.sessions().items():
+            pad = record.get("pad", {})
+            print(uid, pad.get("nickname") or pad.get("model") or "")
+        return 0
+    if cmd == "stop-relay":
+        if host_client.stop_relay(args.uuid):
+            return 0
+        sys.exit(f"The relay for {args.uuid} is still running.")
     if cmd == "check":
         return show()
     if cmd == "install-unit":
@@ -122,4 +133,7 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except (RuntimeError, ValueError, OSError) as exc:
+        sys.exit(str(exc))

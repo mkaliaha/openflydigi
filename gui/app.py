@@ -77,6 +77,7 @@ class App(QObject):
     # which would put blocking HID traffic back on the UI thread.
     requestInfo = Signal()
     requestStatus = Signal()
+    requestRelaySessions = Signal()
     requestLighting = Signal()
     requestTransport = Signal()
     requestScreen = Signal()
@@ -106,6 +107,9 @@ class App(QObject):
         self._settings = SettingsModel(self)
         self._setup = SetupModel(self)
         self._dsmodels = {}
+        self._sessions = {}
+        self._session_error = ""
+        self._session_request = False
         self._dsmode = self._relay_model("", False)
         # A failed setup action is the same kind of news as a failed device
         # one, so it goes to the same inline message rather than a second
@@ -170,6 +174,8 @@ class App(QObject):
         self._library.requested.connect(worker.profile_library)
         worker.library_finished.connect(self._library.finished)
         worker.library_restored.connect(self._library_restored)
+        self.requestRelaySessions.connect(worker.refresh_sessions)
+        worker.relay_sessions.connect(self._relay_sessions)
         self.requestInfo.connect(worker.refresh_info)
         self.requestStatus.connect(worker.refresh_status)
         self.requestLighting.connect(worker.load_lighting)
@@ -290,7 +296,8 @@ class App(QObject):
         # now, and closing this window is no reason to take a pad away from a
         # game. Only the model's own short-lived thread is waited for.
         for model in self._dsmodels.values():
-            model.wait(6000)
+            # Includes the D-Bus deadline and the standalone relay grace period.
+            model.wait(15000)
         # The picture encode, for the same reason. It is the one most likely to
         # be running when a window closes -- it starts on every crop gesture --
         # and this is the path that has to stop it, not `aboutToQuit`: nothing
@@ -420,12 +427,26 @@ class App(QObject):
     def setup(self):
         return self._setup
 
+    def _refresh_sessions(self):
+        if self.thread is not None and not self._session_request:
+            self._session_request = True
+            self.requestRelaySessions.emit()
+
+    @Slot(object, str)
+    def _relay_sessions(self, sessions, error):
+        self._session_request = False
+        self._sessions, self._session_error = sessions, error
+        for model in list(self._dsmodels.values()):
+            model.update_sessions(sessions, error)
+
     def _relay_model(self, selector, native):
         key = selector, native
         if key not in self._dsmodels:
             model = DsModeModel(self, selector=selector, native=native)
             model.failed.connect(lambda message: self._setup_failed(
                 f"{selector}: {message}" if model is not self._dsmode else message))
+            model.refreshRequested.connect(self._refresh_sessions)
+            model.update_sessions(self._sessions, self._session_error)
             model.note.connect(self._status)
             model.sessionChanged.connect(self._devices.refresh)
             self._dsmodels[key] = model

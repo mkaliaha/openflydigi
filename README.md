@@ -55,6 +55,7 @@ acted on. The setup command also removes the obsolete
 | Feature | Additional requirements |
 |---|---|
 | Desktop application | Distribution PySide6, Kirigami, Kirigami Addons, and the desktop Qt Quick Controls style |
+| Host helper | A systemd user manager, session D-Bus, host Python with PyGObject (Gio and GLib), and `busctl` in the frontend environment |
 | Display image/GIF conversion and preview | Pillow |
 | Memory-monitor game route | `kernel.yama.ptrace_scope = 0` and execution on the host, not inside a container |
 | Apex 5 virtual DualSense over uhid | Writable `/dev/uhid` |
@@ -64,9 +65,7 @@ acted on. The setup command also removes the obsolete
 
 Disable Steam Input for games that should use the virtual DualSense directly.
 
-A packaged Flatpak is not currently supported. Host process discovery, the
-memory-monitor route, and relay-process management need a host-side service
-before that packaging target is viable.
+The current desktop runs from a checkout, either on the host or inside Distrobox.
 
 ## Setup
 
@@ -87,7 +86,7 @@ Run commands from the repository root.
    tools/apex5-setup install-rules
    ~~~
 
-3. Optionally install the Apex 5 game auto-mode service and the desktop-menu entry:
+3. To enable Apex 5 game detection and add the desktop menu entry, run
 
    ~~~bash
    tools/apex5-setup install-unit
@@ -96,14 +95,41 @@ Run commands from the repository root.
    tools/apex5-setup install-desktop
    ~~~
 
-The service unit and menu entry contain the absolute path of this checkout.
-Reinstall both after moving the repository. This repository is not currently a
-pip-installable application and does not provide PyPI packaging.
+The source installer copies the helper, detector and driver tools to
+`~/.local/lib/openflydigi/`. The menu entry points to the GUI checkout and
+needs reinstalling if you move it. You can run Setup inside `apex-dev` or use
+`distrobox enter apex-dev -- tools/apex5-setup install-unit` from the host.
+
+### Host helper
+
+The GUI and CLI share one helper per user. D-Bus activates
+`openflydigi-host.service` on demand. The separate `flydigid.service` watches
+for games. `start` and `stop` control detection for this session. `enable` and
+`disable` set the login preference. Reinstalling preserves that preference.
+
+```bash
+tools/apex5-setup stop
+tools/apex5-setup sessions
+tools/apex5-setup stop-relay "uid:<full-controller-uuid>"
+```
+
+Use the full selector printed by `sessions` in the last command. A relay gets
+time to restore its controller and release its USB port. Other controllers
+keep their sessions. Attaching a virtual USB device still uses the existing
+authentication prompt.
+
+The session bus name is `org.openflydigi.HostHelper` at
+`/org/openflydigi/HostHelper`. `GetInfo` on the interface of the same name
+returns the API version and the owner's update instructions. Version 1 uses
+`org.openflydigi.HostHelper1` for `GetGameDetection`, `SetGameDetection`,
+`SetStartAtLogin`, `ListRelays` and `StopRelay`.
 
 ## Fetch game data
 
-Game lists, rule files, monitor configs, and mod archives belong to Flydigi and
-are not committed. A fresh clone must fetch the data before using the daemon,
+The GUI, CLI and detector share the downloaded game list and configs under
+`$XDG_DATA_HOME/openflydigi/` (normally `~/.local/share/openflydigi/`).
+Installation imports existing checkout downloads and preserves newer user
+files. Mod archives stay in the checkout. The downloads belong to Flydigi. A fresh clone must fetch the data before using the daemon,
 `flydigi-auto`, `flydigi-run`, the Forza route, or the populated Games page.
 
 ~~~bash

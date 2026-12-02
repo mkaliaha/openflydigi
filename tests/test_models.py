@@ -31,7 +31,7 @@ except ImportError:
 
 from flydigi import lighting as led
 from flydigi import dsmode as ds_backend
-from flydigi import effects, mapping, prefs
+from flydigi import effects, host_client, mapping, prefs
 from flydigi import setup as system_setup
 from gui import models
 from flydigi.mock import pad as mock_pad
@@ -1666,14 +1666,15 @@ def make_dsmode(state, start=None):
     virtual DualSense somebody is playing a game through. It did, and the only
     trace was a graceful `[ds5] stopping` in the relay's log.
     """
-    ds_backend.state = lambda device=None: dict(state)
+    ds_backend.state = lambda device=None, **_: dict(state)
     ds_backend.latest_status = lambda **_: {"out": 7, "iso_urbs": 99,
                                             "reports": 5}
     ds_backend.tail = lambda **kwargs: []
-    ds_backend.stop_pad = lambda *a, **k: (STOPS.append((a, k)), True)[1]
+    host_client.stop_relay = lambda *a, **k: (STOPS.append((a, k)), True)[1]
     if start is not None:
         ds_backend.start = start
     model = models.DsModeModel(selector="uid:" + "ab" * 13)
+    model.refreshRequested.connect(lambda: model.update_sessions({}))
     model.set_can_start(True)
     return model
 
@@ -1800,10 +1801,7 @@ def test_dsmode_polls_only_while_it_is_asked_to():
             "relay": "x"}
     reads = []
     model = make_dsmode(live)
-    # Installed over the fixture's own stand-in, and *before* anything the count
-    # is asserted about. Installing it after building the model would make the
-    # first check below true whatever the constructor did.
-    ds_backend.state = lambda device=None: (reads.append(None) or dict(live))
+    model.refreshRequested.connect(lambda: reads.append(None))
     built = len(reads)
     edges = []
     model.pollingChanged.connect(lambda: edges.append(model.polling))
@@ -1904,8 +1902,8 @@ def test_setup_reports_access_for_each_attached_device():
         stack.enter_context(patch.object(system_setup.os, "open", side_effect=open_node))
         stack.enter_context(patch.object(system_setup.os.path, "exists", return_value=False))
         stack.enter_context(patch.object(system_setup.registry, "probe", return_value=info))
-        for name in ("unit_installed", "desktop_installed", "is_running", "is_enabled"):
-            stack.enter_context(patch.object(system_setup, name, return_value=False))
+        stack.enter_context(patch.object(system_setup, "desktop_installed", return_value=False))
+        stack.enter_context(patch.object(host_client, "info", side_effect=host_client.MissingHelper))
         stack.enter_context(patch.object(system_setup.usbip, "module_loaded", return_value=False))
         stack.enter_context(patch.object(system_setup.usbip, "module_available", return_value=True))
         rows = {c.id: c for c in system_setup.checks()}

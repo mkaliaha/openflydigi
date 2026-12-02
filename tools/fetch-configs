@@ -25,7 +25,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from flydigi import games  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CONFIG_DIR = os.path.join(ROOT, "configs")
+CONFIG_DIR = games.DATA_DIR / "configs"
 MOD_DIR = os.path.join(ROOT, "mods")
 
 
@@ -35,7 +35,7 @@ def log(msg):
 
 def fetch_gamelist():
     data = games.fetch_gamelist()
-    log(f"game list: {len(data)} games -> gamelist.json")
+    log(f"game list: {len(data)} games -> {games.DATA_DIR / 'gamelist.json'}")
     return data
 
 
@@ -48,10 +48,8 @@ def extract_from_mod(entry, members, dest_dir):
         for name in zf.namelist():
             base = os.path.basename(name)
             if base in members:
-                os.makedirs(dest_dir, exist_ok=True)
                 target = os.path.join(dest_dir, members[base])
-                with open(target, "wb") as fh:
-                    fh.write(zf.read(name))
+                games.write_download(target, zf.read(name))
                 written.append(target)
     return written
 
@@ -78,13 +76,11 @@ def fetch_monitor_configs(data):
             with zipfile.ZipFile(io.BytesIO(blob)) as zf:
                 for name in zf.namelist():
                     if "/configs/" in name and name.endswith(".json"):
-                        os.makedirs(dest, exist_ok=True)
-                        with open(os.path.join(dest, os.path.basename(name)), "wb") as fh:
-                            fh.write(zf.read(name))
+                        games.write_download(os.path.join(dest, os.path.basename(name)), zf.read(name))
                         count += 1
         except Exception as exc:  # noqa: BLE001
             log(f"  {entry.get('enGameName')}: {exc}")
-    log(f"monitor configs: {count} -> configs/monitor/")
+    log(f"monitor configs: {count} -> {dest}")
 
 
 def fetch_all_mods(data):

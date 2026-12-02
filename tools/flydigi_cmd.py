@@ -21,6 +21,7 @@ import argparse
 import fcntl
 import glob
 import os
+import os
 import select
 import struct
 import sys
@@ -303,10 +304,10 @@ def cmd_rumble(fd, args):
 
 def cmd_game(fd, args):
     """Apply a game's Tier-1 vibration binding straight from gamelist.json."""
-    import json
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    from flydigi import games
 
-    with open(args.gamelist) as fh:
-        data = json.load(fh)["data"]
+    data = games.load(args.gamelist)
     matches = [
         g
         for g in data
@@ -448,7 +449,7 @@ def main():
 
     p = sub.add_parser("game")
     p.add_argument("name")
-    p.add_argument("--gamelist", default="gamelist.json")
+    p.add_argument("--gamelist", help="use a specific game list")
     p.set_defaults(func=cmd_game)
 
     p = sub.add_parser("raw")

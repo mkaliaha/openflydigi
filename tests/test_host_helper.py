@@ -1,0 +1,240 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+#
+# SPDX-License-Identifier: MIT
+
+"""Exercise actual D-Bus clients and relay locks on a private session bus.
+
+Run on the host. Pass --distrobox apex-dev to run the second client there.
+Only the detector's systemd commands are replaced in this isolated session.
+"""
+from contextlib import ExitStack
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from flydigi import ds5_session, host_client, setup
+
+BOX = None
+FIRST, SECOND = "uid:" + "12" * 13, "uid:" + "34" * 16
+
+
+def serve(directory):
+    import runpy
+    ds5_session._directory = lambda: directory
+    state = {"is-active": "inactive", "is-enabled": "disabled"}
+
+    def systemctl(command, service):
+        assert service == setup.SERVICE
+        if command in state:
+            return 0, state[command]
+        if command in ("start", "stop"):
+            state["is-active"] = "active" if command == "start" else "inactive"
+        elif command in ("enable", "disable"):
+            state["is-enabled"] = "enabled" if command == "enable" else "disabled"
+        else:
+            raise ValueError(command)
+        return 0, ""
+
+    setup._systemctl = systemctl
+    runpy.run_path(str(ROOT / "tools/openflydigi-host"), run_name="__main__")
+
+
+def claim(directory, selector):
+    ds5_session._directory = lambda: directory
+    with ds5_session.claim(selector, native=True, motors=True) as publish:
+        publish(dict(model="Apex 6 Pro", nickname="Desk"))
+        print("ready", flush=True)
+        time.sleep(60)
+
+
+def install_cli(directory, command):
+    import runpy
+    from flydigi import helper_install
+    # Exercise the normal setup entry point with a private install prefix.
+    helper_install.BASE = directory / "user lib/openflydigi"
+    helper_install.CURRENT = helper_install.BASE / "current"
+    setup.DAEMON = helper_install.CURRENT / "tools/flydigid"
+    setup.HELPER = helper_install.CURRENT / "tools/openflydigi-host"
+    sys.argv = ["tools/apex5-setup", command]
+    runpy.run_path(str(ROOT / "tools/apex5-setup"), run_name="__main__")
+
+
+class HostHelperTests(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        # apex-dev and the host share /run/user/$UID, independent of /tmp.
+        self.directory = Path(stack.enter_context(tempfile.TemporaryDirectory(
+            dir=os.environ.get("XDG_RUNTIME_DIR"))))
+        self.address = "unix:path=" + str(self.directory / "bus")
+        self.env = os.environ.copy()
+        self.data = self.directory / "data"
+        self.config = self.directory / "config"
+        (self.data / "dbus-1/services").mkdir(parents=True)
+        stack.enter_context(patch.dict(os.environ, XDG_DATA_HOME=str(self.data),
+                                      XDG_CONFIG_HOME=str(self.config)))
+        bus = self.process("dbus-daemon", "--session", "--nofork", "--print-address=1",
+                           "--address=" + self.address)
+        self.assertIn(self.address, bus.stdout.readline())
+        stack.enter_context(patch.dict(os.environ, DBUS_SESSION_BUS_ADDRESS=self.address))
+
+    def process(self, *args):
+        p = subprocess.Popen(args, cwd=ROOT, stdout=subprocess.PIPE, text=True)
+        def finish():
+            if p.poll() is None:
+                p.terminate()
+            p.wait(timeout=5)
+            p.stdout.close()
+        self.addCleanup(finish)
+        return p
+
+    def test_two_clients_share_the_helper(self):
+        with self.assertRaises(host_client.MissingHelper):
+            host_client.info()
+        service = None
+        if BOX:
+            unit = "openflydigi-test-" + self.directory.name + ".service"
+            subprocess.run(["distrobox", "enter", BOX, "--", "systemd-run", "--user", "--collect",
+                            "--unit=" + unit, "--setenv=DBUS_SESSION_BUS_ADDRESS=" + self.address,
+                            "/usr/bin/python3", str(Path(__file__).resolve()), "serve", self.directory],
+                           env=self.env, check=True, timeout=15)
+            self.addCleanup(subprocess.run, ["systemctl", "--user", "stop", unit],
+                            env=self.env, capture_output=True, timeout=15)
+        else:
+            service = self.process(sys.executable, __file__, "serve", self.directory)
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                host_client.info()
+                break
+            except host_client.MissingHelper:
+                if service:
+                    self.assertIsNone(service.poll())
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(.025)
+        duplicate = subprocess.run([sys.executable, ROOT / "tools/openflydigi-host"],
+                                   capture_output=True, text=True, timeout=5)
+        self.assertNotEqual(duplicate.returncode, 0)
+        self.assertIn("already owns", duplicate.stderr)
+        first = self.process(sys.executable, __file__, "claim", self.directory, FIRST)
+        second = self.process(sys.executable, __file__, "claim", self.directory, SECOND)
+        for child in (first, second):
+            self.assertEqual(child.stdout.readline(), "ready\n")
+
+        self.assertEqual(set(host_client.sessions()), {FIRST, SECOND})
+        self.assertTrue(host_client.set_login(True))
+        self.assertEqual(host_client.detection(), [False, True])
+        self.assertTrue(host_client.set_detection(True))
+
+        def client(*args):
+            cmd = ["python3", "tools/apex5-setup", *args]
+            if BOX:
+                cmd = ["distrobox", "enter", BOX, "--", "env",
+                       "DBUS_SESSION_BUS_ADDRESS=" + self.address, *cmd]
+            return subprocess.check_output(cmd, cwd=ROOT,
+                                           env=self.env if BOX else None, text=True, timeout=25)
+
+        self.assertIn("stopped", client("stop"))
+        self.assertEqual(host_client.detection(), [False, True])
+        self.assertIn(FIRST + " Desk", client("sessions"))
+        client("stop-relay", FIRST)
+        first.wait(timeout=1)
+        self.assertIsNone(second.poll())
+        self.assertEqual(set(host_client.sessions()), {SECOND})
+        self.assertTrue(host_client.stop_relay(FIRST))
+        with self.assertRaises(ValueError):
+            host_client.stop_relay("")
+        with self.assertRaisesRegex(host_client.HelperError, "UUID"):
+            host_client._call(host_client.INTERFACE, "StopRelay", "s", str(second.pid))
+        self.assertTrue(host_client.stop_relay(SECOND))
+        self.assertEqual(host_client.sessions(), {})
+
+    def test_install_upgrade_and_remove(self):
+        # The private bus really activates the installed host Python. Only
+        # systemctl is stubbed so no operation can touch the desktop's units.
+        commands = self.directory / "commands"
+        commands.mkdir()
+        stub = commands / "systemctl"
+        stub.write_text('#!/bin/sh\necho "$@" >> "$XDG_CONFIG_HOME/systemctl.log"\n'
+                        'if [ "$2" = restart ] && [ -f "$XDG_CONFIG_HOME/fail" ]; then exit 1; fi\n')
+        stub.chmod(0o755)
+        env = ["DBUS_SESSION_BUS_ADDRESS=" + self.address, "XDG_DATA_HOME=" + str(self.data),
+               "XDG_CONFIG_HOME=" + str(self.config), "PATH=" + str(commands) + ":/usr/bin"]
+
+        def cli(command):
+            cmd = ["env", *env, "/usr/bin/python3", __file__, "install-cli", self.directory, command]
+            if BOX:
+                cmd = ["distrobox", "enter", BOX, "--", *cmd]
+            return subprocess.check_output(cmd, cwd=ROOT, env=self.env, text=True, timeout=25)
+
+        unit_dir = self.config / "systemd/user"
+        unit_dir.mkdir(parents=True)
+        worker = unit_dir / setup.SERVICE
+        worker.write_text("# Generated by flydigi.setup -- legacy unit\n")
+        login = unit_dir / "default.target.wants" / setup.SERVICE
+        login.parent.mkdir()
+        login.symlink_to(worker)
+        # Preserve a user's newer downloads when importing an older checkout.
+        game_list = self.data / "openflydigi/gamelist.json"
+        game_list.parent.mkdir()
+        game_list.write_text('{"data": []}')
+
+        cli("install-unit")
+        self.assertIn("Reinstall", host_client.info())
+        current = self.directory / "user lib/openflydigi/current"
+        old = current.resolve(strict=True)
+        self.assertTrue((current / "tools/flydigid").is_file())
+        self.assertIn(str(current), worker.read_text())
+        self.assertNotIn(str(ROOT), worker.read_text())
+        subprocess.run(["systemd-analyze", "--user", "verify", str(worker),
+                        str(unit_dir / setup.HELPER_SERVICE)], check=True, timeout=15)
+        self.assertTrue(login.exists())
+        cli("install-unit")
+        self.assertNotEqual(current.resolve(), old)
+        self.assertFalse(old.exists())
+        self.assertTrue(login.exists())
+        actions = (self.config / "systemctl.log").read_text().splitlines()
+        self.assertFalse(any(action.startswith(("--user start ", "--user enable ",
+                                                "--user disable ")) for action in actions))
+        self.assertEqual(game_list.read_text(), '{"data": []}')
+        working = current.resolve()
+        (self.config / "fail").touch()
+        with self.assertRaises(subprocess.CalledProcessError):
+            cli("install-unit")
+        self.assertEqual(current.resolve(), working)
+        self.assertTrue(login.exists())
+        self.assertEqual(list(working.parent.glob("runtime-*")), [working])
+        (self.config / "fail").unlink()
+        cli("remove-unit")
+        self.assertFalse(current.exists())
+        self.assertFalse(worker.exists())
+        self.assertFalse(list((self.data / "dbus-1/services").glob("*.service")))
+        self.assertTrue(game_list.exists())
+
+    def test_incompatible_version_reports_owners_instructions(self):
+        with patch.object(host_client, "_call", return_value=[2, "Update via the package manager."]):
+            with self.assertRaisesRegex(host_client.HelperError, "API 2.*package manager"):
+                host_client.info()
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["serve"]:
+        serve(Path(sys.argv[2]))
+    elif sys.argv[1:2] == ["install-cli"]:
+        install_cli(Path(sys.argv[2]), sys.argv[3])
+    elif sys.argv[1:2] == ["claim"]:
+        claim(Path(sys.argv[2]), sys.argv[3])
+    else:
+        if "--distrobox" in sys.argv:
+            index = sys.argv.index("--distrobox")
+            BOX = sys.argv.pop(index + 1)
+            sys.argv.pop(index)
+        unittest.main()

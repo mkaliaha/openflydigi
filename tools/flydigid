@@ -232,7 +232,6 @@ def refused(deaths, key):
     return deaths.get(key, (0, None))[0] > DRIVER_RESTARTS
 
 TOOLS = os.path.join(ROOT, "tools")
-MONITOR_CONFIGS = os.path.join(ROOT, "configs", "monitor")
 
 
 def monitor_config(game):
@@ -247,13 +246,14 @@ def monitor_config(game):
         return None
     if name.endswith(".exe"):
         name = name[:-4]
+    directory = games.data_path("configs/monitor")
     try:
-        entries = os.listdir(MONITOR_CONFIGS)
+        entries = os.listdir(directory)
     except OSError:
         return None
     for entry in entries:
         if entry.lower().startswith(name + "."):
-            return os.path.join(MONITOR_CONFIGS, entry)
+            return os.path.join(directory, entry)
     return None
 
 

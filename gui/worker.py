@@ -18,8 +18,8 @@ from PySide6.QtCore import QObject, QThread, Signal, Slot
 
 import time
 
-from flydigi import (blobs, charger, device, ds5_session, effects, gpa6_backup, gpa6_haptics,
-                     gpa6_screen, identity, lighting, macros, mapping, motion,
+from flydigi import (blobs, charger, device, effects, gpa6_backup, gpa6_haptics,
+                     gpa6_screen, host_client, identity, lighting, macros, mapping, motion,
                      profile_write, registry, screen, screen_ota, settings)
 
 # The one piece of user-facing text this file needs. It lives with the model
@@ -32,6 +32,7 @@ from .apex6 import Backend as Apex6Backend
 class DeviceWorker(QObject):
     """Runs on its own thread. Slots are invoked queued, signals arrive on the UI thread."""
 
+    relay_sessions = Signal(object, str)
     info_changed = Signal(dict)          # battery, connection
     # The blob is `mapping.pack_config`'s -- the profile, and its macro
     # store behind it where the pad has one. One value, because a signal
@@ -75,6 +76,8 @@ class DeviceWorker(QObject):
 
     def __init__(self):
         super().__init__()
+        self._sessions = {}
+        self._session_error = ""
         self._ctrl = None
         # The open pad's DeviceCode, learned by the identify read `_controller`
         # already pays for and cleared with the handle. What it gates is the
@@ -122,7 +125,7 @@ class DeviceWorker(QObject):
                 raise device.DeviceNotFound("No controller selected")
             ctrl, code = registry.open_verified_pad(
                 self._selector, *identity.SUPPORTED, "k6", expected_uid=uid,
-                skip_busy=bool(ds5_session.usb_sessions()))
+                skip_busy=bool(self._sessions or self._session_error))
             self._code = code
             self._uid = uid
             self._ctrl = ctrl
@@ -208,6 +211,15 @@ class DeviceWorker(QObject):
     # -- which devices are here, and which one we are driving ---------------
 
     @Slot()
+    def refresh_sessions(self):
+        try:
+            self._sessions = host_client.sessions()
+            self._session_error = ""
+        except host_client.HelperError as exc:
+            self._session_error = str(exc)
+        self.relay_sessions.emit(self._sessions, self._session_error)
+
+    @Slot()
     def refresh_devices(self):
         """Probe the whole bus and hand the result to the picker.
 
@@ -222,8 +234,9 @@ class DeviceWorker(QObject):
         what the list should show.
         """
         try:
-            sessions = ds5_session.usb_sessions()
-            entries = registry.list_devices(deep=True, skip_busy=bool(sessions))
+            self.refresh_sessions()
+            sessions = self._sessions
+            entries = registry.list_devices(deep=True, skip_busy=bool(sessions or self._session_error))
             # A native relay owns the vendor interface for its whole grip
             # session. Keep it selectable for Stop, including after app restart.
             for key, session in sessions.items():

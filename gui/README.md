@@ -432,9 +432,10 @@ Test lifecycle rules:
   `TestCase`; synthetic clicks are dropped by a separate offscreen window.
 - From PySide, use supported `findChild`/`findChildren` paths rather than
   recursing through QML objects with `QObject.children()`.
-- Stub `dsmode.stop` in model tests. The real operation searches the process
-  table and can stop a relay outside the test. `tests/test_dsmode.py` is safe
-  because it passes only a relay PID that the test started.
+- Stub `host_client.stop_relay` in model tests. To exercise the real protocol,
+  run `/usr/bin/python3 tests/test_host_helper.py --distrobox apex-dev` on the
+  host. It uses a private session bus, temporary install paths and simulated
+  relay owners.
 
 Every interactive element carries an `objectName`: QtQuickTest addresses items
 with `findChild(page, "name")`, and there is no other handle on an item a

@@ -150,6 +150,9 @@ class SetupChecksModel(QAbstractListModel):
     def state(self, check_id):
         return self._state_by_id.get(check_id, setup.UNKNOWN)
 
+    def has_fix(self, check_id, fix):
+        return any(c.id == check_id and c.fix == fix for c in self._checks)
+
     def needs(self, fix):
         return any(check.state == setup.FAIL and check.fix == fix for check in self._checks)
 
@@ -235,6 +238,10 @@ class SetupModel(QObject):
     @Property(bool, notify=changed)
     def rulesNeeded(self):
         return self._checks.needs("install-rules")
+
+    @Property(bool, notify=changed)
+    def manageHelper(self):
+        return self._checks.has_fix("unit", "install-unit")
 
     @Property(bool, notify=changed)
     def unitPresent(self):

@@ -34,6 +34,13 @@ Kirigami.ScrollablePage {
         spacing: 0
 
         Kirigami.InlineMessage {
+            Layout.fillWidth: true
+            visible: App.dsmode.helperError.length > 0
+            text: App.dsmode.helperError
+            type: Kirigami.MessageType.Warning
+        }
+
+        Kirigami.InlineMessage {
             objectName: "dsUnavailable"
             Layout.fillWidth: true
             Layout.margins: Kirigami.Units.largeSpacing

@@ -28,7 +28,7 @@ except ImportError:
     sys.exit(0)
 
 from flydigi import gpa6, gpa6_actions, gpa6_backup, gpa6_config, gpa6_profile, identity
-from flydigi import ds5_session, dsmode, mapping, mock, prefs, registry, settings
+from flydigi import ds5_session, dsmode, host_client, mapping, mock, prefs, registry, settings
 from flydigi.mock.apex6 import FakeApex6
 from gui.app import App
 from gui.models.lighting import LightingModel
@@ -56,6 +56,7 @@ class MockBusTests(unittest.TestCase):
         self.addCleanup(contexts.close)
         directory = Path(contexts.enter_context(tempfile.TemporaryDirectory()))
         contexts.enter_context(patch.object(ds5_session, "_directory", return_value=directory / "relays"))
+        contexts.enter_context(patch.object(host_client, "sessions", ds5_session.usb_sessions))
         self.bus = directory / "bus.json"
         contexts.enter_context(patch.dict(os.environ, {mock.ENV: str(self.bus)}))
         # The default preferences path is captured at import time. Each pair
@@ -170,12 +171,12 @@ class PickerStartupTests(MockBusTests):
                 self.app.devices.select(0)
                 first.refresh()
                 self.assertIs(self.app.dsmode, first)
-                self.assertTrue(first.running)
-                self.assertTrue(first.physicalHidden)
+                # A session is published before its physical mask is ready.
+                until(lambda: first.running and first.physicalHidden)
                 self.assertFalse(second.hidePhysical)
                 until(lambda: self.app.thread.worker._selector == "")
                 self.assertFalse(self.app.padReady)
-                with patch.object(dsmode, "stop_pad", return_value=True) as stop:
+                with patch.object(host_client, "stop_relay", return_value=True) as stop:
                     first.setRunning(False)
                     self.select(1, legacy)
                     until(lambda: not first.busy)

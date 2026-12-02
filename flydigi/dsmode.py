@@ -397,13 +397,13 @@ def stop_pad(device, grace=STOP_GRACE):
         os.close(fd)
 
 
-def state(device=None):
+def state(device=None, *, sessions=None):
     """Read the selected UUID's live USB session, or all relay PIDs if omitted."""
     if device is None:
         pids = running_pids()
         details = {}
     else:
-        session = ds5_session.current(device)
+        session = ds5_session.current(device) if sessions is None else sessions.get(device, {})
         pids = [session["pid"]] if session.get("usb") else []
         details = {}
         if pids:

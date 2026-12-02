@@ -23,7 +23,7 @@ relay to put the pad's motors and triggers back.
 from PySide6.QtCore import Property, QObject, QSettings, QThread, QTimer, Signal, Slot
 from PySide6.QtQml import QmlElement
 
-from flydigi import dsmode
+from flydigi import dsmode, host_client
 
 # See gui/models/device.py for what these two names do.
 QML_IMPORT_NAME = "Apex5"
@@ -43,14 +43,19 @@ class StopThread(QThread):
     shutdown -- unlike anything that lives as long as the relay does.
     """
 
-    done = Signal(bool)
+    done = Signal(bool, str)
 
     def __init__(self, selector, parent):
         super().__init__(parent)
         self.selector = selector
 
     def run(self):
-        self.done.emit(dsmode.stop_pad(self.selector))
+        try:
+            ok = host_client.stop_relay(self.selector)
+        except (host_client.HelperError, ValueError) as exc:
+            self.done.emit(False, str(exc))
+        else:
+            self.done.emit(ok, "")
 
 
 @QmlElement
@@ -60,6 +65,7 @@ class DsModeModel(QObject):
     changed = Signal()
     busyChanged = Signal()
     sessionChanged = Signal()
+    refreshRequested = Signal()
     statsChanged = Signal()
     pollingChanged = Signal()
     failed = Signal(str)
@@ -77,7 +83,8 @@ class DsModeModel(QObject):
         self._hide_key = f"dualsense/{selector}/hidePhysical"
         self._hide = self._settings.value(self._hide_key, False, type=bool) if selector else False
         self._can_start = False
-        self._state = dsmode.state(self.selector)
+        self._state = dsmode.state(self.selector, sessions={})
+        self._helper_error = ""
         self._proc = None
         self._stopper = None
         self._motors = self._state.get("motors", True)
@@ -97,7 +104,11 @@ class DsModeModel(QObject):
 
     @Property(bool, notify=changed)
     def canStart(self):
-        return self._can_start
+        return self._can_start and not self._helper_error
+
+    @Property(str, notify=changed)
+    def helperError(self):
+        return self._helper_error
 
     def set_can_start(self, ready):
         if ready != self._can_start:
@@ -241,6 +252,7 @@ class DsModeModel(QObject):
                              "and this kernel does not have it.")
             return
         self._stats = {}
+        self._asked_to_stop = False
         self._detail = "Waiting for permission to attach a USB device…"
         self._starting = True
         self.statsChanged.emit()
@@ -268,7 +280,7 @@ class DsModeModel(QObject):
         self._stopper.start()
         self.busyChanged.emit()
 
-    def _stopped(self, ok):
+    def _stopped(self, ok, error):
         self._stopper = None
         self._repoll()
         self.busyChanged.emit()
@@ -276,7 +288,7 @@ class DsModeModel(QObject):
             # It is still running, so whatever it does next is not something
             # this asked for any more.
             self._asked_to_stop = False
-            self.failed.emit(f"The DualSense relay for {self.selector} is still running.")
+            self.failed.emit(error or f"The DualSense relay for {self.selector} is still running.")
 
     # -- polling -----------------------------------------------------------
 
@@ -300,8 +312,16 @@ class DsModeModel(QObject):
         self.pollingChanged.emit()
 
     def _repoll(self):
-        was = dict(self._state)
-        self._state = dsmode.state(self.selector)
+        self.refreshRequested.emit()
+
+    def update_sessions(self, sessions, error=""):
+        if error != self._helper_error:
+            self._helper_error = error
+            self.changed.emit()
+        if error:
+            return
+        was = self._state
+        self._state = dsmode.state(self.selector, sessions=sessions)
         running = self._state.get("running")
         if running:
             self._motors = self._state.get("motors", self._motors)

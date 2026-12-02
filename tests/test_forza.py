@@ -17,11 +17,9 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from flydigi import forza  # noqa: E402
+from flydigi import forza, games  # noqa: E402
 
-CONFIG = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "configs", "forza.json"
-)
+CONFIG = games.data_path("configs/forza.json")
 
 
 def make_packet(length=324, **values):
