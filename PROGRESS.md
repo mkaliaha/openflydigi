@@ -205,6 +205,14 @@ The desktop includes profile backup/restore and wired screen uploads. Apex 6 rem
 outside the legacy backend allowlist and selecting it does not change the
 daemon's legacy pad preference.
 
+### Apex 6 game-audio synthesis
+
+The offline Go prototype converts stereo 48 kHz PCM to independent grip
+carrier waveforms. Its separator and mapper matched xHaptics 5.0.2.12 within
+the recorded tolerances across all five grip and three trigger presets.
+Live game-audio capture, conversion to 1 kHz motor samples and delivery to a
+controller are pending for this path. [Research and reproduction commands](docs/xhaptics-engine.md)
+
 ## Feature status
 
 This table covers Apex 5, Vader 5 and CD2. The preceding section records
@@ -325,7 +333,7 @@ See [gui/README.md](gui/README.md) for distribution-specific Qt setup.
 |---|---|---|
 | P0 | Complete CLI v3.2 backup/restore | `flydigi-mapping backup` uses packed profile + macro-store data and remains compatible with legacy raw files |
 | P0 | Resolve selector gaps in Apex-specific tools | `flydigi-haptics` and `flydigi-run` find the first compatible Apex rather than failing when a Vader sorts first; probes either select explicitly or document their exact gate |
-| P1 | Extend experimental Apex 6 support | Complete the remaining configuration codecs, validate the ordinary Apex 6 on hardware, and investigate ordinary-game-audio synthesis. |
+| P1 | Extend experimental Apex 6 support | Complete the remaining configuration codecs, validate the ordinary Apex 6 on hardware, and compare the mixed 1 kHz motor samples against xHaptics across audio hop boundaries. |
 | P1 | Validate Vader 5 on hardware | Identity, permissions, profile/settings I/O, macros, factory restore, lighting, motion, rumble, and reconnect paths have recorded results |
 | P1 | Generalize and validate Vader DualSense mode | Real evdev discovery, model-specific ignore ID, udev access, input, gyro, rumble, and haptic audio pass end to end |
 | P1 | Add the Vader trigger-motor page | Editor matches the stored block and has hardware verification, including live-rumble interaction |

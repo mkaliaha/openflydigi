@@ -2,7 +2,7 @@ This repository is not under a single license. Every file declares its own with
 an SPDX header, following the REUSE specification (https://reuse.software/);
 full texts are in LICENSES/.
 
-    flydigi/, tools/, tests/          MIT
+    flydigi/, xhaptics/ source, tools/, tests/  MIT
       except the Qt-dependent files: tools/generate-qmltypes, tests/test_models.py,
       tests/test_qml.py, tests/test_shell.py, tests/qml_harness.py, tests/qml/
                                       GPL-3.0-or-later

@@ -1,0 +1,300 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+
+"""Compare the Linux DSP and optional packet fixtures with Flydigi 5.0.2.12.
+
+Research tool. Requires pefile, Unicorn, the extracted engine and the Go
+toolchain. The Go test consumes temporary numeric observations of the PE.
+"""
+import argparse
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import random
+import struct
+import subprocess
+import tempfile
+
+import pefile
+from unicorn import Uc, UC_ARCH_X86, UC_MODE_64, UC_HOOK_CODE
+from unicorn.x86_const import (UC_X86_REG_RAX, UC_X86_REG_RCX, UC_X86_REG_RDX,
+                               UC_X86_REG_R8, UC_X86_REG_R9, UC_X86_REG_XMM0,
+                               UC_X86_REG_XMM2, UC_X86_REG_RIP, UC_X86_REG_RSP)
+
+ENGINE_HASH = "f98397ae3fdef32925335c64b5d6b446b9e67c498502f8b3233a4a77498ffb26"
+HOP, BINS = 512, 513
+HOP_FORMAT = struct.Struct(f"<{HOP}f")
+
+
+class Reference:
+    # Private VM addresses for the mono DSP state, parameters, hop, STFT result,
+    # inverse result and masked spectrum. No entry point, imports or OS services.
+    state, params, pcm = 0x200000, 0x210000, 0x211000
+    spectrum, audio, masked = 0x213000, 0x215000, 0x217000
+    stop, stack = 0x100000, 0x23ffa8
+
+    def __init__(self, path):
+        data = path.read_bytes()
+        if hashlib.sha256(data).hexdigest() != ENGINE_HASH:
+            raise ValueError("the routine addresses require xHaptics Engine.exe 5.0.2.12")
+        pe = pefile.PE(data=data)
+        self.base = pe.OPTIONAL_HEADER.ImageBase
+        self.vm = vm = Uc(UC_ARCH_X86, UC_MODE_64)
+        vm.mem_map(self.base, pe.OPTIONAL_HEADER.SizeOfImage)
+        vm.mem_write(self.base, pe.get_memory_mapped_image())
+        vm.mem_map(self.stop, 4096)
+        vm.mem_map(self.state, 0x40000)
+        # __chkstk touches Windows thread data. Our entire stack is backed.
+        probe = self.base + 0x29ef20
+        vm.hook_add(UC_HOOK_CODE, self.skip_stack_probe, begin=probe, end=probe)
+        vm.mem_write(self.params, struct.pack("<ff", 50, 300))
+        if not self.call(0x1d7dd0, self.state, self.params) & 255:
+            raise RuntimeError("reference STFT initialization failed")
+
+    @staticmethod
+    def skip_stack_probe(vm, address, size, user_data):
+        sp = vm.reg_read(UC_X86_REG_RSP)
+        vm.reg_write(UC_X86_REG_RIP, struct.unpack("<Q", vm.mem_read(sp, 8))[0])
+        vm.reg_write(UC_X86_REG_RSP, sp + 8)
+
+    def call(self, rva, *args):
+        vm = self.vm
+        vm.reg_write(UC_X86_REG_RSP, self.stack)
+        vm.mem_write(self.stack, struct.pack("<Q", self.stop))
+        for reg, value in zip((UC_X86_REG_RCX, UC_X86_REG_RDX, UC_X86_REG_R8, UC_X86_REG_R9), args):
+            vm.reg_write(reg, value)
+        vm.emu_start(self.base + rva, self.stop, count=3_000_000)
+        if vm.reg_read(UC_X86_REG_RIP) != self.stop:
+            raise RuntimeError(f"reference routine {rva:x} exceeded instruction budget")
+        return vm.reg_read(UC_X86_REG_RAX)
+
+    def analyze(self, seq, samples):
+        self.vm.mem_write(self.pcm, struct.pack("<QQ", seq, seq * HOP * 1_000_000 // 48000))
+        self.vm.mem_write(self.pcm + 0x1010, HOP_FORMAT.pack(*samples))
+        self.call(0x1d75b0, self.state, self.spectrum, self.pcm)
+        valid = self.vm.mem_read(self.spectrum + 0x20, 1)[0]
+        bins = self.vm.mem_read(self.spectrum + 0x24, 8 * BINS)
+        return bool(valid), list(struct.iter_unpack("<ff", bins))
+
+    def synthesize(self, seq, bins):
+        spectrum = b"".join(struct.pack("<ff", *pair) for pair in bins)
+        self.vm.mem_write(self.masked, struct.pack("<Q", seq) + spectrum)
+        self.call(0x1d7f70, self.state, self.audio, self.spectrum, self.masked)
+        return HOP_FORMAT.unpack(self.vm.mem_read(self.audio + 0x14, HOP_FORMAT.size))
+
+
+def inputs():
+    rng = random.Random(50212)
+    silence = [0.0] * HOP
+    impulse = silence.copy()
+    impulse[97] = 1.0
+    yield 1, silence
+    yield 2, impulse
+    yield 3, silence
+    for seq in (4, 5, 6):
+        yield seq, [0.5 * math.sin(math.tau * 24 * (seq * HOP + i) / 1024) for i in range(HOP)]
+    yield 7, [0.75] * HOP
+    yield 8, [0.5, -0.5] * (HOP // 2)
+    for seq in (9, 10, 14, 15, 15, 2, 3):
+        yield seq, [rng.uniform(-1, 1) for _ in range(HOP)]
+
+
+def check(engine):
+    ref = Reference(engine)
+    frames = []
+    for index, (seq, samples) in enumerate(inputs()):
+        # Feed both implementations exactly the same float32 PCM.
+        samples = HOP_FORMAT.unpack(HOP_FORMAT.pack(*samples))
+        valid, bins = ref.analyze(seq, samples)
+        masked = bins.copy()
+        apply_mask = index % 2 == 1
+        if apply_mask:
+            for k in range(0, BINS, 3):
+                masked[k] = (0.0, 0.0)
+        frames.append(dict(seq=seq, samples=samples, valid=valid, bins=bins,
+                           mask=apply_mask, output=ref.synthesize(seq, masked)))
+
+    module = Path(__file__).resolve().parents[1] / "xhaptics"
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "stft.json"
+        path.write_text(json.dumps(frames, allow_nan=False))
+        subprocess.run(["go", "test", "-count=1", "-v", "-run", "^TestFlydigiReference$"],
+                       cwd=module, env=dict(os.environ, XHAPTICS_STFT_REFERENCE=str(path)), check=True)
+
+
+HPSS_PARAMS = (
+    "analysisLowHz analysisHighHz harmonicWindowMs harmonicPercentile harmonicToleranceHz "
+    "percussiveSpanHz maskPower maskFloor peakClipRatioDb peakClipLowHz peakClipHighHz "
+    "peakClipTransitionHz occupancyBandCount occupancyContrastDb occupancyThreshold "
+    "occupancyNarrowGain occupancyFlatnessMin fluxLowHz fluxHighHz onsetThreshold "
+    "eventOccupancyThreshold absFloorDb fluxFloorDb enhanceMaxDb enhanceDecayMs enhanceLockoutMs"
+).split()
+
+
+class ProfileReference(Reference):
+    separator, diagnostics, heap = 0x300000, 0x369000, 0x370000
+
+    mapper, left, right = 0x36a000, 0x36b000, 0x36c000
+
+    def __init__(self, path, profile):
+        super().__init__(path)
+        self.vm.mem_map(self.separator, 0x80000)
+        self.cursor = self.heap
+        for rva, hook in ((0x29e740, self.allocate), (0x29e790, self.skip_stack_probe)):
+            self.vm.hook_add(UC_HOOK_CODE, hook, begin=self.base+rva, end=self.base+rva)
+        self.vm.mem_write(self.params, struct.pack("<12fi13f", *(profile["hpss"][k] for k in HPSS_PARAMS)))
+        if not self.call(0x1d3760, self.separator, self.params) & 255:
+            raise RuntimeError("reference HPSS initialization failed")
+
+        config = profile["mapper"]
+        fields = ("lowHz", "highHz", "gainDb", "thresholdDb", "carrierHz", "attackMs", "releaseMs")
+        bands = [band[key] for band in config["bands"] for key in fields]
+        self.vm.mem_write(self.params, struct.pack("<22f", *bands, config["phaseOffsetRDeg"]))
+        self.vm.reg_write(UC_X86_REG_XMM2, int.from_bytes(struct.pack("<f", 48000), "little"))
+        if not self.call(0x1d60b0, self.mapper, self.params) & 255:
+            raise RuntimeError("reference mapper initialization failed")
+
+    def carriers(self):
+        # The fifth and sixth Windows x64 arguments hold right output and optional meters.
+        self.vm.mem_write(self.stack+0x28, struct.pack("<QQ", self.right, 0))
+        self.call(0x1d6e20, self.mapper, self.audio+0x14, HOP, self.left)
+        return [HOP_FORMAT.unpack(self.vm.mem_read(ptr, HOP_FORMAT.size)) for ptr in (self.left, self.right)]
+
+    def allocate(self, vm, address, size, data):
+        # The constructor builds two small lookup tables. Each profile gets a fresh VM.
+        length = vm.reg_read(UC_X86_REG_RCX)
+        start = self.cursor
+        self.cursor += (length + 15) & ~15
+        if self.cursor > self.heap + 0x10000:
+            raise RuntimeError("reference HPSS table exceeded mapped heap")
+        vm.reg_write(UC_X86_REG_RAX, start)
+        self.skip_stack_probe(vm, address, size, data)
+
+    def separate(self):
+        self.call(0x1d3c10, self.separator, self.masked, self.spectrum, self.diagnostics)
+        bins = list(struct.iter_unpack("<ff", self.vm.mem_read(self.masked+8, BINS*8)))
+        diag = struct.unpack("<10f?3xf", self.vm.mem_read(self.diagnostics, 48))
+        return bins, diag[3], 10**(diag[5]/20), diag[10]
+
+
+def hpss_inputs():
+    rng = random.Random(50212)
+    for step in range(84):
+        # Cover the full history, first 47 flux updates, onset, lockout and decay.
+        if step < 3 or step in (69, 70):
+            samples = [0.0] * HOP
+        elif step in (38, 40, 41, 52, 65, 66, 75):
+            samples = [rng.uniform(-0.9, 0.9) for _ in range(HOP)]
+        else:
+            samples = []
+            for i in range(HOP):
+                t = (step * HOP + i) / 48000
+                level = 0.22 if step < 46 or step > 59 else 0.00001
+                samples.append(level * (math.sin(math.tau*1234*t) + 0.3*math.sin(math.tau*5021*t)
+                                        + rng.uniform(-0.05, 0.05)))
+        yield step if step < 72 else step+3, samples
+
+
+def check_profiles(engine):
+    profiles = engine.parent / "config/x-haptics/dsp_profiles"
+    paths = sorted(profiles.glob("*/hpss-*.json"))
+    if not paths:
+        raise ValueError(f"no HPSS presets found in {profiles}")
+    module = Path(__file__).resolve().parents[1] / "xhaptics"
+    with tempfile.TemporaryDirectory() as tmp:
+        fixture = Path(tmp) / "hpss.json"
+        for path in paths:
+            profile = json.loads(path.read_bytes())
+            ref = ProfileReference(engine, profile)
+            frames = []
+            for seq, samples in hpss_inputs():
+                samples = HOP_FORMAT.unpack(HOP_FORMAT.pack(*samples))
+                valid, _ = ref.analyze(seq, samples)
+                if not valid:
+                    ref.call(0x1d4cb0, ref.separator)
+                    ref.call(0x1d7510, ref.mapper)
+                bins, occupancy_gain, boost, onset = ref.separate()
+                output = ref.synthesize(seq, bins)
+                left, right = ref.carriers()
+                frames.append(dict(seq=seq, samples=samples, bins=bins, output=output, left=left, right=right,
+                                   occupancyGain=occupancy_gain, boost=boost, onset=onset))
+            fixture.write_text(json.dumps(dict(profile=str(path.relative_to(profiles)), config=profile["hpss"],
+                                               mapper=profile["mapper"], frames=frames), allow_nan=False))
+            subprocess.run(["go", "test", "-count=1", "-v", "-run", "^TestFlydigiProfileReference$"],
+                           cwd=module, env=dict(os.environ, XHAPTICS_PROFILE_REFERENCE=str(fixture)), check=True)
+
+
+def check_packets(engine):
+    fixtures_path = Path(__file__).resolve().parents[1] / "tests/fixtures/apex6-encoder.json"
+    fixtures = json.loads(fixtures_path.read_bytes())
+    ref = Reference(engine)
+    vm = ref.vm
+    for i, row in enumerate(fixtures["quantizers"]):
+        vm.reg_write(UC_X86_REG_XMM0, int.from_bytes(struct.pack("<f", row["input"]), "little"))
+        actual = ref.call(0x2942f0) & 255
+        if actual != row["output"]:
+            raise ValueError(f"quantizer fixture {i}: expected {row['output']}, got {actual}")
+
+    # The packet builder uses a temporary heap. Capture the completed byte
+    # vector at the transport boundary and end the call there.
+    heap, heap_end = 0x22a000, 0x230000
+    cursor, frame = heap, None
+
+    def packet_hook(vm, address, size, data):
+        nonlocal cursor, frame
+        rva = address - ref.base
+        if rva == 0x28d460:
+            vector = vm.reg_read(UC_X86_REG_RDX)
+            begin, end = struct.unpack("<QQ", vm.mem_read(vector, 16))
+            frame = bytes(vm.mem_read(begin, end - begin)).hex()
+            vm.reg_write(UC_X86_REG_RIP, ref.stop)
+            return
+        if rva == 0x29e740:
+            result = cursor
+            cursor += (vm.reg_read(UC_X86_REG_RCX) + 15) & ~15
+            if cursor > heap_end:
+                raise RuntimeError("packet builder exhausted its fixture heap")
+        else:
+            result = int(rva == 0x285e20)
+        vm.reg_write(UC_X86_REG_RAX, result)
+        ref.skip_stack_probe(vm, address, size, data)
+
+    for rva in (0x28d460, 0x29e740, 0x29e790, 0x29ada0, 0x285e20):
+        vm.hook_add(UC_HOOK_CODE, packet_hook, begin=ref.base+rva, end=ref.base+rva)
+
+    obj = 0x220000
+    for i, row in enumerate(fixtures["packets"]):
+        cursor, frame = heap, None
+        vm.mem_write(obj, bytes(0x800))
+        vectors = []
+        for channel, samples in enumerate(row["channels"]):
+            begin = obj + 0x1000 + channel * 0x200
+            vector = begin + 0x100
+            packed = struct.pack(f"<{len(samples)}f", *samples)
+            if len(packed) > vector - begin:
+                raise ValueError(f"packet fixture {i}: channel {channel} exceeds fixture storage")
+            vm.mem_write(begin, packed)
+            end = begin + len(packed)
+            vm.mem_write(vector, struct.pack("<QQQ", begin, end, end))
+            vectors.append(vector)
+        vm.mem_write(ref.stack + 0x28, struct.pack("<4Q", *row["enabled"], row["selector"]))
+        ref.call(0x28ac80, obj, *vectors)
+        if frame != row["frame"]:
+            raise ValueError(f"packet fixture {i}: expected {row['frame']}, got {frame}")
+    print(f"{len(fixtures['quantizers'])} quantizers and {len(fixtures['packets'])} private frames matched.")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("engine", type=Path)
+    parser.add_argument("--profiles", action="store_true", help="compare separation and carriers for every extracted HPSS preset")
+    parser.add_argument("--packets", action="store_true", help="also compare the tracked quantizer and HID packet fixtures")
+    args = parser.parse_args()
+    check(args.engine)
+    if args.profiles:
+        check_profiles(args.engine)
+    if args.packets:
+        check_packets(args.engine)

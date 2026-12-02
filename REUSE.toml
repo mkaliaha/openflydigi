@@ -40,7 +40,7 @@ SPDX-FileCopyrightText = "2026 Mikalai Kaliaha"
 SPDX-License-Identifier = "CC0-1.0"
 
 [[annotations]]
-path = [".gitignore", "LICENSE", "NOTICE", "REUSE.toml"]
+path = [".gitignore", "LICENSE", "NOTICE", "REUSE.toml", "xhaptics/go.sum"]
 precedence = "closest"
 SPDX-FileCopyrightText = "2026 Mikalai Kaliaha"
 SPDX-License-Identifier = "CC0-1.0"

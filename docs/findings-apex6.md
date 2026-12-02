@@ -424,13 +424,14 @@ Vendor implementation files remain ignored and must not be committed.
 | Updated installed Space Station | 4.2.2.3 | Old .NET SDK, architecture probe, desktop compatibility boundaries |
 | Official web Space Station | V5.0.1.1 | Model/capability handling, new configuration codec, xHaptics UI |
 | Separate Flydigi xHaptics Engine | 5.0.1.4 | Native C++ HID output, motor sample rate, stereo DSP and lifecycle |
+| Flydigi xHaptics Engine update | 5.0.2.12 | Offline comparisons of spectral analysis, transient separation, carrier synthesis and packet encoding. [Release evidence and Go implementation](xhaptics-engine.md) |
 
 The desktop update completed, including replacement of `hidapi.dll`. Its ASAR
 package metadata reports 4.2.2.3; the installation's plain `version` file is
 the Electron version. Desktop assemblies were decompiled. The separate engine
 was downloaded and **unpacked without installing or starting it**; selected
 native routines were disassembled and emulated offline. All 119 files in the
-engine release manifest matched their SHA-256 hashes. Its generation date is
+5.0.1.4 release manifest matched their SHA-256 hashes. Its generation date is
 2026-09-21.
 
 First-party inputs:
@@ -899,8 +900,9 @@ replay even after playback stops. [Motor restoration findings](#native-engine-re
 Pinned native-code fixtures cover motor setup, stop and matching cleanup.
 The relay tests exercise USB output reports, trigger routing and release,
 grip mixing, reconnect and shutdown with fake controllers. Base-model playback
-and the feel of other trigger effects remain unverified. Synthesis from ordinary
-speaker audio remains open. [Lifecycle fixtures](../tests/fixtures/apex6-lifecycle.json) · [Relay tests](../tests/test_ds5_apex6.py)
+and the feel of other trigger effects remain unverified. A separate offline
+prototype now synthesizes grip waveforms from ordinary stereo speaker audio.
+[Lifecycle fixtures](../tests/fixtures/apex6-lifecycle.json) · [Relay tests](../tests/test_ds5_apex6.py) · [Game-audio prototype](xhaptics-engine.md)
 
 ### Earlier mode-4 trigger experiments on the Pro
 
