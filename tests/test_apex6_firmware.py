@@ -1,0 +1,276 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+
+"""XMUL firmware selection, Flydigi encoder vectors and profile transactions."""
+from contextlib import redirect_stdout, redirect_stderr
+import io
+import json
+from pathlib import Path
+import runpy
+import struct
+import sys
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from flydigi import gpa6_backup, gpa6_config as wire, gpa6_haptics, gpa6_profile as profile, mapping
+from flydigi.mock.apex6 import FakeApex6
+
+VECTORS = json.loads((ROOT / "tests/fixtures/apex6-mapping-110.json").read_text())
+CURVE = dict(start=(3, 4), end=(241, 236), points=[(60, 40), (195, 200)])
+SLOTS = [dict(button="lt", activation="hold"), dict(button="rt", activation="toggle")]
+
+
+def vector(name):
+    return wire.wrap_blob(bytes.fromhex(VECTORS[name]))
+
+
+def pad_for(protocol):
+    pad = FakeApex6(versions=(25 if protocol == 110 else 22, protocol, 10))
+    if protocol == 18:
+        data = bytearray(wire.unwrap_blob(pad.ram(5), b"XMUL"))
+        data[4] = 8
+        blob = wire.wrap_blob(data)
+    else:
+        blob = vector("legacy")
+    pad.configs[0][5] = pad.stored_configs[0][5] = blob
+    return pad
+
+
+def run_cli(pad, *args):
+    main = runpy.run_path(str(ROOT / "tools/flydigi-apex6"))["main"]
+    out = io.StringIO()
+    with patch.dict(main.__globals__, {"open_selected": lambda _: pad}), \
+            patch.object(sys, "argv", ["flydigi-apex6", *args]), redirect_stdout(out), redirect_stderr(io.StringIO()):
+        status = main()
+    assert status == 0, out.getvalue()
+    return out.getvalue().strip() if args[-1] == "save" else json.loads(out.getvalue())
+
+
+class CodecTests(unittest.TestCase):
+    def test_edit_matches_complete_independent_vendor_profiles(self):
+        c = profile.mapping_feature_config(vector("legacy"), 110)
+        self.assertEqual(bytes(c.blob), vector("base"))
+        c.set_zone_suspend("trigger", "left", True)
+        c.set_motion_mapping("stick_mouse", dict(source="left_stick", suspend_native_output=True))
+        c.set_motion_mapping("tilt_stick", dict(axis_y="acc_z", output="right_joystick", activation_slots=[],
+                                                curve=dict(start=(0, 0), end=(255, 255))))
+        self.assertEqual(bytes(c.blob), vector("simple"))
+        c.set_motion_mapping("tilt_stick", dict(axis_x="acc_z", axis_y="acc_x", output="left_joystick",
+                             invert_x=True, invert_y=True, activation_slots=SLOTS, curve=CURVE))
+        c.set_motion_mapping("stick_mouse", dict(source="right_stick", suspend_native_output=False, curve=CURVE))
+        self.assertEqual(bytes(c.blob), vector("rich"))
+        decoded = profile.describe(c.blob)
+        self.assertEqual(decoded["tilt_stick"]["activation_slots"], SLOTS)
+        self.assertEqual(decoded["stick_mouse"]["curve"], CURVE)
+        c.set_motion_mapping("tilt_stick", None)
+        c.set_zone_suspend("trigger", "left", None)
+        c.set_motion_mapping("stick_mouse", None)
+        self.assertEqual(bytes(c.blob), vector("base"))
+
+    def test_zone_masks_and_layers_remain_independent(self):
+        c = profile.MappingConfig(vector("base"))
+        c.ensure_layer(3)
+        self.assertEqual(c.layer_ids(), [0, 1, 2, 3])
+        for i, key in enumerate(profile.ZONE_CONTROLS):
+            c.set_zone_suspend(*key.split("_"), bool(i % 2), layer=3)
+        c.set_zone_suspend("stick", "right", True, layer=0)
+        self.assertIn(bytes([35, 3, 0, 8, 8, 35, 3, 3, 15, 10]), c.blob)
+        c.set_zone_suspend("stick", "left", None, layer=3)
+        self.assertEqual(c.mapping_features()["zone_suspend"], {0: {"stick_right": True}, 3: {
+            "trigger_left": False, "trigger_right": True, "stick_right": True}})
+        self.assertEqual(c.trigger_zones("left")[0]["start"], 20)
+
+    def test_new_tail_metadata_and_unknown_legacy_extensions(self):
+        body = bytes.fromhex(VECTORS["legacy"]).removesuffix(b"\x20\x07\x05Codec\0\xff\0")
+        for tail in (b"", b"\xff\0", b"\xe8\x03xyz\xff\0"):
+            old = wire.wrap_blob(body + tail)
+            self.assertEqual(profile.mapping_for_write(old, 19), old)
+            new = wire.unwrap_blob(profile.mapping_for_write(old, 110), b"XMUL")
+            self.assertEqual(new, body[:4] + b"\x0a" + body[5:] + tail[:-2] + b"\x20\x02\0\0\xff\0")
+        for kind in (33, 34, 35):
+            old = wire.wrap_blob(body + bytes([kind, 1, 0, 255, 0]))
+            with self.assertRaisesRegex(ValueError, "newly assigned"):
+                profile.mapping_for_write(old, 110)
+
+    def test_tilt_preset_and_conflicting_gyro_selections(self):
+        c = profile.MappingConfig(vector("base"))
+        c.set_motion(target="right stick", keys="m1")
+        before = bytes(c.blob)
+        with self.assertRaisesRegex(ValueError, "existing gyro"):
+            c.set_motion_mapping("tilt_stick", {})
+        self.assertEqual(bytes(c.blob), before)
+        c.set_motion(target="off")
+        c.set_motion_mapping("tilt_stick", {})
+        tilt = c.mapping_features()["tilt_stick"]
+        self.assertEqual((tilt["axis_x"], tilt["axis_y"], tilt["output"]), ("acc_x", "acc_z", "left_joystick"))
+        self.assertEqual(tilt["curve"], dict(start=(13, 0), end=(135, 255), points=[]))
+        with self.assertRaisesRegex(ValueError, "Turn off tilt"):
+            c.set_motion(target="right stick")
+        c.set_motion_mapping("tilt_stick", None)
+        c.set_motion(target="right stick")
+        self.assertEqual(c.motion()["keys"][0], "m1")
+
+    def test_empty_vs_default_activation_and_opaque_bytes(self):
+        data = bytes.fromhex(VECTORS["simple"])
+        tilt = data.index(bytes([33, 18]))
+        data = bytearray(data[:tilt] + b"\xe8\x03xyz" + data[tilt:])
+        pos = tilt + 5 + 2
+        data[pos + 9:pos + 13] = bytes([9, 8, 7, 6])  # inactive curve slots
+        c = profile.MappingConfig(wire.wrap_blob(data))
+        c.set_motion_mapping("tilt_stick", {"activation_slots": None})
+        self.assertNotIn("activation_slots", c.mapping_features()["tilt_stick"])
+        c.set_motion_mapping("tilt_stick", {"activation_slots": []})
+        self.assertEqual(bytes(c.blob), wire.wrap_blob(data))
+        c.set_motion_mapping("tilt_stick", {"invert_x": True})
+        data[pos + 3] |= 1
+        self.assertEqual(bytes(c.blob), wire.wrap_blob(data))
+
+    def test_invalid_module_edits_and_malformed_records(self):
+        c = profile.MappingConfig(vector("rich"))
+        for changes in ({"axis_x": "imu_x"}, {"output": "mouse"}, {"invert_x": 2}, {"activation_slots": SLOTS * 2},
+                        {"activation_slots": [{"activation": "toggle", "button": "home"}]},
+                        {"curve": {"start": (241, 3)}}, {"curve": {"points": [(80, 90), (70, 95)]}}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                c.set_motion_mapping("tilt_stick", changes)
+            self.assertEqual(bytes(c.blob), vector("rich"))
+        for record in (b"\x21\x01\x00", b"\x22\x01\xff", bytes([35, 3, 0, 16, 0]), bytes([35, 3, 0, 1, 2]),
+                       bytes([35, 3, 1, 0, 0]), bytes([35, 3, 0, 1, 1]) * 2):
+            with self.subTest(record=record), self.assertRaises(ValueError):
+                profile.MappingConfig(bytes.fromhex(VECTORS["base"])[:-2] + record + b"\xff\0")
+
+    def test_macro_names_and_steps_survive_migration(self):
+        c = profile.MappingConfig(vector("legacy"))
+        c.set_macro(2, [{"key": "a", "event": event, "delay": 12}
+                        for event in (mapping.MACRO_PRESS, mapping.MACRO_RELEASE)], name="Burst")
+        before = c.macros()
+        current = profile.mapping_feature_config(c.blob, 110)
+        self.assertEqual(current.macros(), before)
+        current.set_macro(2, name="Tap")
+        self.assertEqual(current.macros()[0]["name"], "Tap")
+        self.assertEqual(current.macros()[0]["steps"], before[0]["steps"])
+
+    def test_v110_rejects_bad_macro_counts_timestamps_and_zone_targets(self):
+        base = bytes.fromhex(VECTORS["base"])
+        for macros in ([bytes([0, 0, 0, 0, 0, 0])] * 2,
+                       [bytes([i, 0, 0, 0, 0, 0]) for i in range(17)],
+                       [bytes([0, 0, 0, 0, 33, 0]) + bytes(33 * 7)],
+                       [bytes([0, 0, 0, 0, 2, 0]) + bytes(5) + b"\x02\0" + bytes(7)]):
+            data = bytearray(base)
+            struct.pack_into("<H", data, 32, len(macros))
+            data[36:36] = b"".join(macros)
+            with self.assertRaises(ValueError):
+                profile.MappingConfig(data)
+        for zone in ((20,20,0,1,0,0), (20,40,30,3,0,0), (20,40,20,1,0,0),
+                     (20,40,10,1,0,0), (20,40,10,1,154,25), (20,40,2,6,0,0)):
+            data = bytearray(base)
+            data[38:44] = bytes(zone)
+            with self.subTest(zone=zone), self.assertRaises(ValueError):
+                profile.MappingConfig(data)
+
+    def test_legacy_sparse_layers_keep_ids_and_nonlinear_zone_migration_is_refused(self):
+        c = profile.MappingConfig(vector("legacy"))
+        c.ensure_layer(3)
+        c.set_activators("m1", [dict(type="simple", target="b")], layer=3)
+        current = profile.mapping_feature_config(c.blob, 110)
+        self.assertEqual(current.layer_ids(), [0, 1, 2, 3])
+        self.assertEqual(current.activators("m1", layer=3), c.activators("m1", layer=3))
+        self.assertIsNone(current.activators("m1", layer=1))
+        c.set_response_curve("trigger", "left", end=(220, 255))
+        with self.assertRaisesRegex(ValueError, "custom response"):
+            profile.mapping_for_write(c.blob, 110)
+
+
+class FirmwareTransactionTests(unittest.TestCase):
+    def test_read_export_save_and_followup_on_each_firmware(self):
+        for version, stored in ((18, "1.8"), (19, "1.9"), (110, "1.10")):
+            with self.subTest(version=version):
+                pad = pad_for(version)
+                before = pad.ram(5)
+                package = gpa6_backup.read_config(pad)
+                self.assertEqual(bytes(gpa6_backup.unpack_config(gpa6_backup.pack_config(package)).mapping.blob), before)
+                self.assertEqual(pad.ram(5), before)
+                run_cli(pad, "--experimental", "save")
+                self.assertEqual(wire.mapping_header(pad.stored_configs[0][5])["version"], stored)
+                self.assertEqual(pad.stored_configs[0][5], vector("base") if version == 110 else before)
+                updated = wire.edit_ram(pad, 5, lambda b: profile.timing(b, long_ms=724), save=True)
+                self.assertEqual(wire.mapping_header(updated)["version"], stored)
+                self.assertEqual(wire.mapping_header(pad.stored_configs[0][5])["long_press_ms"], 724)
+
+    def test_new_cli_features_gate_reads_writes_and_opt_in(self):
+        for ver in (18, 19, 110):
+            pad = pad_for(ver)
+            initial = pad.ram(5)
+            for args in (["tilt-stick", "on"], ["stick-mouse", "on"], ["zone-output", "trigger", "left", "keep"]):
+                with self.assertRaises(SystemExit):
+                    run_cli(pad, *args)
+                if ver != 110:
+                    with self.assertRaisesRegex(ValueError, "protocol 110"):
+                        run_cli(pad, "--experimental", *args)
+            if ver == 110:
+                self.assertIsNone(run_cli(pad, "tilt-stick"))
+            else:
+                with self.assertRaisesRegex(ValueError, "protocol 110"):
+                    run_cli(pad, "tilt-stick")
+            self.assertEqual(pad.ram(5), initial)
+            self.assertFalse(any(cmd in (0xa4, 0xa7) for cmd, _ in pad.history))
+
+    def test_cli_writes_and_reads_each_new_module(self):
+        pad = pad_for(110)
+        tilt = run_cli(pad, "--experimental", "tilt-stick", "--axis-y", "acc_z", "--activation", "toggle", "rt",
+                       "--point", "80", "100", "--invert-x", "on")
+        self.assertEqual(tilt, run_cli(pad, "tilt-stick"))
+        self.assertEqual(tilt["activation_slots"], SLOTS[1:])
+        self.assertEqual(tilt["curve"]["points"], [[80, 100]])
+        self.assertTrue(run_cli(pad, "--experimental", "stick-mouse", "--suspend-native-output", "on")["suspend_native_output"])
+        for state in ("suppress", "keep", "default"):
+            self.assertEqual(run_cli(pad, "--experimental", "zone-output", "trigger", "left", state), state)
+            self.assertEqual(run_cli(pad, "zone-output", "trigger", "left"), state)
+        self.assertIsNone(run_cli(pad, "--experimental", "tilt-stick", "off", "--save"))
+        self.assertIn("stick_mouse", profile.MappingConfig(pad.stored_configs[0][5]).mapping_features())
+
+    def test_forward_restore_and_refuse_downgrade(self):
+        old, new = pad_for(19), pad_for(110)
+        previous = gpa6_backup.read_config(old)
+        restored = gpa6_backup.write_config(new, previous, save=True)
+        self.assertEqual(restored.source["format_versions"], [25, 110, 10])
+        self.assertEqual(previous.mapping.blob, vector("legacy"))
+        self.assertEqual(new.stored_configs[0][5], vector("base"))
+        with self.assertRaisesRegex(ValueError, "incompatible"):
+            gpa6_backup.write_config(old, restored, save=True)
+        self.assertEqual(old.ram(5), vector("legacy"))
+
+    def test_whole_slot_lighting_and_haptics_save_migrate_mapping(self):
+        for command in ("lighting", "haptics"):
+            pad = pad_for(110)
+            if command == "lighting":
+                wire.edit_ram(pad, 4, bytes, save=True)
+            else:
+                gpa6_haptics.edit(pad, lambda config: None, save=True)
+            self.assertEqual(pad.stored_configs[0][5], vector("base"))
+
+    def test_global_v25_field_write_and_length_guard(self):
+        pad = pad_for(110)
+        before = pad.ram(1)
+        self.assertEqual(wire.set_setting(pad, "sleep_time", 16)["sleep_time"], 16)
+        wire.set_setting(pad, "sleep_time", before[5])
+        self.assertEqual(pad.ram(1), before)
+        for version, data in ((25, before[:-1]), (23, before)):
+            with self.assertRaises(ValueError):
+                wire.global_config(data, version)
+
+    def test_mismatched_unknown_and_legacy_headers_fail_before_writing(self):
+        for version, header in ((19, "base"), (18, "rich"), (110, None), (120, "legacy")):
+            pad = pad_for(version)
+            old = vector(header) if header else pad_for(18).ram(5)
+            pad.configs[0][5] = old
+            with self.assertRaises(ValueError):
+                wire.edit_ram(pad, 5, bytes, save=True)
+            self.assertEqual(pad.ram(5), old)
+            self.assertFalse(any(cmd in (0xa4, 0xa7) for cmd, _ in pad.history))
+
+
+if __name__ == "__main__":
+    unittest.main()

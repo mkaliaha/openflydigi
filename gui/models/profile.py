@@ -16,12 +16,13 @@ writes back on refresh, so the guard is gone.
 from PySide6.QtCore import (Property, QAbstractListModel, QModelIndex, QObject,
                             Qt, QUrl, Signal, Slot)
 from PySide6.QtQml import QmlElement
-from flydigi import effects, gpa6_backup, mapping
+from flydigi import effects, gpa6_backup, gpa6_profile, mapping
 from .apex6_buttons import Apex6ButtonsModel
 from .apex6_analog import Apex6AnalogModel
 from .apex6_macros import Apex6MacrosModel
 from .apex6_haptics import Apex6HapticsModel
 from .apex6_gyro import Apex6GyroModel
+from .apex6_motion_mapping import Apex6MotionMappingModel
 from .profile_common import Decodes, KEY_LABELS, key_label
 # Keep the existing module-level imports available to Python callers.
 from .macros import (MACRO_DEFAULT_INTERVAL, MACRO_EVENT_LABELS, MACRO_STEP_EVENTS,
@@ -1224,6 +1225,7 @@ class ProfileModel(QObject):
         self._generation = 0
         self._dirty = False
         self._native_pending = None
+        self._mapping_before_migration = None
         self._uid = ""
         # Which pad's buttons these pages are editing. The Apex 5 until told
         # otherwise, because that is the only model this project drives and a
@@ -1242,6 +1244,8 @@ class ProfileModel(QObject):
         self._native_macros = Apex6MacrosModel(self)
         self._native_haptics = Apex6HapticsModel(self)
         self._native_gyro = Apex6GyroModel(self)
+        self._native_tilt = Apex6MotionMappingModel(self, "tilt_stick")
+        self._native_mouse = Apex6MotionMappingModel(self, "stick_mouse")
 
     # -- which pad's buttons ------------------------------------------------
     #
@@ -1303,6 +1307,8 @@ class ProfileModel(QObject):
         self._native_triggers.clear()
         self._native_haptics.refresh()
         self._native_gyro.refresh()
+        self._native_tilt.refresh()
+        self._native_mouse.refresh()
         self._cfg_id = -1
         self._saved = True
         self._slots.setCount(self._slots.count)
@@ -1337,6 +1343,14 @@ class ProfileModel(QObject):
             if stored is not None:
                 baseline = gpa6_backup.unpack_config(stored, slot)
                 baseline.lighting = bytes(blob)
+                version = baseline.source["format_versions"][1]
+                if saved and gpa6_profile.supports_mapping_features(version):
+                    old_mapping = bytes(baseline.mapping.blob)
+                    baseline.mapping.blob[:] = gpa6_profile.mapping_for_write(old_mapping, version)
+                    if self._edited.mapping.blob == old_mapping and baseline.mapping.blob != old_mapping:
+                        self._edited.mapping.blob[:] = baseline.mapping.blob
+                        self._generation += 1
+                        self._refresh_native()
                 self._slots.setStored(slot, gpa6_backup.pack_config(baseline), self.title)
             self._saved = bool(saved)
             self.markChanged()
@@ -1344,6 +1358,15 @@ class ProfileModel(QObject):
     @property
     def nativeConfig(self):
         return self._edited if self.apex6 else None
+
+    @property
+    def mappingFeaturesAvailable(self):
+        package = self.nativeConfig
+        return package is not None and gpa6_profile.supports_mapping_features(package.source["format_versions"][1])
+
+    def mappingFeatureConfig(self):
+        package = self.nativeConfig
+        return gpa6_profile.mapping_feature_config(package.mapping.blob, package.source["format_versions"][1], package.cfg_id)
 
     def setNativeMapping(self, config):
         if self.nativeConfig is not None:
@@ -1382,10 +1405,18 @@ class ProfileModel(QObject):
     def nativeGyro(self):
         return self._native_gyro
 
+    @Property(Apex6MotionMappingModel, constant=True)
+    def nativeTilt(self):
+        return self._native_tilt
+
+    @Property(Apex6MotionMappingModel, constant=True)
+    def nativeMouse(self):
+        return self._native_mouse
+
     def _refresh_native(self):
         for editor in (self._native_buttons, self._native_sticks,
                        self._native_triggers, self._native_macros, self._native_haptics,
-                       self._native_gyro):
+                       self._native_gyro, self._native_tilt, self._native_mouse):
             editor.refresh()
 
     @Property(bool, notify=writingChanged)
@@ -1408,6 +1439,10 @@ class ProfileModel(QObject):
         submitted = gpa6_backup.unpack_config(blob, slot)
         if submitted.source["uid"] != self._edited.source["uid"]:
             return False
+        if self._edited.mapping.blob == self._mapping_before_migration:
+            self._edited.mapping = submitted.mapping
+            self._generation += 1
+            self._refresh_native()
         self._slots.setStored(slot, blob, self.title)
         self._saved = bool(saved)
         self.markChanged()
@@ -1746,7 +1781,6 @@ class ProfileModel(QObject):
                 "would save the wrong one. Switch the pad to this profile "
                 "first, then save.")
             return
-        blob = self._pack()
         previous = self._slots.stored(self._cfg_id) or b""
         if self.apex6:
             if self.writing:
@@ -1755,11 +1789,27 @@ class ProfileModel(QObject):
                 self.saveRefused.emit("The active profile changed. Reload before applying edits.")
                 return
             slot, uid = self._cfg_id, self._edited.source["uid"]
+            try:
+                # Track the exact candidate the worker will write, including
+                # its on-device version, for the next optimistic comparison.
+                converted = gpa6_profile.mapping_for_write(
+                    self._edited.mapping.blob, self._edited.source["format_versions"][1])
+                self._mapping_before_migration = None
+                if converted != self._edited.mapping.blob:
+                    self._mapping_before_migration = bytes(self._edited.mapping.blob)
+                    candidate = self._edited.copy()
+                    candidate.mapping.blob[:] = converted
+                    blob = gpa6_backup.pack_config(candidate)
+                else:
+                    blob = self._pack()
+            except ValueError as exc:
+                self.saveRefused.emit(str(exc))
+                return
             self._native_pending = (slot, blob)
             self.writingChanged.emit()
             self.apex6WriteRequested.emit(slot, blob, previous, bool(save), uid)
         else:
-            self.writeRequested.emit(self._cfg_id, blob, previous, bool(save),
+            self.writeRequested.emit(self._cfg_id, self._pack(), previous, bool(save),
                                      self._uid, self._slots.active)
 
     @Slot(int, bool)

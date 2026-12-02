@@ -22,6 +22,14 @@ import zlib
 from . import gpa6, identity
 
 RAM_BLOCKS = {1: "global", 4: "lighting", 5: "mapping", 6: "motors"}
+# Command 7 describes the device's mapping protocol. Updated controllers can
+# still contain the exact XMUL 1.9 bytes saved by their previous firmware.
+MAPPING_LAYOUTS = {18: (8,), 19: (9,), 110: (9, 10)}
+
+
+def supports_mapping_features(protocol_version):
+    """The device advertises its writable layout separately from the stored profile."""
+    return 10 in MAPPING_LAYOUTS.get(protocol_version, ())
 
 
 def wrap_blob(data):
@@ -42,14 +50,19 @@ def unwrap_blob(data, magic):
     return data[4:]
 
 
-def mapping_header(data):
-    """Inspect v1.8/v1.9 headers only; mappings/macros/TLVs remain opaque."""
+def mapping_header(data, *, protocol_version=None):
+    """Inspect the stored XMUL header and optionally check the device protocol."""
     data = unwrap_blob(data, b"XMUL")
     if len(data) < 28:
         raise gpa6.ProtocolError("truncated XMUL header")
     version = struct.unpack_from("<I", data, 4)[0]
-    if version not in (8, 9):
+    if version not in (8, 9, 10):
         raise gpa6.ProtocolError(f"unsupported XMUL version {version}")
+    if protocol_version is not None:
+        if protocol_version not in MAPPING_LAYOUTS:
+            raise gpa6.ProtocolError("unsupported mapping protocol version")
+        if version not in MAPPING_LAYOUTS[protocol_version]:
+            raise gpa6.ProtocolError("mapping header and source protocol version disagree")
     if data[8] != 1 or data[20] != 0:
         raise gpa6.ProtocolError("unsupported XMUL slot count/ID")
     long_ms, double_ms = struct.unpack_from("<HH", data, 12)
@@ -103,8 +116,8 @@ def lighting_config(data):
 
 
 def global_config(data, version):
-    """Inspect the 80-byte global payload used by the pinned v22 client."""
-    if version != 22 or len(data) != 82:
+    """Inspect the shared settings in the 80-byte v22/v25 global payload."""
+    if version not in (22, 25) or len(data) != 82:
         raise gpa6.ProtocolError("unsupported global format version/length")
     p = data[2:82]  # web core tn strips the two-byte RAM prefix
     return {"display_name": p[7:39].split(b"\0", 1)[0].decode("utf-8", "replace"),
@@ -268,7 +281,7 @@ def write_profile_steps(protocol, slot, initial, steps, *, check_identity, read_
         protocol.save_slot(slot)
 
 
-def edit_ram(ctrl, ram_id, transform, *, save=False, expected_uid=None):
+def edit_ram(ctrl, ram_id, transform, *, save=False, expected_uid=None, require_v110=False):
     """Edit one domain with optimistic checks and rollback of our own write.
 
     Unknown blocks are refused. On an ambiguous failure, rollback only if the
@@ -278,21 +291,35 @@ def edit_ram(ctrl, ram_id, transform, *, save=False, expected_uid=None):
     """
     if ram_id not in (4, 5):
         raise ValueError("only lighting and mapping can be edited")
+    if require_v110 and ram_id != 5:
+        raise ValueError("the XMUL version gate applies to mapping RAM")
     with ctrl.claim(timeout=0):
         protocol, uid = _editor(ctrl, expected_uid)
         versions = protocol.versions()
-        if ram_id == 5 and versions[1] not in (18, 19):
-            raise gpa6.ProtocolError("unsupported mapping protocol version")
         fingerprint = protocol.ram_info(ram_id)
         before = protocol.read_ram(ram_id, expected=fingerprint)
         if ram_id == 5:
-            from .gpa6_profile import describe
-            validate = describe
+            from . import gpa6_profile
+            gpa6_profile.describe(before, protocol_version=versions[1])
+            base = (gpa6_profile.mapping_feature_config(before, versions[1]).blob
+                    if require_v110 else before)
+            wanted = gpa6_profile.mapping_for_write(transform(base), versions[1])
         else:
-            validate = lighting_config
-        validate(before)
-        wanted = bytes(transform(before))
-        validate(wanted)
+            lighting_config(before)
+            wanted = bytes(transform(before))
+            lighting_config(wanted)
+            if save and supports_mapping_features(versions[1]):
+                # A7 persists the whole slot. Journal any mapping migration
+                # and the lighting edit together before committing it.
+                from . import gpa6_backup
+                current = gpa6_backup.read_config(ctrl, expected_uid=uid)
+                if current.cfg_id != fingerprint[0] or current.lighting != before:
+                    raise gpa6.ProtocolError("active profile changed before save")
+                candidate = current.copy()
+                candidate.lighting = wanted
+                gpa6_backup.write_config(ctrl, candidate, expected_uid=uid, expected_slot=current.cfg_id,
+                                         expected_config=current, save=True)
+                return wanted
         if wanted == before:
             if save:
                 protocol.save_slot(fingerprint[0])

@@ -26,6 +26,33 @@ def key_label(key):
     return KEY_LABELS.get(key, key.upper())
 
 
+def curve_nodes(curve):
+    """Coordinates and neighbour bounds for the native response-curve editor."""
+    if curve is None:
+        return []
+    points = [curve["start"], *curve["points"], curve["end"]]
+    return [dict(label="Start" if i == 0 else "End" if i == len(points) - 1 else f"Point {i}",
+                 x=x, y=y, minimum=points[i - 1][0] if i else 0,
+                 maximum=points[i + 1][0] if i + 1 < len(points) else 255)
+            for i, (x, y) in enumerate(points)]
+
+
+def move_coordinate(curve, index, axis, value):
+    points = [list(curve["start"]), *map(list, curve["points"]), list(curve["end"])]
+    points[index][axis] = value
+    return dict(start=points[0], end=points[-1], points=points[1:-1])
+
+
+def resize_midpoints(curve, count):
+    """Keep existing midpoints and evenly space new ones along the last segment."""
+    points = list(curve["points"][:count])
+    start, end = points[-1] if points else curve["start"], curve["end"]
+    missing = count - len(points)
+    points.extend(tuple(round(a + (b - a) * i / (missing + 1)) for a, b in zip(start, end))
+                  for i in range(1, missing + 1))
+    return points
+
+
 class Decodes:
     """Decode the profile once per edit, rather than once per property read.
 

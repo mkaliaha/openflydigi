@@ -45,7 +45,7 @@ class Apex6MacrosModel(QObject):
             if config is not None:
                 try:
                     result["layers"] = config.layer_ids()
-                    result["names"] = gpa6_config.mapping_header(config.blob)["version"] == "1.9"
+                    result["names"] = gpa6_config.mapping_header(config.blob)["version"] in ("1.9", "1.10")
                     if self._layer in result["layers"]:
                         result["macros"] = config.macros(layer=self._layer)
                 except (ValueError, gpa6.ProtocolError) as exc:

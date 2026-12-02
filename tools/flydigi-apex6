@@ -54,6 +54,47 @@ def open_selected(selector):
     return ctrl
 
 
+def motion_mapping_options(parser, *, tilt):
+    parser.add_argument("state", nargs="?", choices=("on", "off"), help="enable or remove the mapping")
+    if tilt:
+        parser.add_argument("--axis-x", choices=gpa6_profile.TILT_AXES)
+        parser.add_argument("--axis-y", choices=gpa6_profile.TILT_AXES)
+        parser.add_argument("--output", choices=gpa6_profile.TILT_OUTPUTS)
+        parser.add_argument("--invert-x", choices=("on", "off"))
+        parser.add_argument("--invert-y", choices=("on", "off"))
+        keys = parser.add_mutually_exclusive_group()
+        keys.add_argument("--activation", nargs=2, action="append", metavar=("MODE", "BUTTON"),
+                          help="replace activation buttons, e.g. --activation hold lt (up to two)")
+        keys.add_argument("--clear-activation", action="store_true", help="store an empty activation list")
+        keys.add_argument("--default-activation", action="store_true", help="use firmware activation defaults")
+    else:
+        parser.add_argument("--source", choices=gpa6_profile.MOUSE_SOURCES)
+        parser.add_argument("--suspend-native-output", choices=("on", "off"))
+    parser.add_argument("--curve-start", type=int, nargs=2, metavar=("X", "Y"))
+    parser.add_argument("--curve-end", type=int, nargs=2, metavar=("X", "Y"))
+    points = parser.add_mutually_exclusive_group()
+    points.add_argument("--point", type=int, nargs=2, action="append", metavar=("X", "Y"))
+    points.add_argument("--clear-points", action="store_true")
+    parser.add_argument("--save", action="store_true")
+
+
+def motion_mapping_changes(args):
+    changes = {key: getattr(args, key) for key in ("axis_x", "axis_y", "source", "output")
+               if getattr(args, key, None) is not None}
+    for key in ("invert_x", "invert_y", "suspend_native_output"):
+        if getattr(args, key, None) is not None:
+            changes[key] = getattr(args, key) == "on"
+    if getattr(args, "activation", None):
+        changes["activation_slots"] = [dict(activation=mode, button=button) for mode, button in args.activation]
+    elif getattr(args, "clear_activation", False) or getattr(args, "default_activation", False):
+        changes["activation_slots"] = [] if args.clear_activation else None
+    curve = {key: value for key, value in (("start", args.curve_start), ("end", args.curve_end),
+            ("points", [] if args.clear_points else args.point)) if value is not None}
+    if curve:
+        changes["curve"] = curve
+    return changes
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     registry.add_device_argument(parser)
@@ -63,6 +104,14 @@ def main():
     sub.add_parser("info", help="read identity, capabilities and format versions")
     sub.add_parser("settings", help="read global controller settings")
     sub.add_parser("profile", help="read active profile buttons, timings and response curves")
+    motion_mapping_options(sub.add_parser("tilt-stick", help="map accelerometer tilt to a stick (XMUL 1.10)"), tilt=True)
+    motion_mapping_options(sub.add_parser("stick-mouse", help="map a stick to mouse movement (XMUL 1.10)"), tilt=False)
+    output = sub.add_parser("zone-output", help="read or set native control output for a layer's zones (XMUL 1.10)")
+    output.add_argument("control", choices=("stick", "trigger"))
+    output.add_argument("side", choices=("left", "right"))
+    output.add_argument("state", nargs="?", choices=("default", "keep", "suppress"))
+    output.add_argument("--layer", type=int, choices=range(4), default=0)
+    output.add_argument("--save", action="store_true")
     gyro = sub.add_parser("gyro", help="read or edit profile-wide gyro configuration")
     gyro.add_argument("target", nargs="?", choices=("off", "left", "right", "mouse"),
                       help="target changes select the web's default curve for that target")
@@ -208,6 +257,12 @@ def main():
     play = sub.add_parser("play", help="play 48 kHz s16 PCM WAV; stereo or four-channel DualSense capture")
     play.add_argument("wav")
     args = parser.parse_args()
+    motion_module = args.command in ("tilt-stick", "stick-mouse")
+    feature_command = motion_module or args.command == "zone-output"
+    changes = motion_mapping_changes(args) if motion_module else {}
+    if motion_module and args.state == "off" and changes:
+        parser.error("off cannot be combined with mapping settings")
+    feature_write = feature_command and (args.state is not None or changes or args.save)
     gyro_write = args.command == "gyro" and (any(getattr(args, key) is not None for key in (
         "target", "enable", "key", "key2", "invert_x", "invert_y", "mouse_window_radius",
         "curve_start", "curve_end", "point")) or args.clear_points or args.save)
@@ -274,7 +329,7 @@ def main():
             parser.error("edit either exact curve coordinates or preset/deadzone/travel controls in one command")
     library_restore = args.command == "library" and args.library_command == "restore"
     if (args.command in ("tone", "play", "set-setting", "map", "timing", "slot", "save", "layer-add", "vibration-test", "restore")
-            or library_restore
+            or library_restore or feature_write
             or light_write or response_write or bind_write or zone_write or vibration_write or scene_write or macro_write or gyro_write
             or ((args.command == "light" or response_command) and args.save)) and not args.experimental:
         parser.error("configuration writes and grip output require --experimental")
@@ -348,6 +403,36 @@ def main():
         ctrl = open_selected(args.device)
         protocol = gpa6.Protocol(ctrl)
         uid = protocol.uid()
+        if feature_command:
+            feature = args.command.replace("-", "_")
+            def edit_feature(data):
+                config = gpa6_profile.MappingConfig(data)
+                if motion_module and (args.state is not None or changes):
+                    config.set_motion_mapping(feature, None if args.state == "off" else changes)
+                elif not motion_module and args.state is not None:
+                    value = {"keep": False, "suppress": True, "default": None}[args.state]
+                    config.set_zone_suspend(args.control, args.side, value, layer=args.layer)
+                return config.blob
+            if feature_write:
+                data = gpa6_config.edit_ram(ctrl, 5, edit_feature, save=args.save, expected_uid=uid, require_v110=True)
+                config = gpa6_profile.MappingConfig(data)
+            else:
+                version = protocol.versions()[1]
+                if not gpa6_config.supports_mapping_features(version):
+                    raise gpa6.ProtocolError("these mappings require Apex 6 mapping protocol 110")
+                data = protocol.read_ram(5)
+                gpa6_config.mapping_header(data, protocol_version=version)
+                config = gpa6_profile.MappingConfig(data)
+            features = config.mapping_features()
+            if motion_module:
+                result = features.get(feature)
+            else:
+                if args.layer not in config.layer_ids():
+                    raise ValueError("selected mapping layer does not exist")
+                value = features.get("zone_suspend", {}).get(args.layer, {}).get(f"{args.control}_{args.side}")
+                result = {None: "default", False: "keep", True: "suppress"}[value]
+            print(json.dumps(result, indent=2))
+            return 0
         if args.command == "backup" or (args.command == "library" and args.library_command == "backup"):
             config = gpa6_backup.read_config(ctrl, name=args.name, expected_uid=uid)
             if args.command == "backup":
@@ -463,9 +548,10 @@ def main():
             print(f"Selected profile {args.number}")
             return 0
         if args.command == "save":
-            slot = protocol.slot()
-            protocol.save_slot(slot)
-            print(f"Saved profile {slot + 1}")
+            config = gpa6_backup.read_config(ctrl, expected_uid=uid)
+            gpa6_backup.write_config(ctrl, config, expected_uid=uid, expected_slot=config.cfg_id,
+                                     expected_config=config, save=True)
+            print(f"Saved profile {config.cfg_id + 1}")
             return 0
         if zone_command:
             def edit_zones(data):

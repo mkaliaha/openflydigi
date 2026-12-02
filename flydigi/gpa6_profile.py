@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: MIT
 
-"""Lossless XMUL v1.8/v1.9 mappings, macros, zones, gyro, timings and response curves.
+"""Lossless XMUL v1.8 through v1.10 mappings, macros, zones, gyro and response curves.
 
 Edits touch the selected activator, macro, gyro, timing, response or zone section,
 or append an empty layer. Macro deletion also removes its bindings. Other
@@ -10,15 +10,69 @@ sections, metadata and reserved bytes keep their exact bytes.
 import struct
 
 from . import gpa6, gpa6_gyro, gpa6_macros, mapping
-from .gpa6_config import mapping_header, unwrap_blob, wrap_blob
+from .gpa6_config import mapping_header, supports_mapping_features, unwrap_blob, wrap_blob
 from .gpa6_actions import ACTIVATORS, BUTTONS, decode_target, encode_target
 
 ANGLE_MODES = ("4way", "8way", "4way_overlap")
 DIRECTIONS = ("up", "down", "left", "right", "up_left", "up_right", "down_left", "down_right")
+TILT_AXES = ("acc_x", "acc_y", "acc_z")
+TILT_OUTPUTS = ("left_joystick", "right_joystick")
+MOUSE_SOURCES = ("left_stick", "right_stick")
+ZONE_CONTROLS = ("trigger_left", "trigger_right", "stick_left", "stick_right")
+MOTION_MODULES = {"tilt_stick": 33, "stick_mouse": 34}
+_LINEAR = bytes([0, 0, 255, 255, 0, 0, 0, 0, 0])
+# Flydigi's initial tilt preset uses X/Z and reaches full travel at 135.
+_DEFAULT_TILT = bytes([0, 2, 0, 0, 13, 0, 135, 255, 0, 0, 0, 0, 0, 0, 0, 255, 0, 255])
+_DEFAULT_MOUSE = bytes([1, 0]) + _LINEAR
 
 
-def _layout(blob, *, zone_sections=None, macro_sections=None):
-    mapping_header(blob)
+def _check_zone_targets(raw, count, stride, macros):
+    for index in range(count):
+        zone = raw[index * stride:(index + 1) * stride]
+        kind, value, low, high = zone[-4:]
+        if zone[0] >= zone[1] or (stride == 7 and zone[2] >= len(DIRECTIONS)):
+            raise gpa6.ProtocolError("invalid XMUL 1.10 zone interval or direction")
+        if kind not in (0, 1, 2, 3, 10, 30, 40, 41, 42, 43, 44, 45, 46):
+            raise gpa6.ProtocolError("unsupported XMUL 1.10 zone target")
+        if (kind in (0, 10) and value > 23 and value != 255) or (kind == 2 and value > 4):
+            raise gpa6.ProtocolError("invalid XMUL 1.10 zone button")
+        if kind == 30 and not any(macro_id == value for macro_id, _, _ in macros):
+            raise gpa6.ProtocolError("XMUL 1.10 zone references a missing macro")
+        if kind == 10 and not 1 <= (high << 8 | low) <= 6553:
+            raise gpa6.ProtocolError("invalid XMUL 1.10 zone turbo interval")
+
+
+def _v110_motion(kind, raw):
+    if kind == 33:  # Tilt stick
+        if (len(raw) != 18 or max(raw[:2]) > 2 or raw[2] > 1 or raw[3] > 3
+                or raw[13] not in (0, 1, 2, 255)):
+            raise gpa6.ProtocolError("invalid XMUL 1.10 tilt settings")
+        settings = {"axis_x": TILT_AXES[raw[0]], "axis_y": TILT_AXES[raw[1]],
+                    "output": TILT_OUTPUTS[raw[2]],
+                    "invert_x": bool(raw[3] & 1), "invert_y": bool(raw[3] & 2)}
+        if raw[13] != 255:
+            keys = {value: key for key, value in gpa6_gyro.KEYS.items()}
+            settings["activation_slots"] = []
+            for i in range(14, 14 + 2 * raw[13], 2):
+                if raw[i] > 1 or raw[i + 1] not in keys:
+                    raise gpa6.ProtocolError("invalid XMUL 1.10 tilt activation")
+                settings["activation_slots"].append({"activation": ("hold", "toggle")[raw[i]],
+                                                     "button": keys[raw[i + 1]]})
+        curve = raw[4:13]
+    else:  # Stick mouse
+        if len(raw) != 11 or max(raw[:2]) > 1:
+            raise gpa6.ProtocolError("invalid XMUL 1.10 stick mouse settings")
+        settings = {"source": MOUSE_SOURCES[raw[0]], "suspend_native_output": bool(raw[1])}
+        curve = raw[2:]
+    decoded = _decode_curve(curve)
+    xs = [curve[0], *(x for x, _ in decoded["points"]), curve[2]]
+    if xs[0] >= xs[-1] or xs != sorted(xs):
+        raise gpa6.ProtocolError("invalid XMUL 1.10 motion curve")
+    return {**settings, "curve": decoded}
+
+
+def _layout(blob, *, zone_sections=None, macro_sections=None, modules=None):
+    v110 = mapping_header(blob)["version"] == "1.10"
     data = unwrap_blob(blob, b"XMUL")
     position = 28
 
@@ -34,12 +88,14 @@ def _layout(blob, *, zone_sections=None, macro_sections=None):
     seen = set()
     if not 1 <= data[24] <= 4:
         raise gpa6.ProtocolError("invalid XMUL layer count")
-    for _ in range(data[24]):
+    for index in range(data[24]):
         start = position
         header = take(8)
         layer_id, maps, macros = header[0], *struct.unpack_from("<HH", header, 2)
         if layer_id > 3 or layer_id in seen:
             raise gpa6.ProtocolError("invalid or repeated XMUL layer ID")
+        if v110 and layer_id != index:
+            raise gpa6.ProtocolError("XMUL 1.10 requires consecutive layer IDs starting at zero")
         seen.add(layer_id)
         entries = []
         sources = set()
@@ -57,8 +113,14 @@ def _layout(blob, *, zone_sections=None, macro_sections=None):
         for _ in range(macros):
             record_start = position
             header = take(6)
-            take(header[4] * 7)  # action, target[4], timestamp:u16
+            actions = take(header[4] * 7)  # action, target[4], timestamp:u16
+            if v110:
+                times = [struct.unpack_from("<H", actions, i)[0] for i in range(5, len(actions), 7)]
+                if len(times) > 32 or times != sorted(times):
+                    raise gpa6.ProtocolError("invalid XMUL 1.10 macro steps")
             records.append((header[0], record_start, position))
+        if v110 and (len(records) > 16 or len({record[0] for record in records}) != len(records)):
+            raise gpa6.ProtocolError("invalid XMUL 1.10 macro count or duplicate ID")
         if macro_sections is not None:
             macro_sections[layer_id] = records
         for side in mapping.SIDES:
@@ -70,7 +132,9 @@ def _layout(blob, *, zone_sections=None, macro_sections=None):
                 count = take(1)[0]
                 if count > 4:
                     raise gpa6.ProtocolError("invalid trigger-zone count")
-                take(count * 6)
+                raw = take(count * 6)
+                if v110:
+                    _check_zone_targets(raw, count, 6, records)
             if zone_sections is not None:
                 zone_sections[(layer_id, "trigger", side)] = (zone_start, position)
         for side in mapping.SIDES:
@@ -82,26 +146,45 @@ def _layout(blob, *, zone_sections=None, macro_sections=None):
                 mode, count = take(2)
                 if mode > 2 or count > 8:
                     raise gpa6.ProtocolError("invalid stick-zone header")
-                take(8 * 7)
+                raw = take(8 * 7)
+                if v110:
+                    _check_zone_targets(raw, count, 7, records)
             if zone_sections is not None:
                 zone_sections[(layer_id, "stick", side)] = (zone_start, position)
         layers.append((layer_id, start, entries_end, entries))
     # The vendor also accepts a mapping with no optional TLV tail (v1.8's
     # encoder omits it when there are no curves or other extensions).
     extensions = []
-    if position == len(data):
+    module_keys = set()
+    if position == len(data) and not v110:
         return data, layers, extensions
     # The tail uses length-prefixed TLVs. Preserve unknown types, but require
     # structural validity rather than copying truncated configuration data.
     while position < len(data):
         start = position
         kind, size = take(2)
-        take(size)
+        payload = take(size)
         extensions.append((kind, start, position))
         if kind == 255:
             if size or position != len(data):
                 raise gpa6.ProtocolError("invalid XMUL end marker/trailing bytes")
             return data, layers, extensions
+        if v110 and kind in (32, 33, 34, 35):
+            if kind == 35 and (size != 3 or payload[0] not in seen or
+                               payload[1] & 0xf0 or payload[2] & ~payload[1]):
+                raise gpa6.ProtocolError("invalid XMUL 1.10 zone options")
+            key = (kind, payload[0] if kind == 35 else None)
+            if key in module_keys:
+                raise gpa6.ProtocolError("duplicate XMUL 1.10 extension")
+            module_keys.add(key)
+            if kind in (33, 34):
+                settings = _v110_motion(kind, payload)
+                if modules is not None:
+                    modules["tilt_stick" if kind == 33 else "stick_mouse"] = settings
+            elif kind == 35 and modules is not None:
+                modules.setdefault("zone_suspend", {})[payload[0]] = {
+                    name: bool(payload[2] & (1 << bit)) for bit, name in enumerate(ZONE_CONTROLS)
+                    if payload[1] & (1 << bit)}
     raise gpa6.ProtocolError("missing XMUL end marker")
 
 
@@ -110,11 +193,50 @@ def _layers(blob):
     return data, layers
 
 
-def describe(blob):
-    data, layers = _layers(blob)
-    result = mapping_header(data)
+def mapping_for_write(blob, protocol_version):
+    """Choose the stored layout from the target pad and preserve opaque bytes."""
+    header = mapping_header(blob, protocol_version=protocol_version)
+    if not supports_mapping_features(protocol_version) or header["version"] == "1.10":
+        _layout(blob)
+        return bytes(blob)
+    config = MappingConfig(blob)
+    # Flydigi refuses migration when trigger-zone thresholds would be
+    # reinterpreted through a non-identity response curve.
+    for side in mapping.SIDES:
+        if any(config.trigger_zones(side, layer=layer) for layer in config.layer_ids()):
+            curve = config.response_curve("trigger", side)
+            if (curve["start"] != (0, 0) or curve["end"] != (255, 255)
+                    or any(x != y for x, y in curve["points"])):
+                raise gpa6.ProtocolError(f"cannot migrate {side} trigger zones with a custom response curve")
+    data, layers, extensions = _layout(blob)
+    result = bytearray(data)
+    struct.pack_into("<I", result, 4, 10)
+    ids = [layer[0] for layer in layers]
+    if ids != list(range(len(ids))):
+        # Older editors could add Shift 3 directly. Keep each binding and
+        # reference at its original ID, supplying empty intervening layers.
+        tail = extensions[0][1] if extensions else len(data)
+        starts = [layer[1] for layer in layers] + [tail]
+        records = {layer: data[a:b] for layer, a, b in zip(ids, starts, starts[1:])}
+        result[24] = max(ids) + 1
+        result[28:tail] = b"".join(records.get(i, bytes([i]) + bytes(11)) for i in range(result[24]))
+    if not extensions:
+        result.extend(b"\xff\0")
+    if any(kind in (33, 34, 35) for kind, _, _ in extensions):
+        raise gpa6.ProtocolError("XMUL 1.9 contains extensions newly assigned in 1.10")
+    if not any(kind == 32 for kind, _, _ in extensions):
+        result[-2:-2] = b"\x20\x02\x00\x00"  # empty profile title and macro-name list
+    _layout(result)
+    return wrap_blob(result)
+
+
+def describe(blob, *, protocol_version=None):
+    modules = {}
+    data, layers, _ = _layout(blob, modules=modules)
+    result = mapping_header(data, protocol_version=protocol_version)
+    result.update(modules)
     names = {value: key for key, value in BUTTONS.items()}
-    result["decoded_scope"] = "button activators, macros, zones, gyro, timing and stick/trigger response; other sections preserved"
+    result["decoded_scope"] = "button activators, macros, zones, gyro, tilt, stick mouse, timing and stick/trigger response"
     result["layers"] = []
     config = MappingConfig(blob)
     for layer_id, _, _, entries in layers:
@@ -147,6 +269,13 @@ def describe(blob):
     except gpa6.ProtocolError as exc:
         result["motion"] = {"decode_error": str(exc)}
     return result
+
+
+def mapping_feature_config(blob, protocol_version, cfg_id=None):
+    """Stage an edit using the connected controller's advertised mapping protocol."""
+    if not supports_mapping_features(protocol_version):
+        raise gpa6.ProtocolError("these mappings require Apex 6 mapping protocol 110")
+    return MappingConfig(mapping_for_write(blob, protocol_version), cfg_id)
 
 
 def remap(blob, source, target, *, layer=0):
@@ -298,6 +427,100 @@ class MappingConfig:
     def layer_ids(self):
         return [layer[0] for layer in _layers(self.blob)[1]]
 
+    def mapping_features(self):
+        modules = {}
+        _layout(self.blob, modules=modules)
+        return modules
+
+    def _module_record(self, kind, layer=None):
+        data, layers, extensions = _layout(self.blob)
+        if data[4] != 10:
+            raise gpa6.ProtocolError("these mappings require XMUL 1.10")
+        if layer is not None and layer not in [item[0] for item in layers]:
+            raise ValueError("selected mapping layer does not exist")
+        for typ, start, end in extensions:
+            if typ == kind and (layer is None or data[start + 2] == layer):
+                return data, start, end
+        # Insert before the next known module or the end marker. Leave
+        # opaque records and their relative order intact.
+        start = next(start for typ, start, _ in extensions
+                     if typ in (33, 34, 35, 255) and (typ > kind or
+                         (typ == 35 and kind == 35 and data[start + 2] > layer)))
+        return data, start, start
+
+    def _store_module(self, record, kind, payload):
+        data, start, end = record
+        replacement = b"" if payload is None else bytes([kind, len(payload)]) + payload
+        if data[start:end] != replacement:
+            result = data[:start] + replacement + data[end:]
+            _layout(result)
+            self.blob[:] = wrap_blob(result)
+
+    def set_motion_mapping(self, feature, changes):
+        """Patch a tilt or mouse module. An empty dict enables it, None removes it."""
+        if feature not in MOTION_MODULES:
+            raise ValueError("unknown motion mapping")
+        kind = MOTION_MODULES[feature]
+        record = self._module_record(kind)
+        if changes is None:
+            self._store_module(record, kind, None)
+            return
+        tilt = feature == "tilt_stick"
+        enums = ({"axis_x": (0, TILT_AXES), "axis_y": (1, TILT_AXES), "output": (2, TILT_OUTPUTS)}
+                 if tilt else {"source": (0, MOUSE_SOURCES)})
+        flags = {"invert_x": (3, 1), "invert_y": (3, 2)} if tilt else {"suspend_native_output": (1, 1)}
+        fields = set(enums) | set(flags) | {"curve"}
+        if tilt:
+            fields.add("activation_slots")
+        if not isinstance(changes, dict) or changes.keys() - fields:
+            raise ValueError(f"unknown {feature} settings")
+        data, start, end = record
+        if tilt and start == end and self.motion()["target"] != mapping.MOTION_OFF:
+            raise ValueError("Turn off the existing gyro mapping before enabling tilt to stick.")
+        raw = bytearray(data[start + 2:end] if start != end else (_DEFAULT_TILT if tilt else _DEFAULT_MOUSE))
+        for name, (offset, choices) in enums.items():
+            if name in changes:
+                if changes[name] not in choices:
+                    raise ValueError(f"{name} must be one of {', '.join(choices)}")
+                raw[offset] = choices.index(changes[name])
+        for name, (offset, mask) in flags.items():
+            if name in changes:
+                if type(changes[name]) is not bool:
+                    raise ValueError(f"{name} requires a boolean")
+                raw[offset] = (raw[offset] & ~mask) | (mask if changes[name] else 0)
+        if "curve" in changes:
+            curve = changes["curve"]
+            if not isinstance(curve, dict) or curve.keys() - {"start", "end", "points"}:
+                raise ValueError("curve expects start, end and/or points")
+            offset = 4 if tilt else 2
+            raw[offset:offset + 9] = _patch_curve(raw[offset:offset + 9], **curve)
+        if "activation_slots" in changes:
+            slots = changes["activation_slots"]
+            if slots is not None and (not isinstance(slots, (tuple, list)) or len(slots) > 2):
+                raise ValueError("tilt accepts up to two activation buttons")
+            raw[13:] = bytes([255 if slots is None else len(slots), 0, 255, 0, 255])
+            for index, slot in enumerate(slots or ()):
+                if (not isinstance(slot, dict) or slot.keys() != {"button", "activation"}
+                        or slot["activation"] not in ("hold", "toggle") or slot["button"] not in gpa6_gyro.KEYS):
+                    raise ValueError("tilt activation requires a controller button and hold or toggle")
+                pos = 14 + index * 2
+                raw[pos:pos + 2] = bytes([int(slot["activation"] == "toggle"), gpa6_gyro.KEYS[slot["button"]]])
+        self._store_module(record, kind, raw)
+
+    def set_zone_suspend(self, control, side, value, *, layer=0):
+        """Set the per-layer native-output override. None restores the default."""
+        _kind(control, side)
+        _integer(layer, 3, "layer")
+        if value is not None and type(value) is not bool:
+            raise ValueError("zone suppression expects True, False or None")
+        record = self._module_record(35, layer)
+        data, start, end = record
+        raw = bytearray(data[start + 2:end] if start != end else (layer, 0, 0))
+        mask = 1 << ZONE_CONTROLS.index(f"{control}_{side}")
+        raw[1] = (raw[1] & ~mask) | (mask if value is not None else 0)
+        raw[2] = (raw[2] & ~mask) | (mask if value else 0)
+        self._store_module(record, 35, raw if raw[1] else None)
+
     def _motion_record(self):
         data, _, extensions = _layout(self.blob)
         matches = [(a, b) for kind, a, b in extensions if kind == 5]
@@ -348,6 +571,9 @@ class MappingConfig:
         curve, flags = gpa6_gyro.offsets(raw)
         if target is not None:
             target = gpa6_gyro.target_id(target)
+            if (target != mapping.MOTION_OFF and target != raw[flags + 1]
+                    and "tilt_stick" in self.mapping_features()):
+                raise ValueError("Turn off tilt to stick before choosing a gyro target.")
             if target != raw[flags + 1] and target != mapping.MOTION_OFF:
                 end = (255, 51) if target == mapping.MOTION_MOUSE else (145, 255)
                 result[curve:curve + 11] = _patch_curve(raw[curve:curve + 11], start=(0, 0), end=end, points=[])
@@ -569,8 +795,10 @@ class MappingConfig:
             return
         position = extensions[0][1] if extensions else len(data)
         # Eight-byte header, then four absent zone sections; no maps or macros.
-        result = bytearray(data[:position] + bytes([layer]) + bytes(11) + data[position:])
-        result[24] += 1
+        new_ids = range(len(layers), layer + 1) if data[4] == 10 else (layer,)
+        headers = b"".join(bytes([layer_id]) + bytes(11) for layer_id in new_ids)
+        result = bytearray(data[:position] + headers + data[position:])
+        result[24] += len(new_ids)
         _layout(result)
         self.blob[:] = wrap_blob(result)
 

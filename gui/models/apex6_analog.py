@@ -9,6 +9,7 @@ from PySide6.QtQml import QmlElement
 
 from flydigi import gpa6, gpa6_actions as actions, gpa6_profile, mapping
 from .apex6_target import TargetFields, BUTTON_LABELS, TARGET_LABELS
+from .profile_common import curve_nodes, move_coordinate, resize_midpoints
 
 QML_IMPORT_NAME = "Apex5"
 QML_IMPORT_MAJOR_VERSION = 1
@@ -53,6 +54,8 @@ class Apex6AnalogModel(QObject):
             except gpa6.ProtocolError as exc:
                 result["issue"] = str(exc)
             if self._layer in layers:
+                options = config.mapping_features().get("zone_suspend", {}).get(self._layer, {}) if self.zoneOutputAvailable else {}
+                result["suspend"] = options.get(f"{self._control}_{side}")
                 if self.isStick:
                     zones = config.stick_zones(side, layer=self._layer)
                     if zones is not None:
@@ -93,6 +96,27 @@ class Apex6AnalogModel(QObject):
     def isStick(self):
         return self._control == "stick"
 
+    @Property(bool, notify=changed)
+    def zoneOutputAvailable(self):
+        return self._profile.mappingFeaturesAvailable
+
+    @Property(int, notify=changed)
+    def zoneOutput(self):
+        return (None, False, True).index(self._read().get("suspend"))
+
+    @zoneOutput.setter
+    def zoneOutput(self, index):
+        if not self.zoneOutputAvailable or not self.layerExists or index not in range(3) or index == self.zoneOutput:
+            return
+        try:
+            candidate = self._profile.mappingFeatureConfig()
+            candidate.set_zone_suspend(self._control, mapping.SIDES[self._side], (None, False, True)[index], layer=self._layer)
+        except ValueError as exc:
+            self._error = str(exc)
+            self.changed.emit()
+            return
+        self._profile.setNativeMapping(candidate)
+
     @Property(int, notify=changed)
     def side(self):
         return self._side
@@ -114,24 +138,14 @@ class Apex6AnalogModel(QObject):
     @Property("QVariantList", notify=changed)
     def nodes(self):
         response = self._read()["response"]
-        if response is None:
-            return []
-        curve = response["curve"]
-        points = [curve["start"], *curve["points"], curve["end"]]
-        return [dict(label="Start" if i == 0 else "End" if i == len(points) - 1 else f"Point {i}",
-                     x=x, y=y, minimum=points[i - 1][0] if i else 0,
-                     maximum=points[i + 1][0] if i + 1 < len(points) else 255)
-                for i, (x, y) in enumerate(points)]
+        return curve_nodes(response["curve"] if response else None)
 
     @Slot(int, int, int)
     def setCoordinate(self, index, axis, value):
         if not self.responseEditable or axis not in (0, 1) or index not in range(len(self.nodes)):
             return
-        curve = deepcopy(self._read()["response"]["curve"])
-        points = [list(curve["start"]), *map(list, curve["points"]), list(curve["end"])]
-        points[index][axis] = value
-        self._edit(lambda c: c.set_response_curve(self._control, mapping.SIDES[self._side],
-                   start=points[0], end=points[-1], points=points[1:-1]))
+        curve = move_coordinate(self._read()["response"]["curve"], index, axis, value)
+        self._edit(lambda c: c.set_response_curve(self._control, mapping.SIDES[self._side], **curve))
 
     @Property(int, notify=changed)
     def midpointCount(self):
@@ -141,14 +155,7 @@ class Apex6AnalogModel(QObject):
     def midpointCount(self, value):
         if not self.responseEditable or value not in range(3) or value == self.midpointCount:
             return
-        curve = self._read()["response"]["curve"]
-        points = list(curve["points"][:value])
-        # Add evenly spaced points on the last segment, retaining existing ones.
-        start = points[-1] if points else curve["start"]
-        end = curve["end"]
-        missing = value - len(points)
-        points.extend(tuple(round(a + (b - a) * i / (missing + 1)) for a, b in zip(start, end))
-                      for i in range(1, missing + 1))
+        points = resize_midpoints(self._read()["response"]["curve"], value)
         self._edit(lambda c: c.set_response_curve(self._control, mapping.SIDES[self._side], points=points))
 
     @Property("QStringList", constant=True)

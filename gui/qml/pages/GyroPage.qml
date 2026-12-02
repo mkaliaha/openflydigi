@@ -42,6 +42,13 @@ Kirigami.ScrollablePage {
             editor: App.profile.nativeGyro
         }
 
+        Loader {
+            Layout.fillWidth: true
+            active: App.profile.nativeTilt.available
+            visible: active
+            sourceComponent: Apex6MotionMappingEditor { editor: App.profile.nativeTilt }
+        }
+
         FormCard.FormCard {
             // A profile set up in Space Station to move the host's pointer. The
             // byte is real and this app cannot honour it, so it says so instead

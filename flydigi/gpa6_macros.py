@@ -141,9 +141,9 @@ def patch_name(data, extensions, layer, macro_id, name):
     """Edit one name without rebuilding unrelated names or the profile title."""
     if not isinstance(name, str):
         raise ValueError("macro name must be a string; empty clears it")
-    if struct.unpack_from("<I", data, 4)[0] != 9:
+    if struct.unpack_from("<I", data, 4)[0] < 9:
         if name:
-            raise ValueError("macro names require XMUL v1.9")
+            raise ValueError("macro names require XMUL v1.9 or later")
         return data
     entry, title, records = names(data, extensions)
     try:
