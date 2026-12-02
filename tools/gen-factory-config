@@ -83,8 +83,8 @@ def config_path(root, code, device_type):
                         f"default_mapping_{device_type}.dat")
 
 
-def translate(root, code, device_type=None):
-    """The four factory blobs for a model, from the file Space Station ships."""
+def read_beans(root, code, device_type=None):
+    """The four factory profiles in Space Station's file for one edition."""
     device_type = device_type or BASE_DEVICE_TYPE[code]
     path = config_path(root, code, device_type)
     try:
@@ -98,7 +98,13 @@ def translate(root, code, device_type=None):
     if len(beans) != mapping.SLOTS:
         sys.exit(f"error: {path} holds {len(beans)} config beans, not "
                  f"{mapping.SLOTS}. The file is not the shape this reads.")
-    return [mapping_bean.blob_from_bean(bean) for bean in beans]
+    if [mapping_bean.one(bean, mapping_bean.CFG_ID) for bean in beans] != list(range(mapping.SLOTS)):
+        sys.exit(f"error: unexpected slot IDs in {path}")
+    return beans
+
+
+def translate(root, code, device_type=None):
+    return [mapping_bean.blob_from_bean(bean) for bean in read_beans(root, code, device_type)]
 
 
 def check(root, out=sys.stdout):
@@ -194,6 +200,24 @@ def hexdump(blob):
                      for line in textwrap.wrap(bytes(blob).hex(), 68))
 
 
+def vader_lighting(root):
+    # Several editions and slots share the same RGB bytes.
+    names = {}
+    rows = []
+    for sku, code in sorted(identity.DEVICE_TYPES.items()):
+        if code != "f5":
+            continue
+        slots = []
+        for slot, bean in enumerate(read_beans(root, code, sku)):
+            blob = mapping_bean.lighting_from_bean(bean)
+            name = "None" if blob is None else names.setdefault(blob, f"_RGB_{sku}_SLOT_{slot + 1}")
+            slots.append(name)
+        rows.append(f"    {sku}: ({', '.join(slots)}),")
+    presets = [f"{name} = bytes.fromhex(\n{hexdump(blob)}\n)"
+               for blob, name in names.items()]
+    return "\n".join([*presets, "", "FACTORY_LIGHTING = {", *rows, "}"])
+
+
 def main():
     parser = argparse.ArgumentParser(
         description=__doc__.split("\n")[0],
@@ -247,7 +271,7 @@ def main():
         f'    "{code}": bytes.fromhex(\n{hexdump(blob)}\n    ),'
         for code, (blob, source) in sorted(models.items()))
     print(HEADER.format(digits=digits, offset=mapping.OFF_TITLE + 4,
-                        blocks=blocks))
+                        blocks=blocks, lighting=vader_lighting(args.space_station)))
     return 0
 
 
@@ -300,6 +324,15 @@ TITLE_DIGIT_OFFSET = {offset}
 FACTORY_BLOBS = {{
 {blocks}
 }}
+
+# Vader RGB defaults by DeviceType and slot. None means the vendor omitted the preset.
+{lighting}
+
+
+def lighting_for_slot(device_type, cfg_id):
+    """Factory RGB bytes for this edition and slot, or None when none are supplied."""
+    presets = FACTORY_LIGHTING.get(device_type, ())
+    return presets[cfg_id] if 0 <= cfg_id < len(presets) else None
 
 
 def have(code):

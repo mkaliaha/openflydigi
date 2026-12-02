@@ -34,7 +34,7 @@ from PySide6.QtCore import (Property, QAbstractListModel, QModelIndex, Qt,
                             Signal, Slot)
 from PySide6.QtQml import QmlElement
 
-from flydigi import ds5_session, identity, prefs, registry
+from flydigi import ds5_session, factory_config, identity, prefs, registry
 
 # See gui/models/device.py for what these two names do.
 QML_IMPORT_NAME = "Apex5"
@@ -285,7 +285,7 @@ class DevicesModel(QAbstractListModel):
 
     def _current_view(self):
         """The picker properties sharing currentChanged, before a bus update."""
-        return self._current, self.currentKind, self.currentLabel, self.currentCode
+        return self._current, self.currentKind, self.currentLabel, self.currentCode, self.capabilities
 
     def _same_devices(self, entries):
         """Whether this is the same devices in the same order as now.
@@ -499,7 +499,14 @@ class DevicesModel(QAbstractListModel):
         useful state. A dock being selected does not empty it, because
         `currentCode` follows the pad.
         """
-        return dict(identity.CAPABILITIES.get(self.currentCode, {}))
+        row = self._row_for(self._pad, registry.KIND_PAD)
+        if row < 0:
+            return {}
+        entry = self._entries[row]
+        caps = dict(identity.CAPABILITIES.get(entry.get("code"), {}))
+        presets = factory_config.FACTORY_LIGHTING.get(entry.get("device_type"), ())
+        caps["factory_lighting_slots"] = [i for i, preset in enumerate(presets) if preset is not None]
+        return caps
 
     @Property(str, notify=currentChanged)
     def currentLabel(self):

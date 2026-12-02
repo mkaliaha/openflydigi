@@ -57,7 +57,7 @@ import collections
 import random
 import struct
 
-from . import blobs, device, factory_config, identity
+from . import blobs, device, factory_config, identity, lighting
 from .blobs import PKG_SIZE, ProtocolError, build   # re-exported for callers
 
 CMD_STATUS = 161
@@ -741,21 +741,9 @@ def reset_config(ctrl, cfg_id, wait=0.5):
     profile the pad is playing -- so this reads it first, and reading is what
     makes it live. The pad is left on the restored profile.
 
-    **This restores the profile and not the lighting**, which is a real
-    difference from Space Station and is deliberate. Their restore writes three
-    things: the mapping config, then the LED config over 168/169
-    (`WriteRgbConfigById`, gated on `IsSupportLed`), then at v3.2 the macro
-    store. The LED config is **not in the profile blob** -- the ten bytes at 3
-    are `OldLedConfig`, a legacy mirror nothing here decodes -- so restoring it
-    would mean shipping one per model, and their own files show why that is not
-    the same thing: the six Apex 5 SKUs carry six different LED configs, with
-    the base model at brightness 20 and the Eva edition at 100. One k5 LED blob
-    would put the base model's lighting on every themed pad that restored a
-    slot. The ten legacy bytes that *are* in the blob are identical across all
-    six, so writing them carries nothing across.
-
-    So the honest scope is the profile, and anything offering this has to say
-    that lighting is left alone rather than let a user infer it was reset.
+    Vader 5 restores the edition's RGB preset after the mapping and before the
+    v3.2 macro store. Space Station supplies no RGB preset for its third slot.
+    Apex 5 retains its separate lighting config across a single-profile reset.
 
     Refused on any model whose factory profile this project has not got. That is
     a data gate rather than a hardware one, and it is the dangerous kind to skip:
@@ -767,23 +755,19 @@ def reset_config(ctrl, cfg_id, wait=0.5):
     # there and refuse by accident everywhere else. One command-1 exchange, and
     # the refusal names the model -- and names which model's bytes to write,
     # which is the other half of why it is asked rather than assumed.
-    found = identity.require_capability(ctrl, "factory_profile")
-    current = read_config(ctrl, cfg_id, wait=max(wait, 1.5))
-    factory = MappingConfig(factory_config.for_slot(cfg_id, found["code"]),
-                            cfg_id)
-    if current.macro_store is not None:
-        # A factory profile has no macros, and on a v3.2 pad they are not in the
-        # blob -- so a restore that wrote only the profile would leave whatever
-        # macros were recorded playing on a slot the user just restored. The
-        # store's own version word is carried over from the read rather than
-        # invented, as everywhere else.
-        factory.macro_store = MacroStore(cfg_id=cfg_id)
-        factory.macro_store.version = current.macro_store.version
-    write_config(ctrl, cfg_id, factory, old=current, wait=wait)
-    version = next_data_version(current.data_version)
-    saved = save_config(ctrl, version)
-    if saved:
-        factory.data_version = version
+    with ctrl.claim():
+        found = identity.require_capability(ctrl, "factory_profile")
+        factory = MappingConfig(factory_config.for_slot(cfg_id, found["code"]), cfg_id)
+        rgb = factory_config.lighting_for_slot(found["device_type"], cfg_id)
+        current = read_config(ctrl, cfg_id, wait=max(wait, 1.5))
+        if current.macro_store is not None:
+            factory.macro_store = MacroStore(cfg_id=cfg_id)
+            factory.macro_store.version = current.macro_store.version
+        write_config(ctrl, cfg_id, factory, old=current, wait=wait, rgb=rgb)
+        version = next_data_version(current.data_version)
+        saved = save_config(ctrl, version)
+        if saved:
+            factory.data_version = version
     return factory, saved
 
 
@@ -862,7 +846,7 @@ def save_switch_config(ctrl, cfg_id, version, wait=10.0):
     return False
 
 
-def write_config(ctrl, cfg_id, config, old=None, wait=0.5):
+def write_config(ctrl, cfg_id, config, old=None, wait=0.5, *, rgb=None):
     """Write a config to the pad, sending only the packets that changed.
 
     Flydigi diffs against the previously read config and transfers contiguous
@@ -875,11 +859,9 @@ def write_config(ctrl, cfg_id, config, old=None, wait=0.5):
     sent = blobs.write_blob(ctrl, CMD_WRITE_START, CMD_WRITE_PACK, cfg_id,
                             config.blob, old.blob if old is not None else None,
                             wait=wait)
-    # **The profile first, the macros after**, which is the order Space Station
-    # writes them in -- `WriteMappingConfigPartial` and then, in its completion
-    # handler and gated on `ProtoVersion >= 770`, `WriteMacroConfigPartial`.
-    # Nothing here has measured whether the reverse order loses anything, so it
-    # is copied rather than reasoned about, as the force-trigger ordering was.
+    # Space Station's single-slot reset writes mapping, full RGB, then macros.
+    if rgb is not None:
+        sent += lighting.write_config(ctrl, lighting.LedConfig(rgb, cfg_id), wait=wait)
     if config.macro_store is not None:
         sent += write_macro_store(
             ctrl, cfg_id, config.macro_store,
