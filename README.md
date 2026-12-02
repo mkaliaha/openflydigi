@@ -276,8 +276,10 @@ tools/flydigi-mapping reset-all
 
 `reset-all` is destructive, resets all four XInput profiles, removes their
 names, and cannot be undone. Both commands ask for confirmation unless their
-explicit bypass option is supplied. Lighting is not part of a profile restore
-and is left unchanged.
+explicit bypass option is supplied. A single-slot Vader 5 Pro reset also writes
+the edition's factory RGB preset for profiles 1, 2, and 4 (CLI slots 0, 1, and 3).
+Space Station 4.2.3.1 supplies no RGB preset for profile 3, so its lighting is
+preserved. A single-slot Apex 5 reset also preserves the separate RGB settings.
 
 ### Apex 5 device settings
 
