@@ -2272,6 +2272,16 @@ def test_the_sidebar_is_told_what_the_selected_pad_can_do():
           model.capabilities.get("trigger_motors") is True,
           str(model.capabilities))
 
+    native = dict(pad_entry(6), code="k6", device_type=149, supported=False)
+    for features, expected in (({"haptic_grip": True}, True), ({"trigger_haptic": True}, True), ({}, False)):
+        model.devicesReceived([dict(native, features=features)])
+        model.select(0)
+        check("native relay eligibility follows reported haptics",
+              model.capabilities["dualsense_relay"] == model.relay_target()[2] == expected)
+    model.devicesReceived([dict(native, relay_only=True)])
+    check("an exclusive native relay still offers Stop", model.capabilities["dualsense_relay"]
+          and not model.relay_target()[2])
+
     # An empty bus reads as "can nothing", which is what hides those pages
     # while the window is still looking for a controller.
     model.devicesReceived([])
