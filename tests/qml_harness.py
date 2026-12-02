@@ -387,9 +387,10 @@ class Fixture(QObject):
         app.thread.worker.apex6_lighting_written.connect(self._count_lighting_read)
 
     @Slot()
-    def useApex6(self):
+    @Slot(bool)
+    def useApex6(self, updated=False):
         from flydigi.mock.apex6 import FakeApex6
-        self._native = FakeApex6()
+        self._native = FakeApex6(versions=(25, 110, 10)) if updated else FakeApex6()
         worker = self._app.thread.worker
         worker._drop()
         worker._controller = lambda: self._native
@@ -442,6 +443,11 @@ class Fixture(QObject):
         if target != "grips":
             result["scene"] = config.trigger_scene(target)
         return json.loads(json.dumps(result))
+
+    @Slot(result="QVariantMap")
+    def nativeMappingFeatures(self):
+        from flydigi.gpa6_profile import MappingConfig
+        return json.loads(json.dumps(MappingConfig(self._native.ram(5)).mapping_features()))
 
     @Slot(result="QVariantMap")
     def nativeGyro(self):

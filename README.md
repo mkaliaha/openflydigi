@@ -17,7 +17,7 @@ application adds PySide6, Qt, Kirigami, and Kirigami Addons.
 |---|---|---|---|
 | Flydigi Apex 5 | Hardware-validated | All controller features, adaptive triggers, display, game routes, and both virtual-DualSense relays | Display uploads require a wired connection. Steam Input must be disabled for virtual-DualSense games. |
 | Flydigi Vader 5 Pro | Experimental, partially implemented | Identity, profiles, buttons, sticks, gyro, vibration, lighting, settings, the v3.2 macro-store implementation, and a derived factory profile | No Vader 5 has been tested. It has trigger motors rather than force triggers and has no display. The trigger-motor editor is not built. The v3.2 macro store is unverified on hardware. The DualSense relay, evdev discovery, permissions, and SDL ignore identifier are not validated end to end. |
-| Flydigi Apex 6 / Apex 6 Pro | Experimental; Pro partly verified over receiver and direct USB | SKU/UUID/capabilities, active-RAM snapshots, CLI global settings, button remapping, press timings, lighting, profile selection/saving, stick and trigger response curves, macros, gyro configuration, native vibration and trigger scenes, restorable profile packages and local library; experimental per-pad USB DualSense with trigger vibration, grip rumble, haptic audio and motion | Tested on Pro firmware 9.0.6.8; selected stick/trigger response effects are physically verified through evdev. The GUI supports settings, profile selection/save, button/Shift mappings, stick/trigger response and zones, macro authoring, native vibration/scenes, gyro and lighting with fake-controller coverage. The app also supports portable profile backups and wired screen uploads. Diagnostic snapshots are read-only. Grip cleanup follows native best-effort mode replay; exact live-mode restoration is unverified, although ordinary rumble worked afterward. Some setting effects still need physical testing. Forza Horizon 6 verified HID grip rumble on the Pro through Steam Input. Base-model playback still needs a hardware test. |
+| Flydigi Apex 6 / Apex 6 Pro | Experimental; Pro partly verified over receiver and direct USB | SKU/UUID/capabilities, active-RAM snapshots, CLI global settings, button remapping, press timings, lighting, profile selection/saving, stick and trigger response curves, macros, gyro configuration, native vibration and trigger scenes, restorable profile packages and local library; experimental per-pad USB DualSense with trigger vibration, grip rumble, haptic audio and motion | Tested on Pro firmware 9.0.6.8 and 9.0.8.6. Mapping protocol 110 adds tilt to stick, stick to mouse and per-zone native output controls. Selected stick/trigger response effects are physically verified through evdev. The GUI supports settings, profile selection/save, button/Shift mappings, stick/trigger response and zones, macro authoring, native vibration/scenes, gyro and lighting with fake-controller coverage. The app also supports portable profile backups and wired screen uploads. Diagnostic snapshots are read-only. Grip cleanup follows native best-effort mode replay; exact live-mode restoration is unverified, although ordinary rumble worked afterward. Some setting effects still need physical testing. Forza Horizon 6 verified HID grip rumble on the Pro through Steam Input. Base-model playback still needs a hardware test. |
 | Flydigi CD2 charging dock | Hardware-validated with one noted gap | Identity, four settings, eight generated lighting effects, and picture/GIF sampling onto 162 LEDs; nickname read/write is implemented | Nickname writing is not hardware-verified. The dock is a separate USB device and uses its own selector. |
 | Other Flydigi controllers and accessories | Not driven | Devices may be discovered and identified when they use the current transport | Normal configuration commands, including nickname writes, refuse unsupported models. Developer bench tools explicitly documented as ungated can send raw commands. |
 
@@ -657,7 +657,7 @@ steps and excludes stick movement. Changing modes does not silently rewrite
 the steps. `--empty` creates an empty definition or clears its steps.
 `--clear` removes the definition and matching button/trigger/stick-zone
 references in that layer, preserving unrelated actions. Names require XMUL
-v1.9; all profile/macro labels together must fit its 255-byte metadata value.
+v1.9 or later. All profile and macro labels share a 255-byte metadata value.
 
 The macro editor has independent vendor fixtures, fake-pad failure tests,
 eight hardware storage/restoration checks and six guided playback checks on Pro
@@ -756,6 +756,42 @@ writes may persist without `--save`. The desktop Gyro page edits activation
 keys, targets, inversion, mouse radius and response curves. See the
 [gyro findings](docs/findings-apex6.md#gyro-configuration).
 
+#### Apex 6 Pro firmware 9.0.8.6
+
+The desktop and CLI select the save format using the connected pad's advertised
+mapping protocol. Protocols 18 and 19 save XMUL 1.8 and 1.9 respectively.
+Protocol 110 saves XMUL 1.10. Reading or exporting an older profile on an
+updated pad preserves its original bytes. Apply or Save upgrades the selected
+profile. A profile containing trigger zones with a custom response curve on
+the same trigger needs its thresholds reviewed before conversion.
+
+| Desktop control | Scope |
+|---|---|
+| Gyro → Tilt to stick | Map two accelerometer axes to a stick. Choose inversion, a response curve and up to two hold or toggle buttons. Turn off an active gyro target before enabling tilt. |
+| Sticks → Stick to mouse | Choose the source stick and response curve. Optionally suppress its normal stick output. |
+| Sticks or Triggers → Zone actions → Native output for this control | Choose firmware default, keep or suppress independently for each side in each layer. |
+
+The same settings are available from the CLI. Omit the edit arguments to read
+the current setting. Use `off` to remove a tilt or mouse mapping.
+
+```bash
+tools/flydigi-apex6 --experimental tilt-stick on --axis-x acc_x --axis-y acc_z --activation hold lt
+tools/flydigi-apex6 --experimental stick-mouse on --source right_stick --suspend-native-output on
+tools/flydigi-apex6 --experimental zone-output trigger left suppress --layer 0
+```
+
+For mouse drift, open **Sticks → Stick to mouse**. In the response curve’s
+**Start** row, set input to **2** and output to **0**, or use
+`tools/flydigi-apex6 --experimental stick-mouse --curve-start 2 0`.
+This sets the deadzone to about 0.8% of stick travel. On the tested Pro,
+that was enough to stop idle mouse movement during a six-second capture. The CLI applies the edit
+to the active slot. The desktop stages it until Apply or Save.
+
+Receiver tests on a Pro running 9.0.8.6 verified LB-activated tilt to the left
+stick, right-stick mouse movement and an LT zone mapped to B. The mouse and
+zone bindings continued to work with native output suppressed. All trials
+restored the original profile bytes. [Hardware results](docs/findings-apex6.md#xmul-110-on-pro-firmware-9086)
+
 Native feedback settings match the web Space Station controls:
 
 ```bash
@@ -821,7 +857,8 @@ tools/flydigi-apex6 library remove ENTRY_ID
 `restore` always targets the **active slot**. Optional `--slot 0..3` checks that
 selection; it does not switch profiles. Source UUID/slot are provenance, so a
 package can be reused in another slot or compatible controller. Restore requires
-the same SKU, format versions and profile-related capabilities. Globals such as
+the same SKU and profile-related capabilities. Format versions must match,
+with one verified forward migration from `22/19/10` to `25/110/10`. Globals such as
 sleep time and report rate are outside profile packages and remain unchanged.
 The OpenFlydigi JSON format is distinct from diagnostic snapshots, legacy binary
 backups and vendor browser exports; those files are refused here.
@@ -851,7 +888,7 @@ no output opt-in. It verifies transfer lengths, checksums, UUID and configuratio
 fingerprints, then publishes the complete file without overwriting an existing
 path. Another session holding the controller claim prevents the read.
 
-The snapshot retains every raw byte, with decoded global settings, XMUL v1.8/v1.9
+The snapshot retains every raw byte, with decoded global settings, XMUL v1.8–v1.10
 headers, LGHT v2 lighting and known grip modes where available. Unknown formats
 are retained with a `decode_error`. This captures **active RAM**, including any
 unsaved changes; it does not switch slots, read all flash profiles, or support

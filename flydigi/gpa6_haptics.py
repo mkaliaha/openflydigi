@@ -267,13 +267,12 @@ class HapticConfig:
             self._motor_step(s, 1, params)
 
 
-def _read(protocol):
-    if protocol.versions()[1] not in (18, 19):
-        raise gpa6.ProtocolError("unsupported mapping protocol version")
+def _read(protocol, mapping_version):
     fingerprints = {ram: protocol.ram_info(ram) for ram in (5, 6)}
     if fingerprints[5][0] != fingerprints[6][0]:
         raise gpa6.ProtocolError("profile changed while reading haptic settings")
     blobs = {ram: protocol.read_ram(ram, expected=fingerprints[ram]) for ram in (5, 6)}
+    gpa6_config.mapping_header(blobs[5], protocol_version=mapping_version)
     if any(protocol.ram_info(ram) != fingerprints[ram] for ram in (5, 6)):
         raise gpa6.ProtocolError("haptic settings changed during read")
     info = protocol.info()
@@ -284,7 +283,7 @@ def _read(protocol):
 def read(ctrl, *, expected_uid=None):
     with ctrl.claim(timeout=0):
         protocol, uid = gpa6_config._editor(ctrl, expected_uid)
-        config = _read(protocol)
+        config = _read(protocol, protocol.versions()[1])
         if protocol.uid() != uid or protocol.slot() != config.cfg_id:
             raise gpa6.ProtocolError("device/profile changed during haptic read")
         return config
@@ -300,9 +299,25 @@ def edit(ctrl, transform, *, save=False, expected_uid=None):
     """
     with ctrl.claim(timeout=0):
         protocol, uid = gpa6_config._editor(ctrl, expected_uid)
-        config = _read(protocol)
+        version = protocol.versions()[1]
+        config = _read(protocol, version)
         expected = {5: bytes(config.mapping.blob), 6: bytes(config.motors.blob)}
         transform(config)
+        # A scene may alternate motor and mapping writes. Preserve that order
+        # and journal the actual bytes on each side of the first migration.
+        steps = []
+        mapping = expected[5]
+        for ram, old, new, side in config._steps:
+            if ram == 5:
+                old, new = mapping, gpa6_profile.mapping_for_write(new, version)
+                mapping = new
+            steps.append((ram, old, new, side))
+        if save:
+            final = gpa6_profile.mapping_for_write(mapping, version)
+            if final != mapping:
+                steps.append((5, mapping, final, None))
+                mapping = final
+        config.mapping.blob[:] = mapping
 
         def check_identity():
             if protocol.uid() != uid:
@@ -310,8 +325,8 @@ def edit(ctrl, transform, *, save=False, expected_uid=None):
             if protocol.slot() != config.cfg_id:
                 raise gpa6.ProtocolError("profile changed during haptic edit")
 
-        if config._steps or save:
-            gpa6_config.write_profile_steps(protocol, config.cfg_id, expected, config._steps,
+        if steps or save:
+            gpa6_config.write_profile_steps(protocol, config.cfg_id, expected, steps,
                 check_identity=check_identity, read_ram=protocol.read_ram, save=save)
         return config
 

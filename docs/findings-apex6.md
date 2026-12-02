@@ -1451,7 +1451,10 @@ are preserved if structurally valid.
 | 5 | 24 | Gyroscope configuration |
 | 6, 7 | 12 | Left/right trigger vibration curve, prefixed by a byte |
 | 8, 9 | 12 | Left/right grip vibration flags and curve |
-| 32 | Variable | v1.9 profile and macro names |
+| 32 | Variable | v1.9 and v1.10 profile and macro names |
+| 33 | 18 | v1.10 dual-axis tilt to stick |
+| 34 | 11 | v1.10 stick to mouse |
+| 35 | 3 | v1.10 native output overrides for a layer’s zones |
 | 255 | 0 | End |
 
 The common 11-byte curve is `startX, startY, endX, endY, midpointCount,
@@ -1464,6 +1467,68 @@ These layouts are vendor-derived. The response editor decodes and edits types
 Type 32 contains `nameLength:u8, UTF8Name[nameLength], namedMacroCount:u8`,
 then records `layerId:u8, macroId:u8, nameLength:u8, UTF8Name[nameLength]`.
 The whole value must fit the one-byte TLV length. v1.8 has no such name metadata.
+
+### XMUL 1.10 on Pro firmware 9.0.8.6
+
+On SKU 150 the reported format triplet changed from `22/19/10` to
+`25/110/10`. All four slots retained their original XMUL 1.9 bytes. A
+receiver test with SI 0.1.1.3 wrote and read an XMUL 1.10 timing change,
+changed global sleep from 15 to 16, then restored both raw blocks. The
+final global, mapping, motor and lighting bytes and slot checksums matched
+the originals. A separate set of 24 receiver reads completed without a timeout.
+
+Types 33 and 34 each carry a nine-byte curve with start X/Y, end X/Y, midpoint
+count and two X/Y slots. Tilt also carries two accelerometer axis selectors,
+the output stick, two inversion bits and up to two button/mode pairs. A slot
+count of 255 leaves activation unspecified. Zero explicitly stores an empty
+list. Stick mouse carries a source stick and a native-output suppression bit.
+Type 35 carries a layer ID, presence mask and suppression mask. Bits 0 to 3
+select left trigger, right trigger, left stick and right stick. A present,
+clear suppression bit explicitly keeps native output. An absent bit uses the
+firmware default.
+
+The 1.10 encoder requires consecutive layer IDs. Migration preserves Shift IDs
+by inserting any missing empty layers. Macro names and step records keep
+their existing layout. The 1.10 format permits up to 16 unique macro IDs per
+layer and 32 timestamp-ordered actions per macro. Zone intervals require
+`start < stop`, macro targets must exist in the same layer and zone turbo
+intervals are limited to 1–6553 units of 10 ms. Flydigi refuses to migrate
+trigger zone thresholds through a non-identity response curve on that trigger.
+
+The synthetic profiles in `tests/fixtures/apex6-mapping-110.json` came from the
+Flydigi web encoder. They cover empty and two-button tilt activation, inversion,
+two-point response curves, both stick choices and native output flags. The GUI
+and CLI tests exercise these settings against a simulated controller.
+[Flydigi encoder](https://space_station.flydigi.com/assets/vendor-gpa6-codec-D1Sn7-uz.js)
+
+Hardware checks on the same Pro captured receiver gamepad events and relative
+mouse reports from its mouse HID interface. Each mapping was applied to slot 1,
+read back as XMUL 1.10, and then rolled back to the original XMUL 1.9 bytes.
+
+| Physical gesture | Result |
+|---|---|
+| Tilt the controller with both sticks untouched | With LB released, left-stick X stayed between −89 and +121. Holding LB while tilting drove X from −32768 to +32767. Releasing LB returned X to center. |
+| Sweep the right stick with stick-to-mouse enabled | The receiver sent mouse movement in both directions on both axes. With native output enabled, both gamepad axes reached full travel. With suppression enabled, both held their initial near-center values while mouse movement continued. |
+| Pull LT through a base-layer zone mapped to B | With native output enabled, LT reached 255 and B pressed and released. With suppression enabled, LT stayed at zero and the receiver reported two B presses and releases. |
+
+Six-second captures with the right stick centered measured the following
+relative mouse output. Counts come directly from the receiver's mouse HID
+report, before desktop pointer acceleration.
+
+| Mouse curve start | Original location, net X/Y | About 1 m farther from the laptop, net X/Y |
+|---|---|---|
+| (0, 0) | +7 / −2 | +6 / +1 |
+| (24, 0) | No movement reports | No movement reports |
+| (2, 0) | Untested | No movement reports |
+
+With the zero-deadzone curve, mean right-stick X/Y was (+6.0, −7.4) in the
+original location and (+6.7, −7.6) after moving the controller, on axes spanning
+−32768 to +32767. The relocation produced little change in the resting offset.
+With the smaller (2, 0) deadzone, a deliberate right-stick circle still generated
+mouse movement on both axes. The last nonzero mouse report was 0.71 seconds
+before the user’s completion button press.
+Local captures and profile comparisons are under
+`work/apex6-mapping-hardware-20261203-022706/`.
 
 ### Gyro configuration
 

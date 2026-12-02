@@ -2,13 +2,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 """Native profile-wide gyro settings over the shared mapping transaction."""
-from copy import deepcopy
 
 from PySide6.QtCore import QObject, Property, Signal, Slot
 from PySide6.QtQml import QmlElement
 
 from flydigi import gpa6, gpa6_gyro, mapping
 from .apex6_target import BUTTON_LABELS
+from .profile_common import curve_nodes, move_coordinate, resize_midpoints
 
 QML_IMPORT_NAME = "Apex5"
 QML_IMPORT_MAJOR_VERSION = 1
@@ -190,23 +190,14 @@ class Apex6GyroModel(QObject):
 
     @Property("QVariantList", notify=changed)
     def nodes(self):
-        curve = self._read()["curve"]
-        if curve is None:
-            return []
-        points = [curve["start"], *curve["points"], curve["end"]]
-        return [dict(label="Start" if i == 0 else "End" if i == len(points) - 1 else f"Point {i}",
-                     x=x, y=y, minimum=points[i - 1][0] if i else 0,
-                     maximum=points[i + 1][0] if i + 1 < len(points) else 255)
-                for i, (x, y) in enumerate(points)]
+        return curve_nodes(self._read()["curve"])
 
     @Slot(int, int, int)
     def setCoordinate(self, index, axis, value):
         if not self.curveEditable or axis not in (0, 1) or index not in range(len(self.nodes)):
             return
-        curve = deepcopy(self._read()["curve"])
-        points = [list(curve["start"]), *map(list, curve["points"]), list(curve["end"])]
-        points[index][axis] = value
-        self._edit(lambda c: c.set_motion_curve(start=points[0], end=points[-1], points=points[1:-1]))
+        curve = move_coordinate(self._read()["curve"], index, axis, value)
+        self._edit(lambda c: c.set_motion_curve(**curve))
 
     @Property(int, notify=changed)
     def midpointCount(self):
@@ -216,10 +207,5 @@ class Apex6GyroModel(QObject):
     def midpointCount(self, value):
         if not self.curveEditable or value not in range(3) or value == self.midpointCount:
             return
-        curve = self._read()["curve"]
-        points = list(curve["points"][:value])
-        start, end = points[-1] if points else curve["start"], curve["end"]
-        missing = value - len(points)
-        points.extend(tuple(round(a + (b - a) * i / (missing + 1)) for a, b in zip(start, end))
-                      for i in range(1, missing + 1))
+        points = resize_midpoints(self._read()["curve"], value)
         self._edit(lambda c: c.set_motion_curve(points=points))

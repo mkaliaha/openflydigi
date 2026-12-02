@@ -105,6 +105,14 @@ ColumnLayout {
             }
             onActivated: (index) => root.editor.layer = index
         }
+        FormComboBox {
+            objectName: "nativeZoneOutput"
+            visible: root.editor.zoneOutputAvailable && root.editor.layerExists
+            text: "Native output for this control"
+            model: ["Firmware default", "Keep native output", "Suppress native output"]
+            Binding on currentIndex { value: root.editor.zoneOutput; restoreMode: Binding.RestoreNone }
+            onActivated: index => root.editor.zoneOutput = index
+        }
         FormCard.FormButtonDelegate {
             objectName: "nativeZoneCreateLayer"
             visible: !root.editor.layerExists

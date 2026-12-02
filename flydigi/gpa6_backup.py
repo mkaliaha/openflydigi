@@ -74,8 +74,6 @@ def _validate_source(source):
         values = source.get(key)
         if not isinstance(values, list) or len(values) != size or not all(_integer(v, 0, 65535) for v in values):
             raise ValueError(f"invalid profile {key}")
-    if source["format_versions"][1] not in (18, 19):
-        raise ValueError("unsupported mapping protocol version")
 
 
 def _document(config):
@@ -90,9 +88,7 @@ def _document(config):
     gpa6_profile.MappingConfig(blocks[5])
     gpa6_config.lighting_config(blocks[4])
     gpa6_haptics.MotorConfig(blocks[6])
-    version = gpa6_config.mapping_header(blocks[5])["version"]
-    if version != f"1.{config.source['format_versions'][1] - 10}":
-        raise ValueError("mapping header and source protocol version disagree")
+    gpa6_config.mapping_header(blocks[5], protocol_version=config.source["format_versions"][1])
     return {"schema": SCHEMA, "name": config.name, "source": copy.deepcopy(config.source),
             "blocks": {name: {"length": len(blocks[ram]),
                               "sha256": hashlib.sha256(blocks[ram]).hexdigest(),
@@ -238,13 +234,22 @@ def write_config(ctrl, config, *, save=False, expected_uid=None, expected_slot=N
         slot = before.cfg_id
         if expected_slot is not None and slot != expected_slot:
             raise gpa6.ProtocolError("active slot differs from requested restore slot")
-        for key in ("device_type", "format_versions"):
-            if wanted.source[key] != before.source[key]:
-                raise gpa6.ProtocolError(f"backup {key} is incompatible with the selected controller")
+        if wanted.source["device_type"] != before.source["device_type"]:
+            raise gpa6.ProtocolError("backup device_type is incompatible with the selected controller")
+        source_formats = wanted.source["format_versions"]
+        target_formats = before.source["format_versions"]
+        # A pre-update package contains XMUL 1.9, LGHT v2 and motor layout 2.
+        # These are retained across this upgrade. Globals aren't in a package.
+        upgrade = source_formats == [22, 19, 10] and target_formats == [25, 110, 10]
+        if source_formats != target_formats and not upgrade:
+            raise gpa6.ProtocolError("backup format_versions is incompatible with the selected controller")
         if (wanted.source["features_raw"] ^ before.source["features_raw"]) & PROFILE_FEATURES:
             raise gpa6.ProtocolError("backup capabilities are incompatible with the selected controller")
         if expected_config is not None and before.blocks() != expected_config.blocks():
             raise gpa6.ProtocolError("profile changed before restore")
+        wanted.mapping.blob[:] = gpa6_profile.mapping_for_write(wanted.mapping.blob, target_formats[1])
+        if upgrade:
+            wanted.source = before.source.copy()
         steps = _plan(before, wanted, snapshot["info"]["trigger_haptic"])
         expected = {block["ram_id"]: bytes.fromhex(block["data_hex"]) for block in snapshot["blocks"].values()}
 

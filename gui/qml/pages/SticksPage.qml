@@ -40,6 +40,13 @@ Kirigami.ScrollablePage {
             sourceComponent: Apex6AnalogEditor { editor: App.profile.nativeSticks }
         }
 
+        Loader {
+            Layout.fillWidth: true
+            active: App.profile.nativeMouse.available
+            visible: active
+            sourceComponent: Apex6MotionMappingEditor { editor: App.profile.nativeMouse }
+        }
+
         FormCard.FormHeader {
             visible: App.profile.loaded && !App.profile.apex6
             title: "Left stick"
