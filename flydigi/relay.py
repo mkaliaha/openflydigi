@@ -264,7 +264,7 @@ class PadLink:
     # scanning /dev/input every time is cheap and reconnects fast enough that
     # the wake feels immediate.
     RETRY_INTERVAL = 1.0
-    MODEL_CODES = identity.SUPPORTED
+    MODEL_CODES = ds5_session.LEGACY_MODELS
 
     # A dead node normally announces itself by failing a read. This is the
     # backstop for the case where nothing reads it -- an idle pad with motion
@@ -297,13 +297,6 @@ class PadLink:
         self.ctrl = None
         self.name = None
         self.motion_on = False
-        # Whether this pad has force triggers, from the identify read that
-        # `_open_ctrl` takes anyway. False on a Vader, which has none: its
-        # trigger-effect commands would be acknowledged and do nothing, which
-        # is the state this project keeps mistaking for success. Everything
-        # else the relay does -- input, rumble, haptic audio to the motors,
-        # motion -- is the same on both pads, so the trigger half is skipped
-        # rather than the whole relay refused.
         self.has_triggers = False
         # Bumped every time a node is newly opened, so a caller can tell "the
         # same pad I had last iteration" from "a pad that has just arrived and
@@ -403,6 +396,8 @@ class PadLink:
             return (f"no controller matching {self.pad!r} is attached -- it "
                     f"leaves the USB bus entirely when it sleeps, so a button "
                     f"press may be all it needs")
+        if entry.get("code") == "f5":
+            return "DualSense emulation is unavailable for Vader 5 Pro"
         expected = entry.get("uid")
         if not expected or (ds5_session.full_selector(self.pad)
                             and self.pad[4:].lower() != expected):
@@ -450,7 +445,7 @@ class PadLink:
 
     def _open_ctrl(self):
         try:
-            ctrl, code = registry.open_verified_pad(self.path, expected_uid=self.uid)
+            ctrl, code = registry.open_verified_pad(self.path, *self.MODEL_CODES, expected_uid=self.uid)
         except (OSError, DeviceNotFound, DeviceBusy, identity.WrongDevice) as exc:
             return None, f"Vendor feedback unavailable: {exc}"
         self.has_triggers = identity.can(code, "adaptive_triggers")

@@ -28,7 +28,7 @@ channels through its linear grip motors.
 | [Flydigi Apex 5](#inspect-an-apex-5) | Hardware-tested | Profiles, lighting, vibration, adaptive triggers, [game integration](#apex-5-per-game-routes) and [DualSense emulation](#apex-5-virtual-dualsense). [Screen uploads](#apex-5-display) require a USB cable. |
 | [Flydigi Apex 6 Pro](#experimental-apex-6--apex-6-pro) | Experimental, tested over USB and receiver | Profile editing, macros, response curves, gyro, lighting, vibration, wired screen uploads and [USB DualSense emulation](#apex-6-and-apex-6-pro-virtual-dualsense). Some settings and motor behavior still need testing. |
 | [Flydigi Apex 6](#experimental-apex-6--apex-6-pro) | Experimental | Shares the Pro's configuration tools. Grip playback on the base model still needs hardware testing. |
-| Flydigi Vader 5 Pro | Experimental, untested on hardware | Profiles, remapping, sticks, gyro, vibration, lighting and settings. The trigger-motor editor is missing. Macros and DualSense emulation are unverified. |
+| Flydigi Vader 5 Pro | Experimental on the 2.4 GHz receiver (`37d7:2401`) | Profiles, remapping, sticks, gyro, vibration, lighting, settings and macros. A contributor verified reads on one receiver. Writes still need hardware testing. |
 | [Flydigi CD2 charging dock](#cd2-charging-dock) | Hardware-tested | Configure dock settings and eight lighting effects, or sample images and GIFs onto 162 LEDs. Nickname writes are unverified. |
 
 Other Flydigi devices may appear in the device list. Standard configuration
@@ -47,7 +47,7 @@ cd openflydigi
 tools/apex5-setup
 ~~~
 
-If the [udev rules](#base-requirements) are missing or outdated, run
+If you need [device permissions](#base-requirements), run
 `tools/apex5-setup install-rules`. This step asks for administrator access.
 Connect or reconnect your controller, receiver or dock, then run
 
@@ -72,7 +72,8 @@ devices, [select one by its UID or nickname](#select-a-device).
 - Linux with hidraw support.
 - Python 3.9 or newer.
 - Read and write access to the controller or dock's vendor hidraw node.
-- The udev rules in `udev/72-flydigi-apex5.rules`. They cover:
+- On systems that restrict access, `udev/72-flydigi-apex5.rules` covers
+  - the Vader 5 Pro receiver’s vendor interface (`37d7:2401`, interface 01);
   - the Apex 5 vendor interface (`37d7:2501`);
   - the experimental Apex 6 vendor interface (`37d7:2502`);
   - the CD2 dock (`37d7:6001`);
@@ -80,7 +81,10 @@ devices, [select one by its UID or nickname](#select-a-device).
   - `/dev/uhid`;
   - the virtual DualSense input sub-devices.
 
-Install the rules with:
+If you can already read and write the vendor hidraw node, ordinary configuration
+needs no additional rule. DualSense emulation uses separate virtual devices.
+Screen uploads need access to the bootloader’s `/dev/ttyACM*` port. To install
+the rules, run
 
 ~~~bash
 tools/apex5-setup install-rules
@@ -407,9 +411,6 @@ for its two rotary grip motors. The uhid relay supports HID rumble and triggers.
 If the Apex 5 sleeps, the virtual pad stays attached. On reconnect, the relay
 reapplies the last trigger effect for each side.
 
-The launch identifier and complete relay path are not validated for Vader 5.
-Do not treat the Apex-specific launch option as a confirmed Vader instruction.
-
 ### Apex 6 and Apex 6 Pro virtual DualSense
 
 Use XInput mode. Select the physical pad in **Devices** and open **DualSense**.
@@ -543,9 +544,11 @@ configuration, and system setup. Pages that require adaptive triggers or a
 display are hidden on models without that capability.
 
 The Vader 5 Pro has trigger motors instead of force triggers and has no display.
-The trigger-motor editor is not implemented. The v3.2 macro store, factory
-profile, input discovery, permissions, SDL ignore identifier and DualSense
-relay still need testing on a physical Vader 5 Pro.
+OpenFlydigi does not offer a trigger-motor editor or DualSense relay for this model.
+[@zetlaska’s receiver measurements](https://github.com/mkaliaha/openflydigi/pull/3)
+used controller firmware 7.1.4.4 and receiver firmware 0.4.6.7. Reading a profile
+can activate that slot. A single-profile restore previously stalled during macro
+transfer and still needs a hardware retest.
 
 Development setup, QML architecture, type generation, and static checks are in
 [gui/README.md](gui/README.md). The current `pyproject.toml` is PySide tooling

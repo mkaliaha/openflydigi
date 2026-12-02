@@ -23,7 +23,7 @@ physical results from simulated coverage and lists the remaining work.
 | Hardware | Status | Scope |
 |---|---|---|
 | Flydigi Apex 5 | Hardware-validated | Reference controller. Profiles, mappings, macros, sticks, gyro-to-stick, vibration, adaptive triggers, lighting, settings, display, game routes, and virtual-DualSense relays are implemented. |
-| Flydigi Vader 5 Pro | Experimental and partial | Identity, capability gating, profiles, mappings, sticks, gyro, vibration, lighting, settings, v3.2 macro-store handling, and a derived factory profile are implemented. No Vader 5 hardware has been tested. |
+| Flydigi Vader 5 Pro | Experimental and partial | Identity, capability gating, profiles, mappings, sticks, gyro, vibration, lighting, settings, v3.2 macro-store handling, and a derived factory profile are implemented. A contributor verified detection and reads on a 2.4 GHz receiver in [PR #3](https://github.com/mkaliaha/openflydigi/pull/3). Writes remain unverified. |
 | Flydigi Apex 6 / Apex 6 Pro | Experimental | Native profiles, settings, screen uploads and USB DualSense emulation. [Physical results](#apex-6-validation) cover the Pro. The base model still needs hardware testing. |
 | Flydigi CD2 dock | Hardware-validated with one noted gap | Device identity, four settings, generated lighting, and picture/GIF sampling are hardware-validated. Nickname read/write is implemented, but nickname writing is not hardware-verified. |
 | Other Flydigi hardware | Unsupported | It may be discovered by the shared transport. Normal configuration commands refuse unsupported models; explicitly ungated developer bench tools are outside that guarantee. |
@@ -32,13 +32,11 @@ physical results from simulated coverage and lists the remaining work.
 
 The Vader 5 must remain labeled experimental until these paths are verified:
 
-- real device discovery and permissions;
-- profile and settings reads/writes on hardware;
+- access with the receiver udev rule on a restricted system;
+- profile and settings writes on hardware;
 - v3.2 commands 172/173/174 and the separate macro store;
 - the derived factory profile and per-slot restore;
 - the physical evdev input-node name and product identifier;
-- the virtual-DualSense relay, SDL ignore identifier, rumble, motion, and
-  haptic-audio behavior;
 - the trigger-motor configuration block.
 
 Known capability differences are enforced:
@@ -148,11 +146,11 @@ This table covers Apex 5, Vader 5 and CD2. The preceding section records
 | Apex display | Hardware-validated | Not present | Not applicable | Serial bootloader upload works when wired; about 25 seconds per frame. |
 | Device settings | Hardware-validated except restart | Experimental | Hardware-validated | Restart command exists but has not been sent to hardware. |
 | Per-game daemon | Game-validated for Apex routes | Unsupported for adaptive-trigger routes | Not applicable | Tier-1 vibration bind can fan out to compatible pads; other routes use the selected pad. |
-| Virtual DualSense over uhid | Game-validated | Experimental, incomplete validation | Not applicable | No haptic-audio endpoint. |
-| Virtual DualSense over USB/IP | Game-validated | Experimental, incomplete validation | Not applicable | Supports haptic audio through `vhci-hcd`. |
-| Sleep/reconnect during DualSense mode | Game-validated | Unverified | Not applicable | On Apex 5, the virtual pad and game audio stream survive physical-pad sleep and reconnect. |
+| Virtual DualSense over uhid | Game-validated | Unsupported | Not applicable | No haptic-audio endpoint. |
+| Virtual DualSense over USB/IP | Game-validated | Unsupported | Not applicable | Supports haptic audio through `vhci-hcd`. |
+| Sleep/reconnect during DualSense mode | Game-validated | Not applicable | Not applicable | On Apex 5, the virtual pad and game audio stream survive physical-pad sleep and reconnect. |
 | Desktop application | Hardware-validated on Apex/CD2 | Experimental | Hardware-validated | Device-specific pages are capability-filtered. |
-| System setup | Hardware-validated for Apex/CD2 | Partial | Hardware-validated | The udev rules cover Apex 5, Apex 6 and CD2. Vader access and SDL identifiers need hardware checks. |
+| System setup | Hardware-validated for Apex/CD2 | Partial | Hardware-validated | The rules include the Vader receiver’s vendor interface. Access still needs hardware verification. |
 
 ## Adaptive-trigger routes
 
@@ -182,8 +180,8 @@ playback on the base model remains unverified. [Game results by model](docs/find
 |---|---|---|
 | Fresh clone | Game data is not tracked | Run `tools/fetch-configs` before the daemon, auto policy, Steam wrapper, Forza route, or a populated Games page. |
 | Device selector | The registry selector is not universal | Multi-device runtime tools listed in README support it. Apex-specific `flydigi-haptics` and `flydigi-run` currently open the first controller-family node and only then apply an Apex capability gate. A Vader sorting first can therefore block a later Apex. `flydigi_cmd.py` accepts only a raw path; probes vary. |
-| Vader 5 | No target hardware has been tested | Treat all Vader behavior as experimental. Do not infer support from mock results alone. |
-| Vader DualSense | Input discovery and launch identifiers remain Apex-specific/unverified | Do not publish the Apex `37d7:2501` ignore option as a confirmed Vader value. |
+| Vader 5 | Receiver writes need testing | A single-slot restore previously stalled during macro transfer. Retest on hardware before relying on it. |
+| Vader DualSense | The relay excludes Vader 5 Pro | Do not publish the Apex `37d7:2501` ignore option as a confirmed Vader value. |
 | Vader macros | Commands and layout are transcribed but unverified | The app displays an experimental warning on v3.2 profiles. |
 | Vader CLI backup | Raw profile backup omits the separate macro store | Use the desktop packed backup for complete v3.2 data. |
 | Trigger motors | Stored configuration exists without a UI or live test | Build and validate a Vader-only editor before calling the feature supported. |
