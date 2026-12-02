@@ -2,9 +2,10 @@
 
 Flydigi's web Space Station offered **5.0.2.12** to a client reporting
 **5.0.1.4** on December 2, 2026. The release is dated November 26. The Linux
-prototype converts 48 kHz stereo game audio into raw grip carrier waveforms
-offline. It reproduces spectral analysis, transient separation, reconstruction
-and three-band carrier synthesis. Live capture and controller output are pending. [Web Space Station](https://space_station.flydigi.com/) · [Official installer](https://tencent-api.cdn.flydigi.com/app/Flydigi-Engine-5.0.2.12-x64-setup.exe)
+prototype converts 48 kHz stereo recordings into 1 kHz left and right grip
+samples. It reproduces spectral analysis, transient separation, reconstruction,
+three-band carrier synthesis, motor timing and the default grip limiter.
+Live capture and controller output are pending. [Web Space Station](https://space_station.flydigi.com/) · [Official installer](https://tencent-api.cdn.flydigi.com/app/Flydigi-Engine-5.0.2.12-x64-setup.exe)
 
 ## Release evidence
 
@@ -53,6 +54,9 @@ separation before mapping sound to motor carriers.
 | HPSS mask | `1d3760`, `1d3c10` | Estimates harmonics across prior hops and percussion across adjacent frequencies. Clips isolated peaks, weights occupied bands and boosts qualifying onsets. Feeds a complex spectrum to the inverse transform. |
 | Reconstruction | `1d7f70` | Rebuilds the conjugate half, runs the inverse FFT, applies the window and divides the overlap sum by the accumulated squared-window weights. The first result after reset is silent. Subsequent results reconstruct the preceding hop with an identity mask. |
 | Grip mapper | `1d60b0`, `1d6e20` | Initializes at 48 kHz and takes 512 reconstructed samples at a time. The bundled balanced grip profile maps 1–3, 3–6 and 6–12 kHz to 60, 90 and 170 Hz carriers with a 180° right phase offset. |
+| Grip rate conversion | `1cf180`, `1cf250` | The stereo HPSS path calls the reducer for each grip at `1d0a4f` and `1d0a94`. Mode 1 takes the final sample in each group of 48. Mode 0 retains the signed sample with the largest absolute value, keeping the first on a tie. Reset clears the partial group and preserves the mode. |
+| Motor-rate mixing | `1cf260` | Sums weighted sources at 1 kHz. The longer input determines the output length and a missing source sample contributes zero. The game profile determines the gains. |
+| Composer grip limiter | `1d24f0`, `1eb2c0` | Shapes trigger, left grip and right grip independently after mixing and before trigger-pressure ducking. The default grip settings disable the soft knee and retain RMS limiting and a hard ceiling. |
 | Output clocks | `103a3d`, `103ab8` | Diagnostics specify 125 packets/s and 1,000 algorithm samples/s. The PCM hop is 10⅔ ms and the packet period is 8 ms. |
 | Private HID frame | `28ac80`, `2942f0`, `293d80` | Selects eight samples from each input, emits trigger, left grip and right grip in that order, uses 128 for disabled columns, then frames command `0x57`. |
 
@@ -61,10 +65,10 @@ has its own carrier bank, native-rumble window, handover and mix gains. The
 fixed Composer stage shapes the mixed signal before grip ducking by trigger
 pressure. The packaged Composer default enables trigger shaping with 8 dB
 drive and a 0.8 ceiling. The voice detector has per-path attenuation and hold
-settings. These values and stage ordering come from the packaged profiles
-and config guide. Numeric comparisons cover the transform pair, HPSS mask, raw carrier
-waveforms and private frame builder. The carrier and packet comparisons have
-separate inputs. The intervening mix and rate conversion still need tracing.
+settings. Numeric comparisons feed the offline HPSS grip output to the
+default grip limiter at unity gain. The packet builder has separate fixtures.
+Game-specific source gains, Fusion, trigger routing and pressure ducking still
+need numerical comparisons before these stages can be connected end to end.
 
 ## Offline comparison and timing
 
@@ -92,6 +96,22 @@ The Go mapper uses single precision for filter state, envelopes and oscillator
 phase to reproduce the engine's behavior across hops.
 [Carrier mapper](../xhaptics/mapper.go) · [Stereo grip entry point](../xhaptics/grip.go)
 
+The grip clock selects sample indices 47, 95, 143 and so on from the
+continuous carrier. A 512-frame hop yields 10, 11 and 11 motor frames on
+successive calls. Startup or a reset produces 10 silent frames with an invalid
+source marker. Each subsequent valid block identifies the preceding audio hop,
+which is the one the inverse transform has just reconstructed. The public
+`ProcessMotor` and full-rate `Process` methods advance the same clock.
+
+The default grip limiter tracks the mean-square level of each channel at
+1 kHz with an 8 ms attack and a 40 ms release. Above 1.25 RMS it scales the
+sample by `1.25 / rms`, then clamps output to ±1. After 32 samples at −2.5,
+the next sample at −0.8 produces −0.408254. The sixtieth sample at −0.8
+produces −0.732013. A simultaneous quiet signal on the other grip stays at
+its input level. [Default grip limiter](../xhaptics/limiter.go) · [Recovery test](../xhaptics/limiter_test.go)
+
+### Render a recording
+
 Run from the checkout using Go 1.24 or newer. To use the compiler and
 dependency cache already present in this workspace, set the following in
 the current shell.
@@ -101,6 +121,25 @@ research="$PWD/work/xhaptics-5.0.2.12"
 export PATH="$research/go/bin:$PATH" GOPATH="$research/go-work" GOCACHE="$research/go-cache"
 export GOTOOLCHAIN=local GOPROXY=off
 ```
+
+From the repository root, render a recording with the extracted balanced grip
+preset. FFmpeg decodes the recording into interleaved stereo signed 16-bit
+little-endian PCM. The Go command writes headerless stereo float32
+little-endian samples, left grip first, at 1,000 frames per second.
+
+```sh
+preset="$PWD/work/xhaptics-5.0.2.12/unpacked/{app}/config/x-haptics/dsp_profiles/grip_dsp/hpss-balanced.json"
+ffmpeg -v error -i game.wav -ac 2 -ar 48000 -f s16le - |
+  go -C xhaptics run ./cmd/xhaptics-render -profile "$preset" > grips.f32le
+```
+
+The renderer preserves the 512-frame reconstruction delay and flushes the
+final hop, trimming ticks that belong only to padding. A one-second input
+produces 1,010 stereo motor frames, including 10 silent startup frames.
+It models the HPSS grip source at unity gain through the default limiter.
+[Renderer](../xhaptics/cmd/xhaptics-render/main.go)
+
+### Reproduce the comparisons
 
 The first command runs standalone tests and stereo benchmarks. The second
 also requires the extracted engine and its presets, plus Python with
@@ -125,12 +164,16 @@ all 48 private frames byte-for-byte, stopping before HID I/O.
 The profile comparison feeds the same 84 synthetic hops through all five grip
 and three trigger presets, 672 preset–hop comparisons in total. Inputs cover
 sustained tones, low-level noise, broadband bursts, silence, warm-up, lockout
-and a sequence gap. At the gap the harness explicitly resets both reference
-stages to exercise the Linux source-discontinuity policy. Onset decisions
+and a sequence gap during a partial group of 48. At the gap the harness
+resets the reference stages to exercise the Linux source-discontinuity policy. Onset decisions
 matched on every hop. Across presets the largest absolute errors were
 **0.000184** in a masked complex bin, **0.00000587** in reconstructed PCM
-and **0.0000139** in a raw carrier sample (rounded up). Separate stereo tests
-cover left-only, identical and opposite-polarity inputs.
+and **0.0000139** in a raw carrier sample (rounded up). The reference and Go
+produced the same counts, source sequences and validity for all **7,160 stereo
+motor frames**. Maximum 1 kHz sample error was **0.00001336** before limiting
+and **0.00000680** after limiting (rounded up). All eight presets exercised
+the grip output path. Separate stereo tests cover independent signals, left-only,
+identical and opposite-polarity inputs.
 [Profile comparison](../xhaptics/hpss_test.go) · [Stereo routing and carrier frequency tests](../xhaptics/grip_test.go)
 
 On an Intel Core Ultra 9 185H with Go 1.27.4 on Linux/amd64, three runs of
@@ -140,7 +183,9 @@ including forward and inverse transforms on both channels. All three measured
 hop budget. With the balanced preset, analysis, separation and reconstruction
 together took **322–327 µs per stereo hop**. Adding the carrier mapper brought
 the stereo path to **411–413 µs**, about **3.9% of the hop budget**, also at
-**0 B/op and 0 allocs/op** in all three runs. These are warmed Go benchmarks.
+**0 B/op and 0 allocs/op** in all three runs. Three further runs through the
+1 kHz grip clock and limiter took **420–431 µs per stereo hop**, about **4% of
+the hop budget**, with **0 allocs/op**. These are warmed Go benchmarks.
 Full-engine CPU, scheduler jitter, capture-to-motor latency and
 physical response remain unmeasured.
 
@@ -154,7 +199,7 @@ on session start or change. Return binary blocks containing the source
 sequence, timestamp, channel enables, trigger selector and motor samples.
 The Python owner paces reports independently. This gives the desktop and
 daemon their existing Python entry points with a single optional Go binary.
-Measure the mixer, rate conversion and voice inference as they come online.
+Measure the mixer, live capture and voice inference as they come online.
 
 1. **Capture and analysis.** Select the game's PipeWire playback stream by
    node identity, negotiate 48 kHz stereo float PCM, and copy timestamped
@@ -162,15 +207,14 @@ Measure the mixer, rate conversion and voice inference as they come online.
    variable callback sizes. Keep locks, inference, HID access and logging off
    the real-time callback. Reset overlap, HPSS history and carrier phase on a
    source change or dropped audio. [PipeWire stream API](https://docs.pipewire.org/page_streams.html)
-2. **First playable effect.** The offline stereo grip path now produces
-   independently synthesized left and right carrier samples. Next trace the
-   48 kHz to 1 kHz conversion and its position relative to mixing, limiting and
-   Composer. Compare the resulting motor-rate samples with the Windows engine
-   across hop boundaries. Trigger presets already exercise the shared separator
-   and mapper. The trigger routing, Fusion and VAD stages need their own fixtures.
+2. **Game-specific effects.** The offline renderer produces independently
+   limited left and right grip samples. Compare the weighted HPSS and Fusion
+   mix and the grip attenuation at several trigger pressures with the engine.
+   Trigger routing, automatic gain and VAD also need their own fixtures.
 3. **Motor delivery.** Pass timestamped 1 kHz samples from the DSP worker to a
-   single session owner. Keep a fractional sample clock across hops. Three
-   input hops span 32 motor samples, exactly four eight-sample reports. Use
+   single session owner. Buffer the renderer's 10/11/11-frame blocks across
+   hop boundaries. Three input hops span 32 motor samples, exactly four
+   eight-sample reports. Use
    the existing packet encoder and session pacing, with a motor-rate input
    method that bypasses the DualSense PCM resampler. Preserve UUID claims,
    feature gating, neutral underruns, bounded backlog and cleanup. Select

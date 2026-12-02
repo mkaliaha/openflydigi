@@ -61,11 +61,70 @@ func TestGripRouting(t *testing.T) {
 	}
 }
 
-func BenchmarkStereoGrip(b *testing.B) {
-	g, err := NewStereoGrip(testGripProfile())
-	if err != nil {
-		b.Fatal(err)
+func TestGripMotorClock(t *testing.T) {
+	// Compare against the public full-rate API with a different signal on each
+	// side. Expected indices are zero-based, so 47 completes the first group.
+	newGrip := func() *StereoGrip {
+		g, err := NewStereoGrip(testGripProfile())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return g
 	}
+	full, motor := newGrip(), newGrip()
+	rng := rand.New(rand.NewSource(48))
+	var in, carriers [2]Hop
+	for _, step := range []struct {
+		seq                        uint64
+		first, count               int
+		valid, fullRateOnly, reset bool
+	}{
+		{seq: 20, first: 47, count: 10},
+		{seq: 21, first: 15, count: 11, valid: true},
+		{seq: 22, first: 31, count: 11, valid: true},
+		{seq: 23, fullRateOnly: true},
+		{seq: 24, first: 15, count: 11, valid: true},
+		{seq: 26, first: 47, count: 10}, // gap with 16 frames carried
+		{seq: 26, first: 47, count: 10}, // duplicate with 32 frames carried
+		{seq: 27, first: 15, count: 11, valid: true},
+		{seq: 28, first: 47, count: 10, reset: true},
+		{seq: 29, first: 15, count: 11, valid: true},
+	} {
+		if step.reset {
+			full.Reset()
+			motor.Reset()
+		}
+		for i := range in[0] {
+			in[0][i], in[1][i] = rng.Float64()-0.5, rng.Float64()-0.5
+		}
+		full.Process(step.seq, &in, &carriers)
+		if step.fullRateOnly {
+			var other [2]Hop
+			motor.Process(step.seq, &in, &other)
+			if other != carriers {
+				t.Fatalf("hop %d: switching output rate changed the carriers", step.seq)
+			}
+			continue
+		}
+		got := motor.ProcessMotor(step.seq, &in)
+		var wantSeq uint64
+		if step.valid {
+			wantSeq = step.seq - 1
+		}
+		if got.Count != step.count || got.Valid != step.valid || got.SourceSeq != wantSeq {
+			t.Fatalf("hop %d: motor (count, valid, source) = (%d, %v, %d), want (%d, %v, %d)", step.seq, got.Count, got.Valid, got.SourceSeq, step.count, step.valid, wantSeq)
+		}
+		for i, frame := range got.Samples[:got.Count] {
+			index := step.first + 48*i
+			want := GripMotorFrame{float32(carriers[0][index]), float32(carriers[1][index])}
+			if frame != want {
+				t.Fatalf("hop %d frame %d: got %v, want carrier[%d] = %v", step.seq, i, frame, index, want)
+			}
+		}
+	}
+}
+
+func BenchmarkStereoGrip(b *testing.B) {
 	var clips [32][2]Hop
 	rng := rand.New(rand.NewSource(50212))
 	for j := range clips {
@@ -75,15 +134,33 @@ func BenchmarkStereoGrip(b *testing.B) {
 			}
 		}
 	}
-	var out [2]Hop
-	var seq uint64
-	for ; seq < 64; seq++ {
-		g.Process(seq, &clips[seq%32], &out)
-	}
-	b.ReportAllocs()
-	for b.Loop() {
-		g.Process(seq, &clips[seq%32], &out)
-		seq++
+	for _, rate := range []string{"48kHz", "1kHzLimited"} {
+		b.Run(rate, func(b *testing.B) {
+			g, err := NewStereoGrip(testGripProfile())
+			if err != nil {
+				b.Fatal(err)
+			}
+			var out [2]Hop
+			var limiter DefaultGripLimiter
+			var seq uint64
+			run := func() {
+				input := &clips[seq%uint64(len(clips))]
+				if rate == "1kHzLimited" {
+					block := g.ProcessMotor(seq, input)
+					limiter.Apply(block.Samples[:block.Count])
+				} else {
+					g.Process(seq, input, &out)
+				}
+				seq++
+			}
+			for range 64 {
+				run()
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				run()
+			}
+		})
 	}
 }
 

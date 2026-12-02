@@ -71,9 +71,10 @@ The current desktop runs from a checkout, either on the host or inside Distrobox
 
 Game auto mode currently ships the Apex 5 adaptive-trigger engine. The daemon
 can supervise independent engines, each with its own game list and configuration.
-The Apex 6 xHaptics Go prototype converts stereo game audio into 48 kHz grip
-carrier waveforms offline. The separator and carrier mapper have been checked
-against Flydigi's engine on all eight HPSS presets. Live playback is pending. [xHaptics research and Linux design](docs/xhaptics-engine.md) · [Auto-mode engine interface](docs/findings-games.md#automatic-daemon)
+The Apex 6 Go renderer converts a recording into 1 kHz left and right grip
+samples offline. Its motor clock and default grip limiter match xHaptics
+5.0.2.12 within 0.000007 at the limiter output across eight HPSS presets.
+Live capture and controller playback are pending. [Render a recording](docs/xhaptics-engine.md#render-a-recording) · [Auto-mode engine interface](docs/findings-games.md#automatic-daemon)
 
 Run commands from the repository root.
 

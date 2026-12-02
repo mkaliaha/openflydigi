@@ -138,8 +138,12 @@ class ProfileReference(Reference):
     separator, diagnostics, heap = 0x300000, 0x369000, 0x370000
 
     mapper, left, right = 0x36a000, 0x36b000, 0x36c000
+    grip_clocks = (0x36d000, 0x36d020)
+    motor_block = 0x36d040
+    grip_limiters = (0x36d100, 0x36d140)
+    limited_block = 0x36d180
 
-    def __init__(self, path, profile):
+    def __init__(self, path, profile, grip_composer):
         super().__init__(path)
         self.vm.mem_map(self.separator, 0x80000)
         self.cursor = self.heap
@@ -156,12 +160,52 @@ class ProfileReference(Reference):
         self.vm.reg_write(UC_X86_REG_XMM2, int.from_bytes(struct.pack("<f", 48000), "little"))
         if not self.call(0x1d60b0, self.mapper, self.params) & 255:
             raise RuntimeError("reference mapper initialization failed")
+        for clock in self.grip_clocks:
+            # The grip path initializes both converters to final-sample mode.
+            self.vm.mem_write(clock + 0x10, struct.pack("<I", 1))
+        if grip_composer["enabled"] or grip_composer["driveGainDb"] != 0:
+            raise ValueError("the Go comparison uses the fixed default grip limiter")
+        # The default disables the soft knee. Neutral values fill the unused
+        # dynamics controls in this routine's native parameter block.
+        params = struct.pack("<I9f", 0, 0, grip_composer["knee"], grip_composer["ceiling"],
+                             0, 0, 1, 1, grip_composer["resonanceReleaseMs"],
+                             grip_composer["resonanceRmsLimit"])
+        self.vm.mem_write(self.params, params)
+        for limiter in self.grip_limiters:
+            if not self.call(0x1eb1a0, limiter, self.params) & 255:
+                raise RuntimeError("reference grip limiter initialization failed")
 
     def carriers(self):
         # The fifth and sixth Windows x64 arguments hold right output and optional meters.
         self.vm.mem_write(self.stack+0x28, struct.pack("<QQ", self.right, 0))
         self.call(0x1d6e20, self.mapper, self.audio+0x14, HOP, self.left)
         return [HOP_FORMAT.unpack(self.vm.mem_read(ptr, HOP_FORMAT.size)) for ptr in (self.left, self.right)]
+
+    def motor_samples(self, seq, valid):
+        sides, limited_sides = [], []
+        header = None
+        for clock, carrier, limiter in zip(self.grip_clocks, (self.left, self.right), self.grip_limiters):
+            if not valid:
+                self.call(0x1cf250, clock)
+                self.call(0x1eb580, limiter)
+            # Reuse the reconstructed-audio block with the mapper's output as its PCM.
+            self.vm.mem_write(self.audio + 0x14, bytes(self.vm.mem_read(carrier, HOP_FORMAT.size)))
+            self.call(0x1cf180, clock, self.motor_block, self.audio)
+            block = self.vm.mem_read(self.motor_block, 64)
+            count, = struct.unpack_from("<Q", block, 0x38)
+            source_seq, block_valid = struct.unpack_from("<Q?", block)
+            if count not in (10, 11):
+                raise ValueError(f"unexpected native motor block for sequence {seq}: {count} samples")
+            if header is not None and (source_seq, block_valid) != header:
+                raise ValueError(f"grip source metadata diverged at sequence {seq}")
+            header = source_seq, block_valid
+            sides.append(struct.unpack_from(f"<{count}f", block, 0xc))
+            self.call(0x1eb2c0, limiter, self.limited_block, self.motor_block)
+            samples = self.vm.mem_read(self.limited_block + 0xc, 4*count)
+            limited_sides.append(struct.unpack(f"<{count}f", samples))
+        if len(sides[0]) != len(sides[1]):
+            raise ValueError(f"grip clocks diverged at sequence {seq}")
+        return dict(sourceSeq=source_seq, valid=block_valid, samples=list(zip(*sides)), limited=list(zip(*limited_sides)))
 
     def allocate(self, vm, address, size, data):
         # The constructor builds two small lookup tables. Each profile gets a fresh VM.
@@ -195,11 +239,13 @@ def hpss_inputs():
                 level = 0.22 if step < 46 or step > 59 else 0.00001
                 samples.append(level * (math.sin(math.tau*1234*t) + 0.3*math.sin(math.tau*5021*t)
                                         + rng.uniform(-0.05, 0.05)))
-        yield step if step < 72 else step+3, samples
+        # Drop a hop while the 48-frame group is incomplete to exercise clock reset.
+        yield step if step < 73 else step+3, samples
 
 
 def check_profiles(engine):
     profiles = engine.parent / "config/x-haptics/dsp_profiles"
+    grip_composer = json.loads((profiles / "composer/default.json").read_bytes())["grip"]
     paths = sorted(profiles.glob("*/hpss-*.json"))
     if not paths:
         raise ValueError(f"no HPSS presets found in {profiles}")
@@ -208,7 +254,7 @@ def check_profiles(engine):
         fixture = Path(tmp) / "hpss.json"
         for path in paths:
             profile = json.loads(path.read_bytes())
-            ref = ProfileReference(engine, profile)
+            ref = ProfileReference(engine, profile, grip_composer)
             frames = []
             for seq, samples in hpss_inputs():
                 samples = HOP_FORMAT.unpack(HOP_FORMAT.pack(*samples))
@@ -219,8 +265,9 @@ def check_profiles(engine):
                 bins, occupancy_gain, boost, onset = ref.separate()
                 output = ref.synthesize(seq, bins)
                 left, right = ref.carriers()
+                motor = ref.motor_samples(seq, valid)
                 frames.append(dict(seq=seq, samples=samples, bins=bins, output=output, left=left, right=right,
-                                   occupancyGain=occupancy_gain, boost=boost, onset=onset))
+                                   motor=motor, occupancyGain=occupancy_gain, boost=boost, onset=onset))
             fixture.write_text(json.dumps(dict(profile=str(path.relative_to(profiles)), config=profile["hpss"],
                                                mapper=profile["mapper"], frames=frames), allow_nan=False))
             subprocess.run(["go", "test", "-count=1", "-v", "-run", "^TestFlydigiProfileReference$"],
@@ -290,7 +337,7 @@ def check_packets(engine):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("engine", type=Path)
-    parser.add_argument("--profiles", action="store_true", help="compare separation and carriers for every extracted HPSS preset")
+    parser.add_argument("--profiles", action="store_true", help="compare separation, carriers and 1 kHz grip samples for every HPSS preset")
     parser.add_argument("--packets", action="store_true", help="also compare the tracked quantizer and HID packet fixtures")
     args = parser.parse_args()
     check(args.engine)

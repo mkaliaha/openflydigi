@@ -99,9 +99,14 @@ func TestFlydigiProfileReference(t *testing.T) {
 		Frames  []struct {
 			Seq                          uint64
 			Samples, Output, Left, Right Hop
-			Bins                         [len(Spectrum{})][2]float64
-			OccupancyGain, Boost         float64
-			Onset                        bool
+			Motor                        struct {
+				SourceSeq        uint64
+				Valid            bool
+				Samples, Limited [][2]float32
+			}
+			Bins                 [len(Spectrum{})][2]float64
+			OccupancyGain, Boost float64
+			Onset                bool
 		}
 	}
 	f, err := os.Open(path)
@@ -116,10 +121,18 @@ func TestFlydigiProfileReference(t *testing.T) {
 		t.Fatal("no reference frames")
 	}
 	s, stft := mustHPSS(t, ref.Config), NewSTFT()
-	grip, err := NewStereoGrip(GripProfile{HPSS: ref.Config, Mapper: ref.Mapper})
+	profile := GripProfile{HPSS: ref.Config, Mapper: ref.Mapper}
+	grip, err := NewStereoGrip(profile)
 	if err != nil {
 		t.Fatal(err)
 	}
+	motorGrip, err := NewStereoGrip(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var limiter DefaultGripLimiter
+	var worstMotor, worstLimited float64
+	motorCount := 0
 	worstBin, worstPCM, worstCarrier, peakCarrier := 0.0, 0.0, 0.0, 0.0
 	onsets := 0
 	var bins Spectrum
@@ -151,7 +164,8 @@ func TestFlydigiProfileReference(t *testing.T) {
 			worstPCM = max(worstPCM, d)
 		}
 		var carriers [2]Hop
-		grip.Process(frame.Seq, &[2]Hop{frame.Samples, frame.Samples}, &carriers)
+		input := [2]Hop{frame.Samples, frame.Samples}
+		grip.Process(frame.Seq, &input, &carriers)
 		left, right := &carriers[0], &carriers[1]
 		for i := range left {
 			d := max(math.Abs(left[i]-frame.Left[i]), math.Abs(right[i]-frame.Right[i]))
@@ -161,6 +175,18 @@ func TestFlydigiProfileReference(t *testing.T) {
 			worstCarrier = max(worstCarrier, d)
 			peakCarrier = max(peakCarrier, math.Abs(frame.Left[i]), math.Abs(frame.Right[i]))
 		}
+		motor := motorGrip.ProcessMotor(frame.Seq, &input)
+		if motor.Count != len(frame.Motor.Samples) || motor.SourceSeq != frame.Motor.SourceSeq || motor.Valid != frame.Motor.Valid {
+			t.Fatalf("%s hop %d: motor (count, seq, valid) = (%d, %d, %v), want (%d, %d, %v)", ref.Profile, frame.Seq, motor.Count, motor.SourceSeq, motor.Valid, len(frame.Motor.Samples), frame.Motor.SourceSeq, frame.Motor.Valid)
+		}
+		frames := motor.Samples[:motor.Count]
+		worstMotor = max(worstMotor, compareMotorFrames(t, ref.Profile, frame.Seq, "raw", frames, frame.Motor.Samples))
+		if !motor.Valid {
+			limiter.Reset()
+		}
+		limiter.Apply(frames)
+		worstLimited = max(worstLimited, compareMotorFrames(t, ref.Profile, frame.Seq, "limited", frames, frame.Motor.Limited))
+		motorCount += motor.Count
 	}
 	if peakCarrier < 0.2 {
 		t.Fatalf("weak carrier fixture: peak %g", peakCarrier)
@@ -169,6 +195,23 @@ func TestFlydigiProfileReference(t *testing.T) {
 		t.Fatal("reference never exercised onset enhancement")
 	}
 	t.Logf("%s: %d hops, %d onsets, max bin error %.6g, max PCM error %.6g, max carrier error %.6g (peak %.3g)", ref.Profile, len(ref.Frames), onsets, worstBin, worstPCM, worstCarrier, peakCarrier)
+	t.Logf("%d stereo motor frames, max 1 kHz sample error %.6g raw, %.6g limited", motorCount, worstMotor, worstLimited)
+}
+
+func compareMotorFrames(t *testing.T, profile string, seq uint64, stage string, got []GripMotorFrame, want [][2]float32) float64 {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("%s hop %d: %s frame count %d, want %d", profile, seq, stage, len(got), len(want))
+	}
+	var worst float64
+	for i, f := range got {
+		d := max(math.Abs(float64(f.Left)-float64(want[i][0])), math.Abs(float64(f.Right)-float64(want[i][1])))
+		if !(d <= 3e-5) {
+			t.Fatalf("%s hop %d %s frame %d: got %v want %v", profile, seq, stage, i, f, want[i])
+		}
+		worst = max(worst, d)
+	}
+	return worst
 }
 
 func BenchmarkStereoHPSS(b *testing.B) {
