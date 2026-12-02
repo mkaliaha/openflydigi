@@ -43,11 +43,25 @@ to motor frequencies.
 
 ## Automatic daemon
 
-Run the detector with:
+`tools/flydigid` supervises one foreground process per selected engine.
+The Apex 5 engine owns its game list, preferences, process scanner, trigger
+bindings and per-game helpers. It is the only engine currently registered.
 
 ```bash
-tools/flydigid [--interval SECONDS] [--reassert SECONDS] [--device SELECTOR]
+tools/flydigid [--engine apex5] [--interval SECONDS] [--reassert SECONDS] [--device SELECTOR]
 ```
+
+To plug in another engine, add a named `Engine` to the registry. Its command
+factory returns the argument vector for its executable, which starts in the
+runtime root. Each engine loads its own catalog and configuration, chooses its
+devices, and releases its helpers and devices on SIGTERM. Helpers stay in the
+engine's process group. [Engine registry](../flydigi/auto_engines.py)
+
+The supervisor retries an exited engine independently after five seconds.
+On shutdown it signals all engines and allows up to 15 seconds for cleanup.
+
+All registered engines start by default. Repeat `--engine` to select a subset.
+The following options belong to the Apex 5 engine.
 
 | Option | Default | Meaning |
 |---|---:|---|

@@ -13,20 +13,19 @@ in the loop once written -- so two pads in a local co-op game both get adaptive
 triggers and neither has to be chosen. A driver rewriting trigger effects at
 20 Hz, or a relay presenting one DualSense, has to pick.
 
-`tools/flydigid` is a script rather than a module, so it is loaded by path. The
-bus is the mock one: this is the case that cannot be run on a desk with one pad.
+The Apex 5 adaptive-trigger engine runs against the mock bus.
 
     python3 tests/test_daemon.py
 """
-import importlib.machinery
-import importlib.util
 import json
 import os
 import sys
 import tempfile
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from flydigi import auto_apex5 as engine
 from flydigi import games, identity, mock, prefs, registry   # noqa: E402
 
 PASSED = []
@@ -54,18 +53,6 @@ def check(name, condition, detail=""):
         print(f"  FAIL {name} {detail}")
 
 
-def load_daemon():
-    loader = importlib.machinery.SourceFileLoader(
-        "flydigid", os.path.join(os.path.dirname(os.path.dirname(
-            os.path.abspath(__file__))), "tools", "flydigid"))
-    module = importlib.util.module_from_spec(
-        importlib.util.spec_from_loader("flydigid", loader))
-    loader.exec_module(module)
-    # Its log goes to stdout, which would bury the test's own output.
-    module.log = lambda _message: None
-    return module
-
-
 def vibration_game():
     for game in games.load():
         if game.get("isVibration"):
@@ -80,7 +67,8 @@ def main():
     os.environ[mock.ENV] = path
     mock.reset()
     try:
-        run()
+        with patch.object(engine, "log"):
+            run()
     finally:
         os.environ.pop(mock.ENV, None)
         mock.reset()
@@ -90,13 +78,12 @@ def main():
 
 
 def run():
-    daemon = load_daemon()
     game = vibration_game()
 
-    check("the pad is present when any pad is", daemon.pad_present())
+    check("the pad is present when any pad is", engine.pad_present())
 
     # -- tier 1 fans out ---------------------------------------------------
-    check("the bind is applied", daemon.apply_for(game, "vibration"))
+    check("the bind is applied", engine.apply_for(game, "vibration"))
     pads = {registry.label(e): mock.instance(e["path"])
             for e in registry.list_pads(deep=True)}
     check("the first pad got it", pads["Desk"].live_binds != {},
@@ -117,7 +104,7 @@ def run():
     # what is actually in question -- that the second pad is not forgotten.
     for pad in pads.values():
         pad.live_effects.clear()
-    daemon.clear_triggers()
+    engine.clear_triggers()
     check("the first pad was told to clear",
           [mode for mode, _params in pads["Desk"].live_effects.values()] == [0, 0],
           str(pads["Desk"].live_effects))
@@ -131,21 +118,21 @@ def run():
     spec = mock.spec()
     spec["devices"][1]["present"] = False
     check("applying still succeeds with one pad asleep",
-          daemon.apply_for(game, "vibration"))
+          engine.apply_for(game, "vibration"))
     spec["devices"][1]["present"] = True
 
     spec["devices"][0]["present"] = False
     spec["devices"][1]["present"] = False
     check("and fails when no pad it drives is there",
-          not daemon.apply_for(game, "vibration"))
-    check("even though a Vader is attached", daemon.pad_present())
+          not engine.apply_for(game, "vibration"))
+    check("even though a Vader is attached", engine.pad_present())
     spec["devices"][0]["present"] = True
     spec["devices"][1]["present"] = True
 
     # -- reconnects are per pad, even if another stays attached ------------
     bound = set()
     check("initial refresh records acknowledged pad identities",
-          daemon.refresh_bindings(game, bound), str(bound))
+          engine.refresh_bindings(game, bound), str(bound))
     desk_id = "mac:02:00:00:01"
     couch_id = "uid:" + pads["Couch"].uid
     check("the zero-MAC pad is recorded by UID alongside the MAC of the other pad",
@@ -153,36 +140,36 @@ def run():
           str(bound))
 
     spec["devices"][1]["present"] = False
-    daemon.refresh_bindings(game, bound)
+    engine.refresh_bindings(game, bound)
     check("only the disconnected pad is forgotten", bound == {desk_id},
           str(bound))
     pads["Couch"].live_binds.clear()
 
     calls = []
-    real_apply_game = daemon.effects.apply_game
+    real_apply_game = engine.effects.apply_game
 
     def recording_apply(ctrl, selected_game):
         calls.append(ctrl.path)
         return real_apply_game(ctrl, selected_game)
 
-    daemon.effects.apply_game = recording_apply
+    engine.effects.apply_game = recording_apply
     try:
         spec["devices"][1]["present"] = True
-        daemon.refresh_bindings(game, bound)
-        daemon.refresh_bindings(game, bound)
+        engine.refresh_bindings(game, bound)
+        engine.refresh_bindings(game, bound)
     finally:
-        daemon.effects.apply_game = real_apply_game
+        engine.effects.apply_game = real_apply_game
     check("the reconnected pad is rebound", pads["Couch"].live_binds != {},
           str(pads["Couch"].live_binds))
     check("only the reconnected pad is bound and the next poll does not rebind it",
           calls == [pads["Couch"].path], str(calls))
 
     calls.clear()
-    daemon.effects.apply_game = recording_apply
+    engine.effects.apply_game = recording_apply
     try:
-        daemon.refresh_bindings(game, bound, reassert=True)
+        engine.refresh_bindings(game, bound, reassert=True)
     finally:
-        daemon.effects.apply_game = real_apply_game
+        engine.effects.apply_game = real_apply_game
     check("reassert still rewrites every attached compatible pad",
           set(calls) == {pads["Desk"].path, pads["Couch"].path}, str(calls))
 
@@ -198,43 +185,43 @@ def run():
                 return [("left", True), ("right", False)]
         return real_apply_game(ctrl, selected_game)
 
-    daemon.effects.apply_game = one_no_ack
+    engine.effects.apply_game = one_no_ack
     try:
-        daemon.refresh_bindings(game, bound)
+        engine.refresh_bindings(game, bound)
         check("a partially acknowledged pad is not marked bound",
               couch_id not in bound, str(bound))
         check("another pad can remain bound", desk_id in bound, str(bound))
-        daemon.refresh_bindings(game, bound)
+        engine.refresh_bindings(game, bound)
     finally:
-        daemon.effects.apply_game = real_apply_game
+        engine.effects.apply_game = real_apply_game
     check("the no-ACK pad is retried on the next poll", attempts == 2,
           f"attempts={attempts}")
     check("the retry records it after complete ACKs", couch_id in bound,
           str(bound))
 
     check("a skipped side is allowed when another side ACKs",
-          daemon._binding_succeeded([("left", True), ("right", None)]))
+          engine._binding_succeeded([("left", True), ("right", None)]))
     check("at least one side must be attempted",
-          not daemon._binding_succeeded([("left", None), ("right", None)]))
+          not engine._binding_succeeded([("left", None), ("right", None)]))
 
-    daemon.effects.apply_game = lambda _ctrl, _game: [
+    engine.effects.apply_game = lambda _ctrl, _game: [
         ("left", False), ("right", None)]
     try:
         check("apply_for remains boolean and false without a complete ACK",
-              daemon.apply_for(game, "vibration") is False)
+              engine.apply_for(game, "vibration") is False)
     finally:
-        daemon.effects.apply_game = real_apply_game
+        engine.effects.apply_game = real_apply_game
 
     # -- every other tier acts on one pad ----------------------------------
-    argv = daemon.driver_argv(game, "telemetry", "uid:abc123")
+    argv = engine.driver_argv(game, "telemetry", "uid:abc123")
     check("a driver is told which pad", "--device" in argv, str(argv))
     check("and which one", argv[argv.index("--device") + 1] == "uid:abc123",
           str(argv))
     check("a driver with no choice made is not told one",
-          "--device" not in daemon.driver_argv(game, "telemetry", None),
-          str(daemon.driver_argv(game, "telemetry", None)))
+          "--device" not in engine.driver_argv(game, "telemetry", None),
+          str(engine.driver_argv(game, "telemetry", None)))
     check("the vibration route starts no driver",
-          daemon.driver_argv(game, "vibration", "uid:abc123") is None)
+          engine.driver_argv(game, "vibration", "uid:abc123") is None)
 
     # -- supporting a pad is not the same as it having the hardware --------
     #
@@ -258,7 +245,7 @@ def run():
         check("but not for a bind its triggers cannot take",
               not any(e["code"] == "f5" for e in
                       registry.drivable_pads(capability="adaptive_triggers")))
-        daemon.apply_for(game, "vibration")
+        engine.apply_for(game, "vibration")
         check("so the bind still reaches the Apex 5",
               pads["Desk"].live_binds != {}, str(pads["Desk"].live_binds))
         check("and still does not reach the Vader",
@@ -272,28 +259,28 @@ def run():
     # poll, every poll, because nothing recorded the death. Both halves are
     # asserted here: that it does try again, and that it stops.
     deaths = {}
-    spent, again = daemon.spend_restart(deaths, "g", game, ran_for=0.0)
+    spent, again = engine.spend_restart(deaths, "g", game, ran_for=0.0)
     check("a driver that dies at once is started again", again and spent == 1)
-    check("and is not refused yet", not daemon.refused(deaths, "g"))
+    check("and is not refused yet", not engine.refused(deaths, "g"))
 
-    for _ in range(daemon.DRIVER_RESTARTS - 1):
-        _spent, again = daemon.spend_restart(deaths, "g", game, ran_for=0.0)
+    for _ in range(engine.DRIVER_RESTARTS - 1):
+        _spent, again = engine.spend_restart(deaths, "g", game, ran_for=0.0)
     check("the whole budget is spendable", again)
-    spent, again = daemon.spend_restart(deaths, "g", game, ran_for=0.0)
+    spent, again = engine.spend_restart(deaths, "g", game, ran_for=0.0)
     check("the one past it is not", not again, f"spent={spent}")
-    check("and the game is refused thereafter", daemon.refused(deaths, "g"))
+    check("and the game is refused thereafter", engine.refused(deaths, "g"))
 
     # The pad sleeping mid-game looks exactly like a driver dying, and it comes
     # back by itself -- so a driver that had been running is not spending the
     # same budget as a config that cannot work.
-    spent, again = daemon.spend_restart(
-        deaths, "g", game, ran_for=daemon.DRIVER_SETTLED_SECONDS)
+    spent, again = engine.spend_restart(
+        deaths, "g", game, ran_for=engine.DRIVER_SETTLED_SECONDS)
     check("a driver that settled first is forgiven", again and spent == 1,
           f"spent={spent}")
-    check("and is startable again", not daemon.refused(deaths, "g"))
+    check("and is startable again", not engine.refused(deaths, "g"))
 
     check("a game nobody has lost a driver for is never refused",
-          not daemon.refused({}, "unheard-of"))
+          not engine.refused({}, "unheard-of"))
 
     # -- and the choice comes from the file the app writes ------------------
     settings = prefs.Prefs(os.path.join(tempfile.mkdtemp(), "games.json"))

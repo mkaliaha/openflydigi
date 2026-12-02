@@ -69,8 +69,9 @@ The current desktop runs from a checkout, either on the host or inside Distrobox
 
 ## Setup
 
-Game auto mode is currently available on Apex 5. Apex 6 auto mode is deferred until
-the audio engine is implemented.
+Game auto mode currently ships the Apex 5 adaptive-trigger engine. The daemon
+can supervise independent engines, each with its own game list and configuration.
+The Apex 6 xHaptics engine is pending. [Auto-mode engine interface](docs/findings-games.md#automatic-daemon)
 
 Run commands from the repository root.
 

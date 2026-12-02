@@ -146,10 +146,6 @@ UNGATED_BY_DESIGN = {
     # oversight -- callers take the permission half.
     "flydigi/registry.py":
         "selection is not permission, by design",
-    # Opens pads only from `registry.drivable_pads()`, which already filters on
-    # identity.SUPPORTED, so the gate is upstream of every handle it holds.
-    "tools/flydigid":
-        "every pad it opens came from drivable_pads()",
 }
 
 OPENS_A_PAD = ("registry.open_pad(", "device.Controller(", " Controller()",

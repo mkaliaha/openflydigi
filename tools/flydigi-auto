@@ -4,7 +4,7 @@
 #
 # SPDX-License-Identifier: MIT
 
-"""Per-game auto mode: which games the daemon acts on by itself.
+"""Manage the Apex 5 adaptive-trigger engine's per-game settings.
 
     tools/flydigi-auto list                    # every game and its state
     tools/flydigi-auto list --on               # only the ones that will act
@@ -13,8 +13,7 @@
     tools/flydigi-auto reset "Cyberpunk"       # back to the route default
     tools/flydigi-auto route "Fallout 4" vibration   # multi-route games only
 
-The daemon re-reads the file each poll, so a change here takes effect within a
-second -- no restart.
+The Apex 5 engine re-reads the file on each poll.
 
 DualSense mode is not here. It is one switch per controller rather than a
 per-game route: `sudo tools/flydigi-ds5-usbip --haptics --motors`, or the app's
