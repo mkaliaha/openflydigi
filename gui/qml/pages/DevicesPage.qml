@@ -83,6 +83,7 @@ Kirigami.ScrollablePage {
                 required property string model
                 required property string uid
                 required property string error
+                readonly property bool selected: index === App.devices.currentIndex
 
                 Layout.fillWidth: true
                 showClickFeedback: true
@@ -116,14 +117,6 @@ Kirigami.ScrollablePage {
                             Kirigami.Chip {
                                 visible: card.mock
                                 text: "mock"
-                                checkable: false
-                                closable: false
-                            }
-
-                            Kirigami.Chip {
-                                objectName: "selectedChip"
-                                visible: card.index === App.devices.currentIndex
-                                text: "showing"
                                 checkable: false
                                 closable: false
                             }
@@ -173,10 +166,14 @@ Kirigami.ScrollablePage {
                         }
                     }
 
+                    Controls.Label {
+                        visible: card.selected
+                        text: "Selected"
+                    }
+
                     Controls.Button {
-                        text: card.index === App.devices.currentIndex
-                              ? "Showing" : "Show"
-                        enabled: card.index !== App.devices.currentIndex
+                        visible: !card.selected
+                        text: "Select"
                         onClicked: App.devices.select(card.index)
                     }
                 }
