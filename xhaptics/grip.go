@@ -8,14 +8,14 @@ const (
 	audioFramesPerMotorFrame = SampleRate / MotorSampleRate
 )
 
-// GripMotorFrame holds unquantized left and right HPSS carrier samples at 1 kHz.
+// GripMotorFrame holds one pair of unquantized grip samples at 1 kHz.
 type GripMotorFrame struct {
 	Left, Right float32
 }
 
-// GripMotorBlock contains Samples[:Count] from one reconstructed hop. SourceSeq
-// identifies that hop when Valid is true. Startup and gaps return a silent
-// block with Valid false and advance the sample clock.
+// GripMotorBlock contains Samples[:Count] and the source's sequence and
+// validity metadata. ProcessMotor marks startup and gaps invalid. On the
+// mixed path, MixGripSources marks any nonempty output valid.
 type GripMotorBlock struct {
 	SourceSeq uint64
 	Valid     bool

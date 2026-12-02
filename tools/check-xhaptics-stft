@@ -22,7 +22,8 @@ import pefile
 from unicorn import Uc, UC_ARCH_X86, UC_MODE_64, UC_HOOK_CODE
 from unicorn.x86_const import (UC_X86_REG_RAX, UC_X86_REG_RCX, UC_X86_REG_RDX,
                                UC_X86_REG_R8, UC_X86_REG_R9, UC_X86_REG_XMM0,
-                               UC_X86_REG_XMM2, UC_X86_REG_RIP, UC_X86_REG_RSP)
+                               UC_X86_REG_XMM1, UC_X86_REG_XMM2, UC_X86_REG_XMM3,
+                               UC_X86_REG_RIP, UC_X86_REG_RSP)
 
 ENGINE_HASH = "f98397ae3fdef32925335c64b5d6b446b9e67c498502f8b3233a4a77498ffb26"
 HOP, BINS = 512, 513
@@ -274,6 +275,108 @@ def check_profiles(engine):
                            cwd=module, env=dict(os.environ, XHAPTICS_PROFILE_REFERENCE=str(fixture)), check=True)
 
 
+def check_routing(engine):
+    """Compare the two-source mixer and the full post-Composer output routine."""
+    ref = Reference(engine)
+    state, config, controls, output = 0x220000, 0x220200, 0x220300, 0x220400
+    hpss, fusion, mixer, trigger, left, right = range(0x221000, 0x221600, 0x100)
+    block_format = struct.Struct("<Q?3x11fQ")
+
+    def pack_block(seq, valid, samples):
+        return block_format.pack(seq, valid, *samples, *([0.0] * (11-len(samples))), len(samples))
+
+    profiles = engine.parent / "config/x-haptics/game_profiles"
+    default = json.loads((profiles / "default.json").read_bytes())
+    enhance = json.loads((profiles / "enhance.json").read_bytes())
+    cases = []
+    for name, profile, mask, overrides, hops in (
+        ("default", default, 15, {}, 30), ("enhance", enhance, 15, {}, 30),
+        ("left trigger and right grip", default, 9, {"triggerMixCurve": 2.5}, 30),
+        ("right trigger and left grip", default, 6, {"triggerMixCurve": 0.5}, 30),
+        ("grips only", default, 12, {}, 30), ("triggers only", default, 3, {}, 30),
+        ("idle fade and Fusion release", default, 15, {"gripActiveHoldSec": 5, "fusionReleaseMs": 16}, 96),
+        ("full duck", enhance, 15, {"triggerDuckGripPct": 100}, 30),
+    ):
+        runtime = dict(profile["runtime"], **overrides)
+        mix = profile["grip"]["mix"]
+        hg, fg = mix["grip"]["gain"], mix["fusion"]["gain"]
+        ref.vm.mem_write(mixer+0x60, struct.pack("<ff", fg, hg))
+        params = bytearray(0x78)
+        struct.pack_into("<4?", params, 8, *(bool(mask & (1 << i)) for i in range(4)))
+        struct.pack_into("<6f", params, 0x10, runtime["triggerMixStartPct"], runtime["triggerMixFullPct"],
+                         runtime["triggerMixCurve"], 100-runtime["triggerDuckGripPct"],
+                         runtime["gripActiveHoldSec"], runtime["fusionReleaseMs"])
+        # Default grip shaping on both grip channels. A unity trigger shaper
+        # leaves the bounded test waveform unchanged, isolating its pressure ramp.
+        neutral = struct.pack("<I9f", 0, 0, 0.9, 1, 0, 0, 1, 1, 40, 1.25)
+        params[0x28:0x50] = params[0x50:0x78] = neutral
+        ref.vm.mem_write(config, bytes(params))
+        ref.vm.mem_write(state, bytes(0x200))
+        if not ref.call(0x1d2170, state, config) & 255:
+            raise RuntimeError("native routing configuration failed")
+        ref.call(0x1d2940, state)
+        rows = []
+        for i in range(hops):
+            reset = i == 19 and hops == 30
+            if reset:
+                ref.call(0x1d2940, state)
+            n = (10, 11, 11)[i % 3]
+            hn, fn = (0 if i%7 == 0 else n), (0 if i%5 == 0 else 21-n)
+            # Use binary-exact signed samples and separate signals for each grip.
+            hs = [[((7*i+3*j)%23-11)/4, ((5*i-j)%17-8)/4] for j in range(hn)]
+            fs = [[((5*i-j)%19-9)/4, ((3*i+2*j)%29-14)/4] for j in range(fn)]
+            ts = [((3*i+5*j)%13-6)/8 for j in range(n)]
+            valid = i%17 != 4
+            ref.vm.mem_write(trigger, pack_block(i, valid, ts))
+            hseq, fseq = i+100, i+200
+            hvalid, fvalid = i%3 != 0, i%4 != 0
+            mixed = []
+            for side, dest in enumerate((left, right)):
+                ref.vm.mem_write(hpss, pack_block(hseq, hvalid, [p[side] for p in hs]))
+                ref.vm.mem_write(fusion, pack_block(fseq, fvalid, [p[side] for p in fs]))
+                ref.call(0x1cf260, mixer, dest, hpss, fusion)
+                header, enabled, *data, count = block_format.unpack(ref.vm.mem_read(dest, 64))
+                mixed.append(data[:count])
+            pressure = (0, 25, 26, 38, 51, 255, 0)
+            lt, rt = pressure[i%7], pressure[(i//3)%7]
+            now = 10000+i*11
+            last = (now if i < 2 else 1) if hops == 96 else (0, now, now+1, 1, now-1)[i%5]
+            available = i%9 != 6
+            active = (i in (2, 8, 92)) if hops == 96 else i%13 in (0, 1)
+            pad = bytearray(0x38)
+            struct.pack_into("<?", pad, 1, available)
+            struct.pack_into("<BB", pad, 8, lt, rt)
+            struct.pack_into("<QQ", pad, 0x10, now, last)
+            ref.vm.mem_write(controls, bytes(pad))
+            ref.vm.mem_write(ref.stack+0x28, struct.pack("<3Q", right, controls, active))
+            ref.call(0x1d24f0, state, output, trigger, left)
+            buf = ref.vm.mem_read(output, 0x120)
+            actual_count, = struct.unpack_from("<Q", buf, 0x118)
+            ticks = [struct.unpack_from("<fffB", buf, 0x18+24*j) for j in range(actual_count)]
+            rows.append(dict(hpss=hs, hpssSeq=hseq, hpssValid=hvalid, fusion=fs, fusionSeq=fseq, fusionValid=fvalid,
+                             trigger=ts, valid=valid, reset=reset,
+                             controls=dict(inputAvailable=available, leftPressure=lt, rightPressure=rt,
+                                           nowMs=now, lastActivityMs=last, fusionActive=active),
+                             mixed=list(zip(*mixed)), mixSeq=header, mixValid=enabled,
+                             routed=[dict(trigger=t, grips=dict(left=l, right=r), enabled=m) for t, l, r, m in ticks]))
+        curve = []
+        for pressure_byte in range(256):
+            for reg, key in ((UC_X86_REG_XMM1, "triggerMixStartPct"), (UC_X86_REG_XMM2, "triggerMixFullPct"),
+                             (UC_X86_REG_XMM3, "triggerMixCurve")):
+                ref.vm.reg_write(reg, int.from_bytes(struct.pack("<f", runtime[key]), "little"))
+            ref.call(0x1d23c0, pressure_byte)
+            bits = ref.vm.reg_read(UC_X86_REG_XMM0) & 0xffffffff
+            curve.append(struct.unpack("<f", struct.pack("<I", bits))[0])
+        cases.append(dict(name=name, config=runtime, channels=mask, hpssGain=hg, fusionGain=fg, curve=curve, rows=rows))
+
+    module = Path(__file__).resolve().parents[1] / "xhaptics"
+    with tempfile.TemporaryDirectory() as tmp:
+        fixture = Path(tmp) / "routing.json"
+        fixture.write_text(json.dumps(cases, allow_nan=False))
+        subprocess.run(["go", "test", "-count=1", "-v", "-run", "^TestFlydigiRoutingReference$"],
+                       cwd=module, env=dict(os.environ, XHAPTICS_ROUTING_REFERENCE=str(fixture)), check=True)
+
+
 def check_packets(engine):
     fixtures_path = Path(__file__).resolve().parents[1] / "tests/fixtures/apex6-encoder.json"
     fixtures = json.loads(fixtures_path.read_bytes())
@@ -338,10 +441,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("engine", type=Path)
     parser.add_argument("--profiles", action="store_true", help="compare separation, carriers and 1 kHz grip samples for every HPSS preset")
+    parser.add_argument("--routing", action="store_true", help="compare grip mixing, pressure, activity and motor routing")
     parser.add_argument("--packets", action="store_true", help="also compare the tracked quantizer and HID packet fixtures")
     args = parser.parse_args()
     check(args.engine)
     if args.profiles:
         check_profiles(args.engine)
+    if args.routing:
+        check_routing(args.engine)
     if args.packets:
         check_packets(args.engine)

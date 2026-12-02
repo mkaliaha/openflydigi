@@ -7,10 +7,51 @@ import (
 	"bytes"
 	"encoding/binary"
 	"math"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/mkaliaha/openflydigi/xhaptics"
 )
+
+func TestPressurePreviewLoadsGameRuntime(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "game.json")
+	// Shipped debug presets can contain trailing commas. A quoted comma and
+	// brace in a description must survive normalization.
+	const profile = `{"description":"escaped \" pressure,}", "runtime":{
+		"triggerMixStartPct":10, "triggerMixFullPct":20, "triggerMixCurve":1,
+		"triggerDuckGripPct":60, "gripActiveHoldSec":900, "fusionReleaseMs":100,
+	},}`
+	clean := trimProfileCommas([]byte(profile))
+	if !bytes.Contains(clean, []byte(`pressure,}`)) {
+		t.Fatal("quoted description changed")
+	}
+	if err := os.WriteFile(path, []byte(profile), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		r    int
+		gain float32
+	}{{25, 1}, {26, 0.4}, {255, 0.4}} {
+		p, err := loadPressurePreview(path, 0, step.r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.input.NowMs, p.input.LastActivityMs = 1, 1
+		got := p.router.Route(0, xhaptics.GripMotorFrame{Left: 1}, p.input)
+		if math.Abs(float64(got.Grips.Left-step.gain)) > 1e-6 {
+			t.Errorf("pressure %d: gain %g, want %g", step.r, got.Grips.Left, step.gain)
+		}
+	}
+	for _, invalid := range []int{-1, 256} {
+		if _, err := loadPressurePreview(path, invalid, 0); err == nil {
+			t.Fatalf("accepted left pressure %d", invalid)
+		}
+	}
+	if _, err := loadPressurePreview("", 0, 1); err == nil {
+		t.Fatal("accepted pressure without routing settings")
+	}
+}
 
 func TestRenderFiniteClip(t *testing.T) {
 	band := xhaptics.MapperBand{LowHz: 500, HighHz: 3000, CarrierHz: 80, ThresholdDb: -60, AttackMs: 1, ReleaseMs: 10}
@@ -37,7 +78,7 @@ func TestRenderFiniteClip(t *testing.T) {
 			binary.LittleEndian.PutUint16(pcm[4*i:], uint16(v))
 		}
 		var out bytes.Buffer
-		if err := render(grip, bytes.NewReader(pcm), &out); err != nil {
+		if err := render(grip, bytes.NewReader(pcm), &out, nil); err != nil {
 			t.Fatal(err)
 		}
 		wantFrames := 0
@@ -62,7 +103,7 @@ func TestRenderFiniteClip(t *testing.T) {
 	}
 	for trailingBytes := 1; trailingBytes <= 3; trailingBytes++ {
 		grip.Reset()
-		if err := render(grip, bytes.NewReader(make([]byte, 2048+trailingBytes)), new(bytes.Buffer)); err == nil {
+		if err := render(grip, bytes.NewReader(make([]byte, 2048+trailingBytes)), new(bytes.Buffer), nil); err == nil {
 			t.Errorf("accepted %d trailing PCM bytes", trailingBytes)
 		}
 	}

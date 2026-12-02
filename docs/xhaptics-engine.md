@@ -4,7 +4,8 @@ Flydigi's web Space Station offered **5.0.2.12** to a client reporting
 **5.0.1.4** on December 2, 2026. The release is dated November 26. The Linux
 prototype converts 48 kHz stereo recordings into 1 kHz left and right grip
 samples. It reproduces spectral analysis, transient separation, reconstruction,
-three-band carrier synthesis, motor timing and the default grip limiter.
+three-band carrier synthesis, motor timing, the default grip limiter and
+trigger-pressure routing. The Go mixer also accepts motor-rate Fusion input.
 Live capture and controller output are pending. [Web Space Station](https://space_station.flydigi.com/) · [Official installer](https://tencent-api.cdn.flydigi.com/app/Flydigi-Engine-5.0.2.12-x64-setup.exe)
 
 ## Release evidence
@@ -55,8 +56,9 @@ separation before mapping sound to motor carriers.
 | Reconstruction | `1d7f70` | Rebuilds the conjugate half, runs the inverse FFT, applies the window and divides the overlap sum by the accumulated squared-window weights. The first result after reset is silent. Subsequent results reconstruct the preceding hop with an identity mask. |
 | Grip mapper | `1d60b0`, `1d6e20` | Initializes at 48 kHz and takes 512 reconstructed samples at a time. The bundled balanced grip profile maps 1–3, 3–6 and 6–12 kHz to 60, 90 and 170 Hz carriers with a 180° right phase offset. |
 | Grip rate conversion | `1cf180`, `1cf250` | The stereo HPSS path calls the reducer for each grip at `1d0a4f` and `1d0a94`. Mode 1 takes the final sample in each group of 48. Mode 0 retains the signed sample with the largest absolute value, keeping the first on a tie. Reset clears the partial group and preserves the mode. |
-| Motor-rate mixing | `1cf260` | Sums weighted sources at 1 kHz. The longer input determines the output length and a missing source sample contributes zero. The game profile determines the gains. |
+| Motor-rate mixing | `1cf260`, called at `1d0cd3` and `1d0d1f` | Adds the grip and Fusion samples with their respective linear gains. The longer input sets the output length. Missing samples contribute zero, either input can exceed full scale, and the result carries the Fusion sequence. Any nonempty output is marked valid. |
 | Composer grip limiter | `1d24f0`, `1eb2c0` | Shapes trigger, left grip and right grip independently after mixing and before trigger-pressure ducking. The default grip settings disable the soft knee and retain RMS limiting and a hard ceiling. |
+| Pressure and output routing | `1d23c0`, `1d1dd0`, `1d24f0` | Converts trigger travel to gain, samples the controls every eight valid motor ticks and assigns one enable bit per motor. Valid trigger blocks set the output duration. Their clock continues across 10- and 11-frame audio blocks. |
 | Output clocks | `103a3d`, `103ab8` | Diagnostics specify 125 packets/s and 1,000 algorithm samples/s. The PCM hop is 10⅔ ms and the packet period is 8 ms. |
 | Private HID frame | `28ac80`, `2942f0`, `293d80` | Selects eight samples from each input, emits trigger, left grip and right grip in that order, uses 128 for disabled columns, then frames command `0x57`. |
 
@@ -65,10 +67,32 @@ has its own carrier bank, native-rumble window, handover and mix gains. The
 fixed Composer stage shapes the mixed signal before grip ducking by trigger
 pressure. The packaged Composer default enables trigger shaping with 8 dB
 drive and a 0.8 ceiling. The voice detector has per-path attenuation and hold
-settings. Numeric comparisons feed the offline HPSS grip output to the
-default grip limiter at unity gain. The packet builder has separate fixtures.
-Game-specific source gains, Fusion, trigger routing and pressure ducking still
-need numerical comparisons before these stages can be connected end to end.
+settings. Numeric comparisons cover the HPSS grip output and the routing of
+already-generated HPSS and Fusion samples. The Fusion carrier generator and
+its handover from native rumble still need a reference comparison. The packet
+builder has separate fixtures.
+
+### Trigger pressure and grip activity
+
+The engine samples each enabled trigger's 0–255 pressure. It converts travel
+to a percentage, rescales it between `triggerMixStartPct` and
+`triggerMixFullPct`, clamps to 0–1 and raises the result to `triggerMixCurve`.
+The shared trigger waveform ramps from the previous gain to the larger of the
+two new gains over eight samples. Each trigger gets its own enable bit as soon
+as its gain exceeds zero.
+
+The grips use a fixed attenuation for the entire eight-tick group whenever
+either enabled trigger's gain is positive. For the bundled default profile,
+pressure 25 leaves both grip levels alone. Pressure 26 crosses the 10% start
+threshold and selects 80% of the current level. A full pull gives the same
+grip level. The bundled `enhance` profile retains 40% and `test` retains 60%.
+
+Recent controller activity sets the underlying grip gain to one. Once the
+activity hold expires, the gain drops by 0.01 per eight ticks. Active grip
+Fusion overrides this fade, with a release timer decremented in 8 ms steps.
+Trigger attenuation applies after this activity gain. The mixer and router
+can therefore be tested using synthetic source waveforms, timestamps and
+pressure snapshots. [Go mixer and router](../xhaptics/routing.go)
 
 ## Offline comparison and timing
 
@@ -139,6 +163,18 @@ produces 1,010 stereo motor frames, including 10 silent startup frames.
 It models the HPSS grip source at unity gain through the default limiter.
 [Renderer](../xhaptics/cmd/xhaptics-render/main.go)
 
+To preview a held right trigger, supply the game's runtime settings and a
+pressure from 0 to 255. This example keeps the controller active, enables
+both grip and trigger pairs, and uses the same unity-gain HPSS signal. Use
+`-lt` for left trigger pressure.
+
+```sh
+policy="$research/unpacked/{app}/config/x-haptics/game_profiles/default.json"
+ffmpeg -v error -i game.wav -ac 2 -ar 48000 -f s16le - |
+  go -C xhaptics run ./cmd/xhaptics-render -profile "$preset" \
+    -routing-profile "$policy" -rt 26 > grips-held.f32le
+```
+
 ### Reproduce the comparisons
 
 The first command runs standalone tests and stereo benchmarks. The second
@@ -147,7 +183,7 @@ also requires the extracted engine and its presets, plus Python with
 
 ```sh
 go -C xhaptics test -bench BenchmarkStereo -benchmem ./...
-PYTHONPATH=work/apex6-research/python-tools tools/check-xhaptics-stft --profiles --packets \
+PYTHONPATH=work/apex6-research/python-tools tools/check-xhaptics-stft --profiles --routing --packets \
   'work/xhaptics-5.0.2.12/unpacked/{app}/xHaptics Engine.exe'
 ```
 
@@ -175,6 +211,17 @@ and **0.00000680** after limiting (rounded up). All eight presets exercised
 the grip output path. Separate stereo tests cover independent signals, left-only,
 identical and opposite-polarity inputs.
 [Profile comparison](../xhaptics/hpss_test.go) · [Stereo routing and carrier frequency tests](../xhaptics/grip_test.go)
+
+The routing comparison exercises the native mixer and full output routine
+with 306 synthetic stereo block pairs, including empty and unequal inputs.
+It uses the default grip limiter and a unity trigger shaper to isolate the
+pressure ramp. All 3,053 routed ticks matched exactly on this build,
+including the trigger sample, both grip samples and all four channel bits.
+Cases cover independent triggers, non-linear pressure curves, full ducking,
+controller inactivity, Fusion release, invalid blocks and resets. A separate
+sweep of all 256 pressure values matched the native linear, square-root and
+power-2.5 curves within 0.0000001.
+[Routing comparison](../xhaptics/routing_test.go)
 
 On an Intel Core Ultra 9 185H with Go 1.27.4 on Linux/amd64, three runs of
 `BenchmarkStereoSTFT` averaged **30.4, 31.7 and 31.6 µs per stereo hop**,
@@ -207,10 +254,10 @@ Measure the mixer, live capture and voice inference as they come online.
    variable callback sizes. Keep locks, inference, HID access and logging off
    the real-time callback. Reset overlap, HPSS history and carrier phase on a
    source change or dropped audio. [PipeWire stream API](https://docs.pipewire.org/page_streams.html)
-2. **Game-specific effects.** The offline renderer produces independently
-   limited left and right grip samples. Compare the weighted HPSS and Fusion
-   mix and the grip attenuation at several trigger pressures with the engine.
-   Trigger routing, automatic gain and VAD also need their own fixtures.
+2. **Game-specific effects.** Trace the Fusion carrier bank and its handover
+   using time-aligned game audio and native-rumble inputs. Feed the resulting
+   motor blocks to the verified mixer, limiter and router. The default trigger
+   shaper, automatic gain and VAD also need dedicated fixtures.
 3. **Motor delivery.** Pass timestamped 1 kHz samples from the DSP worker to a
    single session owner. Buffer the renderer's 10/11/11-frame blocks across
    hop boundaries. Three input hops span 32 motor samples, exactly four

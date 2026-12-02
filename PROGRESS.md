@@ -211,7 +211,10 @@ The offline Go renderer converts stereo 48 kHz PCM to limited 1 kHz grip
 samples. Across all five grip and three trigger presets, 7,160 stereo frames
 matched the xHaptics 5.0.2.12 reference routines within 0.000007 after
 limiting. Block lengths and source sequence numbers matched across a gap in
-the audio. Game-specific mixing, trigger-pressure ducking, live capture and
+the audio. A separate comparison of 306 synthetic HPSS/Fusion block pairs
+and 3,053 routed ticks matched every mixed sample, output amplitude and
+channel enable. The renderer can preview either trigger held at a fixed
+pressure. Fusion waveform generation, source handover, live capture and
 controller delivery are pending. [Renderer and comparison commands](docs/xhaptics-engine.md#render-a-recording)
 
 ## Feature status
@@ -334,7 +337,7 @@ See [gui/README.md](gui/README.md) for distribution-specific Qt setup.
 |---|---|---|
 | P0 | Complete CLI v3.2 backup/restore | `flydigi-mapping backup` uses packed profile + macro-store data and remains compatible with legacy raw files |
 | P0 | Resolve selector gaps in Apex-specific tools | `flydigi-haptics` and `flydigi-run` find the first compatible Apex rather than failing when a Vader sorts first; probes either select explicitly or document their exact gate |
-| P1 | Extend experimental Apex 6 support | Complete the remaining configuration codecs, validate the ordinary Apex 6 on hardware, and verify game-specific grip mixing and trigger-pressure ducking before connecting the Go output to paced reports. |
+| P1 | Extend experimental Apex 6 support | Complete the remaining configuration codecs, validate the ordinary Apex 6 on hardware, and verify the Fusion waveform and handover from native rumble before connecting the Go output to paced reports. |
 | P1 | Validate Vader 5 on hardware | Identity, permissions, profile/settings I/O, macros, factory restore, lighting, motion, rumble, and reconnect paths have recorded results |
 | P1 | Generalize and validate Vader DualSense mode | Real evdev discovery, model-specific ignore ID, udev access, input, gyro, rumble, and haptic audio pass end to end |
 | P1 | Add the Vader trigger-motor page | Editor matches the stored block and has hardware verification, including live-rumble interaction |
