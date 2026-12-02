@@ -38,7 +38,10 @@ Virtual Keyboard. `gui/qml/components/StickSide.qml` draws response curves with
 replace it with a `Canvas`: that path paints a texture in JavaScript on the GUI
 thread and recompiles the plot on every slider step.
 
-The interface is QML on Kirigami, and no file under `gui/` imports `QtWidgets`.
+The window and pages use QML on Kirigami. The native system tray uses
+`QSystemTrayIcon` and `QMenu` from QtWidgets, so the entry point creates a
+`QApplication`. For a Plasma Flatpak, the tray needs the session bus permission
+`--talk-name=org.kde.StatusNotifierWatcher` alongside access to the host helper.
 `QQuickStyle.setStyle("org.kde.desktop")` must run before the first
 `QQuickWindow` exists, not merely before the window is shown, or Controls render
 in the default style. `tests/test_shell.py` and `tests/test_qml.py` set the same

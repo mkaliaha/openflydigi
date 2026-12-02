@@ -432,6 +432,9 @@ class App(QObject):
             self._session_request = True
             self.requestRelaySessions.emit()
 
+    def backgroundChangePending(self):
+        return self._setup.changingService or any(model.busy for model in self._dsmodels.values())
+
     @Slot(object, str)
     def _relay_sessions(self, sessions, error):
         self._session_request = False

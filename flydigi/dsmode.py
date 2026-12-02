@@ -369,10 +369,10 @@ def parse_status(line):
     return out
 
 
-def stop_pad(device, grace=STOP_GRACE):
-    """Signal only the current USB owner of this UUID. Pin the PID across the wait."""
+def stop_pad(device, grace=STOP_GRACE, *, include_hid=False):
+    """Signal the current relay owner of this UUID. Pin the PID across the wait."""
     session = ds5_session.current(device)
-    if not session.get("usb"):
+    if not (session.get("usb") or (include_hid and session.get("usb") is False)):
         return True
     pid = session["pid"]
     try:

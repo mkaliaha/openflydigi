@@ -47,9 +47,9 @@ def serve(directory):
     runpy.run_path(str(ROOT / "tools/openflydigi-host"), run_name="__main__")
 
 
-def claim(directory, selector):
+def claim(directory, selector, usb=True):
     ds5_session._directory = lambda: directory
-    with ds5_session.claim(selector, native=True, motors=True) as publish:
+    with ds5_session.claim(selector, native=usb, motors=usb, usb=usb) as publish:
         publish(dict(model="Apex 6 Pro", nickname="Desk"))
         print("ready", flush=True)
         time.sleep(60)
@@ -157,6 +157,18 @@ class HostHelperTests(unittest.TestCase):
         self.assertTrue(host_client.stop_relay(SECOND))
         self.assertEqual(host_client.sessions(), {})
 
+        hid = self.process(sys.executable, __file__, "claim-hid", self.directory, FIRST)
+        self.assertEqual(hid.stdout.readline(), "ready\n")
+        self.assertEqual(host_client.sessions(), {})
+        self.assertTrue(host_client.stop_relay(FIRST))
+        sessions = host_client.sessions(include_hid=True)
+        self.assertEqual(set(sessions), {FIRST})
+        self.assertFalse(sessions[FIRST]["usb"])
+        self.assertEqual(sessions[FIRST]["pad"]["nickname"], "Desk")
+        self.assertTrue(host_client.stop_relay(FIRST, include_hid=True))
+        hid.wait(timeout=1)
+        self.assertEqual(host_client.sessions(include_hid=True), {})
+
     def test_install_upgrade_and_remove(self):
         # The private bus really activates the installed host Python. Only
         # systemctl is stubbed so no operation can touch the desktop's units.
@@ -230,8 +242,8 @@ if __name__ == "__main__":
         serve(Path(sys.argv[2]))
     elif sys.argv[1:2] == ["install-cli"]:
         install_cli(Path(sys.argv[2]), sys.argv[3])
-    elif sys.argv[1:2] == ["claim"]:
-        claim(Path(sys.argv[2]), sys.argv[3])
+    elif sys.argv[1:2] in (["claim"], ["claim-hid"]):
+        claim(Path(sys.argv[2]), sys.argv[3], usb=sys.argv[1] == "claim")
     else:
         if "--distrobox" in sys.argv:
             index = sys.argv.index("--distrobox")

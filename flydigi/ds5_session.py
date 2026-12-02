@@ -101,11 +101,15 @@ def current(selector):
     return {}
 
 
-def usb_sessions():
+def active_sessions(*, include_hid=False):
     sessions = {}
     for file in _directory().glob("*"):
         selector = "uid:" + file.name
         record = current(selector)
-        if record.get("usb"):
+        if record.get("usb") or (include_hid and record.get("usb") is False):
             sessions[selector] = record
     return sessions
+
+
+def usb_sessions():
+    return active_sessions()

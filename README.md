@@ -118,11 +118,21 @@ time to restore its controller and release its USB port. Other controllers
 keep their sessions. Attaching a virtual USB device still uses the existing
 authentication prompt.
 
+In the desktop app, turn on **Setup → Desktop → Keep OpenFlydigi in the system
+tray** to hide the window when you close it. Click the icon to reopen it. The
+tray menu can stop game auto mode, stop DualSense emulation for one controller,
+or stop everything and quit. It covers both USB and legacy HID-only relays.
+If a stop fails, the window reopens with the details so you can retry. These
+actions preserve your game detection preference for the next login.
+
 The session bus name is `org.openflydigi.HostHelper` at
 `/org/openflydigi/HostHelper`. `GetInfo` on the interface of the same name
 returns the API version and the owner's update instructions. Version 1 uses
 `org.openflydigi.HostHelper1` for `GetGameDetection`, `SetGameDetection`,
-`SetStartAtLogin`, `ListRelays` and `StopRelay`.
+`SetStartAtLogin`, `ListRelays` and `StopRelay`. The tray uses the additional
+`ListEmulationSessions` and `StopEmulation` methods for both relay types.
+If the tray asks for a helper update, use **Setup → Host helper → Reinstall**
+for a source installation.
 
 ## Fetch game data
 

@@ -16,12 +16,14 @@ import os
 import sys
 
 from PySide6.QtCore import QUrl
-from PySide6.QtGui import QGuiApplication, QIcon
+from PySide6.QtGui import QIcon
 from PySide6.QtQml import QQmlApplicationEngine, qmlTypeId
 from PySide6.QtQuickControls2 import QQuickStyle
+from PySide6.QtWidgets import QApplication
 
 from gui import i18n, watchdog
 from .app import App  # noqa: F401  -- registers the Apex5 QML module
+from .tray import DesktopTray
 
 QML_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "qml")
 
@@ -58,7 +60,7 @@ def main():
     # style and look alien on a KDE desktop.
     QQuickStyle.setStyle("org.kde.desktop")
 
-    qt_app = QGuiApplication(sys.argv)
+    qt_app = QApplication(sys.argv)
     qt_app.setApplicationName("openflydigi")
     qt_app.setApplicationDisplayName("OpenFlydigi")
     qt_app.setOrganizationName("openflydigi")
@@ -75,7 +77,11 @@ def main():
         print("Failed to load the QML interface", file=sys.stderr)
         return 1
 
-    qt_app.aboutToQuit.connect(app_singleton(engine).shutdown)
+    app = app_singleton(engine)
+    tray = DesktopTray(app, engine.rootObjects()[0])
+    tray.quitRequested.connect(qt_app.quit)
+    qt_app.aboutToQuit.connect(tray.shutdown)
+    qt_app.aboutToQuit.connect(app.shutdown)
     return qt_app.exec()
 
 

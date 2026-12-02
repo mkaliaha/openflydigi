@@ -21,7 +21,7 @@ you up for every login after that.
 import subprocess
 
 from PySide6.QtCore import (Property, QAbstractListModel, QModelIndex, QObject,
-                            QThread, Qt, Signal, Slot)
+                            QSettings, QThread, Qt, Signal, Slot)
 from PySide6.QtQml import QmlElement
 
 from flydigi import setup
@@ -73,12 +73,12 @@ class SetupWorker(QThread):
 
     def __init__(self, action, parent=None):
         super().__init__(parent)
-        self._action = action
+        self.action = action
 
     def run(self):
         error = ""
         try:
-            ACTIONS[self._action]()
+            ACTIONS[self.action]()
         except Exception as exc:                  # subprocess, permissions, OS
             error = str(exc)
         try:
@@ -86,7 +86,7 @@ class SetupWorker(QThread):
         except Exception as exc:
             checks = []
             error = " ".join(filter(None, (error, f"Could not check setup: {exc}")))
-        self.done.emit(self._action, checks, error)
+        self.done.emit(self.action, checks, error)
 
 
 @QmlElement
@@ -167,6 +167,7 @@ class SetupModel(QObject):
 
     changed = Signal()
     busyChanged = Signal()
+    keepInTrayChanged = Signal()
     failed = Signal(str)
 
     def __init__(self, parent=None):
@@ -177,8 +178,21 @@ class SetupModel(QObject):
         self._previous = None
         self._loaded = False
         self._desktop_command = ""
+        self._settings = QSettings("openflydigi", "openflydigi")
+        self._keep_in_tray = self._settings.value("desktop/keepInTray", False, type=bool)
 
     # -- state -------------------------------------------------------------
+
+    @Property(bool, notify=keepInTrayChanged)
+    def keepInTray(self):
+        return self._keep_in_tray
+
+    @keepInTray.setter
+    def keepInTray(self, enabled):
+        if self._keep_in_tray != enabled:
+            self._keep_in_tray = enabled
+            self._settings.setValue("desktop/keepInTray", enabled)
+            self.keepInTrayChanged.emit()
 
     @Property(SetupChecksModel, constant=True)
     def checks(self):
@@ -187,6 +201,10 @@ class SetupModel(QObject):
     @Property(bool, notify=busyChanged)
     def busy(self):
         return self._thread is not None
+
+    @property
+    def changingService(self):
+        return self.busy and self._thread.action in ("start", "stop", "installUnit", "removeUnit")
 
     @Property(bool, notify=changed)
     def loaded(self):

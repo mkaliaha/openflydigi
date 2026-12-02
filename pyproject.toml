@@ -25,6 +25,7 @@ files = [
     "gui/app.py",
     "gui/i18n.py",
     "gui/main.py",
+    "gui/tray.py",
     "gui/models/__init__.py",
     "gui/models/apex6_analog.py",
     "gui/models/apex6_buttons.py",

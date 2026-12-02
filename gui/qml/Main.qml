@@ -364,8 +364,8 @@ Kirigami.ApplicationWindow {
     Binding {
         target: App.dsmode
         property: "polling"
-        value: root.currentSection === root.indexOfSection("Controller")
-               || root.currentSection === root.indexOfSection("DualSense")
+        value: root.visible && (root.currentSection === root.indexOfSection("Controller")
+                                || root.currentSection === root.indexOfSection("DualSense"))
     }
 
     // Progress messages are transient by nature, so they pass through rather

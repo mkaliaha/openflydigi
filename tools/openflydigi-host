@@ -37,7 +37,14 @@ XML = f"""
     <method name="ListRelays">
       <arg name="relays" type="a{{sa{{sv}}}}" direction="out"/>
     </method>
+    <method name="ListEmulationSessions">
+      <arg name="relays" type="a{{sa{{sv}}}}" direction="out"/>
+    </method>
     <method name="StopRelay">
+      <arg name="controller_uuid" type="s" direction="in"/>
+      <arg name="stopped" type="b" direction="out"/>
+    </method>
+    <method name="StopEmulation">
       <arg name="controller_uuid" type="s" direction="in"/>
       <arg name="stopped" type="b" direction="out"/>
     </method>
@@ -61,14 +68,16 @@ def reply(method, args):
             setup.systemctl("enable" if wanted else "disable", setup.SERVICE)
             state = setup.detector_state("is-enabled")
         return GLib.Variant("(b)", (state,))
-    if method == "StopRelay":
+    if method in ("StopRelay", "StopEmulation"):
         uid, = args
         if not ds5_session.full_selector(uid):
-            raise ValueError("StopRelay requires a full controller UUID")
-        return GLib.Variant("(b)", (dsmode.stop_pad(uid),))
-    if method == "ListRelays":
+            raise ValueError(f"{method} requires a full controller UUID")
+        stopped = dsmode.stop_pad(uid, include_hid=method == "StopEmulation")
+        return GLib.Variant("(b)", (stopped,))
+    if method in ("ListRelays", "ListEmulationSessions"):
         relays = {}
-        for uid, record in ds5_session.usb_sessions().items():
+        sessions = ds5_session.active_sessions(include_hid=method == "ListEmulationSessions")
+        for uid, record in sessions.items():
             fields = {key: GLib.Variant("b", bool(record.get(key))) for key in
                       ("usb", "native", "motors", "logged", "hide_physical", "masked")}
             fields["pid"] = GLib.Variant("u", record["pid"])

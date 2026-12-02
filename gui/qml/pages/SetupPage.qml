@@ -164,7 +164,14 @@ Kirigami.ScrollablePage {
 
             Kirigami.Separator {
                 Kirigami.FormData.isSection: true
-                Kirigami.FormData.label: "Application menu"
+                Kirigami.FormData.label: "Desktop"
+            }
+
+            Controls.Switch {
+                objectName: "keepInTraySwitch"
+                text: "Keep OpenFlydigi in the system tray"
+                checked: App.setup.keepInTray
+                onToggled: App.setup.keepInTray = checked
             }
 
             RowLayout {

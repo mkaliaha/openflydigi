@@ -23,6 +23,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -54,13 +55,13 @@ os.environ["FLYDIGI_MOCK_BUS"] = _BUS
 
 try:
     from PySide6.QtCore import QObject, QThread, QUrl
-    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtWidgets import QApplication, QSystemTrayIcon
     from PySide6.QtQuickControls2 import QQuickStyle
 except ImportError:
     print("PySide6 not installed -- skipping shell tests")
     sys.exit(0)
 
-from flydigi import gpa6, mock, prefs
+from flydigi import gpa6, host_client, mock, prefs, setup
 from gui import app as gui_app
 from gui import main as gui_main
 from tests.qml_harness import TestPad
@@ -832,9 +833,94 @@ def test_apex6_pages_and_switching_back_to_apex5(qt_app):
         app.shutdown()
 
 
+def test_tray_controls(qt_app):
+    first, second = "uid:" + "12" * 13, "uid:" + "34" * 16
+    active = {uid: {"pad": {"nickname": "Desk"}, "usb": usb, "native": usb,
+                    "pid": 123, "motors": False, "logged": False}
+              for uid, usb in ((first, True), (second, False))}
+    detector = [True, True]  # running now, enabled at login
+    quits = []
+
+    def stop_game(running):
+        detector[0] = running
+        return running
+
+    def stop_relay(uid, *, include_hid):
+        assert include_hid
+        active.pop(uid)
+        return True
+
+    def list_sessions(*, include_hid=False):
+        return {uid: session for uid, session in active.copy().items()
+                if include_hid or session["usb"]}
+
+    def wait_for(predicate):
+        deadline = time.monotonic() + 5
+        while not predicate() and time.monotonic() < deadline:
+            pump(qt_app, 1)
+        assert predicate(), "timed out waiting for tray update"
+
+    with (patch.object(host_client, "detection", return_value=detector),
+          patch.object(host_client, "set_detection", side_effect=stop_game),
+          patch.object(host_client, "set_login", side_effect=AssertionError("changed login")),
+          patch.object(setup, "checks", return_value=[]),
+          patch.object(host_client, "sessions", side_effect=list_sessions) as sessions,
+          patch.object(host_client, "stop_relay", side_effect=stop_relay) as stop,
+          patch.object(QSystemTrayIcon, "isSystemTrayAvailable", return_value=True) as available):
+        app, engine, root = load_shell(qt_app)
+        tray = gui_main.DesktopTray(app, root)
+        tray.quitRequested.connect(lambda: quits.append(True))
+        try:
+            check("system tray defaults off", not app.setup.keepInTray and not tray.icon.isVisible())
+            root.openSection(ALL_SECTIONS.index("Setup"))
+            switch = root.findChild(QObject, "keepInTraySwitch")
+            switch.click()
+            check("tray preference persists", gui_app.SetupModel().keepInTray)
+            wait_for(lambda: set(tray._relays) == {first, second})
+            check("identically named relays have distinct menu entries",
+                  first in tray._relays[first].text() and second in tray._relays[second].text())
+            check("close hides to tray", not root.close() and not root.isVisible())
+            tray.icon.activated.emit(QSystemTrayIcon.ActivationReason.Trigger)
+            check("clicking the icon reopens the window", root.isVisible())
+            root.close()
+            tray._detection.trigger()
+            wait_for(lambda: not tray._busy)
+            check("stopping detection preserves both relays and login",
+                  not root.isVisible() and detector == [False, True] and len(active) == 2)
+            tray._relays[first].trigger()
+            wait_for(lambda: set(tray._relays) == {second} and not tray._busy)
+            check("tray stops exactly the selected UUID", list(active) == [second])
+            stop.side_effect = lambda uid, **kwargs: False
+            tray._quit.trigger()
+            wait_for(lambda: not tray._busy)
+            check("failed stop keeps tray and identifies the remaining controller",
+                  not quits and root.isVisible() and tray.icon.isVisible()
+                  and "Desk" in app.device.error and list(active) == [second])
+            sessions.side_effect = host_client.HelperError("Update the host helper.")
+            tray._quit.trigger()
+            wait_for(lambda: not tray._busy)
+            check("unavailable session inventory prevents quitting",
+                  not quits and "Update the host helper." in app.device.error)
+            sessions.side_effect = list_sessions
+            root.close()
+            available.return_value = False
+            tray.refresh()
+            check("losing the tray restores the hidden window", root.isVisible())
+            check("close works normally without a tray host", root.close())
+            available.return_value = True
+            stop.side_effect = stop_relay
+            tray._quit.trigger()
+            wait_for(lambda: bool(quits))
+            check("retry releases the last relay before quit", not active and detector == [False, True])
+        finally:
+            app.setup.keepInTray = False
+            tray.shutdown()
+            app.shutdown()
+
+
 def main():
     QQuickStyle.setStyle("org.kde.desktop")
-    qt_app = QGuiApplication.instance() or QGuiApplication([])
+    qt_app = QApplication.instance() or QApplication([])
     try:
         for test in (test_the_window_loads_and_pushes_its_first_page,
                      test_startup_reads_only_the_open_profile,
@@ -857,6 +943,7 @@ def main():
                      test_a_dismissed_no_controller_message_stays_dismissed,
                      test_a_pad_that_comes_back_keeps_unsaved_edits,
                      test_apex6_pages_and_switching_back_to_apex5,
+                     test_tray_controls,
                      test_loading_the_window_is_warning_free):
             try:
                 # A picker test may save the second pad as primary. Each

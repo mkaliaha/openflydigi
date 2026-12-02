@@ -85,7 +85,7 @@ def main():
                 if mask:
                     mask.changed = publish
                 try:
-                    serve_pad(args, selector, mask)
+                    serve_pad(args, selector, mask, publish)
                 finally:
                     if mask:
                         mask.restore()
@@ -93,12 +93,12 @@ def main():
         sys.exit(str(exc))
 
 
-def serve_pad(args, selector, mask=None):
+def serve_pad(args, selector, mask=None, publish=None):
     # The pad, held loosely: it leaves the USB bus every time it falls asleep,
     # and the virtual DualSense must not leave with it. See
     # `flydigi.relay.PadLink`.
     pad = relay.PadLink(want_ctrl=not args.dump, want_motion=not args.no_motion,
-                        log=log, pad=selector, mask=mask)
+                        log=log, pad=selector, mask=mask, identified=publish)
     connected, problem = pad.open()
     if not connected:
         sys.exit(problem)
