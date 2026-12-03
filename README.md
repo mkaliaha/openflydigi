@@ -1,28 +1,69 @@
-# OpenFlydigi
+# OpenFlydigi — Flydigi controller configuration for Linux
 
-OpenFlydigi provides native Linux support for the Flydigi Apex 5 controller and
-CD2 charging dock, plus experimental support for the Apex 6 family and Vader 5 Pro.
-It replaces the controller-facing parts of Flydigi's Windows-only Space Station
-application. On Apex 5 it configures profiles, button remapping, macros,
-sticks, gyro-to-stick mapping, vibration, ForceAdapt adaptive triggers,
-lighting, device settings, the 160×80 display and per-game trigger routes.
-It also configures the dock's settings and lighting.
+OpenFlydigi is an unofficial Linux alternative to Flydigi Space Station.
+Use the desktop app or command-line tools to remap buttons, record macros,
+adjust stick response and gyro controls, and back up controller profiles.
 
-The backend under `flydigi/` uses only the Python standard library. The desktop
-application adds PySide6, Qt, Kirigami, and Kirigami Addons.
+- **Apex 6 and Apex 6 Pro** (experimental) — Set up three Shift layers,
+  assign different actions as you pull a trigger, and fine-tune stick and
+  trigger response curves. On compatible firmware, you can also steer by
+  tilting the controller or use a stick as a mouse.
+- **Apex 5** — Tune ForceAdapt adaptive triggers and switch effects
+  automatically when a game starts.
+
+Both generations support custom screen images and GIFs over USB and can
+emulate a DualSense in compatible games. The Apex 5 reproduces trigger
+effects with resistance, while the Apex 6 models use vibration. The
+**Apex 6 Pro** can also play the game's left and right haptic audio
+channels through its linear grip motors.
+
+[Quick start](#quick-start) · [Desktop app](#desktop-application) ·
+[Profile backups](#common-workflows) · [DualSense setup](#masking-the-physical-pad-for-games) ·
+[CLI reference](#command-reference) · [Documentation](#documentation)
 
 ## Supported hardware
 
-| Hardware | Support level | Available features | Important limits |
-|---|---|---|---|
-| Flydigi Apex 5 | Hardware-validated | All controller features, adaptive triggers, display, game routes, and both virtual-DualSense relays | Display uploads require a wired connection. Steam Input must be disabled for virtual-DualSense games. |
-| Flydigi Vader 5 Pro | Experimental, partially implemented | Identity, profiles, buttons, sticks, gyro, vibration, lighting, settings, the v3.2 macro-store implementation, and a derived factory profile | No Vader 5 has been tested. It has trigger motors rather than force triggers and has no display. The trigger-motor editor is not built. The v3.2 macro store is unverified on hardware. The DualSense relay, evdev discovery, permissions, and SDL ignore identifier are not validated end to end. |
-| Flydigi Apex 6 / Apex 6 Pro | Experimental; Pro partly verified over receiver and direct USB | SKU/UUID/capabilities, active-RAM snapshots, CLI global settings, button remapping, press timings, lighting, profile selection/saving, stick and trigger response curves, macros, gyro configuration, native vibration and trigger scenes, restorable profile packages and local library; experimental per-pad USB DualSense with trigger vibration, grip rumble, haptic audio and motion | Tested on Pro firmware 9.0.6.8 and 9.0.8.6. Mapping protocol 110 adds tilt to stick, stick to mouse and per-zone native output controls. Selected stick/trigger response effects are physically verified through evdev. The GUI supports settings, profile selection/save, button/Shift mappings, stick/trigger response and zones, macro authoring, native vibration/scenes, gyro and lighting with fake-controller coverage. The app also supports portable profile backups and wired screen uploads. Diagnostic snapshots are read-only. Grip cleanup follows native best-effort mode replay; exact live-mode restoration is unverified, although ordinary rumble worked afterward. Some setting effects still need physical testing. Forza Horizon 6 verified HID grip rumble on the Pro through Steam Input. Base-model playback still needs a hardware test. |
-| Flydigi CD2 charging dock | Hardware-validated with one noted gap | Identity, four settings, eight generated lighting effects, and picture/GIF sampling onto 162 LEDs; nickname read/write is implemented | Nickname writing is not hardware-verified. The dock is a separate USB device and uses its own selector. |
-| Other Flydigi controllers and accessories | Not driven | Devices may be discovered and identified when they use the current transport | Normal configuration commands, including nickname writes, refuse unsupported models. Developer bench tools explicitly documented as ungated can send raw commands. |
+| Device | Linux support | What to expect |
+|---|---|---|
+| [Flydigi Apex 5](#inspect-an-apex-5) | Hardware-tested | Profiles, lighting, vibration, adaptive triggers, [game integration](#apex-5-per-game-routes) and [DualSense emulation](#apex-5-virtual-dualsense). [Screen uploads](#apex-5-display) require a USB cable. |
+| [Flydigi Apex 6 Pro](#experimental-apex-6--apex-6-pro) | Experimental, tested over USB and receiver | Profile editing, macros, response curves, gyro, lighting, vibration, wired screen uploads and [USB DualSense emulation](#apex-6-and-apex-6-pro-virtual-dualsense). Some settings and motor behavior still need testing. |
+| [Flydigi Apex 6](#experimental-apex-6--apex-6-pro) | Experimental | Shares the Pro's configuration tools. Grip playback on the base model still needs hardware testing. |
+| Flydigi Vader 5 Pro | Experimental, untested on hardware | Profiles, remapping, sticks, gyro, vibration, lighting and settings. The trigger-motor editor is missing. Macros and DualSense emulation are unverified. |
+| [Flydigi CD2 charging dock](#cd2-charging-dock) | Hardware-tested | Configure dock settings and eight lighting effects, or sample images and GIFs onto 162 LEDs. Nickname writes are unverified. |
 
-The Apex 5 is the reference hardware. Treat Vader 5 support as an invitation to
-test and report results, not as a hardware-validated compatibility claim.
+Other Flydigi devices may appear in the device list. Standard configuration
+commands refuse unsupported models. Some developer tools can send raw commands
+without checking the model. See [validation results and known limits](PROGRESS.md).
+
+## Quick start
+
+You need Linux with hidraw support, Git and Python 3.9 or newer.
+The core CLI uses only the Python standard library. Run these commands
+from a terminal to download OpenFlydigi and check your system.
+
+~~~bash
+git clone https://github.com/mkaliaha/openflydigi.git
+cd openflydigi
+tools/apex5-setup
+~~~
+
+If the [udev rules](#base-requirements) are missing or outdated, run
+`tools/apex5-setup install-rules`. This step asks for administrator access.
+Connect or reconnect your controller, receiver or dock, then run
+
+~~~bash
+tools/flydigi-devices list
+~~~
+
+Look for your device name, firmware and battery level. If you have several
+devices, [select one by its UID or nickname](#select-a-device).
+
+- **Desktop app** — Install the [Qt and Kirigami packages](#desktop-application)
+  from your distribution, then run `python3 -m gui` from the checkout.
+- **Command line** — [Read settings and back up a profile](#common-workflows)
+  before editing. On Apex 6 models, applied changes can persist without saving.
+- **Automatic game detection** — [Fetch the game data](#fetch-game-data)
+  and [set up the background service](#setup) for Apex 5 adaptive triggers.
 
 ## Requirements
 
@@ -69,36 +110,18 @@ The current desktop runs from a checkout, either on the host or inside Distrobox
 
 ## Setup
 
-Game auto mode currently ships the Apex 5 adaptive-trigger engine. The daemon
-can supervise independent engines, each with its own game list and configuration.
-The Apex 6 Go renderer converts a recording into 1 kHz left and right grip
-samples offline. It can preview the grip attenuation from holding either
-trigger. The grip mixer and output routing matched xHaptics 5.0.2.12 on
-3,053 motor ticks, including timed changes in pressure and controller activity.
-Live capture and controller playback are pending. [Render a recording](docs/xhaptics-engine.md#render-a-recording) · [Auto-mode engine interface](docs/findings-games.md#automatic-daemon)
+After the [quick start](#quick-start), run these commands from the repository
+root if you want automatic game detection for Apex 5. Check the
+[host helper requirements](#feature-specific-requirements) first.
 
-Run commands from the repository root.
+~~~bash
+tools/apex5-setup install-unit
+tools/apex5-setup enable
+tools/apex5-setup start
+~~~
 
-1. Inspect the current machine:
-
-   ~~~bash
-   tools/apex5-setup
-   ~~~
-
-2. Install or refresh the udev rules:
-
-   ~~~bash
-   tools/apex5-setup install-rules
-   ~~~
-
-3. To enable Apex 5 game detection and add the desktop menu entry, run
-
-   ~~~bash
-   tools/apex5-setup install-unit
-   tools/apex5-setup enable
-   tools/apex5-setup start
-   tools/apex5-setup install-desktop
-   ~~~
+To add the [desktop app](#desktop-application) to your application menu, run
+`tools/apex5-setup install-desktop`.
 
 The source installer copies the helper, detector and driver tools to
 `~/.local/lib/openflydigi/`. The menu entry points to the GUI checkout and
@@ -218,7 +241,7 @@ The settings and profile formats depend on the model.
 |---|---|---|
 | Read settings | `tools/flydigi-settings --device uid:YOUR_UID show` | `tools/flydigi-apex6 --device uid:YOUR_UUID settings` |
 | Back up a profile | `tools/flydigi-mapping --device uid:YOUR_UID backup 0 profile0.bin` reads slot 0 | Controller → Apex 6 profile library → Back up active slot, or `tools/flydigi-apex6 --device uid:YOUR_UUID backup profile.json` |
-| Try a profile change | Apply edits working memory. Save to keep the edit after a slot switch or power loss. | An applied mapping survived both a slot switch and a restart on Pro firmware 9.0.6.8. To undo a trial, reapply the original values or restore the saved profile package to its original slot. |
+| Try a profile change | Apply changes in working memory. Save to keep the edit after a slot switch or power loss. | An applied mapping survived both a slot switch and a restart on Pro firmware 9.0.6.8. To undo a trial, reapply the original values or restore the saved profile package to its original slot. |
 | Display upload | Screen page or `tools/flydigi-screen`, over USB | Screen page over USB, or `tools/flydigi-screen` with `--experimental-apex6` |
 
 The [Apex 6 guide](#experimental-apex-6--apex-6-pro) covers native desktop editors,
@@ -288,7 +311,11 @@ is unmeasured or ambiguous on the reference hardware.
 
 ### Apex 5 per-game routes
 
-After fetching game data:
+Game auto mode uses the Apex 5 adaptive-trigger engine. The
+[game detection service](docs/findings-games.md#automatic-daemon) can manage
+multiple engines, each with its own game list and configuration.
+
+[Fetch the game data](#fetch-game-data) before using these commands.
 
 ~~~bash
 # daemon and per-game policy
@@ -493,8 +520,10 @@ gyro, vibration, triggers, lighting, display, game routes, DualSense mode, dock
 configuration, and system setup. Pages that require adaptive triggers or a
 display are hidden on models without that capability.
 
-Vader-specific pages remain experimental. In particular, the trigger-motor
-editor is not implemented and DualSense mode is not hardware-validated.
+The Vader 5 Pro has trigger motors instead of force triggers and has no display.
+The trigger-motor editor is not implemented. The v3.2 macro store, factory
+profile, input discovery, permissions, SDL ignore identifier and DualSense
+relay still need testing on a physical Vader 5 Pro.
 
 Development setup, QML architecture, type generation, and static checks are in
 [gui/README.md](gui/README.md). The current `pyproject.toml` is PySide tooling
@@ -504,7 +533,12 @@ and `gui/i18n.py` before relying on `pyside6-project build` or its static checks
 
 ## Experimental Apex 6 / Apex 6 Pro
 
-The desktop app now reuses its **Controller**, **Device**, **Buttons**, **Sticks**,
+The Apex 6 Pro was tested on firmware 9.0.6.8 and 9.0.8.6. Mapping protocol
+1.10 adds tilt to stick, stick to mouse and per-zone output controls.
+[Hardware checks and remaining gaps](docs/findings-apex6.md) cover the Pro.
+Exact motor-mode restoration after grip playback remains unverified.
+
+The desktop app reuses its **Controller**, **Device**, **Buttons**, **Sticks**,
 **Triggers**, **Macros**, **Gyro**, **Vibration** and **Lighting** pages
 for Apex 6. It reads the active profile, selects any of the four slots, saves
 the selected profile, edits supported global settings, and configures all six
@@ -922,6 +956,15 @@ not that firmware accepted the replay. No profile selection or configuration
 write is used as a substitute. See the
 [native-engine comparison](docs/findings-apex6.md#native-engine-restoration-investigation).
 
+### Offline Apex 6 haptics preview
+
+The [Go renderer](docs/xhaptics-engine.md#render-a-recording) converts a recording
+into 1 kHz samples for the left and right grips. You can preview how holding
+either trigger reduces grip intensity. The mixer and output routing matched
+xHaptics 5.0.2.12 across 3,053 motor ticks, including changes in pressure and
+controller activity. The renderer does not yet capture live input or play
+directly to the controller.
+
 ### Apex 6 screen uploads
 
 Select a wired controller and open **Screen**. Choose a picture or animation, adjust
@@ -999,6 +1042,7 @@ The Qt-dependent tests are:
 |---|---|
 | [PROGRESS.md](PROGRESS.md) | Current feature status, validation level, limitations, and roadmap |
 | [PROTOCOL.md](PROTOCOL.md) | Wire protocol and hardware-verification results |
+| [Apex 6 and Apex 6 Pro findings](docs/findings-apex6.md) | Firmware compatibility, profile formats, hardware tests and limitations |
 | [docs/findings-profile-blob.md](docs/findings-profile-blob.md) | Profiles, mappings, sticks, gyro, trigger blocks, and macros |
 | [docs/device-settings.md](docs/device-settings.md) | Device settings, battery, vibration bind, lighting config, and command inventory |
 | [docs/findings-steam.md](docs/findings-steam.md) | Steam interaction, device takeover, and locking |
