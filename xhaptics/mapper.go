@@ -98,15 +98,16 @@ type Mapper struct {
 	rightOffset float32
 }
 
+func envelopeRate(ms float32) float32 {
+	samples := max(0.01, ms) * float32(0.001) * SampleRate
+	return 1 - float32(math.Exp(float64(-1/samples)))
+}
+
 func NewMapper(c MapperConfig) (*Mapper, error) {
 	if len(c.Bands) != 3 || !inRange(c.PhaseOffsetRDeg, -math.MaxFloat32, math.MaxFloat32) {
 		return nil, fmt.Errorf("mapper needs three bands and a finite right phase offset")
 	}
 	m := &Mapper{rightOffset: float32(c.PhaseOffsetRDeg) * float32(math.Pi) / 180}
-	coefficient := func(ms float32) float32 {
-		samples := max(0.01, ms) * float32(0.001) * SampleRate
-		return 1 - float32(math.Exp(float64(-1/samples)))
-	}
 	for i, b := range c.Bands {
 		if !(b.LowHz > 0 && b.LowHz < b.HighHz && b.HighHz < SampleRate/2) ||
 			!(b.CarrierHz >= 1 && b.CarrierHz < SampleRate/2) ||
@@ -119,8 +120,8 @@ func NewMapper(c MapperConfig) (*Mapper, error) {
 			return nil, err
 		}
 		band := carrierBand{
-			filter: filter, peakRelease: coefficient(4000 / float32(b.LowHz)),
-			attack: coefficient(float32(b.AttackMs)), release: coefficient(float32(b.ReleaseMs)),
+			filter: filter, peakRelease: envelopeRate(4000 / float32(b.LowHz)),
+			attack: envelopeRate(float32(b.AttackMs)), release: envelopeRate(float32(b.ReleaseMs)),
 			threshold: float32(math.Pow(10, b.ThresholdDb/20)), gain: float32(math.Pow(10, b.GainDb/20)),
 			phaseStep: float32(b.CarrierHz) * tau32 / SampleRate,
 		}
@@ -135,11 +136,14 @@ func NewMapper(c MapperConfig) (*Mapper, error) {
 // Reset clears filter memory and restarts the carrier phases at zero.
 func (m *Mapper) Reset() {
 	for i := range m.bands {
-		b := &m.bands[i]
-		b.peak, b.envelope, b.phase = 0, 0, 0
-		for j := range b.filter {
-			b.filter[j].z1, b.filter[j].z2 = 0, 0
-		}
+		m.bands[i].reset()
+	}
+}
+
+func (b *carrierBand) reset() {
+	b.peak, b.envelope, b.phase = 0, 0, 0
+	for j := range b.filter {
+		b.filter[j].z1, b.filter[j].z2 = 0, 0
 	}
 }
 

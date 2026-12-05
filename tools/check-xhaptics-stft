@@ -392,7 +392,7 @@ class FusionReference(Reference):
             envelopes.append(self.get(self.dsp+0x1854+side*0x800, "512f"))
         return carriers, envelopes
 
-    def handover(self, seq, carriers, active, remaining):
+    def handover(self, seq, carriers, active, remaining, hpss):
         # The outer live path at 13ef87..13f13d has five independent clocks.
         # Supply constant trigger and grip DSP signals to expose every muted tick.
         count = (10, 11, 11)[seq % 3]
@@ -420,6 +420,7 @@ class FusionReference(Reference):
                                          (UC_X86_REG_RSP, self.frame-0x100)))
         if self.get(self.live+0x280d1e, "??") != (active, active):
             raise ValueError(f"activity mismatch at hop {seq}")
+        outputs, combined = [], []
         for index, value in enumerate((0.25, 0.5, -0.5)):
             timer = remaining[int(index > 0)]
             source = self.frame+0x17d0+64*index
@@ -431,13 +432,20 @@ class FusionReference(Reference):
                 self.put(self.mixer+0x60, "2f", 0.8, 0.3)
                 self.call(0x1cf260, self.mixer, self.mixed, source, fusion)
                 actual = self.get(self.mixed+12, f"{count}f")
+                outputs.append(actual)
                 expected = [0.8*f+0.3*h for f, h in zip(carriers[index-1][first::48], gated)]
                 if not all(math.isclose(x, y, abs_tol=2e-6) for x, y in zip(actual, expected)):
                     raise ValueError(f"grip mix mismatch at hop {seq}, channel {index}")
+                # Repeat the mix using the same native mute mask and actual
+                # HPSS output from this stereo hop, before the grip limiter.
+                samples = [x if gate else 0 for x, gate in zip(hpss[index-1], gated, strict=True)]
+                self.put(source+12, f"{count}f", *samples)
+                self.call(0x1cf260, self.mixer, self.mixed, source, fusion)
+                combined.append(self.get(self.mixed+12, f"{count}f"))
         remaining[:] = [20, 70] if active else [max(0, t-count) for t in remaining]
         if self.get(self.live+0x280d20, "QQ") != tuple(remaining):
             raise ValueError(f"timer mismatch at hop {seq}")
-        return count
+        return self.get(self.frame+0x17dc, f"{count}f"), list(zip(*outputs)), list(zip(*combined))
 
 
 def check_rumble_reports(ref):
@@ -453,6 +461,7 @@ def check_rumble_reports(ref):
         ref.skip_stack_probe(vm, address, size, data)
 
     tick = ref.base+0x39950
+    cases = []
     hook = ref.vm.hook_add(UC_HOOK_CODE, clock, begin=tick, end=tick)
     try:
         for prefix in (b"\x0a", b"\x0b\x00"):
@@ -470,10 +479,14 @@ def check_rumble_reports(ref):
                     now = 1000000+age
                     ref.call(0x285d20, driver, result)
                     fresh = 0 <= age <= 250000
-                    if ref.get(result+3, "??xHH") != (fresh, fresh and valid, 93*257, 211*257):
+                    snapshot = ref.get(result+3, "??xHH")
+                    cases.append(dict(report=report.hex(), age=age, fresh=snapshot[0],
+                                      checksum=snapshot[1], levels=snapshot[2:]))
+                    if snapshot != (fresh, fresh and valid, 93*257, 211*257):
                         raise ValueError(f"rumble snapshot mismatch for {report.hex()} at age {age} us")
     finally:
         ref.vm.hook_del(hook)
+    return cases
 
 
 def fusion_inputs():
@@ -491,7 +504,7 @@ def fusion_inputs():
             stereo = (quiet, quiet)
         elif n == 10:
             stereo = ([1.0]+quiet[1:], quiet)
-        elif n in (13, 14, 15):
+        elif n in (13, 14, 15, 44, 45, 46):
             stereo = tuple([rng.uniform(-0.8, 0.8) for _ in range(HOP)] for _ in range(2))
         else:
             hz = (600, 1800, 6000)[n % 3]
@@ -500,22 +513,44 @@ def fusion_inputs():
         yield n, stereo, levels, n != 17, n != 18
 
 
+def fusion_hpss(engine, root, profile):
+    composer = json.loads((root / "composer/default.json").read_bytes())["grip"]
+    sides = [ProfileReference(engine, profile, composer) for _ in range(2)]
+    frames = []
+    for n, stereo, *_ in fusion_inputs():
+        pair = []
+        for side, ref in enumerate(sides):
+            valid, _ = ref.analyze(n, stereo[side])
+            if not valid:
+                ref.call(0x1d4cb0, ref.separator)
+                ref.call(0x1d7510, ref.mapper)
+            bins, *_ = ref.separate()
+            ref.synthesize(n, bins)
+            ref.carriers()
+            motor = ref.motor_samples(n, valid)
+            pair.append([frame[side] for frame in motor["samples"]])
+        frames.append(pair)
+    return frames
+
+
 def check_fusion(engine):
-    """Check native observations independently of the future Go Fusion renderer."""
+    """Compare the Go Fusion renderer with the pinned DSP and live handover."""
     root = engine.parent / "config/x-haptics/dsp_profiles/fusion_dsp"
     presets = sorted(root.glob("*.json"))
     if len(presets) != 5:
         raise ValueError("expected the five bundled Fusion presets")
+    grip = json.loads((root.parent / "grip_dsp/hpss-balanced.json").read_bytes())
+    hpss = fusion_hpss(engine, root.parent, grip)
     for path in presets:
         profile = json.loads(path.read_bytes())
         ref = FusionReference(engine, profile)
         if path == presets[0]:
-            check_rumble_reports(ref)
+            reports = check_rumble_reports(ref)
         delay = int(profile["windowDelayMs"]*48)
         history = [(0, 0)]*delay
         remaining, envelope = [0, 0], [0.0, 0.0]
         ticks, error = 0, 0.0
-        startup = []
+        startup, rows = [], []
         for n, stereo, levels, fresh, checksum in fusion_inputs():
             carriers, windows = ref.process(n, stereo, levels, fresh, checksum)
             if n <= 15:
@@ -541,7 +576,10 @@ def check_fusion(engine):
                 delta = math.remainder(phase-math.tau*hz*(n+1)*HOP/48000, math.tau)
                 if abs(delta) > 0.005:
                     raise ValueError(f"{path.stem} {hz} Hz phase drift at hop {n}")
-            ticks += ref.handover(n, carriers, active, remaining)
+            trigger, mixed, combined = ref.handover(n, carriers, active, remaining, hpss[n])
+            ticks += len(mixed)
+            rows.append(dict(input=stereo, levels=levels, fresh=fresh, checksum=checksum, active=active,
+                             carriers=carriers, windows=windows, trigger=trigger, mixed=mixed, combined=combined))
         if error > 0.00002:
             raise ValueError(f"{path.stem} rumble envelope error {error}")
         # Replay through nonzero output on both sides. A silent first hop
@@ -564,7 +602,13 @@ def check_fusion(engine):
                     peak[side] = max(peak[side], max(map(abs, samples)))
             if (not hz and any(peak)) or (hz and max(peak) < 1e-4):
                 raise ValueError(f"{path.stem} unexpected peaks {peak} without supplement at {hz} Hz")
-        print(f"{path.stem}: {ticks} native stereo ticks, max window error {error:.3g}, reset matched.")
+        module = Path(__file__).resolve().parents[1] / "xhaptics"
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Path(tmp) / "fusion.json"
+            fixture.write_text(json.dumps(dict(profile=profile, grip=grip, reports=reports, rows=rows), allow_nan=False))
+            subprocess.run(["go", "test", "-count=1", "-v", "-run", "^TestFlydigiFusionReference$"],
+                           cwd=module, env=dict(os.environ, XHAPTICS_FUSION_REFERENCE=str(fixture)), check=True)
+        print(f"{path.stem}: {ticks} native stereo ticks, Python envelope error {error:.3g}, reset matched.")
 
 
 def check_routing(engine):
@@ -734,7 +778,7 @@ if __name__ == "__main__":
     parser.add_argument("engine", type=Path)
     parser.add_argument("--auto-gain", action="store_true", help="compare peak tracking and stereo ramps for all gain presets")
     parser.add_argument("--profiles", action="store_true", help="compare separation, carriers and 1 kHz grip samples for every HPSS preset")
-    parser.add_argument("--fusion", action="store_true", help="check native rumble, Fusion synthesis and live handover")
+    parser.add_argument("--fusion", action="store_true", help="compare rumble, Fusion synthesis and live handover")
     parser.add_argument("--routing", action="store_true", help="compare grip mixing, pressure, activity and motor routing")
     parser.add_argument("--packets", action="store_true", help="also compare the tracked quantizer and HID packet fixtures")
     args = parser.parse_args()

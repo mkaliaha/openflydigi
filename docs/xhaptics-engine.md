@@ -4,12 +4,13 @@ The [Go renderer](#render-a-recording) converts 48 kHz stereo recordings
 or a [live game stream](#preview-a-live-game) into 1 kHz left and right grip samples.
 It reproduces optional [automatic gain](#automatic-gain), spectral analysis,
 transient separation, reconstruction, three-band carrier synthesis, motor
-timing, the default grip limiter and trigger-pressure routing. The mixer
-also accepts synthesized motor-rate Fusion input.
+timing, the default grip limiter and trigger-pressure routing. The Go library
+also [synthesizes Fusion](#fusion-reference-checks) from supplied rumble
+snapshots and stereo audio. The preview CLI still uses HPSS alone.
 
 [Reference comparisons](#reproduce-the-comparisons) exercise the signal
-path against the pinned Windows executable. Generation of Fusion input
-and integrated controller playback remain [design work](#linux-reimplementation-design).
+path against the pinned Windows executable. Live rumble capture and
+integrated controller playback remain [design work](#linux-reimplementation-design).
 
 ## Release evidence
 
@@ -80,9 +81,9 @@ already-generated HPSS and Fusion samples. The packet builder has separate fixtu
 
 ### Fusion reference checks
 
-`--fusion` exercises the pinned Windows routines offline with synthetic inputs.
-It checks the native behavior needed for a future Go implementation. The
-controller's response to simultaneous game rumble and streaming is untested.
+`--fusion` compares [Go Fusion](../xhaptics/fusion.go) with the pinned
+Windows routines offline. It uses synthetic reports and audio. The controller's
+response to simultaneous game rumble and streaming is untested.
 
 - The report parser at `289abb` accepts both tested `5a a5 fc` layouts
   (length bytes `0a` and `0b`) and expands each intensity by 257. The
@@ -106,11 +107,28 @@ controller's response to simultaneous game rumble and streaming is untested.
   allowing audio to resume partway through a block. This is separate from
   the inner hop counters at `1d0d68` and the router's activity fade.
 
-The fixture uses constant trigger and grip DSP signals to make muting visible,
-20 ms trigger and 70 ms grip handovers, and grip mix gains of 0.8 for Fusion
-and 0.3 for HPSS. Each preset spans 68 hops, including delay-buffer wraparound,
-and 725 stereo motor ticks. The check ends at the grip mixer. The separate
-`--routing` comparison covers downstream processing.
+`DecodeRumble` takes the age of a captured report in microseconds.
+For each 512-frame stereo hop, pass the latest snapshot and audio to
+`FusionGrip.ProcessMotor`. The optional automatic gain ramp feeds both
+branches. HPSS reconstructs the preceding hop while Fusion uses the current
+hop and its own rumble delay. The returned block goes to the grip limiter
+and the activity flag goes to `MotorControls.FusionActive`. Call `Reset`
+when switching sources. The library does no device I/O.
+
+The [comparison](../xhaptics/fusion_test.go) checks five presets over
+68 hops each, including delay-buffer wraparound. Constant trigger and grip
+signals expose the exact mute boundaries with 20 ms trigger and 70 ms grip
+handover settings. A second mix uses Balanced HPSS from the same PCM with
+0.8 Fusion gain and 0.3 HPSS gain. Both comparisons end at the grip mixer.
+The separate `--auto-gain` and `--routing` checks cover the upstream gain
+ramp and downstream processing.
+
+Across 348,160 individual channel samples, Go matched every native rumble
+envelope exactly. Maximum absolute carrier error was **0.000000477**.
+Across 3,625 stereo ticks, maximum absolute mixed sample error was
+**0.000000358** with constant audio contributions and **0.00000138** with
+Balanced HPSS. Trigger handover matched exactly. The Python check also
+compares the native envelope to a separate double-precision calculation.
 
 ### Trigger pressure and grip activity
 
@@ -453,10 +471,10 @@ Measure the mixer, capture latency and voice inference as they come online.
    flags, replace the raw pipe with a native [PipeWire stream](https://docs.pipewire.org/page_streams.html).
    Keep the bounded queue and 512-frame hop assembly. Keep locks, inference,
    HID access and logging off the real-time callback.
-2. **Game-specific effects.** Compare a Go Fusion implementation with the
-   [native fixtures](#fusion-reference-checks) using time-aligned audio and rumble. Feed the resulting
-   motor blocks to the verified mixer, limiter and router. The default trigger
-   shaper and VAD also need dedicated fixtures.
+2. **Game-specific effects.** Verify Linux rumble report availability,
+   timestamps and behavior during streaming before connecting the live
+   capture worker to [Fusion](#fusion-reference-checks). The default trigger
+   shaper, trigger Fusion mix and VAD also need dedicated fixtures.
 3. **Motor delivery.** Pass timestamped 1 kHz samples from the DSP worker to a
    single session owner. Buffer the renderer's 10/11/11-frame blocks across
    hop boundaries. Three input hops span 32 motor samples, exactly four
