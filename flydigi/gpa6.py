@@ -208,6 +208,27 @@ class Protocol:
     def versions(self):
         return struct.unpack("<3H", self.ask(7, 6))
 
+    def rumble_reporting(self, op):
+        """Send the native reporting switch (1, 3 to start, 2 to stop)."""
+        if op not in (1, 2, 3):
+            raise ValueError("unknown rumble reporting operation")
+        # Unlike ordinary GPA6 frames, the checksum immediately follows op.
+        body = bytes.fromhex("5a a5 fc 03") + bytes((op, op - 1)) + bytes(26)
+
+        def matches(reply):
+            b = self.layout.unwrap(reply)
+            return (len(b) >= 11 and b[:6] == bytes.fromhex("5a a5 fc 08 01") + bytes((op,))
+                    and sum(b[2:10]) & 255 == b[10])
+
+        replies = self.ctrl.send(self.layout.wrap(body), wait=0.25, until=lambda seen: matches(seen[-1]))
+        for reply in replies:
+            if matches(reply):
+                status = self.layout.unwrap(reply)
+                if status[6] != 1 or status[7] != int(op != 2):
+                    raise ProtocolError(f"unexpected rumble reporting status for operation {op}")
+                return
+        raise ReplyTimeout(f"no rumble reporting status for operation {op}")
+
     def motion_in_use(self):
         """Observe takeover and unsolicited EF on this handle before changing routing."""
         # A takeover starts EF on the tested receiver. Raw-only routing can

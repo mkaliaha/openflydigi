@@ -172,7 +172,7 @@ func TestLoadAutoGain(t *testing.T) {
 		binary.LittleEndian.PutUint32(pcm[hopBytes+i*4:], math.Float32bits(1))
 	}
 	var got, want bytes.Buffer
-	stats, err := live(grip, io.NopCloser(bytes.NewReader(pcm)), &got, nil)
+	stats, err := live(&liveGrip{audio: grip}, io.NopCloser(bytes.NewReader(pcm)), &got, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,4 +186,12 @@ func TestLoadAutoGain(t *testing.T) {
 	if got.Len() != 32*8 || !bytes.Equal(got.Bytes(), want.Bytes()[:32*8]) {
 		t.Fatal("live gain differs from offline")
 	}
+}
+
+func loadGrip(profilePath, gainPath string) (*xhaptics.StereoGrip, error) {
+	p, err := loadProfile(profilePath, gainPath)
+	if err != nil {
+		return nil, err
+	}
+	return xhaptics.NewStereoGrip(p)
 }

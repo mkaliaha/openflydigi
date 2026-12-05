@@ -266,6 +266,88 @@ class ProtocolTests(unittest.TestCase):
                 self.assertEqual(reads, case["reads"])
 
 
+class RumbleTests(unittest.TestCase):
+    def setUp(self):
+        self.pad = FakeApex6()
+        self.pad.fd, writer = os.pipe()
+        self.addCleanup(os.close, writer)
+        self.addCleanup(os.close, self.pad.fd)
+        opener = patch("flydigi.waveform.os.open", side_effect=lambda *a: os.dup(self.pad.fd))
+        self.open = opener.start()
+        self.addCleanup(opener.stop)
+        self.commands = []
+        self.status = {
+            1: "5aa5fc0801010101000008",
+            3: "5aa5fc080103010100000a",
+            2: "5aa5fc08010201001f0027",
+        }
+        send = self.pad.send
+
+        def respond(report, **kwargs):
+            if report[3] != 0xfc:
+                return send(report, **kwargs)
+            op = report[5]
+            self.commands.append(report)
+            status = bytes.fromhex(self.status[op])
+            return [bytes.fromhex("5aa5fc0b00613a00ff01000000a2"), status]
+
+        self.pad.send = respond
+
+    def reader(self):
+        return waveform.rumble_reader(self.pad, experimental=True, expected_uid=self.pad.uid)
+
+    def test_reporting_lifetime(self):
+        with self.assertRaisesRegex(OSError, "worker failed"):
+            with self.reader() as fd:
+                self.open.assert_called_once_with(self.pad.path, os.O_RDONLY | os.O_NONBLOCK)
+                self.assertNotEqual(fd, self.pad.fd)
+                os.fstat(fd)
+                with self.assertRaises(device.DeviceBusy), self.reader():
+                    self.fail("allowed two readers")
+                self.assertEqual(len(self.commands), 2)
+                raise OSError("worker failed")
+        self.assertEqual(self.commands, [bytes.fromhex(h) + bytes(26) for h in
+                                         ("005aa5fc030100", "005aa5fc030302", "005aa5fc030201")])
+        with self.assertRaises(OSError):
+            os.fstat(fd)
+
+    def test_cli_passes_only_the_reader_and_stops_on_worker_exit(self):
+        tool = runpy.run_path(str(ROOT / "tools/flydigi-apex6"))
+        options = ["-stream", "silence", "-duration", "5s", "-fusion", "preset", "-profile", "grip"]
+        argv = ["flydigi-apex6", "--experimental", "fusion-preview", "renderer", *options]
+        with patch("sys.argv", argv), patch.dict(tool["main"].__globals__, open_selected=lambda _: self.pad), \
+                patch("subprocess.run") as run:
+            run.return_value.returncode = 1
+            self.assertEqual(tool["main"](), 1)
+        fd, = run.call_args.kwargs["pass_fds"]
+        self.assertNotEqual(fd, self.pad.fd)
+        run.assert_called_once_with(["renderer", *options, "-rumble-fd", str(fd)], pass_fds=(fd,))
+        self.assertEqual([c[5] for c in self.commands], [1, 3, 2])
+
+    def test_bad_status_stops_partial_start(self):
+        for invalid in ("5aa5fc080103010100000b", "5aa5fc0801030100000009", "5aa5fc08"):
+            self.commands.clear()
+            self.status[3] = invalid
+            with self.assertRaises(gpa6.ProtocolError), self.reader():
+                self.fail("started without confirmation")
+            self.assertEqual([c[5] for c in self.commands], [1, 3, 2])
+
+    def test_reader_selection_and_cleanup(self):
+        with self.assertRaises(ValueError), waveform.rumble_reader(self.pad, expected_uid=self.pad.uid):
+            self.fail()
+        with self.assertRaises(identity.WrongDevice), waveform.rumble_reader(
+                self.pad, experimental=True, expected_uid="other"):
+            self.fail()
+        with patch.object(self.pad, "features", 0), self.assertRaises(identity.WrongDevice), self.reader():
+            self.fail()
+        self.open.assert_not_called()
+        with self.assertRaises(identity.WrongDevice), self.reader() as fd:
+            self.pad.uid = "11" * 16
+        self.assertEqual([c[5] for c in self.commands], [1, 3])
+        with self.assertRaises(OSError):
+            os.fstat(fd)
+
+
 class AudioTests(unittest.TestCase):
     def test_chunk_boundaries_and_channel_isolation(self):
         data = pcm([(int(20000 * math.sin(i / 30)), 0) for i in range(4800)])

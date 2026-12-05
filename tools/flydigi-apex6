@@ -10,6 +10,7 @@ import math
 import os
 import signal
 import struct
+import subprocess
 import sys
 import time
 import wave
@@ -256,6 +257,9 @@ def main():
     tone.add_argument("--amplitude", type=float, default=0.15)
     play = sub.add_parser("play", help="play 48 kHz s16 PCM WAV; stereo or four-channel DualSense capture")
     play.add_argument("wav")
+    fusion = sub.add_parser("fusion-preview", help="temporarily report game rumble to xhaptics-render (stdout only)")
+    fusion.add_argument("renderer", help="path to the built xhaptics-render binary")
+    fusion.add_argument("options", nargs=argparse.REMAINDER, help="renderer flags including -profile, -fusion and -stream")
     args = parser.parse_args()
     motion_module = args.command in ("tilt-stick", "stick-mouse")
     feature_command = motion_module or args.command == "zone-output"
@@ -328,7 +332,7 @@ def main():
         if native and facade_write:
             parser.error("edit either exact curve coordinates or preset/deadzone/travel controls in one command")
     library_restore = args.command == "library" and args.library_command == "restore"
-    if (args.command in ("tone", "play", "set-setting", "map", "timing", "slot", "save", "layer-add", "vibration-test", "restore")
+    if (args.command in ("fusion-preview", "tone", "play", "set-setting", "map", "timing", "slot", "save", "layer-add", "vibration-test", "restore")
             or library_restore or feature_write
             or light_write or response_write or bind_write or zone_write or vibration_write or scene_write or macro_write or gyro_write
             or ((args.command == "light" or response_command) and args.save)) and not args.experimental:
@@ -403,6 +407,10 @@ def main():
         ctrl = open_selected(args.device)
         protocol = gpa6.Protocol(ctrl)
         uid = protocol.uid()
+        if args.command == "fusion-preview":
+            with waveform.rumble_reader(ctrl, experimental=args.experimental, expected_uid=uid) as fd:
+                command = [args.renderer, *args.options, "-rumble-fd", str(fd)]
+                return subprocess.run(command, pass_fds=(fd,)).returncode
         if feature_command:
             feature = args.command.replace("-", "_")
             def edit_feature(data):

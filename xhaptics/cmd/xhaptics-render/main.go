@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // Command xhaptics-render converts 48 kHz stereo PCM from stdin or PipeWire into
-// 1 kHz stereo f32le grip samples on stdout using one HPSS preset.
+// 1 kHz stereo f32le grip samples on stdout using HPSS and optional live Fusion.
 package main
 
 import (
@@ -24,7 +24,9 @@ import (
 
 func main() {
 	list := flag.Bool("list", false, "list PipeWire playback stream serials and exit")
-	stream := flag.String("stream", "", "capture this PipeWire playback serial instead of stdin")
+	stream := flag.String("stream", "", "PipeWire playback serial or silence for a timed Fusion test")
+	fusionPath := flag.String("fusion", "", "Fusion preset for live grip mixing (requires -rumble-fd)")
+	rumbleFD := flag.Int("rumble-fd", -1, "inherited nonblocking hidraw reader for -fusion")
 	duration := flag.Duration("duration", 0, "live capture time limit (e.g. 10s, default until interrupted)")
 	floatPCM := flag.Bool("f32", false, "read stereo f32le instead of s16le from stdin")
 	profilePath := flag.String("profile", "", "path to a stereo grip HPSS preset JSON file")
@@ -47,12 +49,25 @@ func main() {
 		return
 	}
 	serial, parseErr := strconv.ParseUint(*stream, 10, 64)
-	invalidLive := *stream != "" && (parseErr != nil || serial == 0 || *floatPCM)
+	silence := *stream == "silence" && *fusionPath != "" && *duration > 0
+	if (*fusionPath != "" && (*rumbleFD < 3 || *stream == "")) || (*fusionPath == "" && *rumbleFD != -1) {
+		fail(fmt.Errorf("Fusion needs -fusion FILE, -rumble-fd FD and -stream SERIAL (or -stream silence -duration TIME)"))
+	}
+	invalidLive := *stream != "" && (!silence && (parseErr != nil || serial == 0) || *floatPCM)
 	if *list || *profilePath == "" || flag.NArg() != 0 || invalidLive || *duration < 0 || (*stream == "" && *duration != 0) {
 		flag.Usage()
 		os.Exit(2)
 	}
-	grip, err := loadGrip(*profilePath, *gainPath)
+	profile, err := loadProfile(*profilePath, *gainPath)
+	if err != nil {
+		fail(err)
+	}
+	var grip liveGrip
+	if *fusionPath != "" {
+		grip.fusion, err = loadFusion(profile, *fusionPath)
+	} else {
+		grip.audio, err = xhaptics.NewStereoGrip(profile)
+	}
 	if err != nil {
 		fail(err)
 	}
@@ -61,17 +76,17 @@ func main() {
 		fail(err)
 	}
 	if *dynamic {
-		if serial == 0 || preview == nil || *left != 0 || *right != 0 {
+		if *stream == "" || preview == nil || *left != 0 || *right != 0 {
 			fail(fmt.Errorf("-pressure-stdin needs -stream and -routing-profile without fixed pressure"))
 		}
 		preview.pressure = new(atomic.Uint32)
 		go readPressure(os.Stdin, preview.pressure)
 	}
-	if serial == 0 {
-		err = render(grip, os.Stdin, os.Stdout, preview, *floatPCM)
+	if *stream == "" {
+		err = render(grip.audio, os.Stdin, os.Stdout, preview, *floatPCM)
 	} else {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		err = capture(ctx, serial, *duration, grip, preview, os.Stdout)
+		err = grip.run(ctx, *rumbleFD, serial, *duration, preview, os.Stdout)
 		stop()
 	}
 	if err != nil {
@@ -84,30 +99,26 @@ func fail(err error) {
 	os.Exit(1)
 }
 
-func loadGrip(profilePath, gainPath string) (*xhaptics.StereoGrip, error) {
+func loadProfile(profilePath, gainPath string) (xhaptics.GripProfile, error) {
+	var profile xhaptics.GripProfile
 	data, err := os.ReadFile(profilePath)
 	if err != nil {
-		return nil, err
+		return profile, err
 	}
-	var profile xhaptics.GripProfile
 	if err := json.Unmarshal(data, &profile); err != nil {
-		return nil, fmt.Errorf("decode profile %s: %w", profilePath, err)
+		return profile, fmt.Errorf("decode profile %s: %w", profilePath, err)
 	}
 	if gainPath != "" {
 		data, err := os.ReadFile(gainPath)
 		if err != nil {
-			return nil, err
+			return profile, err
 		}
 		profile.AutoGain = new(xhaptics.AutoGainConfig)
 		if err := json.Unmarshal(data, profile.AutoGain); err != nil {
-			return nil, fmt.Errorf("decode auto-gain profile %s: %w", gainPath, err)
+			return profile, fmt.Errorf("decode auto-gain profile %s: %w", gainPath, err)
 		}
 	}
-	grip, err := xhaptics.NewStereoGrip(profile)
-	if err != nil {
-		return nil, fmt.Errorf("load profile %s: %w", profilePath, err)
-	}
-	return grip, nil
+	return profile, nil
 }
 
 func render(grip *xhaptics.StereoGrip, src io.Reader, dst io.Writer, preview *pressurePreview, floatPCM bool) error {

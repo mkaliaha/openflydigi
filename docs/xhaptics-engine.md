@@ -6,11 +6,12 @@ It reproduces optional [automatic gain](#automatic-gain), spectral analysis,
 transient separation, reconstruction, three-band carrier synthesis, motor
 timing, the default grip limiter and trigger-pressure routing. The Go library
 also [synthesizes Fusion](#fusion-reference-checks) from supplied rumble
-snapshots and stereo audio. The preview CLI still uses HPSS alone.
+snapshots and stereo audio. The [Fusion preview](#preview-live-fusion)
+accepts live Apex 6 rumble alongside PipeWire or paced silence.
 
 [Reference comparisons](#reproduce-the-comparisons) exercise the signal
-path against the pinned Windows executable. Live rumble capture and
-integrated controller playback remain [design work](#linux-reimplementation-design).
+path against the pinned Windows executable. Integrated playback of the
+mixed samples remains [design work](#linux-reimplementation-design).
 
 ## Release evidence
 
@@ -384,6 +385,51 @@ stereo motor frames. The balanced run averaged 405 µs per 512-frame hop
 with a maximum of 832 µs and no observed queue drops or resets. These
 comparisons check the Linux streaming path. The shipped presets remain unchanged.
 
+### Preview live Fusion
+
+Build the renderer first. The Python launcher claims the selected pad,
+checks its UUID and linear grip support, opens a second read-only hidraw
+descriptor and verifies the reporting status replies. It passes that
+descriptor to the worker with `-rumble-fd`. On exit it checks the UUID
+again before disabling reporting. This temporarily enables reporting
+only. The tested pad still plays ordinary game rumble.
+The synthesized waveform goes to stdout.
+
+From the checkout root, with `research` set as in [Render a recording](#render-a-recording),
+run this ten-second preview. Trigger rumble from a game or test tool
+during the preview. The reader gets the requests directly from the pad.
+
+```sh
+config="$research/unpacked/{app}/config/x-haptics"
+dsp="$config/dsp_profiles"
+go -C xhaptics build -o "$research/xhaptics-render" ./cmd/xhaptics-render
+tools/flydigi-apex6 --experimental fusion-preview "$research/xhaptics-render" \
+  -stream silence -duration 10s -profile "$dsp/grip_dsp/hpss-balanced.json" \
+  -fusion "$dsp/fusion_dsp/texture-high.json" -auto-gain "$dsp/auto_gain/responsive.json" \
+  -routing-profile "$config/game_profiles/default.json" > grips-fusion.f32le
+```
+
+Select a particular pad with `--device` before `fusion-preview` if necessary.
+Replace `silence` with a PipeWire playback serial for game audio. Silence
+requires a positive duration. The preview uses the pinned default mix
+of 0.3 HPSS gain, 0.8 Fusion gain and 70 ms grip handover. The optional
+routing profile supplies runtime pressure and activity settings only.
+The renderer does not resolve per-game styles.
+
+The [reader](../xhaptics/cmd/xhaptics-render/rumble.go) timestamps recognized
+reports on receipt. Each complete audio hop retains the latest report
+available when queued. The worker checks its age again before synthesis.
+A bad checksum replaces the previous levels, and reports older than 250 ms
+release the rumble window. Status replies leave the snapshot unchanged.
+A reader failure cancels capture. The limiter and optional router process
+the mixed block, including the Fusion activity flag.
+
+In a hardware-free replay of the two [HID captures](#apex-6-pro-rumble-reporting),
+both sets of five reported pulses yielded five separate stereo bursts over
+silence with no dropped hops or resets. This verifies the reader and renderer
+with recorded input. Playback of the synthesized bursts on a pad remains
+untested.
+
 ### Experimental grip delivery
 
 A temporary Python harness fed the renderer’s 1 kHz pairs directly to
@@ -512,10 +558,9 @@ Measure the mixer, capture latency and voice inference as they come online.
    flags, replace the raw pipe with a native [PipeWire stream](https://docs.pipewire.org/page_streams.html).
    Keep the bounded queue and 512-frame hop assembly. Keep locks, inference,
    HID access and logging off the real-time callback.
-2. **Game-specific effects.** Connect a separate, timestamped rumble reader
-   to [Fusion](#fusion-reference-checks) and repeat the SDL test with
-   synthesized output. The default trigger
-   shaper, trigger Fusion mix and VAD also need dedicated fixtures.
+2. **Game-specific effects.** Repeat the [pulse test](#apex-6-pro-rumble-reporting) with [live Fusion](#preview-live-fusion)
+   playing back on the grips. The default trigger shaper, trigger Fusion mix
+   and VAD also need dedicated fixtures.
 3. **Motor delivery.** Pass timestamped 1 kHz samples from the DSP worker to a
    single session owner. Buffer the renderer's 10/11/11-frame blocks across
    hop boundaries. Three input hops span 32 motor samples, exactly four

@@ -57,11 +57,17 @@ func DecodeRumble(report []byte, ageUS int64) (RumbleSnapshot, bool) {
 		for _, b := range report[2 : offset+8] {
 			sum += b
 		}
-		fresh := ageUS >= 0 && ageUS <= 250000
-		return RumbleSnapshot{Left: uint16(report[offset]) * 257, Right: uint16(report[offset+1]) * 257,
-			Fresh: fresh, Checksum: fresh && sum == report[offset+8]}, true
+		return (RumbleSnapshot{Left: uint16(report[offset]) * 257, Right: uint16(report[offset+1]) * 257,
+			Fresh: true, Checksum: sum == report[offset+8]}).AtAge(ageUS), true
 	}
 	return RumbleSnapshot{}, false
+}
+
+// AtAge invalidates an expired or future snapshot at a hop boundary.
+func (s RumbleSnapshot) AtAge(ageUS int64) RumbleSnapshot {
+	s.Fresh = s.Fresh && ageUS >= 0 && ageUS <= 250000
+	s.Checksum = s.Checksum && s.Fresh
+	return s
 }
 
 type fusionSide struct {
@@ -296,7 +302,7 @@ type FusionGrip struct {
 	audioGain, fusionGain float32
 }
 
-// NewFusionGrip creates an offline grip mix with both sources enabled.
+// NewFusionGrip creates a grip mix with both sources enabled.
 // The shared gain ramp precedes both the HPSS and Fusion branches.
 func NewFusionGrip(profile GripProfile, preset FusionConfig, audioGain, fusionGain, handoverMs float32) (*FusionGrip, error) {
 	if !(audioGain >= 0 && audioGain <= math.MaxFloat32 && fusionGain >= 0 && fusionGain <= math.MaxFloat32) {
@@ -323,6 +329,14 @@ func NewFusionGrip(profile GripProfile, preset FusionConfig, audioGain, fusionGa
 		return nil, err
 	}
 	return g, nil
+}
+
+// AutoGainDB reports the shared input ramp before the two branches.
+func (g *FusionGrip) AutoGainDB() (float32, bool) {
+	if g.gain == nil || g.gain.count == 0 {
+		return 0, false
+	}
+	return g.gain.lastGain, true
 }
 
 func (g *FusionGrip) Reset() {

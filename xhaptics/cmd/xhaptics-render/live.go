@@ -92,12 +92,7 @@ func recorder(ctx context.Context, serial uint64) (*exec.Cmd, error) {
 	return cmd, nil
 }
 
-func capture(ctx context.Context, serial uint64, duration time.Duration, grip *xhaptics.StereoGrip, preview *pressurePreview, dst io.Writer) error {
-	if duration > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, duration)
-		defer cancel()
-	}
+func capture(ctx context.Context, serial uint64, grip *liveGrip, preview *pressurePreview, dst io.Writer) error {
 	cmd, err := recorder(ctx, serial)
 	if err != nil {
 		return err
@@ -135,13 +130,14 @@ const hopBytes = xhaptics.HopSize * 8
 type audioHop struct {
 	seq      uint64
 	received time.Time
+	report   *rumbleReport
 	raw      [hopBytes]byte
 }
 
 // Always drain the recorder. Evict stale work when DSP or stdout stalls.
 // Only this goroutine sends to q, so a failed send guarantees room after
 // either the consumer or the producer removes the oldest hop.
-func readHops(src io.Reader, q chan audioHop) error {
+func readHops(src io.Reader, q chan audioHop, reports *rumbleReader) error {
 	defer close(q)
 	for seq := uint64(0); ; seq++ {
 		h := audioHop{seq: seq}
@@ -151,6 +147,7 @@ func readHops(src io.Reader, q chan audioHop) error {
 			}
 			return err
 		}
+		h.report = reports.latest.Load()
 		h.received = time.Now()
 		select {
 		case q <- h:
@@ -182,10 +179,10 @@ func (s liveStats) String() string {
 	return summary
 }
 
-func live(grip *xhaptics.StereoGrip, src io.ReadCloser, dst io.Writer, preview *pressurePreview) (liveStats, error) {
+func live(grip *liveGrip, src io.ReadCloser, dst io.Writer, preview *pressurePreview) (liveStats, error) {
 	q := make(chan audioHop, 4)
 	done := make(chan error, 1)
-	go func() { done <- readHops(src, q) }()
+	go func() { done <- readHops(src, q, &grip.reports) }()
 	stats, err := processHops(grip, q, dst, preview)
 	if err != nil {
 		src.Close()
@@ -197,7 +194,7 @@ func live(grip *xhaptics.StereoGrip, src io.ReadCloser, dst io.Writer, preview *
 	return stats, readErr
 }
 
-func processHops(grip *xhaptics.StereoGrip, q <-chan audioHop, dst io.Writer, preview *pressurePreview) (liveStats, error) {
+func processHops(grip *liveGrip, q <-chan audioHop, dst io.Writer, preview *pressurePreview) (liveStats, error) {
 	var s liveStats
 	var limiter xhaptics.DefaultGripLimiter
 	var next uint64
@@ -210,7 +207,11 @@ func processHops(grip *xhaptics.StereoGrip, q <-chan audioHop, dst io.Writer, pr
 		if h.seq != next || (!last.IsZero() && h.received.Sub(last) > 100*time.Millisecond) {
 			s.dropped += h.seq - next
 			s.resets++
-			grip.Reset()
+			if grip.fusion != nil {
+				grip.fusion.Reset()
+			} else {
+				grip.audio.Reset()
+			}
 			limiter.Reset()
 			if preview != nil {
 				preview.router.Reset()
@@ -223,8 +224,20 @@ func processHops(grip *xhaptics.StereoGrip, q <-chan audioHop, dst io.Writer, pr
 				s.inputPeak = max(s.inputPeak, math.Abs(v))
 			}
 		}
-		block := grip.ProcessMotor(h.seq, &input)
-		if db, ok := grip.AutoGainDB(); ok {
+		var block xhaptics.GripMotorBlock
+		var db float32
+		var ok, active bool
+		if grip.fusion != nil {
+			block, active = grip.fusion.ProcessMotor(h.seq, &input, h.report.snapshot(start))
+			db, ok = grip.fusion.AutoGainDB()
+		} else {
+			block = grip.audio.ProcessMotor(h.seq, &input)
+			db, ok = grip.audio.AutoGainDB()
+		}
+		if preview != nil {
+			preview.input.FusionActive = active
+		}
+		if ok {
 			if !s.hasGain {
 				s.minGain, s.maxGain, s.hasGain = db, db, true
 			}

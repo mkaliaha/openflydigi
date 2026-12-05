@@ -35,7 +35,7 @@ func TestReadHopsEvictsOldest(t *testing.T) {
 	for i := range raw {
 		raw[i] = byte(i / hopBytes)
 	}
-	if err := readHops(iotest.OneByteReader(bytes.NewReader(raw)), q); err != nil {
+	if err := readHops(iotest.OneByteReader(bytes.NewReader(raw)), q, new(rumbleReader)); err != nil {
 		t.Fatal(err)
 	}
 	for _, seq := range []uint64{3, 4} {
@@ -55,7 +55,7 @@ func TestLiveMatchesOffline(t *testing.T) {
 		binary.LittleEndian.PutUint32(pcm[8*i:], math.Float32bits(float32(math.Sin(float64(i)*0.15))))
 	}
 	var got, want bytes.Buffer
-	stats, err := live(testGrip(t), io.NopCloser(iotest.HalfReader(bytes.NewReader(pcm))), &got, nil)
+	stats, err := live(&liveGrip{audio: testGrip(t)}, io.NopCloser(iotest.HalfReader(bytes.NewReader(pcm))), &got, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +88,7 @@ func TestLiveDiscontinuity(t *testing.T) {
 		}
 		close(q)
 		var out bytes.Buffer
-		s, err := processHops(testGrip(t), q, &out, nil)
+		s, err := processHops(&liveGrip{audio: testGrip(t)}, q, &out, nil)
 		if err != nil || s.resets != 1 || s.dropped != skip || s.ticks != 42 || s.peak[0] == 0 || !bytes.Equal(out.Bytes()[21*8:], make([]byte, 21*8)) {
 			t.Fatalf("gap %d: %v err=%v", skip, s, err)
 		}
@@ -128,7 +128,7 @@ func TestPipeWireReplay(t *testing.T) {
 		io.Reader
 		io.Closer
 	}{io.TeeReader(pipe, &pcm), pipe}
-	stats, err := live(grip, src, &got, nil)
+	stats, err := live(&liveGrip{audio: grip}, src, &got, nil)
 	waitErr := cmd.Wait()
 	t.Log(stats)
 	if err != nil || ctx.Err() != context.DeadlineExceeded || stats.resets != 0 || stats.hops == 0 {

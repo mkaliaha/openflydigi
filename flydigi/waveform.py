@@ -9,15 +9,54 @@ Session is driven from one owning thread; feed/tick accept a fake clock for
 deterministic scheduling tests. No audio, HID or timing dependency is required.
 """
 from collections import deque
+from contextlib import contextmanager
 import math
+import os
 import struct
 import time
 
-from . import gpa6, identity
+from . import device, gpa6, identity
 
 RATE = 1000
 SAMPLES = 8
 PERIOD = SAMPLES / RATE
+
+
+@contextmanager
+def rumble_reader(ctrl, *, experimental=False, expected_uid):
+    """Lend a separate read-only hidraw descriptor to the Fusion worker.
+
+    Keep the owning controller claimed for the entire reporting lifetime.
+    A dup would compete with command replies and the waveform writer's drain.
+    """
+    if not experimental:
+        raise ValueError("rumble reporting requires experimental=True")
+    protocol = gpa6.Protocol(ctrl)
+    with ctrl.claim(timeout=0):
+        if getattr(ctrl, "_rumble_reader", False):
+            raise device.DeviceBusy("this controller already has a rumble reader")
+        if not identity.require_apex6_info(ctrl)["haptic_grip"] or protocol.uid() != expected_uid:
+            raise identity.WrongDevice("expected the selected Apex 6 with linear grips")
+        if getattr(ctrl, "fd", None) is None:
+            raise gpa6.ProtocolError("rumble capture requires a live hidraw device")
+        fd = os.open(ctrl.path, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            ctrl._rumble_reader = True
+            ctrl.check_connected()
+            if os.fstat(fd).st_rdev != os.fstat(ctrl.fd).st_rdev:
+                raise identity.WrongDevice("rumble reader opened a different HID device")
+            try:
+                protocol.rumble_reporting(1)
+                protocol.rumble_reporting(3)
+                yield fd
+            finally:
+                ctrl.check_connected()
+                if protocol.uid() != expected_uid:
+                    raise identity.WrongDevice("controller changed before rumble cleanup")
+                protocol.rumble_reporting(2)
+        finally:
+            ctrl._rumble_reader = False
+            os.close(fd)
 
 
 class StereoResampler:
@@ -98,8 +137,7 @@ class GripSession:
         claim.__enter__()
         if getattr(self.ctrl, "_grip_session", None) is not None:
             claim.__exit__(None, None, None)
-            from .device import DeviceBusy
-            raise DeviceBusy("this controller already has a grip session")
+            raise device.DeviceBusy("this controller already has a grip session")
         self.ctrl._grip_session = self
         self._claim = claim
         try:
