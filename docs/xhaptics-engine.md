@@ -64,7 +64,7 @@ separation before mapping sound to motor carriers.
 | Reconstruction | `1d7f70` | Rebuilds the conjugate half, runs the inverse FFT, applies the window and divides the overlap sum by the accumulated squared-window weights. The first result after reset is silent. Subsequent results reconstruct the preceding hop with an identity mask. |
 | Grip mapper | `1d60b0`, `1d6e20` | Initializes at 48 kHz and takes 512 reconstructed samples at a time. The bundled balanced grip profile maps 1–3, 3–6 and 6–12 kHz to 60, 90 and 170 Hz carriers with a 180° right phase offset. |
 | Grip rate conversion | `1cf180`, `1cf250` | The stereo HPSS path calls the reducer for each grip at `1d0a4f` and `1d0a94`. Mode 1 takes the final sample in each group of 48. Mode 0 retains the signed sample with the largest absolute value, keeping the first on a tie. Reset clears the partial group and preserves the mode. |
-| Motor-rate mixing | `1cf260`, called at `1d0cd3` and `1d0d1f` | Adds the grip and Fusion samples with their respective linear gains. The longer input sets the output length. Missing samples contribute zero, either input can exceed full scale, and the result carries the Fusion sequence. Any nonempty output is marked valid. |
+| Motor-rate mixing | `1cf260`, called at `1d0cd3` and `1d0d1f`, then at `13f682` and `13f6dc` in the live path | Adds the grip and Fusion samples with their respective linear gains. The longer input sets the output length. Missing samples contribute zero, either input can exceed full scale, and the result carries the Fusion sequence. Any nonempty output is marked valid. |
 | Composer grip limiter | `1d24f0`, `1eb2c0` | Shapes trigger, left grip and right grip independently after mixing and before trigger-pressure ducking. The default grip settings disable the soft knee and retain RMS limiting and a hard ceiling. |
 | Pressure and output routing | `1d23c0`, `1d1dd0`, `1d24f0` | Converts trigger travel to gain, samples the controls every eight valid motor ticks and assigns one enable bit per motor. Valid trigger blocks set the output duration. Their clock continues across 10- and 11-frame audio blocks. |
 | Output clocks | `103a3d`, `103ab8` | Diagnostics specify 125 packets/s and 1,000 algorithm samples/s. The PCM hop is 10⅔ ms and the packet period is 8 ms. |
@@ -76,9 +76,41 @@ fixed Composer stage shapes the mixed signal before grip ducking by trigger
 pressure. The packaged Composer default enables trigger shaping with 8 dB
 drive and a 0.8 ceiling. The voice detector has per-path attenuation and hold
 settings. Numeric comparisons cover the HPSS grip output and the routing of
-already-generated HPSS and Fusion samples. The Fusion carrier generator and
-its handover from native rumble still need a reference comparison. The packet
-builder has separate fixtures.
+already-generated HPSS and Fusion samples. The packet builder has separate fixtures.
+
+### Fusion reference checks
+
+`--fusion` exercises the pinned Windows routines offline with synthetic inputs.
+It checks the native behavior needed for a future Go implementation. The
+controller's response to simultaneous game rumble and streaming is untested.
+
+- The report parser at `289abb` accepts both tested `5a a5 fc` layouts
+  (length bytes `0a` and `0b`) and expands each intensity by 257. The
+  snapshot at `285d20` requires a valid checksum for usable rumble. A report
+  aged exactly 250 ms is fresh. One microsecond later it expires.
+- Fusion initialization at `1e8ab0` sets up two delay buffers, three filter
+  bands per side and two gamma tables. The window at `1b0750` delays the
+  normalized levels by 0 ms for Native First, 10 ms for Texture Soft and
+  20 ms for the other three presets. It smooths each sample toward its
+  target with separate attack and release coefficients. The fixture checks
+  the delayed step and decay without adding a separate 80 ms hold.
+- `1e93b0` processes 512 stereo frames at 48 kHz. With silent audio and
+  valid rumble, the supplement can generate output. Audio alone with a
+  fully closed window gives silent Fusion output. The independent HPSS
+  source can still play.
+- The live routine uses separate clocks for trigger DSP, both grip DSP
+  channels and both Fusion channels (`13ef87` through `13f13d`). At
+  `13f293`, either ending envelope above 0.0001 activates handover for
+  each enabled pair. The engine zeros the corresponding audio-only samples
+  and reloads the timer. Once inactive, it counts down in 1 kHz ticks,
+  allowing audio to resume partway through a block. This is separate from
+  the inner hop counters at `1d0d68` and the router's activity fade.
+
+The fixture uses constant trigger and grip DSP signals to make muting visible,
+20 ms trigger and 70 ms grip handovers, and grip mix gains of 0.8 for Fusion
+and 0.3 for HPSS. Each preset spans 68 hops, including delay-buffer wraparound,
+and 725 stereo motor ticks. The check ends at the grip mixer. The separate
+`--routing` comparison covers downstream processing.
 
 ### Trigger pressure and grip activity
 
@@ -341,7 +373,7 @@ Omit the `PYTHONPATH` prefix when using system packages.
 
 ```sh
 go -C xhaptics test -bench BenchmarkStereo -benchmem ./...
-PYTHONPATH=work/apex6-research/python-tools tools/check-xhaptics-stft --auto-gain --profiles --routing --packets \
+PYTHONPATH=work/apex6-research/python-tools tools/check-xhaptics-stft --auto-gain --profiles --fusion --routing --packets \
   'work/xhaptics-5.0.2.12/unpacked/{app}/xHaptics Engine.exe'
 ```
 
@@ -421,8 +453,8 @@ Measure the mixer, capture latency and voice inference as they come online.
    flags, replace the raw pipe with a native [PipeWire stream](https://docs.pipewire.org/page_streams.html).
    Keep the bounded queue and 512-frame hop assembly. Keep locks, inference,
    HID access and logging off the real-time callback.
-2. **Game-specific effects.** Trace the Fusion carrier bank and its handover
-   using time-aligned game audio and native-rumble inputs. Feed the resulting
+2. **Game-specific effects.** Compare a Go Fusion implementation with the
+   [native fixtures](#fusion-reference-checks) using time-aligned audio and rumble. Feed the resulting
    motor blocks to the verified mixer, limiter and router. The default trigger
    shaper and VAD also need dedicated fixtures.
 3. **Motor delivery.** Pass timestamped 1 kHz samples from the DSP worker to a

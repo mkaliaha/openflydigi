@@ -23,7 +23,8 @@ from unicorn import Uc, UC_ARCH_X86, UC_MODE_64, UC_HOOK_CODE
 from unicorn.x86_const import (UC_X86_REG_RAX, UC_X86_REG_RCX, UC_X86_REG_RDX,
                                UC_X86_REG_R8, UC_X86_REG_R9, UC_X86_REG_XMM0,
                                UC_X86_REG_XMM1, UC_X86_REG_XMM2, UC_X86_REG_XMM3,
-                               UC_X86_REG_RIP, UC_X86_REG_RSP)
+                               UC_X86_REG_RIP, UC_X86_REG_RSP, UC_X86_REG_RBP,
+                               UC_X86_REG_RSI, UC_X86_REG_RBX, UC_X86_REG_R12, UC_X86_REG_R13)
 
 ENGINE_HASH = "f98397ae3fdef32925335c64b5d6b446b9e67c498502f8b3233a4a77498ffb26"
 HOP, BINS = 512, 513
@@ -177,7 +178,7 @@ def check_auto_gain(engine):
                     f.write(vm.mem_read(result + 16, len(stereo)))
             subprocess.run(["go", "test", "-count=1", "-v", "-run", "^TestFlydigiAutoGainReference$"],
                            cwd=module, env=dict(os.environ, XHAPTICS_GAIN_REFERENCE=str(fixture),
-                                                XHAPTICS_GAIN_PROFILE=str(profile)), check=True)
+                                        XHAPTICS_GAIN_PROFILE=str(profile.resolve())), check=True)
 
 
 HPSS_PARAMS = (
@@ -327,6 +328,243 @@ def check_profiles(engine):
                                                mapper=profile["mapper"], frames=frames), allow_nan=False))
             subprocess.run(["go", "test", "-count=1", "-v", "-run", "^TestFlydigiProfileReference$"],
                            cwd=module, env=dict(os.environ, XHAPTICS_PROFILE_REFERENCE=str(fixture)), check=True)
+
+
+class FusionReference(Reference):
+    """Isolated native Fusion DSP and live motor handover, without the Windows host."""
+    dsp, result, snapshot = 0x400000, 0x405000, 0x40b000
+    clocks, mixer, mixed = 0x40c000, 0x40c100, 0x40c200
+    # Only the live processor's tail (offsets 0x28046c through 0x280d40) is used.
+    live, frame = 0x440000 - 0x280000, 0x450000
+
+    def __init__(self, engine, profile):
+        super().__init__(engine)
+        self.vm.mem_map(self.dsp, 0x60000)
+        self.cursor = 0x410000
+        for rva, hook in ((0x29e740, self.allocate), (0x29e790, self.skip_stack_probe)):
+            self.vm.hook_add(UC_HOOK_CODE, hook, begin=self.base+rva, end=self.base+rva)
+        w, target, c = profile["window"], profile["target"], profile["carriers"]
+        self.hz = (c["left"]["lowHz"], c["left"]["midHz"], c["right"]["midHz"], c["right"]["highHz"])
+        self.put(self.params, "B11x13f", profile["enabled"], target["left"]["gamma"], target["right"]["gamma"],
+                 profile["outputGainLeft"], profile["outputGainRight"], profile["supplementGain"],
+                 1, profile["mismatchRatio"], profile["windowDelayMs"], w["holdMs"],
+                 w["attackLeftMs"], w["releaseLeftMs"], w["attackRightMs"], w["releaseRightMs"])
+        for i, band in enumerate(profile["mapper"]["bands"]):
+            self.put(self.params+0x40+32*i, "B3x7f", 1, band["lowHz"], band["highHz"], band["thresholdDb"],
+                     band["gainDb"], 0, band["attackMs"], band["releaseMs"])
+        self.put(self.params+0xd0, "Q", 15)  # empty inline string
+        self.put(self.params+0x100, "4f", *self.hz)
+        if not self.call(0x1e8ab0, self.dsp, self.params, self.params+0x100) & 255:
+            raise ValueError("native Fusion initialization failed")
+
+    def allocate(self, vm, address, size, data):
+        if vm.reg_read(UC_X86_REG_RCX) != 24000*4 or self.cursor+24000*4 > 0x440000:
+            raise ValueError("unexpected native rumble delay allocation")
+        vm.reg_write(UC_X86_REG_RAX, self.cursor)
+        self.cursor += 24000*4
+        self.skip_stack_probe(vm, address, size, data)
+
+    def put(self, addr, fmt, *values):
+        self.vm.mem_write(addr, struct.pack("<"+fmt, *values))
+
+    def get(self, addr, fmt):
+        return struct.unpack("<"+fmt, self.vm.mem_read(addr, struct.calcsize("<"+fmt)))
+
+    def segment(self, start, stop, registers):
+        for reg, value in registers:
+            self.vm.reg_write(reg, value)
+        self.vm.emu_start(self.base+start, self.base+stop, count=10000)
+        if self.vm.reg_read(UC_X86_REG_RIP) != self.base+stop:
+            raise ValueError(f"native segment {start:x} did not reach {stop:x}")
+
+    def process(self, seq, stereo, levels, fresh=True, checksum=True):
+        self.put(self.snapshot+0x34, "?xHH3x?", fresh, *levels, checksum)
+        self.put(self.pcm, "QQ", seq, seq*HOP*1000000//48000)
+        for side, samples in enumerate(stereo):
+            self.vm.mem_write(self.pcm+16+side*0x800, HOP_FORMAT.pack(*samples))
+        self.call(0x1e93b0, self.dsp, self.result, self.pcm, self.snapshot)
+        carriers, envelopes = [], []
+        for side in range(2):
+            block = self.result+side*0x818
+            if self.get(block, "QQ?") != (seq, seq*HOP*1000000//48000, True):
+                raise ValueError(f"bad Fusion block header at hop {seq}")
+            carriers.append(self.get(block+20, "512f"))
+            envelopes.append(self.get(self.dsp+0x1854+side*0x800, "512f"))
+        return carriers, envelopes
+
+    def handover(self, seq, carriers, active, remaining):
+        # The outer live path at 13ef87..13f13d has five independent clocks.
+        # Supply constant trigger and grip DSP signals to expose every muted tick.
+        count = (10, 11, 11)[seq % 3]
+        first = 47 - (seq*HOP % 48)
+        for index, value in enumerate((0.25, 0.5, -0.5, None, None)):
+            clock = self.clocks+24*index
+            self.put(clock+16, "I", int(index != 0))
+            src = self.audio
+            if value is None:
+                src = self.result+(index-3)*0x818
+            else:
+                self.put(src, "QQ?3x512f", seq, 0, True, *([value]*HOP))
+            dest = self.frame+0x17d0+64*index
+            self.call(0x1cf180, clock, dest, src)
+            expected = carriers[index-3][first::48] if value is None else (value,)*count
+            if self.get(dest+56, "Q") != (count,) or self.get(dest+12, f"{count}f") != expected:
+                raise ValueError(f"motor sampling mismatch at hop {seq}, channel {index}")
+
+        self.put(self.live+0x280d1c, "??", True, True)
+        self.put(self.live+0x28046c, "2f", *self.get(self.dsp+0x4960, "2f"))
+        # Deliberately unequal timers. The grip pair shares a single countdown.
+        self.put(self.live+0x280c98, "f", 20)
+        self.put(self.live+0x280c70, "f", 70)
+        self.segment(0x13f142, 0x13f4ff, ((UC_X86_REG_RSI, self.live), (UC_X86_REG_RBP, self.frame),
+                                         (UC_X86_REG_RSP, self.frame-0x100)))
+        if self.get(self.live+0x280d1e, "??") != (active, active):
+            raise ValueError(f"activity mismatch at hop {seq}")
+        for index, value in enumerate((0.25, 0.5, -0.5)):
+            timer = remaining[int(index > 0)]
+            source = self.frame+0x17d0+64*index
+            gated = tuple(0 if active or i < timer else value for i in range(count))
+            if self.get(source+12, f"{count}f") != gated:
+                raise ValueError(f"handover mismatch at hop {seq}, channel {index}")
+            if index:
+                fusion = self.frame+0x1890+64*(index-1)
+                self.put(self.mixer+0x60, "2f", 0.8, 0.3)
+                self.call(0x1cf260, self.mixer, self.mixed, source, fusion)
+                actual = self.get(self.mixed+12, f"{count}f")
+                expected = [0.8*f+0.3*h for f, h in zip(carriers[index-1][first::48], gated)]
+                if not all(math.isclose(x, y, abs_tol=2e-6) for x, y in zip(actual, expected)):
+                    raise ValueError(f"grip mix mismatch at hop {seq}, channel {index}")
+        remaining[:] = [20, 70] if active else [max(0, t-count) for t in remaining]
+        if self.get(self.live+0x280d20, "QQ") != tuple(remaining):
+            raise ValueError(f"timer mismatch at hop {seq}")
+        return count
+
+
+def check_rumble_reports(ref):
+    # Start immediately after the asynchronous read. Replace only the monotonic
+    # clock, then query the driver's actual snapshot routine at the expiry edge.
+    driver, packet, result = 0x441000, 0x442000, 0x443000
+    now = 1000000
+
+    def clock(vm, address, size, data):
+        dest = vm.reg_read(UC_X86_REG_RCX)
+        ref.put(dest, "Q", now*1000)
+        vm.reg_write(UC_X86_REG_RAX, dest)
+        ref.skip_stack_probe(vm, address, size, data)
+
+    tick = ref.base+0x39950
+    hook = ref.vm.hook_add(UC_HOOK_CODE, clock, begin=tick, end=tick)
+    try:
+        for prefix in (b"\x0a", b"\x0b\x00"):
+            for valid in (True, False):
+                body = b"\xfc"+prefix+bytes([93, 211])+bytes(6)
+                report = b"\x00\x5a\xa5"+body+bytes([(sum(body) & 255) ^ int(not valid)])
+                now = 1000000
+                ref.vm.mem_write(driver, bytes(0x160))
+                ref.vm.mem_write(packet, report)
+                ref.put(ref.frame+0x90, "I", len(report))
+                ref.segment(0x289abb, 0x289d08, (
+                    (UC_X86_REG_RBX, packet), (UC_X86_REG_RSI, driver), (UC_X86_REG_RSP, ref.frame),
+                    (UC_X86_REG_R12, 0), (UC_X86_REG_R13, 0x20c49ba5e353f7cf)))
+                for age in (-1, 0, 250000, 250001):
+                    now = 1000000+age
+                    ref.call(0x285d20, driver, result)
+                    fresh = 0 <= age <= 250000
+                    if ref.get(result+3, "??xHH") != (fresh, fresh and valid, 93*257, 211*257):
+                        raise ValueError(f"rumble snapshot mismatch for {report.hex()} at age {age} us")
+    finally:
+        ref.vm.hook_del(hook)
+
+
+def fusion_inputs():
+    rng = random.Random(50212)
+    quiet = [0.0]*HOP
+    for n in range(68):
+        levels = (0, 0)
+        if 3 <= n < 9:
+            levels = (65535, 0)
+        elif 9 <= n < 16:
+            levels = ((n-9)*10000, (15-n)*9000)
+        elif n in (17, 18, 19, 47, 49):
+            levels = (16384, 65535)
+        if 3 <= n < 9:
+            stereo = (quiet, quiet)
+        elif n == 10:
+            stereo = ([1.0]+quiet[1:], quiet)
+        elif n in (13, 14, 15):
+            stereo = tuple([rng.uniform(-0.8, 0.8) for _ in range(HOP)] for _ in range(2))
+        else:
+            hz = (600, 1800, 6000)[n % 3]
+            tone = [0.6*math.sin(math.tau*hz*(n*HOP+i)/48000) for i in range(HOP)]
+            stereo = (tone, tone[::-1])
+        yield n, stereo, levels, n != 17, n != 18
+
+
+def check_fusion(engine):
+    """Check native observations independently of the future Go Fusion renderer."""
+    root = engine.parent / "config/x-haptics/dsp_profiles/fusion_dsp"
+    presets = sorted(root.glob("*.json"))
+    if len(presets) != 5:
+        raise ValueError("expected the five bundled Fusion presets")
+    for path in presets:
+        profile = json.loads(path.read_bytes())
+        ref = FusionReference(engine, profile)
+        if path == presets[0]:
+            check_rumble_reports(ref)
+        delay = int(profile["windowDelayMs"]*48)
+        history = [(0, 0)]*delay
+        remaining, envelope = [0, 0], [0.0, 0.0]
+        ticks, error = 0, 0.0
+        startup = []
+        for n, stereo, levels, fresh, checksum in fusion_inputs():
+            carriers, windows = ref.process(n, stereo, levels, fresh, checksum)
+            if n <= 15:
+                startup.append((carriers, windows))
+            history.extend([levels if fresh and checksum else (0, 0)]*HOP)
+            for side, label in enumerate(("Left", "Right")):
+                attack, release = (1-math.exp(-1/(48*profile["window"][key+label+"Ms"]))
+                                   for key in ("attack", "release"))
+                for i, actual in enumerate(windows[side]):
+                    target = history[n*HOP+i][side]/65535
+                    envelope[side] += (target-envelope[side])*(attack if target > envelope[side] else release)
+                    if not math.isfinite(actual) or not math.isfinite(carriers[side][i]):
+                        raise ValueError(f"{path.stem} nonfinite sample at {n}/{i}")
+                    error = max(error, abs(actual-envelope[side]))
+                    if actual <= 0.005 and carriers[side][i] != 0:
+                        raise ValueError(f"{path.stem} ungated carrier at {n}/{i}")
+            active = max(w[-1] for w in windows) > 0.0001
+            if ref.get(ref.result+0x5bec, "?") != (active,):
+                raise ValueError(f"{path.stem} wrong activity at hop {n}")
+            if n == 7 and (not any(carriers[0]) or any(carriers[1])):
+                raise ValueError(f"{path.stem} failed isolated left rumble")
+            for phase, hz in zip(ref.get(ref.dsp+0x418, "4f"), ref.hz):
+                delta = math.remainder(phase-math.tau*hz*(n+1)*HOP/48000, math.tau)
+                if abs(delta) > 0.005:
+                    raise ValueError(f"{path.stem} {hz} Hz phase drift at hop {n}")
+            ticks += ref.handover(n, carriers, active, remaining)
+        if error > 0.00002:
+            raise ValueError(f"{path.stem} rumble envelope error {error}")
+        # Replay through nonzero output on both sides. A silent first hop
+        # alone would miss phase, filter and delay-line reset failures.
+        ref.call(0x1ea6a0, ref.dsp)
+        for expected, inputs in zip(startup, fusion_inputs()):
+            if ref.process(*inputs) != expected:
+                raise ValueError(f"{path.stem} reset mismatch at hop {inputs[0]}")
+
+        # With no input audio, the supplement alone supplies both grips.
+        # With it disabled, a tone and valid rumble must still drive each band.
+        ref.put(ref.dsp+0x1c, "f", 0)
+        for hz in (0, 600, 1800, 6000):
+            ref.call(0x1ea6a0, ref.dsp)
+            peak = [0.0, 0.0]
+            for n in range(6):
+                tone = [0.6*math.sin(math.tau*hz*(n*HOP+i)/48000) for i in range(HOP)]
+                carriers, _ = ref.process(n, (tone, tone), (65535, 65535))
+                for side, samples in enumerate(carriers):
+                    peak[side] = max(peak[side], max(map(abs, samples)))
+            if (not hz and any(peak)) or (hz and max(peak) < 1e-4):
+                raise ValueError(f"{path.stem} unexpected peaks {peak} without supplement at {hz} Hz")
+        print(f"{path.stem}: {ticks} native stereo ticks, max window error {error:.3g}, reset matched.")
 
 
 def check_routing(engine):
@@ -496,6 +734,7 @@ if __name__ == "__main__":
     parser.add_argument("engine", type=Path)
     parser.add_argument("--auto-gain", action="store_true", help="compare peak tracking and stereo ramps for all gain presets")
     parser.add_argument("--profiles", action="store_true", help="compare separation, carriers and 1 kHz grip samples for every HPSS preset")
+    parser.add_argument("--fusion", action="store_true", help="check native rumble, Fusion synthesis and live handover")
     parser.add_argument("--routing", action="store_true", help="compare grip mixing, pressure, activity and motor routing")
     parser.add_argument("--packets", action="store_true", help="also compare the tracked quantizer and HID packet fixtures")
     args = parser.parse_args()
@@ -504,6 +743,8 @@ if __name__ == "__main__":
         check_auto_gain(args.engine)
     if args.profiles:
         check_profiles(args.engine)
+    if args.fusion:
+        check_fusion(args.engine)
     if args.routing:
         check_routing(args.engine)
     if args.packets:
