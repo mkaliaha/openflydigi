@@ -576,10 +576,131 @@ class FeedbackTests(unittest.TestCase):
         self.assertEqual([c for c, _ in self.pad.history], [4])
         self.assertIsNone(self.pad._grip_session)
 
+    def test_silent_motion_recovers_without_waiting_or_restarting_grips(self):
+        f, pad = self.feedback, self.pad
+        session = f.session
+        f.on_motion()
+        pad.raw_motion = False  # short wireless interruption, same open handles
+        pad.history.clear()
+        self.clock.now = bridge.MOTION_SILENCE - waveform.PERIOD
+        f.step()
+        self.assertEqual([cmd for cmd, _ in pad.history], [0x57])
+        replies = deque()
+
+        def broadcast(report, **kwargs):
+            self.assertEqual(kwargs["wait"], 0)
+            replies.extend(send(report, **kwargs))
+
+        send = pad.send
+        with patch.object(pad, "send", side_effect=broadcast):
+            for _ in range(3):
+                self.clock.now += waveform.PERIOD
+                self.audio(pcm())
+                f.step()
+                while replies:
+                    f.on_control(pad.report_layout.unwrap(replies.popleft()))
+                self.assertNotEqual(samples(pad, 0), NEUTRAL)
+        self.assertEqual([cmd for cmd, _ in pad.history],
+                         [0x57, 0x57, 4, 0x57, 0x10, 0x57, 0x11])
+        self.assertTrue(pad.raw_motion)
+        self.assertIs(f.session, session)
+        self.assertEqual(self.opener.call_count, 1)
+
+    def test_motion_recovery_timeout_cooldown_and_late_reply(self):
+        f, pad = self.feedback, self.pad
+        f.on_motion()
+        pad.history.clear()
+        for now in (.6, 1.3, 2.0, 3.0):
+            self.clock.now = now
+            f.step()
+        f.on_control(pad._reply(4, bytes.fromhex(pad.uid)))
+        self.clock.now = 3.59
+        f.step()  # late reply during cooldown
+        self.assertEqual([c for c, _ in pad.history if c != 0x57], [4])
+        self.clock.now = 3.6
+        f.step()  # retry without any evdev input
+        f.on_control(pad._reply(4, bytes.fromhex(pad.uid)))
+        f.step()
+        f.on_control(pad._reply(0x10, bytes(25)))
+        f.on_motion()  # resumed on its own before the enable write
+        f.step()
+        self.assertEqual([c for c, _ in pad.history if c != 0x57], [4, 4, 0x10])
+        self.assertTrue(f.accepting)
+
+    def test_motion_retries_until_samples_resume_without_gamepad_input(self):
+        f, pad = self.feedback, self.pad
+        pad.history.clear()
+        f.on_motion()
+        for attempt in range(4):
+            self.clock.now = bridge.MOTION_SILENCE + attempt * bridge.MOTION_RETRY
+            f.step()
+            f.on_control(pad._reply(4, bytes.fromhex(pad.uid)))
+            f.step()
+            f.on_control(pad._reply(0x10, bytes(25)))
+            f.step()  # even a successful enable write does not prove recovery
+        for _ in range(40):
+            self.clock.now += .1
+            f.on_motion()
+            f.step()
+        self.assertEqual([c for c, _ in pad.history if c != 0x57], [4, 0x10, 0x11] * 4)
+
+    def test_motion_recovery_refuses_takeover_corrupt_reply_and_replacement(self):
+        f, pad = self.feedback, self.pad
+        f.on_motion()
+        pad.history.clear()
+        self.clock.now = 1
+        f.step()
+        f.on_control(pad._reply(4, bytes.fromhex(pad.uid)))
+        f.step()
+        f.on_control(pad._reply(0x10, bytes([1]) + bytes(24)))
+        f.step()
+        self.clock.now += 4
+        f.step()
+        f.on_control(b"\x5a\xa5\x04\x01")
+        f.step()
+        self.assertTrue(f.accepting)
+        self.clock.now += 4
+        f.step()
+        f.on_control(pad._reply(4, bytes.fromhex("ff" * 16)))
+        with self.assertRaises(bridge.identity.WrongDevice):
+            f.step()
+        self.assertEqual([c for c, _ in pad.history if c != 0x57], [4, 0x10, 4, 4])
+
+    def test_failed_motion_write_does_not_reconnect_feedback(self):
+        f, pad = self.feedback, self.pad
+        session = f.session
+        f.on_motion()
+        pad.raw_motion = False
+        pad.faults[0x11] = deque(["write_error"])
+        self.clock.now = 1
+        f.step()
+        f.on_control(pad._reply(4, bytes.fromhex(pad.uid)))
+        f.step()
+        f.on_control(pad._reply(0x10, bytes(25)))
+        f.step()
+        self.assertFalse(pad.raw_motion)
+        self.assertIs(f.session, session)
+        self.assertTrue(f.accepting)
+
+    def test_motion_recovery_does_not_cross_disconnect(self):
+        f, pad = self.feedback, self.pad
+        f.on_motion()
+        self.clock.now = 1
+        f.step()
+        f.set_connected(False)
+        f.set_connected(True)
+        f.step()
+        pad.history.clear()
+        f.on_control(pad._reply(4, bytes.fromhex(pad.uid)))
+        self.clock.now = 5
+        f.step()
+        self.assertEqual([c for c, _ in pad.history], [0x57])
+
     def test_steady_feedback_sends_no_control_queries(self):
         self.pad.history.clear()
         for i in range(150):
             self.clock.now = i * waveform.PERIOD
+            self.feedback.on_motion()  # identical stationary reports are still fresh
             self.feedback.step()
         self.assertEqual([c for c, _ in self.pad.history], [0x57] * 150)
 
@@ -767,6 +888,8 @@ class WiringTests(unittest.TestCase):
                     feedback.step()
                     self.assertTrue(feedback.accepting)
                     self.assertEqual(pad.raw_motion, bool(active or (requested and features & 1)))
+                    if not feedback.session.owns_raw_motion:
+                        self.assertIsNone(feedback.recovery)
                 finally:
                     feedback.close()
                 self.assertEqual(pad.raw_motion, active)
@@ -850,6 +973,12 @@ class WiringTests(unittest.TestCase):
                 self.assertEqual(tuple(map(tuple, link.read_motion())),
                                  ((-380, -700, 210), (105, 600, 900)))
                 self.assertIsNone(link.read_motion())
+
+                link.on_control = Mock()
+                reply = pad._reply(4, bytes.fromhex(pad.uid))
+                sender.send(reply)
+                self.assertIsNone(link.read_motion())
+                link.on_control.assert_called_once_with(layout.unwrap(reply))
 
                 # Bound work per input loop even if the vendor FD stays ready.
                 for value in range(65):

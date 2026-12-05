@@ -28,6 +28,9 @@ MAX_LATENCY = 0.040
 MAX_BYTES = int(PCM_RATE * MAX_LATENCY) * PCM_WIDTH
 NEUTRAL_GRIP = bytes([128]) * waveform.SAMPLES
 MOTION_TIMEOUT = 0.100
+MOTION_SILENCE = 0.5
+MOTION_RETRY = 3.0
+MOTION_REPLY_TIMEOUT = 0.6
 HID_RUMBLE_PEAK = 0.45  # fraction of full-scale linear grip waveform
 
 # Encode physical rates and gravity in the calibration advertised on USB.
@@ -63,6 +66,7 @@ class InputLink(relay.PadLink):
             raise ValueError("experimental Apex 6 relay requires --device")
         super().__init__(want_ctrl=False, want_motion=False, pad=selector, **kwargs)
         self.read_imu = motion
+        self.on_control = None
 
     def _verify_input_peer(self):
         with ExitStack() as stack:
@@ -104,9 +108,12 @@ class InputLink(relay.PadLink):
             if not report:
                 self.broken = True
                 return None
-            sample = gpa6.parse_motion(self.ctrl.report_layout.unwrap(report))
+            body = self.ctrl.report_layout.unwrap(report)
+            sample = gpa6.parse_motion(body)
             if sample is not None:
                 latest = sample
+            elif self.on_control and body[2:3] in (b"\x04", b"\x10"):
+                self.on_control(body)
         return latest
 
     def _open_reader(self):
@@ -301,6 +308,54 @@ def _open_feedback_pad(selector):
     return registry.open_pad(entry["path"])
 
 
+class MotionRecovery:
+    """One nonblocking exchange at a time, protected by the feedback inbox lock.
+
+    The output handle drains its replies before each waveform write. Read the
+    broadcast copy on InputLink instead, so neither loop waits for a reply.
+    """
+
+    def __init__(self, uid):
+        self.uid = uid
+        self.next_try = None
+        self.pending = self.reply = None
+        self.deadline = 0.0
+
+    def sample(self, now):
+        # Only an established stream arms recovery. Every valid sample,
+        # including a stationary one, cancels any outstanding exchange.
+        self.next_try = now + MOTION_SILENCE
+        self.pending = self.reply = None
+
+    def receive(self, body, now):
+        if (self.pending is not None and now < self.deadline and len(body) >= 4
+                and body[:3] == bytes((0x5a, 0xa5, self.pending))):
+            self.reply = body
+
+    def next_command(self, now):
+        if self.pending is not None and now >= self.deadline:
+            self.pending = self.reply = None
+        if self.pending is None:
+            if self.next_try is None or now < self.next_try:
+                return None
+            self.pending = 0x04
+            self.next_try = now + MOTION_RETRY
+        else:
+            if self.reply is None:
+                return None
+            command, body = self.pending, self.reply
+            self.pending = self.reply = None
+            if command == 0x04:
+                if gpa6.parse_uid_reply(body) != self.uid:
+                    raise identity.WrongDevice("Apex 6 UUID changed during motion recovery")
+                self.pending = 0x10
+            else:
+                # Leave a route taken over by another client alone.
+                return None if gpa6.parse_motion_status(body) else 0x11
+        self.deadline = now + MOTION_REPLY_TIMEOUT
+        return self.pending
+
+
 class Feedback:
     """Bounded cross-thread inbox plus a single-owner session state machine.
 
@@ -342,6 +397,17 @@ class Feedback:
         self.stop_event = threading.Event()
         self.thread = None
         self._problem = None
+        self.recovery = None
+
+    def on_motion(self):
+        with self.lock:
+            if self.recovery:
+                self.recovery.sample(self.clock())
+
+    def on_control(self, body):
+        with self.lock:
+            if self.recovery:
+                self.recovery.receive(body, self.clock())
 
     def _clear_audio(self):
         self.dropped_bytes += self.queued_bytes
@@ -350,6 +416,7 @@ class Feedback:
         self.discontinuity = True
 
     def _clear(self):
+        self.recovery = None
         self._clear_audio()
         self.rumble = (0, 0)
         self.effects.clear()
@@ -447,6 +514,21 @@ class Feedback:
             if self.mask:
                 self.mask.restore()
 
+    def _recover_motion(self):
+        try:
+            with self.lock:
+                if self.recovery is None:
+                    return
+                command = self.recovery.next_command(self.clock())
+            if command == 0x11:
+                self.session.protocol.set_raw_motion(True)
+                self.log("Apex 6 requested raw motion again after silence")
+            elif command is not None:
+                self.session.protocol.write(command)
+        except (gpa6.ProtocolError, OSError) as exc:
+            # An optional motion exchange must not tear down working grips.
+            self.log(f"Apex 6 motion recovery unavailable: {exc}")
+
     def step(self):
         with self.lock:
             connected, epoch, input_path = self.connected, self.epoch, self.input_path
@@ -472,6 +554,8 @@ class Feedback:
                 with self.lock:
                     self._clear()
                     self.accepting = self.connected and self.epoch == epoch
+                    if self.accepting and session.owns_raw_motion:
+                        self.recovery = MotionRecovery(self.uid)
                 self._problem = None
                 grips = "linear" if self.session.info["haptic_grip"] else "rotary"
                 self.log(f"Apex 6 feedback connected ({grips} grips, "
@@ -505,6 +589,7 @@ class Feedback:
             self.session.travel = travel
             if self.session.tick():
                 self.sent += 1
+            self._recover_motion()
         except (OSError, DeviceNotFound, DeviceBusy, gpa6.ReplyTimeout) as exc:
             try:
                 self._disconnect()
@@ -581,6 +666,7 @@ def _serve(args, log, diagnostics, feedback, device, server, pad, meter_lock, me
         if not connected:
             raise RuntimeError(problem)
         feedback.uid = pad.uid
+        pad.on_control = feedback.on_control
         feedback.set_connected(True, pad.reader.path)
         state = relay.build_state(pad.reader, ds5.InputState())
         feedback.set_travel(state.l2, state.r2)
@@ -630,6 +716,7 @@ def _serve(args, log, diagnostics, feedback, device, server, pad, meter_lock, me
             if pad.motion_on and pad.ctrl is not None and pad.ctrl.fd in ready:
                 sample = pad.read_motion()
                 if sample is not None:
+                    feedback.on_motion()
                     _apply_motion(state, sample, now, args.gyro_scale, args.accel_scale)
                     last_motion = now
                     motion_frames += 1

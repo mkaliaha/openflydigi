@@ -144,6 +144,18 @@ def _payload(body, command, size, v21=False):
     raise ProtocolError(f"malformed GPA6 reply to 0x{command:02x}")
 
 
+def parse_uid_reply(body):
+    payload = _payload(body, 0x04, 16)
+    return payload.hex() if payload is not None else None
+
+
+def parse_motion_status(body):
+    payload = _payload(body, 0x10, 25)
+    if payload is None:
+        raise ProtocolError("expected GPA6 transport status")
+    return bool(payload[0])
+
+
 def parse_motion(body):
     """Decode an unwrapped GPA6 operator frame into gyro and acceleration."""
     if (len(body) < 32 or body[:3] != b"\x5a\xa5\xef"
@@ -204,12 +216,12 @@ class Protocol:
             if parse_motion(body) is not None:
                 streaming = True
             elif body[:3] == b"\x5a\xa5\x10":
-                status = _payload(body, 0x10, 25)
+                status = parse_motion_status(body)
         if streaming:
             return True
         if status is None:
             raise ReplyTimeout("no GPA6 transport status during motion probe")
-        return bool(status[0])
+        return status
 
     def set_raw_motion(self, enabled):
         """Route raw input only, leaving the other native transport fields as they are."""

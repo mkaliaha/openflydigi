@@ -721,6 +721,28 @@ gyro to `(Y, −X, −Z)` and acceleration to `(X, Z, −Y)`, then encodes
 both using the calibration in the virtual DualSense’s feature report
 `0x05`. Use `--no-motion` to skip this route. [Decoder](../flydigi/gpa6.py) · [Pro receiver report fixture](../tests/test_ds5_apex6.py)
 
+A brief wireless power cycle can leave the receiver enumerated and gamepad
+input working while raw motion stops. The relay watches valid motion reports,
+including stationary samples. After 500 ms of silence on an established stream
+that it enabled, the relay checks the UUID and takeover status automatically.
+The output worker sends the requests without waiting. The input handle reads
+the broadcast replies. If the same pad is idle, the worker requests raw motion
+again. Missing replies expire after 600 ms. The relay retries every three
+seconds until motion reports resume or the device disconnects. No stick
+movement or button press is needed.
+Normal streaming sends no periodic queries. USB removal still uses the
+ordinary disconnect and reconnect path.
+
+On December 6, 2026, the Pro receiver on firmware `9.0.8.6` stayed enumerated
+during a quick power cycle. Input returned but motion stayed silent for nine
+seconds until a manual raw-motion request. A longer power cycle removed the
+USB device and normal reconnect restored motion. To test automatic recovery,
+we disabled the relay's own raw route after 40 samples, supplied no evdev
+input and deliberately ignored the first recovery UUID reply. The relay
+retried three seconds later. Motion returned 28 ms after that retry began.
+The feedback session stayed open and the active profile matched its backup
+after cleanup.
+
 On November 30, 2026, a receiver-connected Apex 6 Pro (SKU 150, firmware
 `9.0.6.8`) produced these peak gyro readings on the virtual DualSense.
 The operator then confirmed gyro worked in-game.
