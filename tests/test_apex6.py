@@ -570,6 +570,56 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual([c for c, _ in self.pad.history], [4])
         self.assertIsNone(self.pad._grip_session)
 
+    def test_lost_check_replies_need_three_consecutive_misses(self):
+        session = self.session().start()
+
+        def check(at):
+            self.clock.now = at
+            self.pad.history.clear()
+            return session.tick()
+
+        # One and two misses, on either query, keep the session streaming.
+        self.pad.faults[4] = deque(["drop"])
+        self.pad.faults[0xa1] = deque(["drop"])
+        self.assertTrue(check(0))
+        self.assertEqual(session.missed_checks, 1)
+        self.assertTrue(check(.25))
+        self.assertEqual(session.missed_checks, 2)
+        self.assertTrue(session.active)
+        self.assertEqual(session.next_check, .5)
+        # The check interval is unchanged between misses.
+        self.assertTrue(check(.4))
+        self.assertNotIn(4, [c for c, _ in self.pad.history])
+        # A successful check resets the count.
+        self.assertTrue(check(.5))
+        self.assertEqual(session.missed_checks, 0)
+        # Three consecutive misses restart the session.
+        self.pad.faults[4] = deque(["drop"] * 3)
+        self.assertTrue(check(.75))
+        self.assertTrue(check(1))
+        self.assertEqual(session.missed_checks, 2)
+        with self.assertRaises(gpa6.ReplyTimeout):
+            check(1.25)
+        self.assertFalse(session.active)
+        self.assertIsNone(self.pad._grip_session)
+        self.assertEqual(self.pad.runtime, self.original)
+        # A fresh start begins with no missed checks.
+        session.start()
+        self.assertEqual(session.missed_checks, 0)
+        session.stop()
+
+    def test_replacement_uid_after_missed_checks_gets_no_slot_query(self):
+        session = self.session().start()
+        self.pad.faults[4] = deque(["drop"])
+        session.tick(0)
+        self.pad.uid = "ff" * 16
+        self.pad.history.clear()
+        self.clock.now = .25
+        with self.assertRaises(identity.WrongDevice):
+            session.tick()
+        self.assertEqual([c for c, _ in self.pad.history], [4])
+        self.assertIsNone(self.pad._grip_session)
+
     def test_output_contention(self):
         with self.session():
             with self.assertRaises(device.DeviceBusy):
@@ -606,9 +656,17 @@ class IntegrationTests(unittest.TestCase):
         self.assertIsNone(pad._grip_session)
 
     def test_cli_reconnects_after_unanswered_queries(self):
-        for faults, reconnect in ((["drop"], True), (["drop", "drop"], True),
-                                  (["drop"], False), (["malformed"], True)):
-            with self.subTest(faults=faults, reconnect=reconnect):
+        # (0x04 faults, 0xa1 faults, --reconnect, expected outcome). Checks run
+        # every 0.25 s, so a 0.6 s tone performs three of them.
+        three = ["drop"] * waveform.MAX_MISSED_CHECKS
+        for uid_faults, slot_faults, reconnect, outcome in (
+                (["drop"], [], False, "kept"),
+                (["drop", "drop"], [], False, "kept"),
+                (three, [], True, "reconnect"),
+                (three, ["drop"], True, "reconnect"),
+                (three, [], False, "fatal"),
+                (["malformed"], [], True, "fatal")):
+            with self.subTest(uid_faults=uid_faults, slot_faults=slot_faults, reconnect=reconnect):
                 tool = runpy.run_path(str(ROOT / "tools/flydigi-apex6"))
                 pad, clock, sessions = FakeApex6(), Clock(), []
                 original = pad.runtime.copy()
@@ -619,9 +677,8 @@ class IntegrationTests(unittest.TestCase):
                     def start(self):
                         super().start()
                         if not sessions:
-                            pad.faults[4] = deque(faults[:1])
-                            if len(faults) == 2:
-                                pad.faults[0xa1] = deque(faults[1:])
+                            pad.faults[4] = deque(uid_faults)
+                            pad.faults[0xa1] = deque(slot_faults)
                         sessions.append(self)
                         return self
 
@@ -631,21 +688,27 @@ class IntegrationTests(unittest.TestCase):
                 argv = ["flydigi-apex6", "--device", pad.path, "--experimental"]
                 if reconnect:
                     argv.append("--reconnect")
-                argv.extend(["tone", "--duration", "0.05"])
+                argv.extend(["tone", "--duration", "0.6"])
                 stderr = io.StringIO()
                 with patch("sys.argv", argv), patch("sys.stderr", stderr), \
                         patch("flydigi.registry.open_pad", return_value=pad), \
                         patch("flydigi.registry.find", return_value={"path": pad.path, "uid": pad.uid}) as find, \
                         patch("flydigi.waveform.GripSession", Session), \
                         patch("time.monotonic", clock), patch("time.sleep", sleep):
-                    if reconnect and faults[0] == "drop":
+                    if outcome == "kept":
+                        self.assertEqual(tool["main"](), 0)
+                        self.assertEqual(len(sessions), 1)
+                        self.assertEqual(sessions[0].missed_checks, 0)
+                        find.assert_not_called()
+                        self.assertNotIn("waiting for UUID", stderr.getvalue())
+                    elif outcome == "reconnect":
                         self.assertEqual(tool["main"](), 0)
                         self.assertEqual(len(sessions), 2)
                         self.assertEqual(sessions[-1].uid, pad.uid)
                         self.assertGreater(sessions[-1].sent, 0)
                         find.assert_called_once_with("uid:" + pad.uid, registry.KIND_PAD, deep=True)
                         self.assertIn("waiting for UUID " + pad.uid, stderr.getvalue())
-                        if len(faults) == 2:
+                        if slot_faults:
                             self.assertIn("cleanup failed", stderr.getvalue())
                     else:
                         with self.assertRaises(gpa6.ProtocolError):

@@ -461,10 +461,29 @@ class FeedbackTests(unittest.TestCase):
         self.feedback.step()
         self.assertTrue(self.feedback.session.active)
 
-    def test_reply_timeout_reconnects_without_replaying_samples(self):
+    def test_single_reply_timeout_keeps_session(self):
+        session = self.feedback.session
         self.audio(pcm())
         self.pad.faults[4] = deque(["drop"])
+        self.feedback.step()
+        self.assertIs(self.feedback.session, session)
+        self.assertEqual(session.missed_checks, 1)
+        self.assertTrue(any(x != 128 for x in samples(self.pad, 0)))
+        self.assertEqual(self.opener.call_count, 1)
+
+    def test_reply_timeout_reconnects_without_replaying_samples(self):
+        session = self.feedback.session
+        self.audio(pcm())
+        # Three consecutive checks lose a reply: UID, then slot, then UID.
+        self.pad.faults[4] = deque(["drop", None, "drop"])
         self.pad.faults[0xa1] = deque(["drop"])
+        self.feedback.step()
+        self.clock.now = .25
+        self.feedback.step()
+        self.assertIs(self.feedback.session, session)
+        self.assertEqual(session.missed_checks, 2)
+        self.audio(pcm())
+        self.clock.now = .5
         self.feedback.step()
         self.assertIsNone(self.feedback.session)
         self.assertFalse(self.feedback.blocks)
