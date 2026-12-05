@@ -448,6 +448,54 @@ class FusionReference(Reference):
         return self.get(self.frame+0x17dc, f"{count}f"), list(zip(*outputs)), list(zip(*combined))
 
 
+def check_rumble_lifecycle(engine):
+    """Run the native reporting switch with simulated I/O and thread services."""
+    ref = Reference(engine)
+    driver, worker = 0x220000, 0x221000
+    # No real reader handle to cancel or close at shutdown.
+    ref.vm.mem_write(driver+0x120, struct.pack("<q", -1))
+    events = []
+
+    def service(vm, address, size, data):
+        rva = address-ref.base
+        result = 0
+        if rva == 0x2863e0:
+            events.append("open")
+            result = open_ok
+        elif rva == 0x29e740:
+            result = worker
+        elif rva == 0x2aad40:
+            events.append(("start", vm.reg_read(UC_X86_REG_R8)-ref.base))
+            tid, = struct.unpack("<Q", vm.mem_read(vm.reg_read(UC_X86_REG_RSP)+0x30, 8))
+            vm.mem_write(tid, struct.pack("<I", 11))
+            result = 1
+        elif rva == 0x28d5c0:
+            packet = vm.mem_read(vm.reg_read(UC_X86_REG_RDX), vm.reg_read(UC_X86_REG_R8))
+            events.append(("write", packet.hex(), vm.reg_read(UC_X86_REG_R9)))
+        elif rva == 0x29acc0:
+            events.append("join")
+        vm.reg_write(UC_X86_REG_RAX, result)
+        ref.skip_stack_probe(vm, address, size, data)
+
+    for rva in (0x29ada0, 0x29aec0, 0x2863e0, 0x29e740, 0x2aad40,
+                0x28d5c0, 0x2873b0, 0x29acb0, 0x29acc0):
+        ref.vm.hook_add(UC_HOOK_CODE, service, begin=ref.base+rva, end=ref.base+rva)
+
+    def write(op):
+        packet = bytes.fromhex("00 5a a5 fc 03")+bytes([op, op-1])+bytes(26)
+        return ("write", packet.hex(), 250)
+
+    start = ["open", ("start", 0x27f580), write(1), write(3)]
+    # A failed open must leave reporting off and allow an immediate retry.
+    for open_ok, enabled, expected in ((0, 1, ["open"]), (1, 1, start), (1, 1, []),
+                                       (1, 0, [write(2), "join"]), (1, 0, [])):
+        events.clear()
+        ref.call(0x28b290, driver, enabled)
+        if events != expected:
+            raise ValueError(f"rumble reporting switch {enabled}: expected {expected}, got {events}")
+    print("Native rumble reader open failure, retry, start, stop and repeated requests matched")
+
+
 def check_rumble_reports(ref):
     # Start immediately after the asynchronous read. Replace only the monotonic
     # clock, then query the driver's actual snapshot routine at the expiry edge.
@@ -535,6 +583,7 @@ def fusion_hpss(engine, root, profile):
 
 def check_fusion(engine):
     """Compare the Go Fusion renderer with the pinned DSP and live handover."""
+    check_rumble_lifecycle(engine)
     root = engine.parent / "config/x-haptics/dsp_profiles/fusion_dsp"
     presets = sorted(root.glob("*.json"))
     if len(presets) != 5:

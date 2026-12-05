@@ -82,9 +82,17 @@ already-generated HPSS and Fusion samples. The packet builder has separate fixtu
 ### Fusion reference checks
 
 `--fusion` compares [Go Fusion](../xhaptics/fusion.go) with the pinned
-Windows routines offline. It uses synthetic reports and audio. The controller's
-response to simultaneous game rumble and streaming is untested.
+Windows routines offline. It uses synthetic reports and audio. A separate
+[SDL check](#apex-6-pro-rumble-reporting) exercised the controller.
 
+- The reporting switch at `28b290` opens a reader and starts its worker
+  before sending `00 5a a5 fc 03 01 00` and `00 5a a5 fc 03 03 02`. It
+  sends `00 5a a5 fc 03 02 01` before joining the worker on shutdown.
+  Each write is padded with zeros to 33 bytes and has a 250 ms timeout.
+  A failed reader open produces no writes and permits an immediate retry.
+  Repeating the current state also produces no writes. The fixture simulates
+  thread and I/O services, so it cannot establish what the pad does with
+  the commands.
 - The report parser at `289abb` accepts both tested `5a a5 fc` layouts
   (length bytes `0a` and `0b`) and expands each intensity by 257. The
   snapshot at `285d20` requires a valid checksum for usable rumble. A report
@@ -129,6 +137,39 @@ Across 3,625 stereo ticks, maximum absolute mixed sample error was
 **0.000000358** with constant audio contributions and **0.00000138** with
 Balanced HPSS. Trigger handover matched exactly. The Python check also
 compares the native envelope to a separate double-precision calculation.
+
+### Apex 6 Pro rumble reporting
+
+On one Apex 6 Pro receiver, SDL3 used the Linux evdev gamepad while a
+separate hidraw reader listened for `0xfc` reports. Each request was
+25,000/15,000 for 260 ms. Two runs gave the same report behavior. In the
+second run the tester felt the following groups with individual cues.
+
+| Mode | SDL pulses | Rumble reports per run | Vibration felt |
+| --- | ---: | ---: | --- |
+| Baseline | 1 | 0 | Yes |
+| Reporting | 2 | 12 | Yes |
+| Reporting and silent grip streaming | 3 | 19, 18 | No |
+| Silent grip streaming | 4 | 0 | No |
+| After cleanup | 1 | 0 | Yes |
+
+Only the five requests per run during reporting yielded rumble data. Each
+produced `5a a5 fc 0b 00 61 3a` followed by zero levels. The first nonzero
+report arrived 1.56–2.04 ms after the SDL call returned and the first zero
+arrived 260.79–263.80 ms after it returned. These timings measure host
+receipt. Levels repeated roughly every 100 ms during each pulse. Go decoded
+all 61 rumble reports with valid checksums and excluded six `fc 08` status
+replies. Sequence numbers were consecutive within each run.
+
+The sessions sent 790 and 1,936 silent waveform packets with no recorded
+drops or underruns. The active slot, global and slot CRCs and all four
+saved RAM blocks matched after each cleanup.
+
+On this pad, reporting alone preserved ordinary rumble. Silent grip
+streaming suppressed perceptible rumble while the reader could still
+receive the requests. This lets Linux leave the game's output path intact,
+read the levels for Fusion and drive the grips through the waveform stream.
+The test did not play synthesized Fusion or exercise a game.
 
 ### Trigger pressure and grip activity
 
@@ -471,9 +512,9 @@ Measure the mixer, capture latency and voice inference as they come online.
    flags, replace the raw pipe with a native [PipeWire stream](https://docs.pipewire.org/page_streams.html).
    Keep the bounded queue and 512-frame hop assembly. Keep locks, inference,
    HID access and logging off the real-time callback.
-2. **Game-specific effects.** Verify Linux rumble report availability,
-   timestamps and behavior during streaming before connecting the live
-   capture worker to [Fusion](#fusion-reference-checks). The default trigger
+2. **Game-specific effects.** Connect a separate, timestamped rumble reader
+   to [Fusion](#fusion-reference-checks) and repeat the SDL test with
+   synthesized output. The default trigger
    shaper, trigger Fusion mix and VAD also need dedicated fixtures.
 3. **Motor delivery.** Pass timestamped 1 kHz samples from the DSP worker to a
    single session owner. Buffer the renderer's 10/11/11-frame blocks across
