@@ -336,21 +336,9 @@ Kirigami.ScrollablePage {
                 objectName: "thirdPartyToggle"
                 enabled: App.padReady
                 text: "Let other software take the pad over"
-                // Deliberately not sold as a preference. It is a handover: the
-                // pad hands itself to whoever asks, and Steam's native Flydigi
-                // support is on the far side of it -- with this off Steam sees
-                // a generic XInput pad, with it on an Apex 5. The cost is that
-                // the taker also reconfigures how the pad reports, and the
-                // remapping set up here stops being what games see.
-                // The trade is measured, not guessed: with this on the pad
-                // stops sending the ordinary gamepad report, so anything
-                // reading that directly goes dead -- including this app's own
-                // stick tools and the DualSense relay. Trigger effects, which
-                // go over the vendor interface, keep working.
-                description: "Steam and similar drive it directly and recognise "
-                             + "it as an Apex 5. The ordinary gamepad input "
-                             + "stops, so anything not going through them sees "
-                             + "nothing; adaptive triggers still work."
+                description: "Steam and other apps can take over button mappings. "
+                             + "This can stop ordinary gamepad input, including "
+                             + "the sticks and buttons used by DualSense mode."
                 value: App.device.thirdParty
                 onMoved: (wanted) => App.device.thirdParty = wanted
             }

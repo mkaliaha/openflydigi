@@ -14,8 +14,10 @@ against real entries, but writes preferences to a temporary file.
 import json
 import os
 import re
+import shlex
 import sys
 import tempfile
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -206,8 +208,15 @@ def main():
     # so from inside a container it has to re-enter that container by name.
     command = setup.desktop_exec()
     box = setup.container_name()
+
+    def shell_words(command):
+        # Decode a desktop string, then its quoted Exec argument and field codes.
+        encoded = command.split("bash -lc ", 1)[1].replace("\\\\", "\\")
+        script, = shlex.split(encoded.replace(r"\`", "`").replace(r"\$", "$"))
+        return shlex.split(script.replace("%%", "%"))
+
     results.append(check("the launcher changes directory first",
-                         f"cd {setup.ROOT}" in command, command))
+                         shell_words(command)[:2] == ["cd", setup.ROOT], command))
     results.append(check("the launcher starts the app module",
                          command.endswith('-m gui"'), command))
     if box:
@@ -219,9 +228,7 @@ def main():
         results.append(check("natively it just runs a shell",
                              command.startswith("bash -lc"), command))
 
-    # A launcher pointing at an interpreter that cannot load the UI is worse
-    # than no launcher: it fails with nothing on screen to say why.
-    results.append(check("the launcher is only offered when it would work",
+    results.append(check("native launcher setup probes for PySide6",
                          setup.desktop_target_runs_the_app() is bool(
                              box or _pyside_here()), str(box)))
 
@@ -244,7 +251,7 @@ def main():
                 with open(setup.DESKTOP_PATH, "w") as fh:
                     fh.write(f"[Desktop Entry]\nExec={line}\n")
 
-            entry_saying(f'bash -lc "cd {setup.ROOT} && exec python3 -m gui"')
+            entry_saying(command)
             results.append(check("an entry for this checkout counts as installed",
                                  setup.desktop_installed()))
 
@@ -252,9 +259,15 @@ def main():
             results.append(check("an entry for another checkout does not",
                                  not setup.desktop_installed()))
 
+            with patch.object(setup, "ROOT", os.path.join(tmp, """pad's "%f" $HOME `id` ; other""")):
+                quoted = setup.desktop_exec()
+                entry_saying(quoted)
+                results.append(check("the checkout is one literal shell argument",
+                                     shell_words(quoted) == ["cd", setup.ROOT, "&&", "exec",
+                                                             "python3", "-m", "gui"]
+                                     and "%%f" in quoted and setup.desktop_installed(), quoted))
             if setup.container_name():
-                entry_saying(f'distrobox enter -n not-this-box -- bash -lc '
-                             f'"cd {setup.ROOT} && exec python3 -m gui"')
+                entry_saying(f'distrobox enter -n not-this-box -- {setup._desktop_command()}')
                 results.append(check("an entry naming another box does not",
                                      not setup.desktop_installed()))
         finally:

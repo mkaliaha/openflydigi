@@ -590,7 +590,7 @@ class DeviceWorker(QObject):
             self.transport_changed.emit(state)
         versions = self._attempt(motion.read_versions, "reading the firmware version")
         if versions:
-            self.versions_changed.emit(versions)
+            self.versions_changed.emit(dict(versions, code=self._code))
 
     @Slot(bool)
     def set_third_party(self, enabled):
@@ -945,32 +945,19 @@ class DeviceWorker(QObject):
         self.status.emit("Screen written. Leave the pad plugged in while it synchronizes and restarts.")
 
     def _upload_legacy_screen(self, frames, interval, restore):
-        port = screen_ota.find_port()
-        if port is None:
-            # Asked again here, and not left to the model. Command 31 is
-            # the irreversible half of this: measured on the dongle, the
-            # pad takes it, switches its screen chip over and then reaches
-            # the PC not at all, because the dongle does not relay the
-            # bootloader's serial device. It stays in upgrade mode until it
-            # is power-cycled. One exchange against six minutes of upload,
-            # and it also covers a cable pulled between the button and here.
-            ctrl = self._controller()
-            identity.require(ctrl)  # legacy screen route, including cold calls
-            info = motion.read_info(ctrl)
-            if (info or {}).get("connect_type") != "wired":
-                raise screen_ota.OtaError(
-                    "the pad is not on a cable. On the dongle it takes "
-                    "command 31, switches to upgrade mode and then nothing "
-                    "reaches the PC, which strands it until it is "
-                    "power-cycled at its own switch.")
-            screen_ota.enter_upgrade_mode(self._controller())
-            # The pad keeps its HID nodes but the handle is no longer worth
-            # holding across a reboot it is about to do.
-            self._drop()
-            time.sleep(screen_ota.SWITCH_SETTLE)
-            port = screen_ota.wait_for_port()
+        # Recheck the cable immediately before command 31. A receiver cannot
+        # expose the screen tty, leaving the pad in upgrade mode until restart.
+        ctrl = self._controller()
+        identity.require_capability(ctrl, "screen")
+        info = motion.read_info(ctrl)
+        if (info or {}).get("connect_type") != "wired":
+            raise screen_ota.OtaError("Connect the controller by USB cable to upload a screen image.")
+        screen_ota.enter_upgrade_mode(ctrl)
+        self._drop()
+        time.sleep(screen_ota.SWITCH_SETTLE)
+        port = screen_ota.wait_for_port()
         self.status.emit(f"Writing {len(frames)} frame(s) over {port}…")
-        with screen_ota.OtaLink(port) as link:
+        with screen_ota.open_bootloader(port) as link:
             screen_ota.upload(link, frames, interval_ms=interval,
                               restore_default=restore,
                               progress=self.screen_progress.emit)

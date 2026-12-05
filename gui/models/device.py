@@ -212,11 +212,7 @@ class DeviceModel(QObject):
 
     @Property(bool, notify=thirdPartyChanged)
     def thirdPartyAvailable(self):
-        """Whether this pad's firmware offers the feature at all.
-
-        Space Station hides it below 7.0.3.0 on a k5. We check numerically; see
-        motion.version_at_least for why not the way they do.
-        """
+        """Whether to show the legacy takeover switch for this model and firmware."""
         return self._third_party_available
 
     @Property(str, notify=thirdPartyChanged)
@@ -234,8 +230,10 @@ class DeviceModel(QObject):
     @Slot(dict)
     def versionsReceived(self, versions):
         self._firmware = str(versions.get("main") or "")
-        self._third_party_available = versions.get("third_party_available", motion.version_at_least(
-            self._firmware, motion.THIRD_PARTY_MIN_FIRMWARE["k5"]))
+        minimum = motion.THIRD_PARTY_MIN_FIRMWARE.get(versions.get("code"))
+        self._third_party_available = versions.get(
+            "third_party_available",
+            minimum is not None and motion.version_at_least(self._firmware, minimum))
         self.thirdPartyChanged.emit()
 
     # -- slots the worker's signals land on --------------------------------

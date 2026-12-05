@@ -12,9 +12,8 @@ checklist:
 
     tools/apex5-setup
 
-Everything except `install-rules` is unprivileged. `install-rules` re-runs
-itself through pkexec -- via host-spawn when we are in the distrobox, since
-there is no system bus in there for polkit to answer on.
+Only install-rules needs administrator access. It uses pkexec on the host.
+See flydigi.setup.escalation_for for container launch options.
 """
 import argparse
 import os

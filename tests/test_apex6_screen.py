@@ -343,6 +343,27 @@ class CliTests(unittest.TestCase):
                     self.assertEqual(self.run_cli("send",str(path),"--experimental-apex6",*options),1)
                 upload.assert_not_called()
 
+    def test_legacy_recovery_never_overrides_an_explicit_pad(self):
+        port = "/dev/ttyACM8"
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(screen_ota, "find_ports", return_value=[port]), \
+                patch.object(screen_ota, "OtaLink") as link, \
+                patch.object(self.cli, "open_pad") as opened, \
+                patch.object(self.cli.motion, "read_info", return_value={"connect_type": "wired"}):
+            path = Path(tmp) / "image.bin"
+            path.write_bytes(frames(1)[0])
+            args = ("send", str(path))
+            self.assertEqual(self.run_cli(*args, "--device", "uid:1234"), 1)
+            opened.return_value.send.assert_not_called()
+            self.assertEqual(self.run_cli(*args, "--port", port, "--device", "uid:1234"), 1)
+            self.assertEqual(self.run_cli(*args, "--port", "/dev/ttyACM7"), 1)
+            link.assert_not_called()
+            with patch("flydigi.evdev.usb_device", return_value="/sys/usb/3-3"), \
+                    patch.object(screen_ota, "upload", return_value=0x120000) as upload:
+                self.assertEqual(self.run_cli(*args, "--port", port), 0)
+                link.assert_called_once_with(port, usb_root="/sys/usb/3-3")
+                upload.assert_called_once()
+
     def test_zero_interval_is_rejected_before_open(self):
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/"image.bin"; path.write_bytes(frames(1)[0])

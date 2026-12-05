@@ -1,21 +1,20 @@
 # Device settings
 
-Everything the pad holds outside a profile: the command-3 status block, the command-19
-and 20..23/29 writes behind it, the battery nibble and the firmware versions, the LED
-config blob and the sequence that saves it, and the command inventory.
+This guide covers the legacy settings protocol used by Apex 5 (`k5`) and
+Vader 5 Pro (`f5`). For Apex 6, use the [GPA6 configuration reference](findings-apex6.md#configuration-format-reference).
+See [project status](../PROGRESS.md) for hardware coverage.
 
-Index: [PROGRESS.md](../PROGRESS.md).
+| Task | Implementation |
+|---|---|
+| Read status or change a setting | `flydigi/settings.py`, `tools/flydigi-settings` and the desktop Device page |
+| Set the status bar or always-on display | Command 19, subcommands 8 and 9, on the [Screen page](findings-screen.md#display-settings) |
+| Edit LED frames and save lighting | [RGB configuration](#rgb-the-led-config-blob) and `flydigi/lighting.py` |
+| Copy a profile to the Switch bank | [Switch bank](#the-switch-bank-four-more-profiles-the-host-can-write-and-never-read) |
 
-**Status.** Command-3 decoding and the ordinary setting writes are implemented. Claims explicitly
-labelled measured were observed on an Apex 5; command layouts attributed to Space Station are
-transcribed from version 4.2.0.9 and are not by themselves hardware validation. The decompiled
-reference sources are not distributed in the public repository.
-
-`flydigi/settings.py` is the read and every write; `tools/flydigi-settings` is the CLI; the app's
-**Device** page is the UI, with the two screen bits (subs 8 and 9) on its **Screen** page.
-`tests/test_settings.py` runs standalone — `python3 tests/test_settings.py`, no pytest — against
-`tests/fake_pad.FakePad`, and covers the reply decode, the packet framing for 19, 20..23 and 29, the
-read-back path, and the fact that the pad ACKs sub-ids it reports unsupported.
+Measurements below used an Apex 5. Space Station 4.2.0.9 provides the
+reference layouts. Decompiled sources are excluded from the repository.
+Run `python3 tests/test_settings.py` to exercise decoding, command framing,
+read-back and acknowledgements for unsupported subcommands on `FakePad`.
 
 Five write commands are verified on hardware — 19 sub 1 (quick-switch), 19 sub 9 (always-on
 display), 21 (precision), 22 (sensitivity) and 23 (sleep time) — each written and read back through
@@ -176,7 +175,7 @@ takes no argument: `[4]=2, [5]=crc`.
 Replies to 20, 21, 22 and 23 are matched on the command byte alone: only command 19's reply has ever
 been measured, so no success-flag position is asserted for the other four.
 
-**Sub-id 2 is refused by the SDK, not by the pad, and `ControllerType` is not about the host OS.**
+**The SDK restricts Xbox Home to the XInput interface.**
 `ControllerHidManager.CreateDeviceFromHid` decides the type from the HID device it opened:
 `ManufacturerString == "Microsoft"` → `XInput`, else `VendorId != 14295` → `DInput`, else
 `NewXInput`. `14295` is `0x37D7`, Flydigi's vendor id — what `flydigi/device.py` matches on. The
@@ -195,13 +194,13 @@ in any of the twelve languages, and their service forwards only the `Usable`/`En
 UI. This pad reports it supported **and on**, and `19 / 2 / 0` takes the same path as every other
 sub-command; what it does to the Home key is unmeasured.
 
-**Status: not exposed or measured.** Their renderer never receives
-`xboxHomeButtonUsable` at all, only `Enabled`, which it stores and draws nowhere, so no v4 UI can
-offer this however the SDK is built. `XboxHomeButtonUsable` is hardcoded true for `f4`, `fp3`, `fp4`
-and DeviceType 102 (an Apex 4 SKU), and those are the pads whose Home button is also the power
-button. On a measured Vader 4, a short press is an ordinary Guide and a long press powers
-the pad off. An Apex 5 has a rear power slider, so its Home is Guide and nothing else, which is why
-there is nothing here to configure and why the flag reads supported and on.
+The Apex 5 CLI exposes `xbox-home` behind `--i-know`. The desktop toggle is
+specific to [Apex 6](findings-apex6.md#apex-6-pro-hardware-findings-2026-11-07).
+Space Station v4's renderer receives only `Enabled` and shows no toggle.
+The SDK hardcodes `XboxHomeButtonUsable` for `f4`, `fp3`, `fp4` and Apex 4
+SKU 102. Those models share Home with the power button. On a measured
+Vader 4, a short press sends Guide and a long press powers off. The Apex 5
+has a separate rear power switch.
 
 **Command 48 is the XInput dialect's sub-command opcode**, the counterpart of 19's sub-id space:
 `[0]=0xA5, [1]=48, [2]=sub`, fifteen bytes, no checksum, on the transport in
@@ -219,15 +218,15 @@ looks like rather than a stored preference.
 | 6 | force trigger, every mode but the grip bind | 14 | test vibration |
 | 8 | force trigger, the grip bind — and `TestScreen`, which collides with it | | |
 
-Every write goes through `settings.apply(ctrl, name, value)`, the single entry point the CLI and the
-GUI share: it dispatches by setting name to either a command-19 sub-id or one of the four standalone
-commands, writes, and returns the command-3 block as it reads afterwards; an unknown name raises
-`SettingsError` rather than silently writing nothing. The read-back is load-bearing — a command-19
-ACK is `5a a5 13 01 00 <value> <crc>`, echoing the value and never the sub-id, so it cannot say
-which setting moved, and the pad acknowledges sub-ids it does not support at all. Flydigi's own
-`data[5] == subId` test therefore compares the value against the sub-id and matches only where the
-two coincide, at sub 1 written to 1; `settings.apply` instead matches
-`data[2] == 19 && data[5] == value`.
+The CLI and desktop share `settings.apply(ctrl, name, value)` for ordinary
+settings. It dispatches to command 19 or 20–23, then reads command 3 back.
+Unknown names raise `SettingsError`. Restart uses `settings.restart`.
+
+A command-19 ACK (`5a a5 13 01 00 <value> <crc>`) echoes the value and omits
+the sub-ID. Even unsupported subcommands can receive an ACK. The SDK's
+`data[5] == subId` check therefore succeeds only when the value equals the
+sub-ID, such as writing 1 to subcommand 1. `settings.set_feature` checks
+`data[2] == 19 && data[5] == value`. Read command 3 to verify the result.
 
 | Command | Written | Read back as |
 |---|---|---|
@@ -315,12 +314,14 @@ travel range and frequency — are the Vibration effect's knobs on the app's **T
 form is the profile blob's `bind` sub-struct, J4 in
 [findings-profile-blob.md](findings-profile-blob.md).
 
-Storing it engages nothing: `effects.engage_stored` rebuilds a live command per side from the
-profile's bytes after a 500 ms wait — **82** for a stored Vibration bind, 81 for the other effects —
-and `tools/flydigi-mapping` and `gui/worker.py` call it after every mutating write. Never side 3, a
-command addressed to `Both` ACKs and does nothing ([PROTOCOL.md](../PROTOCOL.md) §3a). A bind is
-live state that does not survive the pad leaving the bus, so the route replays rather than stores —
-[findings-games.md](findings-games.md).
+Stored trigger effects need a live command to take effect. On capable pads,
+`effects.engage_stored` waits 500 ms and sends one command per side, 82 for
+a Vibration bind or 81 for other effects. Side 3 (`Both`) acknowledges the
+command without engaging the effect ([protocol section 3a](../PROTOCOL.md#3a-setforcetrigger--effect-based-used-by-the-dsxadapter-trigger-path)).
+The CLI and desktop use `profile_write.write_profile` to replay effects after
+active-slot edits. Writes to inactive slots skip replay and cannot save.
+Disconnecting clears the live bind, so [game routes](findings-games.md)
+reapply it as needed.
 
 ## RGB: the LED config blob
 

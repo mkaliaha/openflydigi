@@ -28,7 +28,7 @@ except ImportError:
     sys.exit(0)
 
 from flydigi import gpa6, gpa6_actions, gpa6_backup, gpa6_config, gpa6_profile, identity
-from flydigi import ds5_session, dsmode, host_client, mapping, mock, prefs, registry, settings
+from flydigi import screen_ota, ds5_session, dsmode, host_client, mapping, mock, prefs, registry, settings
 from flydigi.mock.apex6 import FakeApex6
 from gui.app import App
 from gui.models.lighting import LightingModel
@@ -1055,6 +1055,17 @@ class ValueTests(unittest.TestCase):
             self.assertEqual(decoded["base"]["mode"], mode)
             self.assertEqual(model.colours.allowed, 8 if mode in (2, 3) else 1 if mode == 1 else 0)
             self.assertEqual(model.hasSpeed, mode in (2, 3, 4, 5))
+
+    def test_legacy_screen_refuses_an_existing_bootloader(self):
+        worker = DeviceWorker()
+        worker._controller = lambda: pad
+        pad = TestPad()
+        with patch("gui.worker.motion.read_info", return_value={"device_type": 128, "connect_type": "wired"}), \
+                patch("gui.worker.screen_ota.find_ports", return_value=["/dev/ttyACM8"]), \
+                patch("gui.worker.screen_ota.OtaLink") as link:
+            with self.assertRaisesRegex(screen_ota.OtaError, "--port"):
+                worker._upload_legacy_screen([], 100, False)
+            link.assert_not_called()
 
     def test_legacy_worker_cannot_write_native_data_and_native_worker_cannot_send_legacy_screen(self):
         worker = DeviceWorker()

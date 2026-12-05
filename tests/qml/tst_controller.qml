@@ -260,11 +260,11 @@ TestCase {
     function test_the_toggle_is_hidden_on_firmware_that_cannot_do_it() {
         // Space Station hides it below 7.0.3.0; a switch that cannot work is
         // worse than no switch.
-        App.device.versionsReceived({"main": "7.0.2.9"});
+        App.device.versionsReceived({"code": "k5", "main": "7.0.2.9"});
         tryVerify(() => !App.device.thirdPartyAvailable, 2000);
         verify(!findChild(page, "thirdPartyToggle").visible,
                "the toggle should be hidden below the minimum firmware");
-        App.device.versionsReceived({"main": "7.0.4.5"});
+        App.device.versionsReceived({"code": "k5", "main": "7.0.4.5"});
         tryVerify(() => App.device.thirdPartyAvailable, 2000);
     }
 }

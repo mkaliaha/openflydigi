@@ -7,10 +7,8 @@
 Mirrors Flydigi's own AdapterTriggerRunner.CheckGameRunning (1 s poll on process
 names). Covers launchers the Steam wrapper cannot -- Heroic, umu, standalone.
 
-Detection reaches every entry: 72 of the 94 carry only the singular
-processGameName with an empty processGameNames list, and games.process_index()
-indexes both. tools/flydigi-run is a convenience -- instant, no 1 s lag, and it
-survives a renamed process -- not a coverage requirement.
+Detection indexes primary process names and aliases. The Steam wrapper
+can apply vibration presets immediately, even for a renamed executable.
 """
 import argparse
 import os
@@ -234,9 +232,8 @@ TOOLS = os.path.join(os.path.dirname(os.path.dirname(__file__)), "tools")
 def monitor_config(game):
     """The XGameMonitor config for a game, by process name.
 
-    `tools/fetch-configs` writes them as <ProcessName>.default.json, so the
-    lookup is by name rather than by a table that would have to be kept in step
-    with the 31 of them.
+    `tools/fetch-configs --monitor-configs` keeps each archive member's
+    basename. Match the process stem followed by a dot, ignoring case.
     """
     name = (game.get("processGameName") or "").strip().lower()
     if not name:
@@ -482,7 +479,10 @@ def clear_triggers():
 
 
 def watch(args, stopped):
-    index = games.process_index()
+    try:
+        index = games.process_index()
+    except FileNotFoundError as exc:
+        sys.exit(exc.strerror)
     log(f"watching for {len(index)} process names")
 
     settings = prefs.Prefs()

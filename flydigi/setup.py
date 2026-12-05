@@ -2,33 +2,17 @@
 #
 # SPDX-License-Identifier: MIT
 
-"""System integration: the systemd unit, the udev rules, and what is missing.
+"""Shared setup checks and actions for the CLI and desktop app.
 
-`tools/apex5-setup` and the desktop app both read their state from `checks()`,
-so the CLI and the app cannot disagree about whether a machine is set up.
+User services and the launcher live in the user's XDG directories.
+Installing udev rules under /etc requires elevated privileges. For that
+step, escalation_for() runs pkexec through an available host bridge in a
+container, or directly when no bridge is selected.
 
-Two boundaries run through this file.
-
-**Privilege.** Everything except the udev rules is unprivileged: the unit lives
-in ~/.config/systemd/user and `systemctl --user` needs no root at all. Only
-writing into /etc does, so that is one idempotent action behind one
-authentication prompt rather than a series of them.
-
-**The container.** The app runs in the `apex-dev` distrobox; the daemon must
-not. It has to see the host's process table to notice a game starting, and a
-Flatpak build -- the shipping target -- gets its own PID namespace and never
-will. Today that split is free, because distrobox shares /run/user with the
-host: `systemctl --user` inside the container drives the *host's* user manager,
-and the service it starts runs in the host's mount namespace. Verified by
-starting a transient unit from inside the container and comparing its
-/proc/<pid>/ns/mnt to the host's -- they match, and differ from the container's.
-
-The udev half has no such luck. There is no system bus inside the container, so
-pkexec cannot reach polkit from in there; `escalation()` routes around it with
-host-spawn, which does land on the host.
-
-Starting at login and running now are deliberately separate, because systemd
-separates them: `enable` is the login switch, `start` is the button.
+Run the game daemon on the host so it can see game processes. A container
+needs access to the host's user manager for systemctl --user to control
+those services. Enabling the daemon starts it at login. Starting it runs
+it now.
 """
 import collections
 import glob
@@ -395,24 +379,22 @@ def enter_command(box):
     return f"toolbox run -c {box}"
 
 
+def _desktop_command():
+    """Quote the checkout for Bash, then encode one desktop Exec argument."""
+    inner = f"cd {shlex.quote(ROOT)} && exec python3 -m gui"
+    # Desktop files decode backslashes before parsing quoted Exec arguments.
+    # A literal percent must also survive desktop field-code expansion.
+    escaped = "".join("\\" + c if c in '\\"$`' else c for c in inner)
+    escaped = escaped.replace("\\", "\\\\").replace("%", "%%")
+    escaped = escaped.replace("\n", "\\n").replace("\r", "\\r")
+    return f'bash -lc "{escaped}"'
+
+
 def desktop_exec():
-    """The command the menu entry runs.
-
-    The entry is written into the shared home but launched by the *host's*
-    menu, so when the app lives in a container the command has to re-enter it.
-    Entering does not reliably land in a particular directory, so the working
-    directory is set explicitly rather than assumed.
-
-    `python3` rather than an absolute path: this half runs inside the container
-    (or natively), where PATH is the right answer and the host's interpreter is
-    not. Quoted as one argument, which the desktop-entry spec allows; no inner
-    double quotes, so nothing needs escaping.
-    """
+    """Re-enter a named box before changing directory and launching the GUI."""
     box = container_name()
-    inner = f"cd {ROOT} && exec python3 -m gui"
-    if box:
-        return f'{enter_command(box)} bash -lc "{inner}"'
-    return f'bash -lc "{inner}"'
+    command = _desktop_command()
+    return f"{enter_command(box)} {command}" if box else command
 
 
 def desktop_text():
@@ -449,7 +431,7 @@ def desktop_exec_line():
 
 def _named_container(exec_line):
     """The container an Exec line re-enters, or None if it enters none."""
-    parts = exec_line.split()
+    parts = exec_line.partition("bash -lc ")[0].split()
     for flag in ("-n", "-c"):
         if flag in parts:
             index = parts.index(flag) + 1
@@ -474,20 +456,12 @@ def container_exists(name):
 
 
 def desktop_installed():
-    """Whether a menu entry is installed that would still start this checkout.
+    """Match the checkout command independently of any container prefix.
 
-    Not a byte comparison against what this side would write. The entry differs
-    by where it was written from -- inside the container it re-enters the box,
-    on the host it does not -- and comparing exactly made the host report a
-    perfectly good entry, written from the container, as out of date.
-
-    But the box name is frozen into the entry when it is written, so it is also
-    checked: rename or delete the distrobox and the launcher becomes an icon
-    that does nothing, which nobody would connect to a container they renamed
-    weeks earlier.
+    The host can also recognise a launcher written inside a named box.
     """
     exec_line = desktop_exec_line()
-    if not exec_line or ROOT not in exec_line:
+    if not exec_line.endswith(_desktop_command()):
         return False
     box = _named_container(exec_line)
     if box is None:
@@ -500,13 +474,9 @@ def desktop_installed():
 
 
 def desktop_target_runs_the_app():
-    """Whether the command this would write can actually start the app.
+    """Check native PySide6 availability. Named boxes skip the import probe.
 
-    Installing the entry from the host, on a machine where the app only runs in
-    the distrobox, would write a launcher pointing at a Python that cannot load
-    Kirigami -- an icon that does nothing when clicked, with the reason only
-    visible to someone who runs it from a terminal. Inside a container the
-    entry re-enters that container by name, so it is right by construction.
+    This cannot verify the QML plugins or the launcher's login-shell PATH.
     """
     if container_name():
         return True
@@ -523,9 +493,8 @@ def install_desktop():
     """Write the menu entry. Unprivileged, and lands in the shared home."""
     if not desktop_target_runs_the_app():
         raise RuntimeError(
-            "not installing a launcher that would not start: this is the host, "
-            "and its Python has no PySide6. Run this from inside the distrobox "
-            "the app runs in, or from the app's own Setup page.")
+            "Cannot install the launcher because python3 could not import PySide6. "
+            "Install the GUI dependencies here or run setup where the app runs.")
     os.makedirs(DESKTOP_DIR, exist_ok=True)
     with open(DESKTOP_PATH, "w") as fh:
         fh.write(desktop_text())
@@ -761,7 +730,7 @@ def checks():
     elif os.path.exists(DESKTOP_PATH):
         exec_line = desktop_exec_line()
         box = _named_container(exec_line)
-        if box is not None and ROOT in exec_line:
+        if box is not None and exec_line.endswith(_desktop_command()):
             detail = (f"points at the '{box}' container, which is not there any "
                       f"more — reinstall it from where the app runs")
         else:

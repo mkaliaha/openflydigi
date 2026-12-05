@@ -2,27 +2,11 @@
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// A scroll over a control moves the page, and edits nothing.
-//
-// `org.kde.desktop` sets `wheelEnabled: true` on ComboBox and SpinBox, which is
-// neither Qt's default nor what the Basic style does, and gui/main.py asks for
-// that style. Left alone, a scroll with the pointer over one of these controls
-// is swallowed by it and changes its value -- and since the value is bound to
-// the model and `activated` writes back, the profile changes with it. On the
-// Buttons page that silently rewrites a key mapping, which is a data-integrity
-// bug rather than a scrolling annoyance. So both halves are asserted: the model
-// did not move, and the page did.
-//
-// Real wheel events rather than a call to `increase()`, because the whole
-// defect lives in event delivery: the control accepting the event is both what
-// edits the value and what stops the Flickable ever seeing it.
-//
-// **Each case scrolls in a direction the control could act on.** A combo box
-// already on its last entry, or a turbo box already at zero, clamps and changes
-// nothing whichever style is in use, so a case built on one of those would pass
-// against the defect. The key matters for the same reason: every key starts on
-// `DEFAULT_TARGET` and one notch takes it to the first XInput target, which for
-// A *is* A -- so the A row is the one place this remap is not a remap.
+// Send real wheel events over enabled controls, in a direction that can
+// change their value. Under org.kde.desktop a control that accepts the event
+// can both edit a profile and prevent the page from scrolling.
+// Use B for the mapping test. The first explicit target is A, so moving A
+// from its default to that target would leave its output unchanged.
 
 import QtQuick
 import QtTest
@@ -179,10 +163,8 @@ TestCase {
                   "the wheel never reached the page");
     }
 
-    // The knobs, which were left out of the first pass on the strength of
-    // `wheelEnabled` having no effect on a Slider under this style. It does
-    // not -- and the conclusion drawn from that, that nothing could be done,
-    // was wrong: the value moves, the profile changes, and the page stays put.
+    // The desktop slider handles wheel events in its background MouseArea.
+    // Check the guard even when the control has wheelEnabled set to false.
     function test_a_scroll_over_a_trigger_knob_moves_the_page_not_the_effect() {
         let page = createTemporaryObject(triggersComponent, suite);
         verify(page, "the triggers page did not load");
@@ -195,15 +177,18 @@ TestCase {
 
         let slider = findChild(page, "strokeStart_leftSlider");
         verify(slider, "no travel-start knob on the triggers page");
-        const before = App.profile.triggers.left.strokeStart;
-        // Downwards, so the value has somewhere to go: the knob starts at the
-        // bottom of its range and scrolling it further would clamp and pass
-        // whatever the style does.
+        verify(slider.enabled, "a disabled knob would ignore the wheel");
+        // Leave room for a downward wheel event to decrease the value.
         App.profile.triggers.left.strokeStart = 40;
-        App.profile.resetAll();
         tryCompare(slider, "value", 40, 2000);
 
+        // Font metrics and footer height can put the knob below the viewport.
+        // Scroll it into view before measuring the movement caused by the wheel.
+        const centre = slider.mapToItem(flickable.contentItem, 0, slider.height / 2);
+        flickable.contentY = Math.max(0, centre.y - flickable.height / 2);
         let from = flickable.contentY;
+        verify(from < flickable.contentHeight - flickable.height,
+               "the page has nowhere to scroll downwards");
         scrollOver(slider, flickable, -120);
 
         compare(App.profile.triggers.left.strokeStart, 40,
@@ -213,15 +198,7 @@ TestCase {
                   "the wheel never reached the page");
     }
 
-    // The step editor's controls, which are the same defect in a new place and
-    // the worst place for it yet: a notch over a step's key picker changes
-    // which button a macro presses, and a macro is a thing the *pad* plays
-    // afterwards with nothing running here to notice.
-    //
-    // **Only the data half is asserted.** These live in a Kirigami.Dialog
-    // rather than on a page, so there is no page Flickable for the event to
-    // fall through to, and "the page moved" is not a claim that means anything
-    // here. That the control did not eat the value is the whole point.
+    // The macro dialog has no page to scroll. Check the control and model.
     function macroStepRow() {
         let page = createTemporaryObject(macrosComponent, suite);
         verify(page, "the macros page did not load");
@@ -255,6 +232,9 @@ TestCase {
 
         compare(combo.currentIndex, index,
                 "scrolling over the picker changed which key the step presses");
+        compare(App.profile.macros.stepEditor.data(
+                    App.profile.macros.stepEditor.index(0, 0), 0), before,
+                "scrolling changed the first step's key");
         compare(App.profile.macros.stepEditor.count, 2,
                 "the macro should be untouched");
     }

@@ -1,16 +1,14 @@
 # Third-party game mods
 
-Reference for game-side mods that emit DSX-compatible adaptive-trigger
-commands. Inventory counts were verified against the local game-list snapshot
-on 2026-08-23.
-
-This project implements the local listener protocol but does not bundle,
-install, maintain, or support the external mods themselves. See
-[game routes](findings-games.md) and [PROTOCOL.md](../PROTOCOL.md) §4.
+OpenFlydigi implements the local [DSX listener](#listener-reference).
+External mods are unsupported. The project does not bundle, install or
+maintain them. Review the [security warning](#security-and-compatibility-warning)
+before downloading any archive. See [game routes](findings-games.md)
+and [protocol details](../PROTOCOL.md) §4.
 
 ## Inventory
 
-The game list contains 94 entries. Forty-six carry a mod download URL:
+The August 23, 2026 snapshot contains 94 games, 46 with a mod download URL.
 
 | Implementation | Games |
 |---|---:|
@@ -18,7 +16,7 @@ The game list contains 94 entries. Forty-six carry a mod download URL:
 | Forza telemetry helper | 4 |
 | Third-party/bespoke mod | 11 |
 
-The 11 bespoke entries are:
+The 11 bespoke entries use five frameworks.
 
 | Framework | Games |
 |---|---|
@@ -34,7 +32,7 @@ Fallout 4 is the only bespoke entry that also offers a vibration-preset route.
 ## Security and compatibility warning
 
 Most in-game mods inject code into the game process. The REFramework and GTA V
-packages use a `dinput8.dll` proxy; Fallout 4 loads through F4SE. Such loaders
+packages use a `dinput8.dll` proxy. Fallout 4 loads through F4SE. Such loaders
 can break after game updates, require Proton-specific setup, and conflict with
 anti-cheat software. The GTA V archive from the verified snapshot expects
 BattlEye to be disabled.
@@ -53,22 +51,25 @@ Eight mods run inside their game and send DSX-style JSON datagrams to
 `127.0.0.1:7878`. The three F1 helpers read their own game's telemetry and emit
 the same protocol from a sidecar process.
 
-A trigger update contains an instruction type and parameters for controller
-index, side, opcode 19, effect mode, and up to five effect parameters. Existing
-mods disagree about JSON scalar types: some quote every value, while others mix
-numbers and strings. The instruction `type` accepts integer codes, numeric
-strings, and named strings such as `TriggerUpdate`; it does not coerce a JSON
-float. Parameter values accept integers, numeric strings, and integral JSON
-floats. Booleans, fractional values, and nonnumeric strings are rejected.
+The observed parameter order is controller index, side, opcode 19, effect
+mode and up to five effect bytes. The [parser](../flydigi/dsx.py) requires
+at least four parameters. It ignores the controller index and opcode, checks
+that side is 1 (left) or 2 (right), and validates the mode and every supplied
+effect value as exact bytes (0–255). Integers, numeric strings and integral
+JSON floats work. Booleans, fractional values and nonnumeric strings fail.
+The instruction `type` accepts integers, integer strings or names such as
+`TriggerUpdate`. It rejects JSON floats.
 
-Effect modes map to the project's common trigger modes:
+The table shows common mode values. The listener passes the mode byte
+through. The [desktop labels](../flydigi/effects.py) for modes 2 and 3
+follow the physical effect, so they differ from the enum names.
 
-| DSX mode | Project mode |
-|---:|---|
-| 0 | `MODE_NORMAL` |
-| 1 | `MODE_RACE` |
-| 2 | `MODE_SNIPER` |
-| 3 | `MODE_RECOIL` |
+| DSX mode | Project mode | Desktop label |
+|---:|---|---|
+| 0 | `MODE_NORMAL` | General |
+| 1 | `MODE_RACE` | Racing |
+| 2 | `MODE_SNIPER` | Recoil |
+| 3 | `MODE_RECOIL` | Sniper |
 
 The listener sends command 81 per changed side and normalizes the parameter
 block to five bytes. Identical consecutive effects are suppressed.
@@ -101,7 +102,7 @@ or nickname.
 | `--dump` | Decode datagrams without opening or writing a controller. |
 | `--forward PORT` | Forward raw datagrams to another loopback UDP port. |
 
-The listener binds only `127.0.0.1`; the bind address is not configurable.
+The CLI binds only to `127.0.0.1`.
 Proton games on the same host can reach it, while a VM or another host cannot
 without an external relay.
 
@@ -117,7 +118,7 @@ datagrams. Use forwarding without `--dump`, or capture the destination listener
 separately.
 
 `tools/flydigid` starts `flydigi-dsx --quiet` for a bespoke route and passes its
-selected primary pad through `--device`. Bespoke Auto mode defaults to off and
+primary pad through `--device` when one is configured. Bespoke Auto mode defaults to off and
 must be enabled explicitly.
 
 ## Testing
@@ -141,16 +142,18 @@ snapshot instead of relying on a URL copied into documentation:
 tools/fetch-configs --all-mods
 ```
 
-The command downloads every mod-backed archive into the gitignored `mods/`
-directory. Filenames use:
+The command refreshes the game list and Forza rules, then downloads all
+listed mod archives to the checkout’s ignored `mods/` directory. It names each file
+using the game ID and English title.
 
 ```text
 <three-digit-id>_<normalized-English-name>.zip
 ```
 
 Spaces and slashes become underscores and the full base name is truncated to
-48 characters before `.zip` is appended. An existing nonempty file is skipped;
-an empty file is retried.
+48 characters before `.zip` is appended. An existing nonempty file is skipped.
+The downloader retries empty files.
 
 Use `tools/fetch-configs --monitor-configs` to extract XGameMonitor JSON files
-to `configs/monitor/` instead of retaining the external executable archives.
+to `configs/monitor/` under the [game data directory](findings-games.md#route-inventory).
+This option keeps only the extracted JSON from those archives.

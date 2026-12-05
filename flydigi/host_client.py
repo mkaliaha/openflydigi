@@ -25,7 +25,7 @@ class MissingHelper(HelperError):
 
 
 def _call(interface, method, *args, timeout=3):
-    # busctl is available in apex-dev, including when its Python has no GI.
+    # Using busctl keeps the client independent of Python GI bindings.
     # An explicit address also works with private session buses.
     address = os.environ.get("DBUS_SESSION_BUS_ADDRESS")
     bus = f"--address={address}" if address else "--user"

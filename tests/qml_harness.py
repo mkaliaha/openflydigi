@@ -632,8 +632,15 @@ class Setup(QObject):
         # Start without the polling timer, then put the fake pad behind the
         # worker before anything asks the real one for something.
         app.start(False)
-        app.thread.worker._drop()
-        app.thread.worker._controller = lambda: pad
+        worker = app.thread.worker
+        worker._drop()
+
+        def open_legacy():
+            # Mirror the model code set on each verified open, including after _drop().
+            worker._code = "k5"
+            return pad
+
+        worker._controller = open_legacy
         app._backend_changed("k5", pad.uid)
         # Standalone pages do not start the shell's poll. Read the fixture's
         # info so their controls see the same ready state as the open window.

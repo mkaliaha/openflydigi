@@ -2036,25 +2036,30 @@ def test_a_profile_read_does_not_rebuild_macros_that_did_not_change():
 
 
 def test_the_third_party_gate_follows_firmware():
-    """Space Station hides this below 7.0.3.0 on a k5, so we do too."""
+    """Use the verified model code and the main firmware from the same worker."""
+    from gui.worker import DeviceWorker
+
     device = models.DeviceModel()
+    worker = DeviceWorker()
+    worker.versions_changed.connect(device.versionsReceived)
     check("hidden before anything is known", not device.thirdPartyAvailable)
+    for code, device_type, version, expected in (
+            ("k5", 128, "7.0.2.9", False),
+            ("k5", 128, "7.0.3.0", True),
+            ("k5", 128, "7.0.10.0", True),  # numeric comparison
+            ("f5", 130, "7.1.4.0", False),
+            ("f5", 130, "7.1.4.1", True)):
+        worker._ctrl = FakePad(device_type=device_type, firmware=version)
+        worker._code = code
+        worker.refresh_transport()
+        check(f"{code} takeover gate at {version}",
+              device.thirdPartyAvailable == expected and device.firmware == version)
 
-    device.versionsReceived({"main": "7.0.2.9"})
-    check("hidden below the minimum", not device.thirdPartyAvailable)
-
-    device.versionsReceived({"main": "7.0.4.5"})
-    check("offered at or above it", device.thirdPartyAvailable)
-    check("and the version is reported", device.firmware == "7.0.4.5")
-
-    # The case Flydigi's own gate gets wrong. Their CompareVersion is an ordinal
-    # string compare, so "7.0.10.0" sorts below "7.0.3.0" and the feature would
-    # be hidden on firmware newer than the one that introduced it.
-    device.versionsReceived({"main": "7.0.10.0"})
-    check("a double-digit component still counts as newer",
-          device.thirdPartyAvailable)
-    check("which is where we differ from their string compare",
-          "7.0.10.0" < "7.0.3.0")
+    device.versionsReceived({"main": "9.0.6.8"})
+    check("unknown model has no legacy switch", not device.thirdPartyAvailable)
+    device.versionsReceived({"code": "k5", "main": "9.0.6.8",
+                             "third_party_available": False})
+    check("explicit backend override takes precedence", not device.thirdPartyAvailable)
 
 
 def test_the_holder_is_reported_separately_from_the_switch():

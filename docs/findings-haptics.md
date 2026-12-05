@@ -2,12 +2,19 @@
 
 ## Relay selection
 
-Start one relay per physical controller before opening the game. The desktop
-uses USB/IP and starts each pad with its own virtual gamepad and USB audio
-device. The haptic-audio playback switch defaults on. The desktop leaves
-audio metering off. For model-specific terminal commands, see
-[Apex 5 setup](../README.md#apex-5-virtual-dualsense) or
-[Apex 6 and Apex 6 Pro setup](../README.md#apex-6-and-apex-6-pro-virtual-dualsense).
+Start one relay per physical controller before opening the game. For
+native DualSense effects, disable Steam Input for that game. If a pad
+appears twice, see [per-pad masking](#per-pad-masking). If it appears
+but gives no feedback, compare [the relay counters](#reconnection-behavior-and-status-counters).
+
+The [desktop](../gui/models/dsmode.py) uses USB/IP and gives each pad a
+virtual gamepad and a USB audio device. It defaults to grip audio playback
+on and leaves audio metering off. The [CLI](#usbip-options) defaults both
+options to off. See the [Apex 5 commands](../README.md#apex-5-virtual-dualsense)
+or [Apex 6 and Pro commands](../README.md#apex-6-and-apex-6-pro-virtual-dualsense).
+
+The relay plays the game's DualSense output. The [offline xHaptics renderer](xhaptics-engine.md)
+takes a stereo recording and generates grip samples separately.
 
 ## Playback by model
 
@@ -21,7 +28,10 @@ audio metering off. For model-specific terminal commands, see
 | Virtual battery | Polls every 30 seconds with motion enabled, mapping physical levels 0–5 to 0–10. | Reports a fixed full charge. | Reports a fixed full charge. |
 | Reconnect | Reapplies the last translated trigger command for each side. | Clears queued audio, trigger effects and rumble. Waits for new game output. | Same as Apex 6. |
 
-All three map SELECT to touchpad click and SELECT+START to Create. They relay
+The legacy relay also accepts Vader 5 Pro. Its [capability check](../flydigi/relay.py)
+skips force-trigger output. That model lacks hardware verification here.
+
+All three Apex models map SELECT to touchpad click and SELECT+START to Create. They relay
 physical sticks, buttons and trigger travel. Digital L2/R2 follow the
 corresponding nonzero analog byte. Touch positions and gestures have no
 physical source. The Apex 5's M1–M6 reach games through onboard remapping to
@@ -81,7 +91,7 @@ original inodes for restoration when the relay disconnects or exits, including
 loss of the relay process. Reconnection verifies the selected UUID again.
 Processes that opened the device earlier can retain access.
 
-On December 1, 2026 a wired Apex 6 Pro on firmware `9.0.6.8` exposed 11
+A wired Apex 6 Pro on firmware `9.0.6.8` exposed 11
 physical nodes. Fresh SDL2 and SDL3 clients listed only the virtual DualSense
 during masking. Inside Steam’s Flatpak, the virtual gamepad and hidraw node
 were readable and the corresponding physical nodes were inaccessible. The
@@ -91,18 +101,18 @@ and all 11 original modes and POSIX access ACLs matched the baseline.
 
 With an Apex 5 receiver attached alongside the Pro, hiding the Pro left the
 Apex 5 accessible. With both hidden, SDL2 listed two virtual DualSense pads.
-We sent a one-second full-strength HID rumble request to each virtual pad in
-turn. The operator felt the Pro first and the Apex 5 second, and reported
+Each virtual pad received a one-second full-strength HID rumble request
+in turn. The operator felt the Pro first and the Apex 5 second, and reported
 stronger rumble on the Apex 5. The Apex 5 passes the requested levels to its
-rotary motors. The Pro used 35% peak waveform amplitude during this test.
+rotary motors. The Pro test used 35% peak amplitude. The [relay](../flydigi/ds5_apex6.py)
+uses 45%, so that comparison does not measure the present setting.
 Stopping the Pro relay restored its 11 nodes while the Apex 5's nine nodes
 stayed masked. After both stopped, the permission modes,
 POSIX access ACLs and SDL2 device list matched the two-pad baseline.
 
 ## Game configuration
 
-Start the relay before the game and disable Steam Input for native DualSense
-support. A game that opens the audio device at launch may need a restart
+A game that opens the audio device at launch may need a restart
 after the virtual controller is attached. Each virtual DualSense has Sony's ID
 `054c:0ce6`. With per-pad masking off, SDL games can filter physical controllers
 by their USB IDs. [SDL launch options by model](../README.md#sdl-launch-options-when-masking-is-off)
@@ -125,7 +135,7 @@ binding the wrong controller.
 | `--device SELECTOR` | Apex 5 route defaults to the first supported legacy pad. Required on both Apex 6 models. | Select by full UUID, UID prefix, hidraw path, MAC or nickname. Each session pins the resolved UUID. |
 | `--hide-physical` | off | Mask the selected physical controller while serving the virtual DualSense. Requires `--device`. |
 | `--experimental-apex6` | off | Select the USB/IP route for an Apex 6 or Apex 6 Pro. |
-| `--dump` | off | Apex 5 only. Decode output effects without driving the physical pad. |
+| `--dump` | off | Legacy route only. Decode output effects without driving the physical pad. The relay still reads physical input and verifies identity. |
 | `--quiet` | off | Suppress per-effect output on the Apex 5 route. Both Apex 6 models already log periodic totals. |
 | `--no-motion` | off | Do not enable or relay the vendor motion stream. |
 | `--gyro-scale` | `1.0` | Scale relayed gyro values. |
@@ -139,12 +149,12 @@ binding the wrong controller.
 | `--verify` | off | Count looped-back virtual input events. |
 | `--stay-root` | off | Keep root after attach; debugging only. |
 
-The Apex 5 uhid relay accepts `--device`, `--hide-physical`, `--dump`, `--quiet`,
+The legacy uhid relay accepts `--device`, `--hide-physical`, `--dump`, `--quiet`,
 `--no-motion`, `--gyro-scale`, and `--accel-scale`.
 
 ## Haptic audio conversion
 
-A DualSense USB audio device has four channels:
+The relay decodes four USB playback channels.
 
 | Channel | Function |
 |---:|---|
@@ -175,23 +185,21 @@ not contain the case-sensitive word `DualSense`, pass it explicitly with
 
 ### Standalone bridge
 
-`tools/flydigi-haptics` captures the monitor of a real USB DualSense audio sink
-and drives a Flydigi pad's motors. It requires the real DualSense as the audio
-source. Options are `--sink`, `--gain`, `--gate`, `--curve`, `--crossover`,
-`--dump`, `--watch`, and `--quiet`; defaults are gain 3.0 and crossover 150 Hz.
+[flydigi-haptics](../tools/flydigi-haptics) captures the monitor of a
+four-channel audio sink. It looks for a USB DualSense by default. Use
+`--sink` to select a source explicitly. The standalone defaults are
+`--gain 3.0` and `--crossover 150` Hz. Other options include `--gate`,
+`--curve`, `--dump`, `--watch` and `--quiet`.
 
-The bridge is intended for an Apex-class adaptive-trigger pad but currently has
-no `--device` selector. It opens the first new-protocol Flydigi controller and
-checks the capability only afterward. If a non-adaptive-trigger model is found
-first, it falls back to dump mode even when a compatible Apex is also attached.
-Multiple Apex pads also cannot be selected deterministically. This is a current
-selection defect, not support for the first arbitrary Flydigi pad.
+The bridge has no `--device` selector. Unless you request `--dump`, it opens
+the first Flydigi pad and checks `adaptive_triggers`. If that check fails it
+falls back to dumping levels even if another attached pad is compatible.
+Leave only the intended pad attached for motor tests.
 
-`tools/haptics-simulate` is not a valid bridge test in its current form. Its
-waveforms are written to channels 0/1 while the DSP reads channels 2/3, and its
-literal sink name does not match the automatically discovered real-device
-sink. Use `tools/ds5-channel-probe` or correct the simulator before treating a
-synthetic run as motor-path verification.
+Use `tools/ds5-channel-probe` to test actuator channels 2 and 3.
+`tools/haptics-simulate` targets the literal sink `dualsense_haptics`
+and puts its scripted tones on channels 0 and 1, so that sequence cannot
+verify the bridge's motor path.
 
 Several older hardware probes also call `Controller()` without the shared
 `--device` selector. Some check a model or capability only after the first node
@@ -208,7 +216,8 @@ is away. The relay releases held inputs and looks for the same UUID. The
 
 The relay writes a per-run log to
 `$XDG_STATE_HOME/flydigi/ds5-relay-<uuid>.log` when the desktop starts it.
-The default state directory is `~/.local/state`. Terminal launches write to stdout. The desktop parser recognizes:
+The default state directory is `~/.local/state`. Terminal launches write to
+stdout. The [desktop parser](../flydigi/dsmode.py) reads these counters.
 
 | Counter | Meaning |
 |---|---|
@@ -263,10 +272,13 @@ Refresh the blobs from a real USB DualSense with `tools/gen_ds5_usb.py` and use
 `tools/ds5-dump-features` for a read-only comparison. Bluetooth/pairing
 addresses are expected to differ because committed data uses a placeholder.
 
-Run the relay model self-test without root, a pad, or a vhci port:
+Run the model, translation and feedback tests without root, a pad or a vhci port.
 
 ```bash
 python3 tests/test_dsmode.py
+python3 tests/test_relay.py
+python3 tests/test_ds5_apex6.py
+python3 tests/test_ds5_rotary.py
 ```
 
 Project-wide validation and hardware-dependent open work are tracked in

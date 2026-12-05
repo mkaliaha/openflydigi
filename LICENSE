@@ -1,30 +1,25 @@
-This repository is not under a single license. Every file declares its own with
-an SPDX header, following the REUSE specification (https://reuse.software/);
-full texts are in LICENSES/.
+OpenFlydigi uses per-file licenses. Check each file's SPDX header and
+REUSE.toml for annotations. The complete texts are in LICENSES/.
 
-    flydigi/, xhaptics/ source, tools/, tests/  MIT
-      except the Qt-dependent files: tools/generate-qmltypes, tests/test_models.py,
-      tests/test_qml.py, tests/test_shell.py, tests/qml_harness.py, tests/qml/
-                                      GPL-3.0-or-later
-    README.md, PROGRESS.md, docs/     MIT
-    PROTOCOL.md                       CC0-1.0
-    udev/, pipewire/, .gitignore      CC0-1.0
-    gui/                              GPL-3.0-or-later
+    MIT                 Most of flydigi/, tools/ and tests/, xhaptics/ source,
+                        README.md, AGENTS.md, PROGRESS.md and docs/
+    GPL-3.0-or-later    gui/, pyproject.toml, tools/generate-qmltypes,
+                        tests/test_models.py, tests/test_qml.py,
+                        tests/test_shell.py, tests/test_apex6*_gui.py,
+                        tests/qml_harness.py and QML test sources
+    GPL-3.0-or-later    flydigi/factory_config.py, tools/gen-factory-config
+                        and tools/mapping_bean.py
+    CC0-1.0             PROTOCOL.md, udev/, pipewire/, the QML test GIF,
+                        fixtures and metadata listed in REUSE.toml
 
-The split is deliberate. The protocol implementation is MIT because I have no
-objection to anyone reusing it, in any project, under any license. PROTOCOL.md
-and the system configuration files are public domain because protocol facts and
-copy-pasteable config should carry no attribution burden at all.
-
-Copyleft is confined to what links Qt: gui/, and the Qt-dependent files under
-tools/ and tests/ listed above. Nobody needs to embed those, so GPL costs
-nothing there.
-
-MIT is one-way compatible with GPL: the GUI importing flydigi/ does not make
-flydigi/ GPL, and those files remain independently reusable.
+The protocol reference and system configuration files use CC0 so their
+contents can be copied without attribution. Most Python protocol code is
+MIT. The GUI imports the backend and the backend stays independent of Qt.
+The factory profile module imported by flydigi/mapping.py has its own
+GPL-3.0-or-later header. Check the files included when reusing code.
 
 A binary release that bundles the GUI is conveyed as a whole under GPL-3.0
-terms. That is expected -- see README.md, "Building a release".
+terms.
 
 flydigi/ps5_data.py is generated from inputtino and is additionally copyright
 Games on Whales under the MIT License; see NOTICE.

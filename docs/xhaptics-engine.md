@@ -1,16 +1,23 @@
 # xHaptics 5.0.2.12 and the Linux audio engine
 
-Flydigi's web Space Station offered **5.0.2.12** to a client reporting
-**5.0.1.4** on December 2, 2026. The release is dated November 26. The Linux
-prototype converts 48 kHz stereo recordings into 1 kHz left and right grip
-samples. It reproduces spectral analysis, transient separation, reconstruction,
-three-band carrier synthesis, motor timing, the default grip limiter and
-trigger-pressure routing. The Go mixer also accepts motor-rate Fusion input.
-Live capture and controller output are pending. [Web Space Station](https://space_station.flydigi.com/) · [Official installer](https://tencent-api.cdn.flydigi.com/app/Flydigi-Engine-5.0.2.12-x64-setup.exe)
+The [Go renderer](#render-a-recording) converts 48 kHz stereo recordings
+into 1 kHz left and right grip samples. It reproduces spectral analysis,
+transient separation, reconstruction, three-band carrier synthesis, motor
+timing, the default grip limiter and trigger-pressure routing. The mixer
+also accepts synthesized motor-rate Fusion input.
+
+[Reference comparisons](#reproduce-the-comparisons) exercise the signal
+path against the pinned Windows executable. Live capture, generation of
+Fusion input and controller playback remain [design work](#linux-reimplementation-design).
 
 ## Release evidence
 
-The web app's update request is reproducible with
+Flydigi's [web Space Station](https://space_station.flydigi.com/) offered
+[5.0.2.12](https://tencent-api.cdn.flydigi.com/app/Flydigi-Engine-5.0.2.12-x64-setup.exe)
+to a client reporting 5.0.1.4 on December 2, 2026. The release is dated
+November 26. The update endpoint may return a different build over time.
+
+To query it with the same client version, run
 
 ```sh
 curl -fsS -H 'Content-Type: application/json' \
@@ -20,8 +27,7 @@ curl -fsS -H 'Content-Type: application/json' \
 
 The response supplied the installer URL and `force=false`. The response,
 installer, and extracted files are under ignored `work/xhaptics-5.0.2.12/`.
-The archive uses Inno Setup 6.7.0. We unpacked it with the existing innounp
-2.71.1 under Wine. The release manifest identifies build
+The archive uses Inno Setup 6.7.0. The extraction used innounp 2.71.1 under Wine. The release manifest identifies build
 `2026-11-26T03:57:22.0191737Z`. The sizes and SHA-256 digests of all 170
 listed files matched.
 
@@ -136,12 +142,19 @@ its input level. [Default grip limiter](../xhaptics/limiter.go) · [Recovery tes
 
 ### Render a recording
 
-Run from the checkout using Go 1.24 or newer. To use the compiler and
-dependency cache already present in this workspace, set the following in
-the current shell.
+Use Go 1.24 or newer. The [standalone tests](../README.md#tests) require
+the Go module dependencies. The examples below also need FFmpeg and the
+extracted 5.0.2.12 presets, which are excluded from Git. Run the commands
+from the checkout root in the same shell.
 
 ```sh
 research="$PWD/work/xhaptics-5.0.2.12"
+```
+
+If you already have a local Go toolchain and populated module cache in
+that directory, you can optionally work offline.
+
+```sh
 export PATH="$research/go/bin:$PATH" GOPATH="$research/go-work" GOCACHE="$research/go-cache"
 export GOTOOLCHAIN=local GOPROXY=off
 ```
@@ -152,7 +165,7 @@ little-endian PCM. The Go command writes headerless stereo float32
 little-endian samples, left grip first, at 1,000 frames per second.
 
 ```sh
-preset="$PWD/work/xhaptics-5.0.2.12/unpacked/{app}/config/x-haptics/dsp_profiles/grip_dsp/hpss-balanced.json"
+preset="$research/unpacked/{app}/config/x-haptics/dsp_profiles/grip_dsp/hpss-balanced.json"
 ffmpeg -v error -i game.wav -ac 2 -ar 48000 -f s16le - |
   go -C xhaptics run ./cmd/xhaptics-render -profile "$preset" > grips.f32le
 ```
@@ -164,9 +177,10 @@ It models the HPSS grip source at unity gain through the default limiter.
 [Renderer](../xhaptics/cmd/xhaptics-render/main.go)
 
 To preview a held right trigger, supply the game's runtime settings and a
-pressure from 0 to 255. This example keeps the controller active, enables
-both grip and trigger pairs, and uses the same unity-gain HPSS signal. Use
-`-lt` for left trigger pressure.
+pressure from 0 to 255. Use `-lt` for left trigger pressure. The preview
+simulates a continuously active controller with both pairs enabled. It
+writes only the two grip channels. At `-rt 26` the default profile retains
+80% of the grip level.
 
 ```sh
 policy="$research/unpacked/{app}/config/x-haptics/game_profiles/default.json"
@@ -180,6 +194,7 @@ ffmpeg -v error -i game.wav -ac 2 -ar 48000 -f s16le - |
 The first command runs standalone tests and stereo benchmarks. The second
 also requires the extracted engine and its presets, plus Python with
 `pefile` and `unicorn`.
+Omit the `PYTHONPATH` prefix when using system packages.
 
 ```sh
 go -C xhaptics test -bench BenchmarkStereo -benchmem ./...
@@ -192,8 +207,8 @@ bin-centred tone, DC, Nyquist, seeded noise, a skipped hop, a repeated
 sequence and a rewind. Each hop compares all 513 complex bins and all 512
 reconstructed samples, alternating an identity mask and one that removes
 every third bin. Maximum absolute complex-bin error was **0.0004851** and
-maximum normalized PCM error was **0.00000500**. Independently, the new
-quantizer matched all 71 existing fixtures and the new packet builder matched
+maximum normalized PCM error was **0.00000500**. The quantizer
+matched all 71 fixtures and the packet builder matched
 all 48 private frames byte-for-byte, stopping before HID I/O.
 [Signal tests](../xhaptics/stft_test.go) · [Packet fixtures](../tests/fixtures/apex6-encoder.json)
 
@@ -207,7 +222,9 @@ matched on every hop. Across presets the largest absolute errors were
 and **0.0000139** in a raw carrier sample (rounded up). The reference and Go
 produced the same counts, source sequences and validity for all **7,160 stereo
 motor frames**. Maximum 1 kHz sample error was **0.00001336** before limiting
-and **0.00000680** after limiting (rounded up). All eight presets exercised
+and **0.00000394** after limiting in the Go 1.27.4 run (rounded up).
+The largest recorded post-limiter error across runs was **0.00000680**.
+All eight presets exercised
 the grip output path. Separate stereo tests cover independent signals, left-only,
 identical and opposite-polarity inputs.
 [Profile comparison](../xhaptics/hpss_test.go) · [Stereo routing and carrier frequency tests](../xhaptics/grip_test.go)
@@ -237,6 +254,8 @@ Full-engine CPU, scheduler jitter, capture-to-motor latency and
 physical response remain unmeasured.
 
 ## Linux reimplementation design
+
+The following plan describes the proposed live path. The renderer runs offline.
 
 Use **Go for the game-audio DSP worker and Python for profiles, supervision
 and the existing HID session**. Go's real and complex number types keep the

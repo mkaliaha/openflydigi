@@ -7,7 +7,6 @@
 Only custom images/animations are uploaded. LCD flags and program firmware are
 outside this interface. The current image cannot be read back or rolled back.
 """
-import os
 import time
 
 from . import evdev, gpa6, identity, screen_ota
@@ -50,13 +49,7 @@ No automatic fallback to a different controller or arbitrary tty is allowed.
     if port is not None:
         if ctrl is not None or expected_uid is not None:
             raise ValueError("recovery --port cannot also select a controller UUID")
-        port = os.path.realpath(port)
-        if port not in screen_ota.find_ports():
-            raise screen_ota.OtaError("recovery port is not an FFAA:5555 screen bootloader")
-        root = evdev.usb_device(f"/sys/class/tty/{os.path.basename(port)}/device")
-        if root is None:
-            raise screen_ota.OtaError("cannot identify the recovery port's USB device")
-        with screen_ota.OtaLink(port, usb_root=root) as link:
+        with screen_ota.open_bootloader(port) as link:
             return screen_ota.upload(link, frames, interval_ms, restore_default, progress, strict=True)
 
     protocol = gpa6.Protocol(ctrl)

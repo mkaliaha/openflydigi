@@ -1,14 +1,12 @@
 # Flydigi device protocol reference
 
-This reference covers the Apex 5 vendor protocol and the related DSX, Forza, screen, stored-config,
-charging-dock and identity paths implemented by this project. It is not limited to force-trigger
-commands.
+Use this reference for Apex 5 commands, DSX and Forza input, image
+uploads, stored profiles, the CD2 charging dock and device identity.
 
-The current **Apex 6 / Apex 6 Pro GPA6 protocol is a separate dialect**. Its
-[configuration format reference](docs/findings-apex6.md#configuration-format-reference)
-documents framing, global fields, XMUL profiles and LGHT lighting. The same
-document records hardware verification and remaining gaps. The historical K6
-SDK commands in §3b below are not the current GPA6 implementation.
+**Apex 6 and Apex 6 Pro use [GPA6](docs/findings-apex6.md#configuration-format-reference).**
+That reference covers framing, global settings, XMUL profiles, LGHT lighting
+and hardware verification. Section 3b below documents the incompatible
+Space Station 4.2.0.9 K6 command layouts.
 
 **Reference provenance.** The vendor behavior was reverse-engineered from **Flydigi Space Station
 4.2.0.9** (Windows installer, run under Wine), primarily from decompiled .NET assemblies in the
@@ -264,23 +262,17 @@ force triggers for exactly this reason.
 
 ### 3b. `K6Trigger*` — low-level / waveform, gated to `k6` in the SDK
 
-**Historical SDK layout.** Research on 2026-09-22 found a different shipping
-protocol in xHaptics Engine 5.0.1.4, including changed command-83 payload and
-command-87 framing/checksum. See [the Apex 6 findings](docs/findings-apex6.md)
-for the current experimental grip implementation and its test evidence. The
-table below records the older SDK; it is not a hardware-validated specification
-for retail Apex 6/6 Pro.
+**SDK transcription only.** The layouts below have no hardware validation.
+The retail [GPA6 implementation](docs/findings-apex6.md#recovered-real-time-packet)
+uses a different command-83 payload and different framing and checksum for
+command 87, as seen in xHaptics Engine 5.0.1.4.
 
-**Nothing in this section is hardware-verified — the layouts are transcribed from the SDK.** It
-gates this family on
+The Space Station 4.2.0.9 SDK checks
 `ControllerType == NewXInput && (DeviceType == 149 || DeviceCode == "k6")`
 (`ControllerSdk.IsK6TriggerProtocolSupported`), so a pad reporting DeviceType 149 passes even if the
 code lookup fails, and a non-NewXInput connection never does. `DeviceCode == "k6"` resolves to
 `GenerateControllerApex6` — `DeviceType.K6 = 149`, `K6Pro = 150`, and
 `RecognizeDeviceCodeFromProductName` returns `k6` for a product name containing "APEX" and a 6.
-
-The SDK carries the support ahead of the hardware —
-[docs/findings-other-devices.md](docs/findings-other-devices.md).
 
 | Command | ID | Layout |
 |---|---|---|
@@ -695,10 +687,10 @@ These are measurements of the legacy uploader, including its 50 ms quiet-period
 read after each reply. The newer Apex 6 route parses complete ACKs immediately;
 do not extrapolate this timing to that route.
 
-**The 255-frame ceiling is now enforced before serial upgrade entry.** The
-previous count-wraparound gap was fixed on 2026-11-08. Backend and CLI reject
-excess frames; the GUI truncates with a warning. The opt-in Apex 6 route uses
-the vendor editor's tighter 150-frame limit.
+The Apex 5 CLI and backend reject more than 255 frames before serial
+upgrade entry. The GUI takes the first 255 and warns when the decoder
+reports more. Apex 6 uploads accept at most 150. See [screen safety](docs/findings-screen.md#safety-requirements)
+for the shared bootloader ID and device selection limits.
 
 **Measured behavior: command 31 adds the screen tty without removing the HID nodes.** With the
 bootloader tty active during an upload, the pad's `37d7:2501` hidraw nodes remained enumerated and
@@ -707,9 +699,7 @@ gamepad rather than replacing the device with a bootloader. This validation cove
 not continued input-report delivery. The upload worker drops its HID handle for the reboot after a
 successful upload, not because command 31 immediately removes those nodes.
 
-The reference worker and older project comments call this a re-enumeration and wait five seconds
-for it. That wording is inconsistent with the measured USB state; the operational requirement is
-to wait for the CDC tty to appear.
+Wait five seconds after command 31, then look for the CDC tty.
 
 **The tty needs a udev rule.** It lands as `root:dialout`, and a screen upload without one gets as
 far as finding the port and then cannot open it — with the pad already switched over. See
@@ -917,11 +907,12 @@ survive a sleep, not whether they run.
 
 ### 9a. The macro store — protocol 3.2 and later
 
-**From v3.2 the macros leave the profile and become a config of their own**, addressed by the same
-`cfgId` and moved by three commands with exactly the shapes above. An Apex 5 reports **769 = v3.1**
-and keeps its macros at offset 230; a Vader 5 reports **770 = v3.2** and does not have them there at
-all. `MappingConfigParser` branches on `data[0] >= 2` for the layout and on `ProtoVersion >= 770` for
-the limits.
+Protocol v3.2 moves macros into a separate store addressed by the same
+`cfgId`. The measured Apex 5 reports **769 (v3.1)** and stores macros at
+offset 230. The reference Vader 5 profile uses **770 (v3.2)**. The separate
+store is implemented and tested on simulated hardware. Physical Vader 5
+transfers remain unverified here. `MappingConfigParser` tests `data[0] >= 2`
+for the layout and `ProtoVersion >= 770` for the limits.
 
 | Command | Payload | Reply |
 |---|---|---|

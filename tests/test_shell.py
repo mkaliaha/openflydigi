@@ -151,6 +151,7 @@ def load_shell(qt_app, pad=None, controller=None):
             handle = controller() if controller else pad
             if worker._ctrl is not handle:
                 worker.backend_changed.emit("k5", handle.uid)
+            worker._code = "k5"
             worker._ctrl = handle
             return worker._ctrl
 

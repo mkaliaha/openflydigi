@@ -12,11 +12,9 @@ Offline, no pad needed (needs Pillow except for `check`):
     tools/flydigi-screen preview default_screen_image_129.bin out.png --frame 60
     tools/flydigi-screen convert photo.jpg photo.bin --mode fill
 
-On the pad, in the order to try them:
+Apex 5 examples. Use a USB cable for uploads.
 
     tools/flydigi-screen status            # what the screen reports about itself
-    tools/flydigi-screen test ff8000       # flood it with a colour -- cheapest proof
-    tools/flydigi-screen test off
     tools/flydigi-screen probe             # does this pad know the upload commands?
     tools/flydigi-screen show photo.jpg
     tools/flydigi-screen animate spin.gif --interval 100
@@ -27,16 +25,16 @@ Apex 6 image/GIF uploads use the same commands with --experimental-apex6 and
 an explicit --device selector. A wired connection is required. Display-setting
 and diagnostic commands remain Apex 5 only.
 
-**`show`, `animate` and `send` take Space Station's own route by default**: HID
-command 31 switches the screen chip into upgrade mode, the pad comes back as a
-serial device, and the picture goes over a UART OTA. `--via hid` sends the SDK's
+For show, animate and send, the default serial route uses HID
+command 31 to expose the screen bootloader as a serial device. A new Apex 5
+upload requires that no other screen bootloader is already connected. `--via hid` sends the SDK's
 picture family instead, which on an Apex 5 acknowledges every packet and
 changes nothing. Apex 6 also uses serial upload, through its explicit route.
 
 After a successful upload the screen syncs for about 15 seconds and the pad
 **reboots itself**; do not cut power during that. If an upload fails, the pad is
-probably still in upgrade mode -- retry with `--port`, or use the power switch on
-its back.
+possibly still in upgrade mode. Retry with --port PATH instead of --device,
+or power-cycle the pad. Check the tty carefully. Both models use FFAA:5555.
 
 `test` is stickier than it sounds: it floods the RGB LEDs as well as the screen,
 and `test off` does not undo it. The power switch does.
@@ -358,10 +356,8 @@ def upload_over_hid(args, frames, interval):
 def upload_over_serial(args, frames, interval):
     """Space Station's own route: command 31, then UART OTA to the screen chip."""
     port = args.port
-    if port is None:
-        port = screen_ota.find_port()
-        if port:
-            print(f"the pad is already in upgrade mode on {port}")
+    if port is not None and args.device:
+        raise ValueError("recovery --port cannot also select a controller with --device")
     if port is None:
         pad = open_pad(args)
         # The one check worth an exchange before a six-minute upload. Measured
@@ -396,7 +392,7 @@ def upload_over_serial(args, frames, interval):
             sys.exit(f"error: {exc}")
         print(f"found it on {port}")
     try:
-        with screen_ota.OtaLink(port) as link:
+        with screen_ota.open_bootloader(port) as link:
             base = screen_ota.upload(link, frames, interval_ms=interval,
                                      restore_default=args.restore_default,
                                      progress=report_progress)

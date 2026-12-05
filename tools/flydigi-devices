@@ -11,15 +11,13 @@
     tools/flydigi-devices show --device Couch        # a particular one
     tools/flydigi-devices name "Sofa" --device Couch # rename it
 
-Every other tool here takes `--device` with the same meaning: a node path, a
-uid or a prefix of one, a mac, or a nickname. `list` is what prints all four.
+Use `show` for the node, UID, reported address and nickname. Commands that
+use the registry accept these selectors, including an unambiguous UID prefix.
 
-**Nothing here writes except `name`**, which is measured and works -- unlike
-Space Station's own rename, whose builder corrupts the second character of any
-name longer than one. It asks before sending anyway, since it is a write.
+Only `name` writes to the device. It asks for confirmation unless given --yes.
+Apex 6 nickname writes are unavailable. CD2 writes need hardware verification.
 
-Devices that are not there can be conjured with `FLYDIGI_MOCK_BUS`, which is how
-the multi-device paths are exercised on a desk with one pad and one dock:
+To list mock devices alongside attached hardware, run
 
     FLYDIGI_MOCK_BUS='pad,pad:f5=Couch,dock=Shelf' tools/flydigi-devices list
 

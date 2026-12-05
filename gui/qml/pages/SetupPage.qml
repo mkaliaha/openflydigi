@@ -4,16 +4,10 @@
 
 // Controller access, feature prerequisites and the optional Apex 5 game daemon.
 //
-// The daemon runs on the host rather than in here. It has to see the host's
-// process table to notice a game starting, which this app -- in a distrobox
-// now and a Flatpak later -- cannot promise. Installing its unit and starting
-// it is unprivileged and reaches the host's own service manager, so both
-// buttons below do what they say from wherever this is running.
-//
-// The udev rules are the exception, and the only thing here that asks for a
-// password. They are offered only when a check actually fails, because asking
-// for root when nothing is broken is how a checklist teaches people to click
-// through it.
+// The game daemon needs the host process list. Service actions use the
+// host's systemd user manager, which must be reachable from the GUI.
+// Only installing udev rules requires elevated privileges. Offer that
+// action when a failed check names it as the fix.
 
 pragma ComponentBehavior: Bound
 

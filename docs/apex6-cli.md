@@ -1,0 +1,410 @@
+# Apex 6 and Apex 6 Pro command reference
+
+Run these commands from the checkout root. Replace `uid:YOUR_UUID` with the
+selector from `tools/flydigi-devices list`. Use [the desktop app](../README.md#experimental-apex-6--apex-6-pro)
+for the same profile controls. For screen images or game haptics, see
+[USB screen uploads](../README.md#apex-6-screen-uploads) or
+[DualSense emulation](../README.md#apex-6-and-apex-6-pro-virtual-dualsense).
+
+**Back up before editing.** Configuration writes and motor output require
+`--experimental`. On Pro firmware 9.0.6.8 an applied mapping survived a slot
+change and a controller and receiver restart without `save`. To undo an edit,
+restore the original values or profile. Record global settings separately with `settings`.
+
+| Task | Commands |
+|---|---|
+| [Inspect a controller](#inspect-a-controller) | `info`, `settings`, `profile` |
+| [Back up and restore](#back-up-and-restore) | `backup`, `restore`, `library` |
+| [Capture diagnostics](#capture-diagnostics) | `snapshot` |
+| [Edit the active profile](#edit-the-active-profile) | `slot`, `map`, `timing`, `light`, `save` |
+| [Set button actions](#button-actions-and-shift-layers) | `bind`, `layer-add` |
+| [Create macros](#macros) | `macros`, `macro` |
+| [Set action zones](#action-zones) | `trigger-zones`, `stick-zones` |
+| [Adjust response](#response-curves) | `stick`, `trigger` |
+| [Configure motion](#gyro) | `gyro` |
+| [Use XMUL 1.10 features](#xmul-110-mappings) | `tilt-stick`, `stick-mouse`, `zone-output` |
+| [Configure feedback](#vibration-and-trigger-scenes) | `vibration`, `trigger-scene`, `vibration-test` |
+| [Play grip audio](#grip-audio) | `tone`, `play` |
+
+## Inspect a controller
+
+To try the commands without a controller, target the simulated pad explicitly.
+
+~~~bash
+FLYDIGI_MOCK_BUS=pad:k6 tools/flydigi-apex6 --device mock:pad0 info
+FLYDIGI_MOCK_BUS=pad:k6 tools/flydigi-apex6 --device mock:pad0 snapshot apex6-mock.json
+FLYDIGI_MOCK_BUS=pad:k6 tools/flydigi-apex6 --device mock:pad0 --experimental tone --duration 2
+~~~
+
+For a physical pad, list devices first, then select its UUID.
+
+~~~bash
+tools/flydigi-devices list
+tools/flydigi-apex6 --device uid:YOUR_UUID info
+tools/flydigi-apex6 --device uid:YOUR_UUID snapshot apex6-active.json
+tools/flydigi-apex6 --device uid:YOUR_UUID settings
+tools/flydigi-apex6 --device uid:YOUR_UUID profile
+~~~
+
+## Back up and restore
+
+**Slot numbers differ between commands.** `slot 1` selects the first profile.
+`restore --slot 0` checks that the first profile is already active. The same
+rule applies to `library restore`. Run only the examples you need. Replace
+`ENTRY_ID` with a library ID from `library list`.
+
+A profile package contains mappings, macros, layers, zones, gyro settings,
+curves, lighting and the complete motor block. Use `backup` for a portable
+file or `library backup` for a named local entry. The [package reference](findings-apex6.md#restorable-profile-packages-and-library)
+describes the Python interfaces and validation rules.
+
+~~~bash
+tools/flydigi-apex6 --device uid:YOUR_UUID backup profile.json --name "My profile"
+tools/flydigi-apex6 --experimental --device uid:YOUR_UUID restore profile.json --slot 0 --save
+tools/flydigi-apex6 --device uid:YOUR_UUID library backup --name "Game preset"
+tools/flydigi-apex6 library list
+tools/flydigi-apex6 library show ENTRY_ID
+tools/flydigi-apex6 library export ENTRY_ID exported.json
+tools/flydigi-apex6 library import exported.json --name "Another copy"
+tools/flydigi-apex6 --experimental --device uid:YOUR_UUID library restore ENTRY_ID --slot 0
+tools/flydigi-apex6 library remove ENTRY_ID
+~~~
+
+`restore` always targets the **active slot**. Optional `--slot 0..3` checks that
+selection; it does not switch profiles. Source UUID/slot are provenance, so a
+package can be reused in another slot or compatible controller. Restore requires
+the same SKU and profile-related capabilities. Format versions must match,
+with one verified forward migration from `22/19/10` to `25/110/10`. Globals such as
+sleep time and report rate are outside profile packages and remain unchanged.
+The OpenFlydigi JSON format is distinct from diagnostic snapshots, legacy binary
+backups and vendor browser exports; those files are refused here.
+
+The library stores immutable entries in `$XDG_DATA_HOME/openflydigi/apex6/profiles`
+(default `~/.local/share/openflydigi/apex6/profiles`). Use
+`library --directory DIR ...` to choose another location. Every CLI restore that
+changes data first saves the destination profile as a recovery entry, printing
+its path even if a later write fails. `restore --directory DIR` controls that
+recovery location. Imports and exports preserve raw bytes; existing export files
+are never overwritten. Offline list/show/import/export/remove need no controller.
+
+Restoration validates the whole package and all transitions before writing,
+quiesces affected trigger modes, writes mapping/lighting, then applies saved
+trigger modes through persistent area-0 commands. It checks UUID, active slot,
+formats and every RAM block between steps. Failures roll back only a complete
+state still matching this operation; concurrent/partial changes are reported
+without overwriting them. Grip-mode/reserved motor bytes have no verified
+persistent write path, so differences in those bytes are refused. Unchanged
+opaque data is retained. A4 edits may persist without `--save`; explicit save
+failures report uncertainty without reverting the already applied RAM. See
+[backup findings](findings-apex6.md#restorable-profile-packages-and-library).
+
+## Capture diagnostics
+
+`snapshot` reads global settings and the active slot's mapping, lighting and
+motor RAM into a new JSON file. It works with rotary and linear grips and needs
+no output opt-in. It verifies transfer lengths, checksums, UUID and configuration
+fingerprints, then publishes the complete file without overwriting an existing
+path. Another session holding the controller claim prevents the read.
+
+The snapshot retains every raw byte, with decoded global settings, XMUL v1.8–v1.10
+headers, LGHT v2 lighting and known grip modes where available. Unknown formats
+are retained with a `decode_error`. This captures **active RAM**, including any
+unsaved changes; it does not switch slots, read all flash profiles, or support
+restoration. Blocks above 4096 bytes are refused because chunk indices are one
+byte. Changes detected during capture abort without creating an output file.
+
+## Edit the active profile
+
+Choose the edits you need. Each new M1 binding replaces the previous one.
+Create Shift layer 1 before using it as a target or editing its buttons. `set-setting` changes a global value. A profile
+restore will leave that change in place.
+
+~~~bash
+tools/flydigi-apex6 --device uid:YOUR_UUID --experimental set-setting sleep_time 15
+tools/flydigi-apex6 --device uid:YOUR_UUID --experimental map m1 b
+tools/flydigi-apex6 --device uid:YOUR_UUID --experimental timing --long-ms 600
+tools/flydigi-apex6 --device uid:YOUR_UUID --experimental light --mode solid --color 0030FF --brightness 25
+tools/flydigi-apex6 --device uid:YOUR_UUID --experimental save
+~~~
+
+Use `slot 1` through `slot 4` to select a resident profile. The `save` command
+or an edit’s `--save` flag sends an explicit save request for the active slot.
+`map m1 default` removes the M1 override. Use `--layer` to select an existing
+layer (0–3). Remapping replaces all activators for that button and preserves
+the other mappings, macros, zones, curves and metadata.
+
+Profile edits require `--experimental`. The tool checks the model, UUID,
+format and active slot, stages the data in chunks and reads it back after
+commit. Rollback requires an exact match with the state the tool wrote.
+If the controller fails to acknowledge a save, the tool reports an error.
+Restore the original values explicitly after a trial.
+
+## Button actions and Shift layers
+
+~~~bash
+tools/flydigi-apex6 --device uid:YOUR_UUID bind m1
+tools/flydigi-apex6 --device uid:YOUR_UUID --experimental bind m1 --action timing_single a --action timing_long b --action timing_double x
+tools/flydigi-apex6 --device uid:YOUR_UUID --experimental layer-add 1
+tools/flydigi-apex6 --device uid:YOUR_UUID --experimental bind m1 --action simple layer-hold:1
+tools/flydigi-apex6 --device uid:YOUR_UUID --experimental bind a --layer 1 --action simple x
+~~~
+
+`bind BUTTON` reads its explicit activators; add repeated `--action TYPE TARGET`
+to replace the complete list (up to five). Types are `simple`, `timing_single`,
+`timing_long`, `timing_double`, `pulse_press`, `pulse_release` and `toggle`.
+Use the three `timing_*` actions for single/long/double-press distinctions;
+their thresholds come from the profile's `timing` settings. Multiple actions
+of the same type are allowed. `--clear` removes the override; a `none` target
+instead writes an explicit no-button action. Reads need no experimental opt-in.
+
+Targets accept button names, `layer-hold:N`, `layer-toggle:N`, or a quoted JSON
+object using the [native action fields](findings-apex6.md#richer-button-mappings).
+For example, `--action simple '{"type":"btn_keyboard","key_id":4,"modifier":2}'`
+encodes a HID keyboard target; firmware/connection-mode support for host keyboard
+and mouse output is not established by encoding it. `layer-add 1/2/3` creates an
+empty Shift layer without changing existing layers; layer references must already
+exist. Macro targets must refer to an existing macro in the selected layer.
+The desktop Buttons page uses the same Apex 6 backend for these controls.
+
+## Macros
+
+`macros` lists definitions in the selected `--layer` (default 0). `macro ID`
+reads one definition; editing flags create or update it. IDs are 0–255, with
+up to ten definitions per layer and 32 steps per definition in OpenFlydigi.
+The [XMUL 1.10 format](findings-apex6.md#xmul-110-on-pro-firmware-9086)
+permits 16 definitions per layer. Macros and their bindings are separate; `--bind BUTTON` replaces that
+button's activators with this macro in the same verified write.
+
+~~~bash
+tools/flydigi-apex6 --device uid:YOUR_UUID macros
+tools/flydigi-apex6 --device uid:YOUR_UUID --experimental macro 5 --name 'A then B' --step 0 press a --step 80 release a --step 100 press b --step 80 release b --bind m4
+tools/flydigi-apex6 --device uid:YOUR_UUID --experimental macro 5 --mode press_loop_wait --interval 250
+tools/flydigi-apex6 --device uid:YOUR_UUID --experimental macro 6 --copy-from 5 --name 'Copy'
+tools/flydigi-apex6 --device uid:YOUR_UUID --experimental macro 5 --clear
+~~~
+
+Each `--step` specifies the delay **before** the step in milliseconds, then
+`press`/`release` and a button name or native target JSON. The shared recorder
+format is also accepted through `--steps-file`: a JSON list of
+`{"delay":0,"event":1,"key":"a"}` entries, where event 1 means press and 0 means
+release. Use `target` instead of `key` for keyboard, mouse, consumer, trigger
+or stick targets. `select`/`thl`/`thr` retain their existing recorder meanings;
+`lt`/`rt` become native trigger targets. Home has no supported native target ID
+and is refused. Total duration must fit 65,535 ms; delays are not quantized.
+
+Playback modes are `press_once`, `press_loop_immediate`, `press_loop_wait` and
+`press_hold`. These native modes are separate from the legacy playback enums.
+The repeat interval accepts 0–10,000 ms. Normal sequences require paired
+presses/releases (stick movements end at center); hold mode accepts press
+steps and excludes stick movement. Changing modes does not silently rewrite
+the steps. `--empty` creates an empty definition or clears its steps.
+`--clear` removes the definition and matching button/trigger/stick-zone
+references in that layer, preserving unrelated actions. Names require XMUL
+v1.9 or later. All profile and macro labels share a 255-byte metadata value.
+
+The macro editor has independent vendor fixtures, fake-pad failure tests,
+eight hardware storage/restoration checks and six guided playback checks on Pro
+9.0.6.8. Selected checks verified all four playback modes, Shift-layer trigger
+and stick output, and deletion preserving an unrelated button action. Each
+check restored the original settings. The desktop Macros page supports manual
+authoring and live recording. Physical checks for other typed targets remain open. See the
+[macro interface and validation](findings-apex6.md#macro-editor).
+
+## Action zones
+
+~~~bash
+tools/flydigi-apex6 --device uid:YOUR_UUID trigger-zones left
+tools/flydigi-apex6 --device uid:YOUR_UUID --experimental trigger-zones left --zone 64 159 b --zone 160 255 x
+tools/flydigi-apex6 --device uid:YOUR_UUID --experimental stick-zones right --mode 8way --zone up 128 255 a --zone right 128 255 b
+~~~
+
+`trigger-zones left/right` and `stick-zones left/right` read action zones in
+`--layer 0/1/2/3` (default 0). Repeated `--zone START STOP TARGET` replaces all
+zones for a trigger (up to four). A stick uses `--zone DIR START STOP TARGET`
+(up to eight total). Ranges use native 0–255 travel/radius units; direction
+names are `up`, `down`, `left`, `right`, `up_left`, `up_right`, `down_left` and
+`down_right`. Targets use the same button names, layer shortcuts and JSON as
+`bind`. Zone actions do not have button-style press/hold/toggle activators.
+
+Stick `--mode 4way/8way/4way_overlap` selects the angular partition, retaining
+the existing mode if omitted and using `4way` for a new section. A mode-only edit
+requires existing stick zones. `--clear` removes the selected side/layer's zone
+section. Zones may overlap and repeat directions; their supplied order is kept.
+Edits preserve the response curves, other sections and inactive stick records.
+`--save` is optional. All writes still require `--experimental`. See the
+[zone findings](findings-apex6.md#trigger-and-stick-action-zone-editor) for
+validation scope and the reusable backend interface.
+Guided physical checks verified trigger ranges, stick direction/radius modes
+and selected Shift-zone configurations, with original settings restored after
+every phase. The findings retain an initial ambiguous Shift event and the
+successful focused follow-ups; exact physical cutoffs and every target type
+are not covered by this acceptance round.
+
+## Response curves
+
+~~~bash
+tools/flydigi-apex6 --device uid:YOUR_UUID stick left
+tools/flydigi-apex6 --device uid:YOUR_UUID --experimental stick left --center 10 --edge 5 --circular on --invert-y off
+tools/flydigi-apex6 --device uid:YOUR_UUID --experimental trigger right --zero 30 --end 200
+tools/flydigi-apex6 --device uid:YOUR_UUID --experimental trigger right --curve-start 0 0 --curve-end 255 255 --point 50 230
+~~~
+
+`stick left/right` and `trigger left/right` read or edit response settings.
+Stick deadzones use percentages; `--preset default/instant/delay/custom` reuses
+the existing application's curve choices. Stick `--circular`, `--invert-x` and
+`--invert-y` take `on/off`. Trigger `--zero/--end` selects a linear travel window
+on the 0–255 scale. For either control, `--curve-start X Y`, `--curve-end X Y`
+and repeated `--point X Y` edit exact 0–255 input/output coordinates, with up to
+two midpoints. `--clear-points` removes the midpoints. Choose either exact
+coordinates or the preset/deadzone/travel controls in one command. Flags may be
+combined with either. Unspecified fields and unrelated profile bytes survive.
+These response edits are verified against independent vendor-encoder fixtures,
+fake-pad transactions and hardware write/read-back/restoration. Guided physical
+sweeps also verified left-stick inversion, output limits, custom midpoints,
+circular output and inner/outer deadzones, plus left-trigger output limits,
+custom midpoints and travel windows, with the right side as an unchanged
+reference. Exact deadzone percentages were not calibrated against physical
+stick position. Original settings were restored and verified after each test.
+See the
+[response editor reference](findings-apex6.md#stick-and-trigger-response-editor).
+
+## Gyro
+
+```bash
+tools/flydigi-apex6 --device uid:YOUR_UUID gyro
+tools/flydigi-apex6 --experimental --device uid:YOUR_UUID gyro right --key m4 --enable hold
+tools/flydigi-apex6 --experimental --device uid:YOUR_UUID gyro --key2 lt --enable toggle
+tools/flydigi-apex6 --experimental --device uid:YOUR_UUID gyro --curve-end 200 240 --point 100 120
+tools/flydigi-apex6 --experimental --device uid:YOUR_UUID gyro --invert-x on
+tools/flydigi-apex6 --experimental --device uid:YOUR_UUID gyro mouse --mouse-window-radius 32
+tools/flydigi-apex6 --experimental --device uid:YOUR_UUID gyro off
+```
+
+Targets are `off`, `left`, `right` and `mouse`. `--enable hold` activates while
+an assigned button is held; `toggle`/`click` toggles with a press. `--key2 none`
+clears the secondary button. LT/RT can activate gyro. Settings are profile-wide.
+Curves and mouse radius use native 0..255 values; `--clear-points` removes active
+midpoints. A target change selects the web's default curve for that target;
+explicit curve options in the same command override it. Selecting off or the
+same target retains the curve. The web's separate remembered-curve cache is not
+implemented. Read-only queries need no opt-in; edits require `--experimental`.
+Original settings must be explicitly restored for a temporary test because
+writes may persist without `--save`. The desktop Gyro page edits activation
+keys, targets, inversion, mouse radius and response curves. See the
+[gyro findings](findings-apex6.md#gyro-configuration).
+
+## XMUL 1.10 mappings
+
+The controller advertises the mapping protocol. Versions 18, 19 and 110
+correspond to XMUL 1.8, 1.9 and 1.10. Reading or exporting an older profile
+preserves its bytes. Writing the mapping or saving the whole slot on protocol
+110 converts it to XMUL 1.10. This includes a whole-slot save from Lighting. Conversion fails if a trigger has both action
+zones in any layer and a non-identity response curve. The same thresholds
+could otherwise produce different actions after conversion.
+
+| Desktop control | Scope |
+|---|---|
+| Gyro → Tilt to stick | Map two accelerometer axes to a stick. Choose inversion, a response curve and up to two hold or toggle buttons. Turn off an active gyro target before enabling tilt. |
+| Sticks → Stick to mouse | Choose the source stick and response curve. Optionally suppress its normal stick output. |
+| Sticks or Triggers → Zone actions → Native output for this control | Choose firmware default, keep or suppress independently for each side in each layer. |
+
+The same settings are available from the CLI. Omit the edit arguments to read
+the current setting. Use `off` to remove a tilt or mouse mapping.
+
+```bash
+tools/flydigi-apex6 --device uid:YOUR_UUID --experimental tilt-stick on --axis-x acc_x --axis-y acc_z --activation hold lt
+tools/flydigi-apex6 --device uid:YOUR_UUID --experimental stick-mouse on --source right_stick --suspend-native-output on
+tools/flydigi-apex6 --device uid:YOUR_UUID --experimental zone-output trigger left suppress --layer 0
+```
+
+For mouse drift, open **Sticks → Stick to mouse**. In the response curve’s
+**Start** row, set input to **2** and output to **0**, or use
+`tools/flydigi-apex6 --device uid:YOUR_UUID --experimental stick-mouse --curve-start 2 0`.
+This sets the deadzone to about 0.8% of stick travel. On the tested Pro,
+that was enough to stop idle mouse movement during a six-second capture. The CLI applies the edit
+to the active slot. The desktop stages it until Apply or Save.
+
+Receiver tests on a Pro running 9.0.8.6 verified LB-activated tilt to the left
+stick, right-stick mouse movement and an LT zone mapped to B. The mouse and
+zone bindings continued to work with native output suppressed. All trials
+restored the original profile bytes. [Hardware results](findings-apex6.md#xmul-110-on-pro-firmware-9086)
+
+## Vibration and trigger scenes
+
+```bash
+tools/flydigi-apex6 --device uid:YOUR_UUID vibration
+tools/flydigi-apex6 --experimental --device uid:YOUR_UUID vibration grips --enabled on --level 2
+tools/flydigi-apex6 --experimental --device uid:YOUR_UUID vibration left --enabled on --level 3
+tools/flydigi-apex6 --experimental --device uid:YOUR_UUID vibration right --enabled off
+tools/flydigi-apex6 --device uid:YOUR_UUID trigger-scene
+tools/flydigi-apex6 --experimental --device uid:YOUR_UUID trigger-scene both --scene rifle --travel 2 --frequency 3
+tools/flydigi-apex6 --experimental --device uid:YOUR_UUID trigger-scene left --travel 1
+tools/flydigi-apex6 --experimental --device uid:YOUR_UUID vibration-test --duration 60
+```
+
+Grip enable/strength controls both sides together; each trigger has its own
+enable and strength for the web's trigger-bound grip feedback. Strength uses
+levels 1–5, with capability-specific grip
+presets. A trigger strength edit alone preserves its current mode. Enabling
+trigger vibration replaces a haptic scene; selecting a scene disables the
+selected trigger's conflicting vibration curve. Setting both `--enabled on`
+and `--level` restores vibration strength after leaving a scene.
+
+The twelve scenes are `machine-gun`, `rifle`, `submachine-gun`,
+`light-machine-gun`, `pistol`, `shotgun`, `sniper-rifle`, `sword`, `blade`,
+`dagger`, `axe` and `club`. Travel uses levels 1–3. Only the first four looping
+scenes expose frequency levels 1–3. Omitting `--scene` adjusts the selected
+existing scene(s). **Selecting `--scene normal` from haptics also resets the
+selected base-layer trigger response curve to linear and clears its action
+zones**, matching the web Pro page; other layers are preserved.
+
+The `vibration-test` command uses ordinary Linux game rumble on the selected controller's input
+node. With feedback enabled, hold either trigger beyond 20% to request rumble. To feel trigger feedback,
+pull the trigger being tested. On the tested Pro, feedback followed that trigger's
+own movement even with a constant rumble request. Release both to stop the output,
+and press Ctrl-C to end the test early. It stops/erases its effect on exit and
+does not change configuration or enter waveform streaming mode. Read-only
+settings need no opt-in; writes and tests require `--experimental`.
+
+The backend and CLI have independent encoder comparisons, fake-pad failure coverage
+and Pro 9.0.6.8 hardware write/read-back/restoration checks. Guided physical checks
+also covered grip output, trigger binding, selected scene travel/frequency and
+mode transitions, with original settings restored. The desktop Vibration page
+edits grip and trigger feedback, and the Triggers page edits scenes. See the
+[native feedback findings](findings-apex6.md#native-vibration-and-trigger-scenes).
+
+## Grip audio
+
+Use a controller that reports linear grips. Stop any active relay first.
+
+~~~bash
+tools/flydigi-apex6 --device uid:YOUR_UUID --experimental tone --duration 2
+tools/flydigi-apex6 --device uid:YOUR_UUID --experimental play recording.wav
+~~~
+
+`play` accepts 48 kHz signed 16-bit PCM WAV: two channels for left/right grips,
+or four channels from a DualSense capture (only channels 2/3 are used). Output
+preserves stereo, filters before resampling to 1 kHz, and sends eight samples
+per packet. The queue holds at most 40 ms; scheduler stalls discard stale
+samples and underruns emit neutral samples. The filter adds 8 ms of delay.
+
+For grip playback, the tool holds an exclusive session claim and follows xHaptics Engine 5.0.1.4's
+grip-only motor lifecycle. Setup disables trigger output and enables grip
+streaming. On exit, including Ctrl-C and SIGTERM, it disables triggers and grips,
+then reads the current motor RAM and replays both trigger entries followed by
+both grip entries. All mode writes use no ACK waits; transport write failures
+and restoration-read failures are reported. A disconnected device cannot receive
+cleanup. `--reconnect` resumes only the same full UUID within the remaining
+playback time and drops audio missed during the absence. A profile change stops
+output unless reconnect is enabled; cleanup always uses the current profile's
+map. Do not infer physical motor behavior or USB/receiver timing from the emulator.
+
+On the tested Pro firmware, left-only, right-only and stereo waveforms were felt
+and neutral/disable stopped them. Restoring mode 1 still returned firmware error
+1. Ordinary game rumble worked and stopped both before and after waveform
+playback over direct USB; this does not establish exact motor-mode restoration.
+The same replay rejection was reported on the Phantom Blade Zero variant with
+firmware 9.0.4.1. Successful cleanup means the stop and replay writes completed,
+not that firmware accepted the replay. No profile selection or configuration
+write is used as a substitute. See the
+[native-engine comparison](findings-apex6.md#native-engine-restoration-investigation).

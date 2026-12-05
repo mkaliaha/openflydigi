@@ -1,29 +1,36 @@
 # The 840-byte profile blob
 
-What the mapping profile carries, block by block, and which of it the firmware actually reads.
-Offsets come from the Space Station 4.2.0.9 `MappingConfigParser`; struct names come from
-`data.model.config/`. The decompiled reference sources are not distributed in the public
-repository. Unless stated otherwise, byte ranges below are half-open: `109..123` means bytes
-109 through 122.
-`flydigi/mapping.py` reads and writes the whole blob, carrying through byte-for-byte everything it
-does not interpret. The `J`-numbers in the headings are the keys [PROGRESS.md](../PROGRESS.md)
-cross-references by.
+This reference covers Apex 5 and Vader 5 Pro mapping profiles. For Apex 6,
+see [XMUL](findings-apex6.md#configuration-format-reference). Offsets come
+from Space Station 4.2.0.9's `MappingConfigParser` and struct names from
+`data.model.config/`. The decompiled sources are excluded from the repository.
+Byte ranges are half-open unless specified. For example, `109..123` covers
+bytes 109 through 122. `flydigi/mapping.py` preserves uninterpreted bytes.
 
-**Interfaces and tests.** The CLI is `tools/flydigi-mapping`; use `--help` for the authoritative
-command list. It currently includes `list`, `show`, `set`, `clear`, `reset`, `reset-all`,
-`to-switch`, `rename`, `apply`, `backup`, `restore`, `macros`, `macro-record`, `macro-set`,
-`macro-clear`, and `gyro`, plus a global `--profiles N` (default 4).
+## Reading, editing and backups
 
-The CLI `backup` and `restore` commands operate on the bare 840-byte profile blob. On protocol v3.2
-that is **not a complete profile backup**, because the external 1620-byte macro store is omitted and
-restore leaves the pad's existing store in place. The desktop app instead uses
-`mapping.pack_config`, writing 2460 bytes for a v3.2 profile and accepting both packed and legacy
-840-byte files. Stick and trigger curves have no CLI — they are edited
-in the app, on `gui/qml/pages/SticksPage.qml` and `TriggersPage.qml` over `gui/models/profile.py`.
-The tests are `python3 tests/test_mapping.py` and `python3 tests/test_macros.py`; neither needs
-hardware. The bench probes used below — `tools/joystick-curve-probe`, `tools/trigger-stroke-probe`
-and `tools/stick-feel` — write into whichever profile the pad reports as active, never call
-`save_config`, and put the original back before exit, so nothing they measure reaches flash.
+**Reading a slot activates it.** On Apex 5, even an interrupted profile read
+can switch slots. `tools/flydigi-mapping list` reads each slot in sequence.
+`show`, `backup` and `macros` leave the requested slot active and replay its
+stored trigger effects on capable pads. Backend callers can use
+`mapping.read_config_preserving` to attempt to restore the original slot.
+
+| Interface | v3.1 backup | v3.2 backup |
+|---|---|---|
+| CLI `backup` and `restore` | 840-byte profile | 840-byte profile only. Restore leaves the existing macro store in place. |
+| Desktop `mapping.pack_config` | 840-byte profile | 2,460 bytes including the 1,620-byte macro store. The app also accepts bare profiles. |
+
+Use `tools/flydigi-mapping --help` for command syntax. The global
+`--profiles N` defaults to four. Commands cover inspection (`list`, `show`),
+mapping (`set`, `clear`, `gyro`), profiles (`rename`, `apply`, `reset`,
+`reset-all`, `to-switch`, `backup`, `restore`) and macros (`macros`,
+`macro-record`, `macro-set`, `macro-clear`). Edit stick and trigger curves
+on the desktop Sticks and Triggers pages (`gui/models/profile.py`).
+
+Run `python3 tests/test_mapping.py` and `python3 tests/test_macros.py` without
+hardware. The bench probes `tools/joystick-curve-probe`,
+`tools/trigger-stroke-probe` and `tools/stick-feel` write to the active
+profile. They attempt to restore the original on exit and omit `save_config`.
 
 ## Blob layout
 
@@ -685,11 +692,10 @@ the Macros page does not hard-code the v3.1 values. The desktop app carries a pr
 through `mapping.pack_config`, including in app-created backup files. The CLI's `backup` command is
 the documented exception: it still writes only the bare profile blob.
 
-**The split point is not the package-count byte.** The measured Apex 5 reports **77** at blob offset
-2 while its profile is 840 bytes, so `blob[2] * 10` is 770 and
-would cut seventy bytes off the end of every profile. `MappingConfigParser`'s 84 is the packet count
-of the *transfer*. The store is a fixed 1620 bytes and a profile is smaller, so length alone splits
-them.
+The desktop splits packed profiles by length. The 1,620-byte macro store
+is larger than the 840-byte profile, so a packed pair has an unambiguous
+boundary. Byte 2 is unreliable for sizing. The reference parser allocates
+84 ten-byte units while NewXInput transfers 42 twenty-byte packets.
 
 **Hardware status: unverified.** The v3.2 store has not been sent to a Vader 5. Unlike the other f5
 paths, it uses new command bytes rather than only a shared v3.1 route measured on the Apex 5. The

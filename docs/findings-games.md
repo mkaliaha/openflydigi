@@ -1,8 +1,10 @@
 # Game detection and adaptive-trigger routes
 
-The daemon route inventory covers the Apex 5 game list. DualSense emulation
-is a separate route available to compatible games on Apex 5, Apex 6 and
-Apex 6 Pro. [Results by model](#dualsense-mode)
+[Auto mode](#automatic-daemon) runs the Apex 5 game engine. Its vibration
+route affects every compatible pad. Monitor, telemetry and DSX each drive
+one selected pad. [DualSense emulation](#dualsense-mode) is a separate,
+per-pad option for Apex 5, Apex 6 and Apex 6 Pro. The [Apex 6 catalog](#apex-6-xhaptics-catalog)
+describes Flydigi's data for the [offline audio research](xhaptics-engine.md).
 
 ## Route inventory
 
@@ -16,16 +18,17 @@ The Apex 5 game-list snapshot checked on August 23, 2026 contains 94 games.
 | `bespoke` | 11 | `flydigi-dsx` accepts DSX-compatible mod commands. |
 | `unknown` | 15 | No daemon route. These are DualSense-aware entries with no Flydigi route. |
 
-The list also marks 23 titles as DualSense-aware. Enable DualSense mode for each participating pad before the game enumerates
-controllers. It works with compatible titles whether or not
-they appear in Flydigi's list.
+The list marks 23 titles as DualSense-aware. Enable the relay for each
+participating pad before the game enumerates controllers. Compatible games
+can use it even if they are absent from the list.
 
-`gamelist.json` is a gitignored snapshot fetched from Flydigi's public game-list
-endpoint. `tools/fetch-configs` refreshes it before downloading configs or mod
-archives, so counts and route availability may change with a later snapshot.
+`tools/fetch-configs` refreshes `gamelist.json` from Flydigi before fetching
+rules or archives. Counts and routes can change. [Game data lookup](../flydigi/games.py)
+checks `$XDG_DATA_HOME/openflydigi` (normally `~/.local/share/openflydigi`)
+first, then the checkout for the requested file or directory.
 
-In this snapshot, only Fallout 4 exposes more than one daemon route: its bespoke
-mod and a vibration preset. A stored route that is no longer offered by a
+Only Fallout 4 offers two routes in this snapshot, a bespoke mod and a
+vibration preset. A stored route that is no longer offered by a
 refreshed game list is ignored.
 
 ### Apex 6 xHaptics catalog
@@ -69,22 +72,13 @@ The following options belong to the Apex 5 engine.
 | `--reassert` | `0` | Periodically reapply a vibration preset while the pad is present. Zero disables it. |
 | `--device` | saved primary pad, then first matching pad | Pad used by single-pad monitor, telemetry, and bespoke routes. A selector may be a node path, UID or UID prefix, MAC address, or nickname. |
 
-The explicit selector overrides the daemon's saved primary pad.
-The saved selector is stored as top-level `primary_pad` in
-`$XDG_CONFIG_HOME/flydigi/games.json`, normally
-`~/.config/flydigi/games.json`.
+The explicit selector overrides `primary_pad` in the [preferences file](#automatic-mode-policy).
+Monitor, telemetry and bespoke helpers check `adaptive_triggers` on the
+selected pad. The vibration route ignores `--device` and applies command 82
+independently to every compatible pad. Each controller then drives its
+triggers from its own rumble signal.
 
-Monitor, telemetry, and bespoke helpers require the selected pad to advertise
-`adaptive_triggers`; selection alone does not authorize a helper to drive an
-incompatible pad. The vibration route applies the same capability gate to each
-attached pad independently.
-
-The vibration route deliberately ignores `--device`: command 82 is pad-local
-and needs no host-side session, so the daemon writes it to every attached pad
-that advertises `adaptive_triggers`. Other routes hold and update one pad for
-the game session.
-
-For a detected game, the daemon performs the following action:
+The [Apex 5 engine](../flydigi/auto_apex5.py) runs one active game at a time.
 
 | Route | Action |
 |---|---|
@@ -94,28 +88,26 @@ For a detected game, the daemon performs the following action:
 | `bespoke` | Start `flydigi-dsx --quiet [--device ...]`. |
 
 Helpers receive SIGINT when the game exits and are killed only after a
-five-second grace period so they can reset the triggers. The daemon also clears
-triggers after a helper dies and on its own shutdown.
+five-second grace period so they can reset the triggers. On game exit,
+helper failure or shutdown with a pending reset, the engine
+clears triggers on **all attached adaptive-trigger pads**, even after a
+single-pad route.
 
 ### Automatic-mode policy
 
-Auto mode defaults to on only for the `vibration` route. Monitor, telemetry,
-bespoke, and unknown routes default to off because they start a process or read
-another process's memory. For a multi-route game, both its original tier and
-selected route must permit the default; changing a route never silently enables
-automatic execution. An explicit user toggle overrides the default.
+Only vibration defaults to on. Other supported routes start a helper and
+monitor also reads game memory. An unknown route has no helper. For games
+with multiple routes, both the original tier and the selected route must
+qualify for the default. An explicit toggle overrides it.
 
-Preferences are stored atomically in:
-
-```text
-$XDG_CONFIG_HOME/flydigi/games.json
-```
+[Preferences](../flydigi/prefs.py) are written atomically to
+`$XDG_CONFIG_HOME/flydigi/games.json` (normally `~/.config/flydigi/games.json`).
 
 The version-1 file contains a `games` object keyed by game-list ID and may also
 contain `primary_pad`. Per-game entries contain optional `auto` and `route`
 fields. Unknown fields are preserved.
 
-Manage the same settings without the GUI through `tools/flydigi-auto`:
+The CLI accepts the following subcommands after `tools/flydigi-auto`.
 
 ```text
 list [--on|--off]
@@ -131,32 +123,29 @@ enabling Auto for an already running game takes effect on the next poll.
 
 ### Monitor configurations
 
-The 31 monitor configs are downloaded rather than committed:
+Download the monitor configurations for the listed games from the checkout root.
 
 ```bash
 tools/fetch-configs --monitor-configs
 ```
 
-The daemon matches the singular executable name against the first file in
-`configs/monitor/` beginning with `<process-name>.`. If no config is available,
-the route is not started and the daemon logs the problem once.
+The engine looks for the first entry in the selected `configs/monitor/`
+directory whose name begins with the singular `processGameName` plus a dot.
+It strips a trailing `.exe` and ignores case. A missing match skips the
+helper and logs the problem once until preferences reload.
 
 ### Steam launch wrapper
 
 `tools/flydigi-run "<game name>" -- %command%` is an immediate alternative to
 process detection for vibration-tier games. It applies that game's command-82
 preset, launches the command, and clears the triggers on exit. Other routes are
-launched without a trigger configuration; DualSense mode remains a separate
-system switch.
+launched without a trigger configuration. DualSense mode is per pad.
 
-The wrapper is intended for an adaptive-trigger Apex-class pad but has no
-`--device` selector. It opens the first new-protocol Flydigi controller and
-checks `adaptive_triggers` only afterward. If a non-adaptive-trigger model is
-found first, it launches the game without the preset even when a compatible
-Apex is also attached. It also cannot select between multiple Apex pads. There
-is no selected-pad form of this wrapper; disconnect non-target pads when its
-choice matters. The daemon is not a single-pad substitute for this route,
-because daemon-managed vibration deliberately applies to every compatible pad.
+The wrapper has no `--device` option. It opens the first pad and checks
+`adaptive_triggers` afterward. If that check fails, the game starts without
+the preset even if a compatible pad is attached. Cleanup opens the first
+pad again, so a change in enumeration can redirect the reset. Leave only
+the intended pad attached when its identity matters.
 
 ### Helper restart policy
 
@@ -180,12 +169,12 @@ gives deterministic ownership to the overlapping Uncharted aliases and rejects
 the unrelated aliases in OVERWATCH's plural list.
 
 A game remains active while any matching process in its Proton wrapper chain
-remains alive. Candidates are ranked as:
+remains alive. The scanner ranks candidates by confidence.
 
 | Confidence | Evidence |
 |---:|---|
 | 2 | The process maps the named executable. |
-| 1 | Its truncated `comm` value matches the name. |
+| 1 | Its `comm` and the executable stem match up to the shorter length. Linux truncates `comm` to 15 characters. |
 | 0 | A command-line argument basename matches. |
 
 Low-confidence processes are reconsidered on each poll because a Wine process
@@ -196,7 +185,8 @@ may map the executable after it first appears.
 The daemon may act on a confidence-0 name. It indexes the basename of every
 command-line argument, including very short executable aliases. Vibration is
 automatic by default, so an unrelated argument named like one of these aliases
-can write command 82 to every adaptive-trigger pad:
+can cause the engine to write command 82 to every adaptive-trigger pad.
+Short aliases in the snapshot include the following names.
 
 ```text
 bf6  ds2  nfs14  re9  tll  wrc  wrc7  wrc8  wrc9  wrc10  wwm  yysls
@@ -210,11 +200,12 @@ affected game if such a name is used by an unrelated program.
 ## Reconnection and reassertion
 
 A vibration bind is live controller state and is lost when a pad leaves the USB
-bus. The daemon tracks each compatible pad independently by the MAC returned by
-the shallow registry probe. A newly present or reconnected pad receives the
-active bind even while another compatible pad remains present. The daemon marks
+bus. The engine tracks each pad by the registry probe’s MAC address. If
+the MAC is missing, it reads the UID from the open controller. Without either
+identifier, a successful bind cannot be cached across polls. Each newly
+connected or returning pad receives the active bind independently. The daemon marks
 a pad bound only after every configured side it attempted acknowledges command
-82; a side without configured vibration parameters is skipped, and a pad with
+82. It skips sides without vibration parameters. A pad with
 no attempted sides is not marked bound. A no-ACK result remains unbound and is
 retried on later polls.
 
@@ -244,8 +235,8 @@ options for [Apex 5](../README.md#apex-5-virtual-dualsense) and
 | Apex 6 Pro, firmware `9.0.6.8` | Death Stranding 2, virtual USB DualSense | The operator felt vibration. Both USB actuator channels carried audio. The relay wrote 945 left and 968 right grip frames with signal during the observation. The active HID grip-rumble count stayed at zero. |
 | Apex 6 Pro, firmware `9.0.6.8` | Forza Horizon 6 (build `26910878`), Steam Input through the virtual USB DualSense | The operator felt grip rumble. The relay counted 354 nonzero HID rumble reports and wrote 3,145 left and 2,043 right grip frames with signal. Grip audio playback was disabled. USB audio transfers and trigger effect reports both stayed at zero. |
 
-On December 1, 2026, a separate control test sent one one-second rumble pulse
-to each side of the virtual Sony gamepad, left first. The operator felt vibration.
+A control test sent a one-second rumble pulse to each side of the virtual
+Sony gamepad, left first. The operator felt vibration.
 The relay counted two nonzero HID requests and 110 grip frames with signal per side.
 The Forza run started with fresh counters.
 
@@ -258,23 +249,31 @@ physical game test. [Deathloop trigger capture](findings-apex6.md#deathloop-trig
 |---|---|---|
 | Vibration bind | Automated for 33 entries; compatible pads are tracked and rebound independently after reconnect. | May false-positive at confidence 0; affects every compatible attached pad. `--reassert` periodically refreshes live state that other software may overwrite. |
 | Forza telemetry | 311-byte and 324-byte Data Out formats supported; four game entries use the same rule set. | Enable Data Out to `127.0.0.1:5300`. Other lengths require `--accept LEN:OFFSET`. |
-| XGameMonitor | Dark Souls: Remastered is the validated configuration, using its downloaded config and Wine module base. | Requires `kernel.yama.ptrace_scope=0` or `CAP_SYS_PTRACE`; pointer chains are build-specific. |
+| XGameMonitor | Dark Souls: Remastered is the validated configuration, using its downloaded config and Wine module base. | Requires permission to read game memory. Yama can restrict access even for the same user. Pointer chains are build-specific. |
 | DSX listener | Accepts DSX-compatible local JSON commands. | Listener and external game mod are required; see [third-party mods](third-party-mods.md). |
 | DualSense relay | Supports compatible games independently of the daemon catalog. See [game results by model](#dualsense-mode). | Start before the game and disable Steam Input for native DualSense support. |
 
 ### Monitor bring-up
 
-Use probe mode before allowing a new memory config to drive the pad:
+Run `tools/fetch-configs --monitor-configs`, then start the game and check
+its memory configuration in probe mode. This
+example selects the downloaded Dark Souls Remastered file using the same
+directory lookup as the engine. Probe mode opens no controller.
 
 ```bash
-tools/fetch-configs --monitor-configs
-tools/flydigi-monitor --probe configs/monitor/<name>.default.json \
-    [--process NAME] [--device SELECTOR]
+dir=$(python3 -c 'from flydigi.games import data_path; print(data_path("configs/monitor"))')
+tools/flydigi-monitor --probe "$dir/DarkSoulsRemastered.default.json"
 ```
 
-Confirm that the defined values change during gameplay, then remove `--probe`.
+Use `--process NAME` if the executable name differs from the configuration.
+Confirm that the values change during gameplay before removing `--probe`.
+Use `--device SELECTOR` to choose the pad for live output.
+
+The tool warns when `kernel.yama.ptrace_scope` is nonzero. A value of 0 or
+`CAP_SYS_PTRACE` can permit access, subject to other host restrictions.
+
 The parser accepts a UTF-8 BOM and trailing commas. Every pointer-chain hop is
-read as eight bytes and the final result is truncated to `uint32`; the config's
+read as eight bytes and the final result is truncated to `uint32`. The config's
 declared type does not change that read size. Nonempty, nonzero `game_version`
 entries are skipped. Game updates can invalidate offsets.
 

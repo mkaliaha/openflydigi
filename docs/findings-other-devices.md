@@ -1,20 +1,18 @@
 # Other Flydigi hardware
 
-Model identity, capability gates, multi-device selection, the CD2 charging dock, and the devices at
-which command 31 may safely be aimed.
+Use [device selectors](#device-selectors) to identify the intended controller
+or dock. The [capability tables](#new-protocol-model-capabilities) describe
+Space Station 4.2.0.9. See [project status](../PROGRESS.md) for tested features.
 
-Index: [PROGRESS.md](../PROGRESS.md).
+| Device | OpenFlydigi support |
+|---|---|
+| Apex 5 (`k5`) | Legacy configuration and adaptive triggers, tested on hardware |
+| Vader 5 Pro (`f5`) | Experimental legacy support based on the shared protocol and SDK. Hardware verification is outstanding on this branch. |
+| Apex 6 family (`k6`) | [GPA6](findings-apex6.md), including runtime motor capabilities, screen and lighting. The older SDK table omits features of retail controllers. |
+| [CD2](#the-cd2-charging-dock) | Separate dock protocol for identity, settings and frame-based lighting |
 
-**Status and provenance.** The project currently accepts Apex 5 (`k5`) and Vader 5 Pro (`f5`). The
-f5 path is implemented from the shared protocol and the Space Station 4.2.0.9 reference but has not
-been tested on Vader 5 hardware. Older-pad, Apex 6, cooler, keyboard, and unused dock command facts
-are reference transcriptions unless explicitly labelled measured. Decompiled sources are not
-distributed in the public repository.
-
-**Apex 6 update (2026-09-22):** the factory/SDK tables below describe the older
-desktop architecture. Current web Space Station and xHaptics Engine use runtime
-motor capabilities and a different configuration/streaming dialect. See
-[Apex 6 / Apex 6 Pro findings](findings-apex6.md) for the new evidence and scope.
+Other device and unused command descriptions come from the SDK unless
+marked as measurements. The decompiled sources are excluded from the repository.
 
 ## Device-code mapping
 
@@ -28,7 +26,7 @@ model and the Eva edition.
 |---|---|---|---|
 | `k1` | `GenerateControllerApex3` | Apex 3 | 24, plus 26 / 29 special editions |
 | `k2` | `GenerateControllerApex4` | **Apex 4** — not the Apex 2 | 84, 86, 87, 92, 93, 102, 103, 104 |
-| `k5` | `GenerateControllerApex5` | **Apex 5 — this pad** | 128, 129, 133, 134, 135, 136 |
+| `k5` | `GenerateControllerApex5` | **Apex 5** | 128, 129, 133, 134, 135, 136 |
 | `k6` | `GenerateControllerApex6` | Apex 6 | 149, 150 (`K6Pro`) |
 | `f3` | `GenerateControllerVader3` | Vader 3 | 28 |
 | `f3p` | `GenerateControllerVader3` | Vader 3 Pro | 80, 81, 88 |
@@ -79,7 +77,9 @@ its two model-specific code paths, the `DockSmartStopUsable` flag and the `Seria
 sit in the XInput and DInput classes and appear nowhere in the NewXInput one. The number band
 tracks release order, not dialect.
 
-The reachable NewXInput set is **Apex 5, Vader 5, and Apex 6**.
+The SDK groups Apex 5, Vader 5 and Apex 6 under NewXInput. Linux selects a
+separate GPA6 transport for the Apex 6 family, including SKU 152 (Apex 6 Pro
+Phantom Blade Zero), which is absent from the table above.
 
 ## New-protocol model capabilities
 
@@ -142,14 +142,10 @@ whether that rectangle reacts to a click, nothing more. It is false for Fn (id 2
 `Menu`, which switches profiles), Turbo (25) and Home (27), so clicking those three returns
 `ControllerKey_None` and their picture offers no way to select them.
 
-**An inert rectangle in their app is not the firmware refusing.** Measured on a wired Apex 5, both
-directions:
-`m1 -> home` made M1 fire the Guide button, and `home -> a` made Home send A with no Guide event
-reaching the pad's evdev node at all. So `APEX5_KEYS` keeps `home` — the remap is worth having for
-a pad whose Home button has failed, which is the one case their UI leaves no way out of. Fn and
-Turbo are likely the same and are untried, but the argument does not carry across: Home takes a
-press every time a Steam overlay is opened, while Fn and Turbo take a few dozen in half a year, so
-neither is offered.
+A wired Apex 5 accepted Home remaps in both directions. `m1 -> home` made M1
+send Guide. With `home -> a`, Home sent A and no Guide event reached evdev.
+OpenFlydigi includes Home in `APEX5_KEYS`. Fn and Turbo are untested and
+omitted from that list.
 
 `JsLeft` (240) and `JsRight` (241) are in that same file and are `clickable`, but they are the
 stick *bodies* — the rectangles over the two sticks, distinct from the `Thl`/`Thr` clicks at ids 14
@@ -178,34 +174,51 @@ have trigger haptics; the Apex 5 reaches them *through* the force-trigger subsys
 described here is currently **config-only**. No GUI page exposes it and the live rumble path does not
 emit the extra trigger levels.
 
-The device-type guard is `flydigi/identity.py`. It exists because `flydigi/device.py` matches on
-vendor id, the product id's top nibble and the `06 a0 ff` report-descriptor prefix — which
-together pick out *a Flydigi pad of the `5a a5` generation* and say nothing about which one, so
-an Apex 5 config would otherwise go into a **Vader 5 or an Apex 6**. Not into anything older:
-those carry no Flydigi vendor id in either transport and never reach this code at all. The
-module provides `DEVICE_TYPES` (the table above), `PRODUCT_NAMES`, `code_for`, `name_for`,
-`identify(ctrl)` (one command-1 read, raising `WrongDevice` when the pad does not answer at all),
-`require(ctrl, *codes)` raising `WrongDevice`, and `SUPPORTED = ("k5", "f5")`. `CAPABILITIES`
-separately records adaptive triggers, trigger motors, screen, and available factory-profile data.
-Normal writes identify once per connection; feature-specific tools use `require_capability` so a
-supported pad cannot receive a command for hardware it lacks. Read-only discovery remains able to
-identify unsupported models. `flydigid` filters through the registry and capabilities rather than
-calling `identity.require` at its top level.
+### Discovery and write guards
 
-The guard refuses; `flydigi/registry.py` chooses. That split is deliberate — "which device" and
-"may this be written to" are different questions, and a tool may quite legitimately point itself
-at a Vader.
+`flydigi/device.py` matches Flydigi's vendor ID and the product-family
+nibble. For pads, it validates GPA6 report layouts on product IDs `2502`
+and `2401`. Other pads must have the legacy `06 a0 ff` descriptor prefix.
+Discovery can identify devices even when no writer supports them.
+
+`flydigi/identity.py` maps SKUs to codes and names through `DEVICE_TYPES`,
+`PRODUCT_NAMES`, `code_for` and `name_for`. `identify(ctrl)` reads command 1.
+`require(ctrl, *codes)` raises `WrongDevice` for missing or unexpected
+identities. Its default allowlist is `SUPPORTED = ("k5", "f5")`. Native
+callers request `k6` explicitly. `require_capability` checks the legacy
+model's adaptive triggers, trigger motors, screen or factory-profile data.
+`registry.open_verified_pad` checks the model, dialect and, when supplied,
+the full expected UID on the opened handle.
+
+### Model-specific controls and permissions
+
+`mapping.MODEL_KEYS` and `mapping.keys_for(model_code)` give the desktop
+the appropriate buttons, including C and Z on Vader 5 Pro. The mapping CLI
+uses the Apex 5 list for `set` help and the `show` loop.
+
+`udev/72-flydigi-apex5.rules` covers hidraw access for Apex 5 (`37d7:2501`),
+Apex 6 (`37d7:2502`) and CD2 (`37d7:6001`), plus the screen bootloader
+(`ffaa:5555`), `/dev/uhid` and DualSense input nodes. It has no specific
+Vader rule or `37d7:2401` rule. Check access on the actual host.
+`setup.checks()` reports missing rules even when individual nodes are accessible.
+
+**SDK mode switch (27).** NewXInput uses `[4]=3, [5]=mode, [6]=Crc(3, 3+3)`.
+`BluetoothMode` values are None 0, Switch 1, Xbox 2, Flashplay 3 and DInput 4.
+The SDK sets `IsSupportNs` and has no XInput or DInput builder for this
+command. Changing modes can change descriptors and node paths. Recovery
+through the original interface is unverified.
 
 ### Device selectors
 
-Available Flydigi device selectors, cheapest first:
+The table describes the measured Apex 5 and CD2. GPA6 command 4 returns a
+16-byte UUID. Deep GPA6 probes read format versions instead of a nickname.
 
-| Name | How | Cost | Stable | Measured |
-|---|---|---|---|---|
-| node | `/dev/hidrawN` | free | **no** — moves on every reconnect | — |
-| mac | command 1, raw 8..11, reversed | free, inside the heartbeat | yes | **reads all zeroes on this pad** |
-| uid | command 4, 13 bytes at raw 6 | one exchange | yes | **yes, on the pad and the dock** |
-| nickname | command 2 to read, 24 to write | one exchange | until renamed | **yes, both** |
+| Name | Source | Cost | Stability and scope |
+|---|---|---|---|
+| Node | `/dev/hidrawN` | No exchange | May change after reconnect |
+| MAC | Command 1, raw 8..11 reversed | Included in heartbeat | All zeroes on the measured Apex 5 receiver connection |
+| UID | Command 4, 13 bytes at raw 6 | One exchange | Stable on the measured pad and dock |
+| Nickname | Command 2 to read, 24 to write | One read | Mutable. Writes verified on Apex 5 only. |
 
 **Address status: unusable on the measured pad.** The field rides the same command-1 reply as the
 battery, but the Apex 5 on firmware 7.0.4.5 returned zeroes while connected through its dongle:
@@ -273,18 +286,20 @@ demonstrably wrong is the call `motion.version_at_least` already makes.
 
 ### Selection layer
 
-`flydigi/registry.py` enumerates both families into one list, probes each device with one exchange
-(three with `deep`, which adds the uid and the nickname), and resolves a selector — node, uid or a
-prefix of one, mac, or nickname — to exactly one device, **refusing an ambiguous one rather than
-guessing**. A bare selector still takes the first device of its kind, because that is what every
-caller that has only ever seen one device passes.
+`flydigi/registry.py` resolves a path, UID or UID prefix, MAC address or
+nickname. Ambiguous explicit selectors fail. An omitted selector takes the
+first device of the requested kind. Deep probes add UID and nickname for
+legacy devices or UUID and format versions for GPA6.
 
-`registry.key()` writes the best available name in `uid:`/`mac:`/`path:` form, which is what goes
-in a config file: `prefs.primary_pad` is the daemon's, written by the app's picker.
+`registry.key()` prefers `uid:`, then `mac:`, then `path:`. The desktop updates
+the daemon's `primary_pad` preference when an operator explicitly selects a
+supported legacy controller. Selecting an Apex 6 leaves it unchanged.
 
-Managed multi-device tools use `registry.add_device_argument`, and `tools/flydigi-devices list`
-prints all four names. `flydigi-charger --uid` accepts anything its `--device` selector accepts;
-`list_docks` and `open_dock` are thin wrappers over the shared layer.
+Managed tools use `registry.add_device_argument`. Run
+`tools/flydigi-devices list` for selectors and
+`tools/flydigi-devices show --device SELECTOR` for identity details.
+`flydigi-charger --uid` accepts the same selectors as `--device`. Dock
+enumeration and opening use `list_docks` and `open_dock`.
 
 **Selector limitations.** `tools/flydigi_cmd.py --device` takes a literal hidraw path.
 Several Apex-exclusive utilities, including `flydigi-haptics`, `flydigi-run`, and bench probes, have
@@ -295,34 +310,35 @@ multiple Apex pads, the intended one cannot be selected. Probes that do not gate
 strictly still. These are selection limitations in Apex-specific utilities, not evidence that their
 commands support every model.
 
-**Route fan-out is determined by route type.**
-The tier-1 vibration bind is command 82 and nothing else — a pad-side setting driven by the pad's
-own rumble, with no host process in the loop once written — so `flydigid` writes it to *every*
-attached pad that supports it, and two pads in a local co-op game both get adaptive triggers.
-Every other route holds one pad for the length of a session: a driver rewriting trigger effects at
-20 Hz, or a relay presenting one DualSense. Those act on the primary pad alone.
+**Game routes.** The Apex 5 auto engine sends command 82 to every eligible
+pad. Each controller then drives its own triggers from its own rumble.
+Monitor, telemetry and DSX drivers use the primary pad for a session.
+DualSense emulation is a separate per-controller switch. Enable it before
+the game enumerates controllers.
 
-**A relay must pin its vendor and input nodes to one device.** Two Apex 5s share a vendor id, a product
-id and all three input-node names, so every filter `evdev.find_device` has matches both — a relay
-that chose its vendor node by uid and its input node by name would read one pad's sticks while
-writing the other pad's triggers. What links them is the USB device the two nodes hang off:
+**A relay must pair its vendor and input nodes.** Two Apex 5s share a vendor
+ID, product ID and all three input-node names. Choosing the input node by
+name alone can read one pad's sticks while writing the other's triggers.
+The relay pairs the two nodes by USB device.
 `evdev.usb_device_of_hidraw` walks up from the hidraw node to the last ancestor with no colon in
 its name, and `find_device(usb_root=...)` accepts only input nodes under it.
 
 ### Mock devices
 
-Multi-pad, multi-dock, and unowned-model paths are exercised against `flydigi/mock/`, behind
-`FLYDIGI_MOCK_BUS`. It hooks `device.find_nodes`, which is the one place
-the tools, the daemon and the app all ask what is attached, and `Controller.__new__` hands back an
-in-process fake for a `mock:` path. Nothing appears unless the variable is set, and everything
-that does is marked `mock` everywhere a person can see it. The JSON form is re-read on every
-enumeration, so flipping `present` is a device being unplugged.
+`FLYDIGI_MOCK_BUS` enables simulated pads and docks through
+`device.find_nodes`. `Controller.__new__` returns an in-process fake for
+a `mock:` path. The short form leaves real devices visible. Set
+`"hide_real": true` in a JSON mock bus to
+isolate tests. Enumeration rereads the file, so changing `present`
+simulates disconnects and reconnects.
 
 ### Old-protocol pads: measured transport and unsupported status
 
-**`IsOldProtocol()` is `VendorId != 0x37D7`.** The Apex 5, Apex 6 and Vader 5 speak the `5a a5`
-protocol in [PROTOCOL.md](../PROTOCOL.md); the Apex 3, Apex 4, Vader 3, Vader 4 and Direwolf speak
-an older dialect of it — same blob, same parsers, different envelope and different command numbers.
+The SDK tests `VendorId != 0x37D7` for the old protocol. Apex 3, Apex 4,
+Vader 3, Vader 4 and Direwolf use older envelopes and command numbers.
+Apex 5 and Vader 5 use [NewXInput](../PROTOCOL.md). The Apex 6 family uses
+[GPA6](findings-apex6.md#transport-and-configuration-commands).
+
 Measured on a Vader 4 Pro, `DeviceType 85`, firmware 6.9.3.3, on its 2.4 GHz dongle:
 
   * **No HID interface, so nothing here can see it.** `045e:028e`, product string `Flydigi VADER4`,
@@ -348,9 +364,8 @@ Measured on a Vader 4 Pro, `DeviceType 85`, firmware 6.9.3.3, on its 2.4 GHz don
     old pad is reachable over hidraw: the window closes before use, and the replacement has no vendor
     collection.
     `FindSpecialHidDevice`'s `0xFFA0` collection at interface 1 or 2 is Space Station matching the
-    front end `xusb22` synthesises on Windows, not a node Linux ever sees. What `identity.py`
-    guards against is therefore a **Vader 5 or an Apex 6** — the other `5a a5` pads, which do
-    carry `37d7` and would open exactly like an Apex 5 — and not anything older.
+    front end `xusb22` synthesises on Windows, not a node Linux ever sees. Linux discovery distinguishes the
+    reachable Vader 5 and Apex 6 families through model and dialect checks.
   * **The commands answer on the xpad endpoints.** usbfs, `USBDEVFS_DISCONNECT` to take the
     interface from `xpad`, then a claim on interface 0 — no root, since the uaccess ACL on
     `/dev/bus/usb/*` is enough. A frame is 15 bytes, `[0]=0xA5`, `[1]=cmdId`, `[2]=sub`, no
@@ -671,24 +686,6 @@ describe_battery` reads it as 0..5 with 6 meaning charging, which is how command
 nibble is read for the pad itself. It has never been seen with a pad actually seated, so the scale
 is inferred. Reporting the raw value would misrepresent the controller's 0..6 scale, particularly
 the expected charging value 6.
-
-**Current per-model implementation.** `mapping.MODEL_KEYS` contains Apex 5 and Vader 5 key lists;
-`ProfileModel` resolves them through `mapping.keys_for(model_code)`, so the f5 UI includes C and Z.
-The remaining CLI limitation is narrower: `tools/flydigi-mapping` still uses `APEX5_KEYS` in its
-`set` help and `show` loop even when an f5 passed the identity guard.
-
-**Known installation limitation.** The shipped udev file is still Apex-specific. It covers the
-Apex 5 vendor node (`37d7:2501`), CD2, `/dev/uhid` and DualSense input access, and the Apex 5 screen
-tty (`ffaa:5555`). A Vader needs neither the screen tty nor adaptive-trigger/DualSense setup, but on
-a strict distribution it may need its own vendor-hidraw access rule. `setup.checks()` still fails an
-absent rules file unconditionally and its source comment still assumes one supported model. Setup
-and rule requirements must be selected by model/capability now that f5 is accepted.
-
-**Mode switch (27)** — `[4]=3, [5]=mode, [6]=Crc(3, 3+3)`, with
-`BluetoothMode {Switch=1, Xbox=2, Flashplay=3, DInput=4}`; the enum starts at `None = 0`, which is
-why Switch is 1. NewXInput only — there is no XInput or DInput builder. `IsSupportNs` is true, but
-the switch changes the report descriptor and probably the hidraw node. Treat as a one-way trip
-until proven otherwise.
 
 ### CD2 identity validation
 

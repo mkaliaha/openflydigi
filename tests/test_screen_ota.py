@@ -15,6 +15,7 @@ is the frames we handed over.
 import os
 import struct
 import sys
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -238,7 +239,21 @@ def test_entering_upgrade_mode_names_the_screen_and_nothing_else():
             sent.append(bytes(buf))
             return []
 
-    screen_ota.enter_upgrade_mode(Recorder())
+    with patch.object(screen_ota, "find_ports", return_value=["/dev/ttyACM1"]):
+        try:
+            screen_ota.enter_upgrade_mode(Recorder())
+            check("refuse a pre-existing bootloader", False)
+        except screen_ota.OtaError as exc:
+            check("refuse a pre-existing bootloader before command 31",
+                  not sent and "--port" in str(exc))
+    with patch.object(screen_ota, "find_ports", return_value=["/dev/ttyACM0", "/dev/ttyACM1"]):
+        try:
+            screen_ota.wait_for_port(timeout=0)
+            check("refuse ambiguous bootloader selection", False)
+        except screen_ota.OtaError as exc:
+            check("refuse ambiguous bootloader selection", "multiple" in str(exc))
+    with patch.object(screen_ota, "find_ports", return_value=[]):
+        screen_ota.enter_upgrade_mode(Recorder())
     check("one packet", len(sent) == 1)
     buf = sent[0]
     check("command 31", buf[3] == 31, buf[3])

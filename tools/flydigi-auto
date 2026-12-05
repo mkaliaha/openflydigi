@@ -83,7 +83,10 @@ def main():
     args = ap.parse_args()
     cmd = args.cmd or "list"
 
-    all_games = games.load()
+    try:
+        all_games = games.load()
+    except FileNotFoundError as exc:
+        sys.exit(exc.strerror)
     settings = prefs.Prefs()
 
     if cmd == "list":

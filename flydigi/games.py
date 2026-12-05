@@ -50,8 +50,18 @@ def fetch_gamelist(path=None, timeout=30):
 
 
 def load(path=None):
-    with open(path or data_path("gamelist.json")) as fh:
-        return json.load(fh)["data"]
+    source = data_path("gamelist.json") if path is None else path
+    try:
+        with open(source) as fh:
+            return json.load(fh)["data"]
+    except FileNotFoundError as exc:
+        if path is not None:
+            raise
+        raise FileNotFoundError(
+            exc.errno,
+            "Flydigi game list missing. Run tools/fetch-configs from the checkout root",
+            exc.filename,
+        ) from None
 
 
 def names(game):
@@ -73,15 +83,7 @@ def find(name, games=None):
 
 
 def tier(game):
-    """Which implementation path a game needs.
-
-    `isPS5` is deliberately not one of them, though it used to be. It says the
-    game speaks DualSense, which is answered by turning DualSense mode on for
-    the selected pad -- see
-    `flydigi/dsmode.py`. Ask `ds5_aware()` for the flag itself; a game carrying
-    only that one lands in "unknown" here, which is the honest answer to "what
-    would the daemon do for it".
-    """
+    """Choose the default game route. DualSense emulation is set per pad."""
     if game.get("modDownLoadUrl"):
         mod = game.get("modName") or "(unnamed)"
         if mod == "XGameMonitor.exe":
@@ -95,13 +97,7 @@ def tier(game):
 
 
 def ds5_aware(game):
-    """Whether Flydigi lists this game as reading a DualSense directly.
-
-    23 of the 94 entries do. It is worth showing and worth nothing else: with
-    DualSense mode on, a game that speaks DualSense gets it whether or not
-    Flydigi has ever heard of the game, and this list is not the boundary of
-    what works.
-    """
+    """Report the catalog flag. Unlisted games can also use DualSense mode."""
     return bool(game.get("isPS5"))
 
 
@@ -116,30 +112,12 @@ def _claim(index, name, game):
 
 
 def process_index(games=None):
-    """Map lowercased process name -> game, for detection.
+    """Index primary process names before aliases, with and without .exe.
 
-    All 94 entries carry a name: 72 have only the singular `processGameName`
-    and an empty `processGameNames` list, which is why both are indexed here.
-
-    **The singular name is authoritative and is claimed first.** Nine entries
-    put names in the plural list that are not their own singular, and four
-    process names are claimed by two entries each -- so a single pass with
-    `setdefault` resolved them by position in the file, which is to say by
-    accident. Two passes make the entry that calls a process *its own* win:
-
-      * `u4` and `tll` are both listed by both Uncharted entries. They are one
-        Steam app (1659420) shipping two executables, and Flydigi splits them
-        into two entries taking different routes -- A Thief's End reads memory,
-        Lost Legacy uses a vibration preset. First-wins gave `tll` to A Thief's
-        End, so starting Lost Legacy ran the wrong game's memory config.
-      * OVERWATCH's plural list contains `HorizonForbiddenWest` and `RiftApart`,
-        which belong to two other entries. Those two resolved correctly only
-        because they happened to come first.
-
-    So the plural list is not merely "one executable per graphics API" as this
-    note previously claimed: it also carries sibling titles (both Uncharted
-    entries, six Call of Duty executables under one entry) and, for OVERWATCH,
-    names that look like editing debris.
+    Both Uncharted entries list u4 and tll as aliases, but each executable
+    needs its own route. OVERWATCH also lists HorizonForbiddenWest and
+    RiftApart. Claiming every primary name first keeps those games distinct.
+    For equal-priority claims the first catalog entry wins.
     """
     games = games if games is not None else load()
     index = {}

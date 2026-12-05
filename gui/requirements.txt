@@ -2,34 +2,24 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# GUI-only dependencies. The flydigi/ backend and everything in tools/ must
-# keep working with no third-party packages at all, so nothing here may be
-# imported outside gui/.
+# GUI runtime reference for distribution packages. This file has no pip
+# dependencies. See gui/README.md for setup and the root README for optional
+# features. Keep Qt imports out of the backend and core CLI.
 #
-# Read this before reaching for `pip install -r`: it will not give you a
-# working app.
+# Install these packages from the same distribution on the host or in a box.
+# The version numbers are tested baselines, not enforced by a package manager.
 #
-# The interface is QML on Kirigami, and Kirigami is a distribution package
-# built against the distribution's Qt. A PySide6 wheel from PyPI bundles a
-# different Qt build, tagging private symbols `Qt_6_PRIVATE_API` where Fedora's
-# Qt 6.11.1 tags them `Qt_6.11_PRIVATE_API`, so Kirigami's plugin will not link
-# against it. The incompatibility is mutual -- preloading the system Qt breaks
-# PySide6 instead -- and RPATH means LD_LIBRARY_PATH cannot talk it round.
+#   PySide6                6.6 or later
+#   Kirigami 6             6.0 or later
+#   Kirigami Addons        1.0 or later (FormCard)
+#   KDE Qt Quick Controls desktop style (org.kde.desktop)
 #
-# So PySide6 has to come from the same place Kirigami does:
+# Kirigami uses private Qt symbols. For example, Fedora Qt 6.11.1 used
+# Qt_6.11_PRIVATE_API while a PySide6 wheel used Qt_6_PRIVATE_API. Mixing
+# the two can prevent Kirigami from loading. Preloading system Qt can break
+# the wheel instead, and RPATH can override LD_LIBRARY_PATH.
 #
-#   Fedora / KDE   sudo dnf install python3-pyside6 kf6-kirigami \
-#                                   kf6-kirigami-addons kf6-qqc2-desktop-style
-#   immutable      the same packages inside a distrobox -- see gui/README.md
-#   Flatpak        io.qt.PySide.BaseApp//6.11 on org.kde.Platform//6.11, which
-#                  builds PySide6 against the runtime's own Qt
-#
-# Listed for the record rather than to be installed. Minimum versions are what
-# this has been run against.
-#
-#   PySide6         >= 6.6   (6.11.1 in use)
-#   kf6-kirigami    >= 6.0   (6.28.0 in use)
-#   kirigami-addons >= 1.0   (1.12.0 in use, for the FormCard components)
-#
-# Avoid the Qt add-ons that ship GPL-3.0-only under the open-source licence --
-# Charts, Data Visualization, Virtual Keyboard. Nothing here uses them.
+# For a Flatpak build, pair io.qt.PySide.BaseApp//6.11 with the matching
+# org.kde.Platform//6.11 runtime so PySide6 uses the runtime's Qt.
+# Avoid GPL-only Qt add-ons such as Charts, Data Visualization and Virtual
+# Keyboard under the open-source licence.

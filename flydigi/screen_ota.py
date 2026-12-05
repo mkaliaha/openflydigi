@@ -149,6 +149,11 @@ def enter_upgrade_mode(ctrl, wait=0.5):
     measured Apex 5 can add the tty without sending an ACK, while its HID nodes
     remain enumerated. The decisive check is whether the serial port appears.
     """
+    # The Apex 5 screen has a separate USB identity. Never let an existing
+    # bootloader satisfy the wait for a newly switched controller.
+    if find_ports():
+        raise OtaError("screen bootloader already connected. Disconnect it or recover "
+                       "the intended screen with flydigi-screen and an explicit --port")
     payload = bytes([CHIP_SCREEN])
     try:
         replies = [r[1:] for r in ctrl.send(blobs.build(CMD_SWITCH_USB, payload), wait=wait)
@@ -159,27 +164,14 @@ def enter_upgrade_mode(ctrl, wait=0.5):
 
 
 def find_port(vid=USB_VID, pid=USB_PID):
-    """The tty for the pad's bootloader, or None.
-
-    Space Station asks WMI for a `Win32_PnPEntity` whose caption carries the
-    VID/PID. The Linux equivalent is sysfs: every tty backed by USB has the
-    interface as its `device`, and the ids live on the parent.
-    """
-    for path in sorted(glob.glob("/sys/class/tty/ttyACM*") + glob.glob("/sys/class/tty/ttyUSB*")):
-        base = os.path.join(path, "device", "..")
-        try:
-            with open(os.path.join(base, "idVendor")) as fh:
-                have_vid = int(fh.read().strip(), 16)
-            with open(os.path.join(base, "idProduct")) as fh:
-                have_pid = int(fh.read().strip(), 16)
-        except OSError:
-            continue
-        if (have_vid, have_pid) == (vid, pid):
-            return "/dev/" + os.path.basename(path)
-    return None
+    """Return the only matching bootloader. A tty cannot report the pad UUID."""
+    ports = find_ports(vid=vid, pid=pid)
+    if len(ports) > 1:
+        raise OtaError("multiple screen bootloaders found. Recover with an explicit --port")
+    return ports[0] if ports else None
 
 
-def find_ports(*, usb_root=None):
+def find_ports(*, usb_root=None, vid=USB_VID, pid=USB_PID):
     """Bootloader ttys, optionally restricted to one physical USB port."""
     from . import evdev
     found = []
@@ -189,14 +181,26 @@ def find_ports(*, usb_root=None):
             continue
         try:
             with open(os.path.join(root, "idVendor")) as stream:
-                vid = int(stream.read().strip(), 16)
+                have_vid = int(stream.read().strip(), 16)
             with open(os.path.join(root, "idProduct")) as stream:
-                pid = int(stream.read().strip(), 16)
+                have_pid = int(stream.read().strip(), 16)
         except (OSError, ValueError):
             continue
-        if (vid, pid) == (USB_VID, USB_PID):
+        if (have_vid, have_pid) == (vid, pid):
             found.append("/dev/" + os.path.basename(path))
     return found
+
+
+def open_bootloader(port):
+    """Verify a detected or explicitly selected tty again on the open descriptor."""
+    from . import evdev
+    port = os.path.realpath(port)
+    if port not in find_ports():
+        raise OtaError("port is not an FFAA:5555 screen bootloader")
+    root = evdev.usb_device(f"/sys/class/tty/{os.path.basename(port)}/device")
+    if root is None:
+        raise OtaError("cannot identify the bootloader's USB device")
+    return OtaLink(port, usb_root=root)
 
 
 def wait_for_port(timeout=PORT_TIMEOUT, poll=0.5, vid=USB_VID, pid=USB_PID):
@@ -518,5 +522,5 @@ def upload_picture(ctrl, frames, interval_ms=100, restore_default=False,
         enter_upgrade_mode(ctrl)
         time.sleep(settle)
         port = wait_for_port()
-    with OtaLink(port) as link:
+    with open_bootloader(port) as link:
         return upload(link, frames, interval_ms, restore_default, progress)

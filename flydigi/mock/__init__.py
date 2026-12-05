@@ -2,30 +2,18 @@
 #
 # SPDX-License-Identifier: MIT
 
-"""A bus of devices that are not there, for the ones nobody owns.
+"""Simulate pads and docks for the CLI, daemon and desktop app.
 
-There is one Apex 5 and one CD2 on this desk. Everything this project does
-about *more than one* device -- picking between two pads, refusing an ambiguous
-name, fanning a vibration bind out across every pad that supports it, watching
-one disappear while another stays -- cannot be run against that, and code that
-is never run is code that does not work. `tests/fake_pad.py` covered the
-protocol from the start; this covers the bus.
-
-**Switched on by `FLYDIGI_MOCK_BUS`, and off by default.** Nothing here is
-reachable unless that variable is set, which is the property that matters: a
-mock device must never be able to appear in front of someone driving real
-hardware. When it is set, the mock devices are enumerated *after* the real ones
-by every part of the stack at once -- `flydigi/device.py:find_nodes`, so the
-tools, the daemon and the desktop app all see the same bus -- and every one of
-them carries `mock: True` through `flydigi/registry.py` so a UI can say so.
-
-Two forms. A short one for a shell::
+Set FLYDIGI_MOCK_BUS to add devices after the physical ones. The registry
+marks simulated entries with `mock: True`. The short form keeps real devices
+visible::
 
     FLYDIGI_MOCK_BUS='pad,pad:f5=Couch,dock,dock:1=Shelf' tools/flydigi-devices list
 
-and a JSON file, when the state wants to be edited while something is running::
+Use a JSON file to change the bus while the app runs. Set `hide_real` to
+true to exclude physical devices from enumeration::
 
-    FLYDIGI_MOCK_BUS=~/mock-bus.json distrobox enter apex-dev -- python3 -m gui
+    FLYDIGI_MOCK_BUS=~/mock-bus.json python3 -m gui
 
     {
       "hide_real": false,
@@ -37,16 +25,10 @@ and a JSON file, when the state wants to be edited while something is running::
       ]
     }
 
-**The file is re-read whenever the bus is enumerated**, so flipping `present`
-and saving is a device being unplugged, and flipping it back is one waking up --
-which is how the app's reconnect path, the daemon's `pad_present`, and a picker
-whose selected device vanishes get exercised at all. State survives that, on
-purpose: the fake keeps its profiles and its lighting across an absence, the way
-a pad keeps everything but an unsaved config across a sleep.
-
-**Identity is derived, not random.** A mock pad's uid and mac come from its
-index, so they are the same on the next run and a selector stored in a config
-file still resolves. Nothing here calls `random`.
+Enumeration reloads the file when its modification time changes. Toggle
+`present` to simulate disconnection and reconnection. Within a process the
+same mock retains its profiles and lighting across an absence. Keep entries
+in the same order so index-based paths and identities stay stable.
 """
 import json
 import os

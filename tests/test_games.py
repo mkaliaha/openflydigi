@@ -11,8 +11,12 @@ a single pass resolved the clash by position in the file.
 
     python3 tests/test_games.py
 """
+import errno
 import os
+from pathlib import Path
 import sys
+import tempfile
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -26,6 +30,28 @@ def check(name, ok, detail=""):
 
 def main():
     results = []
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        shared = root / "data"
+        shared.mkdir()
+        with patch.object(games, "DATA_DIR", shared), patch.object(games, "SOURCE_DIR", root):
+            for path in (None, root / "custom.json"):
+                try:
+                    games.load(path)
+                except FileNotFoundError as exc:
+                    results.append(check(f"missing game list ({path or 'default'})",
+                                         exc.errno == errno.ENOENT
+                                         and exc.filename == str(path or root / "gamelist.json")
+                                         and ("tools/fetch-configs" in str(exc)) == (path is None)))
+                else:
+                    results.append(check("missing game list raises FileNotFoundError", False))
+            (root / "gamelist.json").write_text('{"data": ["checkout"]}')
+            results.append(check("checkout fallback", games.load() == ["checkout"]))
+            (shared / "gamelist.json").write_text('{"data": ["shared"]}')
+            results.append(check("shared data takes precedence", games.load() == ["shared"]))
+            results.append(check("explicit path overrides shared data",
+                                 games.load(root / "gamelist.json") == ["checkout"]))
+
     all_games = games.load()
     # Built from this same list, so entries can be compared by identity.
     index = games.process_index(all_games)

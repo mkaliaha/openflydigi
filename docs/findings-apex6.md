@@ -1,35 +1,41 @@
 # Apex 6 / Apex 6 Pro and xHaptics
 
-Initial research: 2026-09-22. **Hardware update: 2026-11-07, Apex 6 Pro over receiver
-and direct USB, firmware 9.0.6.8.** Identity, snapshots, global setting writes,
-lighting, physical button remapping, quick profile switching, stick precision
-and XInput Home are verified on that unit.
-The CLI and desktop app edit settings and profiles. Desktop editors cover
-button and Shift mappings, response curves and zones, macros, gyro, grip and
-trigger feedback, scenes and lighting. The desktop also supports profile backups, the offline library and wired screen uploads. [Desktop editor coverage](../gui/README.md#apex-6-routing)
-Left/right/stereo grip output stopped correctly, but mode-1 restoration was
-refused. Ordinary game rumble still worked afterward. On this Pro the USB/IP relay
-delivered grip audio, HID grip rumble, trigger waveforms and gyro in-game.
-Physical playback on the base Apex 6 remains open.
-[Game results by model](findings-games.md#dualsense-mode)
+OpenFlydigi uses GPA6 for the Apex 6 (SKU 149), Apex 6 Pro (150) and
+Apex 6 Pro Phantom Blade Zero (152). The CLI and desktop app edit settings,
+button and Shift mappings, response curves, zones, macros, gyro, motor feedback,
+trigger scenes and lighting. The desktop also supports profile packages, an
+offline library and wired screen uploads.
 
-The experimental USB DualSense relay renders effects into the trigger
-waveform channel on both models. The Pro's linear grips receive
-stereo waveforms. The base model's rotary grips use Linux force feedback.
-[USB DualSense integration](#implemented-usb-dualsense-integration)
+| Task | Reference |
+|---|---|
+| Choose a pad and edit settings | [Desktop routing](#desktop-routing) and [editor coverage](../gui/README.md#apex-6-routing) |
+| Back up or restore a profile | [Profile packages and library](#restorable-profile-packages-and-library) |
+| Inspect active RAM without changing slots | [Diagnostic snapshots](#implemented-read-only-configuration-snapshots) |
+| Decode packets or check firmware compatibility | [Configuration formats](#configuration-format-reference) and [XMUL 1.10](#xmul-110-on-pro-firmware-9086) |
+| Configure motors or upload images | [Vibration and scenes](#native-vibration-and-trigger-scenes) and [screen uploads](#screen-upload-compatibility-with-apex-5) |
+| Stream effects from a game | [USB DualSense integration](#implemented-usb-dualsense-integration) and [game results](findings-games.md#dualsense-mode) |
+| Check the evidence | [Reference versions](#evidence-and-versions) and [Pro hardware tests](#apex-6-pro-hardware-findings-2026-11-07) |
 
-## Desktop foundation (2026-11-08)
+**Hardware coverage.** The Pro (150) on firmware 9.0.6.8 was tested over
+receiver and direct USB. The firmware 9.0.8.6 checks cover the format upgrade
+described below. On the Pro, USB/IP delivered stereo grip audio, HID rumble,
+trigger waveforms and gyro in games. Standalone left, right and stereo tests
+stopped correctly. Mode-1 restore requests returned an error, though ordinary
+rumble still worked. The base model uses Linux force feedback for rotary grips
+and GPA6 waveforms for triggers. Physical playback on that model is unverified.
 
-`gui/apex6.py` adapts the native backend to the existing worker/model graph.
-It reuses global-field verification, complete profile packages and guarded
-lighting edits; it introduces no new wire protocol. `identity.SUPPORTED` remains
-`k5`/`f5`, and legacy worker operations reject a GPA6 handle before sending any
-legacy command. Native mutations are not replayed by the legacy reconnect loop.
+## Desktop routing
 
-The existing Controller page selects the four resident slots and explicitly
-saves an unchanged, freshly checked profile package. It does not pretend that
-package names are on-device profile names. Rename, reset, Switch copy and
-file/library actions remain hidden until their native workflows are implemented.
+`gui/apex6.py` connects the native backend to the desktop worker and models.
+The legacy allowlist (`identity.SUPPORTED`) contains only `k5` and `f5`.
+Legacy operations reject GPA6 handles, and the reconnect loop never replays
+native writes.
+
+The Controller page selects one of four resident slots. Its **Apex 6 profile
+library** backs up the active slot, imports and exports files, and restores
+saved profiles. Package names are local. The legacy rename, reset, Switch copy
+and binary backup controls are hidden for GPA6.
+
 The Device page exposes sleep, quick-switch, stick centre auto-adjust, local
 mapping/Turbo, 8–12-bit resolution, 125/250/500/1000 Hz stored report rate,
 XInput Home and third-party permission. Legacy-only debounce/sensitivity/display
@@ -53,7 +59,7 @@ protocol. Native selection does not redirect the legacy daemon preference.
 `tests/test_apex6_gui.py` covers these flows and failure cases against the native
 fake controller. The shell suite checks sidebar gating and protocol switching;
 `tests/qml/tst_apex6.qml` exercises all three pages and fails on QML warnings.
-Later suites cover the native profile editors. [Desktop test inventory](../gui/README.md#tests)
+The [desktop test inventory](../gui/README.md#tests) also covers the native profile editors.
 
 ### Two-pad desktop acceptance
 
@@ -72,13 +78,11 @@ routing still have separate validation requirements.
 
 ## Restorable profile packages and library
 
-`flydigi/gpa6_backup.py` carries mapping RAM 5, lighting RAM 4 and motor RAM 6 in
-one lossless `ProfileConfig`. It reuses `MappingConfig`, `MotorConfig`, the
-snapshot consistency checks, atomic no-overwrite JSON publication and the
-existing A4/area-0 write paths. `pack_config`/`unpack_config`, `read_config`/
-`write_config`, `cfg_id` and `copy()` follow the existing profile interface
-conventions. It does not extend the legacy configuration allowlist or change
-Apex 5/Vader wire paths. GUI wiring remains separate.
+`flydigi/gpa6_backup.py` combines mapping RAM 5, lighting RAM 4 and motor
+RAM 6 in one `ProfileConfig`. It uses `MappingConfig`, `MotorConfig`, snapshot
+consistency checks and the A4 and area-0 write paths. The library shares the
+profile API (`pack_config`, `unpack_config`, `read_config`, `write_config`,
+`cfg_id` and `copy()`) with the desktop and CLI.
 
 The versioned `openflydigi.apex6.profile.v1` JSON package includes a local name,
 source SKU/UUID/slot, firmware/format/capability metadata, and exact raw bytes
@@ -99,8 +103,9 @@ remembered gyro curves are outside this profile package.
 
 `Library` provides list/get/add/import/export/remove with opaque random entry
 IDs and immutable named files. Invalid entries are listed with an error without
-hiding the others. The default directory is
-`$XDG_DATA_HOME/openflydigi/apex6/profiles`, falling back to `~/.local/share`.
+hiding the others. The library uses
+`$XDG_DATA_HOME/openflydigi/apex6/profiles` or, when unset,
+`~/.local/share/openflydigi/apex6/profiles`.
 CLI `backup FILE`, `restore FILE` and `library` expose the backend. Offline
 operations need no device. Exports never replace an existing file. Every CLI
 restore that changes a profile publishes a fresh recovery entry before the
@@ -109,9 +114,12 @@ printed immediately, including on a later failure. Backend callers can provide
 the same persistence through the `before_write` callback.
 
 Restore uses the current active slot, optionally guarded by `--slot 0..3`, and
-never implicitly selects the package's source slot. The source UUID is
-provenance rather than a restriction on sharing compatible profiles. SKU,
-format versions and profile-related capability bits must agree. Every changed
+never implicitly selects the package's source slot. The source UUID records
+provenance. Compatible controllers can
+share packages if the SKU and profile capability bits match. Format versions
+must match except for one supported upgrade from `22/19/10` to `25/110/10`.
+Protocol 110 converts stored XMUL 1.9 to [1.10](#xmul-110-on-pro-firmware-9086)
+on write. The reverse conversion is unsupported. Every changed
 trigger record must be reproducible by the supported area-0 command. Motor
 bytes outside the two trigger records must already match the destination:
 RAM 6 is never sent through A4, and no unsupported persistent grip command is
@@ -141,9 +149,8 @@ failing before/after application, lost real protocol ACKs, interruption,
 UUID/slot/format changes, concurrent edits in every domain, save uncertainty,
 library operations and CLI opt-in/recovery behavior. Read-timeout cases cover
 recovery, bounded exhaustion, rollback after an applied step and identity changes
-during a retry. All 30 backend scripts passed (the local-socket suite needed
-host access), as did 772 GUI model checks and REUSE lint. The backup suite was
-rerun after adding the read-timeout handling; no GUI code changed.
+during a retry. See `tests/test_apex6_backup.py` and
+`tests/test_apex6_firmware.py` for restore and migration checks.
 
 Seven hardware cases passed on the same Pro SKU 150, firmware 9.0.6.8, over its
 receiver: no-op library round trip, rich mapping (including macro/gyro/layer/zone
@@ -151,26 +158,19 @@ data), lighting, motor modes, a combined package with explicit save and slot
 reselection, cross-slot reuse, and real CLI restore with automatic recovery
 files. Each changed profile was restored exactly. Initial and final snapshots
 of all four slots match, including their global block views; the original
-active slot was restored. The final session exited 0 and its cleanup snapshot
-matches the baseline. These are storage/library acceptance results; previously
-completed physical mapping/macro/gyro/haptics tests were not repeated.
-
-The first run completed the combined save/reselection check, then a UUID read
-timed out before the cleanup restore's first write. Its cleanup snapshot matched
-the exact combined candidate. A separate guarded cleanup verified that state,
-restored and saved the original package, and checked all four RAM blocks. This
-observation motivated the bounded read-only retries above. Only the unfinished
-cross-slot and CLI cases resumed, using fresh baselines. Evidence and recovery
-packages are local/ignored under `work/apex6-backups-20261108/readback/` and
-`readback-2/`; the aggregate is `readback-2/results.json`. No hardware test
-process or temporary profile setting remains active.
+active slot was restored. These checks verify storage and recovery.
+A UUID timeout before cleanup left the combined candidate intact. A guarded
+restore confirmed that candidate, saved the original and verified all four
+RAM blocks. Local evidence and recovery packages are under
+`work/apex6-backups-20261108/readback/` and `readback-2/`, including
+`readback-2/results.json`.
 
 ## Native vibration and trigger scenes
 
-The native configuration backend and CLI now expose only the controls present
-in web Space Station's Basic/Pro feedback pages. The currently served entry,
-vibration, trigger and gyro bundles matched the 2026-11-07 local captures.
-Both vibration pages use `VibrationSimpleWorkbench-B-YLTJMI.js`; scene selection
+The backend, CLI and desktop implement the controls in the captured
+Space Station Basic and Pro feedback pages. The reference entry, vibration,
+trigger and gyro bundles matched the 2026-11-07 captures.
+Both vendor vibration pages use `VibrationSimpleWorkbench-B-YLTJMI.js`; scene selection
 uses `button-CIH827rx.js` and `TickRange-DyOSfYwy.js`.
 
 | Control | Vendor behavior implemented |
@@ -224,9 +224,7 @@ encoder produced **160 complete-profile vibration cases** (both 1.8/1.9) and
 Python implementation. The 28 focused tests also cover preserved bytes,
 capabilities, invalid settings, conflicts, normal-mode resets, cross-domain
 rollback, lost ACKs, changed UUID/slot/configuration, CLI opt-in and test cleanup.
-All 26 backend scripts passed; `test_device.py` required host access for its
-local socket and passed 14/14 there. The existing GUI model suite passed
-772/772 with a writable cache; no GUI wiring was added.
+See `tests/test_apex6_haptics.py` and `tests/test_apex6_haptics_gui.py`.
 
 Hardware on Pro SKU 150 / firmware 9.0.6.8 verified **14 vibration cases** and
 **17 scene/transition cases**, including all twelve presets, both sides,
@@ -273,19 +271,18 @@ are detected between holds; the effect is stopped and erased on exit.
 Second, traces caught nine evdev `SYN_DROPPED` events. The reader now discards
 invalid queued events and refreshes axes/buttons from kernel state, following
 the [Linux input protocol](https://docs.kernel.org/input/event-codes.html).
-EOF reports device loss instead of retaining held values. Five new recovery
-tests pass; the affected macro, relay and Apex6 DualSense suites passed 18, 69
-and 28 checks respectively. The 28 haptics tests cover idle-only status checks,
-right-only refresh, either/both-trigger transitions, release and worker errors.
+EOF reports device loss instead of retaining held values. Regression tests
+cover recovery, idle-only status checks, right-only refresh, either/both-trigger
+transitions, release and worker errors.
 A later trace captured successful resyncs and matched every start with a stop.
 The initial reported release issue is retained in the raw evidence; event loss
 was confirmed, but was not conclusively established as that symptom's cause.
 
-The initially requested cross-trigger behavior was too strong an assumption:
-ordinary rumble from a right press did not activate untouched left feedback.
-The user confirmed left feedback worked when left itself was pressed. Restoring
-continuous refresh did not change that behavior. At the user's request, A then
-controlled rumble independently of trigger movement. With right-only binding,
+**Feedback depends on movement of the bound trigger.** Pressing the right
+trigger produced ordinary rumble but left the untouched left trigger quiet.
+Pressing the left trigger activated its feedback. Continuous refresh gave
+the same result. A diagnostic test used A to keep rumble active independently
+of trigger movement. With only the right trigger bound,
 feedback started on the right pull and faded after its release while A stayed
 held. The trace recorded 98 full-strength requests, maximum gap 50.27 ms, both
 pulled/released right positions under the A hold, and no active-output HID reads.
@@ -294,9 +291,8 @@ pressure/position sensing, decay timing or a power-saving motivation. No firmwar
 workaround or extra saved configuration control was introduced. A is only the
 diagnostic harness gate; the production test retains the web's trigger gate.
 
-The final nine-phase session and all earlier diagnostics exited cleanly. All
-22 phases across 11 physical sessions restored the same original profile and
-all four RAM blocks byte for byte; no output or temporary setting remains active.
+All 22 phases across 11 physical sessions restored the original profile and
+all four RAM blocks byte for byte. The diagnostics stopped all output on exit.
 Evidence is in `work/apex6-haptics-20261107/physical-results.json`, with full
 traces and per-phase snapshots under `physical-button-gate/` and the earlier
 `physical*` directories. Keep failed/ambiguous observations as recorded instead
@@ -304,10 +300,8 @@ of treating every diagnostic phase as a pass.
 
 ## Screen upload compatibility with Apex 5
 
-On 2026-11-08 the locally pinned xHaptics Engine **5.0.1.4** and its bundled
-`FirmwareConsole.exe`/`FirmwareLibrary.dll` were inspected offline. This confirms
-the same screen-resource bootloader workflow as Apex 5. That inspection was
-offline; subsequent implementation and hardware results are recorded below.
+The xHaptics Engine **5.0.1.4** and its bundled `FirmwareConsole.exe` and
+`FirmwareLibrary.dll` use the same screen-resource bootloader as Apex 5.
 
 - The captured web encoder produces the same 160×80, byte-swapped RGB565 LVGL
   frames: four header bytes and 25,600 pixel bytes. Image conversion, cropping
@@ -347,11 +341,10 @@ in this interface. The captured web page exposes only the animation-display
 toggle and describes disabling it as stopping playback while retaining the
 material and settings. Its precise physical effect on Apex 6 is unverified;
 do not infer it from Apex 5's misleading `OffScreen` name or measured behavior.
-**User decision, 2026-11-08:** retain these findings as documentation only.
-Do not implement Apex 6 backend, CLI or GUI controls for these flags or require
-them for screen upload support.
+These flags are documentation only. OpenFlydigi has no Apex 6 controls for
+them and uploads do not depend on them.
 
-`flydigi/gpa6_screen.py` now exposes `upload_picture` using the existing frame
+`flydigi/gpa6_screen.py` exposes `upload_picture` using the shared frame
 codec and `screen_ota` transport. `tools/flydigi-screen show/animate/send` accept
 `--experimental-apex6` with an explicit device selector and wired identity
 check. The handoff from HID to serial is bound to the physical USB port and
@@ -360,7 +353,7 @@ checked again on the open descriptor. Recovery requires an explicit FFAA:5555
 No arbitrary tty or different-controller fallback is used. Inputs are checked
 before upgrade entry: 1–150 exact frames and 1–2500 ms intervals. Interval
 rounding matches the web editor's hundredths-of-a-second encoding. The legacy
-serial route also now rejects more than 255 frames before entry.
+serial route rejects more than 255 frames before entry.
 
 Thirty focused software tests cover four independently generated complete
 vendor packet sequences (1, 2, 5 and 150 frames; 74,558 packets), invalid input,
@@ -369,10 +362,7 @@ retries, fragmented replies, disconnects and explicit restart. Reproduce the
 fixture with `tools/gen-apex6-screen-fixtures` and a .NET 10 SDK plus the pinned
 extracted assemblies. The generator invokes the vendor packet builder on an
 uninitialized object without opening hardware or importing our protocol code.
-Normal tests need neither vendor binaries nor .NET. All 31 backend scripts,
-772 GUI model checks and REUSE lint pass. Local-socket tests required host
-access; model checks used a writable cache directory. No new GUI integration
-or Apex 5 hardware run is claimed.
+Normal tests need neither vendor binaries nor .NET.
 
 Hardware acceptance on **Apex 6 Pro SKU 150, firmware 9.0.6.8, wired USB**:
 
@@ -401,7 +391,8 @@ operator saw both numbered frames alternate. **Restore stock image** sent the
 137-frame resource in 224.7 seconds. After synchronization the operator
 confirmed the normal animation was back. An independent profile read matched
 the original controller UUID, active slot, and mapping, lighting and motor
-checksums. [Local desktop acceptance record](../work/desktop-screen-20261202/)
+checksums. The local acceptance record in `work/desktop-screen-20261202/`
+is excluded from the repository.
 
 The captured official page maps both SKU 149 and 150 to
 [this stock animation](https://space_station.flydigi.com/assets/default_screen_image_149-CKZaevgU.bin),
@@ -481,7 +472,7 @@ New command-1 device information has a feature byte at payload offset 24:
 | 7 | `featureHaptic` → runtime `hapticGrip` |
 
 That decoder has seven firmware-version fields. Command 4 returns a 16-byte
-UUID, unlike our old 13-byte UID assumption.
+UUID. The Apex 5 UID is 13 bytes.
 
 The UI and engine support game-audio conversion, separate trigger/grip gains
 and enable switches, grip attenuation while triggers are pressed, inactivity
@@ -496,17 +487,17 @@ There are attack/release, phase and resonance-limit controls. These are
 synthesized waveforms, not just two RMS levels. The engine requires 48 kHz PCM
 input and reports a **1,000 Hz motor sample rate**.
 
-For a first DualSense bridge, Flydigi's ordinary-game-audio synthesis is optional:
-games already supply their intended waveform through our USB/IP audio endpoint.
-We can preserve those haptic channels and filter/resample them for the pad.
-Reproducing Flydigi's conversion of ordinary sound is a separate feature.
+The USB/IP relay filters and resamples the game's dedicated DualSense
+haptic channels. The [offline xHaptics renderer](xhaptics-engine.md)
+synthesizes motor output from ordinary stereo sound. Live capture of that
+sound and delivery to a controller remain separate work.
 
 ## Recovered real-time packet
 
 The ordinary streaming path builds a **32-byte private frame** and passes it to
 Windows HID as a **33-byte write with a leading zero report-ID placeholder**.
-Our old transport instead builds 32 bytes including report ID 3. Linux framing
-must follow the device descriptor; the emulator must model that distinction.
+The Apex 5 transport includes report ID 3 in its 32 bytes. GPA6 on Linux
+uses the report layout in the device descriptor.
 
 Offsets below exclude the leading HID placeholder:
 
@@ -601,61 +592,24 @@ other PIDs unsupported. `ControllerRepository` skips old profile initialization
 in that branch. Updating the desktop alone therefore does not expose the whole
 current Apex 6 implementation.
 
-The web configuration stack also changes substantially: command 7 reads format
-versions, 0xA3 reads RAM blocks, and 0xA4 stages/commits chunks with length/CRC32
-checks. `XMUL` mapping files have v1.8/v1.9 codecs, layers, activators, macros,
-zones and TLV blocks; `LGHT` is a separate lighting format. The current fixed
-Apex 5 profile blob cannot be reused. Legacy profile writes should stay refused
-even when experimental haptic streaming is enabled.
+GPA6 command 7 reads format versions, 0xA3 reads RAM blocks and 0xA4
+stages and commits chunks with length and CRC32 checks. XMUL 1.8–1.10
+profiles contain layers, activators, macros, zones and optional TLV blocks.
+LGHT stores lighting separately. Legacy Apex 5 profile writes are refused
+even when waveform streaming is enabled.
 
-## Original implementation and test plan (2026-09-22, before hardware)
+## Streaming and validation
 
-| Area | Reusable | Required work |
-|---|---|---|
-| Discovery/identity | Registry and selectors | Dialect probe, framing, UUID, SKU names, runtime motor flags, permissions/SDL IDs |
-| DualSense input/audio | USB/IP device and haptic PCM capture | Model new input/motion reports separately where evidence differs |
-| Waveform output | Audio acquisition and worker structure | Stereo anti-alias filtering/resampling to 1 kHz, eight-sample pacing, bounded buffers and underruns |
-| Trigger effects | DualSense effect decoding | New motor configuration/translation and selector routing |
-| Stop/reconnect | Relay lifecycle structure | Neutral/disable, saved motor-map restoration, reopen/reconfigure |
-| Persistent configuration/UI | General UI concepts | New codecs/transfers, capability handling and defaults |
+The rotary path in `flydigi/haptics.py` combines the two channels into low-
+and high-frequency energy. The legacy USB/IP relay uses a 60 Hz latest-value
+mailbox. Linear grips need continuous stereo samples, filtering before
+downsampling and bounded buffering. The [waveform backend](#waveform-backend)
+and [USB relay](#implemented-usb-dualsense-integration) cover these paths.
 
-`flydigi/haptics.py` sums both channels into low/high energy for rotary motors.
-`tools/flydigi-ds5-usbip` drives that path at 60 Hz with a latest-value mailbox,
-discarding earlier PCM blocks. Keep that behavior for rotary pads. Linear grips
-need a separate sample-stream backend that preserves stereo and continuity,
-filters before downsampling, and handles delayed audio explicitly.
-
-The first implementation milestone should be an opt-in experimental backend
-and a stateful emulated pad. Hardware availability is **not** its acceptance
-gate. Its test suite should include:
-
-1. Identity variants with/without `hapticGrip`, unknown feature bits, different
-   report descriptors and format versions. Reject legacy configuration writes.
-2. Byte-for-byte comparison against vendor-derived fixture packets. Keep the
-   fixture generator independent of the production encoder so a shared mistake
-   cannot make both encoder and mock agree.
-3. Fake-clock streaming checks: sample order, left/right isolation, resampling
-   of known signals, neutral/disabled channels, bounded latency and underruns.
-4. Stateful start/stop: require motor setup before accepting waveform output;
-   verify neutral/disable and restoration of the original motor map. Inject
-   failed/malformed ACKs, mapping-read failures and partial setup.
-5. Disconnect/reconnect, pad replacement, profile changes, output contention,
-   and cleanup during exceptions. Ensure writes follow the selected UID.
-6. Regression tests keeping Apex 5/Vader 5 on their existing paths. Add codec
-   round-trips and transactional rollback tests when profile support is added.
-
-This can establish software correctness against the recovered protocol. Label
-the result **experimental, emulator-tested**: actual actuator response, trigger
-selector behavior, USB/receiver timing and firmware quirks remain unknown. Do
-not silently claim the emulator proves these physical properties.
-
-Planning estimate for a developer familiar with this repository: **2–4
-engineering days** for the protocol/emulator and standalone waveform prototype,
-**1–2 additional weeks** for DualSense streaming with lifecycle/trigger integration,
-and **several more weeks** for broad configuration/UI parity. These are scope
-estimates; unresolved mode semantics may change them. The most useful first
-deliverable is experimental grip-waveform support, with trigger translation
-and full configuration tracked separately.
+Independent fixture packets check encoding. Fake-clock and stateful emulator
+tests check timing, motor setup, cleanup, disconnects and target selection.
+Only hardware tests establish physical actuator response, transport timing
+and firmware-specific behavior.
 
 ## Local reproduction
 
@@ -669,7 +623,8 @@ The engine installer uses Inno Setup 7.0.0.3. Maintainer-distributed `innounp`
 installed `innoextract` could not parse it. Offline verification dependencies
 were installed only under ignored `work/apex6-research/python-tools/`.
 
-The working desktop launch was recovered from Claude logs and repeated here:
+To reproduce the vendor launch, use a preconfigured Wine prefix inside the
+local `wine-arch` box. This environment is specific to vendor research. See [GUI setup](../gui/README.md#runtime) for OpenFlydigi.
 
 ```bash
 distrobox enter wine-arch -- bash -lc '
@@ -680,19 +635,16 @@ distrobox enter wine-arch -- bash -lc '
 ' </dev/null
 ```
 
-The successful run logged an established UI/backend socket. No single root
-cause was proven for the earlier failed attached launches.
+The detached run established the UI/backend socket. The cause of failures
+with attached launches is unknown.
 
-## Implemented first milestone
+## Waveform backend
 
-`flydigi/gpa6.py` owns the new protocol; `flydigi/waveform.py` owns stereo DSP,
-pacing and session cleanup; `flydigi/mock/apex6.py` models the device.
+`flydigi/gpa6.py` implements GPA6, `flydigi/waveform.py` handles stereo DSP,
+pacing and cleanup, and `flydigi/mock/apex6.py` models the device.
 `tools/flydigi-apex6` provides identity reads and opt-in tone/WAV playback.
-The registry names all three SKUs and preserves the entire 16-byte UUID.
-`identity.SUPPORTED` deliberately continues to describe legacy configuration
-support (`k5`, `f5`), keeping the GUI, daemon and older relays off the new dialect.
-The `37d7:2502` permission rule is included. The experimental USB relay prints
-SDL launch options including `37d7:2502`; default GUI/legacy options are unchanged.
+The registry preserves the entire 16-byte UUID. Both the udev rules and
+the experimental USB relay's SDL launch options include `37d7:2502`.
 
 Descriptor parsing selects the vendor output report ID and byte count, accepts
 32–64 byte outputs and rejects ambiguous or smaller layouts. Hidraw writes
@@ -1032,7 +984,7 @@ The emulator's composition of the A1 CRC16s is a test assumption; the firmware's
 exact checksum coverage has not been recovered.
 
 Snapshots preserve each block's raw bytes and CRC32. Read-only inspectors add
-v22 global settings, XMUL v1.8/v1.9 **header metadata only**, LGHT v2 settings,
+v22/v25 global settings, XMUL v1.8/v1.9/v1.10 **header metadata only**, LGHT v2 settings,
 and the known layout-2 grip entries. The remaining mappings, macros, TLVs and
 trigger entries stay opaque. Unknown layouts and failed inner-format checks
 produce a `decode_error` alongside the unmodified bytes. A verified transfer
@@ -1089,7 +1041,7 @@ replies use byte 3 = 0 and an error byte at body offset 5.
 
 | Command | Request payload | Success payload |
 |---|---|---|
-| `0x07` | Empty | Global, mapping and LED protocol versions: three `u16`; observed `(22, 19, 10)` |
+| `0x07` | Empty | Global, mapping and LED protocol versions: three `u16`; observed `(22, 19, 10)` and `(25, 110, 10)` |
 | `0xA0` | `fieldId:u8, encodedValue...` | `0, fieldId` |
 | `0xA1` | Empty | `activeSlot:u8, slotCRC16[4]:u16, globalCRC16:u16` (11 bytes) |
 | `0xA2` | `slot:u8` | Same state layout as A1 |
@@ -1099,9 +1051,12 @@ replies use byte 3 = 0 and an error byte at body offset 5.
 
 A3 status 0 means success. Chunk indices address 16-byte units; the final
 chunk can be short or padded, so trim to the total length before checking CRC32.
-The one-byte index limits this reader to 4096 bytes. Slots are 0–3 on the wire
-and 1–4 in the CLI. The firmware's exact A1 CRC16 coverage remains unknown;
-do not substitute those values for A3's full-block CRC32.
+The one-byte index limits this reader to 4096 bytes. The firmware's exact
+A1 CRC16 coverage remains unknown. Use A3's full-block CRC32 to check RAM.
+
+**Slot numbering.** The wire uses 0–3. The CLI uses 1–4 for `slot NUMBER`.
+The optional `restore --slot` and `library restore --slot` guards use 0–3.
+These guards check the active slot without switching it.
 
 RAM IDs are **1 global, 4 lighting, 5 mapping, 6 motors**. A4 stages a complete
 block and commits it to active RAM; the hardware findings below give every A4
@@ -1125,7 +1080,7 @@ A3/A4 CRC32 covers the **entire block**, including this envelope, using the
 standard reflected IEEE CRC32 (`zlib.crc32`). These checksums are independent of
 the GPA6 packet checksum and LGHT's inner sums.
 
-### Global settings: RAM 1, format 22
+### Global settings: RAM 1, formats 22 and 25
 
 The block is 82 bytes: a two-byte prefix and an 80-byte payload. The captured
 prefix is `01 00`; it is **not** the XMUL/LGHT length/CRC envelope, and its
@@ -1150,15 +1105,21 @@ A0 applies a field directly; it does not take an XMUL blob or require the
 profile editor's A4/A7 sequence. Read back the whole global block and compare
 all bytes, not just the requested setting.
 
-### Mapping profiles: RAM 5, XMUL v1.8/v1.9
+### Mapping profiles: RAM 5, XMUL versions
 
-The mapping protocol version reported by command 7 is 18/19; the XMUL body's
-version field is 8/9. These are different encodings of the version.
+Command 7 reports the mapping protocol. The header identifies the layout
+stored in a specific profile. `gpa6_config.MAPPING_LAYOUTS` permits these pairs.
+
+| Command 7 mapping protocol | Accepted XMUL header | Layout on write |
+|---|---|---|
+| 18 | 8 | 1.8 |
+| 19 | 9 | 1.9 |
+| 110 | 9 or 10 | [1.10](#xmul-110-on-pro-firmware-9086) |
 
 | Body offset | Size | Meaning |
 |---|---|---|
 | 0 | 4 | ASCII `XMUL` |
-| 4 | 4 | Version `u32`: 8 or 9 |
+| 4 | 4 | Version `u32` (8, 9 or 10) |
 | 8 | 1 | Slot count, exactly 1 |
 | 9 | 3 | Reserved |
 | 12 | 2 | Long-press threshold in milliseconds |
@@ -1293,10 +1254,7 @@ empty entries and layer creation. The fixture records the encoder SHA-256 and
 minimal harness adaptation. Production tests use only those output facts; no
 vendor implementation is checked in. Seventeen focused tests also cover
 preservation, invalid references, atomic failure, CLI opt-in and fake-pad
-write/save/rollback/restoration. All 24 backend scripts passed; the local-socket
-device test needed host access after its sandbox run was denied.
-The unchanged GUI model suite also passed 772/772, including the existing Apex 6
-response-facade checks. No GUI wiring was added.
+write/save/rollback/restoration. See `tests/test_apex6_activators.py`.
 
 On the user's SKU 150 / firmware 9.0.6.8, seven bounded cases passed exact
 write/read-back and restoration: timed actions, pulses, toggle, simultaneous
@@ -1382,9 +1340,7 @@ tests additionally cover unused/reserved bytes, resizing, unknown target/directi
 preservation, overlapping ranges, bad inputs, reference checks, CLI opt-in and
 fake-pad write/save/power-cycle/rollback/restoration.
 
-All 25 backend scripts and 772 GUI model checks passed after these changes.
-The device test's local-socket checks required host access and passed 14/14
-there; the other backend scripts passed in the sandbox.
+See `tests/test_apex6_zones.py` for the software checks.
 
 Seven bounded cases on SKU 150 / firmware 9.0.6.8 passed exact write/read-back:
 four-zone left/right triggers, eight-direction left stick, 4-way right stick,
@@ -1489,8 +1445,10 @@ firmware default.
 
 The 1.10 encoder requires consecutive layer IDs. Migration preserves Shift IDs
 by inserting any missing empty layers. Macro names and step records keep
-their existing layout. The 1.10 format permits up to 16 unique macro IDs per
-layer and 32 timestamp-ordered actions per macro. Zone intervals require
+their existing layout. The 1.10 layout validator accepts up to **16 unique
+macro IDs per layer**, with up to 32 timestamp-ordered actions per macro.
+OpenFlydigi follows the [editor limit](#macro-editor) of **10 definitions
+per layer** when adding macros. Zone intervals require
 `start < stop`, macro targets must exist in the same layer and zone turbo
 intervals are limited to 1–6553 units of 10 ms. Flydigi refuses to migrate
 trigger zone thresholds through a non-identity response curve on that trigger.
@@ -1582,9 +1540,8 @@ fixtures cover both XMUL versions, all target transitions, all 24 activation
 buttons, hold/toggle and secondary activation, inversion, radius boundaries,
 curves and absent-extension insertion. Sixteen focused tests also cover atomic
 refusal, lossless preservation, prefix-first records, CLI composition, save and
-lost-commit-ACK rollback. All 29 backend scripts and 772 GUI model checks pass;
-the local-socket suite required host access, and GUI previews used a writable
-`XDG_CACHE_HOME`.
+lost-commit-ACK rollback. See `tests/test_apex6_gyro.py` and
+`tests/test_apex6_gyro_gui.py`.
 
 Six hardware storage cases passed on the same Pro 9.0.6.8: right-hold,
 left-toggle with secondary button, LT/RT activation, mouse radius, custom curve
@@ -1622,13 +1579,13 @@ for ambiguous observations.
 
 ### Macro editor
 
-Added 2026-11-08. The current public [web macro page](https://space_station.flydigi.com/assets/MacroPage-BQP-6oDL.js)
-matched the previous local capture. The current contract and configuration
-codec were also downloaded and pinned for independent fixture execution.
-The contract limits the editor to **10 definitions per layer and 32 actions
-per definition**. The UI bounds repeat intervals to 0–10,000 ms; absolute
-timestamps have a 16-bit millisecond ceiling. These editor limits are narrower
-than the storage field widths and are not inferred firmware capacities.
+OpenFlydigi's `gpa6_macros.LIMITS` follows the captured
+[web editor](https://space_station.flydigi.com/assets/MacroPage-BQP-6oDL.js)
+contract. The editor allows **10 definitions per layer** and **32 actions
+per definition**, with repeat intervals of 0–10,000 ms. Absolute timestamps
+are unsigned 16-bit milliseconds. The [XMUL 1.10](#xmul-110-on-pro-firmware-9086)
+layout can represent up to 16 definitions per layer. Neither limit
+establishes physical firmware capacity.
 
 `gpa6_profile.MappingConfig` adds `macros(layer=0)`, `macro(macro_id, layer=0)`,
 `set_macro(macro_id, steps=None, macro_type=None, interval=None, name=None,
@@ -1643,9 +1600,9 @@ original envelope and bytes.
 Definitions use `macro_id`, `type`, `interval`, `name`, `steps`. `type` is one
 of the four native strings, **not** the legacy numeric macro enum:
 `press_once`, `press_loop_immediate`, `press_loop_wait`, `press_hold`.
-Bindings remain independent typed macro targets in the selected layer. This
-does not make the legacy Qt MacroModel or its key-based identity directly
-compatible; GPA6 loading, routing and UI adaptation remain separate work.
+Bindings refer to definitions in the selected layer. The desktop uses
+`Apex6MacrosModel` in `gui/models/apex6_macros.py` to edit drafts by layer
+and macro ID. Legacy profiles identify macros by key.
 
 Steps reuse the existing recorder's relative `delay` and `event` conventions:
 `mapping.MACRO_PRESS == 1`, `MACRO_RELEASE == 0`. The wire values are the reverse
@@ -1666,7 +1623,7 @@ to supply suitable steps; the backend does not silently synthesize releases
 or discard them. Empty definitions are valid, as in the web editor.
 
 Untouched definitions, layers, zones, extension TLVs, header bytes and reserved
-target bytes are preserved. Names patch only the selected v1.9 metadata record,
+target bytes are preserved. Names patch only the selected v1.9 or v1.10 metadata record,
 retaining the profile title and other raw names. Ambiguous IDs/names and malformed
 selected metadata are refused. Unknown stored modes/events/targets remain
 readable; name/interval-only edits preserve their body. `set_macros` can retain
@@ -1939,7 +1896,8 @@ touch only the two u16 fields and enclosing checksum. The fixture generator
 also executes the independent vendor encoder on complex two-layer profiles
 with macros and zones; tests compare complete edited bytes for both versions.
 
-Writes are restricted to global fields and RAM 4/5. UUID/model/format checks,
+A0 writes global fields. A4 writes RAM 4/5. Saved trigger scenes use
+area-0 motor commands, separate from A4. UUID/model/format checks,
 slot fingerprints and advisory claims prevent common targeting mistakes.
 After an ambiguous error, rollback is attempted only if the same device/slot
 still contains our exact candidate bytes. An external edit is not overwritten.
@@ -1963,11 +1921,11 @@ Flydigi device at that point. Waking it restored the same UUID; the original
 15-minute timer and every active configuration block were then restored.
 Local mapping and center auto-adjust have only been verified by
 write/read-back/restoration, accepted for settings support without further
-physical checks. Third-party permission was subsequently tested as described
-below. Stick/trigger response editing was subsequently added with independent
-codec, fake-pad and guided physical-input coverage as described above. Diagnostic
-snapshot import remains unavailable. Desktop configuration and native motor
-editing were added later. [Desktop editor coverage](../gui/README.md#apex-6-routing) · [Native feedback](#native-vibration-and-trigger-scenes)
+physical checks. See [third-party takeover](#third-party-takeover-permission),
+[stick and trigger response](#stick-and-trigger-response-editor) and
+[native feedback](#native-vibration-and-trigger-scenes) for separate checks.
+Diagnostic snapshots cannot be imported. Use [profile packages](#restorable-profile-packages-and-library)
+for restores.
 
 ### Third-party takeover permission
 
@@ -2166,8 +2124,7 @@ the active slot matched the fresh baseline; claims and handles were released.
 These checks used neutral output and do not add a physical rumble or
 profile-haptics acceptance claim. Results and snapshots are in
 `work/apex6-grip-restoration-20261107/native-lifecycle/`; earlier diagnostics
-remain alongside them. All 23 backend scripts passed, including the Apex 5
-regressions and 146 tests across the five Apex 6 suites. Logs are in
+remain alongside them. Regression logs are under
 `work/apex6-grip-restoration-20261107/native-lifecycle-regression/`.
 
 #### Other acceptance observations
@@ -2206,11 +2163,7 @@ The final audit compared mapping, lighting and motor blocks in all four profiles
 with their pre-test backups, then returned to profile 1. All matched. The active
 profile and global block also matched the original snapshot byte for byte.
 
-Regression verification at the acceptance commit: all 22 backend test scripts
-passed. The subsequent takeover addition passed all four Apex 6 suites: 43
-protocol/lifecycle, 28 snapshot, 23 captured-wire/editing and 27 USB DualSense
-integration tests. The earlier GUI suites passed 762 model checks, 131 window
-checks and 138 QML tests (none skipped). New tests explicitly
-refuse Apex 5 in the GPA6 editors and leave legacy transport pacing unchanged.
+Regression tests check that GPA6 editors refuse Apex 5 and that legacy
+transport pacing is unchanged.
 An Apex 5 was not physically attached during this session; its preservation
 claim is based on the existing software regressions, not a new hardware run.
