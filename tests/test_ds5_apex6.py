@@ -435,6 +435,7 @@ class FeedbackTests(unittest.TestCase):
         self.feedback.on_output(trigger_report(left=VIBRATION))
         self.pad.maps[1][23:27] = bytes((0, 0, 1, 22))
         self.pad.change_profile(1)
+        self.pad.faults[0x57] = deque(["write_error"])
         self.feedback.step()
         self.assertIsNone(self.feedback.session)
         self.assertEqual(self.pad.runtime, {16: (0, b""), 17: (1, b"\x16")})
@@ -461,9 +462,9 @@ class FeedbackTests(unittest.TestCase):
         self.feedback.step()
         self.assertTrue(self.feedback.session.active)
 
-    def test_reply_timeout_reconnects_without_replaying_samples(self):
+    def test_write_failure_with_cleanup_timeout_reconnects_without_replaying_samples(self):
         self.audio(pcm())
-        self.pad.faults[4] = deque(["drop"])
+        self.pad.faults[0x57] = deque(["write_error"])
         self.pad.faults[0xa1] = deque(["drop"])
         self.feedback.step()
         self.assertIsNone(self.feedback.session)
@@ -538,6 +539,7 @@ class FeedbackTests(unittest.TestCase):
         self.feedback.on_output(rumble(255, 255))
         self.pad.maps[1][23:27] = bytes((0, 0, 1, 22))
         self.pad.change_profile(1)
+        self.pad.faults[0x57] = deque(["write_error"])
         self.pad.faults[0x53] = deque(["drop"])
         self.feedback.step()
         self.assertIsNone(self.feedback.session)
@@ -560,11 +562,26 @@ class FeedbackTests(unittest.TestCase):
             self.feedback.step()
         self.assertFalse(any(c in (0x53, 0x57) for c, _ in replacement.history))
 
-    def test_malformed_ack_is_fatal_and_restores(self):
+    def test_malformed_cleanup_identity_prevents_mode_writes(self):
+        self.feedback.set_connected(False)
+        self.feedback.step()
+        self.feedback.motion = False
+        self.feedback.set_connected(True)
+        self.feedback.step()
         self.pad.faults[4] = deque(["malformed"])
+        self.pad.history.clear()
+        self.feedback.set_connected(False)
         with self.assertRaises(gpa6.ProtocolError):
             self.feedback.step()
-        self.assertEqual(self.pad.runtime, self.original)
+        self.assertEqual([c for c, _ in self.pad.history], [4])
+        self.assertIsNone(self.pad._grip_session)
+
+    def test_steady_feedback_sends_no_control_queries(self):
+        self.pad.history.clear()
+        for i in range(150):
+            self.clock.now = i * waveform.PERIOD
+            self.feedback.step()
+        self.assertEqual([c for c, _ in self.pad.history], [0x57] * 150)
 
 
 class RotaryFeedbackTests(unittest.TestCase):

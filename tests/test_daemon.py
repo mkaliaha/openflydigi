@@ -130,18 +130,18 @@ def run():
     spec["devices"][1]["present"] = True
 
     # -- reconnects are per pad, even if another stays attached ------------
-    bound = set()
+    bound = {}
     check("initial refresh records acknowledged pad identities",
           engine.refresh_bindings(game, bound), str(bound))
     desk_id = "mac:02:00:00:01"
     couch_id = "uid:" + pads["Couch"].uid
     check("the zero-MAC pad is recorded by UID alongside the MAC of the other pad",
-          bound == {desk_id, couch_id},
+          set(filter(None, bound.values())) == {desk_id, couch_id},
           str(bound))
 
     spec["devices"][1]["present"] = False
     engine.refresh_bindings(game, bound)
-    check("only the disconnected pad is forgotten", bound == {desk_id},
+    check("only the disconnected pad is forgotten", set(filter(None, bound.values())) == {desk_id},
           str(bound))
     pads["Couch"].live_binds.clear()
 
@@ -164,6 +164,17 @@ def run():
     check("only the reconnected pad is bound and the next poll does not rebind it",
           calls == [pads["Couch"].path], str(calls))
 
+    with patch.object(registry, "probe", wraps=registry.probe) as probe:
+        engine.refresh_bindings(game, bound)
+        check("stable nodes need no controller queries", not probe.called)
+    real_node_key = engine._node_key
+    with patch.object(engine, "_node_key", side_effect=lambda path:
+                      (path, 2) if path == pads["Desk"].path else real_node_key(path)), \
+            patch.object(registry, "probe", wraps=registry.probe) as probe:
+        engine.refresh_bindings(game, bound)
+        check("reused node name triggers a fresh probe of just that pad",
+              [call.args[0] for call in probe.call_args_list] == [pads["Desk"].path])
+
     calls.clear()
     engine.effects.apply_game = recording_apply
     try:
@@ -174,7 +185,7 @@ def run():
           set(calls) == {pads["Desk"].path, pads["Couch"].path}, str(calls))
 
     # -- a partial or missing ACK stays eligible for the next poll ----------
-    bound = set()
+    bound = {}
     attempts = 0
 
     def one_no_ack(ctrl, selected_game):
@@ -189,14 +200,14 @@ def run():
     try:
         engine.refresh_bindings(game, bound)
         check("a partially acknowledged pad is not marked bound",
-              couch_id not in bound, str(bound))
-        check("another pad can remain bound", desk_id in bound, str(bound))
+              couch_id not in bound.values(), str(bound))
+        check("another pad can remain bound", desk_id in bound.values(), str(bound))
         engine.refresh_bindings(game, bound)
     finally:
         engine.effects.apply_game = real_apply_game
     check("the no-ACK pad is retried on the next poll", attempts == 2,
           f"attempts={attempts}")
-    check("the retry records it after complete ACKs", couch_id in bound,
+    check("the retry records it after complete ACKs", couch_id in bound.values(),
           str(bound))
 
     check("a skipped side is allowed when another side ACKs",

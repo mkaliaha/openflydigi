@@ -289,17 +289,14 @@ def _binding_succeeded(results):
     return bool(attempted) and all(ok is True for ok in attempted)
 
 
-def _apply_bindings(game, pads, already_bound=()):
-    """Return (any new bind acknowledged, IDs still bound among present pads)."""
+def _apply_bindings(game, pads):
+    """Return whether any bind succeeded and the verified identity per bound path."""
     name = game.get("enGameName")
     acknowledged = False
-    bound = set()
+    bound = {}
     for entry in pads:
         mac = entry.get("mac")
         key = f"mac:{mac.lower()}" if mac else None
-        if key in already_bound:
-            bound.add(key)
-            continue
         # The node too: with two pads and no nicknames set, "Apex 5" twice
         # is a log nobody can act on.
         label = f"{registry.label(entry)} ({entry['path']})"
@@ -311,9 +308,6 @@ def _apply_bindings(game, pads, already_bound=()):
                     # UID from this handle before deciding whether to bind it.
                     uid = identity.read_uid(ctrl)
                     key = f"uid:{uid}" if uid else None
-                    if key in already_bound:
-                        bound.add(key)
-                        continue
                 results = effects.apply_game(ctrl, game)
         except (DeviceNotFound, device.DeviceBusy, identity.WrongDevice, OSError) as exc:
             log(f"could not apply to {label}: {exc}")
@@ -321,7 +315,7 @@ def _apply_bindings(game, pads, already_bound=()):
         complete = _binding_succeeded(results)
         acknowledged = acknowledged or complete
         if complete and key is not None:
-            bound.add(key)
+            bound[entry["path"]] = key
         outcome = "applied" if complete else "bind incomplete"
         log(f"{outcome} for {name} on {label}: " + ", ".join(
             f"{s}={'ok' if ok else 'no-ack' if ok is False else 'skip'}"
@@ -363,21 +357,42 @@ def apply_for(game, tier=None):
     return applied
 
 
-def refresh_bindings(game, bound, reassert=False):
-    """Reconcile acknowledged vibration binds with the attached pad set.
+def _node_key(path):
+    """A recreated hidraw node can reuse the old name and device number."""
+    if device.is_mock(path):
+        return (path,)
+    st = os.stat(path)
+    return path, st.st_dev, st.st_ino, st.st_ctime_ns
 
-    `bound` is mutated in place and contains MACs or, when missing, UIDs. A
-    pad that disappears is removed immediately. A present pad not in the set
-    is attempted on every call until all of its configured sides acknowledge.
-    `reassert` attempts every compatible attached pad, including bound ones.
 
-    Returns whether at least one attached pad is currently marked bound.
+def refresh_bindings(game, known, reassert=False):
+    """Reconcile one game's bindings without querying unchanged nodes.
+
+    Remember a MAC/UID after a successful bind, or None for a known
+    incompatible device. Failed probes and incomplete binds are retried.
+    A new node always gets a fresh capability check, even for the same pad.
     """
-    pads = registry.drivable_pads(capability="adaptive_triggers")
-    _, currently_bound = _apply_bindings(game, pads, () if reassert else bound)
-    bound.clear()
-    bound.update(currently_bound)
-    return bool(bound)
+    current = {}
+    for path in registry.nodes():
+        try:
+            node = _node_key(path)
+        except OSError:
+            continue
+        if not reassert and node in known:
+            current[node] = known[node]
+            continue
+        entry = registry.probe(path, registry.KIND_PAD, skip_busy=True)
+        if entry.get("error"):
+            continue
+        if not entry["supported"] or not identity.can(entry["code"], "adaptive_triggers"):
+            current[node] = None
+            continue
+        _, bound = _apply_bindings(game, [entry])
+        if path in bound:
+            current[node] = bound[path]
+    known.clear()
+    known.update(current)
+    return any(known.values())
 
 
 class Driver:
@@ -503,7 +518,7 @@ def watch(args, stopped):
     driver = Driver()
     reset_needed = False
     last_assert = 0.0
-    bound_pads = set()
+    bound_pads = {}
     ignored = set()
     unsupported = set()
     waiting = set()
@@ -569,7 +584,8 @@ def watch(args, stopped):
                         # Nothing to start by design: the pad drives itself once
                         # the preset is written.
                         reset_needed = True
-                        bound_pads.clear()
+                        # Until the first successful bind only incompatible
+                        # nodes are cached. Keep skipping them while waiting.
                         if refresh_bindings(game, bound_pads):
                             active = game
                             last_assert = time.time()
@@ -615,6 +631,7 @@ def watch(args, stopped):
                             f"settling — not starting it again this session. Run "
                             f"it by hand to see why")
                     clear_triggers()
+                    bound_pads.clear()
                     reset_needed = False
                     active = None
                 else:

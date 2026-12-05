@@ -94,6 +94,9 @@ Kirigami.ApplicationWindow {
          kinds: null}
     ]
 
+    readonly property bool showing: visible && visibility !== Window.Minimized
+    onShowingChanged: App.setWindowVisible(showing)
+
     onClosing: (event) => {
         if (App.screen.busy) {
             event.accepted = false
@@ -364,7 +367,7 @@ Kirigami.ApplicationWindow {
     Binding {
         target: App.dsmode
         property: "polling"
-        value: root.visible && (root.currentSection === root.indexOfSection("Controller")
+        value: root.showing && (root.currentSection === root.indexOfSection("Controller")
                                 || root.currentSection === root.indexOfSection("DualSense"))
     }
 

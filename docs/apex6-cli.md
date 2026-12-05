@@ -362,7 +362,8 @@ The `vibration-test` command uses ordinary Linux game rumble on the selected con
 node. With feedback enabled, hold either trigger beyond 20% to request rumble. To feel trigger feedback,
 pull the trigger being tested. On the tested Pro, feedback followed that trigger's
 own movement even with a constant rumble request. Release both to stop the output,
-and press Ctrl-C to end the test early. It stops/erases its effect on exit and
+and press Ctrl-C to end the test early. The test uses the settings it read
+at startup. Restart it after changing profiles. It erases its effect on exit and
 does not change configuration or enter waveform streaming mode. Read-only
 settings need no opt-in; writes and tests require `--experimental`.
 
@@ -395,9 +396,13 @@ then reads the current motor RAM and replays both trigger entries followed by
 both grip entries. All mode writes use no ACK waits; transport write failures
 and restoration-read failures are reported. A disconnected device cannot receive
 cleanup. `--reconnect` resumes only the same full UUID within the remaining
-playback time and drops audio missed during the absence. A profile change stops
-output unless reconnect is enabled; cleanup always uses the current profile's
-map. Do not infer physical motor behavior or USB/receiver timing from the emulator.
+playback time and drops audio missed during the absence. During playback,
+the session checks the open hidraw descriptor for disconnects and handles
+failed writes. It verifies the UUID on open, reconnect and before cleanup.
+Cleanup reads the current profile's motor map. Switching profiles on the pad
+can interrupt feedback without disconnecting USB. Restart playback after a
+manual switch. A peer change that leaves the receiver handle live cannot be
+detected by descriptor checks alone. Do not infer physical motor behavior or USB/receiver timing from the emulator.
 
 On the tested Pro firmware, left-only, right-only and stereo waveforms were felt
 and neutral/disable stopped them. Restoring mode 1 still returned firmware error

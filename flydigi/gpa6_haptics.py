@@ -12,7 +12,6 @@ import contextlib
 import select
 import threading
 import time
-import zlib
 
 from . import gpa6, gpa6_config, gpa6_profile, identity
 
@@ -335,13 +334,9 @@ class VibrationTest:
     """Vendor-style test: either trigger above 20% requests ordinary rumble.
 
     Refresh a 150-ms effect every 50 ms, matching the browser test cadence.
-    HID status reads disturbed ongoing rumble on the tested firmware, so checks
-    run only between holds, serialized with output.
-    Input/output runs every 50 ms; an active effect can stop on release without
-    waiting for a HID query. Closing the output fd also removes the effect.
-    Call tick from the owning thread to check state/errors. Profile/configuration
-    changes are detected while idle. No configuration writes or waveform takeover
-    are used.
+    Use the verified settings snapshot for the entire test. The worker
+    watches for disconnects without issuing status queries between holds.
+    Closing the output descriptor also removes the effect.
     """
 
     def __init__(self, ctrl, *, expected_uid=None):
@@ -353,8 +348,7 @@ class VibrationTest:
         stack = contextlib.ExitStack()
         try:
             stack.enter_context(self.ctrl.claim(timeout=0))
-            self.protocol, self.uid = gpa6_config._editor(self.ctrl, self.expected_uid)
-            self.config = read(self.ctrl, expected_uid=self.uid)
+            self.config = read(self.ctrl, expected_uid=self.expected_uid)
             root = evdev.usb_device_of_hidraw(self.ctrl.path)
             if root is None:
                 raise gpa6.ProtocolError("cannot resolve selected controller's USB input device")
@@ -367,12 +361,9 @@ class VibrationTest:
                 raise gpa6.ProtocolError("selected input node has no trigger axes")
             self.output = evdev_rumble.RumbleOutput(path)
             stack.callback(self.output.close)
-            self._next_check = 0
-            self._check_ram = 5
             self._active = False
             self._error = None
             self._stop = threading.Event()
-            self._output_lock = threading.Lock()
             self._worker = threading.Thread(target=self._run_output, name="apex6-vibration-test", daemon=True)
             self._worker.start()
             stack.callback(self._stop_output)
@@ -384,22 +375,6 @@ class VibrationTest:
     def tick(self):
         if self._stack is None:
             raise RuntimeError("vibration test is not started")
-        if self._error is not None:
-            raise self._error
-        # Hold the same lock used to start output: an idle check must not
-        # overlap a trigger press that arrives while the HID reply is pending.
-        with self._output_lock:
-            now = time.monotonic()
-            if not self._active and now >= self._next_check:
-                if self.protocol.uid() != self.uid or self.protocol.slot() != self.config.cfg_id:
-                    raise gpa6.ProtocolError("device/profile changed during vibration test")
-                ram = self._check_ram
-                blob = self.config.mapping.blob if ram == 5 else self.config.motors.blob
-                if self.protocol.ram_info(ram) != (self.config.cfg_id, len(blob), zlib.crc32(blob)):
-                    raise gpa6.ProtocolError("settings changed during vibration test; restart the test")
-                # One fingerprint per idle check keeps control traffic bounded.
-                self._check_ram = 11 - ram
-                self._next_check = now + .5
         if self._error is not None:
             raise self._error
         return self._active
@@ -423,8 +398,8 @@ class VibrationTest:
         try:
             while not self._stop.is_set():
                 start = time.monotonic()
-                with self._output_lock:
-                    self._tick_output()
+                self.ctrl.check_connected()
+                self._tick_output()
                 self._stop.wait(max(0, .05 - (time.monotonic() - start)))
         except Exception as exc:
             self._error = exc

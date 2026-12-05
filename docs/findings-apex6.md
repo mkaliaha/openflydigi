@@ -213,8 +213,8 @@ unsupported travel/frequency combinations require selecting a known scene.
 `VibrationTest` uses `evdev_rumble.RumbleOutput` and an input node resolved under
 the selected HID USB root. It never uses the first arbitrary gamepad, enters
 waveform mode or writes profiles. Its refreshed finite rumble effect is
-stopped/erased on exit; UUID, slot and configuration changes terminate the test when detected
-between holds. Checks are deferred while output is active. Its native
+stopped and erased on exit. It reads settings once at startup and monitors
+the open descriptor passively, including between holds. Its native
 `ff_effect` ABI matched a compiled Linux-header check (48 bytes, union offset 16
 on this host), and a hardware zero-output upload/start/stop/erase passed.
 
@@ -261,12 +261,12 @@ All twelve scene presets have the separate storage coverage described above.
 
 Two test-path problems were fixed during acceptance. First, periodic HID status
 reads disturbed active rumble. A long effect without those reads was steady;
-the same effect with polling reintroduced rearming. Status queries now run only
-between holds, serialized with output start. A separate 50-ms input/output
+the same effect with polling reintroduced rearming. The original fix moved
+status queries between holds. A separate 50-ms input/output
 worker refreshes the vendor's 150-ms effect without blocking release on HID
 reads. The final maximum-grip run was steady over 191 refreshes, maximum gap
-50.23 ms, with zero HID queries during output. Profile/configuration changes
-are detected between holds; the effect is stopped and erased on exit.
+50.23 ms, with zero HID queries during output. The current test also omits
+idle queries. Restart it after changing settings or profiles.
 
 Second, traces caught nine evdev `SYN_DROPPED` events. The reader now discards
 invalid queued events and refreshes axes/buttons from kernel state, following
@@ -678,8 +678,11 @@ mapping without waiting for mode ACKs.
 The DSP accepts 48 kHz stereo PCM or the two haptic channels from four-channel
 DualSense PCM. It uses a 769-tap Blackman-windowed sinc low-pass at 350 Hz before
 48:1 decimation, with 8 ms group delay. Packet pacing is nominally 8 ms. The
-40 ms queue cap, stale-data discard, neutral underruns and periodic UUID/profile
-checks are tested using a fake clock. Claims exclude this project's other
+40 ms queue cap, stale-data discard and neutral underruns are tested using a
+fake clock. During playback the open hidraw descriptor reports hangups and
+errors without UUID or slot queries. A live receiver handle cannot signal
+a silent peer swap or onboard profile change. Sessions check identity on
+open and before motor cleanup, then read the current motor map. Claims exclude this project's other
 writers for the whole session. Hardware timing and third-party software that
 does not honor advisory locks remain untested.
 
@@ -2074,8 +2077,8 @@ The standalone grip CLI follows the native engine's **grip-only motor lifecycle*
 The base model skips the linear grip commands during setup, stop and RAM
 replay. DualSense sessions select trigger mode 3 during setup and stream
 trigger updates in the same 8 ms packet format on both models. Device selection,
-exclusive claims and periodic identity/profile monitoring remain the Linux
-routing layer. The separate explicit `Protocol.mode()` API still checks ACKs
+exclusive claims, passive disconnect detection and identity checks at
+session boundaries belong to the Linux routing layer. The separate explicit `Protocol.mode()` API still checks ACKs
 by default, like the native general motor-settings API.
 
 `tests/fixtures/apex6-lifecycle.json` records independent native execution of

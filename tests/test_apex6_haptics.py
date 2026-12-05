@@ -306,20 +306,7 @@ class HapticTests(unittest.TestCase):
             find.assert_called_with(axes=True,usb_root='/selected/usb')
         self.assertFalse(any(cmd in (0xa4,0x53,0x57) for cmd,_ in pad.history))
 
-    def test_vibration_test_stops_and_closes_on_profile_change(self):
-        from unittest.mock import Mock
-        pad=captured_pad();reader=Mock();reader.abs={evdev.ABS_Z:1,evdev.ABS_RZ:1};output=Mock()
-        with patch.object(evdev,'usb_device_of_hidraw',return_value='/selected/usb'), \
-             patch.object(evdev,'find_device',return_value=('/selected/event','gamepad')), \
-             patch.object(evdev,'Reader',return_value=reader), \
-             patch.object(evdev_rumble,'RumbleOutput',return_value=output), \
-             patch.object(haptics.threading,'Thread'):
-            with self.assertRaises(gpa6.ProtocolError):
-                with haptics.VibrationTest(pad) as test:
-                    pad.change_profile(1);test.tick()
-            output.close.assert_called_once();reader.close.assert_called_once()
-
-    def test_status_queries_wait_for_release_while_rumble_is_refreshed(self):
+    def test_vibration_uses_no_status_queries_and_stops_on_disconnect(self):
         from unittest.mock import Mock
         import threading
         pad=captured_pad()
@@ -339,14 +326,18 @@ class HapticTests(unittest.TestCase):
              patch.object(haptics.select,'select',return_value=([],[],[])):
             with haptics.VibrationTest(pad) as test:
                 self.assertTrue(refreshed.wait(2),'held effect must be refreshed independently')
-                with patch.object(test.protocol,'uid',return_value=pad.uid) as query:
-                    self.assertTrue(test.tick())
-                    self.assertTrue(test.tick())
-                    query.assert_not_called()
-                    state['held']=False
-                    self.assertTrue(released.wait(2),'release must stop output without a HID query')
-                    self.assertFalse(test.tick())
-                    query.assert_called_once()
+                pad.history.clear()
+                self.assertTrue(test.tick())
+                state['held']=False
+                self.assertTrue(released.wait(2),'release must stop output without a HID query')
+                self.assertFalse(test.tick())
+                pad.change_profile(1)
+                self.assertFalse(test.tick())
+                self.assertFalse(pad.history)
+                pad.present=False
+                test._worker.join(2)
+                with self.assertRaisesRegex(OSError, 'disconnected'):
+                    test.tick()
                 self.assertGreaterEqual(output.play.call_count,2)
             self.assertFalse(test._worker.is_alive())
             output.close.assert_called_once()

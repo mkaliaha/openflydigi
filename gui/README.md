@@ -141,7 +141,9 @@ automatically.
    the selected UUID before the first device info request.
 2. The info timer polls every 30 seconds while connected and every 2 seconds
    while searching. Without a selected pad it requests discovery. Screen
-   uploads pause both timers.
+   uploads pause both timers. Hiding the window in the tray or minimizing it
+   also pauses both timers. Showing the window refreshes discovery and the
+   selected pad. Running relays and game detection continue independently.
 3. On connection, `_connection_changed()` calls `_read_the_rest(keep_edits=True)`
    for status, transport, settings and profile/lighting refresh. Startup and
    reconnection share this path. Reconnection preserves unsaved edits.

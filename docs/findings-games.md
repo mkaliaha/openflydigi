@@ -200,8 +200,10 @@ affected game if such a name is used by an unrelated program.
 ## Reconnection and reassertion
 
 A vibration bind is live controller state and is lost when a pad leaves the USB
-bus. The engine tracks each pad by the registry probe’s MAC address. If
-the MAC is missing, it reads the UID from the open controller. Without either
+bus. The engine checks hidraw node metadata on each pass. Unchanged nodes
+with acknowledged binds or incompatible models need no further HID queries.
+A node recreated under the same name gets a fresh probe. The engine records
+the MAC or, if missing, reads the UID from the open controller. Without either
 identifier, a successful bind cannot be cached across polls. Each newly
 connected or returning pad receives the active bind independently. The daemon marks
 a pad bound only after every configured side it attempted acknowledges command

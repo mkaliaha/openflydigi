@@ -64,10 +64,6 @@ class StereoResampler:
         return result
 
 
-class ProfileChanged(gpa6.ProtocolError):
-    pass
-
-
 class GripSession:
     """Exclusive, UID-bound grip session with disable and replay on every exit.
 
@@ -125,7 +121,6 @@ class GripSession:
             self.resampler.reset()
             self.last_feed = None
             self.next_packet = self.clock()
-            self.next_check = self.next_packet
             return self
         except BaseException as exc:
             self._stop_after_error(exc)
@@ -167,18 +162,6 @@ class GripSession:
             self.queue.popleft()
             self.dropped += 1
 
-    def _update_controls(self, now):
-        if now < self.next_check:
-            return
-        if self.protocol.uid() != self.uid:
-            # The routed device changed. Release our claim without applying
-            # the old session's lifecycle to the replacement.
-            self.dirty = False
-            raise identity.WrongDevice("selected Apex 6 UUID changed")
-        if self.protocol.slot() != self.slot:
-            raise ProfileChanged("profile changed; restart the grip session")
-        self.next_check = max(now, self.clock()) + 0.25
-
     def tick(self, now=None):
         if not self.active:
             raise RuntimeError("grip session is not active")
@@ -186,8 +169,8 @@ class GripSession:
         if now + 1e-9 < self.next_packet:
             return False
         try:
-            self._update_controls(now)
-            # Identity reads can block. Age PCM from the end of those exchanges.
+            # Receiver status queries can block for five packet periods.
+            self.ctrl.check_connected()
             now = max(now, self.clock())
             # Do not burst old packets after a scheduler stall.
             missed = int(max(0, now - self.next_packet) / self.period)
@@ -204,7 +187,7 @@ class GripSession:
             self.stop()
         except Exception as cleanup:
             if isinstance(cleanup, (OSError, gpa6.ReplyTimeout)):
-                if isinstance(exc, (gpa6.ReplyTimeout, ProfileChanged)):
+                if isinstance(exc, gpa6.ReplyTimeout):
                     raise type(exc)(f"{exc}; cleanup failed: {cleanup}") from exc
                 if isinstance(exc, OSError):
                     raise exc from cleanup
@@ -243,6 +226,11 @@ class GripSession:
             return
         try:
             if self.dirty:
+                # A wireless receiver may outlive its peer. Never replay
+                # settings to a different controller during teardown.
+                self.ctrl.check_connected()
+                if self.protocol.uid() != self.uid:
+                    raise identity.WrongDevice("selected Apex 6 UUID changed before cleanup")
                 self.protocol.grip_stream(False, linear_grips=self.info["haptic_grip"])
                 # Native restoration runs only after successful stop writes,
                 # always rereads RAM and stops replay at the first write error.

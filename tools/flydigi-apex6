@@ -712,7 +712,7 @@ def main():
                     source_frame += 384
                     next_feed += waveform.PERIOD
                 session.tick(now)
-            except (OSError, gpa6.ReplyTimeout, waveform.ProfileChanged) as exc:
+            except (OSError, gpa6.ReplyTimeout) as exc:
                 if not args.reconnect:
                     raise
                 print(f"{exc}; waiting for UUID {uid}", file=sys.stderr)

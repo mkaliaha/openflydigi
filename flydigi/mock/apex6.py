@@ -139,15 +139,18 @@ class FakeApex6:
             report = bytes([self.report_layout.input_ids[0]]) + report
         return bytes(report)
 
+    def check_connected(self):
+        if self._bus:
+            from . import entry_for
+            entry = entry_for(self.path)
+            if entry is None or not entry.get("present", True):
+                raise OSError("emulated Apex 6 disconnected")
+        if not self.present:
+            raise OSError("emulated Apex 6 disconnected")
+
     def send(self, report, wait=0.3, until=None):
         with self.claim():
-            if self._bus:
-                from . import entry_for
-                entry = entry_for(self.path)
-                if entry is None or not entry.get("present", True):
-                    raise OSError("emulated Apex 6 disconnected")
-            if not self.present:
-                raise OSError("emulated Apex 6 disconnected")
+            self.check_connected()
             layout = self.report_layout
             if len(report) != layout.output_size + 1 or report[0] != layout.output_id:
                 raise ValueError("legacy or incorrect HID report rejected by Apex 6")

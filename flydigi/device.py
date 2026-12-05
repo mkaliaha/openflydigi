@@ -326,6 +326,17 @@ class Controller:
         self._threads = threading.RLock()
         self._depth = 0
 
+    def check_connected(self):
+        """Check this open handle without writing to the pad or consuming input."""
+        if self.fd is None:
+            raise OSError("controller closed")
+        poll = select.poll()
+        # ERR, HUP and NVAL are returned even with no requested events.
+        # A reused /dev/hidrawN path cannot make the old handle live again.
+        poll.register(self.fd, 0)
+        if poll.poll(0):
+            raise OSError(f"controller disconnected: {self.path}")
+
     def close(self):
         if self.fd is not None:
             os.close(self.fd)

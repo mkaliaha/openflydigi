@@ -210,8 +210,7 @@ class DualSenseSession(waveform.GripSession):
             output.close()
 
     def _stop_raw_motion(self):
-        # A receiver handle can survive a pad swap after the last periodic
-        # identity check. Recheck even before retrying an uncertain write.
+        # A receiver can outlive its peer. Verify before each cleanup attempt.
         for attempt in range(2):
             try:
                 if self.protocol.uid() != self.uid:
@@ -506,8 +505,7 @@ class Feedback:
             self.session.travel = travel
             if self.session.tick():
                 self.sent += 1
-        except (OSError, DeviceNotFound, DeviceBusy, gpa6.ReplyTimeout,
-                waveform.ProfileChanged) as exc:
+        except (OSError, DeviceNotFound, DeviceBusy, gpa6.ReplyTimeout) as exc:
             try:
                 self._disconnect()
             except (OSError, gpa6.ReplyTimeout) as cleanup:

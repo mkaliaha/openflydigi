@@ -144,6 +144,7 @@ class App(QObject):
         self._devices_timer.setInterval(DEVICES_INTERVAL_MS)
         self._devices_timer.timeout.connect(self._devices.refreshRequested)
         self._polling = False
+        self._window_visible = True
         # Our own copy, because `connectedChanged` is not an edge: both
         # `infoReceived` and `failed` emit it unconditionally so that `summary`
         # re-evaluates, which makes it "the pad reported in" rather than "the
@@ -278,8 +279,25 @@ class App(QObject):
         self._resume_polling()
         # Discovery restores or adopts a UUID. Its worker acknowledgement
         # triggers the first info read, including on a single-pad bus.
-        self._devices_timer.start()
-        self._devices.refreshRequested.emit()
+        if self._window_visible:
+            self._devices_timer.start()
+            self._devices.refreshRequested.emit()
+
+    @Slot(bool)
+    def setWindowVisible(self, visible):
+        """Pause background HID discovery without stopping tray services."""
+        if self._window_visible == visible:
+            return
+        self._window_visible = visible
+        if not visible:
+            self._info_timer.stop()
+            self._devices_timer.stop()
+        elif self._polling and not self._screen.busy:
+            self._resume_polling()
+            self._devices_timer.start()
+            self._devices.refresh()
+            if self._requested_pad:
+                self._poll_pad()
 
     def _poll_pad(self):
         if self._pending_selections:
@@ -344,7 +362,7 @@ class App(QObject):
         throughout (PROTOCOL.md). What is unmeasured is whether the firmware
         still answers on them mid-bridge, which is reason enough not to ask.
         """
-        if self._screen.busy:
+        if self._screen.busy or not self._window_visible:
             return
         self._info_timer.start(
             INFO_INTERVAL_MS if self._device.connected else SEARCH_INTERVAL_MS)
@@ -755,7 +773,7 @@ class App(QObject):
         landing in the middle would report a healthy pad as broken.
         """
         self._screen.uploadFinished(ok)
-        if self._polling:
+        if self._polling and self._window_visible:
             self._devices_timer.start()
             self._resume_polling()
         if ok and not self._profile.apex6:

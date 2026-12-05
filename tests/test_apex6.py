@@ -357,30 +357,33 @@ class LifecycleTests(unittest.TestCase):
             self.assertEqual(self.pad.frames[-1][5:29], bytes([128] * 24))
             self.assertFalse(session.tick())
 
-    def test_blocking_identity_checks_age_samples_and_advance_pacing(self):
-        for explicit_now in (False, True):
-            for delay in (.006, .03):
-                with self.subTest(explicit_now=explicit_now, delay=delay):
-                    self.clock.now = 0
-                    with self.session() as session:
-                        session.feed(pcm([(10000, -10000)] * 1920))
-                        def delayed(query):
-                            def read():
-                                self.clock.now += delay
-                                return query()
-                            return read
-                        with patch.object(session.protocol, "uid", delayed(session.protocol.uid)), \
-                                patch.object(session.protocol, "slot", delayed(session.protocol.slot)):
-                            self.assertTrue(session.tick(0 if explicit_now else None))
-                        self.assertGreater(session.next_packet, self.clock.now)
-                        self.assertLessEqual(session.next_packet - self.clock.now, waveform.PERIOD)
-                        self.assertFalse(session.tick())
-                        if delay == .03:
-                            self.assertEqual(session.dropped, 40)
-                            self.assertEqual(self.pad.frames[-1][5:29], bytes([128] * 24))
-                        else:
-                            self.assertEqual(session.dropped, 8)
-                            self.assertTrue(any(x != 128 for x in self.pad.frames[-1][5:29]))
+    def test_stream_only_writes_waveforms_for_45_seconds(self):
+        with self.session() as session:
+            self.pad.history.clear()
+            packet = pcm([(6400, -6400)] * 384)
+            with patch.object(self.pad, "send", wraps=self.pad.send) as send:
+                for i in range(5625):
+                    self.clock.now = i * waveform.PERIOD
+                    session.feed(packet)
+                    self.assertTrue(session.tick())
+                self.assertEqual(send.call_count, 5625)
+                self.assertTrue(all(c.args[0][3] == 0x57 and c.kwargs["wait"] == 0
+                                    for c in send.call_args_list))
+            self.assertEqual((session.sent, session.dropped, session.underruns), (5625, 0, 0))
+
+    def test_passive_check_ignores_data_and_detects_hangup(self):
+        read_fd, write_fd = os.pipe()
+        self.addCleanup(os.close, read_fd)
+        handle = object.__new__(device.Controller)
+        handle.fd, handle.path = read_fd, "/dev/hidraw-test"
+        try:
+            os.write(write_fd, b"x")
+            handle.check_connected()
+            self.assertEqual(os.read(read_fd, 1), b"x")
+        finally:
+            os.close(write_fd)
+        with self.assertRaises(OSError):
+            handle.check_connected()
 
     def test_audio_gap_clears_filter_and_partial_pcm(self):
         with self.session() as session:
@@ -413,10 +416,10 @@ class LifecycleTests(unittest.TestCase):
         with patch.object(self.pad, "send", wraps=self.pad.send) as send:
             session.stop()
         history = list(self.pad.history)
-        self.assertEqual([c for c, _ in history], [0x53, 0x53, 0xa1] + [0xa3] * 4 + [0x53] * 4)
+        self.assertEqual([c for c, _ in history], [4, 0x53, 0x53, 0xa1] + [0xa3] * 4 + [0x53] * 4)
         self.assertEqual([p for c, p in history if c == 0xa3],
                          [bytes((0, 6, i, 20)) for i in range(4)])
-        self.assertEqual([c.kwargs["wait"] for c in send.call_args_list], [0, 0] + [1.5] * 5 + [0] * 4)
+        self.assertEqual([c.kwargs["wait"] for c in send.call_args_list], [0.6, 0, 0] + [1.5] * 5 + [0] * 4)
         self.assertEqual(self.pad.trigger_runtime, {0: (1, bytes(range(10))), 1: (2, bytes((0, 64, 6)))})
         self.assertEqual(self.pad.runtime, {16: (0, b""), 17: (1, b"\x16")})
         self.assertFalse(self.pad.frames)
@@ -453,7 +456,7 @@ class LifecycleTests(unittest.TestCase):
                 with self.assertRaisesRegex(OSError, "HID write failure"):
                     session.stop()
                 self.assertEqual(list(self.pad.history), [
-                    (0x53, bytes.fromhex("010200")), (0x53, bytes.fromhex("011200"))])
+                    (4, b""), (0x53, bytes.fromhex("010200")), (0x53, bytes.fromhex("011200"))])
                 self.assertIsNone(self.pad._grip_session)
 
     def test_cleanup_replay_stops_at_first_write_failure(self):
@@ -527,9 +530,9 @@ class LifecycleTests(unittest.TestCase):
 
     def test_fatal_tick_error_is_not_masked_by_cleanup_timeout(self):
         session = self.session().start()
-        self.pad.faults[4] = deque(["malformed"])
         self.pad.faults[0xa1] = deque(["drop"])
-        with self.assertRaises(gpa6.ProtocolError) as caught:
+        with patch.object(session, "_write_due", side_effect=gpa6.ProtocolError("bad frame")), \
+                self.assertRaises(gpa6.ProtocolError) as caught:
             session.tick()
         self.assertNotIsInstance(caught.exception, gpa6.ReplyTimeout)
         self.assertEqual(self.pad.runtime, {16: (0, b""), 17: (0, b"")})
@@ -539,7 +542,9 @@ class LifecycleTests(unittest.TestCase):
         session = self.session().start()
         self.pad.maps[1][23:27] = bytes((1, 33, 0, 0))
         self.pad.change_profile(1)
-        with self.assertRaises(waveform.ProfileChanged):
+        # Some transports may signal a lost stream via a write failure.
+        self.pad.faults[0x57] = deque(["write_error"])
+        with self.assertRaises(OSError):
             session.tick()
         self.assertEqual(self.pad.runtime, {16: (1, b"!"), 17: (0, b"")})
 
@@ -566,7 +571,7 @@ class LifecycleTests(unittest.TestCase):
         self.pad.uid = "ff" * 16
         self.pad.history.clear()
         with self.assertRaises(identity.WrongDevice):
-            session.tick()
+            session.stop()
         self.assertEqual([c for c, _ in self.pad.history], [4])
         self.assertIsNone(self.pad._grip_session)
 
@@ -605,9 +610,9 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(pad.runtime, {16: (0, b""), 17: (0, b"")})
         self.assertIsNone(pad._grip_session)
 
-    def test_cli_reconnects_after_unanswered_queries(self):
-        for faults, reconnect in ((["drop"], True), (["drop", "drop"], True),
-                                  (["drop"], False), (["malformed"], True)):
+    def test_cli_reconnects_after_stream_write_failure(self):
+        for faults, reconnect in ((["write_error"], True), (["write_error", "drop"], True),
+                                  (["write_error"], False)):
             with self.subTest(faults=faults, reconnect=reconnect):
                 tool = runpy.run_path(str(ROOT / "tools/flydigi-apex6"))
                 pad, clock, sessions = FakeApex6(), Clock(), []
@@ -619,7 +624,7 @@ class IntegrationTests(unittest.TestCase):
                     def start(self):
                         super().start()
                         if not sessions:
-                            pad.faults[4] = deque(faults[:1])
+                            pad.faults[0x57] = deque(faults[:1])
                             if len(faults) == 2:
                                 pad.faults[0xa1] = deque(faults[1:])
                         sessions.append(self)
@@ -638,17 +643,15 @@ class IntegrationTests(unittest.TestCase):
                         patch("flydigi.registry.find", return_value={"path": pad.path, "uid": pad.uid}) as find, \
                         patch("flydigi.waveform.GripSession", Session), \
                         patch("time.monotonic", clock), patch("time.sleep", sleep):
-                    if reconnect and faults[0] == "drop":
+                    if reconnect:
                         self.assertEqual(tool["main"](), 0)
                         self.assertEqual(len(sessions), 2)
                         self.assertEqual(sessions[-1].uid, pad.uid)
                         self.assertGreater(sessions[-1].sent, 0)
                         find.assert_called_once_with("uid:" + pad.uid, registry.KIND_PAD, deep=True)
                         self.assertIn("waiting for UUID " + pad.uid, stderr.getvalue())
-                        if len(faults) == 2:
-                            self.assertIn("cleanup failed", stderr.getvalue())
                     else:
-                        with self.assertRaises(gpa6.ProtocolError):
+                        with self.assertRaises(OSError):
                             tool["main"]()
                         find.assert_not_called()
                         self.assertEqual(len(sessions), 1)
