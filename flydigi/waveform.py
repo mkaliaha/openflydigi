@@ -18,6 +18,10 @@ from . import gpa6, identity
 RATE = 1000
 SAMPLES = 8
 PERIOD = SAMPLES / RATE
+CHECK_INTERVAL = 0.25
+# Lost GPA6 replies are routine over the 2.4 GHz receiver. Only this many
+# consecutive unanswered identity/profile checks end the session.
+MAX_MISSED_CHECKS = 3
 
 
 class StereoResampler:
@@ -93,6 +97,7 @@ class GripSession:
         self.active = self.dirty = False
         self._claim = None
         self.sent = self.dropped = self.underruns = 0
+        self.missed_checks = 0
         self.last_feed = None
 
     def start(self):
@@ -126,6 +131,7 @@ class GripSession:
             self.last_feed = None
             self.next_packet = self.clock()
             self.next_check = self.next_packet
+            self.missed_checks = 0
             return self
         except BaseException as exc:
             self._stop_after_error(exc)
@@ -170,14 +176,22 @@ class GripSession:
     def _update_controls(self, now):
         if now < self.next_check:
             return
-        if self.protocol.uid() != self.uid:
-            # The routed device changed. Release our claim without applying
-            # the old session's lifecycle to the replacement.
-            self.dirty = False
-            raise identity.WrongDevice("selected Apex 6 UUID changed")
-        if self.protocol.slot() != self.slot:
-            raise ProfileChanged("profile changed; restart the grip session")
-        self.next_check = max(now, self.clock()) + 0.25
+        try:
+            # UID first: a replacement pad must not receive further queries.
+            if self.protocol.uid() != self.uid:
+                # The routed device changed. Release our claim without applying
+                # the old session's lifecycle to the replacement.
+                self.dirty = False
+                raise identity.WrongDevice("selected Apex 6 UUID changed")
+            if self.protocol.slot() != self.slot:
+                raise ProfileChanged("profile changed; restart the grip session")
+        except gpa6.ReplyTimeout:
+            self.missed_checks += 1
+            if self.missed_checks >= MAX_MISSED_CHECKS:
+                raise
+        else:
+            self.missed_checks = 0
+        self.next_check = max(now, self.clock()) + CHECK_INTERVAL
 
     def tick(self, now=None):
         if not self.active:
