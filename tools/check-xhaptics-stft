@@ -16,6 +16,7 @@ from pathlib import Path
 import random
 import struct
 import subprocess
+import sys
 import tempfile
 
 import pefile
@@ -24,7 +25,8 @@ from unicorn.x86_const import (UC_X86_REG_RAX, UC_X86_REG_RCX, UC_X86_REG_RDX,
                                UC_X86_REG_R8, UC_X86_REG_R9, UC_X86_REG_XMM0,
                                UC_X86_REG_XMM1, UC_X86_REG_XMM2, UC_X86_REG_XMM3,
                                UC_X86_REG_RIP, UC_X86_REG_RSP, UC_X86_REG_RBP,
-                               UC_X86_REG_RSI, UC_X86_REG_RBX, UC_X86_REG_R12, UC_X86_REG_R13)
+                               UC_X86_REG_RSI, UC_X86_REG_RBX, UC_X86_REG_R12, UC_X86_REG_R13,
+                               UC_X86_REG_RDI, UC_X86_REG_R14)
 
 ENGINE_HASH = "f98397ae3fdef32925335c64b5d6b446b9e67c498502f8b3233a4a77498ffb26"
 HOP, BINS = 512, 513
@@ -496,6 +498,47 @@ def check_rumble_lifecycle(engine):
     print("Native rumble reader open failure, retry, start, stop and repeated requests matched")
 
 
+def check_motor_queue(ref):
+    """Run the native post-enqueue cap and sender decisions, stopping before I/O."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from flydigi.mock.apex6 import FakeApex6
+    from flydigi.xhaptics import FusionSession
+
+    driver = 0x441000
+    sizes = (0x268, 0x290, 0x2b8, 0x2e0)
+    # Each queue is modeled by its size and head only. Neither segment
+    # reads sample storage until the sender has decided to pop a packet.
+    for primed, starved in ((False, False), (True, False), (True, True)):
+        for depth in (0, 1, 7, 8, 10, 21, 23, 24, 32, 79, 80, 81, 87, 88, 199, 200, 201, 217):
+            ref.vm.mem_write(driver, bytes(0x360))
+            ref.put(driver+0x338, "??", primed, starved)
+            for offset in sizes:
+                ref.put(driver+offset, "Q", depth)
+            ref.segment(0xf4a80, 0xf4b4b, (
+                (UC_X86_REG_RDI, driver), (UC_X86_REG_RSP, ref.frame),
+                (UC_X86_REG_RBP, driver+0x260), (UC_X86_REG_RSI, driver+0x288),
+                (UC_X86_REG_R14, driver+0x2b0), (UC_X86_REG_R12, 0)))
+            capped, = ref.get(driver+0x268, "Q")
+            with FusionSession(FakeApex6(), experimental=True, clock=lambda: 0) as session:
+                session.primed, session.starved = primed, starved
+                session.feed_motor([(0, 0)]*depth)
+                if len(session.queue) != capped:
+                    raise ValueError(f"producer cap mismatch at depth {depth}")
+                sent = session.tick()
+                # Compare both the taken branch and the pre-pop queue sizes.
+                ref.segment(0xfb068, 0xfb1a7 if sent else 0xfbba2, (
+                    (UC_X86_REG_RAX, capped), (UC_X86_REG_R13, driver), (UC_X86_REG_R12, 0)))
+                flags = ref.get(driver+0x338, "??")
+                counts = ref.get(driver+0x340, "3Q")
+                depths = [ref.get(driver+offset, "Q")[0] for offset in sizes]
+                if (flags != (session.primed, session.starved)
+                        or counts != (session.underruns, session.resyncs, session.dropped)
+                        or depths != [len(session.queue)+8*sent]*4):
+                    raise ValueError(f"queue mismatch at {depth}, primed={primed}, starved={starved}: "
+                                     f"{flags}, {counts}, {depths}")
+    print("Native motor queue cap, priming, underruns and resync decisions matched")
+
+
 def check_rumble_reports(ref):
     # Start immediately after the asynchronous read. Replace only the monotonic
     # clock, then query the driver's actual snapshot routine at the expiry edge.
@@ -594,6 +637,7 @@ def check_fusion(engine):
         profile = json.loads(path.read_bytes())
         ref = FusionReference(engine, profile)
         if path == presets[0]:
+            check_motor_queue(ref)
             reports = check_rumble_reports(ref)
         delay = int(profile["windowDelayMs"]*48)
         history = [(0, 0)]*delay

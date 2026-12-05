@@ -23,7 +23,7 @@ import wave
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from flydigi import device, gpa6, identity, mapping, mock, registry, waveform
+from flydigi import device, gpa6, identity, mapping, mock, registry, waveform, xhaptics
 from flydigi.mock.apex6 import FakeApex6
 
 
@@ -346,6 +346,97 @@ class RumbleTests(unittest.TestCase):
         self.assertEqual([c[5] for c in self.commands], [1, 3])
         with self.assertRaises(OSError):
             os.fstat(fd)
+
+    def test_cli_fusion_play_routes_stereo_and_restores(self):
+        tool = runpy.run_path(str(ROOT / "tools/flydigi-apex6"))
+        # A stand-in renderer produces the native 10/11/11 block sequence.
+        code = ("import os,struct\nfor n in (10,11,11):\n"
+                " os.write(1, struct.pack('<ff', .5, -.25)*n)")
+        argv = ["flydigi-apex6", "--experimental", "fusion-play", sys.executable, "-c", code]
+        original = self.pad.runtime.copy()
+        with patch("sys.argv", argv), patch.dict(tool["main"].__globals__, open_selected=lambda _: self.pad), \
+                patch("sys.stderr", io.StringIO()):
+            self.assertEqual(tool["main"](), 0)
+        self.assertEqual([c[5] for c in self.commands], [1, 3, 2])
+        self.assertEqual(self.pad.runtime, original)
+        self.assertEqual(self.pad.frame_count, 4)
+        for frame in self.pad.frames:
+            self.assertEqual(frame[5:29], bytes((128, gpa6.quantize(.5), gpa6.quantize(-.25))) * 8)
+
+    def test_cli_fusion_play_failed_worker_never_switches_modes(self):
+        tool = runpy.run_path(str(ROOT / "tools/flydigi-apex6"))
+        argv = ["flydigi-apex6", "--experimental", "fusion-play", sys.executable, "-c", "exit(7)"]
+        with patch("sys.argv", argv), patch.dict(tool["main"].__globals__, open_selected=lambda _: self.pad), \
+                patch("sys.stderr", io.StringIO()):
+            self.assertEqual(tool["main"](), 7)
+        self.assertEqual([c[5] for c in self.commands], [1, 3, 2])
+        self.assertFalse(any(c in (0x53, 0x57) for c, _ in self.pad.history))
+
+
+class FusionPlaybackTests(unittest.TestCase):
+    def setUp(self):
+        self.pad, self.clock = FakeApex6(), Clock()
+        self.session = xhaptics.FusionSession(self.pad, experimental=True, clock=self.clock)
+
+    def test_priming_starvation_and_restart(self):
+        with self.session as s:
+            for count in (10, 11, 2):
+                s.feed_motor([(0.25, 0)] * count)
+                self.clock.now = s.next_packet
+                self.assertFalse(s.tick())
+            self.assertEqual((s.sent, s.underruns), (0, 0))
+            s.feed_motor([(0, 0)] * 4)
+            for _ in range(3):
+                self.clock.now = s.next_packet
+                self.assertTrue(s.tick())
+                self.assertAlmostEqual(s.next_packet - self.clock.now, .008)
+            for _ in range(3):
+                self.clock.now = s.next_packet
+                self.assertFalse(s.tick())
+                self.assertAlmostEqual(s.next_packet - self.clock.now, .001)
+            self.assertEqual((s.sent, s.underruns, len(s.queue)), (3, 1, 3))
+            self.clock.now += .5
+            s.feed_motor([(0, .5)] * 5)
+            self.assertTrue(s.tick())
+            self.assertEqual(self.pad.frames[-1][5:14], bytes([128]) * 9)
+            self.assertEqual(s.dropped, 0)
+            self.assertAlmostEqual(s.next_packet - self.clock.now, .008)
+
+    def test_resync_drops_whole_packets_after_producer_cap(self):
+        with self.session as s:
+            s.feed_motor([(-1, 0)] * 173 + [(1, 0)] * 32)
+            self.assertEqual((s.dropped, len(s.queue)), (5, 200))
+            self.assertTrue(s.tick())
+            self.assertEqual((s.dropped, s.resyncs, len(s.queue)), (173, 1, 24))
+            self.assertEqual(self.pad.frames[-1][6:29:3], bytes([255]) * 8)
+            self.clock.now += .1
+            self.assertTrue(s.tick())
+            self.assertFalse(s.tick())
+            self.assertEqual((s.dropped, len(s.queue)), (173, 16))
+
+    def test_fragmented_worker_and_failures(self):
+        data = struct.pack("<ff", .125, -.5) * 32
+        for chunks, error in (([data[:3], data[3:100], data[100:], b""], None),
+                              ([data[:81], b""], ValueError),
+                              ([struct.pack("<ff", float("nan"), 0)], ValueError),
+                              ([data], OSError)):
+            pad = FakeApex6()
+            original = pad.runtime.copy()
+            if error is OSError:
+                pad.faults[0x57] = deque(["write_error"])
+            session = xhaptics.FusionSession(pad, experimental=True)
+            worker = unittest.mock.Mock()
+            worker.wait.return_value = 0
+            with patch("select.select", return_value=([1], [], [])), patch("os.read", side_effect=chunks):
+                if error:
+                    with self.assertRaises(error):
+                        xhaptics.pump(session, worker)
+                else:
+                    self.assertEqual(xhaptics.pump(session, worker), 0)
+                    self.assertEqual(pad.frame_count, 4)
+                    self.assertEqual(pad.frames[-1][5:8], bytes((128, gpa6.quantize(.125), gpa6.quantize(-.5))))
+            self.assertEqual(pad.runtime, original)
+            self.assertIsNone(pad._grip_session)
 
 
 class AudioTests(unittest.TestCase):

@@ -10,8 +10,9 @@ snapshots and stereo audio. The [Fusion preview](#preview-live-fusion)
 accepts live Apex 6 rumble alongside PipeWire or paced silence.
 
 [Reference comparisons](#reproduce-the-comparisons) exercise the signal
-path against the pinned Windows executable. Integrated playback of the
-mixed samples remains [design work](#linux-reimplementation-design).
+path against the pinned Windows executable. [Experimental playback](#play-live-fusion)
+routes the mixed samples to the linear grips. The integrated path has
+been checked on a mock pad only.
 
 ## Release evidence
 
@@ -430,6 +431,54 @@ silence with no dropped hops or resets. This verifies the reader and renderer
 with recorded input. Playback of the synthesized bursts on a pad remains
 untested.
 
+### Play live Fusion
+
+Use the build and preset paths from [Preview live Fusion](#preview-live-fusion).
+Stop any active relay and select an Apex 6 with linear grips. This command
+turns on rumble reporting and grip streaming. The tested Pro suppresses
+ordinary game rumble during streaming. Trigger waveform output is disabled.
+
+```sh
+tools/flydigi-apex6 --device uid:YOUR_UUID --experimental fusion-play \
+  "$research/xhaptics-render" -stream silence -duration 10s \
+  -profile "$dsp/grip_dsp/hpss-balanced.json" \
+  -fusion "$dsp/fusion_dsp/texture-high.json" -auto-gain "$dsp/auto_gain/responsive.json" \
+  -routing-profile "$config/game_profiles/default.json"
+```
+
+Use a playback serial instead of `silence` to include game audio. The
+[Python session](../flydigi/xhaptics.py) reads the same stereo f32le pipe
+as the preview and calls `GripSession.feed_motor`. It starts streaming on
+the first complete stereo pair. The 10/11/11-pair hop cycle spans four
+eight-pair packets. The sender uses a monotonic clock and queue depth.
+No per-sample timestamps cross this pipe.
+
+- Native producer `f4610` discards the oldest samples above 200 queued pairs.
+- At `fb068` the sender waits for 24 pairs before the first packet. Once
+  primed, it needs only eight. It retains a short tail, counts an underrun
+  once per starvation episode and retries after about 1 ms (`fbf30`).
+- Above 80 pairs it drops whole groups of eight to leave 32–39 pairs before
+  sending. At `fbdf4` a successful send advances the deadline by 8 ms.
+  If the next deadline has passed, the clock restarts from completion.
+
+`tools/check-xhaptics-stft --fusion` compares 54 queue states against
+the pinned producer and sender branches up to the packet read. It checks
+the queue sizes, flags and counters. It does not emulate Windows thread
+scheduling or USB latency. These queue rules apply only to `fusion-play`.
+
+Replaying the two recorded rumble sequences through the Go worker and a
+mock Apex 6 produced five distinct bursts each, with neutral trigger bytes.
+One run used paced silence and the other a simulated PipeWire recorder.
+A recorder that drifted behind the audio clock caused five underruns in
+four seconds. Both runs at the intended rate completed without underruns,
+drops or resyncs. Physical Fusion playback still needs verification.
+
+On a clean renderer exit Python finishes complete packets from a primed
+queue. It discards incomplete tails. Worker errors interrupt playback.
+The session stops streaming, replays current motor settings and disables
+reporting with UUID checks. Ctrl-C also runs cleanup. A disconnected pad
+cannot receive cleanup. See [grip lifecycle limitations](apex6-cli.md#grip-audio).
+
 ### Experimental grip delivery
 
 A temporary Python harness fed the renderer’s 1 kHz pairs directly to
@@ -548,8 +597,8 @@ Use **Go for the game-audio DSP worker and Python for profiles, supervision
 and the existing HID session**. Go's real and complex number types keep the
 signal path readable, and the measured stereo grip path fits the hop budget.
 Run one long-lived Go process per active audio session. Pass a configuration
-on session start or change. Return binary blocks containing the source
-sequence, timestamp, channel enables, trigger selector and motor samples.
+on session start or change. The current stereo pipe carries grip samples.
+Future trigger support will need channel enables and a trigger selector.
 The Python owner paces reports independently. This gives the desktop and
 daemon their existing Python entry points with a single optional Go binary.
 Measure the mixer, capture latency and voice inference as they come online.
@@ -561,16 +610,10 @@ Measure the mixer, capture latency and voice inference as they come online.
 2. **Game-specific effects.** Repeat the [pulse test](#apex-6-pro-rumble-reporting) with [live Fusion](#preview-live-fusion)
    playing back on the grips. The default trigger shaper, trigger Fusion mix
    and VAD also need dedicated fixtures.
-3. **Motor delivery.** Pass timestamped 1 kHz samples from the DSP worker to a
-   single session owner. Buffer the renderer's 10/11/11-frame blocks across
-   hop boundaries. Three input hops span 32 motor samples, exactly four
-   eight-sample reports. Use
-   the existing packet encoder and session pacing, with a motor-rate input
-   method that bypasses the DualSense PCM resampler. Preserve UUID claims,
-   feature gating, neutral underruns, bounded backlog and cleanup. Select
-   linear grip streaming via `haptic_grip`; use the existing rotary output
-   policy on applicable pads. Arbitrate with an active DualSense relay before
-   acquiring the pad. [Encoder](../flydigi/gpa6.py) · [Session and pacing](../flydigi/waveform.py) · [Model-specific output](../flydigi/ds5_apex6.py)
+3. **Motor delivery.** Measure the [Fusion sender](#play-live-fusion) on
+   hardware, including underrun recovery and cleanup. Keep the existing
+   rotary output policy on applicable pads and arbitrate with an active
+   DualSense relay before acquiring the pad from the desktop.
 4. **Profiles and rollout.** Resolve the selected game's style and revision
    in Python, validate the module references, and pass immutable parameters
    to the worker at a hop boundary. Feed Fusion only after its native rumble

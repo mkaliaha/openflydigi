@@ -201,14 +201,17 @@ class GripSession:
         if not self.active:
             raise RuntimeError("grip session is not active")
         now = self.clock() if now is None else now
-        if self.last_feed is not None and now - self.last_feed > self.max_latency:
-            self.dropped += len(self.queue)
-            self.queue.clear()
-        self.last_feed = now
         frames = list(frames)
         for left, right in frames:
             if not (-1 <= left <= 1 and -1 <= right <= 1):
                 raise ValueError("expected finite normalized grip samples")
+        self._enqueue_motor(frames, now)
+
+    def _enqueue_motor(self, frames, now):
+        if self.last_feed is not None and now - self.last_feed > self.max_latency:
+            self.dropped += len(self.queue)
+            self.queue.clear()
+        self.last_feed = now
         self._enqueue(frames, now)
 
     def _enqueue(self, frames, now):
