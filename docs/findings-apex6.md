@@ -488,9 +488,9 @@ synthesized waveforms, not just two RMS levels. The engine requires 48 kHz PCM
 input and reports a **1,000 Hz motor sample rate**.
 
 The USB/IP relay filters and resamples the game's dedicated DualSense
-haptic channels. The [offline xHaptics renderer](xhaptics-engine.md)
-synthesizes motor output from ordinary stereo sound. Live capture of that
-sound and delivery to a controller remain separate work.
+haptic channels. The [xHaptics renderer](xhaptics-engine.md)
+synthesizes grip samples from a stereo recording or a live PipeWire game
+stream. Delivery to a controller remains separate work.
 
 ## Recovered real-time packet
 

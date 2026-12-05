@@ -156,7 +156,25 @@ class GripSession:
             self.queue.clear()
             self.resampler.reset()
             pcm = pcm[skip:]
-        for left, right in self.resampler.feed(pcm):
+        self._enqueue(self.resampler.feed(pcm), now)
+
+    def feed_motor(self, frames, now=None):
+        """Queue already limited 1 kHz stereo pairs without PCM resampling."""
+        if not self.active:
+            raise RuntimeError("grip session is not active")
+        now = self.clock() if now is None else now
+        if self.last_feed is not None and now - self.last_feed > self.max_latency:
+            self.dropped += len(self.queue)
+            self.queue.clear()
+        self.last_feed = now
+        frames = list(frames)
+        for left, right in frames:
+            if not (-1 <= left <= 1 and -1 <= right <= 1):
+                raise ValueError("expected finite normalized grip samples")
+        self._enqueue(frames, now)
+
+    def _enqueue(self, frames, now):
+        for left, right in frames:
             self.queue.append((now, left, right))
         while len(self.queue) > self.capacity:
             self.queue.popleft()

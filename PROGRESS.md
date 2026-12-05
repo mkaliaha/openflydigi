@@ -111,14 +111,15 @@ for layer limits, curve previews, selected-pad recording and scene conflicts.
 
 ### Apex 6 game-audio synthesis
 
-The offline Go renderer converts stereo 48 kHz PCM to limited 1 kHz grip
+The Go renderer converts stereo 48 kHz PCM to limited 1 kHz grip
 samples. Across all five grip and three trigger presets, 7,160 stereo frames
 matched the xHaptics 5.0.2.12 reference routines within 0.000007 after
 limiting. Block lengths and source sequence numbers matched across a gap in
 the audio. A separate comparison of 306 synthetic HPSS/Fusion block pairs
 and 3,053 routed ticks matched every mixed sample, output amplitude and
 channel enable. The renderer can preview either trigger held at a fixed
-pressure. Fusion waveform generation, source handover, live capture and
+pressure. The [live preview](docs/xhaptics-engine.md#preview-a-live-game)
+captures one PipeWire playback stream. Fusion waveform generation, source handover and
 controller delivery are pending. [Renderer and comparison commands](docs/xhaptics-engine.md#render-a-recording)
 
 ## Feature status
@@ -258,7 +259,7 @@ These constraints should remain true through future changes:
 | Path | Responsibility |
 |---|---|
 | `flydigi/` | Python transport, protocol, profiles, effects, relays, setup, registry and mocks |
-| `xhaptics/` | Offline Go renderer, mixer and motor routing |
+| `xhaptics/` | Live and offline Go renderer, mixer and motor routing |
 | `gui/` | PySide6/Kirigami desktop application |
 | `tools/` | Runtime commands, setup utilities, probes, simulators, and generators |
 | `tests/` | Backend, Qt model/shell, and QML tests |

@@ -7,14 +7,17 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
+	"sync/atomic"
 
 	"github.com/mkaliaha/openflydigi/xhaptics"
 )
 
 type pressurePreview struct {
-	router *xhaptics.MotorRouter
-	input  xhaptics.MotorControls
+	pressure *atomic.Uint32
+	router   *xhaptics.MotorRouter
+	input    xhaptics.MotorControls
 }
 
 func loadPressurePreview(path string, left, right int) (*pressurePreview, error) {
@@ -46,7 +49,7 @@ func loadPressurePreview(path string, left, right int) (*pressurePreview, error)
 	if err != nil {
 		return nil, err
 	}
-	return &pressurePreview{router, xhaptics.MotorControls{
+	return &pressurePreview{router: router, input: xhaptics.MotorControls{
 		InputAvailable: true, LeftPressure: uint8(left), RightPressure: uint8(right),
 	}}, nil
 }
@@ -76,4 +79,15 @@ func trimProfileCommas(data []byte) []byte {
 		last = c
 	}
 	return data
+}
+
+// Each update is one unsigned left/right byte pair from the session owner.
+func readPressure(src io.Reader, pressure *atomic.Uint32) {
+	var pair [2]byte
+	for {
+		if _, err := io.ReadFull(src, pair[:]); err != nil {
+			return
+		}
+		pressure.Store(uint32(pair[0]) | uint32(pair[1])<<8)
+	}
 }

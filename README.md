@@ -665,14 +665,14 @@ See the [Apex 6 CLI reference](docs/apex6-cli.md) for
 [trigger scenes](docs/apex6-cli.md#vibration-and-trigger-scenes) and
 [grip playback](docs/apex6-cli.md#grip-audio).
 
-### Offline Apex 6 haptics preview
+### Apex 6 haptics preview
 
-The [Go renderer](docs/xhaptics-engine.md#render-a-recording) converts a recording
+The Go renderer converts a [recording](docs/xhaptics-engine.md#render-a-recording)
+or a [live PipeWire game stream](docs/xhaptics-engine.md#preview-a-live-game)
 into 1 kHz samples for the left and right grips. You can preview how holding
 either trigger reduces grip intensity. The mixer and output routing matched
 xHaptics 5.0.2.12 across 3,053 motor ticks, including changes in pressure and
-controller activity. The renderer does not yet capture live input or play
-directly to the controller.
+controller activity. The preview writes samples to stdout. Controller playback is pending.
 
 ### Apex 6 screen uploads
 
@@ -762,7 +762,7 @@ go -C xhaptics test -count=1 ./... && go -C xhaptics vet ./...
 | [Apex 6 CLI reference](docs/apex6-cli.md) | Native profiles, firmware limits, diagnostics and motor output |
 | [GUI guide](gui/README.md) | Desktop setup, development and Qt tests |
 | [AGENTS.md](AGENTS.md) | Contributor orientation, code boundaries and a mock desktop session |
-| [xHaptics engine](docs/xhaptics-engine.md) | Offline audio renderer, verification and remaining live work |
+| [xHaptics engine](docs/xhaptics-engine.md) | PipeWire capture, offline rendering, verification and remaining work |
 | [PROGRESS.md](PROGRESS.md) | Current feature status, validation level, limitations, and roadmap |
 | [PROTOCOL.md](PROTOCOL.md) | Wire protocol and hardware-verification results |
 | [Apex 6 and Apex 6 Pro findings](docs/findings-apex6.md) | Firmware compatibility, profile formats, hardware tests and limitations |

@@ -1,14 +1,15 @@
 # xHaptics 5.0.2.12 and the Linux audio engine
 
 The [Go renderer](#render-a-recording) converts 48 kHz stereo recordings
-into 1 kHz left and right grip samples. It reproduces spectral analysis,
+or a [live game stream](#preview-a-live-game) into 1 kHz left and right grip samples.
+It reproduces optional [automatic gain](#automatic-gain), spectral analysis,
 transient separation, reconstruction, three-band carrier synthesis, motor
 timing, the default grip limiter and trigger-pressure routing. The mixer
 also accepts synthesized motor-rate Fusion input.
 
 [Reference comparisons](#reproduce-the-comparisons) exercise the signal
-path against the pinned Windows executable. Live capture, generation of
-Fusion input and controller playback remain [design work](#linux-reimplementation-design).
+path against the pinned Windows executable. Generation of Fusion input
+and integrated controller playback remain [design work](#linux-reimplementation-design).
 
 ## Release evidence
 
@@ -56,6 +57,7 @@ separation before mapping sound to motor carriers.
 | Stage | RVA | Observation |
 |---|---|---|
 | PCM adapter | `13e620` | Requires 48,000 Hz. Accumulates 512 frames, advances by 512, and produces left, right and `(L + R) / 2` arrays. |
+| Automatic gain | `1e5710`, `1e5a90`, `1ec1c0`, `1ebc80` | Estimates the level from raw mono audio, then applies a shared dB ramp to both grip channels before separation. |
 | Stereo grip setup and processing | `1aee90`, `1af410` | Configures separate STFT, HPSS and mapper state on each side. The stereo branch calls analysis, masking, inverse transform and then the mapper on each channel. |
 | Window and analysis | `1d7dd0`, `1d75b0` | Symmetric 1,024-point Hann window with denominator 1,023. Each transform combines the preceding hop with the current one and returns 513 unscaled complex bins spaced 46.875 Hz apart. Startup and sequence gaps clear the preceding hop. |
 | HPSS mask | `1d3760`, `1d3c10` | Estimates harmonics across prior hops and percussion across adjacent frequencies. Clips isolated peaks, weights occupied bands and boosts qualifying onsets. Feeds a complex spectrum to the inverse transform. |
@@ -99,6 +101,34 @@ Fusion overrides this fade, with a release timer decremented in 8 ms steps.
 Trigger attenuation applies after this activity gain. The mixer and router
 can therefore be tested using synthetic source waveforms, timestamps and
 pressure snapshots. [Go mixer and router](../xhaptics/routing.go)
+
+### Automatic gain
+
+The engine measures two things on each 512-frame hop. A fourth-order
+1 kHz Butterworth high-pass filter on the mono mix supplies the absolute
+peak. A separate transform of the raw mix measures 50–300 Hz power.
+The difference between its 95th and 5th percentiles controls recovery.
+Below 4 dB of variation, gain stays down. Between 4 and 8 dB a smoothstep
+curve scales the recovery rate, reaching full speed at 8 dB.
+
+| Preset | History | Peak percentile | Hold | Maximum recovery | Recovery deadband | Confidence exponent |
+|---|---:|---:|---:|---:|---:|---:|
+| Responsive | 3 s (282 hops) | 95 | 0.5 s | 3 dB/s | 1 dB | 1 |
+| Default | 5 s (469 hops) | 97 | 1 s | 1 dB/s | 5 dB | 2 |
+| Stable | 10 s (938 hops) | 99 | 2 s | 0.3 dB/s | 1 dB | 2 |
+
+All three start with a tracked peak of −20 dB and target −7 dB, giving
+**+13 dB** on a quiet first hop. A peak more than 1 dB above the estimate
+immediately moves it to 1 dB below that peak and restarts the hold.
+The estimate stays within −25 to −2 dB, giving **−5 to +18 dB** of gain.
+Recovery requires a full history, an expired hold and a peak percentile
+below the estimate by more than the deadband. At or below −120 dB the
+history still advances while the estimate and hold freeze.
+
+The [Go implementation](../xhaptics/autogain.go) applies the first gain
+immediately and interpolates subsequent changes in dB over 512 samples.
+A sequence gap clears signal filters while preserving the estimate. An
+explicit stream reset also clears the history, hold and previous gain.
 
 ## Offline comparison and timing
 
@@ -173,7 +203,15 @@ ffmpeg -v error -i game.wav -ac 2 -ar 48000 -f s16le - |
 The renderer preserves the 512-frame reconstruction delay and flushes the
 final hop, trimming ticks that belong only to padding. A one-second input
 produces 1,010 stereo motor frames, including 10 silent startup frames.
-It models the HPSS grip source at unity gain through the default limiter.
+The HPSS mixer gain stays at unity through the default limiter. By default
+the input passes through unchanged. To use the template's Responsive preset,
+add `-auto-gain "$gain"` to either recording or live commands. Choose
+`default.json` or `stable.json` in the same directory for slower recovery.
+
+```sh
+gain="$research/unpacked/{app}/config/x-haptics/dsp_profiles/auto_gain/responsive.json"
+```
+
 [Renderer](../xhaptics/cmd/xhaptics-render/main.go)
 
 To preview a held right trigger, supply the game's runtime settings and a
@@ -189,6 +227,111 @@ ffmpeg -v error -i game.wav -ac 2 -ar 48000 -f s16le - |
     -routing-profile "$policy" -rt 26 > grips-held.f32le
 ```
 
+### Preview a live game
+
+Use the Go environment and `preset` from [Render a recording](#render-a-recording)
+on the host with the game's PipeWire session. Live mode needs `pw-dump` and
+`pw-record`. Start the game and list playback streams.
+
+```sh
+go -C xhaptics run ./cmd/xhaptics-render -list
+```
+
+The columns give the object serial, application, node and media name.
+Choose the game's serial from the first column. Refresh the list after a
+game restart. PipeWire node IDs from `wpctl status` can differ from serials.
+
+```sh
+serial=1234  # replace with the game's serial
+go -C xhaptics run ./cmd/xhaptics-render -profile "$preset" \
+  -auto-gain "$gain" -stream "$serial" -duration 15s > /dev/null
+```
+
+Omit `-duration` to run until Ctrl+C. Redirect stdout to a file to keep the
+1 kHz stereo f32le grip samples. The preview makes no controller writes.
+Each complete 512-frame input hop produces 10 or 11 motor frames. The first
+block is silent. It discards the partial tail and skips the offline flush.
+The same pressure preview options work in both modes. For a live
+`-routing-profile`, use `-pressure-stdin` in place of fixed pressures to
+read successive unsigned byte pairs (LT, RT). Each hop uses the latest
+complete pair. This controls grip ducking only. The trigger waveform is
+still silent.
+
+The [capture worker](../xhaptics/cmd/xhaptics-render/live.go) checks for a
+playback stream and asks PipeWire to disable fallback and reconnection.
+It requests 48 kHz stereo float PCM with 256 frames of latency. A reader
+assembles complete hops and timestamps them on receipt. A four-hop queue
+evicts the oldest hop on overflow. Sequence gaps and pauses over 100 ms
+reset the DSP, limiter and pressure router. On exit, stderr reports hop and
+motor counts, queue drops, resets, DSP time, queue delay and absolute peaks.
+With automatic gain enabled it also reports minimum, maximum and final gain in dB.
+An audible input can still produce zero grip output below the preset thresholds.
+
+These timestamps measure arrival at the Go process. The raw pipe omits graph
+timestamps and xrun flags, so the counters cover only observed gaps and local
+queue drops. They cannot establish end-to-end latency or lossless capture.
+
+For a ten-second test during active gameplay, compare live output with an
+offline replay of the same PCM held in memory. The test compares every
+emitted byte. If the input is audible but the grips stay quiet, it reports
+a skip after comparison. Use `-f32` to render a separate
+48 kHz stereo f32le recording from stdin.
+
+```sh
+XHAPTICS_TEST_SERIAL="$serial" XHAPTICS_TEST_PROFILE="$preset" \
+  go -C xhaptics test -count=1 -v -run '^TestPipeWireReplay$' ./cmd/xhaptics-render
+```
+
+During a Final Fantasy XIV session, a 15-second balanced preview produced
+14,976 stereo motor frames with no observed queue drops or resets. Quieter
+background music also produced stretches of zero output with the balanced
+and sensitive presets. For a diagnostic replay, lowering all three balanced
+mapper thresholds to −65 dB produced nonzero output on both sides. A second
+replay with the original balanced preset also produced nonzero output on
+both sides. Each run matched the offline replay byte for byte across 9,973
+stereo motor frames. The balanced run averaged 405 µs per 512-frame hop
+with a maximum of 832 µs and no observed queue drops or resets. These
+comparisons check the Linux streaming path. The shipped presets remain unchanged.
+
+### Experimental grip delivery
+
+A temporary Python harness fed the renderer’s 1 kHz pairs directly to
+[`GripSession.feed_motor`](../flydigi/waveform.py) on an Apex 6 Pro over
+the dongle. It read both trigger axes from the same physical USB device.
+During a 45-second Final Fantasy XIV flight with the balanced preset, both
+triggers were held above the default mixing threshold for about 34 seconds.
+The highest absolute grip level was 0.0174. Only 29 of 45,076 received
+stereo pairs exceeded 0.004 on either side.
+
+The renderer reported no dropped hops. The HID session sent 4,861 reports,
+dropped 7,361 sample pairs and filled 1,200 missing pairs with neutral
+output. Investigate packet pacing separately from signal strength before
+integrating live delivery. Motor RAM matched the pre-test snapshot after
+shutdown. That check cannot confirm the firmware’s runtime mode or which
+samples were felt. The tester could not confirm distinct vibration.
+The preview CLI itself still writes only to stdout.
+
+Twelve read-only checks on the same dongle outside playback measured a
+median of 5.94 ms for the UUID and 35.58 ms for the active slot. The pair
+took 41.94 ms at the median, longer than five 8 ms packet intervals.
+Replaying that fixed delay on the mock session clock for 45 seconds gave
+4,865 reports versus 5,625 without delay. The observed 4,861 reports are
+consistent with blocking checks dominating the timing loss.
+
+The current session verifies identity and slot on open. During playback it
+checks the open descriptor for hangups and handles failed writes. It verifies
+the UUID before cleanup and reads fresh motor settings. The 45-second mock
+test now sends all 5,625 reports with no status commands.
+
+A follow-up 28-second Diablo IV combat test used the physical dongle,
+Balanced grip separation and Responsive automatic gain. In-game vibration
+was disabled. The harness sent 3,501 reports with 14 dropped stereo pairs
+and no underruns. The renderer reported no dropped hops or resets. Gain
+ranged from −2.66 to +13 dB and ended at +1.61 dB. Both grips reached
+full scale, and 20,556 of 28,043 pairs exceeded 0.004 on either side.
+The tester felt vibration. Motor RAM matched the pre-test snapshot after
+shutdown. This short run did not test sustained pacing or Fusion.
+
 ### Reproduce the comparisons
 
 The first command runs standalone tests and stereo benchmarks. The second
@@ -198,7 +341,7 @@ Omit the `PYTHONPATH` prefix when using system packages.
 
 ```sh
 go -C xhaptics test -bench BenchmarkStereo -benchmem ./...
-PYTHONPATH=work/apex6-research/python-tools tools/check-xhaptics-stft --profiles --routing --packets \
+PYTHONPATH=work/apex6-research/python-tools tools/check-xhaptics-stft --auto-gain --profiles --routing --packets \
   'work/xhaptics-5.0.2.12/unpacked/{app}/xHaptics Engine.exe'
 ```
 
@@ -211,6 +354,12 @@ maximum normalized PCM error was **0.00000500**. The quantizer
 matched all 71 fixtures and the packet builder matched
 all 48 private frames byte-for-byte, stopping before HID I/O.
 [Signal tests](../xhaptics/stft_test.go) · [Packet fixtures](../tests/fixtures/apex6-encoder.json)
+
+The [automatic gain comparison](../xhaptics/autogain_test.go) covered 2,649
+hops across all three presets. It varied bass independently of broadband
+hits, filled and wrapped each history, and included silence and a sequence
+gap. Maximum absolute error was below 0.000002 dB at the stereo ramp
+endpoints and below 0.0000002 in normalized stereo PCM.
 
 The profile comparison feeds the same 84 synthetic hops through all five grip
 and three trigger presets, 672 preset–hop comparisons in total. Inputs cover
@@ -255,7 +404,8 @@ physical response remain unmeasured.
 
 ## Linux reimplementation design
 
-The following plan describes the proposed live path. The renderer runs offline.
+The live preview covers capture and grip rendering. The following plan
+describes integration with the desktop and controller session.
 
 Use **Go for the game-audio DSP worker and Python for profiles, supervision
 and the existing HID session**. Go's real and complex number types keep the
@@ -265,18 +415,16 @@ on session start or change. Return binary blocks containing the source
 sequence, timestamp, channel enables, trigger selector and motor samples.
 The Python owner paces reports independently. This gives the desktop and
 daemon their existing Python entry points with a single optional Go binary.
-Measure the mixer, live capture and voice inference as they come online.
+Measure the mixer, capture latency and voice inference as they come online.
 
-1. **Capture and analysis.** Select the game's PipeWire playback stream by
-   node identity, negotiate 48 kHz stereo float PCM, and copy timestamped
-   buffers into a bounded ring. Let a worker assemble 512-frame hops across
-   variable callback sizes. Keep locks, inference, HID access and logging off
-   the real-time callback. Reset overlap, HPSS history and carrier phase on a
-   source change or dropped audio. [PipeWire stream API](https://docs.pipewire.org/page_streams.html)
+1. **Capture timing.** For graph timestamps and explicit discontinuity
+   flags, replace the raw pipe with a native [PipeWire stream](https://docs.pipewire.org/page_streams.html).
+   Keep the bounded queue and 512-frame hop assembly. Keep locks, inference,
+   HID access and logging off the real-time callback.
 2. **Game-specific effects.** Trace the Fusion carrier bank and its handover
    using time-aligned game audio and native-rumble inputs. Feed the resulting
    motor blocks to the verified mixer, limiter and router. The default trigger
-   shaper, automatic gain and VAD also need dedicated fixtures.
+   shaper and VAD also need dedicated fixtures.
 3. **Motor delivery.** Pass timestamped 1 kHz samples from the DSP worker to a
    single session owner. Buffer the renderer's 10/11/11-frame blocks across
    hop boundaries. Three input hops span 32 motor samples, exactly four

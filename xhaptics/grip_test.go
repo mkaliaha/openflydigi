@@ -134,9 +134,14 @@ func BenchmarkStereoGrip(b *testing.B) {
 			}
 		}
 	}
-	for _, rate := range []string{"48kHz", "1kHzLimited"} {
+	for _, rate := range []string{"48kHz", "1kHzLimited", "1kHzLimitedAutoGain"} {
 		b.Run(rate, func(b *testing.B) {
-			g, err := NewStereoGrip(testGripProfile())
+			profile := testGripProfile()
+			if rate == "1kHzLimitedAutoGain" {
+				cfg := responsiveConfig()
+				profile.AutoGain = &cfg
+			}
+			g, err := NewStereoGrip(profile)
 			if err != nil {
 				b.Fatal(err)
 			}
@@ -145,7 +150,7 @@ func BenchmarkStereoGrip(b *testing.B) {
 			var seq uint64
 			run := func() {
 				input := &clips[seq%uint64(len(clips))]
-				if rate == "1kHzLimited" {
+				if rate != "48kHz" {
 					block := g.ProcessMotor(seq, input)
 					limiter.Apply(block.Samples[:block.Count])
 				} else {

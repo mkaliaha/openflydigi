@@ -28,8 +28,8 @@ profile module and its generators have a separate license from most backend code
   document wire formats and firmware gates. The [Apex 6 CLI guide](docs/apex6-cli.md)
   covers backup, recovery and slot numbering. Use `tests/fake_pad.py`,
   `flydigi/mock/` and `tests/fixtures/` for hardware-free development.
-- [xHaptics](docs/xhaptics-engine.md) describes the offline Go renderer in
-  `xhaptics/`. Live audio capture and controller delivery are separate work.
+- [xHaptics](docs/xhaptics-engine.md) describes the Go renderer in
+  `xhaptics/`, including optional PipeWire capture. Controller delivery is pending.
 
 ## Development and tests
 

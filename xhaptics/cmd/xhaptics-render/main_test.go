@@ -6,10 +6,14 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/json"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
+	"testing/iotest"
 
 	"github.com/mkaliaha/openflydigi/xhaptics"
 )
@@ -43,6 +47,25 @@ func TestPressurePreviewLoadsGameRuntime(t *testing.T) {
 			t.Errorf("pressure %d: gain %g, want %g", step.r, got.Grips.Left, step.gain)
 		}
 	}
+	p, err := loadPressurePreview(path, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.pressure = new(atomic.Uint32)
+	for _, step := range []struct {
+		pair []byte
+		want float32
+	}{
+		{[]byte{0, 0}, 1}, {[]byte{255, 0}, .4}, {[]byte{0, 255}, .4}, {[]byte{0, 0, 255}, 1},
+	} {
+		readPressure(iotest.OneByteReader(bytes.NewReader(step.pair)), p.pressure)
+		var frames [8]xhaptics.GripMotorFrame
+		frames[0] = xhaptics.GripMotorFrame{Left: 1, Right: -1}
+		shape(new(xhaptics.DefaultGripLimiter), p, true, frames[:], 0)
+		if math.Abs(float64(frames[0].Left-step.want)) > 1e-6 || frames[0].Right != -frames[0].Left {
+			t.Fatalf("pressure %v: %v", step.pair, frames[0])
+		}
+	}
 	for _, invalid := range []int{-1, 256} {
 		if _, err := loadPressurePreview(path, invalid, 0); err == nil {
 			t.Fatalf("accepted left pressure %d", invalid)
@@ -53,19 +76,29 @@ func TestPressurePreviewLoadsGameRuntime(t *testing.T) {
 	}
 }
 
-func TestRenderFiniteClip(t *testing.T) {
+func testProfile() xhaptics.GripProfile {
 	band := xhaptics.MapperBand{LowHz: 500, HighHz: 3000, CarrierHz: 80, ThresholdDb: -60, AttackMs: 1, ReleaseMs: 10}
-	grip, err := xhaptics.NewStereoGrip(xhaptics.GripProfile{
+	return xhaptics.GripProfile{
 		HPSS: xhaptics.HPSSConfig{
 			AnalysisHighHz: 6000, HarmonicWindowMs: 20, PercussiveSpanHz: 300, MaskPower: 1, MaskFloor: 1,
 			PeakClipRatioDb: 40, PeakClipHighHz: 6000, OccupancyBandCount: 2, OccupancyThreshold: 0.5,
 			OccupancyNarrowGain: 1, FluxHighHz: 6000, OnsetThreshold: 2, EnhanceDecayMs: 10,
 		},
 		Mapper: xhaptics.MapperConfig{Bands: []xhaptics.MapperBand{band, band, band}},
-	})
+	}
+}
+
+func testGrip(t *testing.T) *xhaptics.StereoGrip {
+	t.Helper()
+	grip, err := xhaptics.NewStereoGrip(testProfile())
 	if err != nil {
 		t.Fatal(err)
 	}
+	return grip
+}
+
+func TestRenderFiniteClip(t *testing.T) {
+	grip := testGrip(t)
 	for _, audioFrames := range []int{0, 1, 15, 16, 511, 512, 513, 1024, 1535, 1536} {
 		grip.Reset()
 		pcm := make([]byte, audioFrames*4)
@@ -78,7 +111,7 @@ func TestRenderFiniteClip(t *testing.T) {
 			binary.LittleEndian.PutUint16(pcm[4*i:], uint16(v))
 		}
 		var out bytes.Buffer
-		if err := render(grip, bytes.NewReader(pcm), &out, nil); err != nil {
+		if err := render(grip, bytes.NewReader(pcm), &out, nil, false); err != nil {
 			t.Fatal(err)
 		}
 		wantFrames := 0
@@ -103,8 +136,54 @@ func TestRenderFiniteClip(t *testing.T) {
 	}
 	for trailingBytes := 1; trailingBytes <= 3; trailingBytes++ {
 		grip.Reset()
-		if err := render(grip, bytes.NewReader(make([]byte, 2048+trailingBytes)), new(bytes.Buffer), nil); err == nil {
+		if err := render(grip, bytes.NewReader(make([]byte, 2048+trailingBytes)), new(bytes.Buffer), nil, false); err == nil {
 			t.Errorf("accepted %d trailing PCM bytes", trailingBytes)
 		}
+	}
+}
+
+func TestLoadAutoGain(t *testing.T) {
+	dir := t.TempDir()
+	profile, gain := filepath.Join(dir, "grip.json"), filepath.Join(dir, "gain.json")
+	data, err := json.Marshal(testProfile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(profile, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadGrip(profile, profile); err == nil {
+		t.Fatal("accepted grip preset as auto-gain")
+	}
+	const config = `{"historySeconds":3,"peakPercentile":95,"bandHighPercentile":95,"bandLowPercentile":5,
+ "confidenceStartDb":4,"confidenceEndDb":8,"confidenceSlope":1,"releaseMaxDbPerSec":3,
+ "attackDeadbandDb":1,"attackDiscountDb":1,"attackHoldSeconds":0.5,"releaseDeadbandDb":1,
+ "minCurrentPeakDb":-25,"maxCurrentPeakDb":-2,"silenceFreezeBelowDb":-120,
+ "targetLevelDb":-7,"autoGainBandLowHz":50,"autoGainBandHighHz":300}`
+	if err = os.WriteFile(gain, []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	grip, err := loadGrip(profile, gain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pcm := make([]byte, 3*hopBytes)
+	for i := range 2 {
+		binary.LittleEndian.PutUint32(pcm[hopBytes+i*4:], math.Float32bits(1))
+	}
+	var got, want bytes.Buffer
+	stats, err := live(grip, io.NopCloser(bytes.NewReader(pcm)), &got, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !stats.hasGain || stats.maxGain != 13 || math.Abs(float64(stats.minGain)+4.51) > .01 || stats.lastGain != stats.minGain {
+		t.Fatalf("gain stats %v", stats)
+	}
+	grip.Reset()
+	if err := render(grip, bytes.NewReader(pcm), &want, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	if got.Len() != 32*8 || !bytes.Equal(got.Bytes(), want.Bytes()[:32*8]) {
+		t.Fatal("live gain differs from offline")
 	}
 }

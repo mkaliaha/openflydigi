@@ -13,8 +13,8 @@ on and leaves audio metering off. The [CLI](#usbip-options) defaults both
 options to off. See the [Apex 5 commands](../README.md#apex-5-virtual-dualsense)
 or [Apex 6 and Pro commands](../README.md#apex-6-and-apex-6-pro-virtual-dualsense).
 
-The relay plays the game's DualSense output. The [offline xHaptics renderer](xhaptics-engine.md)
-takes a stereo recording and generates grip samples separately.
+The relay plays the game's DualSense output. The [xHaptics renderer](xhaptics-engine.md)
+generates grip samples separately from a stereo recording or a live game stream.
 
 ## Playback by model
 

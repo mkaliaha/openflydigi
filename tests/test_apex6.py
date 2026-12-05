@@ -325,6 +325,22 @@ class LifecycleTests(unittest.TestCase):
                              [bytes.fromhex("010200"), bytes.fromhex("011200")])
             self.assertIsNone(pad._grip_session)
 
+    def test_motor_rate_hops_preserve_stereo_and_clock(self):
+        with self.session() as session:
+            frames = [(i / 32, -i / 32) for i in range(32)]
+            for block in (frames[:10], frames[10:21], frames[21:]):
+                session.feed_motor(block)
+            for i in range(4):
+                self.clock.now = i * .008
+                self.assertTrue(session.tick())
+                self.assertEqual(self.pad.frames[-1][5:29], bytes(
+                    b for l, r in frames[i*8:i*8+8]
+                    for b in (128, gpa6.quantize(l), gpa6.quantize(r))))
+            self.assertEqual(session.underruns, 0)
+            with self.assertRaises(ValueError):
+                session.feed_motor([(float("nan"), 0)])
+        self.assertEqual(self.pad.runtime, self.original)
+
     def test_order_pacing_underrun_and_restore(self):
         with self.session() as session:
             session.feed(pcm([(10000, -5000)] * 768))

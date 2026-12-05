@@ -1,0 +1,249 @@
+// SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+// SPDX-License-Identifier: MIT
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"math"
+	"os"
+	"os/exec"
+	"time"
+
+	"github.com/mkaliaha/openflydigi/xhaptics"
+)
+
+type playback struct {
+	Serial uint64 `json:"object.serial"`
+	Class  string `json:"media.class"`
+	App    string `json:"application.name"`
+	Name   string `json:"node.name"`
+	Media  string `json:"media.name"`
+}
+
+func parseStreams(data []byte) ([]playback, error) {
+	var objects []struct {
+		Type string
+		Info struct{ Props json.RawMessage }
+	}
+	if err := json.Unmarshal(data, &objects); err != nil {
+		return nil, err
+	}
+	var streams []playback
+	for _, obj := range objects {
+		if obj.Type != "PipeWire:Interface:Node" {
+			continue
+		}
+		var p playback
+		if json.Unmarshal(obj.Info.Props, &p) == nil && p.Class == "Stream/Output/Audio" && p.Serial != 0 {
+			streams = append(streams, p)
+		}
+	}
+	return streams, nil
+}
+
+func streams(ctx context.Context) ([]playback, error) {
+	cmd := exec.CommandContext(ctx, "pw-dump")
+	cmd.Stderr = os.Stderr
+	data, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("list PipeWire streams: %w", err)
+	}
+	return parseStreams(data)
+}
+
+func listStreams(dst io.Writer) error {
+	nodes, err := streams(context.Background())
+	if err != nil {
+		return err
+	}
+	for _, p := range nodes {
+		if _, err := fmt.Fprintf(dst, "%d\t%q\t%q\t%q\n", p.Serial, p.App, p.Name, p.Media); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func recorder(ctx context.Context, serial uint64) (*exec.Cmd, error) {
+	nodes, err := streams(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var target playback
+	for _, p := range nodes {
+		if p.Serial == serial {
+			target = p
+			break
+		}
+	}
+	if target.Serial == 0 {
+		return nil, fmt.Errorf("no playback stream with serial %d, refresh -list", serial)
+	}
+	// Never fall back to the microphone or follow another node on disconnect.
+	cmd := exec.CommandContext(ctx, "pw-record", "--target", fmt.Sprint(serial),
+		"-P", `{ node.name = "openflydigi.xhaptics" node.dont-fallback = true node.dont-reconnect = true stream.capture.sink = true }`,
+		"--latency", "256", "--rate", "48000", "--channels", "2", "--channel-map", "FL,FR", "--format", "f32", "--raw", "-")
+	cmd.Stderr = os.Stderr
+	fmt.Fprintf(os.Stderr, "Capturing %q (serial %d)\n", target.App, serial)
+	return cmd, nil
+}
+
+func capture(ctx context.Context, serial uint64, duration time.Duration, grip *xhaptics.StereoGrip, preview *pressurePreview, dst io.Writer) error {
+	if duration > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, duration)
+		defer cancel()
+	}
+	cmd, err := recorder(ctx, serial)
+	if err != nil {
+		return err
+	}
+	pipe, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	stats, err := live(grip, pipe, dst, preview)
+	if err != nil {
+		cmd.Process.Kill()
+	}
+	waitErr := cmd.Wait()
+	fmt.Fprintln(os.Stderr, stats)
+	if err != nil {
+		return err
+	}
+	if ctx.Err() == nil {
+		if waitErr != nil {
+			return fmt.Errorf("pw-record: %w", waitErr)
+		}
+		return fmt.Errorf("playback stream ended")
+	}
+	if stats.hops == 0 {
+		return fmt.Errorf("no complete audio hops received")
+	}
+	return nil
+}
+
+const hopBytes = xhaptics.HopSize * 8
+
+type audioHop struct {
+	seq      uint64
+	received time.Time
+	raw      [hopBytes]byte
+}
+
+// Always drain the recorder. Evict stale work when DSP or stdout stalls.
+// Only this goroutine sends to q, so a failed send guarantees room after
+// either the consumer or the producer removes the oldest hop.
+func readHops(src io.Reader, q chan audioHop) error {
+	defer close(q)
+	for seq := uint64(0); ; seq++ {
+		h := audioHop{seq: seq}
+		if _, err := io.ReadFull(src, h.raw[:]); err != nil {
+			if err == io.EOF || err == io.ErrUnexpectedEOF {
+				return nil
+			}
+			return err
+		}
+		h.received = time.Now()
+		select {
+		case q <- h:
+		default:
+			select {
+			case <-q:
+			default:
+			}
+			q <- h
+		}
+	}
+}
+
+type liveStats struct {
+	hops, ticks, dropped, resets uint64
+	dsp, maxDSP, maxQueue        time.Duration
+	inputPeak                    float64
+	peak                         [2]float64
+	hasGain                      bool
+	minGain, maxGain, lastGain   float32
+}
+
+func (s liveStats) String() string {
+	summary := fmt.Sprintf("hops=%d ticks=%d dropped=%d resets=%d DSP mean=%s max=%s queue max=%s input peak=%.6g grip peaks=%.6g/%.6g",
+		s.hops, s.ticks, s.dropped, s.resets, s.dsp/time.Duration(max(1, s.hops)), s.maxDSP, s.maxQueue, s.inputPeak, s.peak[0], s.peak[1])
+	if s.hasGain {
+		summary += fmt.Sprintf(" auto-gain min=%+.2f max=%+.2f final=%+.2f dB", s.minGain, s.maxGain, s.lastGain)
+	}
+	return summary
+}
+
+func live(grip *xhaptics.StereoGrip, src io.ReadCloser, dst io.Writer, preview *pressurePreview) (liveStats, error) {
+	q := make(chan audioHop, 4)
+	done := make(chan error, 1)
+	go func() { done <- readHops(src, q) }()
+	stats, err := processHops(grip, q, dst, preview)
+	if err != nil {
+		src.Close()
+	}
+	readErr := <-done
+	if err != nil {
+		return stats, err
+	}
+	return stats, readErr
+}
+
+func processHops(grip *xhaptics.StereoGrip, q <-chan audioHop, dst io.Writer, preview *pressurePreview) (liveStats, error) {
+	var s liveStats
+	var limiter xhaptics.DefaultGripLimiter
+	var next uint64
+	var last time.Time
+	for h := range q {
+		start := time.Now()
+		s.maxQueue = max(s.maxQueue, start.Sub(h.received))
+		// Raw pipes have no graph clock. Treat long pauses as discontinuities
+		// even when the transport has delivered consecutive blocks.
+		if h.seq != next || (!last.IsZero() && h.received.Sub(last) > 100*time.Millisecond) {
+			s.dropped += h.seq - next
+			s.resets++
+			grip.Reset()
+			limiter.Reset()
+			if preview != nil {
+				preview.router.Reset()
+			}
+		}
+		next, last = h.seq+1, h.received
+		input := decodePCM(h.raw[:], true)
+		for side := range input {
+			for _, v := range input[side] {
+				s.inputPeak = max(s.inputPeak, math.Abs(v))
+			}
+		}
+		block := grip.ProcessMotor(h.seq, &input)
+		if db, ok := grip.AutoGainDB(); ok {
+			if !s.hasGain {
+				s.minGain, s.maxGain, s.hasGain = db, db, true
+			}
+			s.minGain, s.maxGain, s.lastGain = min(s.minGain, db), max(s.maxGain, db), db
+		}
+		frames := block.Samples[:block.Count]
+		shape(&limiter, preview, block.Valid, frames, s.ticks)
+		elapsed := time.Since(start)
+		s.dsp += elapsed
+		s.maxDSP = max(s.maxDSP, elapsed)
+		for _, f := range frames {
+			s.peak[0] = max(s.peak[0], math.Abs(float64(f.Left)))
+			s.peak[1] = max(s.peak[1], math.Abs(float64(f.Right)))
+		}
+		if err := writeFrames(dst, frames); err != nil {
+			return s, err
+		}
+		s.hops++
+		s.ticks += uint64(block.Count)
+	}
+	return s, nil
+}

@@ -23,10 +23,11 @@ type GripMotorBlock struct {
 	Samples   [(HopSize + audioFramesPerMotorFrame - 1) / audioFramesPerMotorFrame]GripMotorFrame
 }
 
-// GripProfile holds the two DSP objects in a stereo grip HPSS preset.
+// GripProfile combines a stereo grip HPSS preset with optional input normalization.
 type GripProfile struct {
-	HPSS   HPSSConfig
-	Mapper MapperConfig
+	HPSS     HPSSConfig
+	Mapper   MapperConfig
+	AutoGain *AutoGainConfig `json:"-"`
 }
 
 type gripChannel struct {
@@ -39,11 +40,19 @@ type gripChannel struct {
 // samples. Each side has its own spectral history, envelopes and oscillators.
 type StereoGrip struct {
 	channels   [2]gripChannel
+	gain       *autoGain
 	motorCarry int // audio frames already consumed in the current group of 48
 }
 
 func NewStereoGrip(profile GripProfile) (*StereoGrip, error) {
 	g := new(StereoGrip)
+	if profile.AutoGain != nil {
+		gain, err := newAutoGain(*profile.AutoGain)
+		if err != nil {
+			return nil, err
+		}
+		g.gain = gain
+	}
 	for i := range g.channels {
 		s, err := NewHPSS(profile.HPSS)
 		if err != nil {
@@ -58,9 +67,21 @@ func NewStereoGrip(profile GripProfile) (*StereoGrip, error) {
 	return g, nil
 }
 
+// AutoGainDB reports the last stereo ramp endpoint, or false when disabled
+// or before the first hop of the stream.
+func (g *StereoGrip) AutoGainDB() (float32, bool) {
+	if g.gain == nil || g.gain.count == 0 {
+		return 0, false
+	}
+	return g.gain.lastGain, true
+}
+
 // Reset restarts the stream even if the new source continues the sequence.
 func (g *StereoGrip) Reset() {
 	g.motorCarry = 0
+	if g.gain != nil {
+		g.gain.reset()
+	}
 	for _, ch := range g.channels {
 		ch.stft.Reset()
 		ch.separator.Reset()
@@ -68,7 +89,7 @@ func (g *StereoGrip) Reset() {
 	}
 }
 
-// Process fills one stereo hop. Sequence gaps restart all three stages.
+// Process fills one stereo hop. Sequence gaps restart the per-channel stages.
 func (g *StereoGrip) Process(seq uint64, input, output *[2]Hop) {
 	g.processCarriers(seq, input, output)
 }
@@ -93,6 +114,11 @@ func (g *StereoGrip) ProcessMotor(seq uint64, input *[2]Hop) GripMotorBlock {
 // processCarriers also advances the motor clock and returns the first index
 // due in this hop, even when the caller only consumes full-rate carriers.
 func (g *StereoGrip) processCarriers(seq uint64, input, output *[2]Hop) (int, bool) {
+	var normalized [2]Hop
+	if g.gain != nil {
+		g.gain.process(seq, input, &normalized)
+		input = &normalized
+	}
 	var bins Spectrum
 	var separated, unused Hop
 	continuous := true

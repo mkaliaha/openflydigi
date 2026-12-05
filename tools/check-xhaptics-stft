@@ -126,6 +126,60 @@ def check(engine):
                        cwd=module, env=dict(os.environ, XHAPTICS_STFT_REFERENCE=str(path)), check=True)
 
 
+GAIN_PARAMS = (
+    "historySeconds peakPercentile bandHighPercentile bandLowPercentile confidenceStartDb "
+    "confidenceEndDb confidenceSlope releaseMaxDbPerSec attackDeadbandDb attackDiscountDb "
+    "attackHoldSeconds releaseDeadbandDb minCurrentPeakDb maxCurrentPeakDb silenceFreezeBelowDb"
+).split()
+
+
+def check_auto_gain(engine):
+    profiles = engine.parent / "config/x-haptics/dsp_profiles/auto_gain"
+    module = Path(__file__).resolve().parents[1] / "xhaptics"
+    for name in ("responsive", "default", "stable"):
+        profile = profiles / f"{name}.json"
+        cfg = json.loads(profile.read_bytes())
+        ref = Reference(engine)
+        vm = ref.vm
+        state, params, result = 0x300000, 0x304000, 0x305000
+        vm.mem_map(state, 0x10000)
+        target = [cfg["targetLevelDb"], -30, 30]
+        vm.mem_write(params, struct.pack("<21f", *(cfg[k] for k in GAIN_PARAMS), *target, *target))
+        if not ref.call(0x1e5710, state, params, params + 60, params + 72) & 255:
+            raise RuntimeError("reference auto-gain initialization failed")
+        rng = random.Random(730)
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Path(tmp) / "gain.bin"
+            with fixture.open("wb") as f:
+                # Fill and wrap history. Vary bass independently of the high-frequency
+                # transient, then interrupt recovery with another hit and silence.
+                window = math.ceil(cfg["historySeconds"] * 48000 / HOP)
+                for i in range(window + 320):
+                    seq = i + 1 + (i >= window + 40)
+                    level = 0.85 if i in (5, window + 60) else 0.015
+                    bass = 0.03 * (1 + (i // 13) % 2)
+                    if i < 2 or 65 <= i < 73 or window + 70 <= i < window + 80:
+                        level = bass = 0
+                    channels = []
+                    for scale in (1, 0.55):
+                        samples = [scale * (level * rng.uniform(-1, 1) + bass * math.sin(j * math.pi / 128))
+                                   for j in range(HOP)]
+                        channels.append(HOP_FORMAT.pack(*samples))
+                    stereo = b"".join(channels)
+                    vm.mem_write(ref.pcm + 16, stereo)
+                    mono = [(a + b) / 2 for a, b in zip(*(HOP_FORMAT.unpack(ch) for ch in channels))]
+                    ref.analyze(seq, mono)
+                    ref.call(0x1e5a90, state, result, ref.pcm, ref.spectrum)
+                    f.write(struct.pack("<Q", seq))
+                    f.write(stereo)
+                    f.write(vm.mem_read(result + 0x1818, 20))  # peak, percentile, tracked peak, spread, confidence
+                    f.write(vm.mem_read(result + 0x1858, 8))   # stereo ramp endpoints
+                    f.write(vm.mem_read(result + 16, len(stereo)))
+            subprocess.run(["go", "test", "-count=1", "-v", "-run", "^TestFlydigiAutoGainReference$"],
+                           cwd=module, env=dict(os.environ, XHAPTICS_GAIN_REFERENCE=str(fixture),
+                                                XHAPTICS_GAIN_PROFILE=str(profile)), check=True)
+
+
 HPSS_PARAMS = (
     "analysisLowHz analysisHighHz harmonicWindowMs harmonicPercentile harmonicToleranceHz "
     "percussiveSpanHz maskPower maskFloor peakClipRatioDb peakClipLowHz peakClipHighHz "
@@ -440,11 +494,14 @@ def check_packets(engine):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("engine", type=Path)
+    parser.add_argument("--auto-gain", action="store_true", help="compare peak tracking and stereo ramps for all gain presets")
     parser.add_argument("--profiles", action="store_true", help="compare separation, carriers and 1 kHz grip samples for every HPSS preset")
     parser.add_argument("--routing", action="store_true", help="compare grip mixing, pressure, activity and motor routing")
     parser.add_argument("--packets", action="store_true", help="also compare the tracked quantizer and HID packet fixtures")
     args = parser.parse_args()
     check(args.engine)
+    if args.auto_gain:
+        check_auto_gain(args.engine)
     if args.profiles:
         check_profiles(args.engine)
     if args.routing:
