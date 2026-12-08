@@ -28,8 +28,8 @@ generates grip samples separately from a stereo recording or a live game stream.
 | Virtual battery | Polls every 30 seconds with motion enabled, mapping physical levels 0–5 to 0–10. | Reports a fixed full charge. | Reports a fixed full charge. |
 | Reconnect | Reapplies the last translated trigger command for each side. | Clears queued audio, trigger effects and rumble. Waits for new game output. | Same as Apex 6. |
 
-The legacy relay also accepts Vader 5 Pro. Its [capability check](../flydigi/relay.py)
-skips force-trigger output. That model lacks hardware verification here.
+**Vader 5 Pro is unsupported.** The [relay](../flydigi/relay.py) refuses
+this model. Its receiver can still be used for [configuration](../PROGRESS.md#vader-5-boundaries).
 
 All three Apex models map SELECT to touchpad click and SELECT+START to Create. They relay
 physical sticks, buttons and trigger travel. Digital L2/R2 follow the

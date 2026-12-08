@@ -7,7 +7,7 @@ Space Station 4.2.0.9. See [project status](../PROGRESS.md) for tested features.
 | Device | OpenFlydigi support |
 |---|---|
 | Apex 5 (`k5`) | Legacy configuration and adaptive triggers, tested on hardware |
-| Vader 5 Pro (`f5`) | Experimental legacy support based on the shared protocol and SDK. Hardware verification is outstanding on this branch. |
+| Vader 5 Pro (`f5`) | Experimental. A contributor verified receiver detection and reads. [Write and restore limits](../PROGRESS.md#vader-5-boundaries). |
 | Apex 6 family (`k6`) | [GPA6](findings-apex6.md), including runtime motor capabilities, screen and lighting. The older SDK table omits features of retail controllers. |
 | [CD2](#the-cd2-charging-dock) | Separate dock protocol for identity, settings and frame-based lighting |
 
@@ -109,9 +109,9 @@ gates nothing and implies nothing about how gyro is driven.
 Capability consequences:
 
   * **Space Station gates its PS5 mode on force triggers** —
-    `if (controller.IsSupportForceTrigger && EnablePs5)`. This project deliberately differs:
-    `PadLink` accepts both supported models and uses `has_triggers` to skip only adaptive-effect
-    translation on f5. Input, ordinary grip rumble, haptic audio, and motion still relay.
+    `if (controller.IsSupportForceTrigger && EnablePs5)`. OpenFlydigi's
+    [legacy relay](../flydigi/relay.py) refuses Vader 5 Pro entirely.
+    Its trigger motors do not provide adaptive resistance.
   * **Reference behavior:** `IsSupportTriggerVibration` changes the vendor `SetVibration` command,
     sending `VibrationType.Both` rather than `VibrationType.Grip`. This would address a Vader 5's
     trigger motors as well as its grips. The current `effects.rumble` implementation sends only the
@@ -177,8 +177,9 @@ emit the extra trigger levels.
 ### Discovery and write guards
 
 `flydigi/device.py` matches Flydigi's vendor ID and the product-family
-nibble. For pads, it validates GPA6 report layouts on product IDs `2502`
-and `2401`. Other pads must have the legacy `06 a0 ff` descriptor prefix.
+nibble. Product ID `2401` is shared. A HID name containing Vader and a
+matching unnumbered 32-byte descriptor select the legacy receiver path.
+Other `2401` devices and `2502` must pass GPA6 layout validation. Other pads must have the legacy `06 a0 ff` descriptor prefix.
 Discovery can identify devices even when no writer supports them.
 
 `flydigi/identity.py` maps SKUs to codes and names through `DEVICE_TYPES`,
@@ -198,8 +199,9 @@ uses the Apex 5 list for `set` help and the `show` loop.
 
 `udev/72-flydigi-apex5.rules` covers hidraw access for Apex 5 (`37d7:2501`),
 Apex 6 (`37d7:2502`) and CD2 (`37d7:6001`), plus the screen bootloader
-(`ffaa:5555`), `/dev/uhid` and DualSense input nodes. It has no specific
-Vader rule or `37d7:2401` rule. Check access on the actual host.
+(`ffaa:5555`), `/dev/uhid` and DualSense input nodes. For the Vader 5 Pro
+receiver it grants access to interface 01 of `37d7:2401`. Access on a
+restricted host still needs verification.
 `setup.checks()` reports missing rules even when individual nodes are accessible.
 
 **SDK mode switch (27).** NewXInput uses `[4]=3, [5]=mode, [6]=Crc(3, 3+3)`.

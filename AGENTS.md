@@ -29,7 +29,7 @@ profile module and its generators have a separate license from most backend code
   covers backup, recovery and slot numbering. Use `tests/fake_pad.py`,
   `flydigi/mock/` and `tests/fixtures/` for hardware-free development.
 - [xHaptics](docs/xhaptics-engine.md) describes the Go renderer in
-  `xhaptics/`, including optional PipeWire capture. Controller delivery is pending.
+  `xhaptics/`, including optional PipeWire capture. The opt-in Fusion sender has mock coverage. Physical playback remains unverified.
 
 ## Development and tests
 

@@ -697,7 +697,7 @@ is larger than the 840-byte profile, so a packed pair has an unambiguous
 boundary. Byte 2 is unreliable for sizing. The reference parser allocates
 84 ten-byte units while NewXInput transfers 42 twenty-byte packets.
 
-**Hardware status: unverified.** The v3.2 store has not been sent to a Vader 5. Unlike the other f5
+**Writes remain unverified.** A Vader 5 restore stalled during macro transfer. Unlike the other f5
 paths, it uses new command bytes rather than only a shared v3.1 route measured on the Apex 5. The
 Macros page displays this warning for a v3.2 profile.
 

@@ -28,7 +28,7 @@ channels through its linear grip motors.
 | [Flydigi Apex 5](#inspect-an-apex-5) | Hardware-tested | Profiles, lighting, vibration, adaptive triggers, [game integration](#apex-5-per-game-routes) and [DualSense emulation](#apex-5-virtual-dualsense). [Screen uploads](#apex-5-display) require a USB cable. |
 | [Flydigi Apex 6 Pro](#experimental-apex-6--apex-6-pro) | Experimental, tested over USB and receiver | Profile editing, macros, response curves, gyro, lighting, vibration, wired screen uploads and [USB DualSense emulation](#apex-6-and-apex-6-pro-virtual-dualsense). Some settings and motor behavior still need testing. |
 | [Flydigi Apex 6](#experimental-apex-6--apex-6-pro) | Experimental | Shares the Pro's configuration tools. Grip playback on the base model still needs hardware testing. |
-| Flydigi Vader 5 Pro | Experimental on the 2.4 GHz receiver (`37d7:2401`) | Profiles, remapping, sticks, gyro, vibration, lighting, settings and macros. A contributor verified reads on one receiver. Writes still need hardware testing. |
+| [Flydigi Vader 5 Pro](#vader-5-pro) | Experimental on the 2.4 GHz receiver (`37d7:2401`) | Profiles, remapping, sticks, gyro, vibration, lighting, settings and macros. A contributor verified reads on one receiver. Writes still need hardware testing. |
 | [Flydigi CD2 charging dock](#cd2-charging-dock) | Hardware-tested | Configure dock settings and eight lighting effects, or sample images and GIFs onto 162 LEDs. Nickname writes are unverified. |
 
 Other Flydigi devices may appear in the device list. Standard configuration
@@ -63,7 +63,7 @@ devices, [select one by its UID or nickname](#select-a-device).
 - **Command line** — [Read settings and back up a profile](#common-workflows)
   before editing. On Apex 6 models, applied changes can persist without saving.
 - **Automatic game detection** — [Fetch the game data](#fetch-game-data)
-  and [set up the background service](#setup) for Apex 5 adaptive triggers.
+  and [set up the background service](#optional-apex-5-game-detection) for Apex 5 adaptive triggers.
 
 ## Requirements
 
@@ -112,7 +112,7 @@ Disable Steam Input for games that should use the virtual DualSense directly.
 
 The current desktop runs from a checkout, either on the host or inside Distrobox.
 
-## Setup
+## Optional Apex 5 game detection
 
 After the [quick start](#quick-start), run these commands from the repository
 root to enable automatic game detection for Apex 5. Before you start,
@@ -250,7 +250,7 @@ The settings and profile formats depend on the model.
 | Workflow | Apex 5 | Apex 6 / Apex 6 Pro |
 |---|---|---|
 | Read settings | `tools/flydigi-settings --device uid:YOUR_UID show` | `tools/flydigi-apex6 --device uid:YOUR_UUID settings` |
-| Back up a profile | `tools/flydigi-mapping --device uid:YOUR_UID backup 0 profile0.bin` reads slot 0 | Controller → Apex 6 profile library → Back up active slot, or `tools/flydigi-apex6 --device uid:YOUR_UUID backup profile.json` |
+| Back up a profile | `tools/flydigi-mapping --device uid:YOUR_UID backup 0 profile0.bin` activates and reads slot 0. Save pending edits first. | Controller → Apex 6 profile library → Back up active slot, or `tools/flydigi-apex6 --device uid:YOUR_UUID backup profile.json` |
 | Try a profile change | Apply changes in working memory. Save to keep the edit after a slot switch or power loss. | An applied mapping survived both a slot switch and a restart on Pro firmware 9.0.6.8. To undo a trial, reapply the original values or restore the saved profile package to its original slot. |
 | Display upload | Screen page or `tools/flydigi-screen`, over USB | Screen page over USB, or `tools/flydigi-screen` with `--experimental-apex6` |
 
@@ -272,10 +272,25 @@ Use `flydigi-devices show` to inspect identity without switching slots.
 
 ### Back up and edit an Apex 5 profile
 
-Back up a profile before writing it:
+**Save any pending edits first.** Reading a slot activates it and can replay its
+trigger effects. With multiple controllers, use the [device selector](#select-a-device)
+on every command. This example backs up the first slot on an Apex 5.
 
 ~~~bash
 tools/flydigi-mapping backup 0 profile0.bin
+~~~
+
+To undo an edit, restore the saved file to the same controller and slot.
+This command writes to flash.
+
+~~~bash
+tools/flydigi-mapping restore 0 profile0.bin --save
+~~~
+
+Each of these examples changes the profile and saves it immediately. Choose
+the operation you need.
+
+~~~bash
 tools/flydigi-mapping set 0 m1 a --save
 tools/flydigi-mapping macro-record 0 m1 --seconds 8 --save
 tools/flydigi-mapping gyro 0 right --key m1 --sensitivity 60 --save
@@ -545,6 +560,12 @@ gyro, vibration, triggers, lighting, display, game routes, DualSense mode, dock
 configuration, and system setup. Pages that require adaptive triggers or a
 display are hidden on models without that capability.
 
+### Vader 5 Pro
+
+Use the desktop's packed profile backup to include the v3.2 macro store.
+The CLI saves only the 840-byte profile. [Check receiver support](PROGRESS.md#vader-5-boundaries)
+before making changes. Writes remain unverified.
+
 The Vader 5 Pro has trigger motors instead of force triggers and has no display.
 OpenFlydigi does not offer a trigger-motor editor or DualSense relay for this model.
 [@zetlaska’s receiver measurements](https://github.com/mkaliaha/openflydigi/pull/3)
@@ -677,7 +698,9 @@ or a [live PipeWire game stream](docs/xhaptics-engine.md#preview-a-live-game)
 into 1 kHz samples for the left and right grips. You can preview how holding
 either trigger reduces grip intensity. The mixer and output routing matched
 xHaptics 5.0.2.12 across 3,053 motor ticks, including changes in pressure and
-controller activity. The preview writes samples to stdout. Controller playback is pending.
+controller activity. The preview writes samples to stdout. The separate
+[experimental Fusion player](docs/xhaptics-engine.md#play-live-fusion)
+streams to linear grips. Only the mock controller has exercised the full path.
 
 ### Apex 6 screen uploads
 

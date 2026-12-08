@@ -9,12 +9,16 @@ physical results from simulated coverage and lists the remaining work.
 
 ## Status labels
 
+Read maturity and test coverage separately. Experimental and partial describe
+the scope of support. Hardware, game and simulated results describe the evidence
+for an individual operation. A successful read does not validate writes.
+
 | Label | Meaning |
 |---|---|
 | Hardware-validated | Exercised on the named physical device |
 | Game-validated | Exercised in a real game through the complete route |
 | Simulated | Covered by mocks or protocol tests, without the target hardware |
-| Experimental | Implemented from protocol evidence but not tested on the target hardware |
+| Experimental | Support is still evolving. Check the specific model, firmware, transport and operation for test results. |
 | Partial | Some required user-facing or end-to-end path is missing |
 | Unsupported | Intentionally unavailable or refused |
 
@@ -117,8 +121,9 @@ the audio. A separate comparison of 306 synthetic HPSS/Fusion block pairs
 and 3,053 routed ticks matched every mixed sample, output amplitude and
 channel enable. The renderer can preview either trigger held at a fixed
 pressure. The [live preview](docs/xhaptics-engine.md#preview-a-live-game)
-captures one PipeWire playback stream. Fusion waveform generation, source handover and
-controller delivery are pending. [Renderer and comparison commands](docs/xhaptics-engine.md#render-a-recording)
+captures one PipeWire playback stream. The renderer supports Fusion synthesis and
+source handover. [Live Fusion playback](docs/xhaptics-engine.md#play-live-fusion)
+has passed mock tests. Physical playback and recovery still need verification. [Renderer and comparison commands](docs/xhaptics-engine.md#render-a-recording)
 
 ## Feature status
 
@@ -179,7 +184,7 @@ playback on the base model remains unverified. [Game results by model](docs/find
 | Area | Limitation | Current behavior or mitigation |
 |---|---|---|
 | Fresh clone | Game data is not tracked | Run `tools/fetch-configs` before the daemon, auto policy, Steam wrapper, Forza route, or a populated Games page. |
-| Device selector | The registry selector is not universal | Multi-device runtime tools listed in README support it. Apex-specific `flydigi-haptics` and `flydigi-run` currently open the first controller-family node and only then apply an Apex capability gate. A Vader sorting first can therefore block a later Apex. `flydigi_cmd.py` accepts only a raw path; probes vary. |
+| Device selector | The registry selector is not universal | Multi-device runtime tools in the [selector guide](README.md#select-a-device) support it. Apex-specific `flydigi-haptics` and `flydigi-run` currently open the first controller-family node and only then apply an Apex capability gate. A Vader sorting first can therefore block a later Apex. `flydigi_cmd.py` accepts only a raw path; probes vary. |
 | Vader 5 | Receiver writes need testing | A single-slot restore previously stalled during macro transfer. Retest on hardware before relying on it. |
 | Vader DualSense | The relay excludes Vader 5 Pro | Do not publish the Apex `37d7:2501` ignore option as a confirmed Vader value. |
 | Vader macros | Commands and layout are transcribed but unverified | The app displays an experimental warning on v3.2 profiles. |
@@ -218,7 +223,7 @@ license metadata when the REUSE tool is available.
 |---|---|---|
 | P0 | Complete CLI v3.2 backup/restore | `flydigi-mapping backup` uses packed profile + macro-store data and remains compatible with legacy raw files |
 | P0 | Resolve selector gaps in Apex-specific tools | `flydigi-haptics` and `flydigi-run` find the first compatible Apex rather than failing when a Vader sorts first; probes either select explicitly or document their exact gate |
-| P1 | Extend experimental Apex 6 support | Complete the remaining configuration codecs, validate the ordinary Apex 6 on hardware, and verify the Fusion waveform and handover from native rumble before connecting the Go output to paced reports. |
+| P1 | Extend experimental Apex 6 support | Complete the remaining configuration codecs, validate the ordinary Apex 6 on hardware, and verify paced Fusion playback, handover from native rumble and cleanup on a physical Pro. |
 | P1 | Validate Vader 5 on hardware | Identity, permissions, profile/settings I/O, macros, factory restore, lighting, motion, rumble, and reconnect paths have recorded results |
 | P1 | Generalize and validate Vader DualSense mode | Real evdev discovery, model-specific ignore ID, udev access, input, gyro, rumble, and haptic audio pass end to end |
 | P1 | Add the Vader trigger-motor page | Editor matches the stored block and has hardware verification, including live-rumble interaction |
