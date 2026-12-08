@@ -131,7 +131,10 @@ either trigger reduces grip intensity. The mixer and output routing matched
 xHaptics 5.0.2.12 across 3,053 motor ticks, including changes in pressure and
 controller activity. The preview writes samples to stdout. The separate
 [experimental Fusion player](../development/xhaptics.md#play-live-fusion)
-streams to linear grips. Only the mock controller has exercised the full path.
+streams to linear grips. On the Apex 6 Pro, the
+[Fusion pulse test](../research/xhaptics.md#apex-6-pro-fusion-playback)
+worked with silent audio and ordinary rumble returned after playback.
+Mixing live game audio and rumble still needs testing.
 
 ## Apex 6 screen uploads
 

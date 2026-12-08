@@ -455,7 +455,9 @@ Pinned native-code fixtures cover motor setup, stop and matching cleanup.
 The relay tests exercise USB output reports, trigger routing and release,
 grip mixing, reconnect and shutdown with fake controllers. Base-model playback
 and the feel of other trigger effects remain unverified. The separate [xHaptics renderer](xhaptics.md) synthesizes grip waveforms
-from recordings or live game audio. Integrated Fusion playback has mock coverage only.
+from recordings or live game audio. The Apex 6 Pro passed the
+[Fusion pulse test](../research/xhaptics.md#apex-6-pro-fusion-playback)
+with silent audio and live rumble.
 [Lifecycle fixtures](../../tests/fixtures/apex6-lifecycle.json) · [Relay tests](../../tests/test_ds5_apex6.py)
 
 [Earlier mode-4 trigger experiments on the Pro](../research/apex6.md#earlier-mode-4-trigger-experiments-on-the-pro)

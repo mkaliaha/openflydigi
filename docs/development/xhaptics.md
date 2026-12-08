@@ -181,8 +181,9 @@ the mixed block, including the Fusion activity flag.
 In a hardware-free replay of the two [HID captures](../research/xhaptics.md#apex-6-pro-rumble-reporting),
 both sets of five reported pulses yielded five separate stereo bursts over
 silence with no dropped hops or resets. This verifies the reader and renderer
-with recorded input. Playback of the synthesized bursts on a pad remains
-untested.
+with recorded input. The separate
+[Fusion pulse test](../research/xhaptics.md#apex-6-pro-fusion-playback)
+used live requests on an Apex 6 Pro.
 
 ## Play live Fusion
 
@@ -225,7 +226,9 @@ mock Apex 6 produced five distinct bursts each, with neutral trigger bytes.
 One run used paced silence and the other a simulated PipeWire recorder.
 A recorder that drifted behind the audio clock caused five underruns in
 four seconds. Both runs at the intended rate completed without underruns,
-drops or resyncs. Physical Fusion playback still needs verification.
+drops or resyncs. On a physical Apex 6 Pro, three live rumble requests
+produced three distinct bursts on both grips with silent audio. Ordinary
+rumble resumed after both normal exit and Ctrl+C. [Measurements and limits](../research/xhaptics.md#apex-6-pro-fusion-playback)
 
 On a clean renderer exit Python finishes complete packets from a primed
 queue. It discards incomplete tails. Worker errors interrupt playback.
@@ -291,11 +294,12 @@ Measure the mixer, capture latency and voice inference as they come online.
    flags, replace the raw pipe with a native [PipeWire stream](https://docs.pipewire.org/page_streams.html).
    Keep the bounded queue and 512-frame hop assembly. Keep locks, inference,
    HID access and logging off the real-time callback.
-2. **Game-specific effects.** Repeat the [pulse test](../research/xhaptics.md#apex-6-pro-rumble-reporting) with [live Fusion playback](#play-live-fusion)
-   on the grips. The default trigger shaper, trigger Fusion mix
-   and VAD also need dedicated fixtures.
-3. **Motor delivery.** Measure the [Fusion sender](#play-live-fusion) on
-   hardware, including underrun recovery and cleanup. Keep the existing
+2. **Game-specific effects.** Test [live Fusion playback](#play-live-fusion)
+   with simultaneous game audio and native rumble over a repeatable sequence.
+   The default trigger shaper, trigger Fusion mix and VAD also need
+   dedicated fixtures.
+3. **Motor delivery.** Measure sustained pacing on hardware and verify
+   recovery after underruns. Keep the existing
    rotary output policy on applicable pads and arbitrate with an active
    DualSense relay before acquiring the pad from the desktop.
 4. **Profiles and rollout.** Resolve the selected game's style and revision

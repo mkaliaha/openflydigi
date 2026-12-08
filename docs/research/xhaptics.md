@@ -159,7 +159,47 @@ On this pad, reporting alone preserved ordinary rumble. Silent grip
 streaming suppressed perceptible rumble while the reader could still
 receive the requests. This lets Linux leave the game's output path intact,
 read the levels for Fusion and drive the grips through the waveform stream.
-The test did not play synthesized Fusion or exercise a game.
+These silent-stream checks isolated rumble reporting. The following test
+also played the synthesized output.
+
+### Apex 6 Pro Fusion playback
+
+On December 8, 2026, an Apex 6 Pro running firmware 9.0.8.6 passed a
+[physical Fusion pulse test](../development/xhaptics.md#play-live-fusion).
+SDL3 sent 260 ms requests through the Linux evdev gamepad, with low/high
+levels of 25,000/15,000. The operator felt one ordinary pulse before
+streaming, three Fusion pulses during playback and one ordinary pulse
+after normal exit. Ordinary rumble felt stronger.
+
+The five-second run used silent audio, balanced HPSS, texture-high Fusion,
+responsive auto gain and the default routing profile from 5.0.2.12.
+With zero audio input, the three bursts on each grip came from the live
+rumble requests. Peak absolute samples were 0.470 left and 0.374 right.
+The sender wrote 624 packets with no drops, underruns or resyncs. Host
+write completions averaged 8.003 ms apart, with a maximum gap of 9.99 ms.
+These intervals measure host pacing, not actuator latency.
+
+A second run tested Ctrl+C during active output. After one 260 ms Fusion
+pulse, the harness requested a 600 ms pulse. About 250 ms into that pulse
+it sent Ctrl+C to the playback terminal and immediately stopped the SDL
+request. The last packet carried signal on both grips 3.24 ms before Ctrl+C.
+The operator felt a slightly shorter second pulse. Because the harness also
+stopped the request, pulse length alone cannot establish cleanup timing.
+
+The sender wrote 192 packets without drops, underruns or resyncs. The pad
+acknowledged reporting off. The playback process group exited cleanly in
+128 ms and the harness reacquired the device claim. The ordinary pulse
+after Ctrl+C felt similar to the baseline pulse and produced no rumble
+reports on a separate hidraw reader.
+
+The active slot and exported mapping, lighting and motor blocks matched
+before and after each run. These checks do not establish exact motor-mode
+restoration or sustained playback with simultaneous game audio and rumble.
+
+A separate ordinary rumble check with Fusion off used 260 ms pulses at
+25,000/0, 0/25,000 and 25,000/25,000. The operator described the left grip
+as lower in pitch and stronger and the right as higher in pitch and weaker.
+Both grips responded. Frequency and mechanical amplitude were not measured.
 
 ### Trigger pressure and grip activity
 

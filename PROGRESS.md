@@ -125,7 +125,10 @@ channel enable. The renderer can preview either trigger held at a fixed
 pressure. The [live preview](docs/development/xhaptics.md#preview-a-live-game)
 captures one PipeWire playback stream. The renderer supports Fusion synthesis and
 source handover. [Live Fusion playback](docs/development/xhaptics.md#play-live-fusion)
-has passed mock tests. Physical playback and recovery still need verification. [Renderer and comparison commands](docs/development/xhaptics.md#render-a-recording)
+passed the [Apex 6 Pro pulse test](docs/research/xhaptics.md#apex-6-pro-fusion-playback)
+with live rumble and silent audio. Ordinary rumble returned after both
+normal exit and Ctrl+C. Live game mixing remains unverified.
+[Renderer and comparison commands](docs/development/xhaptics.md#render-a-recording)
 
 ## Feature status
 
@@ -225,7 +228,7 @@ license metadata when the REUSE tool is available.
 |---|---|---|
 | P0 | Complete CLI v3.2 backup/restore | `flydigi-mapping backup` uses packed profile + macro-store data and remains compatible with legacy raw files |
 | P0 | Resolve selector gaps in Apex-specific tools | `flydigi-haptics` and `flydigi-run` find the first compatible Apex rather than failing when a Vader sorts first; probes either select explicitly or document their exact gate |
-| P1 | Extend experimental Apex 6 support | Complete the remaining configuration codecs, validate the ordinary Apex 6 on hardware, and verify paced Fusion playback, handover from native rumble and cleanup on a physical Pro. |
+| P1 | Extend experimental Apex 6 support | Complete the remaining configuration codecs, validate the ordinary Apex 6 on hardware, and verify sustained Fusion pacing, handover with live game audio and rumble, and underrun recovery on a physical Pro. |
 | P1 | Validate Vader 5 on hardware | Identity, permissions, profile/settings I/O, macros, factory restore, lighting, motion, rumble, and reconnect paths have recorded results |
 | P1 | Generalize and validate Vader DualSense mode | Real evdev discovery, model-specific ignore ID, udev access, input, gyro, rumble, and haptic audio pass end to end |
 | P1 | Add the Vader trigger-motor page | Editor matches the stored block and has hardware verification, including live-rumble interaction |

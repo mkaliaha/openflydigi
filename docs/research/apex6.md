@@ -92,8 +92,9 @@ The USB/IP relay filters and resamples the game's dedicated DualSense
 haptic channels. The [xHaptics renderer](../development/xhaptics.md)
 synthesizes grip samples from a stereo recording or a live PipeWire game
 stream. The opt-in [`fusion-play` command](../development/xhaptics.md#play-live-fusion)
-sends mixed samples to linear grips. The integrated sender has passed mock
-tests. Physical Fusion playback and recovery remain unverified.
+sends mixed samples to linear grips. The [Apex 6 Pro pulse test](xhaptics.md#apex-6-pro-fusion-playback)
+confirmed playback with silent audio and ordinary rumble after both normal
+exit and Ctrl+C. Live game mixing remains unverified.
 
 ## Offline verification
 
