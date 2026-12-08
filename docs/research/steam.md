@@ -81,8 +81,8 @@ The [Controller page](../../gui/qml/pages/ControllerPage.qml) changes a
 device setting. Command 16 reads it and command 17 writes it. Takeover
 lets SDL acquire the controller. The name Steam displays also depends on
 the [assigned identity](#identity-assignment-and-steam-recognition).
-Space Station warns that a third-party application can take control
-of mappings and override Space Station settings while takeover is active.
+Space Station warns that applications such as Steam and reWASD can take
+control of mappings and override Space Station settings while takeover is active.
 
 ### Commands 16 and 17
 

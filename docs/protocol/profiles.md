@@ -18,7 +18,7 @@ stored trigger effects on capable pads. Backend callers can use
 | Interface | v3.1 backup | v3.2 backup |
 |---|---|---|
 | CLI `backup` and `restore` | 840-byte profile | 840-byte profile only. Restore leaves the existing macro store in place. |
-| Desktop `mapping.pack_config` | 840-byte profile | 2,460 bytes including the 1,620-byte macro store. The app also accepts bare profiles. |
+| Desktop `mapping.pack_config` | 840-byte profile | 2,460 bytes including the 1,620-byte macro store. Applying a bare v3.2 profile writes an empty macro store. |
 
 Use `tools/flydigi-mapping --help` for command syntax. The global
 `--profiles N` defaults to four. Commands cover inspection (`list`, `show`),
@@ -174,7 +174,12 @@ with `round(start + (end - start) × coordinate / 127)`. Join the four nodes
 with straight segments. Sample at nine evenly spaced positions from 0 to 100,
 round each result, clamp to −50…100 and add 50 to obtain the stored byte.
 
-Everything is in 0..100 percent, including `center` and `edge`; `p1`/`p2` are stored as 0..127.
+To locate the calculation in that build, look for `Ke` (node order),
+`Xe` (interior coordinates) and `qe` (linear interpolation). The constants
+are `Pe` = 127, `Ie` = 100, `ze` = 50, `V` = 9 and `ce` = −50.
+
+The axes run from 0 to 100 percent. The signed `center` and `edge` values
+use percentage points. The stored `p1` and `p2` coordinates run from 0 to 127.
 The vertical mapping reduces to a plain `×100/127` whenever the start node sits at y=0 and the end node at
 y=100, which is every curve this project writes because the negative half of `center`/`edge` is
 refused. Its x never does: an interior point is always placed at `start.x + span × p.x/127`, the
@@ -183,7 +188,7 @@ dead zone passes the first breakpoint — a `center` of 60 puts the start node a
 at x=49.6, the segment between them runs backwards, and the curve comes out at *full* output exactly
 where it should be silent.
 
-The sampler behind `sample` is not a plain lerp either. `ct(x, nodes, p1)` takes the remapped `p1`
+The sampler `ct(x, nodes, p1)` also handles boundary cases. It takes the remapped `p1`
 as its third argument: it returns the end node's y for any x past the last node, treats an equal-x
 pair as a step rather than lerping across a zero span, and skips the first segment when `p1.y` is 0.
 `mapping._along` reimplements the step and the extrapolation, and `stick_nodes` drops both interior

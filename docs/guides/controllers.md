@@ -14,14 +14,21 @@ The settings and profile formats depend on the model.
 | Try a profile change | Apply changes in working memory. Save to keep the edit after a slot switch or power loss. | An applied mapping survived both a slot switch and a restart on Pro firmware 9.0.6.8. To undo a trial, reapply the original values or restore the saved profile package to its original slot. |
 | Display upload | Screen page or `tools/flydigi-screen`, over USB | Screen page over USB, or `tools/flydigi-screen` with `--experimental-apex6` |
 
-The [Apex 6 guide](apex6.md) covers native desktop editors,
-profile restoration, the local profile library, and the experimental USB DualSense relay.
+The [Apex 6 guide](apex6.md) covers native desktop editors, profile restoration
+and the local profile library. See [Apex 6 DualSense setup](gaming.md#apex-6-and-apex-6-pro-virtual-dualsense)
+for the experimental USB relay.
 
 ## Vader 5 Pro
 
 Select the receiver in **Devices**. A profile read can change the active slot.
-Use the desktop's packed profile backup to include the v3.2 macro store.
-The CLI saves only the 840-byte profile. [Check receiver support](../../PROGRESS.md#vader-5-boundaries)
+Use the desktop app for both backup and restore to include the v3.2 macro
+store. Its [packed backup](../protocol/profiles.md#reading-editing-and-backups)
+contains the 840-byte profile and 1,620 bytes of macro data.
+
+**Applying a raw CLI backup in the desktop app can clear the slot’s macros.**
+The CLI saves only the 840-byte profile. CLI restore leaves the existing
+macro store in place. The desktop app accepts that same file and prepares
+an empty macro store for Apply. [Check receiver support](../../PROGRESS.md#vader-5-boundaries)
 before making changes. Writes remain unverified.
 
 The Vader 5 Pro has trigger motors instead of force triggers and has no display.
@@ -49,6 +56,8 @@ Use `flydigi-devices show` to inspect identity without switching slots.
 **Save any pending edits first.** Reading a slot activates it and can replay its
 trigger effects. With multiple controllers, use the [device selector](setup.md#select-a-device)
 on every command. This example backs up the first slot on an Apex 5.
+Choose a fresh filename for each backup and use it again for restore.
+The backup command overwrites an existing file without prompting.
 
 ~~~bash
 tools/flydigi-mapping backup 0 profile0.bin

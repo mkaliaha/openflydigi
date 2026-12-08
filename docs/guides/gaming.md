@@ -90,9 +90,12 @@ update before allowing the route to write effects.
 
 Enable masking when you want a game to see a single DualSense for each Apex
 you emulate. The setting defaults to off and is remembered per controller UUID.
+For desktop emulation, [install the host helper](setup.md#host-helper) first.
+You can leave automatic game detection disabled.
 
-1. Select the physical pad in **Devices** and open **DualSense**. Use XInput
-   mode on the Apex 6 and Apex 6 Pro.
+1. Select the physical pad in **Devices**. On Apex 5, turn off **Let other
+   software take the pad over** on the Controller page. On Apex 6 and Apex 6
+   Pro, use XInput mode. Then open **DualSense**.
 2. With emulation stopped, enable **Hide this physical controller during
    emulation**. Turn on **Present as a DualSense** (labelled **experimental**
    on Apex 6 models) and authenticate when prompted.
@@ -117,6 +120,10 @@ game. On the Apex 5 uhid route, also wait for `virtual DualSense created`.
 Ctrl-C stops that relay and restores the pad.
 
 ## Apex 5 virtual DualSense
+
+Before starting either relay, turn off **Controller → Let other software
+take the pad over**. The app blocks startup while this setting is on.
+The CLI can still start with [working motion but unresponsive sticks and buttons](../research/steam.md#feature-availability-with-third-party-control).
 
 For input, triggers, rumble and game haptic audio, use USB/IP. The uhid
 alternative carries input and HID effects. To start either relay with

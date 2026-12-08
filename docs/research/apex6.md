@@ -91,7 +91,9 @@ input and reports a **1,000 Hz motor sample rate**.
 The USB/IP relay filters and resamples the game's dedicated DualSense
 haptic channels. The [xHaptics renderer](../development/xhaptics.md)
 synthesizes grip samples from a stereo recording or a live PipeWire game
-stream. Delivery to a controller remains separate work.
+stream. The opt-in [`fusion-play` command](../development/xhaptics.md#play-live-fusion)
+sends mixed samples to linear grips. The integrated sender has passed mock
+tests. Physical Fusion playback and recovery remain unverified.
 
 ## Offline verification
 

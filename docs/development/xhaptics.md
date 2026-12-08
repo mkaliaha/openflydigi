@@ -290,8 +290,8 @@ Measure the mixer, capture latency and voice inference as they come online.
    flags, replace the raw pipe with a native [PipeWire stream](https://docs.pipewire.org/page_streams.html).
    Keep the bounded queue and 512-frame hop assembly. Keep locks, inference,
    HID access and logging off the real-time callback.
-2. **Game-specific effects.** Repeat the [pulse test](../research/xhaptics.md#apex-6-pro-rumble-reporting) with [live Fusion](#preview-live-fusion)
-   playing back on the grips. The default trigger shaper, trigger Fusion mix
+2. **Game-specific effects.** Repeat the [pulse test](../research/xhaptics.md#apex-6-pro-rumble-reporting) with [live Fusion playback](#play-live-fusion)
+   on the grips. The default trigger shaper, trigger Fusion mix
    and VAD also need dedicated fixtures.
 3. **Motor delivery.** Measure the [Fusion sender](#play-live-fusion) on
    hardware, including underrun recovery and cleanup. Keep the existing

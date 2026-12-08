@@ -49,13 +49,16 @@ The dispatch distinguishes the Vader 3 Pro SKUs as `f3p` and the four Direwolf g
 ## New-protocol device reachability
 
 `IsOldProtocol()` is `VendorId != 0x37D7`, a runtime test. A model's own record therefore does not
-establish Linux reachability. `ControllerHidManager` supplies the relevant partition by vendor id:
+establish Linux reachability. Two methods in `ControllerHidManager` determine
+which devices Space Station discovers and which protocol it selects.
 
-The SDK selects XInput for a Microsoft manufacturer string, DInput for
-other vendors and NewXInput for Flydigi. For vendor `0x37D7`, discovery
-requires usage page `0xFFA0` and a product ID whose top nibble is 2.
-The SDK also checks that the high byte differs from 8. For other vendor
-IDs it checks the product name for Direwolf 3/4, VADER3/4 or APEX 4/APEX4.
+- `CreateDeviceFromHid` selects XInput when `ManufacturerString` is
+  `Microsoft`. Otherwise it selects NewXInput for vendor `0x37D7` and
+  DInput for other vendors.
+- For vendor `0x37D7`, `FindSpecialHidDevice` requires usage page `0xFFA0`,
+  a product ID whose top nibble is 2 and a high byte different from 8.
+  For other vendors it searches `ProductString` for `Direwolf 3`, `Direwolf 4`,
+  `VADER3`, `VADER4`, `APEX 4` or `APEX4`.
 
 The product-string check lets Space Station discover these models without
 Flydigi’s vendor ID. Apex 3 and Direwolf 1/2 are in neither branch, which
@@ -102,7 +105,8 @@ Capability consequences:
   * **Space Station gates its PS5 mode on force triggers** —
     `if (controller.IsSupportForceTrigger && EnablePs5)`. OpenFlydigi's
     [legacy relay](../../flydigi/relay.py) refuses Vader 5 Pro entirely.
-    Its trigger motors do not provide adaptive resistance.
+    `PadLink` checks the allowed models before setting `has_triggers`, so
+    the trigger capability flag cannot enable input or rumble for a Vader.
   * **Reference behavior:** `IsSupportTriggerVibration` changes the vendor `SetVibration` command,
     sending `VibrationType.Both` rather than `VibrationType.Grip`. This would address a Vader 5's
     trigger motors as well as its grips. The current `effects.rumble` implementation sends only the
@@ -184,9 +188,9 @@ the full expected UID on the opened handle.
 
 ### Model-specific controls and permissions
 
-`mapping.MODEL_KEYS` and `mapping.keys_for(model_code)` give the desktop
-the appropriate buttons, including C and Z on Vader 5 Pro. The mapping CLI
-uses the Apex 5 list for `set` help and the `show` loop.
+The desktop and `flydigi-mapping show` use `mapping.keys_for(model_code)`
+to select the appropriate buttons from `mapping.MODEL_KEYS`, including C and Z
+on Vader 5 Pro. The CLI still lists Apex 5 buttons in `set` help.
 
 `udev/72-flydigi-apex5.rules` covers hidraw access for Apex 5 (`37d7:2501`),
 Apex 6 (`37d7:2502`) and CD2 (`37d7:6001`), plus the screen bootloader

@@ -62,7 +62,7 @@ Waveform frames keep their 8 ms cadence. [Receiver tests](../research/apex6.md#a
 | `0xA4` begin | `0, ramId, length:u16, crc32:u32` | `op, status, ramId, slot, length:u16, crc32:u32` |
 | `0xA4` chunk | `1, byteOffset:u16, count:u8, data...` (up to 16 bytes) | Same layout, length reports cumulative offset |
 | `0xA4` commit | `2, length:u16, crc32:u32` | Same layout, echoes length and CRC32 |
-| `0xA4` abort | `3` | Starts with `3, 0` |
+| `0xA4` abort | `3` | 10-byte v21 reply. Check only the leading `3, 0` and ignore the remaining fields. |
 | `0xA7` | `1, slot` | `0` |
 
 A3 status 0 means success. Chunk indices address 16-byte units; the final
@@ -74,13 +74,19 @@ A1 CRC16 coverage remains unknown. Use A3's full-block CRC32 to check RAM.
 The optional `restore --slot` and `library restore --slot` guards use 0–3.
 These guards check the active slot without switching it.
 
-RAM IDs are **1 global, 4 lighting, 5 mapping, 6 motors**. A4 stages a full block and commits it to active RAM. Verify the result by
+RAM IDs are **1 global, 4 lighting, 5 mapping, 6 motors**. OpenFlydigi
+limits A4 writes to lighting (4) and mapping (5). Use A0 for global fields
+and command `0x53` area 0 for supported persistent trigger settings.
+
+A4 stages a full block and commits it to active RAM. Verify the result by
 reading the block back with A3. A4 uses byte offsets, while A3 uses 16-byte
 chunk indices. A duplicate last A4 chunk was idempotent on the tested Pro.
 OpenFlydigi retries timed-out chunks up to three attempts and never
 automatically repeats begin or commit.
 
-A2 selects a resident slot. A7 requests a save of the whole active profile.
+A2 selects a resident slot. On the tested Pro, unsaved edits survived both
+reselecting the same slot and switching away and back. A7 requests a save
+of the whole active profile. A4 and A7 cannot write an Apex 5 profile blob.
 **A4 edits can already persist without A7.** Switching slots or restarting
 is not a rollback mechanism. The exact flash timing is unknown.
 [Persistence test](../research/apex6.md#apex-6-pro-hardware-findings-2026-11-07)

@@ -77,11 +77,10 @@ display are hidden on models without that capability.
 To add the desktop app to your application menu, run
 `tools/apex5-setup install-desktop`.
 
-The source installer copies the helper, detector and driver tools to
-`~/.local/lib/openflydigi/`. The menu entry points to the GUI checkout and
-needs reinstalling if you move it or switch between a native and a
-container launch. Run `tools/apex5-setup install-desktop` where you run
-the GUI. The helper and game detector run on the host.
+Run this command where you run the GUI. It creates a menu entry pointing to
+the checkout. Reinstall it if you move the checkout or switch between a
+native and a container launch. The [host helper](#host-helper) has a separate
+installation step.
 
 ## Select a device
 
@@ -132,6 +131,18 @@ Use [a JSON mock bus with `hide_real`](../../AGENTS.md#mock-desktop) to hide
 physical devices from enumeration. The CLI, daemon and app share this option.
 
 ## Host helper
+
+For desktop relay management or game detection, install the helper from
+**Setup → Host helper → Install** or run this command from the checkout root.
+
+~~~bash
+tools/apex5-setup install-unit
+~~~
+
+This copies the helper, detector and driver tools to `~/.local/lib/openflydigi/`
+and registers the user services and D-Bus activation on the host. You can
+leave [automatic game detection](gaming.md#optional-apex-5-game-detection)
+disabled when you only need relay management.
 
 The GUI and CLI share one helper per user. D-Bus activates
 `openflydigi-host.service` on demand. The separate `flydigid.service` watches
