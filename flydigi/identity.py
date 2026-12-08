@@ -22,7 +22,7 @@ So the device that would open exactly like an Apex 5 and take an Apex 5 profile
 into its flash is a **Vader 5 or an Apex 6**, not a Vader 4. That is why this
 gate is not decoration, and why `SUPPORTED` names a code rather than trusting
 the transport.
--> docs/findings-other-devices.md
+-> docs/research/devices.md
 
 The nibble separates *kinds* of device, never models: it is what keeps the CD2
 charging dock -- same vendor, same descriptor prefix -- out of a pad handle, and
@@ -54,7 +54,7 @@ whichever node sorted first. What turns those into a selection is
 `flydigi/registry.py`; what turns a selection into a device the whole stack
 agrees on is its `open_pad`.
 
-The table is `docs/findings-other-devices.md`, which is the same dispatch read
+The table is `docs/research/devices.md`, which is the same dispatch read
 out of the SDK. Codes are Flydigi's, and they do not follow the product names:
 `k2` is the Apex **4**, and there is no `k3` or `k4`.
 """

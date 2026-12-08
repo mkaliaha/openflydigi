@@ -44,7 +44,7 @@ is Feedback rather than as a control of its own -- and setting it alone over the
 pad's stock frames produced no reaction to any button, paddle, stick or trigger,
 with third-party control on and again off. It is kept because it is a real field
 a Feedback-mode writer would need, not because it does anything by itself.
--> docs/device-settings.md
+-> docs/protocol/settings.md
 """
 from . import blobs
 from .blobs import ProtocolError, build          # re-exported for callers
@@ -190,7 +190,7 @@ class LedConfig:
         The real switch, and measured: with the same rumble at the same
         brightness, the ring dims a segment with this set and does nothing with
         it clear. Which segment did not reproduce between runs, so the side
-        mapping is open -- see docs/device-settings.md.
+        mapping is open -- see docs/protocol/settings.md.
 
         It lives at byte 9, inside what this module used to call reserved, which
         is why `click_feedback` wore the label for so long.

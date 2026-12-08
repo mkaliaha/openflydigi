@@ -42,7 +42,7 @@ What this pad does *not* have: **motion debounce** (sub 3) and **audio**
 and reachable on the wire, with only Flydigi's own wrapper declining to send it.
 It is here and stays out of the app for good: Flydigi ship no UI for it on any
 pad, and the models their capability list names are the ones whose Home button is
-also the power button, which an Apex 5's is not. See docs/device-settings.md.
+also the power button, which an Apex 5's is not. See docs/protocol/settings.md.
 """
 from . import blobs
 

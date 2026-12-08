@@ -1,0 +1,307 @@
+# xHaptics 5.0.2.12 and the Linux audio engine
+
+The [Go renderer](#render-a-recording) converts 48 kHz stereo recordings
+or a [live game stream](#preview-a-live-game) into 1 kHz left and right grip samples.
+It reproduces optional [automatic gain](../research/xhaptics.md#automatic-gain), spectral analysis,
+transient separation, reconstruction, three-band carrier synthesis, motor
+timing, the default grip limiter and trigger-pressure routing. The Go library
+also [synthesizes Fusion](../research/xhaptics.md#fusion-reference-checks) from supplied rumble
+snapshots and stereo audio. The [Fusion preview](#preview-live-fusion)
+accepts live Apex 6 rumble alongside PipeWire or paced silence.
+
+[Reference comparisons](../research/xhaptics.md#reproduce-the-comparisons) exercise the signal
+path against the pinned Windows executable. [Experimental playback](#play-live-fusion)
+routes the mixed samples to the linear grips. The integrated path has
+been checked on a mock pad only.
+
+See the [reference build and signal path](../research/xhaptics.md) for the source of the presets and measurements.
+
+## Render a recording
+
+Use Go 1.24 or newer. The [standalone tests](testing.md#tests) require
+the Go module dependencies. The examples below also need FFmpeg and the
+extracted 5.0.2.12 presets, which are excluded from Git. Run the commands
+from the checkout root in the same shell.
+
+```sh
+research="$PWD/work/xhaptics-5.0.2.12"
+```
+
+If you already have a local Go toolchain and populated module cache in
+that directory, you can optionally work offline.
+
+```sh
+export PATH="$research/go/bin:$PATH" GOPATH="$research/go-work" GOCACHE="$research/go-cache"
+export GOTOOLCHAIN=local GOPROXY=off
+```
+
+From the repository root, render a recording with the extracted balanced grip
+preset. FFmpeg decodes the recording into interleaved stereo signed 16-bit
+little-endian PCM. The Go command writes headerless stereo float32
+little-endian samples, left grip first, at 1,000 frames per second.
+
+```sh
+preset="$research/unpacked/{app}/config/x-haptics/dsp_profiles/grip_dsp/hpss-balanced.json"
+ffmpeg -v error -i game.wav -ac 2 -ar 48000 -f s16le - |
+  go -C xhaptics run ./cmd/xhaptics-render -profile "$preset" > grips.f32le
+```
+
+The renderer preserves the 512-frame reconstruction delay and flushes the
+final hop, trimming ticks that belong only to padding. A one-second input
+produces 1,010 stereo motor frames, including 10 silent startup frames.
+The HPSS mixer gain stays at unity through the default limiter. By default
+the input passes through unchanged. To use the template's Responsive preset,
+add `-auto-gain "$gain"` to either recording or live commands. Choose
+`default.json` or `stable.json` in the same directory for slower recovery.
+
+```sh
+gain="$research/unpacked/{app}/config/x-haptics/dsp_profiles/auto_gain/responsive.json"
+```
+
+[Renderer](../../xhaptics/cmd/xhaptics-render/main.go)
+
+To preview a held right trigger, supply the game's runtime settings and a
+pressure from 0 to 255. Use `-lt` for left trigger pressure. The preview
+simulates a continuously active controller with both pairs enabled. It
+writes only the two grip channels. At `-rt 26` the default profile retains
+80% of the grip level.
+
+```sh
+policy="$research/unpacked/{app}/config/x-haptics/game_profiles/default.json"
+ffmpeg -v error -i game.wav -ac 2 -ar 48000 -f s16le - |
+  go -C xhaptics run ./cmd/xhaptics-render -profile "$preset" \
+    -routing-profile "$policy" -rt 26 > grips-held.f32le
+```
+
+## Preview a live game
+
+Use the Go environment and `preset` from [Render a recording](#render-a-recording)
+on the host with the game's PipeWire session. Live mode needs `pw-dump` and
+`pw-record`. Start the game and list playback streams.
+
+```sh
+go -C xhaptics run ./cmd/xhaptics-render -list
+```
+
+The columns give the object serial, application, node and media name.
+Choose the game's serial from the first column. Refresh the list after a
+game restart. PipeWire node IDs from `wpctl status` can differ from serials.
+
+```sh
+serial=1234  # replace with the game's serial
+go -C xhaptics run ./cmd/xhaptics-render -profile "$preset" \
+  -auto-gain "$gain" -stream "$serial" -duration 15s > /dev/null
+```
+
+Omit `-duration` to run until Ctrl+C. Redirect stdout to a file to keep the
+1 kHz stereo f32le grip samples. The preview makes no controller writes.
+Each complete 512-frame input hop produces 10 or 11 motor frames. The first
+block is silent. It discards the partial tail and skips the offline flush.
+The same pressure preview options work in both modes. For a live
+`-routing-profile`, use `-pressure-stdin` in place of fixed pressures to
+read successive unsigned byte pairs (LT, RT). Each hop uses the latest
+complete pair. This controls grip ducking only. The trigger waveform is
+still silent.
+
+The [capture worker](../../xhaptics/cmd/xhaptics-render/live.go) checks for a
+playback stream and asks PipeWire to disable fallback and reconnection.
+It requests 48 kHz stereo float PCM with 256 frames of latency. A reader
+assembles complete hops and timestamps them on receipt. A four-hop queue
+evicts the oldest hop on overflow. Sequence gaps and pauses over 100 ms
+reset the DSP, limiter and pressure router. On exit, stderr reports hop and
+motor counts, queue drops, resets, DSP time, queue delay and absolute peaks.
+With automatic gain enabled it also reports minimum, maximum and final gain in dB.
+An audible input can still produce zero grip output below the preset thresholds.
+
+These timestamps measure arrival at the Go process. The raw pipe omits graph
+timestamps and xrun flags, so the counters cover only observed gaps and local
+queue drops. They cannot establish end-to-end latency or lossless capture.
+
+For a ten-second test during active gameplay, compare live output with an
+offline replay of the same PCM held in memory. The test compares every
+emitted byte. If the input is audible but the grips stay quiet, it reports
+a skip after comparison. Use `-f32` to render a separate
+48 kHz stereo f32le recording from stdin.
+
+```sh
+XHAPTICS_TEST_SERIAL="$serial" XHAPTICS_TEST_PROFILE="$preset" \
+  go -C xhaptics test -count=1 -v -run '^TestPipeWireReplay$' ./cmd/xhaptics-render
+```
+
+During a Final Fantasy XIV session, a 15-second balanced preview produced
+14,976 stereo motor frames with no observed queue drops or resets. Quieter
+background music also produced stretches of zero output with the balanced
+and sensitive presets. For a diagnostic replay, lowering all three balanced
+mapper thresholds to −65 dB produced nonzero output on both sides. A second
+replay with the original balanced preset also produced nonzero output on
+both sides. Each run matched the offline replay byte for byte across 9,973
+stereo motor frames. The balanced run averaged 405 µs per 512-frame hop
+with a maximum of 832 µs and no observed queue drops or resets. These
+comparisons check the Linux streaming path. The shipped presets remain unchanged.
+
+## Preview live Fusion
+
+Build the renderer first. The Python launcher claims the selected pad,
+checks its UUID and linear grip support, opens a second read-only hidraw
+descriptor and verifies the reporting status replies. It passes that
+descriptor to the worker with `-rumble-fd`. On exit it checks the UUID
+again before disabling reporting. This temporarily enables reporting
+only. The tested pad still plays ordinary game rumble.
+The synthesized waveform goes to stdout.
+
+From the checkout root, with `research` set as in [Render a recording](#render-a-recording),
+run this ten-second preview. Trigger rumble from a game or test tool
+during the preview. The reader gets the requests directly from the pad.
+
+```sh
+config="$research/unpacked/{app}/config/x-haptics"
+dsp="$config/dsp_profiles"
+go -C xhaptics build -o "$research/xhaptics-render" ./cmd/xhaptics-render
+tools/flydigi-apex6 --experimental fusion-preview "$research/xhaptics-render" \
+  -stream silence -duration 10s -profile "$dsp/grip_dsp/hpss-balanced.json" \
+  -fusion "$dsp/fusion_dsp/texture-high.json" -auto-gain "$dsp/auto_gain/responsive.json" \
+  -routing-profile "$config/game_profiles/default.json" > grips-fusion.f32le
+```
+
+Select a particular pad with `--device` before `fusion-preview` if necessary.
+Replace `silence` with a PipeWire playback serial for game audio. Silence
+requires a positive duration. The preview uses the pinned default mix
+of 0.3 HPSS gain, 0.8 Fusion gain and 70 ms grip handover. The optional
+routing profile supplies runtime pressure and activity settings only.
+The renderer does not resolve per-game styles.
+
+The [reader](../../xhaptics/cmd/xhaptics-render/rumble.go) timestamps recognized
+reports on receipt. Each complete audio hop retains the latest report
+available when queued. The worker checks its age again before synthesis.
+A bad checksum replaces the previous levels, and reports older than 250 ms
+release the rumble window. Status replies leave the snapshot unchanged.
+A reader failure cancels capture. The limiter and optional router process
+the mixed block, including the Fusion activity flag.
+
+In a hardware-free replay of the two [HID captures](../research/xhaptics.md#apex-6-pro-rumble-reporting),
+both sets of five reported pulses yielded five separate stereo bursts over
+silence with no dropped hops or resets. This verifies the reader and renderer
+with recorded input. Playback of the synthesized bursts on a pad remains
+untested.
+
+## Play live Fusion
+
+Use the build and preset paths from [Preview live Fusion](#preview-live-fusion).
+Stop any active relay and select an Apex 6 with linear grips. This command
+turns on rumble reporting and grip streaming. The tested Pro suppresses
+ordinary game rumble during streaming. Trigger waveform output is disabled.
+
+```sh
+tools/flydigi-apex6 --device uid:YOUR_UUID --experimental fusion-play \
+  "$research/xhaptics-render" -stream silence -duration 10s \
+  -profile "$dsp/grip_dsp/hpss-balanced.json" \
+  -fusion "$dsp/fusion_dsp/texture-high.json" -auto-gain "$dsp/auto_gain/responsive.json" \
+  -routing-profile "$config/game_profiles/default.json"
+```
+
+Use a playback serial instead of `silence` to include game audio. The
+[Python session](../../flydigi/xhaptics.py) reads the same stereo f32le pipe
+as the preview and calls `GripSession.feed_motor`. It starts streaming on
+the first complete stereo pair. The 10/11/11-pair hop cycle spans four
+eight-pair packets. The sender uses a monotonic clock and queue depth.
+No per-sample timestamps cross this pipe.
+
+- Native producer `f4610` discards the oldest samples above 200 queued pairs.
+- At `fb068` the sender waits for 24 pairs before the first packet. Once
+  primed, it needs only eight. It retains a short tail, counts an underrun
+  once per starvation episode and retries after about 1 ms (`fbf30`).
+- Above 80 pairs it drops whole groups of eight to leave 32–39 pairs before
+  sending. At `fbdf4` a successful send advances the deadline by 8 ms.
+  If the next deadline has passed, the clock restarts from completion.
+
+`tools/check-xhaptics-stft --fusion` compares 54 queue states against
+the pinned producer and sender branches up to the packet read. It checks
+the queue sizes, flags and counters. It does not emulate Windows thread
+scheduling or USB latency. These queue rules apply only to `fusion-play`.
+
+Replaying the two recorded rumble sequences through the Go worker and a
+mock Apex 6 produced five distinct bursts each, with neutral trigger bytes.
+One run used paced silence and the other a simulated PipeWire recorder.
+A recorder that drifted behind the audio clock caused five underruns in
+four seconds. Both runs at the intended rate completed without underruns,
+drops or resyncs. Physical Fusion playback still needs verification.
+
+On a clean renderer exit Python finishes complete packets from a primed
+queue. It discards incomplete tails. Worker errors interrupt playback.
+The session stops streaming, replays current motor settings and disables
+reporting with UUID checks. Ctrl-C also runs cleanup. A disconnected pad
+cannot receive cleanup. See [grip lifecycle limitations](../reference/apex6-cli.md#grip-audio).
+
+## Experimental grip delivery
+
+A temporary Python harness fed the renderer’s 1 kHz pairs directly to
+[`GripSession.feed_motor`](../../flydigi/waveform.py) on an Apex 6 Pro over
+the dongle. It read both trigger axes from the same physical USB device.
+During a 45-second Final Fantasy XIV flight with the balanced preset, both
+triggers were held above the default mixing threshold for about 34 seconds.
+The highest absolute grip level was 0.0174. Only 29 of 45,076 received
+stereo pairs exceeded 0.004 on either side.
+
+The renderer reported no dropped hops. The HID session sent 4,861 reports,
+dropped 7,361 sample pairs and filled 1,200 missing pairs with neutral
+output. Investigate packet pacing separately from signal strength before
+integrating live delivery. Motor RAM matched the pre-test snapshot after
+shutdown. That check cannot confirm the firmware’s runtime mode or which
+samples were felt. The tester could not confirm distinct vibration.
+The preview CLI itself still writes only to stdout.
+
+Twelve read-only checks on the same dongle outside playback measured a
+median of 5.94 ms for the UUID and 35.58 ms for the active slot. The pair
+took 41.94 ms at the median, longer than five 8 ms packet intervals.
+Replaying that fixed delay on the mock session clock for 45 seconds gave
+4,865 reports versus 5,625 without delay. The observed 4,861 reports are
+consistent with blocking checks dominating the timing loss.
+
+The current session verifies identity and slot on open. During playback it
+checks the open descriptor for hangups and handles failed writes. It verifies
+the UUID before cleanup and reads fresh motor settings. The 45-second mock
+test now sends all 5,625 reports with no status commands.
+
+A follow-up 28-second Diablo IV combat test used the physical dongle,
+Balanced grip separation and Responsive automatic gain. In-game vibration
+was disabled. The harness sent 3,501 reports with 14 dropped stereo pairs
+and no underruns. The renderer reported no dropped hops or resets. Gain
+ranged from −2.66 to +13 dB and ended at +1.61 dB. Both grips reached
+full scale, and 20,556 of 28,043 pairs exceeded 0.004 on either side.
+The tester felt vibration. Motor RAM matched the pre-test snapshot after
+shutdown. This short run did not test sustained pacing or Fusion.
+
+## Linux reimplementation design
+
+The live preview covers capture and grip rendering. The following plan
+describes integration with the desktop and controller session.
+
+Use **Go for the game-audio DSP worker and Python for profiles, supervision
+and the existing HID session**. Go's real and complex number types keep the
+signal path readable, and the measured stereo grip path fits the hop budget.
+Run one long-lived Go process per active audio session. Pass a configuration
+on session start or change. The current stereo pipe carries grip samples.
+Future trigger support will need channel enables and a trigger selector.
+The Python owner paces reports independently. This gives the desktop and
+daemon their existing Python entry points with a single optional Go binary.
+Measure the mixer, capture latency and voice inference as they come online.
+
+1. **Capture timing.** For graph timestamps and explicit discontinuity
+   flags, replace the raw pipe with a native [PipeWire stream](https://docs.pipewire.org/page_streams.html).
+   Keep the bounded queue and 512-frame hop assembly. Keep locks, inference,
+   HID access and logging off the real-time callback.
+2. **Game-specific effects.** Repeat the [pulse test](../research/xhaptics.md#apex-6-pro-rumble-reporting) with [live Fusion](#preview-live-fusion)
+   playing back on the grips. The default trigger shaper, trigger Fusion mix
+   and VAD also need dedicated fixtures.
+3. **Motor delivery.** Measure the [Fusion sender](#play-live-fusion) on
+   hardware, including underrun recovery and cleanup. Keep the existing
+   rotary output policy on applicable pads and arbitrate with an active
+   DualSense relay before acquiring the pad from the desktop.
+4. **Profiles and rollout.** Resolve the selected game's style and revision
+   in Python, validate the module references, and pass immutable parameters
+   to the worker at a hop boundary. Feed Fusion only after its native rumble
+   input, timing and routing have been verified on Linux. For live acceptance,
+   compare the same recorded clip through both engines, measure late packets
+   and onset delay, then verify motor routing and cleanup on a selected pad.
+   The existing daemon can supervise the resulting foreground engine once
+   live playback is ready. [Engine registry](../../flydigi/auto_engines.py) · [Motor restoration findings](../research/apex6.md#native-engine-restoration-investigation)

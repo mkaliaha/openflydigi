@@ -10,7 +10,7 @@ SPDX-PackageSupplier = "Mikalai Kaliaha"
 # precedence = "closest" everywhere: a file's own header always wins over these.
 
 [[annotations]]
-path = ["README.md", "PROGRESS.md", "docs/**"]
+path = ["README.md", "PROGRESS.md", "docs/README.md", "docs/guides/**", "docs/reference/**", "docs/development/**"]
 precedence = "closest"
 SPDX-FileCopyrightText = "2026 Mikalai Kaliaha"
 SPDX-License-Identifier = "MIT"
@@ -18,7 +18,7 @@ SPDX-License-Identifier = "MIT"
 # Protocol facts should not carry attribution conditions, so the writeup is
 # public domain rather than MIT.
 [[annotations]]
-path = "PROTOCOL.md"
+path = ["PROTOCOL.md", "docs/protocol/**", "docs/research/**"]
 precedence = "closest"
 SPDX-FileCopyrightText = "2026 Mikalai Kaliaha"
 SPDX-License-Identifier = "CC0-1.0"
@@ -34,7 +34,7 @@ SPDX-License-Identifier = "CC0-1.0"
 
 # Native/web input/output protocol fixtures contain no vendor implementation.
 [[annotations]]
-path = ["tests/fixtures/apex6-encoder.json", "tests/fixtures/apex6-config.json", "tests/fixtures/apex6-activators.json", "tests/fixtures/apex6-zones.json", "tests/fixtures/apex6-haptics.json", "tests/fixtures/apex6-game-triggers.json", "tests/fixtures/apex6-macros.json", "tests/fixtures/apex6-gyro.json", "tests/fixtures/apex6-hardware.json", "tests/fixtures/apex6-lifecycle.json", "tests/fixtures/apex6-takeover.json", "tests/fixtures/apex6-screen.json"]
+path = ["tests/fixtures/apex6-encoder.json", "tests/fixtures/apex6-mapping-110.json", "tests/fixtures/apex6-config.json", "tests/fixtures/apex6-activators.json", "tests/fixtures/apex6-zones.json", "tests/fixtures/apex6-haptics.json", "tests/fixtures/apex6-game-triggers.json", "tests/fixtures/apex6-macros.json", "tests/fixtures/apex6-gyro.json", "tests/fixtures/apex6-hardware.json", "tests/fixtures/apex6-lifecycle.json", "tests/fixtures/apex6-takeover.json", "tests/fixtures/apex6-screen.json"]
 precedence = "closest"
 SPDX-FileCopyrightText = "2026 Mikalai Kaliaha"
 SPDX-License-Identifier = "CC0-1.0"

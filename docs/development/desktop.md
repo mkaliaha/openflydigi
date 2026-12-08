@@ -3,7 +3,7 @@
 Check the model before applying an edit. Apex 5 uses a working copy that
 can be saved to flash. An Apex 6 can retain an edit as soon as you apply it.
 Vader 5 Pro follows the Apex 5 code path and has simulated coverage here.
-See [support by model](../PROGRESS.md) and [GUI development](../gui/README.md).
+See [support by model](../../PROGRESS.md) and [GUI development](../../gui/README.md).
 
 ## Apex 6 and Apex 6 Pro
 
@@ -13,21 +13,21 @@ trigger feedback, trigger scenes and lighting. The profile library supports
 offline import and export, plus guarded restoration to the active slot. The
 Screen page uploads pictures and stock files over USB.
 
-The [native backend](../gui/apex6.py) reads settings back immediately.
+The [native backend](../../gui/apex6.py) reads settings back immediately.
 Profile and lighting writes check the UUID, slot and original bytes. Reconnect
 retains unsent edits. Both profile buttons require the active slot, a ready pad,
 no write in progress and no unfinished macro draft. **Apply** requires changes.
 **Save profile** is available even for an unchanged loaded profile.
-[Native GUI implementation](../gui/README.md#apex-6-routing)
+[Native GUI implementation](../../gui/README.md#apex-6-routing)
 
 **Apex 6 Apply may persist without a separate save.** A mapping survived a
 slot switch and a controller/receiver restart on Pro firmware 9.0.6.8. To
 undo a trial, reapply the original values or restore a profile backup to its
-original active slot. **Save profile** sends `0xA7` for the active profile. [Hardware findings](findings-apex6.md#apex-6-pro-hardware-findings-2026-11-07)
+original active slot. **Save profile** sends `0xA7` for the active profile. [Hardware findings](../research/apex6.md#apex-6-pro-hardware-findings-2026-11-07)
 
 ## Apex 5 and Vader 5 Pro
 
-The [profile footer](../gui/qml/components/ProfileFooter.qml) offers two actions.
+The [profile footer](../../gui/qml/components/ProfileFooter.qml) offers two actions.
 
 | Action | Commands | Result |
 |---|---|---|
@@ -46,7 +46,7 @@ Both buttons require a ready pad and no profile write in progress.
 Command 166 has no slot identifier and commits whichever profile the pad is
 running. The controller can change profiles independently through its quick
 switch setting. `ProfileModel.write(save=True)` therefore refuses a save when
-the edited and active slots differ. Both the [model](../gui/models/profile.py) and
+the edited and active slots differ. Both the [model](../../gui/models/profile.py) and
 the view enforce this check.
 
 Command 171 copies the running profile to its matching Switch-bank slot
@@ -59,12 +59,12 @@ and trigger-effect replay. It rechecks the active slot after the packet writes
 because the pad's own buttons can switch profiles while the claim is held.
 A switch at that point can leave the edit staged in its addressed slot. The
 operation reports the switch and skips Save and live effects.
-[Shared profile writer](../flydigi/profile_write.py)
+[Shared profile writer](../../flydigi/profile_write.py)
 
-Legacy lighting uses a separate, device-wide blob. The [Lighting page](../gui/qml/pages/LightingPage.qml)
+Legacy lighting uses a separate, device-wide blob. The [Lighting page](../../gui/qml/pages/LightingPage.qml)
 requires a loaded configuration and a ready pad. Apply requires changes.
 Apply and save accepts either changes or an outstanding save. The
-[worker](../gui/worker.py) uses command 166, so saving lighting can also
+[worker](../../gui/worker.py) uses command 166, so saving lighting can also
 commit the running profile. It reuses that profile's version from command 161
 or sends zero if status is unavailable. Lighting persistence needs a hardware test.
 
@@ -85,7 +85,7 @@ value would leave other clients' cached profiles looking current.
 QML binds to the `App` singleton in module `Apex5 1.0`. Models are registered
 with `QmlElement` decorators so `qmllint` can use the generated type information.
 
-See [static checking](../gui/README.md#static-checking). The
+See [static checking](../../gui/README.md#static-checking). The
 generated module is derived from QObject subclasses exported through
 `gui.models.__all__`.
 
@@ -95,7 +95,7 @@ generated module is derived from QObject subclasses exported through
 ## Test guidance
 
 Test commands, harness architecture, and QML lifecycle constraints are
-maintained in [gui/README.md](../gui/README.md#tests).
+maintained in [gui/README.md](../../gui/README.md#tests).
 
 ## Empty and hidden states
 
@@ -104,7 +104,7 @@ maintained in [gui/README.md](../gui/README.md#tests).
   Kirigami reparents the scrolling area.
 - The Buttons page binds its list model only for a loaded legacy profile.
   Otherwise `KeyMapModel` would expose editable placeholder rows for every
-  [model key](../flydigi/mapping.py), 23 on Apex 5 or 25 on Vader 5 Pro.
+  [model key](../../flydigi/mapping.py), 23 on Apex 5 or 25 on Vader 5 Pro.
   Apex 6 uses a separate editor.
 - `GameFilterModel.total` distinguishes an unavailable game list from a filter
   with no matches.
@@ -114,4 +114,4 @@ maintained in [gui/README.md](../gui/README.md#tests).
 - Failed or sleeping-pad reads must produce an explicit status rather than an
   unexplained empty page.
 
-Hardware-dependent open questions remain in [PROGRESS.md](../PROGRESS.md).
+Hardware-dependent open questions remain in [PROGRESS.md](../../PROGRESS.md).

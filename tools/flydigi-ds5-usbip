@@ -15,7 +15,7 @@ Start the USB/IP relay with sudo to attach the virtual controller. It drops
 root before opening the physical pad. Add --motors to play the game's grip
 audio and --haptics to meter USB audio channels. Use --hide-physical with
 --device to hide the selected physical pad from newly launched games. See the
-virtual DualSense sections in README.md for model-specific commands and Steam
+virtual DualSense sections in docs/guides/gaming.md for model-specific commands and Steam
 launch options.
 
 A sleeping or disconnected pad releases its virtual inputs. On reconnect,

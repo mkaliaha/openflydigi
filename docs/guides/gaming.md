@@ -1,0 +1,188 @@
+# Game detection and DualSense emulation
+
+Choose the path your game supports. For native DualSense effects, start
+[emulation](#masking-the-physical-pad-for-games) before launching the game.
+See the [Apex 5](#apex-5-virtual-dualsense) or [Apex 6 and Pro](#apex-6-and-apex-6-pro-virtual-dualsense)
+commands. Vader 5 Pro cannot emulate a DualSense.
+
+For Apex 5 vibration presets, telemetry or mods, use [per-game routes](#apex-5-per-game-routes).
+Only the automatic detector needs the service below. Ordinary controller
+configuration and the DualSense relay work independently of it.
+
+## Optional Apex 5 game detection
+
+After the [quick start](../../README.md#quick-start), run these commands from the repository
+root to enable automatic game detection for Apex 5. Before you start,
+[fetch the game data](#fetch-game-data) and check the
+[host helper requirements](setup.md#feature-specific-requirements).
+
+~~~bash
+tools/apex5-setup install-unit
+tools/apex5-setup enable
+tools/apex5-setup start
+~~~
+
+## Fetch game data
+
+The GUI, CLI and detector share the downloaded game list and configs under
+`$XDG_DATA_HOME/openflydigi/` (normally `~/.local/share/openflydigi/`).
+A checkout falls back to its local game list and configs when the shared
+path is missing. `install-unit` copies only missing files into the shared
+directory. Mod archives stay in the checkout under `mods/`. The downloads belong to Flydigi.
+On a fresh clone, fetch the data before running the full [test suite](../development/testing.md#tests)
+or using the daemon, `flydigi-auto`, `flydigi-run`, the Forza route, or the
+populated Games page.
+
+~~~bash
+# gamelist.json and configs/forza.json
+tools/fetch-configs
+
+# also extract the memory-monitor configs
+tools/fetch-configs --monitor-configs
+
+# optionally download every upstream mod archive
+tools/fetch-configs --all-mods
+~~~
+
+The desktop Games page can fetch the current game list with **Update list**.
+Counts in the upstream list are not project constants and may change whenever
+the data is refreshed.
+
+## Apex 5 per-game routes
+
+The [game detection service](../development/game-detection.md#automatic-daemon)
+supervises the Apex 5 adaptive-trigger engine. It is the only registered
+engine. Use `flydigid` in the foreground only when the service is stopped.
+
+[Fetch the game data](#fetch-game-data) before using these commands.
+
+~~~bash
+# daemon and per-game policy
+tools/flydigid
+tools/flydigi-auto on "Death Stranding"
+
+# Steam launch wrapper for vibration-preset games
+/path/to/flydigi-run "DEATH STRANDING 2" -- %command%
+
+# Forza Data Out: configure 127.0.0.1:5300 in the game
+tools/flydigi-forza
+
+# a DualSenseX-compatible mod
+tools/flydigi-dsx
+
+# game-memory route; probe offsets before enabling writes
+tools/fetch-configs --monitor-configs
+monitor_dir="${XDG_DATA_HOME:-$HOME/.local/share}/openflydigi/configs/monitor"
+ls "$monitor_dir"
+# Replace GAME.json with the matching filename from the listing.
+tools/flydigi-monitor --probe "$monitor_dir/GAME.json"
+tools/flydigi-monitor "$monitor_dir/GAME.json"
+~~~
+
+The Forza parser has built-in layouts for 311-byte packets at offset 0 and
+324-byte packets at offset 12. Use `--accept LEN:OFFSET` only after verifying a
+newer packet layout.
+
+Memory-monitor pointer chains are game-build-specific. Probe after a game
+update before allowing the route to write effects.
+
+## Masking the physical pad for games
+
+Enable masking when you want a game to see a single DualSense for each Apex
+you emulate. The setting defaults to off and is remembered per controller UUID.
+
+1. Select the physical pad in **Devices** and open **DualSense**. Use XInput
+   mode on the Apex 6 and Apex 6 Pro.
+2. With emulation stopped, enable **Hide this physical controller during
+   emulation**. Turn on **Present as a DualSense** (labelled **experimental**
+   on Apex 6 models) and authenticate when prompted.
+3. Wait for **Hidden. You can start the game.** For a Steam game with native
+   DualSense support, disable Steam Input for that title. Remove
+   `SDL_GAMECONTROLLER_IGNORE_DEVICES` and `SDL_JOYSTICK_IGNORE_DEVICES`
+   from its launch options if you added them for the Apex. Preserve any
+   unrelated launch options. Repeat the pad setup now for a second player
+   using DualSense emulation.
+4. Launch the game, or restart it if it was already open. Masking applies
+   when a process opens the controller.
+
+Other physical controllers stay available. Each virtual DualSense created
+from the app gets its own inputs, feedback and USB audio device. Closing the app
+window leaves emulation running. To restore access to one physical pad,
+select it and turn off **Present as a DualSense**.
+
+For terminal use, get the pad's `uid:…` selector from
+`tools/flydigi-devices list` and use the masked command for its model below.
+Wait for `Physical controller masked for new opens` before launching the
+game. On the Apex 5 uhid route, also wait for `virtual DualSense created`.
+Ctrl-C stops that relay and restores the pad.
+
+## Apex 5 virtual DualSense
+
+For input, triggers, rumble and game haptic audio, use USB/IP. The uhid
+alternative carries input and HID effects. To start either relay with
+masking enabled, substitute the selected controller's UUID.
+
+~~~bash
+# USB/IP + vhci-hcd, including haptic audio
+sudo tools/flydigi-ds5-usbip --device uid:YOUR_UUID --hide-physical --motors
+
+# uhid input/effects only, without haptic audio
+sudo tools/flydigi-ds5 --device uid:YOUR_UUID --hide-physical
+~~~
+
+Omit `--hide-physical` to keep the physical pad visible. In that case the
+uhid relay can run as your usual user with write access to `/dev/uhid`.
+
+The Apex 5 translates DualSense effects into native force-trigger commands.
+On USB/IP, `--motors` converts haptic audio to low- and high-frequency levels
+for its two rotary grip motors. The uhid relay supports HID rumble and triggers.
+If the Apex 5 sleeps, the virtual pad stays attached. On reconnect, the relay
+reapplies the last trigger effect for each side.
+
+## Apex 6 and Apex 6 Pro virtual DualSense
+
+Use XInput mode. Select the physical pad in **Devices** and open **DualSense**.
+For grip audio, turn on **Reproduce haptic audio on the pad's motors** before
+enabling **Present as a DualSense (experimental)**. For a terminal launch with
+those playback settings, use the UUID from `tools/flydigi-devices list`.
+
+~~~bash
+sudo tools/flydigi-ds5-usbip --experimental-apex6 --device uid:YOUR_UUID --hide-physical --motors
+~~~
+
+Both Apex 6 models use USB/IP. The command above enables per-pad masking.
+Omit `--hide-physical` to keep the physical pad visible.
+See [Masking the physical pad for games](#masking-the-physical-pad-for-games) for the desktop and Steam settings.
+
+Both models approximate **11 DualSense trigger effect types** with vibration
+gated by physical trigger travel. For example, a resistance zone produces a
+buzz and a weapon break produces a short kick. Each side tracks its own effect
+and both share one trigger waveform channel. [Effect list and routing](../development/apex6.md#trigger-feedback)
+
+| Model | What the grips play |
+|---|---|
+| Apex 6 | Rotary motors play HID rumble and, with `--motors`, the same low/high-band audio conversion as Apex 5. The relay needs write access to this pad's evdev gamepad node for grip output. |
+| Apex 6 Pro | Linear motors play the game's left and right haptic audio channels with `--motors`. The relay also converts HID grip rumble to tones. |
+
+Gyro and accelerometer input are enabled by default when the pad reports an
+IMU. Use `--no-motion` to disable them. On reconnect, both Apex 6 models
+release old effects and wait for fresh game output. Stop emulation before
+editing the selected pad's settings. [Playback and diagnostics](../development/dualsense.md) · [Game results by model](../development/game-detection.md#dualsense-mode)
+
+## SDL launch options when masking is off
+
+To filter physical pads for just one SDL game, use the matching Steam launch
+option below. SDL filters by USB vendor and product ID, so every pad with a
+listed ID is hidden from that game, including a second player's matching pad.
+
+Apex 5 (`37d7:2501`)
+
+~~~text
+SDL_GAMECONTROLLER_IGNORE_DEVICES=0x37d7/0x2501 SDL_JOYSTICK_IGNORE_DEVICES=0x37d7/0x2501 %command%
+~~~
+
+Apex 6 and Apex 6 Pro (`37d7:2501` and `37d7:2502`, also matches Apex 5)
+
+~~~text
+SDL_GAMECONTROLLER_IGNORE_DEVICES=0x37d7/0x2501,0x37d7/0x2502 SDL_JOYSTICK_IGNORE_DEVICES=0x37d7/0x2501,0x37d7/0x2502 %command%
+~~~

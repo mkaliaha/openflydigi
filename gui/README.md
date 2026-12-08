@@ -53,7 +53,7 @@ tools and Qt tests use GPL-3.0-or-later. See [licensing](../README.md#licensing)
 [project license](../LICENSE). Keep PySide6 imports in the frontend, Qt
 tooling and Qt tests. Setup checks for PySide6 in a subprocess. The core
 CLI uses the standard library, with
-[additional dependencies for optional features](../README.md#feature-specific-requirements).
+[additional dependencies for optional features](../docs/guides/setup.md#feature-specific-requirements).
 
 ## Toolkit
 
@@ -241,12 +241,12 @@ and nonlinear curves. Physical behavior still needs verification.
 mouse** on Sticks. The gate is the device's reported mapping protocol
 (`gpa6_config.supports_mapping_features`), which allows protocol 110 even
 when the loaded profile still uses XMUL 1.9. The backend prepares a 1.10
-mapping for these edits. See [Apex 6 findings](../docs/findings-apex6.md).
+mapping for these edits. See [XMUL firmware requirements](../docs/protocol/gpa6.md#xmul-110-on-pro-firmware-9086).
 
 ### Write transactions
 
 **Apply can persist on Apex 6.** Back up the active slot before testing
-writes. See [desktop save behavior](../docs/findings-desktop-app.md).
+writes. See [desktop save behavior](../docs/development/desktop.md).
 
 The profile editor submits mapping and supported motor changes against
 the last known package. The backend checks the UUID, slot and prior
@@ -448,7 +448,7 @@ the QtQuickTest entry point, and its `qmlEngineAvailable()` installs the import
 paths and the i18n shim.
 
 Desktop apply/save semantics and additional QML behavior are documented in
-[../docs/findings-desktop-app.md](../docs/findings-desktop-app.md).
+[Desktop implementation notes](../docs/development/desktop.md).
 
 ## Static checking
 

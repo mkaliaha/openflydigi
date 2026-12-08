@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # GUI runtime reference for distribution packages. This file has no pip
-# dependencies. See gui/README.md for setup and the root README for optional
+# dependencies. See gui/README.md for setup and docs/guides/setup.md for optional
 # features. Keep Qt imports out of the backend and core CLI.
 #
 # Install these packages from the same distribution on the host or in a box.

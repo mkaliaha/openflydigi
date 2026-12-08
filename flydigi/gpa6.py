@@ -5,7 +5,7 @@
 """Experimental Apex 6 protocol, independent of the Apex 5 profile dialect.
 
 Wire facts come from the pinned web client and xHaptics Engine 5.0.1.4 in
-docs/findings-apex6.md, with wired and receiver Apex 6 Pro checks on firmware 9.0.6.8.
+docs/research/apex6.md, with wired and receiver Apex 6 Pro checks on firmware 9.0.6.8.
 Identity, bounded configuration edits and volatile grip output are implemented.
 The grip-session motor lifecycle follows the native engine without mode ACKs; exact
 live-mode restoration remains unresolved on the tested firmware.

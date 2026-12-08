@@ -1,10 +1,10 @@
 # Apex 6 and Apex 6 Pro command reference
 
 Run these commands from the checkout root. Replace `uid:YOUR_UUID` with the
-selector from `tools/flydigi-devices list`. Use [the desktop app](../README.md#experimental-apex-6--apex-6-pro)
+selector from `tools/flydigi-devices list`. Use [the desktop app](../guides/apex6.md)
 for the same profile controls. For screen images or game haptics, see
-[USB screen uploads](../README.md#apex-6-screen-uploads) or
-[DualSense emulation](../README.md#apex-6-and-apex-6-pro-virtual-dualsense).
+[USB screen uploads](../guides/apex6.md#apex-6-screen-uploads) or
+[DualSense emulation](../guides/gaming.md#apex-6-and-apex-6-pro-virtual-dualsense).
 
 **Back up before editing.** Configuration writes and motor output require
 `--experimental`. On Pro firmware 9.0.6.8 an applied mapping survived a slot
@@ -55,7 +55,7 @@ rule applies to `library restore`. Run only the examples you need. Replace
 
 A profile package contains mappings, macros, layers, zones, gyro settings,
 curves, lighting and the complete motor block. Use `backup` for a portable
-file or `library backup` for a named local entry. The [package reference](findings-apex6.md#restorable-profile-packages-and-library)
+file or `library backup` for a named local entry. The [package reference](../development/apex6.md#restorable-profile-packages-and-library)
 describes the Python interfaces and validation rules.
 
 ~~~bash
@@ -96,7 +96,7 @@ without overwriting them. Grip-mode/reserved motor bytes have no verified
 persistent write path, so differences in those bytes are refused. Unchanged
 opaque data is retained. A4 edits may persist without `--save`; explicit save
 failures report uncertainty without reverting the already applied RAM. See
-[backup findings](findings-apex6.md#restorable-profile-packages-and-library).
+[backup findings](../development/apex6.md#restorable-profile-packages-and-library).
 
 ## Capture diagnostics
 
@@ -158,7 +158,7 @@ of the same type are allowed. `--clear` removes the override; a `none` target
 instead writes an explicit no-button action. Reads need no experimental opt-in.
 
 Targets accept button names, `layer-hold:N`, `layer-toggle:N`, or a quoted JSON
-object using the [native action fields](findings-apex6.md#richer-button-mappings).
+object using the [native action fields](../protocol/gpa6.md#richer-button-mappings).
 For example, `--action simple '{"type":"btn_keyboard","key_id":4,"modifier":2}'`
 encodes a HID keyboard target; firmware/connection-mode support for host keyboard
 and mouse output is not established by encoding it. `layer-add 1/2/3` creates an
@@ -171,7 +171,7 @@ The desktop Buttons page uses the same Apex 6 backend for these controls.
 `macros` lists definitions in the selected `--layer` (default 0). `macro ID`
 reads one definition; editing flags create or update it. IDs are 0–255, with
 up to ten definitions per layer and 32 steps per definition in OpenFlydigi.
-The [XMUL 1.10 format](findings-apex6.md#xmul-110-on-pro-firmware-9086)
+The [XMUL 1.10 format](../protocol/gpa6.md#xmul-110-on-pro-firmware-9086)
 permits 16 definitions per layer. Macros and their bindings are separate; `--bind BUTTON` replaces that
 button's activators with this macro in the same verified write.
 
@@ -208,7 +208,7 @@ eight hardware storage/restoration checks and six guided playback checks on Pro
 and stick output, and deletion preserving an unrelated button action. Each
 check restored the original settings. The desktop Macros page supports manual
 authoring and live recording. Physical checks for other typed targets remain open. See the
-[macro interface and validation](findings-apex6.md#macro-editor).
+[macro interface and validation](../protocol/gpa6.md#macro-editor).
 
 ## Action zones
 
@@ -232,7 +232,7 @@ requires existing stick zones. `--clear` removes the selected side/layer's zone
 section. Zones may overlap and repeat directions; their supplied order is kept.
 Edits preserve the response curves, other sections and inactive stick records.
 `--save` is optional. All writes still require `--experimental`. See the
-[zone findings](findings-apex6.md#trigger-and-stick-action-zone-editor) for
+[zone findings](../protocol/gpa6.md#trigger-and-stick-action-zone-editor) for
 validation scope and the reusable backend interface.
 Guided physical checks verified trigger ranges, stick direction/radius modes
 and selected Shift-zone configurations, with original settings restored after
@@ -266,7 +266,7 @@ custom midpoints and travel windows, with the right side as an unchanged
 reference. Exact deadzone percentages were not calibrated against physical
 stick position. Original settings were restored and verified after each test.
 See the
-[response editor reference](findings-apex6.md#stick-and-trigger-response-editor).
+[response editor reference](../protocol/gpa6.md#stick-and-trigger-response-editor).
 
 ## Gyro
 
@@ -291,7 +291,7 @@ implemented. Read-only queries need no opt-in; edits require `--experimental`.
 Original settings must be explicitly restored for a temporary test because
 writes may persist without `--save`. The desktop Gyro page edits activation
 keys, targets, inversion, mouse radius and response curves. See the
-[gyro findings](findings-apex6.md#gyro-configuration).
+[gyro findings](../protocol/gpa6.md#gyro-configuration).
 
 ## XMUL 1.10 mappings
 
@@ -327,7 +327,7 @@ to the active slot. The desktop stages it until Apply or Save.
 Receiver tests on a Pro running 9.0.8.6 verified LB-activated tilt to the left
 stick, right-stick mouse movement and an LT zone mapped to B. The mouse and
 zone bindings continued to work with native output suppressed. All trials
-restored the original profile bytes. [Hardware results](findings-apex6.md#xmul-110-on-pro-firmware-9086)
+restored the original profile bytes. [Hardware results](../protocol/gpa6.md#xmul-110-on-pro-firmware-9086)
 
 ## Vibration and trigger scenes
 
@@ -372,7 +372,7 @@ and Pro 9.0.6.8 hardware write/read-back/restoration checks. Guided physical che
 also covered grip output, trigger binding, selected scene travel/frequency and
 mode transitions, with original settings restored. The desktop Vibration page
 edits grip and trigger feedback, and the Triggers page edits scenes. See the
-[native feedback findings](findings-apex6.md#native-vibration-and-trigger-scenes).
+[native feedback findings](../development/apex6.md#native-vibration-and-trigger-scenes).
 
 ## Grip audio
 
@@ -389,7 +389,7 @@ preserves stereo, filters before resampling to 1 kHz, and sends eight samples
 per packet. The queue holds at most 40 ms; scheduler stalls discard stale
 samples and underruns emit neutral samples. The filter adds 8 ms of delay.
 
-For live game rumble and audio, see [Fusion playback](xhaptics-engine.md#play-live-fusion).
+For live game rumble and audio, see [Fusion playback](../development/xhaptics.md#play-live-fusion).
 `fusion-play` consumes 1 kHz stereo motor samples from the Go renderer and
 uses the native Fusion queue thresholds. `fusion-preview` leaves grip
 streaming off and writes the samples to stdout. Both require `--experimental`
@@ -418,4 +418,4 @@ The same replay rejection was reported on the Phantom Blade Zero variant with
 firmware 9.0.4.1. Successful cleanup means the stop and replay writes completed,
 not that firmware accepted the replay. No profile selection or configuration
 write is used as a substitute. See the
-[native-engine comparison](findings-apex6.md#native-engine-restoration-investigation).
+[native-engine comparison](../research/apex6.md#native-engine-restoration-investigation).

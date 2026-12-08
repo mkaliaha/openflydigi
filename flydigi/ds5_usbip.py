@@ -10,7 +10,7 @@ kernel sees all four interfaces: audio control, two audio streaming, and HID.
 as siblings of one USB device, which is the entire point.
 
 The haptic stream arrives as isochronous OUT on endpoint 0x01: 4 channels, s16le,
-48 kHz, with the actuators on channels 2 and 3. See docs/findings-haptics.md.
+48 kHz, with the actuators on channels 2 and 3. See docs/development/dualsense.md.
 """
 
 import errno

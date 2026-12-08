@@ -7,8 +7,8 @@
 `qmlprofiler` cannot say. It records QML and JS ranges only, so Python running
 in a queued cross-thread slot or a `QTimer` timeout leaves no mark in its
 trace -- "the GUI thread has nothing to do" and "the GUI thread is doing
-something the profiler cannot see" draw the same picture there. The measurement
-in `docs/gui-performance-plan.md` (49 frames over 40 ms in 38 s, every one of
+something the profiler cannot see" draw the same picture there. The original measurement
+recorded during profiling (49 frames over 40 ms in 38 s, every one of
 them stalled between `RenderThread:swap` and `GuiThread:polishAndSync`) is the
 shape both explanations predict.
 

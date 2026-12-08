@@ -2,13 +2,13 @@
 
 Use [device selectors](#device-selectors) to identify the intended controller
 or dock. The [capability tables](#new-protocol-model-capabilities) describe
-Space Station 4.2.0.9. See [project status](../PROGRESS.md) for tested features.
+Space Station 4.2.0.9. See [project status](../../PROGRESS.md) for tested features.
 
 | Device | OpenFlydigi support |
 |---|---|
 | Apex 5 (`k5`) | Legacy configuration and adaptive triggers, tested on hardware |
-| Vader 5 Pro (`f5`) | Experimental. A contributor verified receiver detection and reads. [Write and restore limits](../PROGRESS.md#vader-5-boundaries). |
-| Apex 6 family (`k6`) | [GPA6](findings-apex6.md), including runtime motor capabilities, screen and lighting. The older SDK table omits features of retail controllers. |
+| Vader 5 Pro (`f5`) | Experimental. A contributor verified receiver detection and reads. [Write and restore limits](../../PROGRESS.md#vader-5-boundaries). |
+| Apex 6 family (`k6`) | [GPA6](../protocol/gpa6.md), including runtime motor capabilities, screen and lighting. The older SDK table omits features of retail controllers. |
 | [CD2](#the-cd2-charging-dock) | Separate dock protocol for identity, settings and frame-based lighting |
 
 Other device and unused command descriptions come from the SDK unless
@@ -51,23 +51,14 @@ The dispatch distinguishes the Vader 3 Pro SKUs as `f3p` and the four Direwolf g
 `IsOldProtocol()` is `VendorId != 0x37D7`, a runtime test. A model's own record therefore does not
 establish Linux reachability. `ControllerHidManager` supplies the relevant partition by vendor id:
 
-```csharp
-CreateDeviceFromHid:
-    ManufacturerString == "Microsoft" ? XInput
-  : VendorId != 0x37D7               ? DInput
-  :                                    NewXInput
+The SDK selects XInput for a Microsoft manufacturer string, DInput for
+other vendors and NewXInput for Flydigi. For vendor `0x37D7`, discovery
+requires usage page `0xFFA0` and a product ID whose top nibble is 2.
+The SDK also checks that the high byte differs from 8. For other vendor
+IDs it checks the product name for Direwolf 3/4, VADER3/4 or APEX 4/APEX4.
 
-FindSpecialHidDevice:
-    if (VendorId == 0x37D7)
-        return UsagePage == 0xFFA0 && pid >> 12 == 2 && pid >> 8 != 8;
-    if (!ProductString.Contains("Direwolf 3") && !…("Direwolf 4")
-        && !…("VADER3") && !…("VADER4") && !…("APEX 4") && !…("APEX4"))
-        return false;
-```
-
-The second branch is the list of models Space Station reaches by **product string** because they
-do not carry Flydigi's vendor id: **Direwolf 3, Direwolf 4, Vader 3, Vader 4, Apex 4**. Everything
-else Flydigi drive is `0x37D7` and NewXInput. Apex 3 and Direwolf 1/2 are in neither branch, which
+The product-string check lets Space Station discover these models without
+Flydigi’s vendor ID. Apex 3 and Direwolf 1/2 are in neither branch, which
 is why `GetDeviceCodeById` never returns `fp1` or `fp2` — Space Station cannot find those at all.
 (`"VADER3"` is tested twice in that condition, a harmless slip.)
 
@@ -110,7 +101,7 @@ Capability consequences:
 
   * **Space Station gates its PS5 mode on force triggers** —
     `if (controller.IsSupportForceTrigger && EnablePs5)`. OpenFlydigi's
-    [legacy relay](../flydigi/relay.py) refuses Vader 5 Pro entirely.
+    [legacy relay](../../flydigi/relay.py) refuses Vader 5 Pro entirely.
     Its trigger motors do not provide adaptive resistance.
   * **Reference behavior:** `IsSupportTriggerVibration` changes the vendor `SetVibration` command,
     sending `VibrationType.Both` rather than `VibrationType.Grip`. This would address a Vader 5's
@@ -154,11 +145,11 @@ that side; right-clicking a stick click or a trigger jumps to its settings page.
 
 What that tab configures — `JoystickMapType {Joystick=0, Keyboard=1, Mouse=2, DPad=3}` — never
 reaches the pad. Keyboard and mouse mappings are implemented as host-side Windows injection, as
-documented under [Space Station behavior](findings-steam.md#space-station-behavior). Two details
+documented under [Space Station behavior](steam.md#space-station-behavior). Two details
 specific to sticks: `MappingConfigParser` hardcodes
 `MapType = Joystick` when reading a blob, so a stick's binding cannot be recovered from one at all,
 and the single consequence the pad does store is 127 in the centre byte, meaning "not acting as a
-stick" ([findings-profile-blob.md](findings-profile-blob.md)).
+stick" ([profiles.md](../protocol/profiles.md)).
 
 The trigger technology differs:
 
@@ -338,8 +329,8 @@ simulates disconnects and reconnects.
 
 The SDK tests `VendorId != 0x37D7` for the old protocol. Apex 3, Apex 4,
 Vader 3, Vader 4 and Direwolf use older envelopes and command numbers.
-Apex 5 and Vader 5 use [NewXInput](../PROTOCOL.md). The Apex 6 family uses
-[GPA6](findings-apex6.md#transport-and-configuration-commands).
+Apex 5 and Vader 5 use [NewXInput](../../PROTOCOL.md). The Apex 6 family uses
+[GPA6](../protocol/gpa6.md#transport-and-configuration-commands).
 
 Measured on a Vader 4 Pro, `DeviceType 85`, firmware 6.9.3.3, on its 2.4 GHz dongle:
 
@@ -407,7 +398,7 @@ about other old-protocol models are reference transcriptions.
   * **The K6 trigger family** — commands **83–87**: mode 83, local mode 84, waveform 85, strength
     mapping 86, realtime 87, all gated on `DeviceCode == "k6"`, which the SDK's factory resolves
     to `GenerateControllerApex6` (`DeviceType.K6 = 149`, `K6Pro = 150`). Packet layouts are in
-    [PROTOCOL.md](../PROTOCOL.md) §3b. The Apex 5 is `k5` and `SetForceTrigger` is its family, so
+    [PROTOCOL.md](../../PROTOCOL.md) §3b. The Apex 5 is `k5` and `SetForceTrigger` is its family, so
     the SDK never offers `K6TriggerMode.Local`'s autonomous effects here; what an Apex 5 does with
     83–87 is unverified. Nothing here sends 83–87 to an Apex 5 by default; `tools/flydigi_cmd.py`'s
     `k6mode` and `k6realtime` poke at it by hand.
@@ -483,7 +474,7 @@ not been sent to dock hardware, so read-back behavior for a set name remains unv
 ### LED frame protocol
 
 The dock uses the same host-generated-frame architecture as
-[the pad's lighting](../flydigi/lighting.py): the host computes every frame and uploads them,
+[the pad's lighting](../../flydigi/lighting.py): the host computes every frame and uploads them,
 and the mode byte only records which effect produced the data.
 
 Hardware evidence:
@@ -743,7 +734,7 @@ varies on `ChipType.{Telink, Wch}`, and **245** on DInput, which varies on
 step 2 of a picture upload: `screen_ota.CMD_SWITCH_USB = 31`, `CHIP_SCREEN = 4`, and
 `enter_upgrade_mode` **takes no chip argument**, so no
 other chip is reachable through it. The argument for that one case is in
-[findings-screen.md](findings-screen.md).
+[screen.md](../guides/screen.md).
 
 What has no way back is aiming 31 at a program chip. The firmware console selects one updater per
 `ChipType`, implemented in `FirmwareLibrary.dll`: `Megahunt` shells out to
@@ -768,7 +759,7 @@ the device off USB and brings it back as a bootloader with a different identity,
 re-enumeration is precisely where USB passthrough loses a device: mid-flash.
 
 The Apex 5 declares `ChipSi`, so the START-for-8-seconds recovery in
-[PROTOCOL.md](../PROTOCOL.md) §8e applies to it. Space Station's SI-chip failure dialog
+[PROTOCOL.md](../../PROTOCOL.md) §8e applies to it. Space Station's SI-chip failure dialog
 (`setting_firmware_update_si_failed_message`) reads: "If the controller behaves abnormally, hold the
 START button (lower right of LOGO) for 8 seconds to restore controller function." It recovers
 **one chip**, not the device.

@@ -23,7 +23,7 @@ emitted. Nothing here is trusted because it was transcribed carefully.
 `protobuf`, because the backend has no dependencies and a generator that needed
 one would not run where the project does; and it reads the *wire* format by
 field number rather than a compiled schema, because the field numbers are
-already documented in `docs/findings-profile-blob.md` and a `.proto` transcribed
+already documented in `docs/protocol/profiles.md` and a `.proto` transcribed
 by hand would be a second thing to get wrong.
 
 The emitter is `MappingConfigParserV30.ParseConfigToArray` plus
@@ -327,7 +327,7 @@ def _curve_point(point, centre):
 
     Truncated on the way out by the cast to byte, where Space Station's own
     Electron renderer rounds -- the same divergence recorded for the nine-point
-    bank in docs/findings-profile-blob.md.
+    bank in docs/protocol/profiles.md.
     """
     x = one(point, 1) * 100.0 / 127.0
     return (centre + (100.0 - centre) * x / 100.0) * 127.0 / 100.0, one(point, 2)
@@ -355,7 +355,7 @@ def _trigger_to_array(bean):
         effect = one(adapter, 1)
         force[at] = effect & 0xFF
         # bindType 2 for the Vibration effect and 0 for every other, which is
-        # the `bindType` recorded in PROGRESS.md as always 2 on the wire.
+        # the `bindType` recorded in PROTOCOL.md as always 2 on the wire.
         force[at + 1] = 2 if effect == 5 else 0
         force[at + 2] = one(bind, 2) & 0xFF          # Filter
         force[at + 3] = one(bind, 3) & 0xFF          # Scale

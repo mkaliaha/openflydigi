@@ -2,17 +2,19 @@ OpenFlydigi uses per-file licenses. Check each file's SPDX header and
 REUSE.toml for annotations. The complete texts are in LICENSES/.
 
     MIT                 Most of flydigi/, tools/ and tests/, xhaptics/ source,
-                        README.md, AGENTS.md, PROGRESS.md and docs/
+                        README.md, AGENTS.md, PROGRESS.md, docs/README.md,
+                        docs/guides/, docs/reference/ and docs/development/
     GPL-3.0-or-later    gui/, pyproject.toml, tools/generate-qmltypes,
                         tests/test_models.py, tests/test_qml.py,
                         tests/test_shell.py, tests/test_apex6*_gui.py,
                         tests/qml_harness.py and QML test sources
     GPL-3.0-or-later    flydigi/factory_config.py, tools/gen-factory-config
                         and tools/mapping_bean.py
-    CC0-1.0             PROTOCOL.md, udev/, pipewire/, the QML test GIF,
+    CC0-1.0             PROTOCOL.md, docs/protocol/, docs/research/, udev/,
+                        pipewire/, the QML test GIF,
                         fixtures and metadata listed in REUSE.toml
 
-The protocol reference and system configuration files use CC0 so their
+The protocol references, research and system configuration files use CC0 so their
 contents can be copied without attribution. Most Python protocol code is
 MIT. The GUI imports the backend and the backend stays independent of Qt.
 The factory profile module imported by flydigi/mapping.py has its own

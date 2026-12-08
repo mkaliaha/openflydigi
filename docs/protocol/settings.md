@@ -1,13 +1,13 @@
 # Device settings
 
 This guide covers the legacy settings protocol used by Apex 5 (`k5`) and
-Vader 5 Pro (`f5`). For Apex 6, use the [GPA6 configuration reference](findings-apex6.md#configuration-format-reference).
-See [project status](../PROGRESS.md) for hardware coverage.
+Vader 5 Pro (`f5`). For Apex 6, use the [GPA6 configuration reference](gpa6.md#configuration-format-reference).
+See [project status](../../PROGRESS.md) for hardware coverage.
 
 | Task | Implementation |
 |---|---|
 | Read status or change a setting | `flydigi/settings.py`, `tools/flydigi-settings` and the desktop Device page |
-| Set the status bar or always-on display | Command 19, subcommands 8 and 9, on the [Screen page](findings-screen.md#display-settings) |
+| Set the status bar or always-on display | Command 19, subcommands 8 and 9, on the [Screen page](../guides/screen.md#display-settings) |
 | Edit LED frames and save lighting | [RGB configuration](#rgb-the-led-config-blob) and `flydigi/lighting.py` |
 | Copy a profile to the Switch bank | [Switch bank](#the-switch-bank-four-more-profiles-the-host-can-write-and-never-read) |
 
@@ -146,11 +146,11 @@ own resolution and the control sits downstream of it, on the XInput path: a rela
 sticks off the vendor stream is unaffected by this setting, and an evdev reader is not.
 
 The sticks themselves are in that report, at `motion.STICK_OFFSETS`, and nothing reads them —
-[PROGRESS.md](../PROGRESS.md).
+[PROGRESS.md](../../PROGRESS.md).
 
 Measuring any of this needs third-party mode off: with it on, `controller_data` is off and the evdev
 node sends nothing at all, so a 10-bit run reads as a dead pad rather than a quiet one —
-[findings-steam.md](findings-steam.md).
+[steam.md](../research/steam.md).
 
 ## Command 19: the sub-command map
 
@@ -164,8 +164,8 @@ read layout above and the sub-command map below are one list, `settings.FEATURES
 |---|---|---|---|
 | 1 | **Quick-switch config** — Flydigi call it "Fast Swap Config"; their string templates the modifier as `{{key}} + A/B/X/Y` and does not name FN. Picks a profile on the pad, nothing running | 6 | joystick auto-calibration |
 | 2 | Xbox home button — reachable on the wire, refused by Flydigi's wrapper; see below | 7 | joystick rebound |
-| 3 | motion debounce | 8 | status bar always on — [findings-screen.md](findings-screen.md) |
-| 4 | mapping switch (no UI string; *not* the third-party toggle) | 9 | **always-on display** — the SDK's `OffScreen` name is inverted against what the bit does; measured in [PROTOCOL.md](../PROTOCOL.md) §8c |
+| 3 | motion debounce | 8 | status bar always on — [screen.md](../guides/screen.md) |
+| 4 | mapping switch (no UI string; *not* the third-party toggle) | 9 | **always-on display** — the SDK's `OffScreen` name is inverted against what the bit does; measured in [PROTOCOL.md](../../PROTOCOL.md) §8c |
 | 5 | joystick debounce | 10 | audio (gated on the `AudioUsable` bit from command 3) |
 
 Standalone, `[4]=3, [5]=value, [6]=crc`: **20** report rate `{1000=1, 500=2, 250=4, 125=8}`,
@@ -195,7 +195,7 @@ UI. This pad reports it supported **and on**, and `19 / 2 / 0` takes the same pa
 sub-command; what it does to the Home key is unmeasured.
 
 The Apex 5 CLI exposes `xbox-home` behind `--i-know`. The desktop toggle is
-specific to [Apex 6](findings-apex6.md#apex-6-pro-hardware-findings-2026-11-07).
+specific to [Apex 6](../research/apex6.md#apex-6-pro-hardware-findings-2026-11-07).
 Space Station v4's renderer receives only `Enabled` and shows no toggle.
 The SDK hardcodes `XboxHomeButtonUsable` for `f4`, `fp3`, `fp4` and Apex 4
 SKU 102. Those models share Home with the power button. On a measured
@@ -204,7 +204,7 @@ has a separate rear power switch.
 
 **Command 48 is the XInput dialect's sub-command opcode**, the counterpart of 19's sub-id space:
 `[0]=0xA5, [1]=48, [2]=sub`, fifteen bytes, no checksum, on the transport in
-[findings-other-devices.md](findings-other-devices.md). Every other setting there carries its value
+[devices.md](../research/devices.md). Every other setting there carries its value
 in `[3]`; Xbox home alone spends two sub-ids and no value byte, which is what an either/or mode flip
 looks like rather than a stored preference.
 
@@ -266,7 +266,7 @@ it before `SetForceTrigger`, and 81/82 are hardware-verified without it.
 **Transport flags** — `motion.read_transport` (command **16**) returns the five flags
 `controller_data`, `raw_data`, `keyboard`, `mouse` and `third_party`, plus the 20-byte `control_by`
 tag, so "is something else driving the pad, and what" is one read. The tag fills in with `SDL` on
-its own once third-party control is allowed — [findings-steam.md](findings-steam.md).
+its own once third-party control is allowed — [steam.md](../research/steam.md).
 
 ## Battery: a 0..5 level, and no finer figure
 
@@ -312,15 +312,15 @@ strength, frequency per side). The bind's four numbers — intensity coefficient
 travel range and frequency — are the Vibration effect's knobs on the app's **Triggers** page
 (`effects.EFFECTS`), and are also reachable from `tools/flydigi_cmd.py bind`. Its stored
 form is the profile blob's `bind` sub-struct, J4 in
-[findings-profile-blob.md](findings-profile-blob.md).
+[profiles.md](profiles.md).
 
 Stored trigger effects need a live command to take effect. On capable pads,
 `effects.engage_stored` waits 500 ms and sends one command per side, 82 for
 a Vibration bind or 81 for other effects. Side 3 (`Both`) acknowledges the
-command without engaging the effect ([protocol section 3a](../PROTOCOL.md#3a-setforcetrigger--effect-based-used-by-the-dsxadapter-trigger-path)).
+command without engaging the effect ([protocol section 3a](../../PROTOCOL.md#3a-setforcetrigger--effect-based-used-by-the-dsxadapter-trigger-path)).
 The CLI and desktop use `profile_write.write_profile` to replay effects after
 active-slot edits. Writes to inactive slots skip replay and cannot save.
-Disconnecting clears the live bind, so [game routes](findings-games.md)
+Disconnecting clears the live bind, so [game routes](../development/game-detection.md)
 reapply it as needed.
 
 ## RGB: the LED config blob
@@ -333,7 +333,7 @@ TestScreen/TestJoystick/TestRF and is exposed as `IpcCommandEnum_TestRgb`; these
 commands and may require the device to be in a diagnostic state first.
 
 The real path is the persistent config: `flydigi/lighting.py`, with a Lighting page in the app.
-Three commands, sharing the blob transfer of [PROTOCOL.md](../PROTOCOL.md) §9:
+Three commands, sharing the blob transfer of [PROTOCOL.md](../../PROTOCOL.md) §9:
 
   * `ReadLedConfigCommand` = **167**, `[4]=4, [5]=cfgId, [6]=pkgSize, [7]=sum`
   * `WriteRgbConfigStart` = **168**, `[4]=6, [5]=cfgId, [6]=startIdx, [7]=nPkts, [8]=pkgSize, [9]=crc`
@@ -502,10 +502,10 @@ local `decompiled/` sources are not part of the public repository.
 
 | Feature | Commands |
 |---|---|
-| Screen image (gamepad + charging dock) | `TestScreen`, `OffScreen`, `ReadScreenSetting`, `EnableScreenStatusBarAlwaysOn`. The HID upload family (`UploadPic2K2Start/Data/End/Finish`, `UploadPicCommandK1/K2`, 208..211) parses and ACKs on an Apex 5 and puts no picture on the panel, while still changing stored state — 211 commits picture metadata, and an upload leaves the status-bar flag on ([findings-screen.md](findings-screen.md)). The serial path of [PROTOCOL.md](../PROTOCOL.md) §8d is what drives this screen |
+| Screen image (gamepad + charging dock) | `TestScreen`, `OffScreen`, `ReadScreenSetting`, `EnableScreenStatusBarAlwaysOn`. The HID upload family (`UploadPic2K2Start/Data/End/Finish`, `UploadPicCommandK1/K2`, 208..211) parses and ACKs on an Apex 5 and puts no picture on the panel, while still changing stored state — 211 commits picture metadata, and an upload leaves the status-bar flag on ([screen.md](../guides/screen.md)). The serial path of [PROTOCOL.md](../../PROTOCOL.md) §8d is what drives this screen |
 | Trigger config, game-independent | `SetForceTriggerCommandFactory`, `K6Trigger*` |
 | Profile switching | `ApplyMappingConfigByCfgId`, `SaveCurrentMappingConfig`, `ReadCurrentMappingConfigId`, `WriteAllMappingConfig`, `ResetMappingConfigByCfgId` |
 | RGB / LED | `WriteRgbConfig`, `WriteAllRgbConfig`, `ReadLedConfig`, `TestLed` |
-| Macros | On v3.1 the profile's own page at 230, plus command 162 to make one live — this pad. On v3.2 a store of its own behind `ReadMacroConfig` (172) and `WriteMarcoConfig` (173/174), which is a Vader 5 and is implemented but untested; `SetHardwareMacroEnable` (80) is XInput/DInput-only dead code. → [PROTOCOL.md](../PROTOCOL.md) §9a, [findings-profile-blob.md](findings-profile-blob.md) |
+| Macros | On v3.1 the profile's own page at 230, plus command 162 to make one live — this pad. On v3.2 a store of its own behind `ReadMacroConfig` (172) and `WriteMarcoConfig` (173/174), used by Vader 5 Pro, with hardware writes still unverified; `SetHardwareMacroEnable` (80) is XInput/DInput-only dead code. → [PROTOCOL.md](../../PROTOCOL.md) §9a, [profiles.md](profiles.md) |
 | Device settings | 22 in `command.setting/`: report rate, stick sensitivity/precision, debounce, rebound, auto-calibration, motion debounce, sleep time, dock smart stop, mode switch, nickname |
 | Dock / cooler | `Flydigi.ChargerSdk.dll`, `Flydigi.CoolerSdk.dll` (in `bundle/`, not decompiled) |

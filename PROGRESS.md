@@ -1,6 +1,6 @@
 # OpenFlydigi project status
 
-Use [README](README.md) for setup and commands. This guide separates
+See [setup](docs/guides/setup.md) and the [command directory](docs/reference/commands.md). This guide separates
 physical results from simulated coverage and lists the remaining work.
 
 [Hardware](#hardware-support) · [Apex 6 validation](#apex-6-validation) ·
@@ -57,7 +57,7 @@ it.
 
 ### Apex 6 validation
 
-The [native CLI](docs/apex6-cli.md) and [desktop editors](gui/README.md#apex-6-routing)
+The [native CLI](docs/reference/apex6-cli.md) and [desktop editors](gui/README.md#apex-6-routing)
 use the GPA6 backend. The legacy configuration allowlist remains `k5` and
 `f5`. Selecting an Apex 6 in the app leaves the daemon’s preferred pad
 unchanged.
@@ -76,19 +76,19 @@ cannot establish what the user feels or what a game receives.
 
 | Area | Verified | Limits |
 |---|---|---|
-| [Identity and settings](docs/findings-apex6.md) | USB and receiver discovery, snapshots, global writes and restoration, lighting, remapping, profile selection and save, quick switching, stick precision and XInput Home | Report-rate values read back correctly. The actual polling rate remains unmeasured. |
-| [Stick and trigger response](docs/findings-apex6.md#stick-and-trigger-response-editor) | Four storage cases and seven guided checks covered inversion, caps, custom midpoints, circular output, deadzones and trigger travel against an unchanged right side. | Exact physical cutoff positions remain uncalibrated. |
-| [Button actions](docs/findings-apex6.md#richer-button-mappings) | Seven storage cases and six guided phases covered single, long and double presses, press/release pulses, toggles, simultaneous actions and hold/toggle Shift. | Other typed outputs need physical checks. |
-| [Action zones](docs/findings-apex6.md#trigger-and-stick-action-zone-editor) | Seven storage cases and nine physical phases covered both triggers, all three stick direction modes, radius ranges and Shift activation. | An unexpected X event during combined Shift input did not recur in focused repeats. Its cause is unknown. |
-| [Feedback and scenes](docs/findings-apex6.md#native-vibration-and-trigger-scenes) | 14 vibration and 17 scene/transition storage cases. Guided checks covered grip output and stop, independent trigger binding under constant rumble, Pistol travel, Rifle frequency, two-sided Sword, Normal and switching back to vibration. | Some scenes have storage coverage only. The test defers status reads until idle to avoid rearming output. |
-| [Macros](docs/findings-apex6.md#macro-editor) | Eight storage cases and six playback checks covered all four modes, held chords, Shift trigger/stick output and deletion preserving an unrelated action. | Other target types remain unverified on hardware. |
-| [Gyro](docs/findings-apex6.md#gyro-configuration) | Six storage cases and eight movement phases covered hold/toggle, both sticks, LT/RT, inversion and a zero-output curve. | Two brief inactive excursions and one mixed inversion result remain unexplained. The focused repeat passed. Gyro mouse output, exact curves and physical writes from the Gyro page remain open. |
-| [Profile packages](docs/findings-apex6.md#restorable-profile-packages-and-library) | Seven cases covered separate and combined writes, save, reselection, cross-slot reuse and CLI recovery. All four original slots, globals and the active slot matched the baseline. | Global settings and screen material are separate. Unsupported motor-byte changes are refused. |
-| [Screen](README.md#apex-6-screen-uploads) | Wired CLI uploads displayed a still, a two-frame animation and the 137-frame stock resource. The original configuration was preserved. | Both the GUI and CLI support upload. Interrupted transfer recovery has software coverage only. LCD animation and status flags are documented only. |
-| [Desktop with two pads](docs/findings-apex6.md#two-pad-desktop-acceptance) | An Apex 5 and a Pro passed both enumeration orders, reconnect with an unsent edit, per-pad lighting, Reload, Pro Save and a physical slot change during refresh. | Physical coverage of these actions does not extend to every editor or to daemon routing. |
-| [XMUL 1.10 on 9.0.8.6](docs/findings-apex6.md#xmul-110-on-pro-firmware-9086) | Receiver checks covered LB-activated tilt to the left stick, right-stick mouse and an LT zone mapped to B. Suppressing native output preserved the mouse and zone actions. | The pad must advertise mapping protocol 110. [Migration restrictions](docs/apex6-cli.md#xmul-110-mappings) apply. |
+| [Identity and settings](docs/research/apex6.md#apex-6-pro-hardware-findings-2026-11-07) | USB and receiver discovery, snapshots, global writes and restoration, lighting, remapping, profile selection and save, quick switching, stick precision and XInput Home | Report-rate values read back correctly. The actual polling rate remains unmeasured. |
+| [Stick and trigger response](docs/research/apex6.md#response-curves) | Four storage cases and seven guided checks covered inversion, caps, custom midpoints, circular output, deadzones and trigger travel against an unchanged right side. | Exact physical cutoff positions remain uncalibrated. |
+| [Button actions](docs/protocol/gpa6.md#richer-button-mappings) | Seven storage cases and six guided phases covered single, long and double presses, press/release pulses, toggles, simultaneous actions and hold/toggle Shift. | Other typed outputs need physical checks. |
+| [Action zones](docs/research/apex6.md#action-zones) | Seven storage cases and nine physical phases covered both triggers, all three stick direction modes, radius ranges and Shift activation. | An unexpected X event during combined Shift input did not recur in focused repeats. Its cause is unknown. |
+| [Feedback and scenes](docs/research/apex6.md#motor-feedback) | 14 vibration and 17 scene/transition storage cases. Guided checks covered grip output and stop, independent trigger binding under constant rumble, Pistol travel, Rifle frequency, two-sided Sword, Normal and switching back to vibration. | Some scenes have storage coverage only. The test defers status reads until idle to avoid rearming output. |
+| [Macros](docs/research/apex6.md#macro-playback) | Eight storage cases and six playback checks covered all four modes, held chords, Shift trigger/stick output and deletion preserving an unrelated action. | Other target types remain unverified on hardware. |
+| [Gyro](docs/protocol/gpa6.md#gyro-configuration) | Six storage cases and eight movement phases covered hold/toggle, both sticks, LT/RT, inversion and a zero-output curve. | Two brief inactive excursions and one mixed inversion result remain unexplained. The focused repeat passed. Gyro mouse output, exact curves and physical writes from the Gyro page remain open. |
+| [Profile packages](docs/development/apex6.md#restorable-profile-packages-and-library) | Seven cases covered separate and combined writes, save, reselection, cross-slot reuse and CLI recovery. All four original slots, globals and the active slot matched the baseline. | Global settings and screen material are separate. Unsupported motor-byte changes are refused. |
+| [Screen](docs/guides/apex6.md#apex-6-screen-uploads) | Wired CLI uploads displayed a still, a two-frame animation and the 137-frame stock resource. The original configuration was preserved. | Both the GUI and CLI support upload. Interrupted transfer recovery has software coverage only. LCD animation and status flags are documented only. |
+| [Desktop with two pads](docs/research/apex6.md#two-pad-desktop-acceptance) | An Apex 5 and a Pro passed both enumeration orders, reconnect with an unsent edit, per-pad lighting, Reload, Pro Save and a physical slot change during refresh. | Physical coverage of these actions does not extend to every editor or to daemon routing. |
+| [XMUL 1.10 on 9.0.8.6](docs/protocol/gpa6.md#xmul-110-on-pro-firmware-9086) | Receiver checks covered LB-activated tilt to the left stick, right-stick mouse and an LT zone mapped to B. Suppressing native output preserved the mouse and zone actions. | The pad must advertise mapping protocol 110. [Migration restrictions](docs/reference/apex6-cli.md#xmul-110-mappings) apply. |
 
-The [hardware findings](docs/findings-apex6.md) record recovery from status
+The [hardware findings](docs/research/apex6.md#physical-checks-on-apex-6-pro) record recovery from status
 and UUID read timeouts. The affected tests verified the original state before
 continuing or completing restoration. [Game results](#adaptive-trigger-routes)
 cover the separate USB DualSense path. Exact motor-mode restoration after
@@ -108,7 +108,7 @@ Fake-controller tests cover UUID, slot and prior-state checks, rollback,
 reconnects and late replies. An acknowledgement confirms only the submitted
 bytes. Newer edits remain pending. Unfinished macro drafts survive navigation
 and reconnects and block profile writes. Unsupported records are preserved
-where possible. See [desktop controls](README.md#desktop-profiles-and-settings)
+where possible. See [desktop controls](docs/guides/apex6.md#desktop-profiles-and-settings)
 for layer limits, curve previews, selected-pad recording and scene conflicts.
 
 ### Apex 6 game-audio synthesis
@@ -120,10 +120,10 @@ limiting. Block lengths and source sequence numbers matched across a gap in
 the audio. A separate comparison of 306 synthetic HPSS/Fusion block pairs
 and 3,053 routed ticks matched every mixed sample, output amplitude and
 channel enable. The renderer can preview either trigger held at a fixed
-pressure. The [live preview](docs/xhaptics-engine.md#preview-a-live-game)
+pressure. The [live preview](docs/development/xhaptics.md#preview-a-live-game)
 captures one PipeWire playback stream. The renderer supports Fusion synthesis and
-source handover. [Live Fusion playback](docs/xhaptics-engine.md#play-live-fusion)
-has passed mock tests. Physical playback and recovery still need verification. [Renderer and comparison commands](docs/xhaptics-engine.md#render-a-recording)
+source handover. [Live Fusion playback](docs/development/xhaptics.md#play-live-fusion)
+has passed mock tests. Physical playback and recovery still need verification. [Renderer and comparison commands](docs/development/xhaptics.md#render-a-recording)
 
 ## Feature status
 
@@ -134,7 +134,7 @@ This table covers Apex 5, Vader 5 and CD2. The preceding section records
 |---|---|---|---|---|
 | Device discovery and identity | Hardware-validated | Experimental | Hardware-validated | Legacy configuration supports `k5` and `f5`; `k6` discovery is separate from opt-in grip output. Selection is separate from model/capability permission. |
 | UID, nickname, and registry selection | Hardware-validated | Simulated | Hardware-validated except nickname write | Standard selectors accept node, UID/prefix, MAC, or nickname. Dock nickname writing is implemented but not hardware-verified. Not every tool uses the registry selector. |
-| Multiple devices in desktop/daemon | Desktop verified with Apex 6 Pro | Simulated | Simulated plus one real dock | Both desktop enumeration orders, reconnect and per-pad lighting passed on an Apex 5 and Apex 6 Pro. Multi-pad daemon routing has mock coverage. [Physical results](docs/findings-apex6.md#two-pad-desktop-acceptance) |
+| Multiple devices in desktop/daemon | Desktop verified with Apex 6 Pro | Simulated | Simulated plus one real dock | Both desktop enumeration orders, reconnect and per-pad lighting passed on an Apex 5 and Apex 6 Pro. Multi-pad daemon routing has mock coverage. [Physical results](docs/research/apex6.md#two-pad-desktop-acceptance) |
 | Profile read/write/apply/save | Hardware-validated | Experimental | Not applicable | Reading a profile switches the running slot. Unsaved changes are volatile. CLI `apply` skips stored force-trigger engagement on models without adaptive triggers. |
 | Profile backup/restore | Hardware-validated | Partial | Not applicable | Desktop packed backup includes a v3.2 macro store. The CLI raw-blob format does not. |
 | Single-slot factory restore | Hardware-validated | Experimental | Not applicable | Writes the model-specific factory profile and saves it. It is not command 175. |
@@ -177,20 +177,20 @@ and a HID-only uhid fallback. The base Apex 6 and Apex 6 Pro support USB/IP.
 On Pro firmware `9.0.6.8`, hardware checks covered left/right trigger routing,
 in-game trigger waveforms, stereo grip audio, all three gyro axes and in-game
 gyro. Forza Horizon 6 verified HID grip rumble through Steam Input. Physical
-playback on the base model remains unverified. [Game results by model](docs/findings-games.md#dualsense-mode) · [Apex 6 hardware findings](docs/findings-apex6.md#implemented-usb-dualsense-integration)
+playback on the base model remains unverified. [Game results by model](docs/development/game-detection.md#dualsense-mode) · [Apex 6 hardware findings](docs/development/apex6.md#implemented-usb-dualsense-integration)
 
 ## Known limitations
 
 | Area | Limitation | Current behavior or mitigation |
 |---|---|---|
 | Fresh clone | Game data is not tracked | Run `tools/fetch-configs` before the daemon, auto policy, Steam wrapper, Forza route, or a populated Games page. |
-| Device selector | The registry selector is not universal | Multi-device runtime tools in the [selector guide](README.md#select-a-device) support it. Apex-specific `flydigi-haptics` and `flydigi-run` currently open the first controller-family node and only then apply an Apex capability gate. A Vader sorting first can therefore block a later Apex. `flydigi_cmd.py` accepts only a raw path; probes vary. |
+| Device selector | The registry selector is not universal | Multi-device runtime tools in the [selector guide](docs/guides/setup.md#select-a-device) support it. Apex-specific `flydigi-haptics` and `flydigi-run` currently open the first controller-family node and only then apply an Apex capability gate. A Vader sorting first can therefore block a later Apex. `flydigi_cmd.py` accepts only a raw path; probes vary. |
 | Vader 5 | Receiver writes need testing | A single-slot restore previously stalled during macro transfer. Retest on hardware before relying on it. |
 | Vader DualSense | The relay excludes Vader 5 Pro | Do not publish the Apex `37d7:2501` ignore option as a confirmed Vader value. |
 | Vader macros | Commands and layout are transcribed but unverified | The app displays an experimental warning on v3.2 profiles. |
 | Vader CLI backup | Raw profile backup omits the separate macro store | Use the desktop packed backup for complete v3.2 data. |
 | Trigger motors | Stored configuration exists without a UI or live test | Build and validate a Vader-only editor before calling the feature supported. |
-| DualSense enumeration | With an Apex 5 and a Pro masked, SDL2 listed two virtual DualSense pads and rumble reached each selected pad. | [Mask a physical pad before launching the game](README.md#masking-the-physical-pad-for-games). |
+| DualSense enumeration | With an Apex 5 and a Pro masked, SDL2 listed two virtual DualSense pads and rumble reached each selected pad. | [Mask a physical pad before launching the game](docs/guides/gaming.md#masking-the-physical-pad-for-games). |
 | DualSense startup | Games usually open the controller audio stream once | Start DualSense mode before starting the game. |
 | Steam Input | It can present an Xbox controller to the game. | Disable Steam Input for titles using native DualSense feedback. |
 | Physical-pad sleep | The Apex 5 leaves the USB bus entirely | Session relays and the daemon re-resolve nodes. Short commands may report no device until a button wakes it. |
@@ -207,7 +207,7 @@ playback on the base model remains unverified. [Game results by model](docs/find
 
 ## Current test state
 
-The [test commands](README.md#tests) discover the backend and desktop
+The [test commands](docs/development/testing.md#tests) discover the backend and desktop
 scripts under `tests/test_*.py`. They include private D-Bus helper tests,
 Qt model and worker tests, window smoke checks and the QtQuickTest runner
 for `tests/qml/tst_*.qml`. The Go module in `xhaptics/` has separate tests
@@ -246,7 +246,7 @@ These constraints should remain true through future changes:
 - Both Apex generations check for a wired connection before entering the screen
   bootloader. On Apex 5, `--i-know` skips this check and can strand a wireless
   pad until it is power-cycled. The Apex 6 serial route rejects the override.
-- An existing screen bootloader requires [explicit CLI recovery](docs/findings-screen.md#safety-requirements).
+- An existing screen bootloader requires [explicit CLI recovery](docs/guides/screen.md#safety-requirements).
   Confirm the tty because the shared USB IDs cannot identify a controller.
 - Firmware update for controller program chips is not implemented.
 - A profile save commits the currently running slot; the UI refuses to imply
@@ -257,26 +257,9 @@ These constraints should remain true through future changes:
   buttons held.
 - Proprietary Flydigi code, assets, configs, and mod archives remain untracked.
 
-## Architecture
-
-| Path | Responsibility |
-|---|---|
-| `flydigi/` | Python transport, protocol, profiles, effects, relays, setup, registry and mocks |
-| `xhaptics/` | Live and offline Go renderer, mixer and motor routing |
-| `gui/` | PySide6/Kirigami desktop application |
-| `tools/` | Runtime commands, setup utilities, probes, simulators, and generators |
-| `tests/` | Backend, Qt model/shell, and QML tests |
-| `udev/` | Device-access rules |
-| `pipewire/` | Retained negative-result experiment; not installed |
-| `docs/` | Long-form findings and design evidence |
-
-The public repository does not contain `gamelist.json`, `configs/`, `mods/`,
-`decompiled/`, `bundle/`, `asar/`, `bin/`, or research scratch data. The first
-three are fetched on demand; the rest are local analysis artifacts.
-
 ## Detailed documentation
 
-The [documentation index](README.md#documentation) links the protocol,
+The [documentation index](docs/README.md) links the protocol,
 editor guides, hardware results and research notes.
 
 Licensing and third-party notices are summarized in

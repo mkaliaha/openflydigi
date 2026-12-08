@@ -140,7 +140,7 @@ Kirigami.ScrollablePage {
             // This switch spent its whole life bound to the wrong byte, under
             // "React to rumble", writing byte 2 -- which is inert on this pad.
             // Byte 9 is the one that measurably dims the ring while a motor
-            // runs. See docs/device-settings.md for the measurement.
+            // runs. See docs/protocol/settings.md for the measurement.
             ModelSwitch {
                 objectName: "gripSync"
                 text: "Vibration light effect"

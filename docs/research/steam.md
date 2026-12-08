@@ -1,14 +1,14 @@
 # Steam/SDL arbitration and device handover
 
 For native Steam mappings, enable **Let other software take the pad
-over** on the Controller page. For the [Apex 5 DualSense relay](findings-haptics.md),
+over** on the Controller page. For the [Apex 5 DualSense relay](../development/dualsense.md),
 turn takeover off and disable Steam Input for the game. If Steam loses a
 saved binding after reconnect, check [which identity it assigned](#identity-assignment-and-steam-recognition).
 
 Hardware and Steam logs here describe the tested Apex 5 setup. Space Station
 findings refer to 4.2.0.9. The SDL source snapshot came from an unpinned
 `main` revision. Check a named revision before applying these findings to
-another SDL build. [Project status](../PROGRESS.md)
+another SDL build. [Project status](../../PROGRESS.md)
 
 ## Concurrent access to one hidraw node
 
@@ -30,7 +30,7 @@ send 32-byte effects as often as every 50 ms. SDL also sends command 28
    RX 04 5a a5 01 01 00 80 01 …       ← command 0x01, nobody here asked
    ```
 
-Without an `until` predicate, [Controller.send](../flydigi/device.py)
+Without an `until` predicate, [Controller.send](../../flydigi/device.py)
 collects replies for up to 300 ms by default. A predicate can stop after the
 expected response or packet set. `ack_ok()` checks the echoed command and
 success flag (`body[2] == cmd_id and body[5] == 1`). A response has no request
@@ -45,10 +45,10 @@ writing and keeps the claim while reading. The default lock timeout is five
 seconds, with a two-millisecond polling interval. A configuration transfer
 can involve up to 42 packets with individual acknowledgments.
 
-- [Blob transfers](../flydigi/blobs.py) hold the claim across a packet stream.
-- [Profile writes](../flydigi/profile_write.py) hold it across the writes,
+- [Blob transfers](../../flydigi/blobs.py) hold the claim across a packet stream.
+- [Profile writes](../../flydigi/profile_write.py) hold it across the writes,
   conditional macro reload, optional save and live trigger replay.
-- [Lighting writes](../gui/worker.py) hold it through the optional save.
+- [Lighting writes](../../gui/worker.py) hold it through the optional save.
   Command 166 commits the working state, including the running profile.
 - `tools/flydigi_cmd.py` opens the node directly and takes the same file lock.
 
@@ -77,15 +77,12 @@ reacquisition, and two threads sharing a controller.
 
 ## Third-party mapping handover
 
-The [Controller page](../gui/qml/pages/ControllerPage.qml) changes a
+The [Controller page](../../gui/qml/pages/ControllerPage.qml) changes a
 device setting. Command 16 reads it and command 17 writes it. Takeover
 lets SDL acquire the controller. The name Steam displays also depends on
 the [assigned identity](#identity-assignment-and-steam-recognition).
-Space Station describes the setting this way.
-
-> When the switch is turned on and a third-party application (such as Steam, reWASD, etc.) is
-> opened, the controller mapping will be taken over, and all Space Station settings will be invalid
-> at this time.
+Space Station warns that a third-party application can take control
+of mappings and override Space Station settings while takeover is active.
 
 ### Commands 16 and 17
 
@@ -122,9 +119,9 @@ the SDK's HID layer strips the report-id byte and this code keeps it, so everyth
 `flydigi.motion` implements both halves as `CMD_READ_TRANSPORT = 16`, `parse_transport`
 and `read_transport`; the switch is on the Controller page (`gui/models/device.py`, `thirdParty`).
 
-The [worker](../gui/worker.py) passes the verified model code alongside the
-seven command-1 firmware components. The [device model](../gui/models/device.py)
-compares `main` against [the minimum for that code](../flydigi/motion.py).
+The [worker](../../gui/worker.py) passes the verified model code alongside the
+seven command-1 firmware components. The [device model](../../gui/models/device.py)
+compares `main` against [the minimum for that code](../../flydigi/motion.py).
 The legacy switch stays hidden without a known model and firmware.
 
 | Model | Device code | Minimum main firmware |
@@ -134,7 +131,7 @@ The legacy switch stays hidden without a known model and firmware.
 
 These minima come from Space Station's `ControllerBusinessService`. For
 other codes that version checks only the vendor ID (14295, `0x37D7`).
-OpenFlydigi handles Apex 6 separately through its [native settings](../gui/apex6.py).
+OpenFlydigi handles Apex 6 separately through its [native settings](../../gui/apex6.py).
 `motion.version_at_least` compares numeric components, so `7.0.10.0`
 qualifies on Apex 5. Space Station's ordinal `DeviceUtil.CompareVersion`
 sorts the same string below `7.0.3.0`.
@@ -260,7 +257,7 @@ game. Outside Steam or with Steam Input disabled, both physical interfaces
 may be visible. Unbinding xpad temporarily removes its entry. The example
 interface `3-4:1.0` belongs to the capture and can change on re-enumeration.
 Avoid a persistent unbind rule. The relay and macro recorder need evdev.
-For emulation, see [per-pad masking](findings-haptics.md#per-pad-masking).
+For emulation, see [per-pad masking](../development/dualsense.md#per-pad-masking).
 
 ### Feature availability with third-party control
 
@@ -275,14 +272,14 @@ The tested Apex 5 had these results while SDL held the controller.
 
 With `controller_data=0`, evdev loses the stick and button reports used by
 both DualSense relays, `joystick-curve-probe`, `stick-feel`, `gyro-probe`,
-`trigger-stroke-probe` and [macro recording](../flydigi/macros.py).
+`trigger-stroke-probe` and [macro recording](../../flydigi/macros.py).
 The vendor stream can still carry motion. A rising `motion=` count with
 `evdev=` stuck at zero is a useful clue. Trigger verification included
 physical feedback because an ACK alone can be misleading, as seen with
-[command 245](device-settings.md).
+[command 245](../protocol/settings.md).
 
 **Turn takeover off before starting the Apex 5 relay.** Neither CLI checks
-command 16 before startup. With motion enabled, [the relay](../flydigi/relay.py)
+command 16 before startup. With motion enabled, [the relay](../../flydigi/relay.py)
 requests both controller and raw data via command 17. Another driver can
 change those flags. With `--no-motion`, the relay skips that request.
 In the captured setup, disabling takeover cleared `control_by`, restored
@@ -292,7 +289,7 @@ controller data and turned raw data off. The command changed only
 For legacy pads the desktop warns about the conflict on the Controller and
 DualSense pages and blocks starting the relay while takeover is enabled.
 It also disables the Buttons list and macro recording. The shared profile
-footer has its own [write conditions](findings-desktop-app.md#apex-5-and-vader-5-pro).
+footer has its own [write conditions](../development/desktop.md#apex-5-and-vader-5-pro).
 Apex 6 uses separate native settings and input handling.
 
 ### Sticks, triggers and buttons in the vendor report
@@ -328,7 +325,7 @@ against the `00 80` = -32768 extreme; subtract 65536, or unpack as signed.
 | 14 | C 0x01, Z 0x02, M1 0x04, M2 0x08, M3 0x10, M4 0x20, M5 0x40, M6 0x80 |
 | 15 | Menu 0x01, Turbo 0x02, Home 0x08, Back 0x10 |
 
-[Motion decoding](../flydigi/motion.py) defines
+[Motion decoding](../../flydigi/motion.py) defines
 `STICK_OFFSETS = (4, 6, 8, 10)`. The Apex 5 relays read stick input from
 evdev. Reading it from vendor reports would also expose controls for
 host-side hotkeys, but native DualSense games would still need Steam Input
@@ -403,7 +400,7 @@ which calls `SDL_HIDAPI_Flydigi_SendStatusRequest` to query command 16.
 Neither Space Station's connect handler nor OpenFlydigi performs an
 automatic off/on cycle.
 
-A possible SDL change would use the 13-byte UID from [command 4](../flydigi/identity.py)
+A possible SDL change would use the 13-byte UID from [command 4](../../flydigi/identity.py)
 as the HIDAPI serial. The captured pad reported all zeroes for the command-1
 address, and the SDL snapshot never queried command 4. Whether Steam would
 accept such a serial or ship a build with that change remains untested.
@@ -418,7 +415,7 @@ Steam holding `/dev/input/event16` open). The discrepancy remains unexplained.
 
 The unpinned `src/joystick/hidapi/SDL_hidapi_flydigi.c` snapshot identifies
 device IDs 128, 129, 133 and 134 as Apex 5. OpenFlydigi also recognizes
-135 and 136. See [device IDs](findings-other-devices.md).
+135 and 136. See [device IDs](devices.md).
 
 | Feature | Observed SDL implementation |
 |---|---|
@@ -432,11 +429,11 @@ SDL uses “joystick” for the whole controller. The sticks have no actuator.
 
 `SDL_SendGamepadEffect` carries device-specific packets. A game sending
 DualSense effects needs a translator for the Flydigi pad. The Apex 5
-[relay](../flydigi/relay.py) translates them into force-trigger commands.
-The [Apex 6 relay](../flydigi/ds5_apex6.py) renders vibration waveforms.
+[relay](../../flydigi/relay.py) translates them into force-trigger commands.
+The [Apex 6 relay](../../flydigi/ds5_apex6.py) renders vibration waveforms.
 For native DualSense effects, disable Steam Input so the game can address
 the virtual Sony device directly. Steam Input can also supply ordinary HID
-rumble, as in the [Forza test](findings-games.md#dualsense-mode).
+rumble, as in the [Forza test](../development/game-detection.md#dualsense-mode).
 
 The examined SDL driver includes `HIDAPI_DriverFlydigi_WritePacket`,
 report ID and magic constants, and report ID handling in `HandlePacketV2`.
@@ -445,12 +442,12 @@ Adding trigger support would require three decisions.
 - **Allowed commands.** A raw passthrough could also issue firmware upgrade
   (31), flash commit (166) and factory reset (253). An Apex 5 force-trigger
   interface should accept only validated 81/82 payloads. See
-  [the protocol reference](../PROTOCOL.md) §3a.
+  [the protocol reference](../../PROTOCOL.md) §3a.
 - **Model selection.** Vader trigger vibration uses `VibrationCommandFactory`
   (18 on NewXInput, 15 on DInput), gated by `IsSupportTriggerVibration`.
   The Vader 4 Pro used for comparison has no force triggers. The older SDK
   lists `K6Trigger*` commands 83/85/87. The implemented [GPA6 waveform
-  encoder](../flydigi/gpa6.py) sends command `0x57` (87).
+  encoder](../../flydigi/gpa6.py) sends command `0x57` (87).
 - **Caller format.** The examined `SDL_gamepad.h` exposes no typed adaptive
   trigger API. A caller using the raw effect API needs the specific packet
   layout.

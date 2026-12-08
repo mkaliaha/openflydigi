@@ -14,7 +14,7 @@ profile module and its generators have a separate license from most backend code
 
 ## Find the relevant code
 
-- [README](README.md) covers installation, CLI commands and device selection.
+- [README](README.md) covers first setup. The [documentation index](docs/README.md) links guides and references.
   [PROGRESS](PROGRESS.md) separates hardware evidence from simulated support
   and lists open work. Check the implementation and tests for recent changes.
 - `flydigi/` contains the Python backend. Keep it independent of Qt and
@@ -24,12 +24,19 @@ profile module and its generators have a separate license from most backend code
   Kirigami pages, QML bindings, scrolling and tests. Keep blocking device I/O
   off the GUI thread. Preserve the selected device and profile across async
   operations. A late reply must never update a different pad.
-- [Protocol](PROTOCOL.md) and [Apex 6 findings](docs/findings-apex6.md)
-  document wire formats and firmware gates. The [Apex 6 CLI guide](docs/apex6-cli.md)
+- [Protocol](PROTOCOL.md) and [GPA6 reference](docs/protocol/gpa6.md)
+  document wire formats and firmware gates. The [Apex 6 CLI guide](docs/reference/apex6-cli.md)
   covers backup, recovery and slot numbering. Use `tests/fake_pad.py`,
   `flydigi/mock/` and `tests/fixtures/` for hardware-free development.
-- [xHaptics](docs/xhaptics-engine.md) describes the Go renderer in
+- [xHaptics](docs/development/xhaptics.md) describes the Go renderer in
   `xhaptics/`, including optional PipeWire capture. The opt-in Fusion sender has mock coverage. Physical playback remains unverified.
+
+## Documentation
+
+Use the [documentation index](docs/README.md) to find the owning page.
+Keep packet layouts and measured findings in the CC0 protocol and research
+directories. Check [REUSE.toml](REUSE.toml) before moving text between
+directories. Update inbound links and run `reuse lint` after moves.
 
 ## Development and tests
 
@@ -44,9 +51,9 @@ view of devices, permissions and services can differ from the host's.
 Routine tests use mock devices and a private D-Bus session.
 
 - On a fresh clone, run `tools/fetch-configs` to [download Flydigi's game
-  list and Forza rules](README.md#fetch-game-data). Keep the data directory
+  list and Forza rules](docs/guides/gaming.md#fetch-game-data). Keep the data directory
   accessible to the environment running the tests.
-- Run the [test scripts](README.md#tests) from the checkout root. Some have
+- Run the [test scripts](docs/development/testing.md#tests) from the checkout root. Some have
   custom entry points. Check for skips, especially when PySide6 is missing.
 - For UI changes, see [Qt tests](gui/README.md#tests) and [static
   checks](gui/README.md#static-checking). For audio changes, run the Go

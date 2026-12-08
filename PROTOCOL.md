@@ -1,12 +1,18 @@
 # Flydigi device protocol reference
 
-Use this reference for Apex 5 commands, DSX and Forza input, image
-uploads, stored profiles, the CD2 charging dock and device identity.
+Choose the device first. The SDK calls several generations NewXInput,
+but retail Apex 6 controllers use a different wire format.
 
-**Apex 6 and Apex 6 Pro use [GPA6](docs/findings-apex6.md#configuration-format-reference).**
-That reference covers framing, global settings, XMUL profiles, LGHT lighting
-and hardware verification. Section 3b below documents the incompatible
-Space Station 4.2.0.9 K6 command layouts.
+| Device | Start here | Related operations |
+|---|---|---|
+| Apex 5 | [NewXInput framing](#2-packet-framing) and [measured replies](#7-apex-5-behaviour-on-the-wire) | [Triggers](#3-command-families), [screen](#8-the-screen), [profiles](docs/protocol/profiles.md), [settings](docs/protocol/settings.md) |
+| Vader 5 Pro | [Receiver framing](#2-packet-framing) and [legacy transfers](#9-stored-configs--packetised-blob-transfers) | [v3.2 macro store](docs/protocol/profiles.md#protocol-version-differences) and [verification gaps](PROGRESS.md#vader-5-boundaries) |
+| Apex 6 and Apex 6 Pro | [GPA6 transport and commands](docs/protocol/gpa6.md#transport-and-configuration-commands) | [XMUL and LGHT](docs/protocol/gpa6.md), [motor streaming](docs/protocol/waveforms.md#recovered-real-time-packet), [screen](docs/protocol/waveforms.md#screen-upload-compatibility-with-apex-5) |
+| CD2 dock | [Dock framing and commands](#10-the-cd2-charging-dock) | [LED frames and measurements](docs/research/devices.md#led-frame-protocol) |
+
+Section 3b records the older Space Station 4.2.0.9 K6 commands. They are
+incompatible with retail GPA6. For other models see [device identification](docs/research/devices.md).
+For Linux support and test coverage see [project status](PROGRESS.md).
 
 **Reference provenance.** The vendor behavior was reverse-engineered from **Flydigi Space Station
 4.2.0.9** (Windows installer, run under Wine), primarily from decompiled .NET assemblies in the
@@ -60,11 +66,26 @@ Key assemblies in the locally extracted reference bundle:
 2. They ship `GameFinder.Wine.dll` — Wine/Proton game discovery is already a supported concept.
 3. Ingress is the **DualSenseX (DSX) UDP protocol** (§4), an open de-facto standard Flydigi adopted
    rather than invented, so the eleven third-party mods in their 94-game list drive the pad
-   unmodified — [docs/third-party-mods.md](docs/third-party-mods.md).
+   unmodified — [docs/reference/third-party-mods.md](docs/reference/third-party-mods.md).
 
 ---
 
 ## 2. Packet framing
+
+### Linux reports
+
+On the measured Apex 5, write 32 bytes starting with `03 5A A5`. Replies
+start with `04 5A A5`. See [wire observations](#7-apex-5-behaviour-on-the-wire)
+for lengths, exceptions and acknowledgements.
+
+The Vader 5 Pro receiver uses the same legacy commands on **unnumbered**
+reports. OpenFlydigi replaces the leading `03` with the hidraw placeholder
+`00` and expects no report ID on input. Product ID `2401` is shared.
+Check the HID name and report layout before selecting the dialect.
+[Contributor measurements](https://github.com/mkaliaha/openflydigi/pull/3)
+cover detection and reads. Writes still need a hardware retest.
+
+### Space Station 4.2.0.9 builders
 
 `AbstractCommand.CreateSimpleCommand(isNewProtocol: true)` → 32-byte buffer:
 
@@ -122,7 +143,7 @@ Note `end` is **exclusive**.
 Two distinct trigger families exist, and the Apex 5's is `SetForceTrigger` — confirmed by
 hardware (§7) and by the SDK, which gates `K6Trigger*` on a device type or code this pad does not
 report. This pad is `k5`; `k6` is §3b. For the device codes generally — `k2` is the Apex 4, not the
-Apex 2 — see [docs/findings-other-devices.md](docs/findings-other-devices.md).
+Apex 2 — see [docs/research/devices.md](docs/research/devices.md).
 
 ### 3a. `SetForceTrigger` — effect-based (used by the DSX/adapter-trigger path)
 
@@ -263,7 +284,7 @@ force triggers for exactly this reason.
 ### 3b. `K6Trigger*` — low-level / waveform, gated to `k6` in the SDK
 
 **SDK transcription only.** The layouts below have no hardware validation.
-The retail [GPA6 implementation](docs/findings-apex6.md#recovered-real-time-packet)
+The retail [GPA6 implementation](docs/protocol/waveforms.md#recovered-real-time-packet)
 uses a different command-83 payload and different framing and checksum for
 command 87, as seen in xHaptics Engine 5.0.1.4.
 
@@ -405,7 +426,7 @@ This is implemented by `flydigi/dsx.py` (`DSX_PORT = 7878`, `FORWARD_PORT = 8787
 parameters never read. The project caches the last applied effect **per side**, which is slightly
 stronger than the reference's whole-datagram equality check: an unchanged left effect remains
 suppressed even if a right-side update occurred between the two. See
-[docs/third-party-mods.md](docs/third-party-mods.md).
+[docs/reference/third-party-mods.md](docs/reference/third-party-mods.md).
 
 Wine shares the host loopback, so `127.0.0.1:7878` from inside a Proton prefix reaches a Linux
 daemon unchanged.
@@ -499,7 +520,7 @@ distinct values against a control's 29 in the same run.
   command id can pick up another process's answer: a `Get info` ACK belonging to the desktop app's
   30-second poll was read by a second process that had sent nothing of the sort. Arbitration is
   `Controller.claim()`, an advisory `flock(2)` on the node —
-  [docs/findings-steam.md](docs/findings-steam.md). `send` drains already-queued replies before
+  [docs/research/steam.md](docs/research/steam.md). `send` drains already-queued replies before
   writing and takes an `until` predicate; without one it always burns its full timeout, which turns
   a thousand-packet one-for-one exchange from two seconds into nine minutes.
 - **No checksum byte is required for `81`/`82`** — packets sent with the CRC field left zero were
@@ -557,7 +578,7 @@ flag enabled; command `19` sub `8` restores it (§8c).
 Why the older desktop release split its screen models — k5 on serial, other supported screen pads on HID — is
 unexplained: the k2 has the *same* separate `ChipScreen`/`ChipType.Freq`, so "separate screen chip"
 is not the discriminator. The newer Apex 6 engine uses serial too; see the
-[GPA6 screen findings](docs/findings-apex6.md#screen-upload-compatibility-with-apex-5).
+[GPA6 screen findings](docs/protocol/waveforms.md#screen-upload-compatibility-with-apex-5).
 
 **211 is a commit, not punctuation.** 208 followed by 211 commits picture metadata for a frame that
 was never sent; on a wired Apex 5 that destroys a stored custom image and the screen falls back to
@@ -634,7 +655,7 @@ before it gets as far as the device.
 The sender is `flydigi/settings.py` (`CMD_SETTING = 19`, `SUB_STATUS_BAR = 8`, `SUB_OFF_SCREEN = 9`),
 reached from `tools/flydigi-settings` and `tools/flydigi-screen status`; `flydigi/screen.py` binds
 the same constants for screen callers. The rest of the command-19 sub-id list and the command-3
-status block are in [docs/device-settings.md](docs/device-settings.md).
+status block are in [docs/protocol/settings.md](docs/protocol/settings.md).
 
 **The SDK name for `19` sub `9` is inverted — do not implement it from the name.** Flydigi call the
 bit `OffScreen` (息屏显示), which reads as a screen-*off* switch. Measured on a wired Apex 5 while
@@ -668,7 +689,7 @@ reading that keeps the blue byte — and can send their exact bytes instead.
 
 The neighbouring LED test command, `TestLedCommandFactory` = **245**
 (`[4]=5, [5]=R, [6]=G, [7]=B, [8]=sum(3, 3+5)`), ACKs on an Apex 5, echoes the RGB values back and
-changes nothing — [docs/device-settings.md](docs/device-settings.md).
+changes nothing — [docs/protocol/settings.md](docs/protocol/settings.md).
 
 ### 8d. The serial path — UART OTA over USB CDC, the route that drives the panel
 
@@ -689,7 +710,7 @@ do not extrapolate this timing to that route.
 
 The Apex 5 CLI and backend reject more than 255 frames before serial
 upgrade entry. The GUI takes the first 255 and warns when the decoder
-reports more. Apex 6 uploads accept at most 150. See [screen safety](docs/findings-screen.md#safety-requirements)
+reports more. Apex 6 uploads accept at most 150. See [screen safety](docs/guides/screen.md#safety-requirements)
 for the shared bootloader ID and device selection limits.
 
 **Measured behavior: command 31 adds the screen tty without removing the HID nodes.** With the
@@ -828,7 +849,7 @@ store with the same framing and its own command family. The
 framing is in `flydigi/blobs.py`; the mapping commands and blob accessors are in
 `flydigi/mapping.py` with the macro page in `flydigi/macros.py`, driven by `tools/flydigi-mapping`;
 lighting is `flydigi/lighting.py`. The layouts are in
-[docs/findings-profile-blob.md](docs/findings-profile-blob.md).
+[docs/protocol/profiles.md](docs/protocol/profiles.md).
 
 | Cmd | Family | What | Payload |
 |---|---|---|---|
@@ -873,7 +894,7 @@ pad's next **sleep**, not merely a power cycle: applying is working memory, and 
 last. Observed with lighting; it is the general rule for every stored config.
 
 For the current lighting-save sequence and the separately observed command-171 traffic, see
-[docs/device-settings.md](docs/device-settings.md). Command 171 is not a required lighting step.
+[docs/protocol/settings.md](docs/protocol/settings.md). Command 171 is not a required lighting step.
 
 **Transfer rules for mapping and lighting:**
 
@@ -893,11 +914,11 @@ which of Space Station's generators produced the data, so changing the lighting 
 frames, and writing a different mode number changes nothing visible.
 
 One wire-ordering trap goes with that: LED-blob byte 2 latches the ring on the frame it is showing
-([docs/device-settings.md](docs/device-settings.md)), and `write_config` sends packet 0 first, so
+([docs/protocol/settings.md](docs/protocol/settings.md)), and `write_config` sends packet 0 first, so
 setting byte 2 in the same write freezes the pad before its own frames arrive.
 
 **For macros, 162 is not optional.** On protocol 3.1 they ride inside the mapping profile — the page
-at offset 230, laid out in [docs/findings-profile-blob.md](docs/findings-profile-blob.md) — and
+at offset 230, laid out in [docs/protocol/profiles.md](docs/protocol/profiles.md) — and
 there is no macro command in that protocol version at all. A macro written with 164/165 is
 **stored and not played** until the profile is applied with 162: the firmware parses the page into
 its own structs at load time, while the key table beside it is read as it stands. Verified on
@@ -1061,7 +1082,7 @@ rainbow), 24,309 with one colour (pulse) and 24,312 with two (wave-gradient, dia
 packets in every case, about five seconds.
 
 The eight computable effects, their frame counts and the lattice the two geometric ones use are in
-[docs/findings-other-devices.md](docs/findings-other-devices.md). `Default` is not computable by
+[docs/research/devices.md](docs/research/devices.md). `Default` is not computable by
 anyone: Space Station uploads a file its installer ships.
 
 ---

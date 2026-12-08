@@ -1,7 +1,7 @@
 # The 840-byte profile blob
 
 This reference covers Apex 5 and Vader 5 Pro mapping profiles. For Apex 6,
-see [XMUL](findings-apex6.md#configuration-format-reference). Offsets come
+see [XMUL](gpa6.md#configuration-format-reference). Offsets come
 from Space Station 4.2.0.9's `MappingConfigParser` and struct names from
 `data.model.config/`. The decompiled sources are excluded from the repository.
 Byte ranges are half-open unless specified. For example, `109..123` covers
@@ -57,7 +57,7 @@ version and the macro page; **768..770**, between the macro page and the title; 
 **825..830**, either side of the macro cycle bytes in the tail block.
 
 Lighting is a separate 380-byte config with its own command family (167/168/169); its layout and
-measurements are in [docs/device-settings.md](device-settings.md). Its bytes **10..20** are a
+measurements are in [docs/protocol/settings.md](settings.md). Its bytes **10..20** are a
 deliberate 0xFF fill written by `RgbConfigParserV30.ParseConfigBeanToArray`, rather than merely
 reserved.
 
@@ -166,24 +166,16 @@ from**, not leftovers: the renderer builds a four-node polyline out of them and 
 the lighting config, the host computes and the pad plays. Space Station writes both blocks
 unconditionally, so nothing in the app reveals which one the pad reads.
 
-**Reference curve compiler from `index-DM6mSbRo.js`** (constants `Pe=127, Ie=100, ze=50, V=9,
-ce=-50`):
-
-```js
-Ke(start,end,p1,p2) = [start, p1, p2, end]        // the node list
-c={x:0,y:0}, y={x:100,y:100};
-center > 0 ? c.x = center : c.y = -center;         // start node: dead zone, or Offset
-edge   > 0 ? y.x = 100-edge : y.y = 100+edge;      // end node: outer dead zone, or ceiling
-Xe(p,start,spanX,spanY) = {x: round(start.x + spanX*p.x/127),
-                           y: round(start.y + spanY*p.y/127)}
-                                                   // interior nodes, remapped into
-                                                   // the span the two ends leave
-qe(x0,y0,x1,y1,x) = y0 + (y1-y0)*(x-x0)/(x1-x0)    // plain lerp, three straight segments
-for X in 0..8:  bank[X] = clamp(round(sample(100*X/8)), -50, 100) + 50
-```
+**Curve construction in `index-DM6mSbRo.js`.** Start at (0, 0) and end at
+(100, 100). A positive center moves the start right by that amount. A negative
+center raises it by the absolute value. A positive edge moves the end left,
+and a negative edge lowers it. For each axis, map each interior coordinate
+with `round(start + (end - start) × coordinate / 127)`. Join the four nodes
+with straight segments. Sample at nine evenly spaced positions from 0 to 100,
+round each result, clamp to −50…100 and add 50 to obtain the stored byte.
 
 Everything is in 0..100 percent, including `center` and `edge`; `p1`/`p2` are stored as 0..127.
-`Xe`'s y reduces to a plain `×100/127` whenever the start node sits at y=0 and the end node at
+The vertical mapping reduces to a plain `×100/127` whenever the start node sits at y=0 and the end node at
 y=100, which is every curve this project writes because the negative half of `center`/`edge` is
 refused. Its x never does: an interior point is always placed at `start.x + span × p.x/127`, the
 same remap as Flydigi's `CalculatePoint`. Drop it and the nodes stop being ordered as soon as the
@@ -372,7 +364,7 @@ The struct's field names are the firmware's; what they carry is
 The mapping runs on the pad, so it works in any game with nothing running on the host — which on
 Linux is otherwise Steam Input only. The pad's own UI warns that enabling it lowers the polling
 rate. `MotionMapType.Mouse` is not a pad feature; Space Station implements keyboard/mouse mappings
-through [host-side Windows injection](findings-steam.md#space-station-behavior). The value is still
+through [host-side Windows injection](../research/steam.md#space-station-behavior). The value is still
 preserved in the blob so a profile imported from Windows remains editable, but the app does not
 offer it.
 
@@ -655,18 +647,12 @@ sets its type and repeat gap, edits every step, builds a macro from nothing, and
 Apex 5 reports **769 = v3.1**; a Vader 5's factory profile is **770 = v3.2**. This matters because
 restoring a single slot means writing a factory profile, and that means writing the right shape.
 
-**The blob is built in layers** by `MappingConfigParser`:
-
-```csharp
-int num = config.ProtoVersion & 0xF;
-int num2 = (num >= 2) ? 84 : ((num < 1) ? 79 : 84);   // packets of 10 bytes
-MappingConfigParserV30.ParseConfigToArray(config, array);
-if (num >= 1) MappingConfigParserV31.ParseConfigToArray(config, array);
-if (num >= 2) MappingConfigParserV32.ParseConfigToArray(config, array);
-```
+The low nibble of `ProtoVersion` selects which mapping layers the parser
+applies. It always writes the v3.0 layer, adds v3.1 for values of at least
+one, and calls the v3.2 layer for values of at least two.
 
   * **The reference parser allocates 84 ten-byte units for v3.1/v3.2** and 79 for the 790-byte
-    Vader 4 record in [findings-other-devices.md](findings-other-devices.md). A new-protocol host
+    Vader 4 record in [devices.md](../research/devices.md). A new-protocol host
     transfers the resulting 840-byte v3.1/v3.2 profile as 42 packets of 20 bytes.
   * **`MappingConfigParserV32` is empty** -- both `ParseDataToConfig` and `ParseConfigToArray` are
     no-op bodies. So v3.2 *adds* nothing to the blob.
@@ -682,7 +668,7 @@ if (num >= 2) MappingConfigParserV32.ParseConfigToArray(config, array);
 | `GetMinMacroInterval` | 10 ms | **1 ms** |
 
 The bodies move out of the profile blob into commands 172/173/174. `mapping.MacroStore` implements
-that store, laid out in [PROTOCOL.md](../PROTOCOL.md) §9a, and `MappingConfig.macro_store` attaches it
+that store, laid out in [PROTOCOL.md](../../PROTOCOL.md) §9a, and `MappingConfig.macro_store` attaches it
 to the profile abstraction. Reading a v3.2 profile fetches both transfers; writing sends the profile
 first and the macro store second, matching the reference order. `MappingConfig.macros_in_blob`
 refuses to write the v3.1 page at 230..768 for v3.2.
@@ -765,7 +751,7 @@ standing as `flydigi/ds5_usb.py`; the f5 blob is `default_mapping_130.dat` proce
 above. They therefore have different evidence status: the Vader blob is exactly the state Space
 Station writes during a slot restore, not a measurement of factory Vader flash. Matching that
 reference restore is the implementation standard. `factory_config.py` records this distinction.
-[NOTICE](../NOTICE) documents the source and the fact that neither blob is claimed as original
+[NOTICE](../../NOTICE) documents the source and the fact that neither blob is claimed as original
 project work; the committed translator makes the f5 derivation reproducible.
 
 The f5 blob differs from the k5's in 37 bytes: `ProtoVersion` 770, a different stick bank

@@ -1,0 +1,47 @@
+# OpenFlydigi documentation
+
+[Quick start](../README.md#quick-start) · [Hardware support](../PROGRESS.md#hardware-support) · [Known limitations](../PROGRESS.md#known-limitations) · [Protocol overview](../PROTOCOL.md)
+
+## Guides
+
+| What are you trying to do? | Start here |
+|---|---|
+| Install the desktop app or choose among several devices | [Setup and permissions](guides/setup.md) |
+| Inspect, back up or restore an Apex 5 | [Controller workflows](guides/controllers.md#back-up-and-edit-an-apex-5-profile) |
+| Back up a Vader 5 Pro including its macros | [Receiver and backup limits](guides/controllers.md#vader-5-pro) |
+| Edit an Apex 6 or Pro profile | [Desktop editors and profile library](guides/apex6.md) · [CLI recovery](reference/apex6-cli.md#back-up-and-restore) |
+| Set up adaptive triggers or a virtual DualSense | [Gaming](guides/gaming.md) · [Duplicate controllers](guides/gaming.md#masking-the-physical-pad-for-games) · [Missing feedback](development/dualsense.md#reconnection-behavior-and-status-counters) |
+| Upload a screen image or recover an interrupted upload | [Apex 5](guides/screen.md) · [Apex 6 and Pro](guides/apex6.md#apex-6-screen-uploads) |
+| Configure the CD2 dock | [Lighting and settings](guides/controllers.md#cd2-charging-dock) |
+
+## Reference
+
+- [Command directory](reference/commands.md) and [Apex 6 CLI](reference/apex6-cli.md)
+- [NewXInput transport and dock commands](../PROTOCOL.md), [profile layout and macros](protocol/profiles.md), [device settings and lighting](protocol/settings.md)
+- [GPA6 configuration, XMUL and LGHT](protocol/gpa6.md) and [screen and motor packets](protocol/waveforms.md)
+- [Third-party game mods and compatibility warnings](reference/third-party-mods.md)
+
+## Development
+
+- [Architecture and host helper](development/architecture.md) · [Running the tests](development/testing.md) · [Mock desktop](../AGENTS.md#mock-desktop)
+- [Qt and QML](../gui/README.md) · [Desktop save behavior](development/desktop.md) · [Apex 6 integration](development/apex6.md)
+- [Game detection and routes](development/game-detection.md) · [DualSense and USB/IP](development/dualsense.md) · [xHaptics rendering and playback](development/xhaptics.md)
+
+## Research
+
+- [Apex 6 firmware and physical measurements](research/apex6.md)
+- [Device identification, capabilities and CD2 measurements](research/devices.md)
+- [Steam, SDL and controller handover](research/steam.md)
+- [xHaptics reference builds and signal processing](research/xhaptics.md)
+
+## Maintaining these pages
+
+Keep user procedures in guides, command syntax in reference pages and wire
+formats in protocol pages. Record the model, firmware, connection and method
+alongside measurements. Update [project status](../PROGRESS.md) when coverage
+changes. Link to that evidence from implementation notes and state any
+side effects before commands that change a device.
+
+The [license inventory](../LICENSE) covers each directory. Keep third-party
+text and source code out of CC0 pages. Describe the behavior in your own words
+and link to the source.

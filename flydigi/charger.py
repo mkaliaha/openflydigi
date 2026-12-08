@@ -39,7 +39,7 @@ report is accepted. 32-, 64- and 65-byte writes of the same heartbeat all drew
 identical replies, so Linux hidraw not zero-padding the way hidapi-on-Windows
 does costs nothing.
 
--> docs/findings-other-devices.md
+-> docs/research/devices.md
 """
 import math
 import os
@@ -70,7 +70,7 @@ CMD_WRITE_LED_PACK = 98
 # shipped default file instead, so what the firmware does with a bare 175 is
 # unmeasured. 224 is firmware upgrade mode and 254 rewrites the device type;
 # both are one-way trips on a device with no recovery documented, and the
-# argument in docs/findings-other-devices.md against aiming 31 at the pad's
+# argument in docs/research/devices.md against aiming 31 at the pad's
 # program chips applies here unchanged.
 CMD_RESET_MAPPING = 175
 CMD_UPGRADE_MODE = 224

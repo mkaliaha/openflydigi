@@ -7,13 +7,13 @@ native DualSense effects, disable Steam Input for that game. If a pad
 appears twice, see [per-pad masking](#per-pad-masking). If it appears
 but gives no feedback, compare [the relay counters](#reconnection-behavior-and-status-counters).
 
-The [desktop](../gui/models/dsmode.py) uses USB/IP and gives each pad a
+The [desktop](../../gui/models/dsmode.py) uses USB/IP and gives each pad a
 virtual gamepad and a USB audio device. It defaults to grip audio playback
 on and leaves audio metering off. The [CLI](#usbip-options) defaults both
-options to off. See the [Apex 5 commands](../README.md#apex-5-virtual-dualsense)
-or [Apex 6 and Pro commands](../README.md#apex-6-and-apex-6-pro-virtual-dualsense).
+options to off. See the [Apex 5 commands](../guides/gaming.md#apex-5-virtual-dualsense)
+or [Apex 6 and Pro commands](../guides/gaming.md#apex-6-and-apex-6-pro-virtual-dualsense).
 
-The relay plays the game's DualSense output. The [xHaptics renderer](xhaptics-engine.md)
+The relay plays the game's DualSense output. The [xHaptics renderer](xhaptics.md)
 generates grip samples separately from a stereo recording or a live game stream.
 
 ## Playback by model
@@ -28,19 +28,19 @@ generates grip samples separately from a stereo recording or a live game stream.
 | Virtual battery | Polls every 30 seconds with motion enabled, mapping physical levels 0–5 to 0–10. | Reports a fixed full charge. | Reports a fixed full charge. |
 | Reconnect | Reapplies the last translated trigger command for each side. | Clears queued audio, trigger effects and rumble. Waits for new game output. | Same as Apex 6. |
 
-**Vader 5 Pro is unsupported.** The [relay](../flydigi/relay.py) refuses
-this model. Its receiver can still be used for [configuration](../PROGRESS.md#vader-5-boundaries).
+**Vader 5 Pro is unsupported.** The [relay](../../flydigi/relay.py) refuses
+this model. Its receiver can still be used for [configuration](../../PROGRESS.md#vader-5-boundaries).
 
 All three Apex models map SELECT to touchpad click and SELECT+START to Create. They relay
 physical sticks, buttons and trigger travel. Digital L2/R2 follow the
 corresponding nonzero analog byte. Touch positions and gestures have no
 physical source. The Apex 5's M1–M6 reach games through onboard remapping to
-standard controls. [Apex 5 trigger translation](../flydigi/relay.py) · [Apex 6 effect list and shared-channel routing](findings-apex6.md#trigger-feedback)
+standard controls. [Apex 5 trigger translation](../../flydigi/relay.py) · [Apex 6 effect list and shared-channel routing](apex6.md#trigger-feedback)
 
 The Apex 5 motion report stores gyro at offsets 18/20/22 and acceleration
 at 24/26/28 with its report ID included. The Apex 6 and Pro decoder reads
 six signed words starting at byte 17 of the unwrapped GPA6 report.
-[Apex 6 motion input](findings-apex6.md#motion-input)
+[Apex 6 motion input](apex6.md#motion-input)
 
 ## USB/IP architecture and privilege boundary
 
@@ -80,7 +80,7 @@ The game daemon therefore never enables DualSense mode automatically.
 ### Per-pad masking
 
 For the launch sequence, Steam settings and commands for each model, see
-[Masking the physical pad for games](../README.md#masking-the-physical-pad-for-games).
+[Masking the physical pad for games](../guides/gaming.md#masking-the-physical-pad-for-games).
 
 The desktop switch **Hide this physical controller during emulation** remembers
 its setting by UUID and defaults to off. Both relay CLIs accept `--hide-physical`
@@ -104,7 +104,7 @@ Apex 5 accessible. With both hidden, SDL2 listed two virtual DualSense pads.
 Each virtual pad received a one-second full-strength HID rumble request
 in turn. The operator felt the Pro first and the Apex 5 second, and reported
 stronger rumble on the Apex 5. The Apex 5 passes the requested levels to its
-rotary motors. The Pro test used 35% peak amplitude. The [relay](../flydigi/ds5_apex6.py)
+rotary motors. The Pro test used 35% peak amplitude. The [relay](../../flydigi/ds5_apex6.py)
 uses 45%, so that comparison does not measure the present setting.
 Stopping the Pro relay restored its 11 nodes while the Apex 5's nine nodes
 stayed masked. After both stopped, the permission modes,
@@ -115,7 +115,7 @@ POSIX access ACLs and SDL2 device list matched the two-pad baseline.
 A game that opens the audio device at launch may need a restart
 after the virtual controller is attached. Each virtual DualSense has Sony's ID
 `054c:0ce6`. With per-pad masking off, SDL games can filter physical controllers
-by their USB IDs. [SDL launch options by model](../README.md#sdl-launch-options-when-masking-is-off)
+by their USB IDs. [SDL launch options by model](../guides/gaming.md#sdl-launch-options-when-masking-is-off)
 
 On Apex 5, check the controller-data route if motion works but sticks and
 buttons are silent. With motion enabled, the relay requests
@@ -185,7 +185,7 @@ not contain the case-sensitive word `DualSense`, pass it explicitly with
 
 ### Standalone bridge
 
-[flydigi-haptics](../tools/flydigi-haptics) captures the monitor of a
+[flydigi-haptics](../../tools/flydigi-haptics) captures the monitor of a
 four-channel audio sink. It looks for a USB DualSense by default. Use
 `--sink` to select a source explicitly. The standalone defaults are
 `--gain 3.0` and `--crossover 150` Hz. Other options include `--gate`,
@@ -217,7 +217,7 @@ is away. The relay releases held inputs and looks for the same UUID. The
 The relay writes a per-run log to
 `$XDG_STATE_HOME/flydigi/ds5-relay-<uuid>.log` when the desktop starts it.
 The default state directory is `~/.local/state`. Terminal launches write to
-stdout. The [desktop parser](../flydigi/dsmode.py) reads these counters.
+stdout. The [desktop parser](../../flydigi/dsmode.py) reads these counters.
 
 | Counter | Meaning |
 |---|---|
@@ -244,7 +244,7 @@ counts alone cannot identify the application or the vibration source.
 - On the Pro, `--haptics` also logs
   `nonneutral_grip_frames` for each grip after mixing audio and HID rumble.
   To attribute those writes to audio, check for actuator-channel signal while
-  HID grip rumble is inactive. The [game tests](findings-games.md#dualsense-mode)
+  HID grip rumble is inactive. The [game tests](game-detection.md#dualsense-mode)
   also record what the operator felt.
 
 The desktop application deliberately leaves an active relay running when the
@@ -282,4 +282,4 @@ python3 tests/test_ds5_rotary.py
 ```
 
 Project-wide validation and hardware-dependent open work are tracked in
-[PROGRESS.md](../PROGRESS.md).
+[PROGRESS.md](../../PROGRESS.md).

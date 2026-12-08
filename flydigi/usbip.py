@@ -8,7 +8,7 @@ Pure Python, no dependencies, in the manner of uhid.py -- but where uhid can onl
 make a HID device, this makes a whole *USB* device: the kernel enumerates it,
 binds ordinary drivers to every interface, and gives it a real sysfs path.
 
-Why that matters is in docs/findings-haptics.md. Proton joins an audio endpoint
+Why that matters is in docs/development/dualsense.md. Proton joins an audio endpoint
 to a gamepad through a ContainerId that winepulse and winebus each derive
 independently from the same `usb_device` -- so a virtual pad needs genuine USB
 topology or it can never match. uhid has no USB parent and gets a random GUID.

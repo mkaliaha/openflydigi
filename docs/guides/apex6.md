@@ -1,0 +1,160 @@
+# Apex 6 and Apex 6 Pro
+
+**Experimental support.** See the [validation matrix](../../PROGRESS.md#apex-6-validation) for results by model and firmware.
+
+The desktop and CLI support both models. Hardware checks cover the Pro over
+USB and receiver on firmware 9.0.6.8, with additional receiver tests on 9.0.8.6.
+Only pads that report `hapticGrip` qualify for linear grip playback. The app
+distinguishes Apex 6, Apex 6 Pro and Pro Phantom Blade Zero. It refuses unknown
+HID and motor-map layouts. [Hardware results and limits](../../PROGRESS.md#apex-6-validation)
+
+**Back up the active profile before editing.** On the tested Pro, an applied
+mapping survived a slot change and a restart without an explicit save.
+[Back up and restore](../reference/apex6-cli.md#back-up-and-restore) ·
+[CLI commands](#apex-6-command-line) · [Screen uploads](#apex-6-screen-uploads)
+
+## Desktop profiles and settings
+
+Use **Controller** to read the active profile, select one of four slots or
+save the current slot. **Device** applies global settings immediately.
+**Lighting** offers six effects and up to eight colours. Choose **Apply**
+or **Apply and save**. Use **Apply / Save profile** for mappings and feedback.
+
+In **Buttons**, assign up to five actions to a button in each of four layers
+(Base and three Shift layers). Choose from seven press behaviors and set
+long-press and double-press timing for the profile. Hold and toggle actions
+can target existing Shift layers. Macro actions require a definition in the
+same layer. Resetting a button clears any unrecognized actions on it.
+
+## Sticks, triggers and feedback
+
+Sticks and Triggers edit either side's exact 0–255 input/output endpoints and
+zero, one or two interior points, with a preview of the stored curve. Stick
+presets, circular range and axis inversion are supported. Response applies across
+all layers; zone actions are edited separately in the base or three Shift layers.
+Each trigger supports four travel zones; each stick supports eight direction/radius
+zones and three direction modes. Zone outputs share the Buttons editor's typed
+fields and existing layer/macro references. Unsupported response records or zones
+remain preserved; clearing zones explicitly removes only the selected side/layer.
+The response and zone controls are separate from trigger scenes on the same page.
+
+Vibration controls paired grip enable/strength and each trigger's independent
+rumble binding and strength, using five native levels. Grip strength selection
+also enables the grips. Enabling trigger feedback replaces that trigger's scene;
+changing strength alone keeps its mode. The Triggers page offers all 12 native
+scenes, three travel levels and frequency levels for the four repeating scenes.
+Selecting a scene clears its trigger-feedback strength curve. Returning from a
+scene to Normal resets the selected trigger's response and Base-layer zones;
+Shift-layer zones remain intact. A zero feedback curve is shown explicitly and
+can be restored to level 1 without changing mode. Unknown non-restorable motor
+settings remain read-only. These edits share **Apply / Save profile** with
+mapping edits, including full prior-state checks, read-back and rollback.
+
+## Macros
+
+In **Macros**, create, copy or delete definitions by ID in each layer.
+Choose one of four playback modes, set a repeat gap and add up to 32
+press or release steps. Compatible profiles also support macro names. Steps can send gamepad, keyboard, mouse
+or consumer buttons, trigger positions and stick movement. Edit delays and
+outputs, add/remove or reorder steps, then choose **Update macro** to validate
+the complete sequence. **Apply / Save profile** writes the updated profile.
+Unfinished drafts survive page navigation and reconnect and block profile writes
+until updated or discarded. Bind definitions on Buttons, Sticks or Triggers in
+the same layer. Deleting a definition removes only its matching bindings in that
+layer. Unsupported stored bodies remain readable and unchanged when renamed or
+given a new repeat gap. **Record a macro** captures up to 30 seconds from the
+selected controller. Press **Stop** to finish early. Buttons, D-pad directions
+and trigger presses become an editable draft in the current layer. Choose
+**Update macro**, then bind the macro and apply or save the profile.
+
+## Profile library and reconnects
+
+Before writing, the app checks the controller UUID, active slot and previously
+read profile bytes. Reconnects retain unsent mapping, feedback
+and lighting edits. Reload and slot selection ask before discarding pending edits or a macro draft.
+Open **Apex 6 profile library** on Controller to back up the active slot under a local name
+or restore a saved profile to the displayed controller and slot. The library is also
+available from Devices while disconnected for import, export and removal.
+Restores that change the slot create a recovery entry before writing.
+On-device renaming, factory reset and Switch copying remain unavailable.
+[Two-pad desktop tests](../research/apex6.md#two-pad-desktop-acceptance)
+cover selection, reconnects, slot changes and lighting on an Apex 5 and a Pro.
+
+## Apex 6 Pro firmware 9.0.8.6
+
+The pad’s advertised mapping protocol controls which features are available.
+XMUL 1.10 adds **Gyro → Tilt to stick**, **Sticks → Stick to mouse** and
+per-layer control of native stick and trigger output in action zones.
+Saving the whole slot, even from Lighting, can convert an older mapping to
+XMUL 1.10.
+[See the firmware requirements and migration limits](../reference/apex6-cli.md#xmul-110-mappings).
+
+## Apex 6 command line
+
+Start with a read and a restorable backup. Replace `uid:YOUR_UUID` with the
+selector from the first command.
+
+~~~bash
+tools/flydigi-devices list
+tools/flydigi-apex6 --device uid:YOUR_UUID info
+tools/flydigi-apex6 --device uid:YOUR_UUID settings
+tools/flydigi-apex6 --device uid:YOUR_UUID backup profile.json
+~~~
+
+A backup contains the active profile’s mappings, lighting and motor settings.
+Record global settings separately. A diagnostic `snapshot` cannot be restored.
+**Slot numbers differ** — `slot 1` selects the first profile, while
+`restore --slot 0` checks that it is active before writing.
+
+See the [Apex 6 CLI reference](../reference/apex6-cli.md) for
+[recovery copies](../reference/apex6-cli.md#back-up-and-restore),
+[button actions](../reference/apex6-cli.md#button-actions-and-shift-layers),
+[macros](../reference/apex6-cli.md#macros), [XMUL 1.10 mappings](../reference/apex6-cli.md#xmul-110-mappings),
+[trigger scenes](../reference/apex6-cli.md#vibration-and-trigger-scenes) and
+[grip playback](../reference/apex6-cli.md#grip-audio).
+
+## Apex 6 haptics preview
+
+The Go renderer converts a [recording](../development/xhaptics.md#render-a-recording)
+or a [live PipeWire game stream](../development/xhaptics.md#preview-a-live-game)
+into 1 kHz samples for the left and right grips. You can preview how holding
+either trigger reduces grip intensity. The mixer and output routing matched
+xHaptics 5.0.2.12 across 3,053 motor ticks, including changes in pressure and
+controller activity. The preview writes samples to stdout. The separate
+[experimental Fusion player](../development/xhaptics.md#play-live-fusion)
+streams to linear grips. Only the mock controller has exercised the full path.
+
+## Apex 6 screen uploads
+
+Select a wired controller and open **Screen**. Choose a picture or animation, adjust
+its crop and timing, then choose **Send to the pad**. To restore a supplied stock
+resource, choose **Choose stock file…**, preview it, then choose **Restore stock image**.
+The CLI accepts the same inputs.
+
+~~~bash
+tools/flydigi-screen show picture.png --experimental-apex6 --device uid:YOUR_UUID
+tools/flydigi-screen animate animation.gif --interval 100 --experimental-apex6 --device uid:YOUR_UUID
+tools/flydigi-screen send default_screen_image_150.bin --restore-default --experimental-apex6 --device uid:YOUR_UUID
+~~~
+
+Connect by USB cable. This replaces the stored screen material; the current
+image cannot be read back or automatically restored. Keep a copy of any custom
+material you want to preserve. The Apex 6 route accepts 1–150 frames and frame
+intervals of 1–2500 ms, rounded to the nearest 10 ms with a 10 ms minimum.
+It checks identity and connection before switching the screen chip, binds the
+bootloader to the selected USB port, and validates each erase/write reply.
+After reset is acknowledged, leave the controller connected while it syncs.
+An interrupted upload can be restarted with the complete source file and
+`--experimental-apex6 --port /dev/ttyACM0` (use the actual bootloader port),
+instead of `--device`. Recovery accepts only an FFAA:5555 bootloader; that mode
+cannot report the controller UUID. `--restore-default` marks the supplied file
+as stock; it does not download or locate that file.
+
+Still-image, two-frame animation and stock-restore uploads were verified on
+Apex 6 Pro firmware 9.0.6.8, with display output confirmed and the original
+configuration preserved. The 137-frame stock upload took about four minutes,
+followed by synchronization/restart. Other variants remain experimental.
+
+The app does not edit LCD animation or status-bar flags or Apex 6 nicknames.
+Legacy Apex 5 commands refuse Apex 6 controllers. See [Apex 6 findings](../research/apex6.md)
+for input layouts, receiver timing, motor restoration limits and test fixtures.

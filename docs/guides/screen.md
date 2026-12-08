@@ -1,7 +1,7 @@
 # Apex 5 screen
 
-The Apex 5 uses a 160×80 screen. See [protocol section 8](../PROTOCOL.md#8-the-screen)
-for image encoding and wire formats. [Apex 6 uploads](findings-apex6.md#screen-upload-compatibility-with-apex-5)
+The Apex 5 uses a 160×80 screen. See [protocol section 8](../../PROTOCOL.md#8-the-screen)
+for image encoding and wire formats. [Apex 6 uploads](../protocol/waveforms.md#screen-upload-compatibility-with-apex-5)
 share the image codec and serial transport but use GPA6 for upgrade entry.
 
 ## Safety requirements
@@ -144,7 +144,7 @@ Each encoded frame is decoded back into the cached preview so the animation
 shows the bytes the pad will receive rather than a separately scaled source.
 The Apex 5 preview uses the selected 10–2550 ms interval. Apex 6 accepts
 1–2500 ms and previews the rounded wire interval in 10 ms increments, with
-a 10 ms minimum. See [the screen model](../gui/models/screen.py).
+a 10 ms minimum. See [the screen model](../../gui/models/screen.py).
 
 Screen upload bypasses the worker's ordinary retry wrapper. Repeating a
 multi-minute upload automatically would be unsafe when the first attempt has

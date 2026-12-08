@@ -1,0 +1,141 @@
+# Controller profiles, settings and accessories
+
+[Apex 5 backup and recovery](#back-up-and-edit-an-apex-5-profile) · [Vader 5 Pro limits](#vader-5-pro) · [Apex 6 and Pro](apex6.md) · [CD2](#cd2-charging-dock)
+
+## Common workflows
+
+Use the selector from `tools/flydigi-devices list` when several pads are attached.
+The settings and profile formats depend on the model.
+
+| Workflow | Apex 5 | Apex 6 / Apex 6 Pro |
+|---|---|---|
+| Read settings | `tools/flydigi-settings --device uid:YOUR_UID show` | `tools/flydigi-apex6 --device uid:YOUR_UUID settings` |
+| Back up a profile | `tools/flydigi-mapping --device uid:YOUR_UID backup 0 profile0.bin` activates and reads slot 0. Save pending edits first. | Controller → Apex 6 profile library → Back up active slot, or `tools/flydigi-apex6 --device uid:YOUR_UUID backup profile.json` |
+| Try a profile change | Apply changes in working memory. Save to keep the edit after a slot switch or power loss. | An applied mapping survived both a slot switch and a restart on Pro firmware 9.0.6.8. To undo a trial, reapply the original values or restore the saved profile package to its original slot. |
+| Display upload | Screen page or `tools/flydigi-screen`, over USB | Screen page over USB, or `tools/flydigi-screen` with `--experimental-apex6` |
+
+The [Apex 6 guide](apex6.md) covers native desktop editors,
+profile restoration, the local profile library, and the experimental USB DualSense relay.
+
+## Vader 5 Pro
+
+Select the receiver in **Devices**. A profile read can change the active slot.
+Use the desktop's packed profile backup to include the v3.2 macro store.
+The CLI saves only the 840-byte profile. [Check receiver support](../../PROGRESS.md#vader-5-boundaries)
+before making changes. Writes remain unverified.
+
+The Vader 5 Pro has trigger motors instead of force triggers and has no display.
+OpenFlydigi does not offer a trigger-motor editor or DualSense relay for this model.
+[@zetlaska’s receiver measurements](https://github.com/mkaliaha/openflydigi/pull/3)
+used controller firmware 7.1.4.4 and receiver firmware 0.4.6.7. A single-profile restore previously stalled during macro
+transfer and still needs a hardware retest.
+
+## Inspect an Apex 5
+
+**Save pending edits before running `list`.** It activates each slot in turn.
+
+~~~bash
+python3 tools/hid_probe.py
+tools/flydigi-devices show
+tools/flydigi-settings show
+tools/flydigi-mapping list
+~~~
+
+Each profile read re-seats the Apex 5 trigger motors.
+Use `flydigi-devices show` to inspect identity without switching slots.
+
+## Back up and edit an Apex 5 profile
+
+**Save any pending edits first.** Reading a slot activates it and can replay its
+trigger effects. With multiple controllers, use the [device selector](setup.md#select-a-device)
+on every command. This example backs up the first slot on an Apex 5.
+
+~~~bash
+tools/flydigi-mapping backup 0 profile0.bin
+~~~
+
+To undo an edit, restore the saved file to the same controller and slot.
+This command writes to flash.
+
+~~~bash
+tools/flydigi-mapping restore 0 profile0.bin --save
+~~~
+
+Each of these examples changes the profile and saves it immediately. Choose
+the operation you need.
+
+~~~bash
+tools/flydigi-mapping set 0 m1 a --save
+tools/flydigi-mapping macro-record 0 m1 --seconds 8 --save
+tools/flydigi-mapping gyro 0 right --key m1 --sensitivity 60 --save
+~~~
+
+`--save` commits the change to flash. Without it, the change is working memory
+and is lost when the pad sleeps, changes profile, or powers off.
+
+For Vader 5 Pro, [check the backup limits](#vader-5-pro) before using the CLI.
+`tools/flydigi-mapping apply SLOT` switches profiles on both models. It skips
+stored force-trigger engagement on Vader 5 Pro.
+
+## Factory reset
+
+Restoring a backup writes your saved configuration. A factory reset replaces
+it with defaults. Both reset commands ask for confirmation unless explicitly
+bypassed.
+
+To reset one slot to its factory profile, run `tools/flydigi-mapping reset 0`.
+A single-slot Vader 5 Pro reset also writes
+the edition's factory RGB preset for profiles 1, 2, and 4 (CLI slots 0, 1, and 3).
+Space Station 4.2.3.1 supplies no RGB preset for profile 3, so its lighting is
+preserved. A single-slot Apex 5 reset also preserves the separate RGB settings.
+
+**Resetting all slots cannot be undone.** The command
+`tools/flydigi-mapping reset-all` sends command 175, resets all four XInput
+profiles and removes their names.
+
+## Apex 5 device settings
+
+~~~bash
+tools/flydigi-settings sleep 30
+tools/flydigi-settings sleep never
+tools/flydigi-settings show
+~~~
+
+Every settings write except `restart` is followed by a full read-back. The
+`report-rate` and `xbox-home` commands require `--i-know` because their behavior
+is unmeasured or ambiguous on the reference hardware.
+
+## Apex 5 display
+
+The Apex 5 display upload must be wired. A wireless upload can switch the
+display chip into bootloader mode without exposing the serial device needed to
+finish the transfer.
+
+**Disconnect other screen bootloaders first.** The Apex 5 uploader refuses
+to switch modes if a screen bootloader is already visible. For recovery, use
+`--port /dev/ttyACM0` with the actual tty in place of `--device`. Both Apex
+generations use `ffaa:5555`, and the bootloader cannot report the pad UUID.
+Keep a copy of your image because the device offers no image read-back.
+
+~~~bash
+tools/flydigi-screen status
+tools/flydigi-screen show photo.jpg
+tools/flydigi-screen animate spin.gif
+tools/flydigi-screen off
+~~~
+
+Encoding and preview require Pillow. Uploads take about 25 seconds per frame,
+and the controller reboots after an upload. Keep animations short.
+
+## CD2 charging dock
+
+~~~bash
+tools/flydigi-charger show
+tools/flydigi-charger light pulse
+tools/flydigi-charger light breath --colour ff0055 --brightness 80
+tools/flydigi-charger lighting-sync on
+tools/flydigi-charger list
+~~~
+
+Dock lighting effects are generated as frame data and uploaded; they are not a
+single firmware mode byte. Uploads therefore take several seconds.

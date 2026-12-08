@@ -4,7 +4,7 @@
 
 """Apex 6 snapshots, format inspection and bounded configuration edits.
 
-Sources: pinned GPA6 web core/codec/contract in docs/findings-apex6.md.
+Sources: pinned GPA6 web core/codec/contract in docs/research/apex6.md.
 Raw RAM bytes are retained even when a decoder does not know their format.
 Editors preserve unrelated bytes and verify writes before an explicit save.
 An A4 edit can already persist without that explicit save on tested firmware.

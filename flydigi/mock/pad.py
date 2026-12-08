@@ -90,7 +90,7 @@ def blank_blob(title="Profile", proto=PROTO_V31):
         offset = mapping.OFF_KEY_TABLE + slot * mapping.KEY_ENTRY
         blob[offset : offset + mapping.KEY_ENTRY] = bytes([mapping.TARGET_IDENTITY, 0, 0])
     # The curve blocks carry what a real Apex 5 ships with, not 0xFF -- read off
-    # the hardware, see docs/findings-profile-blob.md. It matters: each is the identity line on
+    # the hardware, see docs/protocol/profiles.md. It matters: each is the identity line on
     # its own scale (sticks run to 127, triggers to 255), so an accessor tested
     # against these is tested against a shape the pad would really hand it,
     # rather than against a fill byte that happens to parse.
@@ -106,7 +106,7 @@ def blank_blob(title="Profile", proto=PROTO_V31):
     # 0xFF fill would have parsed as a gyro mapped to nothing with both enable
     # keys unset, which is tidier than the truth: the pad ships with Lt in the
     # first enable-key byte and 0 -- D-pad Up -- in the second, and with the two
-    # sensitivity axes at different values. See docs/findings-profile-blob.md.
+    # sensitivity axes at different values. See docs/protocol/profiles.md.
     blob[mapping.OFF_MOTION : mapping.OFF_MOTION + 8] = bytes(
         [0, 12, 0, 4, 25, 20, 0, 0])
     blob[mapping.OFF_MOTION_CURVE : mapping.OFF_MOTION_CURVE

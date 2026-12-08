@@ -48,7 +48,7 @@ class Pad:
 
 
 def test_the_table_matches_the_sdk_dispatch():
-    """Spot-checks against docs/findings-other-devices.md, which is the SDK's own
+    """Spot-checks against docs/research/devices.md, which is the SDK's own
     dispatch. The names do not follow the products -- k2 is the Apex *4*."""
     check("128 is an Apex 5", identity.code_for(128) == "k5")
     check("129 is an Apex 5 too", identity.code_for(129) == "k5")

@@ -8,7 +8,7 @@
 
 The load-bearing case is `test_the_reply_a_real_pad_gave_decodes_feature_by_feature`,
 which decodes the thirteen bytes a wired Apex 5 actually answered and checks
-every field against the table in docs/device-settings.md. The rest goes through
+every field against the table in docs/protocol/settings.md. The rest goes through
 the fake pad, which models two things the hardware taught us: a command-19 reply
 echoes the value and never the sub-id, and an unsupported setting acknowledges
 without changing anything.
@@ -24,7 +24,7 @@ from tests.fake_pad import FakePad
 PASSED = []
 FAILED = []
 
-# The reply an Apex 5 gave, recorded in docs/device-settings.md. Everything here
+# The reply an Apex 5 gave, recorded in docs/protocol/settings.md. Everything here
 # that claims to know a bit position is checked against this rather than against
 # the fake, which was written from the same understanding and so cannot confirm
 # it.

@@ -3,8 +3,8 @@
 OpenFlydigi implements the local [DSX listener](#listener-reference).
 External mods are unsupported. The project does not bundle, install or
 maintain them. Review the [security warning](#security-and-compatibility-warning)
-before downloading any archive. See [game routes](findings-games.md)
-and [protocol details](../PROTOCOL.md) §4.
+before downloading any archive. See [game routes](../development/game-detection.md)
+and [protocol details](../../PROTOCOL.md) §4.
 
 ## Inventory
 
@@ -52,7 +52,7 @@ Eight mods run inside their game and send DSX-style JSON datagrams to
 the same protocol from a sidecar process.
 
 The observed parameter order is controller index, side, opcode 19, effect
-mode and up to five effect bytes. The [parser](../flydigi/dsx.py) requires
+mode and up to five effect bytes. The [parser](../../flydigi/dsx.py) requires
 at least four parameters. It ignores the controller index and opcode, checks
 that side is 1 (left) or 2 (right), and validates the mode and every supplied
 effect value as exact bytes (0–255). Integers, numeric strings and integral
@@ -61,7 +61,7 @@ The instruction `type` accepts integers, integer strings or names such as
 `TriggerUpdate`. It rejects JSON floats.
 
 The table shows common mode values. The listener passes the mode byte
-through. The [desktop labels](../flydigi/effects.py) for modes 2 and 3
+through. The [desktop labels](../../flydigi/effects.py) for modes 2 and 3
 follow the physical effect, so they differ from the enum names.
 
 | DSX mode | Project mode | Desktop label |
@@ -155,5 +155,5 @@ Spaces and slashes become underscores and the full base name is truncated to
 The downloader retries empty files.
 
 Use `tools/fetch-configs --monitor-configs` to extract XGameMonitor JSON files
-to `configs/monitor/` under the [game data directory](findings-games.md#route-inventory).
+to `configs/monitor/` under the [game data directory](../development/game-detection.md#route-inventory).
 This option keeps only the extracted JSON from those archives.

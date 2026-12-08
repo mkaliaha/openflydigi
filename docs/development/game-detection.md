@@ -4,7 +4,7 @@
 route affects every compatible pad. Monitor, telemetry and DSX each drive
 one selected pad. [DualSense emulation](#dualsense-mode) is a separate,
 per-pad option for Apex 5, Apex 6 and Apex 6 Pro. The [Apex 6 catalog](#apex-6-xhaptics-catalog)
-describes Flydigi's data for the [offline audio research](xhaptics-engine.md).
+describes Flydigi's data for the [audio renderer](xhaptics.md).
 
 ## Route inventory
 
@@ -23,7 +23,7 @@ participating pad before the game enumerates controllers. Compatible games
 can use it even if they are absent from the list.
 
 `tools/fetch-configs` refreshes `gamelist.json` from Flydigi before fetching
-rules or archives. Counts and routes can change. [Game data lookup](../flydigi/games.py)
+rules or archives. Counts and routes can change. [Game data lookup](../../flydigi/games.py)
 checks `$XDG_DATA_HOME/openflydigi` (normally `~/.local/share/openflydigi`)
 first, then the checkout for the requested file or directory.
 
@@ -58,7 +58,7 @@ To plug in another engine, add a named `Engine` to the registry. Its command
 factory returns the argument vector for its executable, which starts in the
 runtime root. Each engine loads its own catalog and configuration, chooses its
 devices, and releases its helpers and devices on SIGTERM. Helpers stay in the
-engine's process group. [Engine registry](../flydigi/auto_engines.py)
+engine's process group. [Engine registry](../../flydigi/auto_engines.py)
 
 The supervisor retries an exited engine independently after five seconds.
 On shutdown it signals all engines and allows up to 15 seconds for cleanup.
@@ -78,7 +78,7 @@ selected pad. The vibration route ignores `--device` and applies command 82
 independently to every compatible pad. Each controller then drives its
 triggers from its own rumble signal.
 
-The [Apex 5 engine](../flydigi/auto_apex5.py) runs one active game at a time.
+The [Apex 5 engine](../../flydigi/auto_apex5.py) runs one active game at a time.
 
 | Route | Action |
 |---|---|
@@ -100,7 +100,7 @@ monitor also reads game memory. An unknown route has no helper. For games
 with multiple routes, both the original tier and the selected route must
 qualify for the default. An explicit toggle overrides it.
 
-[Preferences](../flydigi/prefs.py) are written atomically to
+[Preferences](../../flydigi/prefs.py) are written atomically to
 `$XDG_CONFIG_HOME/flydigi/games.json` (normally `~/.config/flydigi/games.json`).
 
 The version-1 file contains a `games` object keyed by game-list ID and may also
@@ -226,8 +226,8 @@ helper subject to the restart policy above.
 Enable the relay before starting the game and disable Steam Input for native
 DualSense support. Apex 5 supports USB/IP and a HID-only uhid fallback. Both
 Apex 6 models use USB/IP. The README has the manual commands and Steam launch
-options for [Apex 5](../README.md#apex-5-virtual-dualsense) and
-[Apex 6 / Apex 6 Pro](../README.md#apex-6-and-apex-6-pro-virtual-dualsense).
+options for [Apex 5](../guides/gaming.md#apex-5-virtual-dualsense) and
+[Apex 6 / Apex 6 Pro](../guides/gaming.md#apex-6-and-apex-6-pro-virtual-dualsense).
 
 | Physical pad | Game and route | What was verified |
 |---|---|---|
@@ -243,7 +243,7 @@ The relay counted two nonzero HID requests and 110 grip frames with signal per s
 The Forza run started with fresh counters.
 
 The base Apex 6 rotary-grip path has automated coverage and still needs a
-physical game test. [Deathloop trigger capture](findings-apex6.md#deathloop-trigger-waveform-capture) · [Reading the relay counters](findings-haptics.md#reconnection-behavior-and-status-counters)
+physical game test. [Deathloop trigger capture](apex6.md#deathloop-trigger-waveform-capture) · [Reading the relay counters](dualsense.md#reconnection-behavior-and-status-counters)
 
 ## Integration status
 
@@ -252,7 +252,7 @@ physical game test. [Deathloop trigger capture](findings-apex6.md#deathloop-trig
 | Vibration bind | Automated for 33 entries; compatible pads are tracked and rebound independently after reconnect. | May false-positive at confidence 0; affects every compatible attached pad. `--reassert` periodically refreshes live state that other software may overwrite. |
 | Forza telemetry | 311-byte and 324-byte Data Out formats supported; four game entries use the same rule set. | Enable Data Out to `127.0.0.1:5300`. Other lengths require `--accept LEN:OFFSET`. |
 | XGameMonitor | Dark Souls: Remastered is the validated configuration, using its downloaded config and Wine module base. | Requires permission to read game memory. Yama can restrict access even for the same user. Pointer chains are build-specific. |
-| DSX listener | Accepts DSX-compatible local JSON commands. | Listener and external game mod are required; see [third-party mods](third-party-mods.md). |
+| DSX listener | Accepts DSX-compatible local JSON commands. | Listener and external game mod are required; see [third-party mods](../reference/third-party-mods.md). |
 | DualSense relay | Supports compatible games independently of the daemon catalog. See [game results by model](#dualsense-mode). | Start before the game and disable Steam Input for native DualSense support. |
 
 ### Monitor bring-up

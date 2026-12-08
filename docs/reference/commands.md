@@ -1,0 +1,30 @@
+# Command reference
+
+Run commands from the checkout root. Check [device selection](../guides/setup.md#select-a-device)
+before using multiple pads. For examples see [Apex 5 and Vader](../guides/controllers.md),
+[Apex 6 and Pro](apex6-cli.md), [game integration](../guides/gaming.md) and
+[CD2](../guides/controllers.md#cd2-charging-dock).
+
+| Command | Purpose |
+|---|---|
+| `tools/apex5-setup` | Check and manage udev rules, user service, autostart, and desktop entry |
+| `tools/fetch-configs` | Fetch the current upstream game list and optional configs/mods |
+| `tools/flydigi-devices` | List, inspect, and nickname attached pads and docks |
+| `tools/flydigi-mapping` | Profiles, backup/restore, remapping, macros, gyro mapping, single-slot reset, all-slot reset, and Switch-bank copy |
+| `tools/flydigi-settings` | Read and write device settings |
+| `tools/flydigi-screen` | Inspect the Apex 5 screen, convert and preview images, and upload content to a wired Apex 5 or an explicitly selected Apex 6 |
+| `tools/flydigi-charger` | Read and configure the CD2 dock |
+| `tools/flydigid` / `tools/flydigi-auto` | Per-game detection, route policy, and automatic application |
+| `tools/flydigi-run` | Apex-specific Steam launch wrapper for vibration presets |
+| `tools/flydigi-forza` | Forza Data Out telemetry route |
+| `tools/flydigi-dsx` | DSX UDP listener |
+| `tools/flydigi-monitor` | Game-memory route |
+| `tools/flydigi-ds5` | Virtual DualSense over uhid |
+| `tools/flydigi-ds5-usbip` | Virtual USB DualSense with optional haptic audio |
+| `tools/flydigi-haptics` | Apex-specific bridge from a real DualSense audio sink to grip motors |
+| `tools/flydigi-apex6` | Experimental Apex 6 settings, profile editing, backup/restore, local library, snapshots and grip-waveform playback |
+| `tools/flydigi_cmd.py` | Ungated manual vendor-command bench tool; raw node selection only |
+
+Developer generators, simulators, and hardware probes also live under `tools/`.
+Their help text is the authoritative command reference; they are not part of
+the normal setup path.
