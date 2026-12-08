@@ -164,10 +164,10 @@ uses `button-CIH827rx.js` and `TickRange-DyOSfYwy.js`.
 |---|---|
 | Grip vibration | Shared enable and strength 1–5; both grips receive the selected preset |
 | Trigger-bound grip feedback | Independent left/right enable and strength 1–5; pull the configured trigger to feel its feedback |
-| Trigger scenes | Twelve vendor scenes; select left/right/both |
+| Trigger scenes | Twelve vendor scenes. The desktop edits each side separately. The CLI defaults to both sides. |
 | Scene travel | Levels 1–3, selecting start positions 50/80/178 |
 | Scene frequency | Levels 1–3 for the four looping gun scenes only |
-| Normal mode | When leaving a scene, disable the selected motor modes, reset their base-layer input curves to linear and clear their base-layer trigger zones, matching web Pro |
+| Normal mode | If any selected trigger is in scene mode, disable all selected motor modes, reset their profile-wide response curves to linear and clear their Base-layer trigger zones. |
 | Vibration test | While either trigger exceeds 20%, refresh a 150-ms ordinary rumble effect every 50 ms; release/exit stops it |
 
 Grip strength edits use XMUL TLVs 8/9. Rotary presets have end amplitudes

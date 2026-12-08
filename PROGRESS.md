@@ -98,8 +98,9 @@ waveform playback remains unverified.
 
 Independent encoder comparisons cover both legacy XMUL layouts and the
 [firmware tests](tests/test_apex6_firmware.py) exercise protocol 110 and
-migration. The editor comparisons include 50 button, 24 response, 88 zone,
-43 macro, 104 gyro and 160 vibration cases plus 60 scene combinations.
+migration. The editor comparisons include 54 button bindings, two layer
+creations, 24 response cases, 88 zone cases, 43 macros, 104 gyro cases and
+160 vibration cases, plus 60 scene combinations.
 Package tests include 395 vendor-encoded profiles. Screen tests cover packet
 encoding, wired identity and port selection, acknowledgements, partial writes,
 retries and recovery.
@@ -107,7 +108,8 @@ retries and recovery.
 Fake-controller tests cover UUID, slot and prior-state checks, rollback,
 reconnects and late replies. An acknowledgement confirms only the submitted
 bytes. Newer edits remain pending. Unfinished macro drafts survive navigation
-and reconnects and block profile writes. Unsupported records are preserved
+and reconnects and block the profile footer’s Apply and Save actions.
+Lighting can still save the active slot without the draft. Unsupported records are preserved
 where possible. See [desktop controls](docs/guides/apex6.md#desktop-profiles-and-settings)
 for layer limits, curve previews, selected-pad recording and scene conflicts.
 
@@ -198,7 +200,7 @@ playback on the base model remains unverified. [Game results by model](docs/deve
 | Apex 6 profile edits | An applied mapping survived a slot change and controller/receiver restart on Pro firmware 9.0.6.8 without explicit Save | To undo a trial, reapply the original values or restore a profile package to the original active slot. |
 | Apex 5 display | Wired serial uploads take about 25 seconds per frame | Keep animations short and review the time estimate before starting. |
 | Apex 6 display | The Screen page and CLI accept up to 150 frames over USB. The 137-frame stock upload took about four minutes on Pro firmware 9.0.6.8. | Use the Screen page or `flydigi-screen` with `--experimental-apex6` and the selected pad's UUID. Leave the pad connected during synchronization. |
-| Memory monitor | Container boundaries prevent the required host process read | Run the route on the host with `ptrace_scope = 0`. |
+| Memory monitor | The monitor needs permission to read the game process. | [Probe on the host](docs/development/game-detection.md#monitor-bring-up) to check access and offsets. |
 | Game configs | Monitor pointer chains are build-specific | Run `--probe` after game updates. |
 | Flatpak | Host process and relay management are incomplete | No supported Flatpak package exists yet. |
 | PySide project metadata | The manifest lists the GUI Python and QML files. Packaging and clean-build support remain separate work. | Update `pyproject.toml` when adding or moving files. See [static checks](gui/README.md#static-checking). |

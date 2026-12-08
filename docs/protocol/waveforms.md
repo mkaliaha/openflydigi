@@ -59,8 +59,8 @@ before upgrade entry: 1–150 exact frames and 1–2500 ms intervals. Interval
 rounding matches the web editor's hundredths-of-a-second encoding. The legacy
 serial route rejects more than 255 frames before entry.
 
-Thirty focused software tests cover four independently generated complete
-vendor packet sequences (1, 2, 5 and 150 frames; 74,558 packets), invalid input,
+The [screen tests](../../tests/test_apex6_screen.py) cover four independently
+generated complete vendor packet sequences (1, 2, 5 and 150 frames; 74,558 packets), invalid input,
 model/UUID/wired/USB-path checks, short tails, result/echo failures, bounded
 retries, fragmented replies, disconnects and explicit restart. Reproduce the
 fixture with `tools/gen-apex6-screen-fixtures` and a .NET 10 SDK plus the pinned

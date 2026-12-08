@@ -41,7 +41,8 @@ acted on. The setup command also removes the obsolete
 | Desktop application | Distribution PySide6, Kirigami, Kirigami Addons, and the desktop Qt Quick Controls style |
 | Host helper | A systemd user manager, session D-Bus, host Python with PyGObject (Gio and GLib), and `busctl` in the frontend environment |
 | CLI image/GIF conversion and preview | Pillow |
-| Memory-monitor game route | `kernel.yama.ptrace_scope = 0` and execution on the host, not inside a container |
+| Macro recording and DualSense input | Read access to the selected controller’s physical gamepad event node (`/dev/input/event*`) |
+| Memory-monitor game route | Run on the host with permission to read the game process. [Probe the game first](../development/game-detection.md#monitor-bring-up). |
 | Apex 5 virtual DualSense over uhid | Writable `/dev/uhid` |
 | Virtual DualSense with USB audio/haptics | The `vhci-hcd` kernel module and one authentication to attach the virtual USB device |
 | Hide a physical pad during DualSense emulation | OpenFlydigi's bundled helper, started by the relay with desktop authentication or `sudo`. Works without InputPlumber. |
@@ -93,7 +94,9 @@ tools/flydigi-devices show --device Couch
 ~~~
 
 `list` prints a stable key, node, display label, firmware, and battery state.
-`show` prints the full model, UID, reported address, nickname, and selector.
+`show` prints the model, UID, selector and any reported address or nickname.
+Use the full `uid:…` selector for Apex 6 and Apex 6 Pro. The registry does
+not read or set nicknames on those models.
 
 The standard registry selector accepts a hidraw path, UID or UID prefix, MAC
 address, or exact nickname. It is supported by the day-to-day multi-device
@@ -132,7 +135,12 @@ physical devices from enumeration. The CLI, daemon and app share this option.
 
 ## Host helper
 
-For desktop relay management or game detection, install the helper from
+The desktop can start DualSense emulation directly from a checkout. When
+D-Bus reports that the helper is missing, native and Distrobox sessions
+can list and stop relays using local session records. This fallback needs
+`busctl` and the session bus. Flatpak requires the helper for these actions.
+
+To manage the game detection service, install the helper from
 **Setup → Host helper → Install** or run this command from the checkout root.
 
 ~~~bash
@@ -140,9 +148,9 @@ tools/apex5-setup install-unit
 ~~~
 
 This copies the helper, detector and driver tools to `~/.local/lib/openflydigi/`
-and registers the user services and D-Bus activation on the host. You can
-leave [automatic game detection](gaming.md#optional-apex-5-game-detection)
-disabled when you only need relay management.
+and registers the user services and D-Bus activation on the host.
+[Enable automatic game detection](gaming.md#optional-apex-5-game-detection)
+separately.
 
 The GUI and CLI share one helper per user. D-Bus activates
 `openflydigi-host.service` on demand. The separate `flydigid.service` watches
@@ -155,6 +163,7 @@ tools/apex5-setup sessions
 tools/apex5-setup stop-relay "uid:<full-controller-uuid>"
 ```
 
+The CLI’s `sessions` and `stop-relay` commands cover USB relays.
 Use the full selector printed by `sessions` in the last command. A relay gets
 time to restore its controller and release its USB port. Other controllers
 keep their sessions. Attaching a virtual USB device still uses the existing

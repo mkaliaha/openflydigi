@@ -31,7 +31,8 @@ path is missing. `install-unit` copies only missing files into the shared
 directory. Mod archives stay in the checkout under `mods/`. The downloads belong to Flydigi.
 On a fresh clone, fetch the data before running the full [test suite](../development/testing.md#tests)
 or using the daemon, `flydigi-auto`, `flydigi-run`, the Forza route, or the
-populated Games page.
+populated Games page. Review the [third-party mod warning](../reference/third-party-mods.md#security-and-compatibility-warning)
+before using `--all-mods`.
 
 ~~~bash
 # gamelist.json and configs/forza.json
@@ -40,7 +41,7 @@ tools/fetch-configs
 # also extract the memory-monitor configs
 tools/fetch-configs --monitor-configs
 
-# optionally download every upstream mod archive
+# Only run this if you want every listed mod archive.
 tools/fetch-configs --all-mods
 ~~~
 
@@ -54,16 +55,29 @@ The [game detection service](../development/game-detection.md#automatic-daemon)
 supervises the Apex 5 adaptive-trigger engine. It is the only registered
 engine. Use `flydigid` in the foreground only when the service is stopped.
 
-[Fetch the game data](#fetch-game-data) before using these commands.
+[Fetch the game data](#fetch-game-data), then run `tools/flydigi-auto list`
+to check the title and route. An exact English title takes precedence.
+Otherwise the first substring match wins. For example, “Death Stranding”
+can select Director’s Cut and its memory monitor. If the sequel is listed
+with the vibration route, enable its preset with the full title.
 
 ~~~bash
-# daemon and per-game policy
-tools/flydigid
-tools/flydigi-auto on "Death Stranding"
+tools/flydigi-auto on "DEATH STRANDING 2 : ON THE BEACH"
+~~~
 
-# Steam launch wrapper for vibration-preset games
-/path/to/flydigi-run "DEATH STRANDING 2" -- %command%
+The running detector picks up the change. To run it manually with the
+service stopped, start `tools/flydigid` in a separate terminal.
 
+Alternatively, set this Steam launch option for the vibration preset,
+substituting the absolute path to the wrapper.
+
+~~~text
+/path/to/flydigi-run "DEATH STRANDING 2 : ON THE BEACH" -- %command%
+~~~
+
+For a standalone game route, run only the example that matches the game.
+
+~~~bash
 # Forza Data Out: configure 127.0.0.1:5300 in the game
 tools/flydigi-forza
 
@@ -90,8 +104,8 @@ update before allowing the route to write effects.
 
 Enable masking when you want a game to see a single DualSense for each Apex
 you emulate. The setting defaults to off and is remembered per controller UUID.
-For desktop emulation, [install the host helper](setup.md#host-helper) first.
-You can leave automatic game detection disabled.
+A checkout can run the relay without installing the [host helper](setup.md#host-helper).
+Masking uses a separate privileged helper started by the relay.
 
 1. Select the physical pad in **Devices**. On Apex 5, turn off **Let other
    software take the pad over** on the Controller page. On Apex 6 and Apex 6

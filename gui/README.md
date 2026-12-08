@@ -203,7 +203,8 @@ only changed fields into the current mapping. Unsupported stored bodies can be
 renamed or given a repeat gap without rebuilding their bytes. Deletion uses the
 backend's same-layer reference cleanup. Copying creates an unbound definition.
 Drafts count as profile edits for reconnect, survive page navigation and block
-Apply/Save until updated or discarded. Selection cannot silently abandon a
+the profile footer’s Apply/Save actions until updated or discarded. Lighting
+can still save the active slot without the draft. Selection cannot silently abandon a
 draft. Explicit reload, profile selection and controller changes discard it.
 
 Both macro editors capture from the gamepad input paired with the selected

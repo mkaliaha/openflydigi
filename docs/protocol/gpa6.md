@@ -43,7 +43,8 @@ Normal success replies have prefix `5a a5 command 01 00`, then the command's
 payload. A3/A4 use the vendor's v21 reply variant, whose payload starts directly
 after `5a a5 command`. Payload length comes from the command format, not a
 request-style length byte. Compact replies place the checksum immediately after
-the payload; padded replies put it at offset 31. The checksum sums bytes from
+the payload. Padded replies normally put it at offset 31. The reader also
+accepts a checksum in the last byte of a longer report. The checksum sums bytes from
 offset 2 up to, but excluding, the checksum. Padding is zero. Normal error
 replies use byte 3 = 0 and an error byte at body offset 5.
 
@@ -334,7 +335,8 @@ only the mode byte, preserving even unknown directions/targets.
 
 Accepted angle modes are `4way`, `8way`, `4way_overlap`; directions are up,
 down, left, right, up_left, up_right, down_left and down_right. Endpoints are
-integers in 0–255 with start ≤ stop. Overlaps, repeated directions and the
+integers in 0–255. XMUL 1.8 and 1.9 accept start ≤ stop. [XMUL 1.10](#xmul-110-on-pro-firmware-9086)
+requires start < stop and rejects Shift targets in zones. Overlaps, repeated directions and the
 caller's ordering are retained rather than sorted or merged. This does not
 establish firmware behavior at equal boundaries or every overlapping combination.
 Zone targets have no separate button activator byte. Target layer/macro reference
@@ -346,8 +348,10 @@ Shrinking the active count preserves the former active records as inactive
 padding; new sections initialize padding to zero. Replacing targets of the same
 kind retains their reserved bytes. Clearing a section intentionally removes its
 padding. Untouched sources, layers, macros, curves, metadata and unknown TLVs
-remain byte-exact. Reads expose unknown directions/targets without rewriting
-them; typed replacement refuses unsupported values. `describe()` now includes
+remain byte-exact. On XMUL 1.8 and 1.9, reads expose unknown directions and
+targets without rewriting them. XMUL 1.10 rejects unknown directions and
+target kinds in active zones during layout validation. Typed replacement
+refuses unsupported values. `describe()` now includes
 both sides' zones for each layer, and the CLI `profile` output shows them.
 
 CLI commands are `trigger-zones SIDE` and `stick-zones SIDE`. A trigger takes
@@ -373,8 +377,9 @@ See `tests/test_apex6_zones.py` for the software checks.
 ### XMUL extension tail
 
 After all layers, optional records use `type:u8, length:u8, value[length]`.
-The terminator is `ff 00`. A body with no tail is also valid; the vendor's v1.8
-encoder omits it when no extensions are present. Once a tail is present, this
+The terminator is `ff 00`. The reader accepts a missing tail on XMUL 1.8
+and 1.9. The vendor’s 1.8 encoder omits it when no extensions are present.
+XMUL 1.10 requires the terminator. Once a tail is present, this
 editor requires a complete terminator and no trailing bytes. Unknown TLV types
 are preserved if structurally valid.
 
@@ -428,7 +433,11 @@ macro IDs per layer**, with up to 32 timestamp-ordered actions per macro.
 OpenFlydigi follows the [editor limit](#macro-editor) of **10 definitions
 per layer** when adding macros. Zone intervals require
 `start < stop`, macro targets must exist in the same layer and zone turbo
-intervals are limited to 1–6553 units of 10 ms. Flydigi refuses to migrate
+intervals are limited to 1–6553 units of 10 ms. OpenFlydigi rejects
+`layer_hold` and `layer_toggle` (kinds 20 and 21) in active stick and trigger
+zones, including during conversion. Both remain valid button targets.
+Migration also rejects 1.9 extensions using the newly assigned types 33–35.
+Flydigi refuses to migrate
 trigger zone thresholds through a non-identity response curve on that trigger.
 
 The synthetic profiles in `tests/fixtures/apex6-mapping-110.json` came from the
@@ -491,8 +500,9 @@ current curve-first and older prefix-first layouts are recognized, in the same
 order as the vendor decoder, and edits retain their original ordering. Duplicate,
 wrong-length or unrecognized gyro records refuse gyro edits; unrelated editors
 preserve them and the profile report marks a gyro decode error. Unknown TLVs,
-reserved flags/curve bytes, inactive midpoint bytes, extra activation slots and
-all other layers/sections remain byte-exact. An absent extension has the web
+reserved flags/curve bytes, inactive midpoint bytes and all other layers
+and sections remain byte-exact. Activation edits can affect all four slots.
+An absent extension has the web
 editor's off/A-hold defaults and is created only when values change.
 
 Selecting a different enabled target uses the web's first-use default curve:

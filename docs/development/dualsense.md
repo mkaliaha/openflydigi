@@ -125,14 +125,15 @@ On Apex 6 and Pro, check that XInput mode exposes the gamepad axes. The relay
 leaves the controller-data route alone when enabling raw motion.
 
 `--verify` reads the relay's own virtual `054c:0ce6` evdev node and counts
-events. Use it to distinguish virtual reports not reaching the OS from a game
-binding the wrong controller.
+reads that complete at least one input frame. A read can contain multiple
+events and frames. Use the counter to check whether input reaches the OS.
+It cannot measure individual event rates or packet loss.
 
 ## USB/IP options
 
 | Option | Default | Meaning |
 |---|---:|---|
-| `--device SELECTOR` | Apex 5 route defaults to the first supported legacy pad. Required on both Apex 6 models. | Select by full UUID, UID prefix, hidraw path, MAC or nickname. Each session pins the resolved UUID. |
+| `--device SELECTOR` | Apex 5 route defaults to the first supported legacy pad. Required on both Apex 6 models. | Select by full UUID, UID prefix, hidraw path, MAC or Apex 5 nickname. Each session pins the resolved UUID. |
 | `--hide-physical` | off | Mask the selected physical controller while serving the virtual DualSense. Requires `--device`. |
 | `--experimental-apex6` | off | Select the USB/IP route for an Apex 6 or Apex 6 Pro. |
 | `--dump` | off | Legacy route only. Decode output effects without driving the physical pad. The relay still reads physical input and verifies identity. |
@@ -146,7 +147,7 @@ binding the wrong controller.
 | `--crossover` | `250` Hz | Low/high band split for Apex 5 and base Apex 6 rotary grips. |
 | `--gate` | `0.015` | Rotary grips only. Ignore signal below this level. |
 | `--curve` | `0.7` | Rotary grips only. Output shaping exponent. |
-| `--verify` | off | Count looped-back virtual input events. |
+| `--verify` | off | Count virtual input reads that complete a frame. |
 | `--stay-root` | off | Keep root after attach; debugging only. |
 
 The legacy uhid relay accepts `--device`, `--hide-physical`, `--dump`, `--quiet`,
@@ -226,7 +227,7 @@ stdout. The [desktop parser](../../flydigi/dsmode.py) reads these counters.
 | `motion` | Motion updates accepted by the relay. |
 | `out` | Host HID output reports, including initialization and stop commands. |
 | `iso_urbs` | USB audio transfers, including digital silence. |
-| `loopback` | Virtual input events read back with `--verify`. |
+| `loopback` | Virtual input reads that complete a frame with `--verify`. |
 | `pad` | `1` while physical input is connected, otherwise `0`. |
 | `drops` | Physical-pad disconnections detected. |
 

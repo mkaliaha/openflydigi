@@ -12,7 +12,7 @@ The settings and profile formats depend on the model.
 | Read settings | `tools/flydigi-settings --device uid:YOUR_UID show` | `tools/flydigi-apex6 --device uid:YOUR_UUID settings` |
 | Back up a profile | `tools/flydigi-mapping --device uid:YOUR_UID backup 0 profile0.bin` activates and reads slot 0. Save pending edits first. | Controller → Apex 6 profile library → Back up active slot, or `tools/flydigi-apex6 --device uid:YOUR_UUID backup profile.json` |
 | Try a profile change | Apply changes in working memory. Save to keep the edit after a slot switch or power loss. | An applied mapping survived both a slot switch and a restart on Pro firmware 9.0.6.8. To undo a trial, reapply the original values or restore the saved profile package to its original slot. |
-| Display upload | Screen page or `tools/flydigi-screen`, over USB | Screen page over USB, or `tools/flydigi-screen` with `--experimental-apex6` |
+| Display upload | Screen page or `tools/flydigi-screen`, over USB | Screen page over USB, or [CLI upload](apex6.md#apex-6-screen-uploads) with `--experimental-apex6 --device uid:YOUR_UUID` |
 
 The [Apex 6 guide](apex6.md) covers native desktop editors, profile restoration
 and the local profile library. See [Apex 6 DualSense setup](gaming.md#apex-6-and-apex-6-pro-virtual-dualsense)
@@ -125,6 +125,10 @@ to switch modes if a screen bootloader is already visible. For recovery, use
 `--port /dev/ttyACM0` with the actual tty in place of `--device`. Both Apex
 generations use `ffaa:5555`, and the bootloader cannot report the pad UUID.
 Keep a copy of your image because the device offers no image read-back.
+
+Choose one command at a time. Both `show` and `animate` replace the stored
+image. After either upload, leave the pad connected for synchronization
+and restart (about 15 seconds) before running another command.
 
 ~~~bash
 tools/flydigi-screen status

@@ -78,7 +78,9 @@ subcommand only on hardware that can be safely restarted.
 
 Controller-facing subcommands accept `--device SELECTOR` and `--wait`. The
 selector can be a node path, UID or UID prefix, MAC address, or nickname.
-`--wait` controls HID replies. Serial uploads have separate timeouts.
+`--wait` controls standalone HID commands and uploads using `--via hid`.
+The default serial route ignores it, including for the initial connection
+check and command 31.
 `show`, `animate`, and `send` also accept:
 
 | Option | Meaning |
@@ -136,8 +138,9 @@ updates the panel; HID picture upload is unsupported on Apex 5.
 
 The Screen page estimates 25 seconds per Apex 5 frame. For Apex 6 it uses
 5.5 seconds plus 1.75 seconds per frame, excluding final synchronization.
-The page offers no cancellation once the transfer starts. Image decoding, fitting, encoding, and preview generation run
-asynchronously after the file is opened. Upload remains disabled until the
+The page offers no cancellation once the transfer starts. Opening a picture
+or GIF decodes its frames on the GUI thread. Fitting, encoding and preview
+generation then run in the background. Upload remains disabled until the
 encoded frame set matches the current crop and fit settings.
 
 Each encoded frame is decoded back into the cached preview so the animation

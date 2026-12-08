@@ -14,6 +14,7 @@ restore the original values or profile. Record global settings separately with `
 | Task | Commands |
 |---|---|
 | [Inspect a controller](#inspect-a-controller) | `info`, `settings`, `profile` |
+| [Change a global setting](#edit-the-active-profile) | `set-setting` |
 | [Back up and restore](#back-up-and-restore) | `backup`, `restore`, `library` |
 | [Capture diagnostics](#capture-diagnostics) | `snapshot` |
 | [Edit the active profile](#edit-the-active-profile) | `slot`, `map`, `timing`, `light`, `save` |
@@ -24,7 +25,7 @@ restore the original values or profile. Record global settings separately with `
 | [Configure motion](#gyro) | `gyro` |
 | [Use XMUL 1.10 features](#xmul-110-mappings) | `tilt-stick`, `stick-mouse`, `zone-output` |
 | [Configure feedback](#vibration-and-trigger-scenes) | `vibration`, `trigger-scene`, `vibration-test` |
-| [Play grip audio](#grip-audio) | `tone`, `play` |
+| [Play grip audio](#grip-audio) | `tone`, `play`, `fusion-preview`, `fusion-play` |
 
 ## Inspect a controller
 
@@ -127,7 +128,7 @@ tools/flydigi-apex6 --device uid:YOUR_UUID --experimental light --mode solid --c
 tools/flydigi-apex6 --device uid:YOUR_UUID --experimental save
 ~~~
 
-Use `slot 1` through `slot 4` to select a resident profile. The `save` command
+Use `--experimental slot 1` through `--experimental slot 4` to select a resident profile. The `save` command
 or an edit’s `--save` flag sends an explicit save request for the active slot.
 `map m1 default` removes the M1 override. Use `--layer` to select an existing
 layer (0–3). Remapping replaces all activators for that button and preserves
@@ -223,8 +224,10 @@ tools/flydigi-apex6 --device uid:YOUR_UUID --experimental stick-zones right --mo
 zones for a trigger (up to four). A stick uses `--zone DIR START STOP TARGET`
 (up to eight total). Ranges use native 0–255 travel/radius units; direction
 names are `up`, `down`, `left`, `right`, `up_left`, `up_right`, `down_left` and
-`down_right`. Targets use the same button names, layer shortcuts and JSON as
-`bind`. Zone actions do not have button-style press/hold/toggle activators.
+`down_right`. Targets use the button names and JSON syntax from `bind`.
+On XMUL 1.8 and 1.9, zones also accept `layer-hold:N` and `layer-toggle:N`.
+[XMUL 1.10](#xmul-110-mappings) rejects those two targets in zones. Zone
+actions have no separate press, hold or toggle activators.
 
 Stick `--mode 4way/8way/4way_overlap` selects the angular partition, retaining
 the existing mode if omitted and using `4way` for a new section. A mode-only edit
@@ -242,6 +245,13 @@ are not covered by this acceptance round.
 
 ## Response curves
 
+**Back up custom curves first.** Changing either trigger travel bound with
+`--zero` or `--end` resets the output range to 0–255 and removes midpoints.
+An unchanged travel window preserves the curve. Stick presets other than
+`custom` reset both endpoints and replace the curve before applying any
+deadzones. Moving a stick deadzone rescales midpoint inputs within the new
+range and keeps their outputs.
+
 ~~~bash
 tools/flydigi-apex6 --device uid:YOUR_UUID stick left
 tools/flydigi-apex6 --device uid:YOUR_UUID --experimental stick left --center 10 --edge 5 --circular on --invert-y off
@@ -257,7 +267,10 @@ on the 0–255 scale. For either control, `--curve-start X Y`, `--curve-end X Y`
 and repeated `--point X Y` edit exact 0–255 input/output coordinates, with up to
 two midpoints. `--clear-points` removes the midpoints. Choose either exact
 coordinates or the preset/deadzone/travel controls in one command. Flags may be
-combined with either. Unspecified fields and unrelated profile bytes survive.
+combined with either. Exact coordinate edits preserve omitted endpoints and
+the existing midpoint list unless you supply `--point` or `--clear-points`.
+Retained points must stay within the new input range. Unrelated profile
+bytes are preserved.
 These response edits are verified against independent vendor-encoder fixtures,
 fake-pad transactions and hardware write/read-back/restoration. Guided physical
 sweeps also verified left-stick inversion, output limits, custom midpoints,
@@ -269,6 +282,11 @@ See the
 [response editor reference](../protocol/gpa6.md#stick-and-trigger-response-editor).
 
 ## Gyro
+
+Supplying a gyro target, even `off` or the current target, resets axis
+routing to `imu_x` and `imu_y`. Omit the target to preserve custom routing.
+`--key` and `--key2` edit the first two activation buttons. `--enable`
+changes the activation mode for all populated slots, including slots 3 and 4.
 
 ```bash
 tools/flydigi-apex6 --device uid:YOUR_UUID gyro
@@ -302,6 +320,11 @@ preserves its bytes. Writing the mapping or saving the whole slot on protocol
 zones in any layer and a non-identity response curve. The same thresholds
 could otherwise produce different actions after conversion.
 
+OpenFlydigi also validates every active zone against the new format, even
+when saving an unrelated edit. A zone must start below its stop value.
+Move Shift hold and toggle actions to buttons before migration. Zone turbo
+intervals must be 1–6553 units of 10 ms. See the [format restrictions](../protocol/gpa6.md#xmul-110-on-pro-firmware-9086).
+
 | Desktop control | Scope |
 |---|---|
 | Gyro → Tilt to stick | Map two accelerometer axes to a stick. Choose inversion, a response curve and up to two hold or toggle buttons. Turn off an active gyro target before enabling tilt. |
@@ -331,6 +354,13 @@ restored the original profile bytes. [Hardware results](../protocol/gpa6.md#xmul
 
 ## Vibration and trigger scenes
 
+**Specify `left` or `right` to change just one trigger.** `trigger-scene`
+defaults to `both`. If either selected trigger is in scene mode, `--scene normal`
+turns off feedback on every selected side, resets each response to full-range
+linear and clears its Base-layer action zones. This can erase the other
+trigger’s custom curve and zones even when it was using vibration.
+Shift-layer zones remain intact.
+
 ```bash
 tools/flydigi-apex6 --device uid:YOUR_UUID vibration
 tools/flydigi-apex6 --experimental --device uid:YOUR_UUID vibration grips --enabled on --level 2
@@ -342,10 +372,11 @@ tools/flydigi-apex6 --experimental --device uid:YOUR_UUID trigger-scene left --t
 tools/flydigi-apex6 --experimental --device uid:YOUR_UUID vibration-test --duration 60
 ```
 
-Grip enable/strength controls both sides together; each trigger has its own
-enable and strength for the web's trigger-bound grip feedback. Strength uses
-levels 1–5, with capability-specific grip
-presets. A trigger strength edit alone preserves its current mode. Enabling
+Changing grip enable or strength replaces both grip curves with a shared
+preset. Setting a grip level enables both grips unless you also specify
+`--enabled off`. Each trigger has its own enable and strength controls for
+trigger-bound grip feedback. Strength uses levels 1–5, with grip presets
+that depend on the controller’s capabilities. A trigger strength edit alone preserves its current mode. Enabling
 trigger vibration replaces a haptic scene; selecting a scene disables the
 selected trigger's conflicting vibration curve. Setting both `--enabled on`
 and `--level` restores vibration strength after leaving a scene.
@@ -354,9 +385,7 @@ The twelve scenes are `machine-gun`, `rifle`, `submachine-gun`,
 `light-machine-gun`, `pistol`, `shotgun`, `sniper-rifle`, `sword`, `blade`,
 `dagger`, `axe` and `club`. Travel uses levels 1–3. Only the first four looping
 scenes expose frequency levels 1–3. Omitting `--scene` adjusts the selected
-existing scene(s). **Selecting `--scene normal` from haptics also resets the
-selected base-layer trigger response curve to linear and clears its action
-zones**, matching the web Pro page; other layers are preserved.
+existing scene(s).
 
 The `vibration-test` command uses ordinary Linux game rumble on the selected controller's input
 node. With feedback enabled, hold either trigger beyond 20% to request rumble. To feel trigger feedback,
@@ -377,6 +406,9 @@ edits grip and trigger feedback, and the Triggers page edits scenes. See the
 ## Grip audio
 
 Use a controller that reports linear grips. Stop any active relay first.
+Playback checks the grip capability at startup. It reads the current motor
+map only during cleanup, after disabling streaming. An unsupported layout
+or mode can prevent replay even if the grips played successfully.
 
 ~~~bash
 tools/flydigi-apex6 --device uid:YOUR_UUID --experimental tone --duration 2

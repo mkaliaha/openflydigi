@@ -56,7 +56,8 @@ tools/flydigi-devices list
 ~~~
 
 Look for your device name and any reported firmware and battery level. If you have several
-devices, [select one by its UID or nickname](docs/guides/setup.md#select-a-device).
+devices, [select one by its UID](docs/guides/setup.md#select-a-device).
+Apex 5, Vader 5 Pro and CD2 also support nickname selection.
 
 - **Desktop app** — Install the [Qt and Kirigami packages](docs/guides/setup.md#desktop-application)
   from your distribution, then run `python3 -m gui` from the checkout.
@@ -84,7 +85,9 @@ The project excludes decompiled source, extracted assemblies, game configs,
 mod binaries and Flydigi artwork. See [NOTICE](NOTICE) for the provenance
 of the factory profile data. The following paths are local and ignored:
 
-- `gamelist.json`, `configs/`, and `mods/`, fetched on demand;
+- `gamelist.json` and `configs/` as checkout fallbacks. [Game downloads](docs/guides/gaming.md#fetch-game-data)
+  normally go to `$XDG_DATA_HOME/openflydigi/` (default `~/.local/share/openflydigi/`).
+- `mods/` for optional mod archives downloaded into the checkout.
 - `decompiled/`, `bundle/`, `asar/`, `bin/`,
   `installer-listing.txt`, and `work/`, produced during local protocol research.
 

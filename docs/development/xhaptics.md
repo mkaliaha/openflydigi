@@ -214,7 +214,8 @@ No per-sample timestamps cross this pipe.
   sending. At `fbdf4` a successful send advances the deadline by 8 ms.
   If the next deadline has passed, the clock restarts from completion.
 
-`tools/check-xhaptics-stft --fusion` compares 54 queue states against
+The [reference check](../research/xhaptics.md#reproduce-the-comparisons)
+with `--fusion` compares 54 queue states against
 the pinned producer and sender branches up to the packet read. It checks
 the queue sizes, flags and counters. It does not emulate Windows thread
 scheduling or USB latency. These queue rules apply only to `fusion-play`.
