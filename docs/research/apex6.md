@@ -92,7 +92,7 @@ The USB/IP relay filters and resamples the game's dedicated DualSense
 haptic channels. The [xHaptics renderer](../development/xhaptics.md)
 synthesizes grip samples from a stereo recording or a live PipeWire game
 stream. The opt-in [`fusion-play` command](../development/xhaptics.md#play-live-fusion)
-sends mixed samples to linear grips. The [Apex 6 Pro pulse test](xhaptics.md#apex-6-pro-fusion-playback)
+sends mixed samples to haptic triggers and any [linear grips](xhaptics.md#motor-selection-on-the-base-apex-6). The [Apex 6 Pro pulse test](xhaptics.md#apex-6-pro-fusion-playback)
 confirmed playback with silent audio and ordinary rumble after both normal
 exit and Ctrl+C.
 [Forza Horizon 6](xhaptics.md#forza-horizon-6-grip-playback)

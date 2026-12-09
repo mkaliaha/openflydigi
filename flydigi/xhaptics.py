@@ -19,14 +19,18 @@ class FusionSession(GripSession):
 
     PRIME = 24
 
-    def __init__(self, ctrl, *, experimental=False, expected_uid=None, clock=time.monotonic, stream_triggers=False):
+    def __init__(self, ctrl, *, experimental=False, expected_uid=None, clock=time.monotonic,
+                 stream_triggers=False, stream_grips=True):
         super().__init__(ctrl, experimental=experimental, expected_uid=expected_uid, clock=clock,
-                         stream_triggers=stream_triggers)
+                         stream_triggers=stream_triggers, stream_grips=stream_grips)
         self.capacity = 200
-        self.resyncs = 0
+        self.resyncs = self.idle = 0
 
     def _prepare_output(self):
-        super()._prepare_output()
+        if not self.stream_grips and not self.stream_triggers:
+            raise ValueError("no Fusion outputs selected")
+        if self.stream_grips:
+            super()._prepare_output()
         if self.stream_triggers and not self.info["trigger_haptic"]:
             raise identity.WrongDevice("selected Apex 6 lacks haptic triggers")
 
@@ -73,7 +77,7 @@ class FusionSession(GripSession):
                     self.starved = True
                 self.next_packet = now + 0.001
                 return False
-            restart = self.starved or self.sent == 0
+            restart = self.starved or self.sent + self.idle == 0
             self.starved = False
             if depth > 80:
                 drop = (depth - 32) // SAMPLES * SAMPLES
@@ -82,25 +86,32 @@ class FusionSession(GripSession):
                 self.dropped += drop
                 self.resyncs += 1
             columns = zip(*(self.queue.popleft() for _ in range(SAMPLES)))
+            write = True
             if self.stream_triggers:
                 masks, trigger, left, right = columns
                 mask = masks[0]
                 if any(m != mask for m in masks):
                     raise ValueError("inconsistent channel mask in Fusion packet")
-                # LT/RT bits 01, 10, 11 select left, right or both.
-                selector = max(0, (mask & 3) - 1)
-                frame = gpa6.waveform(trigger, left, right, selector=selector,
-                                      enabled=(mask & 3, mask & 4, mask & 8))
-                self.ctrl.send(self.protocol.layout.wrap(frame), wait=0)
+                # Native sender fb8af skips the write when all channels are off.
+                write = bool(mask)
+                if write:
+                    # LT/RT bits 01, 10, 11 select left, right or both.
+                    selector = max(0, (mask & 3) - 1)
+                    frame = gpa6.waveform(trigger, left, right, selector=selector,
+                                          enabled=(mask & 3, mask & 4, mask & 8))
+                    self.ctrl.send(self.protocol.layout.wrap(frame), wait=0)
             else:
                 self._write_samples(*columns)
-            self.sent += 1
+            if write:
+                self.sent += 1
+            else:
+                self.idle += 1
             # Keep the 8 ms phase unless the next deadline has already passed.
             finished = max(now, self.clock())
             self.next_packet += self.period
             if restart or self.next_packet <= finished:
                 self.next_packet = finished + self.period
-            return True
+            return write
         except BaseException as exc:
             self._stop_after_error(exc)
             raise
@@ -110,11 +121,13 @@ _PAIR = struct.Struct("<ff")
 _ROUTED = struct.Struct("<4sB24f")
 
 
-def _decode_routed(data):
+def _decode_routed(data, grips):
     frames = []
     for magic, mask, *samples in _ROUTED.iter_unpack(data):
         if magic != b"XH01" or mask & ~15 or not all(-1 <= v <= 1 for v in samples):
             raise ValueError("invalid routed Fusion packet")
+        if not grips and mask & 12:
+            raise ValueError("renderer enabled unrequested grip channels")
         frames.extend((mask, *samples[i:i+3]) for i in range(0, len(samples), 3))
     return frames
 
@@ -180,7 +193,7 @@ def pump(session, worker, axes=None):
                 end = len(data) // record.size * record.size
                 partial = data[end:]
                 if end:
-                    frames = (_decode_routed(data[:end]) if session.stream_triggers
+                    frames = (_decode_routed(data[:end], session.stream_grips) if session.stream_triggers
                               else _PAIR.iter_unpack(data[:end]))
                     if not session.active:
                         # Do not suppress game rumble on a worker startup error.
@@ -201,9 +214,12 @@ def pump(session, worker, axes=None):
         session.stop()
 
 
-def play(ctrl, uid, command, reader, *, experimental, trigger_profile=None):
+def play(ctrl, uid, command, reader, *, experimental, trigger_profile, grips):
     triggers = trigger_profile is not None
-    session = FusionSession(ctrl, experimental=experimental, expected_uid=uid, stream_triggers=triggers)
+    session = FusionSession(ctrl, experimental=experimental, expected_uid=uid,
+                            stream_triggers=triggers, stream_grips=grips)
+    if not grips:
+        command = [*command, "-no-grips"]
     if triggers:
         command = [*command, "-trigger-profile", trigger_profile, "-pressure-stdin"]
     with (trigger_input(ctrl) if triggers else nullcontext()) as axes, \
@@ -221,5 +237,5 @@ def play(ctrl, uid, command, reader, *, experimental, trigger_profile=None):
                 except subprocess.TimeoutExpired:
                     worker.kill()
                     worker.wait()
-            print(f"Fusion packets={session.sent} dropped={session.dropped} "
+            print(f"Fusion packets={session.sent} idle={session.idle} dropped={session.dropped} "
                   f"underruns={session.underruns} resyncs={session.resyncs}", file=sys.stderr)

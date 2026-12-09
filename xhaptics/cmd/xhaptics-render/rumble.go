@@ -61,7 +61,7 @@ type liveGrip struct {
 	reports rumbleReader
 }
 
-func loadFusion(profile xhaptics.GripProfile, path string) (*xhaptics.FusionGrip, error) {
+func loadFusion(profile xhaptics.GripProfile, path string, noGrips bool) (*xhaptics.FusionGrip, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -69,6 +69,9 @@ func loadFusion(profile xhaptics.GripProfile, path string) (*xhaptics.FusionGrip
 	var preset xhaptics.FusionConfig
 	if err := json.Unmarshal(data, &preset); err != nil {
 		return nil, fmt.Errorf("decode Fusion preset %s: %w", path, err)
+	}
+	if noGrips {
+		return xhaptics.NewTriggerOnlyFusion(profile.AutoGain, preset)
 	}
 	// Explicit preview of the pinned default.json grip mix.
 	return xhaptics.NewFusionGrip(profile, preset, 0.3, 0.8, 70)

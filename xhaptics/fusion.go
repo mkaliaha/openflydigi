@@ -309,6 +309,16 @@ type FusionGrip struct {
 // NewFusionGrip creates a grip mix with both sources enabled.
 // The shared gain ramp precedes both the HPSS and Fusion branches.
 func NewFusionGrip(profile GripProfile, preset FusionConfig, audioGain, fusionGain, handoverMs float32) (*FusionGrip, error) {
+	return newFusionMix(profile, preset, audioGain, fusionGain, handoverMs, true)
+}
+
+// NewTriggerOnlyFusion keeps both native rumble sources for the trigger mix
+// without constructing either linear grip channel. Pass a trigger to ProcessMotors.
+func NewTriggerOnlyFusion(gain *AutoGainConfig, preset FusionConfig) (*FusionGrip, error) {
+	return newFusionMix(GripProfile{AutoGain: gain}, preset, 0, 0, 0, false)
+}
+
+func newFusionMix(profile GripProfile, preset FusionConfig, audioGain, fusionGain, handoverMs float32, grips bool) (*FusionGrip, error) {
 	if !(audioGain >= 0 && audioGain <= math.MaxFloat32 && fusionGain >= 0 && fusionGain <= math.MaxFloat32) {
 		return nil, fmt.Errorf("invalid grip mix gain")
 	}
@@ -328,6 +338,9 @@ func NewFusionGrip(profile GripProfile, preset FusionConfig, audioGain, fusionGa
 		}
 		profile.AutoGain = nil
 	}
+	if !grips {
+		return g, nil
+	}
 	g.audio, err = NewStereoGrip(profile)
 	if err != nil {
 		return nil, err
@@ -344,7 +357,9 @@ func (g *FusionGrip) AutoGainDB() (float32, bool) {
 }
 
 func (g *FusionGrip) Reset() {
-	g.audio.Reset()
+	if g.audio != nil {
+		g.audio.Reset()
+	}
 	g.fusion.Reset()
 	g.handover.Reset()
 	if g.gain != nil {
@@ -370,12 +385,15 @@ func (g *FusionGrip) ProcessMotors(seq uint64, input *[2]Hop, report RumbleSnaps
 		g.gain.process(seq, input, &normalized)
 		input = &normalized
 	}
-	audio := g.audio.ProcessMotor(seq, input)
 	fusion, active := g.fusion.ProcessMotor(seq, input, report)
-	g.handover.Apply(nil, &audio, false, active)
 	var t TriggerMotorBlock
 	if trigger != nil {
 		t = trigger.ProcessMotor(seq, input, fusion, active)
 	}
+	if g.audio == nil {
+		return GripMotorBlock{SourceSeq: seq, Count: fusion.Count, Valid: fusion.Valid}, t, false
+	}
+	audio := g.audio.ProcessMotor(seq, input)
+	g.handover.Apply(nil, &audio, false, active)
 	return MixGripSources(audio, fusion, g.audioGain, g.fusionGain), t, active
 }

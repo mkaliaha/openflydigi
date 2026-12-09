@@ -20,7 +20,7 @@ type pressurePreview struct {
 	input    xhaptics.MotorControls
 }
 
-func loadPressurePreview(path string, left, right int) (*pressurePreview, error) {
+func loadPressurePreview(path string, left, right int, grips bool) (*pressurePreview, error) {
 	if left < 0 || left > 255 || right < 0 || right > 255 {
 		return nil, fmt.Errorf("trigger pressures must be in 0–255")
 	}
@@ -44,7 +44,10 @@ func loadPressurePreview(path string, left, right int) (*pressurePreview, error)
 	if profile.Runtime == nil {
 		return nil, fmt.Errorf("missing runtime settings in %s", path)
 	}
-	const channels = xhaptics.LeftTrigger | xhaptics.RightTrigger | xhaptics.LeftGrip | xhaptics.RightGrip
+	channels := xhaptics.LeftTrigger | xhaptics.RightTrigger
+	if grips {
+		channels |= xhaptics.LeftGrip | xhaptics.RightGrip
+	}
 	router, err := xhaptics.NewMotorRouter(*profile.Runtime, channels)
 	if err != nil {
 		return nil, err

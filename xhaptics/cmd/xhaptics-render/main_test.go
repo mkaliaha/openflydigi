@@ -37,7 +37,7 @@ func TestPressurePreviewLoadsGameRuntime(t *testing.T) {
 		r    int
 		gain float32
 	}{{25, 1}, {26, 0.4}, {255, 0.4}} {
-		p, err := loadPressurePreview(path, 0, step.r)
+		p, err := loadPressurePreview(path, 0, step.r, true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -47,7 +47,7 @@ func TestPressurePreviewLoadsGameRuntime(t *testing.T) {
 			t.Errorf("pressure %d: gain %g, want %g", step.r, got.Grips.Left, step.gain)
 		}
 	}
-	p, err := loadPressurePreview(path, 0, 0)
+	p, err := loadPressurePreview(path, 0, 0, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,11 +67,11 @@ func TestPressurePreviewLoadsGameRuntime(t *testing.T) {
 		}
 	}
 	for _, invalid := range []int{-1, 256} {
-		if _, err := loadPressurePreview(path, invalid, 0); err == nil {
+		if _, err := loadPressurePreview(path, invalid, 0, true); err == nil {
 			t.Fatalf("accepted left pressure %d", invalid)
 		}
 	}
-	if _, err := loadPressurePreview("", 0, 1); err == nil {
+	if _, err := loadPressurePreview("", 0, 1, true); err == nil {
 		t.Fatal("accepted pressure without routing settings")
 	}
 }

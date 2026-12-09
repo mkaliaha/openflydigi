@@ -405,7 +405,7 @@ edits grip and trigger feedback, and the Triggers page edits scenes. See the
 
 ## Grip audio
 
-Use a controller that reports linear grips. Stop any active relay first.
+The `tone` and `play` commands require linear grips. Stop any active relay first.
 Playback checks the grip capability at startup. It reads the current motor
 map only during cleanup, after disabling streaming. An unsupported layout
 or mode can prevent replay even if the grips played successfully.
@@ -422,13 +422,13 @@ per packet. The queue holds at most 40 ms; scheduler stalls discard stale
 samples and underruns emit neutral samples. The filter adds 8 ms of delay.
 
 For live game rumble and audio, see [Fusion playback](../development/xhaptics.md#play-live-fusion).
-`fusion-play` consumes 1 kHz stereo motor samples from the Go renderer and
-uses the native Fusion queue thresholds. For [live trigger playback](../development/xhaptics.md#play-live-triggers),
-put `--triggers PRESET` before the renderer path and include `-routing-profile`
-in the renderer options. This enables trigger streaming and reads travel from
-the selected pad. Physical trigger playback with Fusion remains unverified.
-`fusion-preview` leaves grip
-streaming off and writes the samples to stdout. Both require `--experimental`
+`fusion-play` defaults to [live triggers](../development/xhaptics.md#play-live-triggers)
+and any available linear grips. It reads trigger travel from the selected pad.
+Use `--no-grips` or `--no-triggers` before the renderer path to disable one
+pair. Use `--triggers PRESET` to override the game profile’s trigger preset.
+On the base Apex 6 the player skips rotary grip commands. Physical trigger
+playback and base-model rumble remain unverified. `fusion-preview` leaves
+streaming off and writes samples to stdout. Both require `--experimental`
 for temporary rumble reporting and neither supports automatic reconnection.
 
 For grip-only playback, the tool holds an exclusive session claim and follows xHaptics Engine 5.0.1.4's

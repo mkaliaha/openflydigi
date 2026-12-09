@@ -13,7 +13,7 @@ accepts live Apex 6 rumble alongside PipeWire or paced silence.
 
 [Reference comparisons](../research/xhaptics.md#reproduce-the-comparisons) exercise the signal
 path against the pinned Windows executable. [Experimental playback](#play-live-fusion)
-routes the mixed samples to the linear grips and optionally to the triggers. Two [Forza Horizon 6 runs](../research/xhaptics.md#forza-horizon-6-grip-playback)
+routes the mixed samples to haptic triggers and any linear grips. Two [Forza Horizon 6 runs](../research/xhaptics.md#forza-horizon-6-grip-playback)
 verified grip-only playback on an Apex 6 Pro. Trigger playback has mock coverage.
 
 See the [reference build and signal path](../research/xhaptics.md) for the source of the presets and measurements.
@@ -158,7 +158,7 @@ runs this synthesis offline with `--trigger`. For live output see [trigger playb
 ## Preview live Fusion
 
 Build the renderer first. The Python launcher claims the selected pad,
-checks its UUID and linear grip support, opens a second read-only hidraw
+checks its UUID and waveform capabilities, opens a second read-only hidraw
 descriptor and verifies the reporting status replies. It passes that
 descriptor to the worker with `-rumble-fd`. On exit it checks the UUID
 again before disabling reporting. This temporarily enables reporting
@@ -204,19 +204,26 @@ used live requests on an Apex 6 Pro.
 ## Play live Fusion
 
 Use the build and preset paths from [Preview live Fusion](#preview-live-fusion).
-Stop any active relay and select an Apex 6 with linear grips. This command
-turns on rumble reporting and grip streaming. The tested Pro suppresses
-ordinary game rumble during streaming. Trigger output is off by default.
+Stop any active relay. `fusion-play` enables the waveform actuators the
+controller reports. Both models support trigger playback. Only pads with
+linear grips receive grip waveforms. The [native motor selection checks](../research/xhaptics.md#motor-selection-on-the-base-apex-6)
+cover the rotary-grip case offline. Actual base-model rumble is unverified.
+
+Put output options before the renderer path. Use `--no-grips` for triggers
+alone or `--no-triggers` to reproduce the grip-only Pro tests. Disabling a
+linear motor pair selects mode 0 during the session. This does not guarantee
+ordinary game rumble on that pair. The following grip-only command requires
+linear grips and suppresses ordinary game rumble on the tested Pro.
 
 ```sh
-tools/flydigi-apex6 --device uid:YOUR_UUID --experimental fusion-play \
+tools/flydigi-apex6 --device uid:YOUR_UUID --experimental fusion-play --no-triggers \
   "$research/xhaptics-render" -stream silence -duration 10s \
   -profile "$dsp/grip_dsp/hpss-balanced.json" \
   -fusion "$dsp/fusion_dsp/texture-high.json" -auto-gain "$dsp/auto_gain/responsive.json" \
   -routing-profile "$config/game_profiles/default.json"
 ```
 
-Use a playback serial instead of `silence` to include game audio. By default the
+Use a playback serial instead of `silence` to include game audio. In grip-only mode the
 [Python session](../../flydigi/xhaptics.py) reads the same stereo f32le pipe
 as the preview and calls `GripSession.feed_motor`. It starts streaming on
 the first complete stereo pair. The 10/11/11-pair hop cycle spans four
@@ -254,15 +261,20 @@ cannot receive cleanup. See [grip lifecycle limitations](../reference/apex6-cli.
 
 ### Play live triggers
 
-Rebuild the renderer and put `--triggers PRESET` **before** its path.
-This experimental mode requires linear grips, haptic triggers and read
-access to the selected pad’s gamepad input node. Stop any active relay.
+Rebuild the renderer. Trigger playback requires read access to the
+selected pad’s gamepad input node. Stop any active relay. By default the
+worker resolves the trigger preset from `trigger.mix.trigger.profile` in
+the routing profile. If omitted, the routing profile defaults to
+`game_profiles/default.json` in the extracted Fusion preset tree.
+Use `--triggers PRESET` before the renderer path to override the preset.
+On a rotary-grip controller or with `--no-grips`, the worker skips grip
+synthesis and ignores `-profile`. You can omit it in these cases.
+
 Use the game’s PipeWire serial from `-list`. For rumble alone, replace
 `"$serial"` with `silence` and supply a duration and a rumble source.
 
 ```sh
 tools/flydigi-apex6 --device uid:YOUR_UUID --experimental fusion-play \
-  --triggers "$dsp/trigger_dsp/hpss-punch.json" \
   "$research/xhaptics-render" -stream "$serial" -duration 15s \
   -profile "$dsp/grip_dsp/hpss-balanced.json" \
   -fusion "$dsp/fusion_dsp/texture-high.json" -auto-gain "$dsp/auto_gain/responsive.json" \
@@ -282,7 +294,8 @@ writes 101-byte records. Each starts with ASCII `XH01` and a mask byte
 (bits 0–3 select LT, RT, left grip and right grip), followed by eight
 little-endian float32 triples in trigger, left grip, right grip order.
 The session derives the trigger selector from the mask. Disabled columns
-send neutral bytes. An audio discontinuity discards the partial record and
+send neutral bytes. When all channels are off, Python consumes the record
+without a HID write and increments the idle counter. An audio discontinuity discards the partial record and
 restarts the router. A clean exit drops any final group shorter than eight ticks.
 
 A mock run using paced silence and simulated rumble and travel sent 58
@@ -338,7 +351,7 @@ Use **Go for the game-audio DSP worker and Python for profiles, supervision
 and the existing HID session**. Go's real and complex number types keep the
 signal path readable, and the measured stereo grip path fits the hop budget.
 Run one long-lived Go process per active audio session. Pass a configuration
-on session start or change. The default pipe carries stereo grip samples.
+on session start or change. Grip-only playback uses stereo samples.
 Trigger playback uses [eight-tick records](#play-live-triggers) with channel enables.
 The Python owner paces reports independently. This gives the desktop and
 daemon their existing Python entry points with a single optional Go binary.
@@ -373,10 +386,12 @@ below exercised game audio and ordinary rumble.
 - [x] Verify pressure curves, grip attenuation and inactivity logic against [reference inputs](../research/xhaptics.md#trigger-pressure-and-grip-activity).
 - [x] Feed trigger travel from the selected pad into live trigger playback.
 - [ ] Track controller activity and verify grip attenuation, idle sleep and wake on hardware.
-- [ ] Support independent trigger and grip enable switches and restore ordinary rumble for disabled motor pairs.
+- [x] Select supported outputs by default and allow independent trigger and grip overrides.
+- [ ] Verify ordinary rumble behavior for disabled motor pairs.
 - [ ] Measure long-session pacing and late packets. Induce an underrun and verify recovery on the Pro.
 - [ ] Verify [motor-mode restoration](../research/apex6.md#native-engine-restoration-investigation) after streaming.
-- [ ] Test trigger playback on the base Apex 6 and determine how Flydigi handles its rotary grips. Preserve the existing DualSense rotary output.
+- [x] Compare base Apex 6 trigger-only setup, stop and replay selection with the native engine. Preserve DualSense rotary output.
+- [ ] Confirm base Apex 6 trigger playback and rotary rumble if hardware becomes available.
 
 ### Game profiles and settings
 

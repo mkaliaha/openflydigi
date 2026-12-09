@@ -316,3 +316,52 @@ func BenchmarkFusionGrip(b *testing.B) {
 		seq++
 	}
 }
+
+func TestTriggerOnlyFusionMatchesCombined(t *testing.T) {
+	gain := responsiveConfig()
+	p := testGripProfile()
+	p.AutoGain = &gain
+	full, err := NewFusionGrip(p, testFusionConfig(), .3, .8, 70)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, err := NewTriggerOnlyFusion(&gain, testFusionConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var triggers [2]*FusionTrigger
+	for i := range triggers {
+		triggers[i], err = NewFusionTrigger(TriggerProfile{HPSS: p.HPSS, Mapper: p.Mapper},
+			TriggerMix{AudioGain: .5, FusionGain: .8, LeftWeight: .2, RightWeight: .8, HandoverMs: 70})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	var pcm [2]Hop
+	for i := range pcm[0] {
+		pcm[0][i] = 0.5 * math.Sin(float64(i)/4)
+	}
+	for run := range 2 {
+		full.Reset()
+		base.Reset()
+		for _, tr := range triggers {
+			tr.Reset()
+		}
+		var audio, rumble bool
+		for seq := range uint64(18) {
+			report := RumbleSnapshot{Right: 65535, Fresh: seq >= 8, Checksum: true}
+			_, want, _ := full.ProcessMotors(seq, &pcm, report, triggers[0])
+			muted, got, active := base.ProcessMotors(seq, &pcm, report, triggers[1])
+			if got != want || muted.Count != got.Count || muted.Samples != ([11]GripMotorFrame{}) || active {
+				t.Fatalf("run %d hop %d: unexpected trigger-only mix", run, seq)
+			}
+			if got.Samples != ([11]float32{}) {
+				audio = audio || seq < 8
+				rumble = rumble || seq > 11
+			}
+		}
+		if !audio || !rumble {
+			t.Fatal("missing trigger output")
+		}
+	}
+}

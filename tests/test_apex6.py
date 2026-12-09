@@ -298,7 +298,7 @@ class RumbleTests(unittest.TestCase):
 
     def test_reporting_lifetime(self):
         with self.assertRaisesRegex(OSError, "worker failed"):
-            with self.reader() as fd:
+            with self.reader() as (fd, _):
                 self.open.assert_called_once_with(self.pad.path, os.O_RDONLY | os.O_NONBLOCK)
                 self.assertNotEqual(fd, self.pad.fd)
                 os.fstat(fd)
@@ -341,7 +341,7 @@ class RumbleTests(unittest.TestCase):
         with patch.object(self.pad, "features", 0), self.assertRaises(identity.WrongDevice), self.reader():
             self.fail()
         self.open.assert_not_called()
-        with self.assertRaises(identity.WrongDevice), self.reader() as fd:
+        with self.assertRaises(identity.WrongDevice), self.reader() as (fd, _):
             self.pad.uid = "11" * 16
         self.assertEqual([c[5] for c in self.commands], [1, 3])
         with self.assertRaises(OSError):
@@ -352,7 +352,7 @@ class RumbleTests(unittest.TestCase):
         # A stand-in renderer produces the native 10/11/11 block sequence.
         code = ("import os,struct\nfor n in (10,11,11):\n"
                 " os.write(1, struct.pack('<ff', .5, -.25)*n)")
-        argv = ["flydigi-apex6", "--experimental", "fusion-play", sys.executable, "-c", code]
+        argv = ["flydigi-apex6", "--experimental", "fusion-play", "--no-triggers", sys.executable, "-c", code]
         original = self.pad.runtime.copy()
         with patch("sys.argv", argv), patch.dict(tool["main"].__globals__, open_selected=lambda _: self.pad), \
                 patch("sys.stderr", io.StringIO()):
@@ -363,29 +363,65 @@ class RumbleTests(unittest.TestCase):
         for frame in self.pad.frames:
             self.assertEqual(frame[5:29], bytes((128, gpa6.quantize(.5), gpa6.quantize(-.25))) * 8)
 
-    def test_cli_fusion_play_trigger_opt_in(self):
+    def test_cli_fusion_defaults_and_overrides_by_capability(self):
         tool = runpy.run_path(str(ROOT / "tools/flydigi-apex6"))
-        code = ("import os,struct,sys\n"
-                "assert sys.argv[-3:] == ['-trigger-profile', 'punch', '-pressure-stdin']\n"
-                "assert os.read(0, 2) == bytes([0, 255])\n"
-                "os.write(1,struct.pack('<4sB24f', b'XH01', 14, *([.25,.25,-.25]*8))*3)")
-        argv = ["flydigi-apex6", "--experimental", "fusion-play", "--triggers", "punch",
-                sys.executable, "-c", code, "-routing-profile", "default"]
-        original = self.pad.runtime.copy(), self.pad.trigger_runtime.copy()
+        for sku, features, options, preset, grips in (
+                (149, 0x77, [], "auto", False),
+                (150, 0xf7, [], "auto", True),
+                (150, 0xf7, ["--no-grips"], "auto", False),
+                (150, 0x77, [], "auto", False),
+                (149, 0xf7, ["--triggers", "punch"], "punch", True)):
+            with self.subTest(sku=sku, features=features, options=options):
+                self.pad.device_type, self.pad.features = sku, features
+                self.pad.frames.clear()
+                self.pad.history.clear()
+                self.commands.clear()
+                code = ("import os,struct,sys\n"
+                        f"assert sys.argv[-3:] == ['-trigger-profile', '{preset}', '-pressure-stdin']\n"
+                        f"assert ('-no-grips' in sys.argv) == {not grips}\n"
+                        "assert os.read(0, 2) == bytes([0, 255])\n"
+                        f"os.write(1,struct.pack('<4sB24f', b'XH01', {14 if grips else 2}, *([.25,.25,-.25]*8))*3)")
+                argv = ["flydigi-apex6", "--experimental", "fusion-play", *options,
+                        sys.executable, "-c", code, "-routing-profile", "default"]
+                original = self.pad.runtime.copy(), self.pad.trigger_runtime.copy()
+                with patch("sys.argv", argv), patch.dict(tool["main"].__globals__, open_selected=lambda _: self.pad), \
+                        patch("sys.stderr", io.StringIO()), patch.object(xhaptics, "trigger_input") as source:
+                    axes = source.return_value.__enter__.return_value
+                    axes.fileno.return_value = self.pad.fd
+                    axes.axis.side_effect = [0, 1]
+                    self.assertEqual(tool["main"](), 0)
+                    source.assert_called_once_with(self.pad)
+                self.assertEqual([frame[4] for frame in self.pad.frames], [0x9d if grips else 0x85] * 3)
+                if not grips:
+                    for frame in self.pad.frames:
+                        self.assertEqual(frame[5:29], bytes((gpa6.quantize(.25), 128, 128)) * 8)
+                modes = [payload for c, payload in self.pad.history if c == 0x53]
+                if not features & 128:
+                    self.assertEqual([m[1] for m in modes], [2, 2, 0, 1])
+                elif not grips:
+                    self.assertEqual(modes[1], bytes((1, 18, 0)))
+                self.assertEqual((self.pad.runtime, self.pad.trigger_runtime), original)
+                self.assertEqual([c[5] for c in self.commands], [1, 3, 2])
+
+    def test_rotary_pad_rejects_grip_only_request_and_mismatched_renderer(self):
+        self.pad.features = 0x77
+        tool = runpy.run_path(str(ROOT / "tools/flydigi-apex6"))
+        argv = ["flydigi-apex6", "--experimental", "fusion-play", "--no-triggers", "renderer"]
         with patch("sys.argv", argv), patch.dict(tool["main"].__globals__, open_selected=lambda _: self.pad), \
-                patch("sys.stderr", io.StringIO()), patch.object(xhaptics, "trigger_input") as source:
-            axes = source.return_value.__enter__.return_value
-            axes.fileno.return_value = self.pad.fd
-            axes.axis.side_effect = [0, 1]
-            self.assertEqual(tool["main"](), 0)
-            source.assert_called_once_with(self.pad)
-        self.assertEqual([frame[4] for frame in self.pad.frames], [0x9d] * 3)
-        self.assertEqual((self.pad.runtime, self.pad.trigger_runtime), original)
-        self.assertEqual([c[5] for c in self.commands], [1, 3, 2])
+                self.assertRaises(identity.WrongDevice):
+            tool["main"]()
+        session = xhaptics.FusionSession(self.pad, experimental=True, stream_triggers=True, stream_grips=False)
+        worker = unittest.mock.Mock()
+        worker.stdout.fileno.return_value = 1
+        data = struct.pack("<4sB24f", b"XH01", 15, *([.25] * 24))
+        with patch("select.select", return_value=([1], [], [])), patch("os.read", return_value=data), \
+                self.assertRaisesRegex(ValueError, "unrequested grip"):
+            xhaptics.pump(session, worker)
+        self.assertFalse(any(c in (0x53, 0x57) for c, _ in self.pad.history))
 
     def test_cli_fusion_play_failed_worker_never_switches_modes(self):
         tool = runpy.run_path(str(ROOT / "tools/flydigi-apex6"))
-        argv = ["flydigi-apex6", "--experimental", "fusion-play", sys.executable, "-c", "exit(7)"]
+        argv = ["flydigi-apex6", "--experimental", "fusion-play", "--no-triggers", sys.executable, "-c", "exit(7)"]
         with patch("sys.argv", argv), patch.dict(tool["main"].__globals__, open_selected=lambda _: self.pad), \
                 patch("sys.stderr", io.StringIO()):
             self.assertEqual(tool["main"](), 7)
@@ -446,7 +482,8 @@ class FusionPlaybackTests(unittest.TestCase):
         with patch("select.select", return_value=([1], [], [])), patch("os.read", side_effect=chunks):
             self.assertEqual(xhaptics.pump(session, worker), 0)
         self.assertEqual((self.pad.runtime, self.pad.trigger_runtime), original)
-        self.assertEqual([frame[4] for frame in self.pad.frames], [0x9c, 0x9d, 0x9e, 0x88, 0x90, 0x80])
+        self.assertEqual([frame[4] for frame in self.pad.frames], [0x9c, 0x9d, 0x9e, 0x88, 0x90])
+        self.assertEqual((session.sent, session.idle), (5, 1))
         for frame in self.pad.frames:
             expected = bytes(gpa6.quantize(x) if frame[4] & bit else 128
                              for bit, x in ((4, .25), (8, .5), (16, -.5)))

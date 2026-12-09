@@ -24,7 +24,7 @@ PERIOD = SAMPLES / RATE
 
 @contextmanager
 def rumble_reader(ctrl, *, experimental=False, expected_uid):
-    """Lend a separate read-only hidraw descriptor to the Fusion worker.
+    """Lend the Fusion worker a read-only hidraw descriptor and report capabilities.
 
     Keep the owning controller claimed for the entire reporting lifetime.
     A dup would compete with command replies and the waveform writer's drain.
@@ -35,8 +35,9 @@ def rumble_reader(ctrl, *, experimental=False, expected_uid):
     with ctrl.claim(timeout=0):
         if getattr(ctrl, "_rumble_reader", False):
             raise device.DeviceBusy("this controller already has a rumble reader")
-        if not identity.require_apex6_info(ctrl)["haptic_grip"] or protocol.uid() != expected_uid:
-            raise identity.WrongDevice("expected the selected Apex 6 with linear grips")
+        info = identity.require_apex6_info(ctrl)
+        if not (info["haptic_grip"] or info["trigger_haptic"]) or protocol.uid() != expected_uid:
+            raise identity.WrongDevice("expected the selected Apex 6 with waveform actuators")
         if getattr(ctrl, "fd", None) is None:
             raise gpa6.ProtocolError("rumble capture requires a live hidraw device")
         fd = os.open(ctrl.path, os.O_RDONLY | os.O_NONBLOCK)
@@ -48,7 +49,7 @@ def rumble_reader(ctrl, *, experimental=False, expected_uid):
             try:
                 protocol.rumble_reporting(1)
                 protocol.rumble_reporting(3)
-                yield fd
+                yield fd, info
             finally:
                 ctrl.check_connected()
                 if protocol.uid() != expected_uid:
@@ -112,7 +113,7 @@ class GripSession:
     """
     def __init__(self, ctrl, *, experimental=False, expected_uid=None,
                  channels=2, gain=1.0, clock=time.monotonic, max_latency=0.040,
-                 stream_triggers=False):
+                 stream_triggers=False, stream_grips=True):
         if not experimental:
             raise identity.WrongDevice("Apex 6 grip output requires explicit experimental opt-in")
         if not PERIOD <= max_latency <= 0.100 or not math.isfinite(max_latency):
@@ -122,6 +123,7 @@ class GripSession:
         self.resampler = StereoResampler(channels, gain)
         self.max_latency = max_latency
         self.stream_triggers = stream_triggers
+        self.stream_grips = stream_grips
         self.period = PERIOD
         self.capacity = int(max_latency * RATE)
         self.queue = deque()
@@ -153,7 +155,8 @@ class GripSession:
             # A partial setup can change the pad even if a later write fails.
             self.dirty = True
             self.protocol.grip_stream(True, linear_grips=self.info["haptic_grip"],
-                                      triggers=self.stream_triggers and self.info["trigger_haptic"])
+                                      triggers=self.stream_triggers and self.info["trigger_haptic"],
+                                      grips=self.stream_grips)
             self.active = True
             self.queue.clear()
             self.resampler.reset()

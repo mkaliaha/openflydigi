@@ -123,8 +123,9 @@ Trigger waveform output was disabled in both runs.
 **[Offline trigger Fusion](docs/research/xhaptics.md#offline-trigger-fusion) passed.**
 All three trigger presets matched the native routines within 0.00000304
 after mixing and shaping across 2,175 ticks. [Live trigger playback](docs/development/xhaptics.md#play-live-triggers)
-now reads the selected pad’s trigger travel and sends the shared waveform
-alongside both grips. Selector changes and cleanup passed on the mock pad.
+reads the selected pad’s trigger travel and includes linear grips when present.
+[Base Apex 6 motor selection](docs/research/xhaptics.md#motor-selection-on-the-base-apex-6)
+matches the native driver offline. Physical rotary rumble remains unverified.
 Physical Apex 6 Pro trigger testing is next.
 The [xHaptics feature checklist](docs/development/xhaptics.md#xhaptics-feature-checklist)
 tracks the remaining work and hardware checks.

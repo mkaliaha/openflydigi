@@ -15,6 +15,7 @@ import (
 	"math"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"sync/atomic"
 	"syscall"
@@ -26,7 +27,8 @@ func main() {
 	list := flag.Bool("list", false, "list PipeWire playback stream serials and exit")
 	stream := flag.String("stream", "", "PipeWire playback serial or silence for a timed Fusion test")
 	fusionPath := flag.String("fusion", "", "Fusion preset for live grip mixing (requires -rumble-fd)")
-	triggerPath := flag.String("trigger-profile", "", "trigger HPSS preset for live Fusion (writes XH01 packets instead of stereo)")
+	noGrips := flag.Bool("no-grips", false, "render trigger Fusion without linear grips")
+	triggerPath := flag.String("trigger-profile", "", "trigger HPSS preset or auto for live Fusion (writes XH01 packets instead of stereo)")
 	rumbleFD := flag.Int("rumble-fd", -1, "inherited nonblocking hidraw reader for -fusion")
 	duration := flag.Duration("duration", 0, "live capture time limit (e.g. 10s, default until interrupted)")
 	floatPCM := flag.Bool("f32", false, "read stereo f32le instead of s16le from stdin")
@@ -55,7 +57,16 @@ func main() {
 		fail(fmt.Errorf("Fusion needs -fusion FILE, -rumble-fd FD and -stream SERIAL (or -stream silence -duration TIME)"))
 	}
 	invalidLive := *stream != "" && (!silence && (parseErr != nil || serial == 0) || *floatPCM)
-	if *list || *profilePath == "" || flag.NArg() != 0 || invalidLive || *duration < 0 || (*stream == "" && *duration != 0) {
+	if *noGrips && *triggerPath == "" {
+		fail(fmt.Errorf("-no-grips requires -trigger-profile"))
+	}
+	if *triggerPath != "" && *routingPath == "" && *fusionPath != "" {
+		*routingPath = filepath.Join(filepath.Dir(*fusionPath), "..", "..", "game_profiles", "default.json")
+	}
+	if *noGrips {
+		*profilePath = ""
+	}
+	if *list || (!*noGrips && *profilePath == "") || flag.NArg() != 0 || invalidLive || *duration < 0 || (*stream == "" && *duration != 0) {
 		flag.Usage()
 		os.Exit(2)
 	}
@@ -65,14 +76,14 @@ func main() {
 	}
 	var grip liveGrip
 	if *fusionPath != "" {
-		grip.fusion, err = loadFusion(profile, *fusionPath)
+		grip.fusion, err = loadFusion(profile, *fusionPath, *noGrips)
 	} else {
 		grip.audio, err = xhaptics.NewStereoGrip(profile)
 	}
 	if err != nil {
 		fail(err)
 	}
-	preview, err := loadPressurePreview(*routingPath, *left, *right)
+	preview, err := loadPressurePreview(*routingPath, *left, *right, !*noGrips)
 	if err != nil {
 		fail(err)
 	}
@@ -111,12 +122,14 @@ func fail(err error) {
 
 func loadProfile(profilePath, gainPath string) (xhaptics.GripProfile, error) {
 	var profile xhaptics.GripProfile
-	data, err := os.ReadFile(profilePath)
-	if err != nil {
-		return profile, err
-	}
-	if err := json.Unmarshal(data, &profile); err != nil {
-		return profile, fmt.Errorf("decode profile %s: %w", profilePath, err)
+	if profilePath != "" {
+		data, err := os.ReadFile(profilePath)
+		if err != nil {
+			return profile, err
+		}
+		if err := json.Unmarshal(data, &profile); err != nil {
+			return profile, fmt.Errorf("decode profile %s: %w", profilePath, err)
+		}
 	}
 	if gainPath != "" {
 		data, err := os.ReadFile(gainPath)

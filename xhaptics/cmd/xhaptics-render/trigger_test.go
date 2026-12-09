@@ -127,3 +127,41 @@ func TestSelectorChangesOnPacketBoundary(t *testing.T) {
 		}
 	}
 }
+
+func TestAutomaticTriggerPresetAndNoGrips(t *testing.T) {
+	dir := t.TempDir()
+	game := filepath.Join(dir, "game_profiles", "default.json")
+	preset := filepath.Join(dir, "dsp_profiles", "trigger_dsp", "test.json")
+	for _, path := range []string{game, preset} {
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data, err := json.Marshal(testProfile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(preset, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"trigger_dsp/test", "grip_dsp/test", "trigger_dsp/../trigger_dsp/test", ""} {
+		cfg := `{"runtime":{"triggerMixFullPct":20,"triggerMixCurve":1},"trigger":{"mix":{
+          "trigger":{"profile":"` + name + `","enabled":true,"gain":1},
+          "fusion":{"enabled":true,"gain":1,"leftWeight":0,"rightWeight":1},"handoverMs":70}}}`
+		if err = os.WriteFile(game, []byte(cfg), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = loadTrigger("auto", game); (err == nil) != (name == "trigger_dsp/test") {
+			t.Fatalf("preset %q: %v", name, err)
+		}
+	}
+	p, err := loadPressurePreview(game, 255, 255, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.input.NowMs, p.input.LastActivityMs = 1, 1
+	frame := p.router.Route(.5, xhaptics.GripMotorFrame{Left: 1, Right: 1}, p.input)
+	if frame.Enabled != xhaptics.LeftTrigger|xhaptics.RightTrigger || frame.Grips != (xhaptics.GripMotorFrame{}) {
+		t.Fatal(frame)
+	}
+}

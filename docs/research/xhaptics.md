@@ -160,6 +160,34 @@ overload and RMS release within 0.000001. The comparison supplies PCM
 directly, with voice attenuation disabled and no automatic gain. It ends
 before pressure routing, packet delivery or physical trigger playback.
 
+### Motor selection on the base Apex 6
+
+The [device flags](apex6.md#what-the-new-haptics-expose) distinguish haptic
+triggers from linear grips. In 5.0.2.12 the backend at `102a33`–`102a7f`
+checks grip support before requesting either grip. Trigger selection is
+independent. Both triggers enabled select target 2.
+
+| Stage | Haptic triggers with rotary grips | Additional commands with linear grips |
+|---|---|---|
+| Setup (`2834d0`) | `53` payload `01 02 03 00 40` | `01 12 02 40 00` if enabled, `01 12 00` otherwise |
+| Stop (`283920`) | `01 02 00` | `01 12 00` |
+| RAM replay (`289285`) | Replay trigger targets 0 and 1, skip targets 16–18 | Include grip entries |
+
+The sender at `fb85b`–`fb902` skips the waveform write when no channel is
+enabled. On the trigger-only path, the player retains both rumble inputs for
+the weighted trigger mix. It leaves the grip columns neutral and does not
+forward synthesized audio to rotary motors. The DualSense relay has its own
+rotary conversion path.
+
+The [reference tool](../../tools/check-xhaptics-stft) with `--packets` supplies
+the capability result and requested channels to the native selection branch.
+It compares complete setup and stop frames with the Python driver for
+trigger-only on rotary grips and all three nonempty combinations on linear
+grips. It also checks the replay target filter. Device opens and writes are
+simulated. A separate mock run with the Go worker exercised LT, RT, both
+and release without a grip mode write. These checks cannot establish whether
+base firmware continues playing ordinary game rumble during trigger streaming.
+
 ### Apex 6 Pro rumble reporting
 
 On one Apex 6 Pro receiver, SDL3 used the Linux evdev gamepad while a

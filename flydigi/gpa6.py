@@ -348,11 +348,11 @@ class Protocol:
             raise ProtocolError("motor map length mismatch")
         return slot, bytes(data)
 
-    def grip_stream(self, enabled, *, linear_grips=True, triggers=False):
+    def grip_stream(self, enabled, *, linear_grips=True, triggers=False, grips=True):
         """Set up or stop the native real-time motor stream."""
         commands = [(2, 3, b"\x00\x40") if enabled and triggers else (2, 0, b"")]
         if linear_grips:
-            commands.append((0x12, 2, b"\x40\x00") if enabled else (0x12, 0, b""))
+            commands.append((0x12, 2, b"\x40\x00") if enabled and grips else (0x12, 0, b""))
         errors = []
         for target, mode, params in commands:
             try:

@@ -131,7 +131,9 @@ either trigger reduces grip intensity. The mixer and output routing matched
 xHaptics 5.0.2.12 across 3,053 motor ticks, including changes in pressure and
 controller activity. The preview writes samples to stdout. The separate
 [experimental Fusion player](../development/xhaptics.md#play-live-fusion)
-streams to linear grips. On the Apex 6 Pro, the
+uses haptic triggers and any linear grips by default. Use `--no-triggers`
+for grip-only playback on the Pro. The base model’s rotary grips receive
+no waveform commands. Physical trigger Fusion remains unverified. On the Apex 6 Pro, the
 [Fusion pulse test](../research/xhaptics.md#apex-6-pro-fusion-playback)
 worked with silent audio and ordinary rumble returned after playback.
 [Forza Horizon 6](../research/xhaptics.md#forza-horizon-6-grip-playback)

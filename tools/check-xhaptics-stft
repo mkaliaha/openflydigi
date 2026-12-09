@@ -883,7 +883,78 @@ def check_routing(engine):
                        cwd=module, env=dict(os.environ, XHAPTICS_ROUTING_REFERENCE=str(fixture)), check=True)
 
 
+def check_motor_modes(engine):
+    """Run the pinned driver with a simulated open device and successful writes."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from flydigi import gpa6
+    from flydigi.mock.apex6 import FakeApex6
+
+    ref = Reference(engine)
+    obj, heap = 0x220000, 0x22a000
+    writes = []
+
+    def hook(vm, address, size, data):
+        nonlocal cursor
+        rva = address - ref.base
+        result = 0
+        if rva == 0x29e740:
+            result = cursor
+            cursor += (vm.reg_read(UC_X86_REG_RCX) + 15) & ~15
+            if cursor > heap + 0x4000:
+                raise RuntimeError("motor setup exhausted its fixture heap")
+        elif rva == 0x28d460:
+            begin, end = struct.unpack("<QQ", vm.mem_read(vm.reg_read(UC_X86_REG_RDX), 16))
+            writes.append(bytes(vm.mem_read(begin, end - begin)))
+            result = 1
+        elif rva == 0x285e20:
+            result = 1
+        vm.reg_write(UC_X86_REG_RAX, result)
+        ref.skip_stack_probe(vm, address, size, data)
+
+    for rva in (0x29e740, 0x29e790, 0x29ada0, 0x29aec0, 0x285e20, 0x2873b0, 0x212e60, 0x28d460):
+        ref.vm.hook_add(UC_HOOK_CODE, hook, begin=ref.base+rva, end=ref.base+rva)
+    for linear, triggers, grips in ((False, True, False), (True, True, True),
+                                    (True, True, False), (True, False, True)):
+        cursor = heap
+        writes.clear()
+        ref.vm.mem_write(obj, bytes(0x800))
+        # Execute the backend's pair selection with the grip capability
+        # result in AL and both grip channels requested on a rotary pad.
+        ref.vm.mem_write(obj+0x58, bytes((triggers, triggers, grips or not linear, grips or not linear)))
+        ref.vm.reg_write(UC_X86_REG_RBP, obj)
+        ref.vm.reg_write(UC_X86_REG_RAX, int(linear))
+        ref.vm.emu_start(ref.base+0x102a38, ref.base+0x102a7f, count=100)
+        selected = (ref.vm.reg_read(UC_X86_REG_R13) & 255, ref.vm.reg_read(UC_X86_REG_R12) & 255)
+        if ref.vm.reg_read(UC_X86_REG_RIP) != ref.base+0x102a7f or selected != (triggers, grips):
+            raise ValueError(f"unexpected native motor selection {selected}")
+        ref.vm.mem_write(obj, bytes(0x800))
+        ref.vm.mem_write(ref.stack+0x28, struct.pack("<Q", linear))
+        if not ref.call(0x2834d0, obj, triggers, grips, 2) & 255:
+            raise ValueError("native streaming setup failed")
+        if not ref.call(0x283920, obj, linear) & 255:
+            raise ValueError("native streaming stop failed")
+        # Test the target filter in the RAM replay loop before frame construction.
+        ref.vm.mem_write(ref.stack+0x28, bytes((linear,)))
+        ref.vm.reg_write(UC_X86_REG_RSP, ref.stack)
+        ref.vm.reg_write(UC_X86_REG_RDI, obj)
+        for target in (0, 1, 16, 17, 18):
+            ref.vm.mem_write(obj, bytes((target,)))
+            expected = 0x289299 if linear or target < 16 else 0x2893d6
+            ref.vm.emu_start(ref.base+0x289285, ref.base+expected, count=6)
+            if ref.vm.reg_read(UC_X86_REG_RIP) != ref.base+expected:
+                raise ValueError(f"unexpected replay branch for {target=} {linear=}")
+        pad = FakeApex6(features=0xf7 if linear else 0x77)
+        protocol = gpa6.Protocol(pad)
+        protocol.grip_stream(True, linear_grips=linear, triggers=triggers, grips=grips)
+        protocol.grip_stream(False, linear_grips=linear)
+        actual = [gpa6.frame(c, payload) for c, payload in pad.history]
+        if writes != actual:
+            raise ValueError(f"motor mode mismatch {linear=}, {triggers=}, {grips=}: {writes} vs {actual}")
+    print("Native setup and stop matched for four motor configurations.")
+
+
 def check_packets(engine):
+    check_motor_modes(engine)
     fixtures_path = Path(__file__).resolve().parents[1] / "tests/fixtures/apex6-encoder.json"
     fixtures = json.loads(fixtures_path.read_bytes())
     ref = Reference(engine)
