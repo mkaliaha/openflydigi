@@ -241,21 +241,35 @@ func TestFusionSharedGain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	newTrigger := func() *FusionTrigger {
+		tr, err := NewFusionTrigger(TriggerProfile{HPSS: profile.HPSS, Mapper: profile.Mapper},
+			TriggerMix{AudioGain: 0.5, FusionGain: 0.8, LeftWeight: 0.2, RightWeight: 0.8, HandoverMs: 70})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tr
+	}
+	trigger, reference := newTrigger(), newTrigger()
 	var input, normalized [2]Hop
 	for i := range input[0] {
 		input[0][i] = 0.03 * math.Sin(2*math.Pi*1800*float64(i)/SampleRate)
-		input[1][i] = -input[0][i]
+		input[1][i] = input[0][i] * 0.5
 	}
 	for run := range 2 {
 		both.Reset()
+		trigger.Reset()
+		reference.Reset()
 		audio.Reset()
 		fusion.Reset()
 		ramp.reset()
 		for n := range uint64(12) {
 			r := RumbleSnapshot{65535, 32768, n >= 6, true}
-			got, on := both.ProcessMotor(n, &input, r)
+			got, routed, on := both.ProcessMotors(n, &input, r, trigger)
 			ramp.process(n, &input, &normalized)
 			f, active := fusion.ProcessMotor(n, &normalized, r)
+			if routed != reference.ProcessMotor(n, &normalized, f, active) {
+				t.Fatalf("run %d hop %d: shared trigger gain mismatch", run, n)
+			}
 			a := audio.ProcessMotor(n, &input)
 			if active {
 				clear(a.Samples[:])

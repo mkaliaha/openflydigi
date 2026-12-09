@@ -355,6 +355,13 @@ func (g *FusionGrip) Reset() {
 // ProcessMotor advances both branches from one hop and returns the mixed
 // grip samples and the Fusion activity flag for the downstream router.
 func (g *FusionGrip) ProcessMotor(seq uint64, input *[2]Hop, report RumbleSnapshot) (GripMotorBlock, bool) {
+	grips, _, active := g.ProcessMotors(seq, input, report, nil)
+	return grips, active
+}
+
+// ProcessMotors runs both mixes with one input gain ramp and one Fusion clock.
+// Reset the optional trigger alongside the grips on an explicit source change.
+func (g *FusionGrip) ProcessMotors(seq uint64, input *[2]Hop, report RumbleSnapshot, trigger *FusionTrigger) (GripMotorBlock, TriggerMotorBlock, bool) {
 	if g.fusion.started && seq != g.fusion.last+1 {
 		g.handover.Reset()
 	}
@@ -366,5 +373,9 @@ func (g *FusionGrip) ProcessMotor(seq uint64, input *[2]Hop, report RumbleSnapsh
 	audio := g.audio.ProcessMotor(seq, input)
 	fusion, active := g.fusion.ProcessMotor(seq, input, report)
 	g.handover.Apply(nil, &audio, false, active)
-	return MixGripSources(audio, fusion, g.audioGain, g.fusionGain), active
+	var t TriggerMotorBlock
+	if trigger != nil {
+		t = trigger.ProcessMotor(seq, input, fusion, active)
+	}
+	return MixGripSources(audio, fusion, g.audioGain, g.fusionGain), t, active
 }

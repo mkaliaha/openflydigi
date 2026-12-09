@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // Command xhaptics-render converts 48 kHz stereo PCM from stdin or PipeWire into
-// 1 kHz stereo f32le grip samples on stdout using HPSS and optional live Fusion.
+// 1 kHz stereo f32le grip samples or routed eight-tick Fusion packets.
 package main
 
 import (
@@ -26,6 +26,7 @@ func main() {
 	list := flag.Bool("list", false, "list PipeWire playback stream serials and exit")
 	stream := flag.String("stream", "", "PipeWire playback serial or silence for a timed Fusion test")
 	fusionPath := flag.String("fusion", "", "Fusion preset for live grip mixing (requires -rumble-fd)")
+	triggerPath := flag.String("trigger-profile", "", "trigger HPSS preset for live Fusion (writes XH01 packets instead of stereo)")
 	rumbleFD := flag.Int("rumble-fd", -1, "inherited nonblocking hidraw reader for -fusion")
 	duration := flag.Duration("duration", 0, "live capture time limit (e.g. 10s, default until interrupted)")
 	floatPCM := flag.Bool("f32", false, "read stereo f32le instead of s16le from stdin")
@@ -74,6 +75,15 @@ func main() {
 	preview, err := loadPressurePreview(*routingPath, *left, *right)
 	if err != nil {
 		fail(err)
+	}
+	if *triggerPath != "" {
+		if grip.fusion == nil || preview == nil {
+			fail(fmt.Errorf("-trigger-profile requires -fusion and -routing-profile"))
+		}
+		grip.trigger, err = loadTrigger(*triggerPath, *routingPath)
+		if err != nil {
+			fail(err)
+		}
 	}
 	if *dynamic {
 		if *stream == "" || preview == nil || *left != 0 || *right != 0 {
@@ -151,7 +161,7 @@ func render(grip *xhaptics.StereoGrip, src io.Reader, dst io.Writer, preview *pr
 			totalTicks := (xhaptics.HopSize + inputFrames) / audioFramesPerTick
 			frames = frames[:totalTicks-writtenFrames]
 		}
-		shape(&limiter, preview, block.Valid, frames, writtenFrames)
+		shape(&limiter, preview, block.Valid, frames, writtenFrames, nil)
 		if err := writeFrames(dst, frames); err != nil {
 			return err
 		}
@@ -176,7 +186,10 @@ func writeFrames(dst io.Writer, frames []xhaptics.GripMotorFrame) error {
 	return err
 }
 
-func shape(limiter *xhaptics.DefaultGripLimiter, preview *pressurePreview, valid bool, frames []xhaptics.GripMotorFrame, writtenFrames uint64) {
+type routedHop [len(xhaptics.GripMotorBlock{}.Samples)]xhaptics.RoutedMotorFrame
+
+func shape(limiter *xhaptics.DefaultGripLimiter, preview *pressurePreview, valid bool,
+	frames []xhaptics.GripMotorFrame, writtenFrames uint64, trigger *xhaptics.TriggerMotorBlock) (routed routedHop) {
 	limiter.Apply(frames)
 	if preview != nil && valid {
 		if preview.pressure != nil {
@@ -187,9 +200,15 @@ func shape(limiter *xhaptics.DefaultGripLimiter, preview *pressurePreview, valid
 			// Simulate a continuously active controller. Its first tick is 1 ms.
 			preview.input.NowMs = writtenFrames + uint64(i) + 1
 			preview.input.LastActivityMs = preview.input.NowMs
-			frames[i] = preview.router.Route(0, frame, preview.input).Grips
+			var sample float32
+			if trigger != nil {
+				sample = trigger.Samples[i]
+			}
+			routed[i] = preview.router.Route(sample, frame, preview.input)
+			frames[i] = routed[i].Grips
 		}
 	}
+	return routed
 }
 
 func decodePCM(raw []byte, floatPCM bool) (input [2]xhaptics.Hop) {

@@ -423,11 +423,15 @@ samples and underruns emit neutral samples. The filter adds 8 ms of delay.
 
 For live game rumble and audio, see [Fusion playback](../development/xhaptics.md#play-live-fusion).
 `fusion-play` consumes 1 kHz stereo motor samples from the Go renderer and
-uses the native Fusion queue thresholds. `fusion-preview` leaves grip
+uses the native Fusion queue thresholds. For [live trigger playback](../development/xhaptics.md#play-live-triggers),
+put `--triggers PRESET` before the renderer path and include `-routing-profile`
+in the renderer options. This enables trigger streaming and reads travel from
+the selected pad. Physical trigger playback with Fusion remains unverified.
+`fusion-preview` leaves grip
 streaming off and writes the samples to stdout. Both require `--experimental`
 for temporary rumble reporting and neither supports automatic reconnection.
 
-For grip playback, the tool holds an exclusive session claim and follows xHaptics Engine 5.0.1.4's
+For grip-only playback, the tool holds an exclusive session claim and follows xHaptics Engine 5.0.1.4's
 grip-only motor lifecycle. Setup disables trigger output and enables grip
 streaming. On exit, including Ctrl-C and SIGTERM, it disables triggers and grips,
 then reads the current motor RAM and replays both trigger entries followed by

@@ -61,7 +61,7 @@ func TestPressurePreviewLoadsGameRuntime(t *testing.T) {
 		readPressure(iotest.OneByteReader(bytes.NewReader(step.pair)), p.pressure)
 		var frames [8]xhaptics.GripMotorFrame
 		frames[0] = xhaptics.GripMotorFrame{Left: 1, Right: -1}
-		shape(new(xhaptics.DefaultGripLimiter), p, true, frames[:], 0)
+		shape(new(xhaptics.DefaultGripLimiter), p, true, frames[:], 0, nil)
 		if math.Abs(float64(frames[0].Left-step.want)) > 1e-6 || frames[0].Right != -frames[0].Left {
 			t.Fatalf("pressure %v: %v", step.pair, frames[0])
 		}

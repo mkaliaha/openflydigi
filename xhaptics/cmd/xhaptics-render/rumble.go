@@ -57,6 +57,7 @@ func (p *rumbleReport) snapshot(now time.Time) xhaptics.RumbleSnapshot {
 type liveGrip struct {
 	audio   *xhaptics.StereoGrip
 	fusion  *xhaptics.FusionGrip
+	trigger *xhaptics.FusionTrigger
 	reports rumbleReader
 }
 

@@ -164,7 +164,7 @@ func readHops(src io.Reader, q chan audioHop, reports *rumbleReader) error {
 type liveStats struct {
 	hops, ticks, dropped, resets uint64
 	dsp, maxDSP, maxQueue        time.Duration
-	inputPeak                    float64
+	inputPeak, triggerPeak       float64
 	peak                         [2]float64
 	hasGain                      bool
 	minGain, maxGain, lastGain   float32
@@ -173,6 +173,9 @@ type liveStats struct {
 func (s liveStats) String() string {
 	summary := fmt.Sprintf("hops=%d ticks=%d dropped=%d resets=%d DSP mean=%s max=%s queue max=%s input peak=%.6g grip peaks=%.6g/%.6g",
 		s.hops, s.ticks, s.dropped, s.resets, s.dsp/time.Duration(max(1, s.hops)), s.maxDSP, s.maxQueue, s.inputPeak, s.peak[0], s.peak[1])
+	if s.triggerPeak > 0 {
+		summary += fmt.Sprintf(" trigger peak=%.6g", s.triggerPeak)
+	}
 	if s.hasGain {
 		summary += fmt.Sprintf(" auto-gain min=%+.2f max=%+.2f final=%+.2f dB", s.minGain, s.maxGain, s.lastGain)
 	}
@@ -197,6 +200,7 @@ func live(grip *liveGrip, src io.ReadCloser, dst io.Writer, preview *pressurePre
 func processHops(grip *liveGrip, q <-chan audioHop, dst io.Writer, preview *pressurePreview) (liveStats, error) {
 	var s liveStats
 	var limiter xhaptics.DefaultGripLimiter
+	var packets motorPackets
 	var next uint64
 	var last time.Time
 	for h := range q {
@@ -212,6 +216,10 @@ func processHops(grip *liveGrip, q <-chan audioHop, dst io.Writer, preview *pres
 			} else {
 				grip.audio.Reset()
 			}
+			if grip.trigger != nil {
+				grip.trigger.Reset()
+				packets = motorPackets{}
+			}
 			limiter.Reset()
 			if preview != nil {
 				preview.router.Reset()
@@ -225,10 +233,11 @@ func processHops(grip *liveGrip, q <-chan audioHop, dst io.Writer, preview *pres
 			}
 		}
 		var block xhaptics.GripMotorBlock
+		var trigger xhaptics.TriggerMotorBlock
 		var db float32
 		var ok, active bool
 		if grip.fusion != nil {
-			block, active = grip.fusion.ProcessMotor(h.seq, &input, h.report.snapshot(start))
+			block, trigger, active = grip.fusion.ProcessMotors(h.seq, &input, h.report.snapshot(start), grip.trigger)
 			db, ok = grip.fusion.AutoGainDB()
 		} else {
 			block = grip.audio.ProcessMotor(h.seq, &input)
@@ -244,7 +253,10 @@ func processHops(grip *liveGrip, q <-chan audioHop, dst io.Writer, preview *pres
 			s.minGain, s.maxGain, s.lastGain = min(s.minGain, db), max(s.maxGain, db), db
 		}
 		frames := block.Samples[:block.Count]
-		shape(&limiter, preview, block.Valid, frames, s.ticks)
+		if grip.trigger != nil && (preview == nil || !trigger.Valid || trigger.Count != block.Count) {
+			return s, fmt.Errorf("trigger and grip clocks disagree or missing routing profile")
+		}
+		routed := shape(&limiter, preview, block.Valid, frames, s.ticks, &trigger)
 		elapsed := time.Since(start)
 		s.dsp += elapsed
 		s.maxDSP = max(s.maxDSP, elapsed)
@@ -252,7 +264,16 @@ func processHops(grip *liveGrip, q <-chan audioHop, dst io.Writer, preview *pres
 			s.peak[0] = max(s.peak[0], math.Abs(float64(f.Left)))
 			s.peak[1] = max(s.peak[1], math.Abs(float64(f.Right)))
 		}
-		if err := writeFrames(dst, frames); err != nil {
+		if grip.trigger != nil {
+			for _, f := range routed[:block.Count] {
+				if f.Enabled&(xhaptics.LeftTrigger|xhaptics.RightTrigger) != 0 {
+					s.triggerPeak = max(s.triggerPeak, math.Abs(float64(f.Trigger)))
+				}
+				if err := packets.push(dst, f); err != nil {
+					return s, err
+				}
+			}
+		} else if err := writeFrames(dst, frames); err != nil {
 			return s, err
 		}
 		s.hops++

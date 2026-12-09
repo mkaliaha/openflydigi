@@ -363,6 +363,26 @@ class RumbleTests(unittest.TestCase):
         for frame in self.pad.frames:
             self.assertEqual(frame[5:29], bytes((128, gpa6.quantize(.5), gpa6.quantize(-.25))) * 8)
 
+    def test_cli_fusion_play_trigger_opt_in(self):
+        tool = runpy.run_path(str(ROOT / "tools/flydigi-apex6"))
+        code = ("import os,struct,sys\n"
+                "assert sys.argv[-3:] == ['-trigger-profile', 'punch', '-pressure-stdin']\n"
+                "assert os.read(0, 2) == bytes([0, 255])\n"
+                "os.write(1,struct.pack('<4sB24f', b'XH01', 14, *([.25,.25,-.25]*8))*3)")
+        argv = ["flydigi-apex6", "--experimental", "fusion-play", "--triggers", "punch",
+                sys.executable, "-c", code, "-routing-profile", "default"]
+        original = self.pad.runtime.copy(), self.pad.trigger_runtime.copy()
+        with patch("sys.argv", argv), patch.dict(tool["main"].__globals__, open_selected=lambda _: self.pad), \
+                patch("sys.stderr", io.StringIO()), patch.object(xhaptics, "trigger_input") as source:
+            axes = source.return_value.__enter__.return_value
+            axes.fileno.return_value = self.pad.fd
+            axes.axis.side_effect = [0, 1]
+            self.assertEqual(tool["main"](), 0)
+            source.assert_called_once_with(self.pad)
+        self.assertEqual([frame[4] for frame in self.pad.frames], [0x9d] * 3)
+        self.assertEqual((self.pad.runtime, self.pad.trigger_runtime), original)
+        self.assertEqual([c[5] for c in self.commands], [1, 3, 2])
+
     def test_cli_fusion_play_failed_worker_never_switches_modes(self):
         tool = runpy.run_path(str(ROOT / "tools/flydigi-apex6"))
         argv = ["flydigi-apex6", "--experimental", "fusion-play", sys.executable, "-c", "exit(7)"]
@@ -414,6 +434,81 @@ class FusionPlaybackTests(unittest.TestCase):
             self.assertFalse(s.tick())
             self.assertEqual((s.dropped, len(s.queue)), (173, 16))
 
+    def test_routed_packets_fragmentation_masks_and_cleanup(self):
+        original = self.pad.runtime.copy(), self.pad.trigger_runtime.copy()
+        session = xhaptics.FusionSession(self.pad, experimental=True, stream_triggers=True)
+        worker = unittest.mock.Mock()
+        worker.stdout.fileno.return_value = 1
+        worker.wait.return_value = 0
+        data = b"".join(struct.pack("<4sB24f", b"XH01", mask, *([.25, .5, -.5] * 8))
+                        for mask in (13, 14, 15, 4, 8, 0))
+        chunks = [data[:4], data[4:105], data[105:], b""]
+        with patch("select.select", return_value=([1], [], [])), patch("os.read", side_effect=chunks):
+            self.assertEqual(xhaptics.pump(session, worker), 0)
+        self.assertEqual((self.pad.runtime, self.pad.trigger_runtime), original)
+        self.assertEqual([frame[4] for frame in self.pad.frames], [0x9c, 0x9d, 0x9e, 0x88, 0x90, 0x80])
+        for frame in self.pad.frames:
+            expected = bytes(gpa6.quantize(x) if frame[4] & bit else 128
+                             for bit, x in ((4, .25), (8, .5), (16, -.5)))
+            self.assertEqual(frame[5:29], expected * 8)
+
+    def test_trigger_stream_rejects_bad_worker_and_cleans_up_on_interrupt(self):
+        record = struct.pack("<4sB24f", b"XH01", 15, *([.25] * 24))
+        for chunks, error in (([bytes(101)], ValueError), ([record[:99], b""], ValueError),
+                              ([record[:4] + b"\x10" + record[5:]], ValueError),
+                              ([record[:5] + struct.pack("<f", float("nan")) + record[9:]], ValueError),
+                              ([record * 3, KeyboardInterrupt()], KeyboardInterrupt)):
+            pad = FakeApex6()
+            original = pad.runtime.copy(), pad.trigger_runtime.copy()
+            session = xhaptics.FusionSession(pad, experimental=True, stream_triggers=True)
+            worker = unittest.mock.Mock()
+            worker.stdout.fileno.return_value = 1
+            with patch("select.select", return_value=([1], [], [])), patch("os.read", side_effect=chunks):
+                with self.assertRaises(error):
+                    xhaptics.pump(session, worker)
+            self.assertEqual((pad.runtime, pad.trigger_runtime), original)
+            self.assertEqual(pad.frame_count, int(error is KeyboardInterrupt))
+            if error is ValueError:
+                self.assertFalse(any(c == 0x53 for c, _ in pad.history))
+
+    def test_trigger_capability_and_input_identity(self):
+        self.pad.features &= ~0x10
+        with self.assertRaises(identity.WrongDevice):
+            xhaptics.FusionSession(self.pad, experimental=True, stream_triggers=True).start()
+        self.assertFalse(any(c == 0x53 for c, _ in self.pad.history))
+        with patch.object(xhaptics.evdev, "usb_device_of_hidraw", return_value="/usb/pad"), \
+                patch.object(xhaptics.evdev, "find_device", return_value=("event9", "pad")) as find, \
+                patch.object(xhaptics.evdev, "Reader") as reader:
+            axes = reader.return_value.__enter__.return_value
+            axes.belongs_to.return_value = False
+            with self.assertRaises(identity.WrongDevice), xhaptics.trigger_input(self.pad):
+                self.fail("accepted input from another USB device")
+            find.assert_called_once_with(usb_root="/usb/pad", axes=True, require_gamepad=True)
+            axes.belongs_to.return_value = True
+            axes.abs = {}
+            with self.assertRaises(identity.WrongDevice), xhaptics.trigger_input(self.pad):
+                self.fail("accepted missing axes")
+
+    def test_trigger_pressure_updates_and_input_disconnect(self):
+        axes = unittest.mock.Mock()
+        axes.axis.side_effect = [-.1, 1.1, .5, 0]
+        axes.read.side_effect = [True, OSError("input disconnected")]
+        worker = unittest.mock.Mock()
+        worker.stdout.fileno.return_value = 1
+        worker.stdin.fileno.return_value = 2
+        session = xhaptics.FusionSession(self.pad, experimental=True, stream_triggers=True)
+        record = struct.pack("<4sB24f", b"XH01", 14, *([.25] * 24))
+        events = [([], [2], []), ([axes], [], []), ([1], [2], []), ([axes], [], [])]
+        original = self.pad.runtime.copy(), self.pad.trigger_runtime.copy()
+        with patch("select.select", side_effect=events), patch("os.set_blocking"), \
+                patch("os.read", return_value=record * 3), patch("os.write") as write:
+            with self.assertRaisesRegex(OSError, "input disconnected"):
+                xhaptics.pump(session, worker, axes)
+        self.assertEqual(write.call_args_list, [unittest.mock.call(2, bytes((0, 255))),
+                                               unittest.mock.call(2, bytes((128, 0)))])
+        self.assertEqual(self.pad.frame_count, 1)
+        self.assertEqual((self.pad.runtime, self.pad.trigger_runtime), original)
+
     def test_fragmented_worker_and_failures(self):
         data = struct.pack("<ff", .125, -.5) * 32
         for chunks, error in (([data[:3], data[3:100], data[100:], b""], None),
@@ -426,6 +521,7 @@ class FusionPlaybackTests(unittest.TestCase):
                 pad.faults[0x57] = deque(["write_error"])
             session = xhaptics.FusionSession(pad, experimental=True)
             worker = unittest.mock.Mock()
+            worker.stdout.fileno.return_value = 1
             worker.wait.return_value = 0
             with patch("select.select", return_value=([1], [], [])), patch("os.read", side_effect=chunks):
                 if error:

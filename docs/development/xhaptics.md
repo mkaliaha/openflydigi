@@ -13,8 +13,8 @@ accepts live Apex 6 rumble alongside PipeWire or paced silence.
 
 [Reference comparisons](../research/xhaptics.md#reproduce-the-comparisons) exercise the signal
 path against the pinned Windows executable. [Experimental playback](#play-live-fusion)
-routes the mixed samples to the linear grips. Two [Forza Horizon 6 runs](../research/xhaptics.md#forza-horizon-6-grip-playback)
-verified live playback on an Apex 6 Pro.
+routes the mixed samples to the linear grips and optionally to the triggers. Two [Forza Horizon 6 runs](../research/xhaptics.md#forza-horizon-6-grip-playback)
+verified grip-only playback on an Apex 6 Pro. Trigger playback has mock coverage.
 
 See the [reference build and signal path](../research/xhaptics.md) for the source of the presets and measurements.
 
@@ -102,8 +102,7 @@ block is silent. It discards the partial tail and skips the offline flush.
 The same pressure preview options work in both modes. For a live
 `-routing-profile`, use `-pressure-stdin` in place of fixed pressures to
 read successive unsigned byte pairs (LT, RT). Each hop uses the latest
-complete pair. This controls grip ducking only. The trigger waveform is
-still silent.
+complete pair. Without a trigger preset this controls grip ducking only.
 
 The [capture worker](../../xhaptics/cmd/xhaptics-render/live.go) checks for a
 playback stream and asks PipeWire to disable fallback and reconnection.
@@ -154,7 +153,7 @@ The returned 1 kHz samples have already passed through the trigger limiter.
 Feed them to `MotorRouter.Route` alongside limited grip samples for pressure
 routing. Reset both processors and the router when changing sources.
 The [reference check](../research/xhaptics.md#reproduce-the-comparisons)
-runs this synthesis offline with `--trigger`. The live CLI still emits grips only.
+runs this synthesis offline with `--trigger`. For live output see [trigger playback](#play-live-triggers).
 
 ## Preview live Fusion
 
@@ -207,7 +206,7 @@ used live requests on an Apex 6 Pro.
 Use the build and preset paths from [Preview live Fusion](#preview-live-fusion).
 Stop any active relay and select an Apex 6 with linear grips. This command
 turns on rumble reporting and grip streaming. The tested Pro suppresses
-ordinary game rumble during streaming. Trigger waveform output is disabled.
+ordinary game rumble during streaming. Trigger output is off by default.
 
 ```sh
 tools/flydigi-apex6 --device uid:YOUR_UUID --experimental fusion-play \
@@ -217,7 +216,7 @@ tools/flydigi-apex6 --device uid:YOUR_UUID --experimental fusion-play \
   -routing-profile "$config/game_profiles/default.json"
 ```
 
-Use a playback serial instead of `silence` to include game audio. The
+Use a playback serial instead of `silence` to include game audio. By default the
 [Python session](../../flydigi/xhaptics.py) reads the same stereo f32le pipe
 as the preview and calls `GripSession.feed_motor`. It starts streaming on
 the first complete stereo pair. The 10/11/11-pair hop cycle spans four
@@ -252,6 +251,44 @@ queue. It discards incomplete tails. Worker errors interrupt playback.
 The session stops streaming, replays current motor settings and disables
 reporting with UUID checks. Ctrl-C also runs cleanup. A disconnected pad
 cannot receive cleanup. See [grip lifecycle limitations](../reference/apex6-cli.md#grip-audio).
+
+### Play live triggers
+
+Rebuild the renderer and put `--triggers PRESET` **before** its path.
+This experimental mode requires linear grips, haptic triggers and read
+access to the selected pad’s gamepad input node. Stop any active relay.
+Use the game’s PipeWire serial from `-list`. For rumble alone, replace
+`"$serial"` with `silence` and supply a duration and a rumble source.
+
+```sh
+tools/flydigi-apex6 --device uid:YOUR_UUID --experimental fusion-play \
+  --triggers "$dsp/trigger_dsp/hpss-punch.json" \
+  "$research/xhaptics-render" -stream "$serial" -duration 15s \
+  -profile "$dsp/grip_dsp/hpss-balanced.json" \
+  -fusion "$dsp/fusion_dsp/texture-high.json" -auto-gain "$dsp/auto_gain/responsive.json" \
+  -routing-profile "$config/game_profiles/default.json"
+```
+
+Python matches the input node to the opened controller’s USB parent and
+sends LT/RT byte pairs to the worker on startup and travel changes. Leave
+out `-lt`, `-rt` and `-pressure-stdin`. The renderer reads the trigger mix
+gains, weights and handover from the routing profile. Both trigger sources
+must be enabled. Both mixes share the selected Fusion preset and input gain.
+Grip gains still use the pinned defaults. The router assumes continuous
+activity, so idle sleep and wake remain untested.
+
+With `-trigger-profile` the [worker](../../xhaptics/cmd/xhaptics-render/trigger.go)
+writes 101-byte records. Each starts with ASCII `XH01` and a mask byte
+(bits 0–3 select LT, RT, left grip and right grip), followed by eight
+little-endian float32 triples in trigger, left grip, right grip order.
+The session derives the trigger selector from the mask. Disabled columns
+send neutral bytes. An audio discontinuity discards the partial record and
+restarts the router. A clean exit drops any final group shorter than eight ticks.
+
+A mock run using paced silence and simulated rumble and travel sent 58
+packets with no drops, underruns or resyncs. The selector followed release,
+LT, RT, both and release. On a physical Pro, check each side separately,
+both together, grip attenuation and ordinary rumble after timeout and Ctrl+C.
 
 ## Experimental grip delivery
 
@@ -301,8 +338,8 @@ Use **Go for the game-audio DSP worker and Python for profiles, supervision
 and the existing HID session**. Go's real and complex number types keep the
 signal path readable, and the measured stereo grip path fits the hop budget.
 Run one long-lived Go process per active audio session. Pass a configuration
-on session start or change. The current stereo pipe carries grip samples.
-Future trigger support will need channel enables and a trigger selector.
+on session start or change. The default pipe carries stereo grip samples.
+Trigger playback uses [eight-tick records](#play-live-triggers) with channel enables.
 The Python owner paces reports independently. This gives the desktop and
 daemon their existing Python entry points with a single optional Go binary.
 Measure the mixer, capture latency and voice inference as they come online.
@@ -310,7 +347,7 @@ Measure the mixer, capture latency and voice inference as they come online.
 ## xHaptics feature checklist
 
 This tracks the Linux implementation against [Flydigi 5.0.2.12](../research/xhaptics.md).
-A check covers only the work named on that line. **Live Apex 6 Pro trigger playback
+A check covers only the work named on that line. **Physical Apex 6 Pro trigger testing
 is next.** Forza Data Out uses a separate telemetry engine. The FH6 tests
 below exercised game audio and ordinary rumble.
 
@@ -327,14 +364,15 @@ below exercised game audio and ordinary rumble.
 
 - [x] Synthesize the trigger waveform from game audio and mix in Fusion using the profile’s left and right rumble weights.
 - [x] Match trigger shaping, limiting and handover against native reference fixtures.
-- [ ] Carry the trigger waveform, selector and channel enables alongside both grips in the live player.
+- [x] Carry the trigger waveform, selector and channel enables alongside both grips in the live player.
 - [ ] On the Pro, verify each trigger’s response to travel, simultaneous grip playback and cleanup after normal exit and Ctrl+C.
 - [ ] Implement voice activity detection (VAD) and independent speech attenuation for triggers and grips. Test dialogue alone and over game effects.
 
 ### Live routing and hardware
 
 - [x] Verify pressure curves, grip attenuation and inactivity logic against [reference inputs](../research/xhaptics.md#trigger-pressure-and-grip-activity).
-- [ ] Feed trigger travel and activity from the selected pad into live playback. Verify grip attenuation, idle sleep and wake on hardware.
+- [x] Feed trigger travel from the selected pad into live trigger playback.
+- [ ] Track controller activity and verify grip attenuation, idle sleep and wake on hardware.
 - [ ] Support independent trigger and grip enable switches and restore ordinary rumble for disabled motor pairs.
 - [ ] Measure long-session pacing and late packets. Induce an underrun and verify recovery on the Pro.
 - [ ] Verify [motor-mode restoration](../research/apex6.md#native-engine-restoration-investigation) after streaming.

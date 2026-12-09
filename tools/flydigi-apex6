@@ -260,6 +260,8 @@ def main():
     for name, help_text in (("fusion-preview", "report game rumble to xhaptics-render (stdout only)"),
                             ("fusion-play", "play live xhaptics-render output on the linear grips")):
         fusion = sub.add_parser(name, help=help_text)
+        if name == "fusion-play":
+            fusion.add_argument("--triggers", metavar="PRESET", help="enable live LT/RT with a trigger HPSS preset and -routing-profile")
         fusion.add_argument("renderer", help="path to the built xhaptics-render binary")
         fusion.add_argument("options", nargs=argparse.REMAINDER, help="renderer flags including -profile, -fusion and -stream")
     args = parser.parse_args()
@@ -335,6 +337,13 @@ def main():
             parser.error("edit either exact curve coordinates or preset/deadzone/travel controls in one command")
     library_restore = args.command == "library" and args.library_command == "restore"
     fusion_command = args.command in ("fusion-preview", "fusion-play")
+    if args.command == "fusion-play":
+        flags = {opt.lstrip("-").split("=", 1)[0] for opt in args.options if opt.startswith("-")}
+        if "trigger-profile" in flags:
+            parser.error("use fusion-play --triggers PRESET before the renderer path")
+        if args.triggers is not None and (not args.triggers or "routing-profile" not in flags or
+                                         flags & {"lt", "rt", "pressure-stdin"}):
+            parser.error("--triggers requires a preset and -routing-profile without pressure overrides")
     if fusion_command and args.reconnect:
         parser.error("Fusion sessions do not support --reconnect")
     if (fusion_command or args.command in ("tone", "play", "set-setting", "map", "timing", "slot", "save",
@@ -417,7 +426,8 @@ def main():
             with waveform.rumble_reader(ctrl, experimental=args.experimental, expected_uid=uid) as fd:
                 command = [args.renderer, *args.options, "-rumble-fd", str(fd)]
                 if args.command == "fusion-play":
-                    return xhaptics.play(ctrl, uid, command, fd, experimental=args.experimental)
+                    return xhaptics.play(ctrl, uid, command, fd, experimental=args.experimental,
+                                         trigger_profile=args.triggers)
                 return subprocess.run(command, pass_fds=(fd,)).returncode
         if feature_command:
             feature = args.command.replace("-", "_")
