@@ -6,7 +6,9 @@ It reproduces optional [automatic gain](../research/xhaptics.md#automatic-gain),
 transient separation, reconstruction, three-band carrier synthesis, motor
 timing, the default grip limiter and trigger-pressure routing. The Go library
 also [synthesizes Fusion](../research/xhaptics.md#fusion-reference-checks) from supplied rumble
-snapshots and stereo audio. The [Fusion preview](#preview-live-fusion)
+snapshots and stereo audio. [Offline trigger Fusion](../research/xhaptics.md#offline-trigger-fusion)
+uses a separate mono preset and the same stereo Fusion samples.
+The [Fusion preview](#preview-live-fusion)
 accepts live Apex 6 rumble alongside PipeWire or paced silence.
 
 [Reference comparisons](../research/xhaptics.md#reproduce-the-comparisons) exercise the signal
@@ -138,6 +140,21 @@ both sides. Each run matched the offline replay byte for byte across 9,973
 stereo motor frames. The balanced run averaged 405 µs per 512-frame hop
 with a maximum of 832 µs and no observed queue drops or resets. These
 comparisons check the Linux streaming path. The shipped presets remain unchanged.
+
+## Render trigger Fusion offline
+
+Create a [FusionTrigger](../../xhaptics/trigger.go) with the trigger HPSS
+and mapper preset and the game profile’s linear gains, weights and handover
+time. For each 512-frame hop, call `Fusion.ProcessMotor` once. Pass its
+stereo block and activity flag to `FusionTrigger.ProcessMotor` with the
+same sequence and PCM. Use the stereo block before grip mixing or limiting.
+Apply any input gain to the PCM before both calls.
+
+The returned 1 kHz samples have already passed through the trigger limiter.
+Feed them to `MotorRouter.Route` alongside limited grip samples for pressure
+routing. Reset both processors and the router when changing sources.
+The [reference check](../research/xhaptics.md#reproduce-the-comparisons)
+runs this synthesis offline with `--trigger`. The live CLI still emits grips only.
 
 ## Preview live Fusion
 
@@ -293,7 +310,7 @@ Measure the mixer, capture latency and voice inference as they come online.
 ## xHaptics feature checklist
 
 This tracks the Linux implementation against [Flydigi 5.0.2.12](../research/xhaptics.md).
-A check covers only the work named on that line. **Apex 6 Pro trigger Fusion
+A check covers only the work named on that line. **Live Apex 6 Pro trigger playback
 is next.** Forza Data Out uses a separate telemetry engine. The FH6 tests
 below exercised game audio and ordinary rumble.
 
@@ -308,8 +325,8 @@ below exercised game audio and ordinary rumble.
 
 ### Trigger Fusion and voice filtering
 
-- [ ] Synthesize the trigger waveform from game audio and mix in Fusion using the profile’s left and right rumble weights.
-- [ ] Match trigger shaping, limiting and handover against native reference fixtures.
+- [x] Synthesize the trigger waveform from game audio and mix in Fusion using the profile’s left and right rumble weights.
+- [x] Match trigger shaping, limiting and handover against native reference fixtures.
 - [ ] Carry the trigger waveform, selector and channel enables alongside both grips in the live player.
 - [ ] On the Pro, verify each trigger’s response to travel, simultaneous grip playback and cleanup after normal exit and Ctrl+C.
 - [ ] Implement voice activity detection (VAD) and independent speech attenuation for triggers and grips. Test dialogue alone and over game effects.

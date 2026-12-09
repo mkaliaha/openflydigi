@@ -120,8 +120,11 @@ for layer limits, curve previews, selected-pad recording and scene conflicts.
 combined live game audio and rumble without drops, underruns or resyncs.
 Trigger waveform output was disabled in both runs.
 
-**Next up is Apex 6 Pro trigger Fusion.** Implement trigger synthesis and
-live playback, then verify both triggers on the Pro alongside grip Fusion.
+**[Offline trigger Fusion](docs/research/xhaptics.md#offline-trigger-fusion) passed.**
+All three trigger presets matched the native routines within 0.00000304
+after mixing and shaping across 2,175 ticks. Next, carry the shared waveform
+and channel enables through live playback and verify both triggers on the
+Apex 6 Pro alongside grip Fusion.
 The [xHaptics feature checklist](docs/development/xhaptics.md#xhaptics-feature-checklist)
 tracks the remaining work and hardware checks.
 
@@ -238,7 +241,7 @@ license metadata when the REUSE tool is available.
 |---|---|---|
 | P0 | Complete CLI v3.2 backup/restore | `flydigi-mapping backup` uses packed profile + macro-store data and remains compatible with legacy raw files |
 | P0 | Resolve selector gaps in Apex-specific tools | `flydigi-haptics` and `flydigi-run` find the first compatible Apex rather than failing when a Vader sorts first; probes either select explicitly or document their exact gate |
-| P1 | Apex 6 Pro trigger Fusion (next for xHaptics) | Compare trigger synthesis and mixing with the native engine, then verify trigger routing, simultaneous grip playback and cleanup on the Pro. |
+| P1 | Apex 6 Pro trigger Fusion (next for xHaptics) | Extend the live player with trigger samples and channel enables, then verify trigger routing, simultaneous grip playback and cleanup on the Pro. |
 | P1 | Extend experimental Apex 6 support | Complete the remaining configuration codecs, validate the ordinary Apex 6 on hardware, measure Fusion handover timing, and verify underrun recovery on a physical Pro. |
 | P1 | Validate Vader 5 on hardware | Identity, permissions, profile/settings I/O, macros, factory restore, lighting, motion, rumble, and reconnect paths have recorded results |
 | P1 | Generalize and validate Vader DualSense mode | Real evdev discovery, model-specific ignore ID, udev access, input, gyro, rumble, and haptic audio pass end to end |

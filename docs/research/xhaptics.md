@@ -66,8 +66,8 @@ has its own carrier bank, native-rumble window, handover and mix gains. The
 fixed Composer stage shapes the mixed signal before grip ducking by trigger
 pressure. The packaged Composer default enables trigger shaping with 8 dB
 drive and a 0.8 ceiling. The voice detector has per-path attenuation and hold
-settings. Numeric comparisons cover the HPSS grip output and the routing of
-already-generated HPSS and Fusion samples. The packet builder has separate fixtures.
+settings. Numeric comparisons cover grip and
+trigger synthesis, mixing, shaping and a separate pressure-routing pass. The packet builder has separate fixtures.
 
 ### Fusion reference checks
 
@@ -127,6 +127,38 @@ Across 3,625 stereo ticks, maximum absolute mixed sample error was
 **0.000000358** with constant audio contributions and **0.00000138** with
 Balanced HPSS. Trigger handover matched exactly. The Python check also
 compares the native envelope to a separate double-precision calculation.
+
+### Offline trigger Fusion
+
+The trigger presets select the mono HPSS mapper. The engine initializes it
+with mode 1 at `1cfd0e` and takes the first mapper output at `1d128e`–`1d1370`.
+It analyzes the stereo average, so opposite-polarity channels cancel before
+separation. Both triggers share this waveform. Their pressure enables are
+independent.
+
+- The live audio branch multiplies the carrier by 10^0.3 (about +6 dB,
+  `11e0`, `13eede`). Trigger clock mode 0 keeps the first signed sample
+  with the greatest magnitude per 48 frames. Both Fusion clocks use mode 1,
+  retaining the last sample. The clock setup is at `ee950`–`ee9ba`.
+- After handover, `1cf2f0` combines the two Fusion channels using the game
+  profile weights. The default mix is
+  `0.5333 × audio + 0.6667 × (0.2 × left + 0.8 × right)`. Its 70 ms
+  handover mutes only the audio term while Fusion is active and for 70
+  motor ticks after it becomes inactive.
+- Composer (`1eb2c0`) applies RMS control before a symmetric soft knee.
+  Above magnitude 0.5 the output magnitude is
+  `0.5 + 0.3 × tanh((magnitude − 0.5) / 0.3)`. The preset lists 8 dB of
+  drive, but this routine does not multiply the mixed waveform by that gain.
+
+The `--trigger` check compares [Go trigger output](../../xhaptics/trigger.go)
+with the individual native routines using Punch, Sensitive and Vehicle,
+each with Texture High Fusion and the default mix. Across 68 synthetic
+stereo hops per preset (2,175 motor ticks total), the largest absolute
+errors were **0.00001181** before handover and **0.00000304** after mixing
+and shaping. A separate 99-tick sequence exercised the knee, sustained
+overload and RMS release within 0.000001. The comparison supplies PCM
+directly, with voice attenuation disabled and no automatic gain. It ends
+before pressure routing, packet delivery or physical trigger playback.
 
 ### Apex 6 Pro rumble reporting
 
@@ -319,7 +351,7 @@ Omit the `PYTHONPATH` prefix when using system packages.
 
 ```sh
 go -C xhaptics test -bench BenchmarkStereo -benchmem ./...
-PYTHONPATH=work/apex6-research/python-tools tools/check-xhaptics-stft --auto-gain --profiles --fusion --routing --packets \
+PYTHONPATH=work/apex6-research/python-tools tools/check-xhaptics-stft --auto-gain --profiles --fusion --trigger --routing --packets \
   'work/xhaptics-5.0.2.12/unpacked/{app}/xHaptics Engine.exe'
 ```
 

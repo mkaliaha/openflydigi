@@ -274,14 +274,7 @@ func (h *FusionHandover) Reset() { h.triggerLeft, h.gripLeft = 0, 0 }
 // Apply mutes the active pair for the whole block and then for the configured
 // number of motor ticks. Each pair's active flag includes its Fusion enable.
 func (h *FusionHandover) Apply(trigger []float32, grips *GripMotorBlock, triggerActive, gripActive bool) {
-	if triggerActive {
-		clear(trigger)
-		h.triggerLeft = h.triggerTicks
-	} else {
-		n := min(h.triggerLeft, len(trigger))
-		clear(trigger[:n])
-		h.triggerLeft -= n
-	}
+	h.applyTrigger(trigger, triggerActive)
 	if gripActive {
 		clear(grips.Samples[:grips.Count])
 		h.gripLeft = h.gripTicks
@@ -289,6 +282,17 @@ func (h *FusionHandover) Apply(trigger []float32, grips *GripMotorBlock, trigger
 		n := min(h.gripLeft, grips.Count)
 		clear(grips.Samples[:n])
 		h.gripLeft -= n
+	}
+}
+
+func (h *FusionHandover) applyTrigger(trigger []float32, triggerActive bool) {
+	if triggerActive {
+		clear(trigger)
+		h.triggerLeft = h.triggerTicks
+	} else {
+		n := min(h.triggerLeft, len(trigger))
+		clear(trigger[:n])
+		h.triggerLeft -= n
 	}
 }
 

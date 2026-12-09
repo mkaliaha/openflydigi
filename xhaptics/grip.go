@@ -30,16 +30,47 @@ type GripProfile struct {
 	AutoGain *AutoGainConfig `json:"-"`
 }
 
-type gripChannel struct {
+type hpssChannel struct {
 	stft      *STFT
 	separator *HPSS
 	mapper    *Mapper
 }
 
+func newHPSSChannel(h HPSSConfig, m MapperConfig) (hpssChannel, error) {
+	sep, err := NewHPSS(h)
+	if err != nil {
+		return hpssChannel{}, err
+	}
+	mapper, err := NewMapper(m)
+	if err != nil {
+		return hpssChannel{}, err
+	}
+	return hpssChannel{NewSTFT(), sep, mapper}, nil
+}
+
+func (ch *hpssChannel) reset() {
+	ch.stft.Reset()
+	ch.separator.Reset()
+	ch.mapper.Reset()
+}
+
+func (ch *hpssChannel) process(seq uint64, input, left, right *Hop) bool {
+	var bins Spectrum
+	var separated Hop
+	continuous := ch.stft.Analyze(seq, input, &bins)
+	if !continuous {
+		ch.mapper.Reset()
+	}
+	ch.separator.Process(seq, &bins)
+	ch.stft.Synthesize(&bins, &separated)
+	ch.mapper.Process(&separated, left, right)
+	return continuous
+}
+
 // StereoGrip turns 48 kHz stereo audio into full-rate carriers or 1 kHz grip
 // samples. Each side has its own spectral history, envelopes and oscillators.
 type StereoGrip struct {
-	channels   [2]gripChannel
+	channels   [2]hpssChannel
 	gain       *autoGain
 	motorCarry int // audio frames already consumed in the current group of 48
 }
@@ -54,15 +85,11 @@ func NewStereoGrip(profile GripProfile) (*StereoGrip, error) {
 		g.gain = gain
 	}
 	for i := range g.channels {
-		s, err := NewHPSS(profile.HPSS)
+		ch, err := newHPSSChannel(profile.HPSS, profile.Mapper)
 		if err != nil {
 			return nil, err
 		}
-		m, err := NewMapper(profile.Mapper)
-		if err != nil {
-			return nil, err
-		}
-		g.channels[i] = gripChannel{stft: NewSTFT(), separator: s, mapper: m}
+		g.channels[i] = ch
 	}
 	return g, nil
 }
@@ -82,10 +109,8 @@ func (g *StereoGrip) Reset() {
 	if g.gain != nil {
 		g.gain.reset()
 	}
-	for _, ch := range g.channels {
-		ch.stft.Reset()
-		ch.separator.Reset()
-		ch.mapper.Reset()
+	for i := range g.channels {
+		g.channels[i].reset()
 	}
 }
 
@@ -119,22 +144,12 @@ func (g *StereoGrip) processCarriers(seq uint64, input, output *[2]Hop) (int, bo
 		g.gain.process(seq, input, &normalized)
 		input = &normalized
 	}
-	var bins Spectrum
-	var separated, unused Hop
-	continuous := true
-	for side, ch := range g.channels {
-		if !ch.stft.Analyze(seq, &input[side], &bins) {
-			ch.mapper.Reset()
-			g.motorCarry = 0
-			continuous = false
-		}
-		ch.separator.Process(seq, &bins)
-		ch.stft.Synthesize(&bins, &separated)
-		if side == 0 {
-			ch.mapper.Process(&separated, &output[side], &unused)
-		} else {
-			ch.mapper.Process(&separated, &unused, &output[side])
-		}
+	var unused Hop
+	left := g.channels[0].process(seq, &input[0], &output[0], &unused)
+	right := g.channels[1].process(seq, &input[1], &unused, &output[1])
+	continuous := left && right
+	if !continuous {
+		g.motorCarry = 0
 	}
 	first := audioFramesPerMotorFrame - 1 - g.motorCarry
 	g.motorCarry = (g.motorCarry + HopSize) % audioFramesPerMotorFrame

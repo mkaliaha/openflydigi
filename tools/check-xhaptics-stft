@@ -704,6 +704,83 @@ def check_fusion(engine):
         print(f"{path.stem}: {ticks} native stereo ticks, Python envelope error {error:.3g}, reset matched.")
 
 
+def check_trigger(engine):
+    """Compare mono HPSS through the live peak clock, handover, mixer and Composer."""
+    root = engine.parent / "config/x-haptics"
+    dsp = root / "dsp_profiles"
+    mix = json.loads((root / "game_profiles/default.json").read_bytes())["trigger"]["mix"]
+    weights = mix["fusion"]
+    fusion = json.loads((dsp / (weights["profile"] + ".json")).read_bytes())
+    composer = json.loads((dsp / "composer/default.json").read_bytes())
+    shape = composer["trigger"]
+    presets = sorted((dsp / "trigger_dsp").glob("hpss-*.json"))
+    if len(presets) != 3:
+        raise ValueError("expected three trigger HPSS presets")
+    for path in presets:
+        profile = json.loads(path.read_bytes())
+        audio = ProfileReference(engine, profile, composer["grip"])
+        ref = FusionReference(engine, fusion)
+        ref.call(0x11e0)  # initialize the live trigger multiplier at 3b15c4
+        trigger, left, right = (ref.frame + offset for offset in (0x17d0, 0x1890, 0x18d0))
+        limiter, shaped = 0x40c300, 0x40c400
+        ref.put(ref.params, "I9f", shape["enabled"], shape["driveGainDb"], shape["knee"], shape["ceiling"],
+                0, 0, 1, 1, shape["resonanceReleaseMs"], shape["resonanceRmsLimit"])
+        if not ref.call(0x1eb1a0, limiter, ref.params) & 255:
+            raise ValueError("native trigger limiter initialization failed")
+        # Exercise the soft knee and RMS release even on quiet presets.
+        stress = []
+        for value in (0.5, -0.51, 0.75, -3, 3, -3, 0.45, -0.45, 0.45):
+            ref.put(trigger, "Q?3x11fQ", 0, True, *([value]*11), 11)
+            ref.call(0x1eb2c0, limiter, shaped, trigger)
+            stress.extend(zip([value]*11, ref.get(shaped+12, "11f")))
+        ref.call(0x1eb580, limiter)
+        ref.put(ref.mixer+0x94, "5f", weights["leftWeight"], weights["rightWeight"],
+                weights["gain"], 1, mix["trigger"]["gain"])
+        ref.put(ref.live+0x280d1c, "?", True)
+        ref.put(ref.live+0x280c98, "f", mix["handoverMs"])
+        regs = ((UC_X86_REG_RSI, ref.live), (UC_X86_REG_RBP, ref.frame), (UC_X86_REG_RSP, ref.frame-0x100))
+        rows = []
+        for n, stereo, levels, fresh, checksum in fusion_inputs():
+            stereo = [HOP_FORMAT.unpack(HOP_FORMAT.pack(*side)) for side in stereo]
+            valid, _ = audio.analyze(n, [(l+r)/2 for l, r in zip(*stereo)])
+            if not valid:
+                audio.call(0x1d4cb0, audio.separator)
+                audio.call(0x1d7510, audio.mapper)
+            bins, *_ = audio.separate()
+            audio.synthesize(n, bins)
+            carrier, _ = audio.carriers()
+            ref.put(ref.frame-0x90, "QQ?3x512f", max(0, n-1), 0, valid, *carrier)
+            ref.segment(0x13eede, 0x13ef5b, regs)
+            ref.call(0x1cf180, ref.clocks, trigger, ref.frame-0x90)
+            count, = ref.get(trigger+56, "Q")
+            raw = ref.get(trigger+12, f"{count}f")
+            ref.process(n, stereo, levels, fresh, checksum)
+            for i, dest in enumerate((left, right)):
+                clock = ref.clocks+24*(3+i)
+                ref.put(clock+16, "I", 1)
+                ref.call(0x1cf180, clock, dest, ref.result+0x818*i)
+            ref.put(ref.live+0x28046c, "2f", *ref.get(ref.dsp+0x4960, "2f"))
+            ref.segment(0x13f142, 0x13f4ff, regs)
+            gated = ref.get(trigger+12, f"{count}f")
+            ref.put(ref.stack+0x28, "Q", right)
+            ref.call(0x1cf2f0, ref.mixer, ref.mixed, trigger, left)
+            ref.call(0x1eb2c0, limiter, shaped, ref.mixed)
+            if ref.get(shaped, "Q?") != (n, True) or ref.get(shaped+56, "Q") != (count,):
+                raise ValueError(f"trigger metadata mismatch at hop {n}")
+            rows.append(dict(input=stereo, levels=levels, fresh=fresh, checksum=checksum, raw=raw, gated=gated,
+                             output=ref.get(shaped+12, f"{count}f")))
+        module = Path(__file__).resolve().parents[1] / "xhaptics"
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Path(tmp) / "trigger.json"
+            fixture.write_text(json.dumps(dict(profile=profile, fusion=fusion, rows=rows, stress=stress,
+                mix=dict(audioGain=mix["trigger"]["gain"], fusionGain=weights["gain"],
+                         leftWeight=weights["leftWeight"], rightWeight=weights["rightWeight"],
+                         handoverMs=mix["handoverMs"])), allow_nan=False))
+            print(path.stem, flush=True)
+            subprocess.run(["go", "test", "-count=1", "-v", "-run", "^TestFlydigiTriggerReference$"],
+                           cwd=module, env=dict(os.environ, XHAPTICS_TRIGGER_REFERENCE=str(fixture)), check=True)
+
+
 def check_routing(engine):
     """Compare the two-source mixer and the full post-Composer output routine."""
     ref = Reference(engine)
@@ -872,6 +949,7 @@ if __name__ == "__main__":
     parser.add_argument("--auto-gain", action="store_true", help="compare peak tracking and stereo ramps for all gain presets")
     parser.add_argument("--profiles", action="store_true", help="compare separation, carriers and 1 kHz grip samples for every HPSS preset")
     parser.add_argument("--fusion", action="store_true", help="compare rumble, Fusion synthesis and live handover")
+    parser.add_argument("--trigger", action="store_true", help="compare trigger synthesis, Fusion and shaping")
     parser.add_argument("--routing", action="store_true", help="compare grip mixing, pressure, activity and motor routing")
     parser.add_argument("--packets", action="store_true", help="also compare the tracked quantizer and HID packet fixtures")
     args = parser.parse_args()
@@ -882,6 +960,8 @@ if __name__ == "__main__":
         check_profiles(args.engine)
     if args.fusion:
         check_fusion(args.engine)
+    if args.trigger:
+        check_trigger(args.engine)
     if args.routing:
         check_routing(args.engine)
     if args.packets:
