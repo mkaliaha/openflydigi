@@ -201,6 +201,25 @@ A separate ordinary rumble check with Fusion off used 260 ms pulses at
 as lower in pitch and stronger and the right as higher in pitch and weaker.
 Both grips responded. Frequency and mechanical amplitude were not measured.
 
+### Forza Horizon 6 grip playback
+
+On December 9, 2026, an Apex 6 Pro connected through its receiver passed
+two 60-second Fusion runs with live game audio and rumble. The first of
+two FH6 PipeWire playback streams carried game audio. The second was
+silent during the level check. Both runs used the pulse test presets
+with the first stream replacing silence. Trigger waveform output was off.
+
+Each run sent 7,496 packets with no dropped audio hops, DSP resets,
+dropped motor samples, underruns or sender resyncs. Both grip signals
+peaked at full scale. A separate reader saw 609 nonzero rumble reports
+in 15 seconds of the first run and 786 in 45 seconds of the second.
+
+During the second run, the operator felt a faint low vibration through
+the grips while driving an Audi R8 on smooth asphalt. It made no audible
+buzz and disappeared after playback stopped during straight driving.
+The test did not isolate audio from game rumble, measure handover timing
+or exercise underrun recovery.
+
 ### Trigger pressure and grip activity
 
 The engine samples each enabled trigger's 0–255 pressure. It converts travel

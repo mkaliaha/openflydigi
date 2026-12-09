@@ -115,6 +115,16 @@ for layer limits, curve previews, selected-pad recording and scene conflicts.
 
 ### Apex 6 game-audio synthesis
 
+**Apex 6 Pro grip Fusion passed.** Two 60-second
+[Forza Horizon 6 runs](docs/research/xhaptics.md#forza-horizon-6-grip-playback)
+combined live game audio and rumble without drops, underruns or resyncs.
+Trigger waveform output was disabled in both runs.
+
+**Next up is Apex 6 Pro trigger Fusion.** Implement trigger synthesis and
+live playback, then verify both triggers on the Pro alongside grip Fusion.
+The [xHaptics feature checklist](docs/development/xhaptics.md#xhaptics-feature-checklist)
+tracks the remaining work and hardware checks.
+
 The Go renderer converts stereo 48 kHz PCM to limited 1 kHz grip
 samples. Across all five grip and three trigger presets, 7,160 stereo frames
 matched the xHaptics 5.0.2.12 reference routines within 0.000007 after
@@ -127,7 +137,7 @@ captures one PipeWire playback stream. The renderer supports Fusion synthesis an
 source handover. [Live Fusion playback](docs/development/xhaptics.md#play-live-fusion)
 passed the [Apex 6 Pro pulse test](docs/research/xhaptics.md#apex-6-pro-fusion-playback)
 with live rumble and silent audio. Ordinary rumble returned after both
-normal exit and Ctrl+C. Live game mixing remains unverified.
+normal exit and Ctrl+C.
 [Renderer and comparison commands](docs/development/xhaptics.md#render-a-recording)
 
 ## Feature status
@@ -228,7 +238,8 @@ license metadata when the REUSE tool is available.
 |---|---|---|
 | P0 | Complete CLI v3.2 backup/restore | `flydigi-mapping backup` uses packed profile + macro-store data and remains compatible with legacy raw files |
 | P0 | Resolve selector gaps in Apex-specific tools | `flydigi-haptics` and `flydigi-run` find the first compatible Apex rather than failing when a Vader sorts first; probes either select explicitly or document their exact gate |
-| P1 | Extend experimental Apex 6 support | Complete the remaining configuration codecs, validate the ordinary Apex 6 on hardware, and verify sustained Fusion pacing, handover with live game audio and rumble, and underrun recovery on a physical Pro. |
+| P1 | Apex 6 Pro trigger Fusion (next for xHaptics) | Compare trigger synthesis and mixing with the native engine, then verify trigger routing, simultaneous grip playback and cleanup on the Pro. |
+| P1 | Extend experimental Apex 6 support | Complete the remaining configuration codecs, validate the ordinary Apex 6 on hardware, measure Fusion handover timing, and verify underrun recovery on a physical Pro. |
 | P1 | Validate Vader 5 on hardware | Identity, permissions, profile/settings I/O, macros, factory restore, lighting, motion, rumble, and reconnect paths have recorded results |
 | P1 | Generalize and validate Vader DualSense mode | Real evdev discovery, model-specific ignore ID, udev access, input, gyro, rumble, and haptic audio pass end to end |
 | P1 | Add the Vader trigger-motor page | Editor matches the stored block and has hardware verification, including live-rumble interaction |

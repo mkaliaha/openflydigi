@@ -11,8 +11,8 @@ accepts live Apex 6 rumble alongside PipeWire or paced silence.
 
 [Reference comparisons](../research/xhaptics.md#reproduce-the-comparisons) exercise the signal
 path against the pinned Windows executable. [Experimental playback](#play-live-fusion)
-routes the mixed samples to the linear grips. The integrated path has
-been checked on a mock pad only.
+routes the mixed samples to the linear grips. Two [Forza Horizon 6 runs](../research/xhaptics.md#forza-horizon-6-grip-playback)
+verified live playback on an Apex 6 Pro.
 
 See the [reference build and signal path](../research/xhaptics.md) for the source of the presets and measurements.
 
@@ -277,8 +277,8 @@ shutdown. This short run did not test sustained pacing or Fusion.
 
 ## Linux reimplementation design
 
-The live preview covers capture and grip rendering. The following plan
-describes integration with the desktop and controller session.
+The [feature checklist](#xhaptics-feature-checklist) tracks the renderer,
+live playback and desktop integration.
 
 Use **Go for the game-audio DSP worker and Python for profiles, supervision
 and the existing HID session**. Go's real and complex number types keep the
@@ -290,23 +290,54 @@ The Python owner paces reports independently. This gives the desktop and
 daemon their existing Python entry points with a single optional Go binary.
 Measure the mixer, capture latency and voice inference as they come online.
 
-1. **Capture timing.** For graph timestamps and explicit discontinuity
-   flags, replace the raw pipe with a native [PipeWire stream](https://docs.pipewire.org/page_streams.html).
-   Keep the bounded queue and 512-frame hop assembly. Keep locks, inference,
-   HID access and logging off the real-time callback.
-2. **Game-specific effects.** Test [live Fusion playback](#play-live-fusion)
-   with simultaneous game audio and native rumble over a repeatable sequence.
-   The default trigger shaper, trigger Fusion mix and VAD also need
-   dedicated fixtures.
-3. **Motor delivery.** Measure sustained pacing on hardware and verify
-   recovery after underruns. Keep the existing
-   rotary output policy on applicable pads and arbitrate with an active
-   DualSense relay before acquiring the pad from the desktop.
-4. **Profiles and rollout.** Resolve the selected game's style and revision
-   in Python, validate the module references, and pass immutable parameters
-   to the worker at a hop boundary. Feed Fusion only after its native rumble
-   input, timing and routing have been verified on Linux. For live acceptance,
-   compare the same recorded clip through both engines, measure late packets
-   and onset delay, then verify motor routing and cleanup on a selected pad.
-   The existing daemon can supervise the resulting foreground engine once
-   live playback is ready. [Engine registry](../../flydigi/auto_engines.py) · [Motor restoration findings](../research/apex6.md#native-engine-restoration-investigation)
+## xHaptics feature checklist
+
+This tracks the Linux implementation against [Flydigi 5.0.2.12](../research/xhaptics.md).
+A check covers only the work named on that line. **Apex 6 Pro trigger Fusion
+is next.** Forza Data Out uses a separate telemetry engine. The FH6 tests
+below exercised game audio and ordinary rumble.
+
+### Grip playback
+
+- [x] Implement stereo HPSS grip synthesis, automatic gain and the default grip limiter.
+- [x] Capture a [manually selected PipeWire stream](#preview-a-live-game) and live controller rumble.
+- [x] Mix grip Fusion with audio and implement source handover using the default gains and timing.
+- [x] Verify [normal exit and Ctrl+C recovery](../research/xhaptics.md#apex-6-pro-fusion-playback) on the Pro.
+- [x] Verify [live grip Fusion in FH6](../research/xhaptics.md#forza-horizon-6-grip-playback) on the Pro in two 60-second runs.
+- [ ] Measure handover timing and onset delay with a repeatable audio and rumble sequence. Compare the same clip through both engines.
+
+### Trigger Fusion and voice filtering
+
+- [ ] Synthesize the trigger waveform from game audio and mix in Fusion using the profile’s left and right rumble weights.
+- [ ] Match trigger shaping, limiting and handover against native reference fixtures.
+- [ ] Carry the trigger waveform, selector and channel enables alongside both grips in the live player.
+- [ ] On the Pro, verify each trigger’s response to travel, simultaneous grip playback and cleanup after normal exit and Ctrl+C.
+- [ ] Implement voice activity detection (VAD) and independent speech attenuation for triggers and grips. Test dialogue alone and over game effects.
+
+### Live routing and hardware
+
+- [x] Verify pressure curves, grip attenuation and inactivity logic against [reference inputs](../research/xhaptics.md#trigger-pressure-and-grip-activity).
+- [ ] Feed trigger travel and activity from the selected pad into live playback. Verify grip attenuation, idle sleep and wake on hardware.
+- [ ] Support independent trigger and grip enable switches and restore ordinary rumble for disabled motor pairs.
+- [ ] Measure long-session pacing and late packets. Induce an underrun and verify recovery on the Pro.
+- [ ] Verify [motor-mode restoration](../research/apex6.md#native-engine-restoration-investigation) after streaming.
+- [ ] Test trigger playback on the base Apex 6 and determine how Flydigi handles its rotary grips. Preserve the existing DualSense rotary output.
+
+### Game profiles and settings
+
+- [ ] Download and validate versioned [game packages](game-detection.md#apex-6-xhaptics-catalog). Resolve the selected style, revision and module references.
+- [ ] Load independent grip and trigger presets, mix gains and handover times. Apply configuration changes between audio blocks.
+- [ ] Support global defaults, per-game overrides, custom games and saved profiles. Test persistence, reset and recovery.
+
+### Capture, automation and desktop
+
+- [ ] Match the running game to its audio streams. Handle multiple streams, silent streams and stream recreation.
+- [ ] Use a native [PipeWire stream](https://docs.pipewire.org/page_streams.html) for graph timestamps and discontinuity flags. Keep the bounded queue and 512-frame hops. Keep locks, inference, HID access and logging off the real-time callback.
+- [ ] Register Apex 6 with the [daemon](../../flydigi/auto_engines.py) to detect games, load profiles and start or stop playback.
+- [ ] Coordinate device ownership with the DualSense relay and recover sessions after disconnects.
+- [ ] Expose xHaptics settings, game profiles and live waveform monitoring in the desktop app.
+
+### Optional legacy grip models
+
+- [ ] X-Grip v1 (`m1`).
+- [ ] X-Grip v2 (`layered`).

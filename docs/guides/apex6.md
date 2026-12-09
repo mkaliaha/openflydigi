@@ -134,7 +134,8 @@ controller activity. The preview writes samples to stdout. The separate
 streams to linear grips. On the Apex 6 Pro, the
 [Fusion pulse test](../research/xhaptics.md#apex-6-pro-fusion-playback)
 worked with silent audio and ordinary rumble returned after playback.
-Mixing live game audio and rumble still needs testing.
+[Forza Horizon 6](../research/xhaptics.md#forza-horizon-6-grip-playback)
+passed two 60-second grip tests with live audio and rumble.
 
 ## Apex 6 screen uploads
 

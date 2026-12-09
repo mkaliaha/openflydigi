@@ -31,7 +31,8 @@ profile module and its generators have a separate license from most backend code
 - [xHaptics](docs/development/xhaptics.md) describes the Go renderer in
   `xhaptics/`, including optional PipeWire capture. The [Apex 6 Pro pulse test](docs/research/xhaptics.md#apex-6-pro-fusion-playback)
   covers live rumble with silent audio, normal exit and Ctrl+C recovery.
-  Live game mixing remains unverified.
+  [Forza Horizon 6](docs/research/xhaptics.md#forza-horizon-6-grip-playback)
+  passed two 60-second grip tests with live audio and rumble.
 
 ## Documentation
 
