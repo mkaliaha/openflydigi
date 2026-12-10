@@ -112,7 +112,7 @@ func TestRenderFiniteClip(t *testing.T) {
 			binary.LittleEndian.PutUint16(pcm[4*i:], uint16(v))
 		}
 		var out bytes.Buffer
-		if err := render(grip, bytes.NewReader(pcm), &out, nil, false); err != nil {
+		if err := render(grip, bytes.NewReader(pcm), &out, nil, false, nil); err != nil {
 			t.Fatal(err)
 		}
 		wantFrames := 0
@@ -137,7 +137,7 @@ func TestRenderFiniteClip(t *testing.T) {
 	}
 	for trailingBytes := 1; trailingBytes <= 3; trailingBytes++ {
 		grip.Reset()
-		if err := render(grip, bytes.NewReader(make([]byte, 2048+trailingBytes)), new(bytes.Buffer), nil, false); err == nil {
+		if err := render(grip, bytes.NewReader(make([]byte, 2048+trailingBytes)), new(bytes.Buffer), nil, false, nil); err == nil {
 			t.Errorf("accepted %d trailing PCM bytes", trailingBytes)
 		}
 	}
@@ -181,7 +181,7 @@ func TestLoadAutoGain(t *testing.T) {
 		t.Fatalf("gain stats %v", stats)
 	}
 	grip.Reset()
-	if err := render(grip, bytes.NewReader(pcm), &want, nil, true); err != nil {
+	if err := render(grip, bytes.NewReader(pcm), &want, nil, true, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got.Len() != 32*8 || !bytes.Equal(got.Bytes(), want.Bytes()[:32*8]) {

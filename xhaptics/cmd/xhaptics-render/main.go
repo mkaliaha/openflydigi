@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -22,6 +23,7 @@ import (
 	"time"
 
 	"github.com/mkaliaha/openflydigi/xhaptics"
+	"github.com/mkaliaha/openflydigi/xhaptics/models"
 )
 
 func main() {
@@ -34,6 +36,7 @@ func main() {
 	duration := flag.Duration("duration", 0, "live capture time limit (e.g. 10s, default until interrupted)")
 	floatPCM := flag.Bool("f32", false, "read stereo f32le instead of s16le from stdin")
 	profilePath := flag.String("profile", "", "path to a stereo grip HPSS preset JSON file")
+	voicePath := flag.String("voice", "", "optional voice_vad preset JSON (requires the voice build and ONNX Runtime)")
 	gainPath := flag.String("auto-gain", "", "optional auto_gain preset JSON for stereo input normalization")
 	routingPath := flag.String("routing-profile", "", "game profile JSON supplying the optional runtime pressure settings")
 	controls := flag.Bool("controls-stdin", false, "read LT/RT/activity triples for live grip Fusion and write XH01 packets")
@@ -119,12 +122,31 @@ func main() {
 		preview.pressure = new(atomic.Uint32)
 		go readPressure(os.Stdin, preview.pressure)
 	}
+	if *voicePath != "" {
+		grip.voice, err = loadVoice(*voicePath, *stream != "")
+		if err != nil {
+			fail(err)
+		}
+	}
 	if *stream == "" {
-		err = render(grip.audio, os.Stdin, os.Stdout, preview, *floatPCM)
+		err = render(grip.audio, os.Stdin, os.Stdout, preview, *floatPCM, grip.voice)
 	} else {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		err = grip.run(ctx, *rumbleFD, serial, *duration, preview, os.Stdout)
 		stop()
+	}
+	if grip.voice != nil {
+		err = errors.Join(err, grip.voice.Close())
+		if *stream != "" {
+			s := grip.voice.Stats()
+			if *noGrips {
+				s.GripHops = 0
+			}
+			if grip.trigger == nil {
+				s.TriggerHops = 0
+			}
+			fmt.Fprintf(os.Stderr, "voice windows=%d missed=%d attenuated hops grip=%d trigger=%d\n", s.Submitted, s.Missed, s.GripHops, s.TriggerHops)
+		}
 	}
 	if err != nil {
 		fail(err)
@@ -134,6 +156,25 @@ func main() {
 func fail(err error) {
 	fmt.Fprintln(os.Stderr, "xhaptics-render:", err)
 	os.Exit(1)
+}
+
+func loadVoice(path string, live bool) (*xhaptics.VoiceFilter, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var p xhaptics.VoiceProfile
+	if err = json.Unmarshal(data, &p); err != nil {
+		return nil, fmt.Errorf("decode voice profile %s: %w", path, err)
+	}
+	if err = p.Validate(); err != nil {
+		return nil, err
+	}
+	d, err := models.Open()
+	if err != nil {
+		return nil, err
+	}
+	return xhaptics.NewVoiceFilter(p, d, live)
 }
 
 func loadProfile(profilePath, gainPath string) (xhaptics.GripProfile, error) {
@@ -160,7 +201,7 @@ func loadProfile(profilePath, gainPath string) (xhaptics.GripProfile, error) {
 	return profile, nil
 }
 
-func render(grip *xhaptics.StereoGrip, src io.Reader, dst io.Writer, preview *pressurePreview, floatPCM bool) error {
+func render(grip *xhaptics.StereoGrip, src io.Reader, dst io.Writer, preview *pressurePreview, floatPCM bool, voice *xhaptics.VoiceFilter) error {
 	const audioFramesPerTick = xhaptics.SampleRate / xhaptics.MotorSampleRate
 	frameSize := 4
 	if floatPCM {
@@ -169,6 +210,7 @@ func render(grip *xhaptics.StereoGrip, src io.Reader, dst io.Writer, preview *pr
 	raw := make([]byte, xhaptics.HopSize*frameSize)
 	var limiter xhaptics.DefaultGripLimiter
 	var inputFrames, writtenFrames, seq uint64
+	gain := float32(1)
 	for {
 		n, err := io.ReadFull(src, raw[:])
 		if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
@@ -181,7 +223,14 @@ func render(grip *xhaptics.StereoGrip, src io.Reader, dst io.Writer, preview *pr
 			return nil
 		}
 		input := decodePCM(raw[:n], floatPCM)
-		block := grip.ProcessMotor(seq, &input)
+		if voice != nil && n != 0 {
+			gains, err := voice.Process(&input)
+			if err != nil {
+				return err
+			}
+			gain = gains.Grip
+		}
+		block := grip.ProcessMotorWithGain(seq, &input, gain)
 		inputFrames += uint64(n / frameSize)
 		frames := block.Samples[:block.Count]
 		if n == 0 {

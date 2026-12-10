@@ -377,6 +377,11 @@ func (g *FusionGrip) ProcessMotor(seq uint64, input *[2]Hop, report RumbleSnapsh
 // ProcessMotors runs both mixes with one input gain ramp and one Fusion clock.
 // Reset the optional trigger alongside the grips on an explicit source change.
 func (g *FusionGrip) ProcessMotors(seq uint64, input *[2]Hop, report RumbleSnapshot, trigger *FusionTrigger) (GripMotorBlock, TriggerMotorBlock, bool) {
+	return g.ProcessMotorsWithVoice(seq, input, report, trigger, VoiceGains{1, 1})
+}
+
+// ProcessMotorsWithVoice leaves the rumble-driven Fusion branch at full gain.
+func (g *FusionGrip) ProcessMotorsWithVoice(seq uint64, input *[2]Hop, report RumbleSnapshot, trigger *FusionTrigger, voice VoiceGains) (GripMotorBlock, TriggerMotorBlock, bool) {
 	if g.fusion.started && seq != g.fusion.last+1 {
 		g.handover.Reset()
 	}
@@ -388,12 +393,12 @@ func (g *FusionGrip) ProcessMotors(seq uint64, input *[2]Hop, report RumbleSnaps
 	fusion, active := g.fusion.ProcessMotor(seq, input, report)
 	var t TriggerMotorBlock
 	if trigger != nil {
-		t = trigger.ProcessMotor(seq, input, fusion, active)
+		t = trigger.processMotor(seq, input, fusion, active, voice.Trigger)
 	}
 	if g.audio == nil {
 		return GripMotorBlock{SourceSeq: seq, Count: fusion.Count, Valid: fusion.Valid}, t, false
 	}
-	audio := g.audio.ProcessMotor(seq, input)
+	audio := g.audio.ProcessMotorWithGain(seq, input, voice.Grip)
 	g.handover.Apply(nil, &audio, false, active)
 	return MixGripSources(audio, fusion, g.audioGain, g.fusionGain), t, active
 }

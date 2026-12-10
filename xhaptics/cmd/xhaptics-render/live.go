@@ -219,6 +219,9 @@ func processHops(grip *liveGrip, q <-chan audioHop, dst io.Writer, preview *pres
 			if grip.trigger != nil {
 				grip.trigger.Reset()
 			}
+			if grip.voice != nil {
+				grip.voice.Reset()
+			}
 			packets = motorPackets{}
 			limiter.Reset()
 			if preview != nil {
@@ -232,15 +235,23 @@ func processHops(grip *liveGrip, q <-chan audioHop, dst io.Writer, preview *pres
 				s.inputPeak = max(s.inputPeak, math.Abs(v))
 			}
 		}
+		gains := xhaptics.VoiceGains{Grip: 1, Trigger: 1}
+		if grip.voice != nil {
+			var err error
+			gains, err = grip.voice.Process(&input)
+			if err != nil {
+				return s, err
+			}
+		}
 		var block xhaptics.GripMotorBlock
 		var trigger xhaptics.TriggerMotorBlock
 		var db float32
 		var ok, active bool
 		if grip.fusion != nil {
-			block, trigger, active = grip.fusion.ProcessMotors(h.seq, &input, h.report.snapshot(start), grip.trigger)
+			block, trigger, active = grip.fusion.ProcessMotorsWithVoice(h.seq, &input, h.report.snapshot(start), grip.trigger, gains)
 			db, ok = grip.fusion.AutoGainDB()
 		} else {
-			block = grip.audio.ProcessMotor(h.seq, &input)
+			block = grip.audio.ProcessMotorWithGain(h.seq, &input, gains.Grip)
 			db, ok = grip.audio.AutoGainDB()
 		}
 		if preview != nil {

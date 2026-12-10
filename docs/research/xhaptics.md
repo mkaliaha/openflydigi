@@ -122,6 +122,40 @@ scored below threshold throughout. These counts measure detector output
 on synthetic clips only. Real game dialogue and motor response remain
 untested.
 
+### Linux voice filter checks
+
+The Go gate matched the gain returned by the emulated Windows routine
+at `1eaf50` exactly for 2,000 probability updates per preset (6,000
+total). The sequences included both thresholds, zero, one and seeded
+random scores inside and outside the transition range. This comparison
+isolates the gain calculation and counters from inference scheduling.
+
+The [optional Go renderer](../development/xhaptics.md#voice-filtering)
+used Silero v6.2.3 and ONNX Runtime 1.32.0 on CPU. For each clip the
+table gives stereo grip RMS as a percentage of the same render without
+voice filtering. Each run used Balanced HPSS without auto-gain, duplicated
+mono input and 5,756 output ticks including the final flush.
+
+| Input | Strict | Balanced | Relaxed |
+|---|---:|---:|---:|
+| Synthesized speech | 21.2% | 25.7% | 40.4% |
+| Rising tone, harmonic and noise bursts | 100% | 100% | 100% |
+| Equal-RMS mix of both | 25.7% | 34.0% | 50.0% |
+
+Effects-only output was byte-identical across all four runs. The mix
+demonstrates the cost of applying one gain to all simultaneous sounds.
+
+With a paced substitute for PipeWire, 537 complete speech hops produced
+5,728 ticks, matching the corresponding offline Strict output byte for
+byte. All 179 windows were submitted with zero missed deadlines. Four
+more runs used the live Fusion packet path with a silent rumble pipe and
+full right trigger pressure. Comparing filtering off, grip only, trigger
+only and both showed byte-identical unaffected channels. With both gates
+enabled, trigger RMS was 26.1% and each grip was 21.1% of its unfiltered
+level. A separate [unit test](../../xhaptics/voice_test.go) checks that
+active rumble-driven Fusion survives even zero audio gains. These tests
+did not use physical motors or capture a game.
+
 ### Fusion reference checks
 
 `--fusion` compares [Go Fusion](../../xhaptics/fusion.go) with the pinned

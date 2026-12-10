@@ -34,10 +34,7 @@ testing requires Flydigi files. `make -C xhaptics clean` removes only
 `bin/xhaptics-render`. To use a Go installation outside your PATH, pass
 `GO=/path/to/go` to Make.
 
-For [voice detection research](../research/xhaptics.md#voice-activity-detection),
-`make -C xhaptics model` uses curl and sha256sum to fetch and verify
-Silero VAD v6.2.3 in `xhaptics/models/silero_vad.onnx`. It reuses a verified
-copy offline. The renderer does not yet use this model.
+For optional speech attenuation, use the [voice build](#voice-filtering).
 
 If you already have a local Go toolchain and populated module cache in
 the research directory, you can build offline with these settings.
@@ -71,6 +68,45 @@ For an offline import, pass the installer path after `--xhaptics`.
 Only the exact 5.0.2.12 build is supported. This command leaves the Apex 5
 catalog and game rules alone. The shared presets are separate from
 [game-specific downloads](game-detection.md#apex-6-xhaptics-catalog).
+
+## Voice filtering
+
+Run `make -C xhaptics voice` **instead of the regular build** to write
+`bin/xhaptics-render` with Silero VAD. Both builds use the same output
+path. The voice build requires a C compiler for cgo, curl and sha256sum.
+It fetches the [pinned public model](../research/xhaptics.md#voice-activity-detection),
+verifies it and embeds it. A verified copy under `xhaptics/models/`
+can be reused offline. Include the [third-party notices](../../NOTICE)
+when redistributing the binary.
+
+Install the Linux CPU shared library from [ONNX Runtime](https://github.com/microsoft/onnxruntime/releases)
+1.22 or newer. The renderer loads `libonnxruntime.so.1` only when you pass
+`-voice`. If it is outside the loader search path, set `ONNXRUNTIME_LIB`
+to the absolute path of the library. Run `make -C xhaptics test-voice`
+to check the model, runtime and Go code together.
+
+After [fetching the presets](#fetch-renderer-presets), use the same
+`dsp` variable for a recording or live session. For example, run
+
+```sh
+ffmpeg -v error -i game.wav -ac 2 -ar 48000 -f s16le - |
+  bin/xhaptics-render -profile "$dsp/grip_dsp/hpss-balanced.json" \
+    -voice "$dsp/voice_vad/strict.json" > grips-voice.f32le
+```
+
+Use `balanced.json` or `relaxed.json` for lighter filtering. Omit
+`-voice` to disable detection. For live Fusion, add the same flag after
+the renderer path. To filter only one motor pair, copy the JSON outside
+the download directory and set the other pair's `enabled` field to
+`false`. Voice filtering reduces the audio contribution, including
+effects mixed with dialogue. The rumble-driven Fusion signal bypasses it.
+
+The [filter](../../xhaptics/voice.go) submits raw mono audio every 32 ms
+and applies the previous window's score at the next boundary. Offline
+rendering waits for that result. Live rendering skips a window if the
+worker is late and restores full gain while restarting detection. Stream
+gaps clear the context, recurrent state and both gates. The live summary
+reports submitted windows, missed deadlines and attenuated hops per path.
 
 ## Render a recording
 
@@ -408,7 +444,7 @@ on session start or change. Grip-only playback uses stereo samples.
 Trigger playback uses [eight-tick records](#play-live-triggers) with channel enables.
 The Python owner paces reports independently. This gives the desktop and
 daemon their existing Python entry points with a single optional Go binary.
-Measure the mixer, capture latency and voice inference as they come online.
+Monitor capture latency and missed voice windows during sustained playback.
 
 ## xHaptics feature checklist
 
@@ -436,7 +472,9 @@ ordinary rumble alone with live game audio and rumble together. Forza Data Out u
 - [x] Verify that [Ctrl+C stops combined trigger and grip playback](../research/xhaptics.md#apex-6-pro-combined-playback-interruption) on the Pro and leaves readable settings unchanged.
 - [x] Verify [FH6 rumble-only Fusion](../research/xhaptics.md#fh6-rumble-only-fusion) with triggers and grips enabled on the Pro.
 - [x] Verify [combined trigger and grip playback with live FH6 audio and rumble](../research/xhaptics.md#fh6-combined-trigger-and-grip-playback) on the Pro.
-- [ ] Implement voice activity detection (VAD) and independent speech attenuation for triggers and grips. Test dialogue alone and over game effects.
+- [x] Implement [voice activity detection](#voice-filtering) and independent grip and trigger attenuation.
+- [x] Check [synthesized speech and effects](../research/xhaptics.md#linux-voice-filter-checks) offline and replay speech through the live renderer.
+- [ ] Check dialogue alone and over game effects during physical controller playback.
 
 ### Live routing and hardware
 

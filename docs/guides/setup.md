@@ -46,6 +46,7 @@ acted on. The setup command also removes the obsolete
 | Apex 5 virtual DualSense over uhid | Writable `/dev/uhid` |
 | Virtual DualSense with USB audio/haptics | The `vhci-hcd` kernel module and one authentication to attach the virtual USB device |
 | Hide a physical pad during DualSense emulation | OpenFlydigi's bundled helper, started by the relay with desktop authentication or `sudo`. Works without InputPlumber. |
+| [Optional xHaptics voice filtering](../development/xhaptics.md#voice-filtering) | Build with `make -C xhaptics voice` using a C compiler, curl and sha256sum. Filtering loads ONNX Runtime 1.22 or newer. |
 | Standalone haptic-audio bridge | `parec` and `pactl` from pulseaudio-utils |
 | [Experimental xHaptics renderer](../development/xhaptics.md#build-the-renderer) | Make and Go 1.24 or newer to build with `make -C xhaptics`. [Fetch the presets](../development/xhaptics.md#fetch-renderer-presets) with `tools/fetch-configs --xhaptics`. Live game capture also uses `pw-dump` and `pw-record`. |
 

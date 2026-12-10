@@ -123,6 +123,11 @@ func (g *StereoGrip) Process(seq uint64, input, output *[2]Hop) {
 // Each 1 kHz frame takes the final sample of a 48-frame group on both sides.
 // Process and ProcessMotor share one timeline. Call one of them per input hop.
 func (g *StereoGrip) ProcessMotor(seq uint64, input *[2]Hop) GripMotorBlock {
+	return g.ProcessMotorWithGain(seq, input, 1)
+}
+
+// ProcessMotorWithGain applies voice attenuation to the selected carrier samples.
+func (g *StereoGrip) ProcessMotorWithGain(seq uint64, input *[2]Hop, gain float32) GripMotorBlock {
 	var carriers [2]Hop
 	first, valid := g.processCarriers(seq, input, &carriers)
 	block := GripMotorBlock{Valid: valid}
@@ -130,7 +135,7 @@ func (g *StereoGrip) ProcessMotor(seq uint64, input *[2]Hop) GripMotorBlock {
 		block.SourceSeq = seq - 1 // overlap-add reconstructs the preceding hop
 	}
 	for i := first; i < HopSize; i += audioFramesPerMotorFrame {
-		block.Samples[block.Count] = GripMotorFrame{Left: float32(carriers[0][i]), Right: float32(carriers[1][i])}
+		block.Samples[block.Count] = GripMotorFrame{Left: float32(carriers[0][i]) * gain, Right: float32(carriers[1][i]) * gain}
 		block.Count++
 	}
 	return block

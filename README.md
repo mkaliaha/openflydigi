@@ -68,6 +68,7 @@ Apex 5, Vader 5 Pro and CD2 also support nickname selection.
 - **Experimental xHaptics** — With Make and Go 1.24 or newer, run
   `make -C xhaptics` to build `bin/xhaptics-render`. Run `tools/fetch-configs --xhaptics`
   to [fetch the renderer presets](docs/development/xhaptics.md#fetch-renderer-presets) from Flydigi.
+  For [voice filtering](docs/development/xhaptics.md#voice-filtering), build with `make -C xhaptics voice` instead.
 
 ## Documentation
 
