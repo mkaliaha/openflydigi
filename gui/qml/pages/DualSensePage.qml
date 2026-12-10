@@ -114,6 +114,21 @@ Kirigami.ScrollablePage {
             FormCard.FormDelegateSeparator {}
 
             ModelSwitch {
+                objectName: "dsFusionTriggersToggle"
+                visible: App.dsmode.native
+                text: "Use shared Fusion triggers"
+                description: App.dsmode.fusionTriggers
+                             ? "Both triggers share one waveform. The game uses normal trigger travel."
+                             : "Independent motors (Mode 4) use raw trigger travel. If the raw input stream "
+                               + "is unavailable, active triggers may act as on/off buttons."
+                value: App.dsmode.fusionTriggers
+                enabled: App.dsmode.canStart && !App.dsmode.running && !App.dsmode.busy
+                onMoved: (wanted) => App.dsmode.fusionTriggers = wanted
+            }
+
+            FormCard.FormDelegateSeparator { visible: App.dsmode.native }
+
+            ModelSwitch {
                 objectName: "dsMotorsToggle"
                 text: "Reproduce haptic audio on the pad's motors"
                 description: App.dsmode.native

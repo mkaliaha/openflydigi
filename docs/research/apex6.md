@@ -7,6 +7,7 @@
 [Configuration and persistence](#apex-6-pro-hardware-findings-2026-11-07) ·
 [Action zones](#action-zones) · [Macros](#macro-playback) · [Response curves](#response-curves) ·
 [Two controllers](#two-pad-desktop-acceptance) · [Motor feedback](#motor-feedback) ·
+[Trigger routing on 9.0.8.6](#trigger-routing-on-pro-firmware-9086) ·
 [Earlier mode-4 experiments](#earlier-mode-4-trigger-experiments-on-the-pro)
 
 ## Evidence and versions
@@ -747,6 +748,79 @@ traces and per-phase snapshots under `physical-button-gate/` and the earlier
 `physical*` directories. Keep failed/ambiguous observations as recorded instead
 of treating every diagnostic phase as a pass.
 
+## Trigger routing on Pro firmware 9.0.8.6
+
+On December 10, 2026, tests on an Apex 6 Pro distinguished two runtime
+paths. Mode 3 shares waveform samples across held triggers. Mode 4 arms
+separate presets, but changes the trigger values reported through XInput.
+Both options are available on the base Apex 6. Only the Pro was tested
+physically. [Relay settings](../guides/gaming.md#apex-6-and-apex-6-pro-virtual-dualsense) · [Packet reference](../protocol/waveforms.md#independent-trigger-presets)
+
+### Waveform routing
+
+With both triggers held, the operator felt equally strong vibration on LT
+and RT during a steady left-only tone. Explicitly clearing RT and using
+the engine’s `00 40` setup gave the same result. An earlier light-hold
+test had suggested isolation. Testing both triggers under load exposed the
+shared output.
+
+Offline execution of the Pro’s `0x57` handler at `0x08018e58` explained the
+result. With trigger samples enabled, selectors 0, 1 and 2 all reached the
+renderer as 2, with both trigger paths enabled. This held for trigger-only
+and combined grip packets. The renderer still gates output by travel.
+The two grip columns retained separate values. A shared stream therefore
+does not establish that the trigger motors are physically tied together.
+
+### Independent effects and analog travel
+
+The [Deathloop blocks](../development/apex6.md#deathloop-trigger-waveform-capture)
+produced the following four-byte parameters in the independent relay.
+During three test pulls the operator could still feel the light LT cue
+while RT played its stronger effect.
+
+| Game cue | Mode 4 parameters | Relay interpretation |
+|---|---|---|
+| LT aim | `00 20 55 20` | Loop at 85 Hz, strength 32, threshold 32 |
+| RT break | `01 0c 01 4d` | One-shot, strength 12, threshold 77 |
+| RT recoil | `00 78 17 20` | Loop at 23 Hz, strength 120, threshold 32 |
+
+The trigger conversion at `0x08015b94` can turn partial travel into a
+full press. The operator-report builder at `0x08017bec` can read travel
+before that conversion. In a checksummed, unwrapped `0xef` frame, byte 15
+is LT and byte 16 is RT. When byte 30 has bit `0x08` set, the report uses
+mapped values and cannot supply independent raw travel.
+
+A separate slow squeeze and release of each trigger with both presets armed
+produced 1,293 valid unmapped reports. XInput returned only 0 and 255 on
+each side. The vendor stream spanned 0–255 with 193 distinct LT values and
+197 RT values. The longest observed gap was 23.1 ms. The test restored the
+motion route and verified the original motor RAM and configuration.
+Offline playback of those samples through the virtual DualSense encoder
+preserved all recorded values and the corresponding L2/R2 button states.
+
+### Command timing and live results
+
+In xHaptics Engine 5.0.2.12 the UDP handler (RVA `2918a0`) keeps the last
+action for each side in a batch. The listener (`26db50`) dispatches that
+batch to `26d390`, which calls the controller setter (`25e0c0`) for each
+active side. Version 5.0.1.4 follows the same pattern at `20cb60` and
+`1fd0e0`. No comparison with the previous batch was found in that dispatch
+path. This is the game-mod route. The [Forza telemetry path](../protocol/waveforms.md#recovered-real-time-packet)
+uses Mode 3. The relay additionally suppresses unchanged translated presets.
+
+The standalone test allowed at least 125 ms between acknowledged writes.
+The Pro firmware handler at `0x08018fb8` produced valid success replies
+for eight consecutive commands in emulation. That test omitted USB and
+receiver timing. It cannot establish the minimum safe interval on hardware.
+
+During a masked Deathloop session with independent mode fixed for the run,
+the first RT arm and clear each needed a retry. At the observed checkpoint,
+all six retries had received replies, no writes remained unconfirmed, raw
+travel was available and the pad had stayed connected. The operator reported
+improved feedback. The relay also counted 23,040 dropped PCM bytes, so this
+was not a lossless grip-audio run. The cause of the missing first replies
+remains open. [Retry policy](../development/apex6.md#trigger-feedback) · [Status counters](../development/dualsense.md#reconnection-behavior-and-status-counters)
+
 ## Earlier mode-4 trigger experiments on the Pro
 
 [Current trigger routing](../development/apex6.md#trigger-feedback)
@@ -816,9 +890,9 @@ captured mode-4 packets and their checksums. Flydigi's game-effect
 driver also waits for a `0x53` response, with a 500 ms deadline.
 Space Station 4.2.2.3 marks Apex 5 and Apex 6 as force-trigger capable.
 Its DS-mode input handler takes analog travel and separate button bits
-from Flydigi's vendor origin report. Our relay reads XInput trigger travel
-and derives the button bits from it. Whether the Pro's origin report
-reflects release earlier than XInput during this symptom remains unmeasured.
+from Flydigi's vendor origin report. The relay used XInput travel during
+that capture. The [later raw travel test](#independent-effects-and-analog-travel)
+used revised thresholds and measured both input paths together.
 
 The same Deathloop comparison on the Apex 5 (firmware 7.0.4.5) fired
 normally. Its physical USB capture recorded the right-trigger legacy mode 3

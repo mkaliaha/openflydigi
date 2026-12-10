@@ -304,13 +304,18 @@ writes 101-byte records. Each starts with ASCII `XH01` and a mask byte
 little-endian float32 triples in trigger, left grip, right grip order.
 The session derives the trigger selector from the mask. Disabled columns
 send neutral bytes. When all channels are off, Python consumes the record
-without a HID write and increments the idle counter. An audio discontinuity discards the partial record and
+without a HID write and increments the idle counter. After at least 50 ms
+without a write, the next active packet first reapplies the configured
+motor modes. An audio discontinuity discards the partial record and
 restarts the router. A clean exit drops any final group shorter than eight ticks.
 
 A mock run using paced silence and simulated rumble and travel sent 58
 packets with no drops, underruns or resyncs. The selector followed release,
-LT, RT, both and release. On a physical Pro, check each side separately,
-both together, grip attenuation and ordinary rumble after timeout and Ctrl+C.
+LT, RT, both and release. On Pro firmware 9.0.8.6 the [waveform handler](../research/apex6.md#waveform-routing)
+routes the trigger column to both sides even with a single-side selector.
+The standalone audio player uses this shared path. The [DualSense relay](apex6.md#trigger-feedback)
+also offers independent presets for game-supplied effects. Full live audio
+tests of trigger playback, grip attenuation and cleanup remain open.
 
 ## Experimental grip delivery
 

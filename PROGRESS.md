@@ -130,7 +130,8 @@ output disabled. Both completed cycles returned to idle about 3.86 seconds
 after release.
 [Base Apex 6 motor selection](docs/research/xhaptics.md#motor-selection-on-the-base-apex-6)
 matches the native driver offline. Physical rotary rumble remains unverified.
-Physical Apex 6 Pro trigger testing is next.
+Pro [waveform routing checks](docs/research/apex6.md#waveform-routing)
+found a shared trigger column. Full live game-audio trigger testing remains open.
 The [xHaptics feature checklist](docs/development/xhaptics.md#xhaptics-feature-checklist)
 tracks the remaining work and hardware checks.
 
@@ -198,9 +199,11 @@ Route availability and counts may change when it is refreshed.
 
 DualSense emulation is enabled per physical controller. Apex 5 supports USB/IP
 and a HID-only uhid fallback. The base Apex 6 and Apex 6 Pro support USB/IP.
-On Pro firmware `9.0.6.8`, hardware checks covered left/right trigger routing,
-in-game trigger waveforms, stereo grip audio, all three gyro axes and in-game
-gyro. Forza Horizon 6 verified HID grip rumble through Steam Input. Physical
+Both Apex 6 models default to independent trigger presets and offer
+shared Fusion as a session option. [Pro firmware 9.0.8.6 tests](docs/research/apex6.md#trigger-routing-on-pro-firmware-9086)
+verified separate presets and analog recovery from raw vendor input.
+On Pro firmware `9.0.6.8`, hardware checks covered in-game trigger
+waveforms, stereo grip audio, all three gyro axes and in-game gyro. Forza Horizon 6 verified HID grip rumble through Steam Input. Physical
 playback on the base model remains unverified. [Game results by model](docs/development/game-detection.md#dualsense-mode) · [Apex 6 hardware findings](docs/development/apex6.md#implemented-usb-dualsense-integration)
 
 ## Known limitations

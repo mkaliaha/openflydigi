@@ -142,6 +142,10 @@ def main():
     ap.add_argument("--experimental-apex6", action="store_true",
                     help="enable Apex 6/6 Pro trigger vibration and grip rumble, with optional "
                          "haptic audio on linear or rotary grips (requires --device)")
+    ap.add_argument("--fusion-triggers", action="store_true",
+                    help="use shared Fusion vibration on Apex 6/6 Pro. Default independent Mode 4 "
+                         "uses raw travel. Without raw input (including --no-motion), active "
+                         "triggers may behave as on/off buttons")
     ap.add_argument("--gain", type=float, default=haptics_dsp.USB_GAIN)
     ap.add_argument("--crossover", type=float, default=haptics_dsp.USB_CROSSOVER_HZ)
     ap.add_argument("--gate", type=float, default=haptics_dsp.GATE)
@@ -154,6 +158,8 @@ def main():
                     help="read our own virtual pad back from evdev, to prove "
                          "input reaches the OS independently of any game")
     args = ap.parse_args()
+    if args.fusion_triggers and not args.experimental_apex6:
+        ap.error("--fusion-triggers requires --experimental-apex6")
     if args.hide_physical and not args.device:
         ap.error("--hide-physical requires --device")
     if args.experimental_apex6:

@@ -21,7 +21,7 @@ generates grip samples separately from a stereo recording or a live game stream.
 | Feature | Apex 5 | Apex 6 (rotary grips) | Apex 6 Pro (linear grips) |
 |---|---|---|---|
 | Transport | USB/IP for input, effects and haptic audio. The uhid fallback carries input and HID effects only. | USB/IP in XInput mode. | USB/IP in XInput mode. |
-| Adaptive triggers | Independent native force-trigger commands. Flydigi's translation handles six playable wire IDs (`01`, `02`, `06`, `21`, `25`, `26`) and Off (`05`). Some parameters map to presets specific to each side. | Eleven playable wire IDs approximated with vibration. Each trigger's travel gates its effect. Both share one waveform channel. | Same trigger renderer and channel routing as Apex 6. |
+| Adaptive triggers | Independent native force-trigger commands. Flydigi's translation handles six playable wire IDs (`01`, `02`, `06`, `21`, `25`, `26`) and Off (`05`). Some parameters map to presets specific to each side. | Eleven playable wire IDs. Independent Mode 4 presets by default, shared Fusion waveform by choice. | Same trigger renderer and channel routing as Apex 6. |
 | HID grip rumble | Sends motor levels through the Flydigi vendor interface. | Sends motor levels through evdev `FF_RUMBLE`. | Adds an 80 Hz tone on the left and a 160 Hz tone on the right. A full-strength request uses 45% peak waveform amplitude on either grip. |
 | USB grip audio (`--motors`) | Converts the two actuator channels to low/high-band rotary motor levels. | Same conversion as Apex 5, delivered through evdev. | Filters and resamples each actuator channel separately for stereo grip playback. |
 | Motion | Command 17 enables controller data and raw reports. Gyro and acceleration come from vendor report `0x04` with marker `0xef`. | Reads GPA6 `0xef` reports when the pad advertises an IMU. Reuses an existing raw stream or takeover, otherwise requests raw input only. | Same GPA6 route as Apex 6. Pitch, yaw and roll were verified on firmware `9.0.6.8`. |
@@ -35,7 +35,7 @@ All three Apex models map SELECT to touchpad click and SELECT+START to Create. T
 physical sticks, buttons and trigger travel. Digital L2/R2 follow the
 corresponding nonzero analog byte. Touch positions and gestures have no
 physical source. The Apex 5's M1–M6 reach games through onboard remapping to
-standard controls. [Apex 5 trigger translation](../../flydigi/relay.py) · [Apex 6 effect list and shared-channel routing](apex6.md#trigger-feedback)
+standard controls. [Apex 5 trigger translation](../../flydigi/relay.py) · [Apex 6 effect list and trigger modes](apex6.md#trigger-feedback)
 
 The Apex 5 motion report stores gyro at offsets 18/20/22 and acceleration
 at 24/26/28 with its report ID included. The Apex 6 and Pro decoder reads
@@ -71,7 +71,7 @@ verification at startup. With masking off, Apex 5 input can continue if the
 motor handle fails to open while the relay retries. On the base Apex 6 the relay
 also needs a writable evdev gamepad with rumble support for grip output.
 Trigger output can continue if rotary grip output is unavailable. The Pro
-sends grip and trigger waveforms over its vendor interface.
+sends grip waveforms and trigger commands over its vendor interface.
 
 Granting unattended permission to attach arbitrary USB devices would be a local
 security risk because a process could emulate input devices such as a keyboard.
@@ -136,9 +136,10 @@ It cannot measure individual event rates or packet loss.
 | `--device SELECTOR` | Apex 5 route defaults to the first supported legacy pad. Required on both Apex 6 models. | Select by full UUID, UID prefix, hidraw path, MAC or Apex 5 nickname. Each session pins the resolved UUID. |
 | `--hide-physical` | off | Mask the selected physical controller while serving the virtual DualSense. Requires `--device`. |
 | `--experimental-apex6` | off | Select the USB/IP route for an Apex 6 or Apex 6 Pro. |
+| `--fusion-triggers` | off | With `--experimental-apex6`, mix both effects into a shared waveform for the session. The default uses independent presets. |
 | `--dump` | off | Legacy route only. Decode output effects without driving the physical pad. The relay still reads physical input and verifies identity. |
 | `--quiet` | off | Suppress per-effect output on the Apex 5 route. Both Apex 6 models already log periodic totals. |
-| `--no-motion` | off | Do not enable or relay the vendor motion stream. |
+| `--no-motion` | off | Disable the vendor motion stream. This also disables analog travel recovery for Apex 6 Mode 4. |
 | `--gyro-scale` | `1.0` | Scale relayed gyro values. |
 | `--accel-scale` | Apex 5 approximately `2.441`, Apex 6 and Pro approximately `2.0` | Override the raw accelerometer multiplier. Both Apex 6 models derive each axis's default from the virtual USB calibration. |
 | `--haptics` | off | Report per-channel haptic-audio energy. |
@@ -240,8 +241,15 @@ counts alone cannot identify the application or the vibration source.
 - On Apex 5, `--motors` logs the rotary levels calculated from USB audio as
   `motors`.
 - On both Apex 6 models, `rumble_active_reports` counts host reports
-  requesting nonzero HID grip rumble. `nonneutral_trigger_frames` counts
-  waveform writes carrying signal to each trigger.
+  requesting nonzero HID grip rumble. `trigger_reports` counts flagged trigger
+  blocks. `trigger_active_reports` counts recognized playable blocks, including
+  repeats. Neither counts physical motor activations.
+- In independent mode, `mode4_requested` shows which sides have a preset
+  requested. `raw_travel=True` means fresh unmapped travel is available.
+  Check the log for `0x53` retries and unconfirmed writes. A requested effect
+  can be waiting for a pull or an acknowledgement.
+- In shared Fusion, `nonneutral_trigger_frames` counts writes by selector.
+  Both held triggers can feel one signal even when the selector names one side.
 - On the Pro, `--haptics` also logs
   `nonneutral_grip_frames` for each grip after mixing audio and HID rumble.
   To attribute those writes to audio, check for actuator-channel signal while

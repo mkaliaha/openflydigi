@@ -76,13 +76,16 @@ def trigger_samples(pad):
     return pad.frames[-1][5:29:3]
 
 
-class FeedbackTests(unittest.TestCase):
+class FeedbackFixture(unittest.TestCase):
+    fusion = True
+
     def setUp(self):
         self.clock = Clock()
         self.pad = FakeApex6()
         self.original = self.pad.runtime.copy()
         self.opener = Mock(return_value=self.pad)
-        self.feedback = bridge.Feedback(self.pad.uid, clock=self.clock, open_pad=self.opener)
+        self.feedback = bridge.Feedback(self.pad.uid, clock=self.clock, open_pad=self.opener,
+                                        fusion_triggers=self.fusion)
         self.feedback.set_connected(True)
         self.feedback.step()
         self.device = DualSense(on_output=self.feedback.on_output,
@@ -95,6 +98,108 @@ class FeedbackTests(unittest.TestCase):
     def audio(self, data, packets=None):
         self.device.isochronous(EP_ISO_OUT, data, packets or [(0, len(data), 0, 0)])
 
+
+class IndependentFeedbackTests(FeedbackFixture):
+    fusion = False
+
+    def test_independent_deathloop_with_raw_travel_and_stereo(self):
+        f, pad = self.feedback, self.pad
+        f.set_travel(255, 0)
+        f.on_motion((71, 18))
+        left = bytes.fromhex("21 ff 03 00 00 00 00 00 00 00 00")
+        weapon = bytes.fromhex("25 0c 00 00 00 00 00 00 00 00 00")
+        recoil = bytes.fromhex("26 ff 03 24 49 92 24 00 00 17 00")
+        f.on_output(trigger_report(left=left, right=weapon))
+        self.audio(pcm())
+        pad.history.clear()
+        for tick in range(2):
+            self.clock.now = tick * waveform.PERIOD
+            f.step()
+            self.assertEqual(sum(cmd == 0x53 for cmd, _ in pad.history), tick + 1)
+        self.assertEqual(pad.trigger_runtime, {0: (4, bytes.fromhex("00 20 55 20")),
+                                               1: (4, bytes.fromhex("01 0c 01 4d"))})
+        self.assertEqual(pad.frames[-1][4], 0x98)
+        self.assertEqual(f.session.active_grip_frames, [1, 1])
+        state = ds5.InputState()
+        f.apply_travel(state, self.clock.now)
+        self.assertEqual(state.pack()[5:7], bytes((71, 18)))
+        self.assertEqual(state.buttons1 & (ds5.L2 | ds5.R2), ds5.L2 | ds5.R2)
+        pad.history.clear()
+        for effect in (weapon, recoil, recoil, OFF):
+            self.clock.now += waveform.PERIOD
+            f.on_output(trigger_report(right=effect))
+            f.step()
+        self.assertEqual([p for c, p in pad.history if c == 0x53],
+                         [bytes.fromhex("01 01 04 00 78 17 20"), bytes((1, 1, 0))])
+        f.apply_travel(state, self.clock.now)
+        self.assertEqual(state.pack()[5:7], bytes((71, 0)))
+        self.assertFalse(state.buttons1 & ds5.R2)
+        self.clock.now += bridge.TRAVEL_TIMEOUT
+        f.step()
+        f.apply_travel(state, self.clock.now)
+        self.assertEqual(state.l2, 255)
+        self.assertEqual(pad.frames[-1][4], 0x98)
+        self.assertEqual(pad.trigger_runtime[0][0], 4)
+        f.on_motion((70, 5))
+        self.clock.now += waveform.PERIOD
+        f.step()
+        f.apply_travel(state, self.clock.now)
+        self.assertEqual(state.l2, 70)
+        self.assertFalse(any(c == 0x53 and p[2] == 3 for c, p in pad.history))
+
+    def test_lost_ack_does_not_delay_other_side_or_replay_cancelled_cue(self):
+        f, pad = self.feedback, self.pad
+        self.assertNotIn((0x53, bytes.fromhex("01 02 03 00 40")), pad.history)
+        pad.history.clear()
+        pad.faults[0x53] = deque(["drop"])
+        f.on_output(trigger_report(left=VIBRATION, right=VIBRATION))
+        state = ds5.InputState()
+        f.set_travel(255, 0)
+        for tick in range(18):
+            self.clock.now = tick * waveform.PERIOD
+            f.on_motion((85, 0))
+            if tick == 3:
+                f.on_output(trigger_report(left=OFF))
+            self.audio(pcm())
+            f.step()
+            f.apply_travel(state, self.clock.now)
+            self.assertEqual(state.l2, 85 if tick < 3 else 255)
+            self.assertEqual(f.session.active_grip_frames, [tick + 1, tick + 1])
+        self.assertEqual([p[:3] for cmd, p in pad.history if cmd == 0x53],
+                         [bytes((1, 0, 4)), bytes((1, 1, 4)), bytes((1, 0, 0))])
+
+    def test_lost_ack_retries_in_mode4_without_raw_input(self):
+        f, pad = self.feedback, self.pad
+        pad.faults[0x53] = deque(["drop"])
+        f.on_output(trigger_report(right=VIBRATION))
+        for t in (0, .120, .128, .136):
+            self.clock.now = t
+            f.step()
+        self.assertEqual(pad.trigger_runtime[1][0], 4)
+        self.assertEqual(f.session.retry_at, [None, None])
+        self.assertEqual(sum(c == 0x53 and p[2] == 4 for c, p in pad.history), 2)
+
+    def test_refusal_or_repeated_ack_loss_never_enables_shared_stream(self):
+        f, pad = self.feedback, self.pad
+        f.session.log = Mock()
+        pad.faults[0x53] = deque(["drop", "error", "drop"])
+        f.on_output(trigger_report(left=VIBRATION, right=VIBRATION))
+        for t in (0, .008, .136, .4):
+            self.clock.now = t
+            f.on_motion((71, 124))
+            f.step()
+        self.assertEqual(pad.frames[-1][4], 0x98)
+        self.assertEqual(sum(c == 0x53 and p[2] == 4 for c, p in pad.history), 3)
+        self.assertFalse(any(c == 0x53 and p[2] == 3 for c, p in pad.history))
+        self.assertIn("unconfirmed", f.session.log.call_args.args[0])
+        f.on_output(trigger_report(left=OFF, right=OFF))
+        for t in (.41, .43):
+            self.clock.now = t
+            f.step()
+        self.assertEqual(pad.trigger_runtime, {0: (0, b""), 1: (0, b"")})
+
+
+class FeedbackTests(FeedbackFixture):
     def test_usb_audio_preserves_all_fresh_buffers_and_stereo(self):
         data = pcm()
         for offset in range(0, len(data), 48 * 8):
@@ -171,7 +276,7 @@ class FeedbackTests(unittest.TestCase):
 
     def test_duplicate_effects_preserve_phase_and_pads_advance_independently(self):
         other_pad = FakeApex6(uid="ff" * 16)
-        other = bridge.Feedback(other_pad.uid, clock=self.clock, open_pad=lambda _: other_pad)
+        other = bridge.Feedback(other_pad.uid, clock=self.clock, open_pad=lambda _: other_pad, fusion_triggers=True)
         self.addCleanup(other.close)
         other.set_connected(True)
         other.set_travel(255, 0)  # initial hold predates output setup
@@ -264,11 +369,10 @@ class FeedbackTests(unittest.TestCase):
 
         self.assertEqual(step(0, weapon)[4], 0x9c)
         step(130, weapon)
-        # With both fingers down, the right recoil wins over the left buzz.
-        # The tuned 5/8 amplitude is 0.71875, a 92-code peak excursion.
+        # Both effects contribute to the shared waveform.
         frames = [step(150, recoil) for _ in range(6)]
-        right = [f for f in frames if f[4] == 0x9d]
-        self.assertEqual(max(abs(v - 128) for f in right for v in f[5:29:3]), 92)
+        self.assertTrue(all(f[4] == 0x9e for f in frames))
+        self.assertGreater(max(abs(v - 128) for f in frames for v in f[5:29:3]), 92)
         # Keep the game's recoil command armed across release.
         self.assertEqual(step(0, recoil)[4], 0x9c)
         self.feedback.set_travel(0, 0)
@@ -295,16 +399,15 @@ class FeedbackTests(unittest.TestCase):
                 self.assertEqual(self.pad.frames[-1][4], 0x9e)
                 self.assertNotEqual(trigger_samples(self.pad), NEUTRAL)
 
-    def test_simultaneous_different_strengths_stream_the_stronger_side(self):
+    def test_simultaneous_different_strengths_share_the_trigger_column(self):
         # The same 23 Hz signal with every zone at strength 1 instead of 8.
         weak = bytes.fromhex("26 ff 03 00 00 00 00 00 00 17 00")
         self.feedback.set_travel(255, 255)
-        for tick, (left, right, selector) in enumerate((
-                (weak, VIBRATION, 1), (VIBRATION, weak, 0))):
+        for tick, (left, right) in enumerate(((weak, VIBRATION), (VIBRATION, weak))):
             self.clock.now = tick * waveform.PERIOD
             self.device.transfer_out(EP_HID_OUT, trigger_report(left=left, right=right))
             self.feedback.step()
-            self.assertEqual(self.pad.frames[-1][4], 0x9c | selector)
+            self.assertEqual(self.pad.frames[-1][4], 0x9e)
             self.assertNotEqual(trigger_samples(self.pad), NEUTRAL)
 
     def test_stream_write_failure_restores_profile_and_drops_effects_before_retry(self):
@@ -711,6 +814,7 @@ class RotaryFeedbackTests(unittest.TestCase):
     def connect(self, *outputs, **options):
         self.clock = Clock()
         pad = FakeApex6(device_type=149, features=0x77)
+        options.setdefault("fusion_triggers", True)
         feedback = bridge.Feedback(pad.uid, clock=self.clock, open_pad=lambda _: pad,
                                    open_rumble=Mock(side_effect=outputs), **options)
         self.addCleanup(feedback.close)
@@ -718,6 +822,24 @@ class RotaryFeedbackTests(unittest.TestCase):
         feedback.step()
         feedback.open_rumble.assert_called_once_with("/dev/input/event42", pad.path)
         return pad, feedback
+
+    def test_base_model_stays_independent_with_mapped_input(self):
+        output = Mock()
+        pad, feedback = self.connect(output, fusion_triggers=False)
+        feedback.set_travel(0, 100)
+        feedback.on_motion((0, 100))
+        feedback.on_output(trigger_report(right=VIBRATION, motors=(255, 0)))
+        feedback.step()
+        self.clock.now += waveform.PERIOD
+        feedback.step()
+        self.assertEqual(pad.trigger_runtime[1][0], 4)
+        self.assertEqual(pad.frame_count, 0)
+        output.play.assert_called_once()
+        feedback.on_motion(None)
+        self.clock.now += waveform.PERIOD
+        feedback.step()
+        self.assertEqual(pad.frame_count, 0)
+        self.assertEqual(pad.trigger_runtime[1][0], 4)
 
     def test_rotary_grips_use_selected_evdev_rumble_and_independent_trigger_stream(self):
         output, reconnected = Mock(), Mock()
@@ -962,6 +1084,14 @@ class WiringTests(unittest.TestCase):
 
                 sender.send(prefix + CAPTURED_MOTION)
                 self.assertEqual(tuple(map(tuple, link.read_motion())), resting)
+                for flag, expected in ((0, (27, 128)), (8, None)):
+                    raw = bytearray(CAPTURED_MOTION)
+                    raw[15:17] = bytes((27, 128))
+                    raw[30] = flag
+                    raw[31] = sum(raw[2:31]) & 255
+                    sender.send(prefix + raw)
+                    self.assertIsNotNone(link.read_motion())
+                    self.assertEqual(link.raw_travel, expected)
                 fresh = operator_report((700, -380, -210), (105, -900, 600))
                 corrupt = bytearray(fresh)
                 corrupt[-1] ^= 0x80
@@ -1165,7 +1295,7 @@ class WiringTests(unittest.TestCase):
     def test_runtime_keeps_virtual_pad_and_releases_input_across_disconnect(self):
         clock, ctrl = Clock(), FakeApex6()
         original = ctrl.runtime.copy()
-        feedback = bridge.Feedback(ctrl.uid, clock=clock, open_pad=lambda _: ctrl)
+        feedback = bridge.Feedback(ctrl.uid, clock=clock, open_pad=lambda _: ctrl, fusion_triggers=True)
         sender, receiver = socket.socketpair(type=socket.SOCK_DGRAM)
         self.addCleanup(sender.close)
         self.addCleanup(receiver.close)
@@ -1184,6 +1314,7 @@ class WiringTests(unittest.TestCase):
         pad = Mock(uid=ctrl.uid, connected=True, reader=reader, ctrl=read_ctrl, motion_on=True,
                    name="Apex 6", drops=0)
         pad.open.return_value = (True, None)
+        pad.raw_travel = (45, 80)
         pad.read_motion.side_effect = motion_link.read_motion
         pad.fds.side_effect = lambda: [42, read_ctrl.fd] if pad.reader else []
         poll_count = 0

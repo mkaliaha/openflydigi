@@ -82,6 +82,8 @@ class DsModeModel(QObject):
         self._settings = QSettings("openflydigi", "openflydigi")
         self._hide_key = f"dualsense/{selector}/hidePhysical"
         self._hide = self._settings.value(self._hide_key, False, type=bool) if selector else False
+        self._fusion_key = f"dualsense/{selector}/fusionTriggers"
+        self._fusion = self._settings.value(self._fusion_key, False, type=bool) if native and selector else False
         self._can_start = False
         self._state = dsmode.state(self.selector, sessions={})
         self._helper_error = ""
@@ -161,6 +163,18 @@ class DsModeModel(QObject):
         if self.selector and not self.running and not self.busy and self._hide != bool(value):
             self._hide = bool(value)
             self._settings.setValue(self._hide_key, self._hide)
+            self._settings.sync()
+            self.changed.emit()
+
+    @Property(bool, notify=changed)
+    def fusionTriggers(self):
+        return self._state.get("fusion_triggers", False) if self.running else self._fusion
+
+    @fusionTriggers.setter
+    def fusionTriggers(self, value):
+        if self.native and self.selector and not self.running and not self.busy and self._fusion != bool(value):
+            self._fusion = bool(value)
+            self._settings.setValue(self._fusion_key, self._fusion)
             self._settings.sync()
             self.changed.emit()
 
@@ -258,7 +272,8 @@ class DsModeModel(QObject):
         self.statsChanged.emit()
         try:
             self._proc = dsmode.start(device=self.selector, native=self.native,
-                                      motors=self._motors, haptics=False, hide_physical=self._hide)
+                                      motors=self._motors, haptics=False, hide_physical=self._hide,
+                                      fusion_triggers=self._fusion)
         except OSError as exc:
             self._starting = False
             self._proc = None

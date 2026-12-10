@@ -430,7 +430,8 @@ SDL uses “joystick” for the whole controller. The sticks have no actuator.
 `SDL_SendGamepadEffect` carries device-specific packets. A game sending
 DualSense effects needs a translator for the Flydigi pad. The Apex 5
 [relay](../../flydigi/relay.py) translates them into force-trigger commands.
-The [Apex 6 relay](../../flydigi/ds5_apex6.py) renders vibration waveforms.
+The [Apex 6 relay](../development/apex6.md#trigger-feedback) translates them
+into independent vibration presets or a shared waveform.
 For native DualSense effects, disable Steam Input so the game can address
 the virtual Sony device directly. Steam Input can also supply ordinary HID
 rumble, as in the [Forza test](../development/game-detection.md#dualsense-mode).

@@ -175,10 +175,24 @@ Both Apex 6 models use USB/IP. The command above enables per-pad masking.
 Omit `--hide-physical` to keep the physical pad visible.
 See [Masking the physical pad for games](#masking-the-physical-pad-for-games) for the desktop and Steam settings.
 
-Both models approximate **11 DualSense trigger effect types** with vibration
-gated by physical trigger travel. For example, a resistance zone produces a
-buzz and a weapon break produces a short kick. Each side tracks its own effect
-and both share one trigger waveform channel. [Effect list and routing](../development/apex6.md#trigger-feedback)
+Both models approximate **11 DualSense trigger effect types** with vibration.
+Choose the trigger mode before starting emulation. The desktop saves the choice
+per controller. The relay keeps that mode until you restart it.
+
+| Trigger mode | How to select it | What you feel |
+|---|---|---|
+| Independent motors (Mode 4) | Default. Leave **Use shared Fusion triggers** off. | Each trigger plays its own preset. In Deathloop, the light aiming buzz on LT can continue through the kick on RT. |
+| Shared Fusion (Mode 3) | Turn on **Use shared Fusion triggers** or add `--fusion-triggers` to the command above. | The relay mixes the two effects into one waveform. Both held triggers can feel the mix, including changes in strength and timing. |
+
+**Keep motion enabled for independent motors.** While a preset is armed,
+the pad can report only released or fully pressed over XInput. The relay
+recovers analog travel from the same raw stream that supplies gyro input.
+If the stream stops, carries mapped values or is disabled with `--no-motion`,
+an affected trigger can act like an on/off button until raw readings resume.
+For games that depend on partial pulls, choose shared Fusion if you need
+normal XInput travel throughout. [Effect mappings and limits](../development/apex6.md#trigger-feedback)
+
+The trigger choice leaves grip playback unchanged.
 
 | Model | What the grips play |
 |---|---|

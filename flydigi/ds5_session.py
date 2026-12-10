@@ -57,7 +57,8 @@ def _start_time(pid):
 
 
 @contextlib.contextmanager
-def claim(selector, *, native=False, motors=False, usb=True, logged=False, hide_physical=False):
+def claim(selector, *, native=False, motors=False, usb=True, logged=False, hide_physical=False,
+          fusion_triggers=False):
     """Publish ownership while holding the lock, including through sleep and cleanup."""
     if not full_selector(selector):
         raise ValueError("A relay needs a full controller UUID")
@@ -70,7 +71,8 @@ def claim(selector, *, native=False, motors=False, usb=True, logged=False, hide_
         except BlockingIOError:
             raise RuntimeError(f"DualSense emulation is already running for {selector}") from None
         info = dict(pid=os.getpid(), start=_start_time(os.getpid()),
-                    native=native, motors=motors, usb=usb, logged=logged, hide_physical=hide_physical)
+                    native=native, motors=motors, usb=usb, logged=logged, hide_physical=hide_physical,
+                    fusion_triggers=fusion_triggers)
 
         write_lock = threading.Lock()
 

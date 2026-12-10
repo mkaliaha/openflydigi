@@ -16,13 +16,12 @@ offline library and wired screen uploads.
 | Stream effects from a game | [USB DualSense integration](#implemented-usb-dualsense-integration) and [game results](game-detection.md#dualsense-mode) |
 | Check the evidence | [Reference versions](../research/apex6.md#evidence-and-versions) and [Pro hardware tests](../research/apex6.md#apex-6-pro-hardware-findings-2026-11-07) |
 
-**Hardware coverage.** The Pro (150) on firmware 9.0.6.8 was tested over
-receiver and direct USB. The firmware 9.0.8.6 checks cover the format upgrade
-described in the [XMUL 1.10 reference](../protocol/gpa6.md#xmul-110-on-pro-firmware-9086). On the Pro, USB/IP delivered stereo grip audio, HID rumble,
-trigger waveforms and gyro in games. Standalone left, right and stereo tests
-stopped correctly. Mode-1 restore requests returned an error, though ordinary
-rumble still worked. The base model uses Linux force feedback for rotary grips
-and GPA6 waveforms for triggers. Physical playback on that model is unverified.
+**Hardware coverage.** Pro firmware 9.0.6.8 was tested over receiver and
+direct USB. USB/IP game tests covered stereo grip audio, HID rumble, trigger
+waveforms and gyro. Firmware 9.0.8.6 tests covered [XMUL 1.10](../protocol/gpa6.md#xmul-110-on-pro-firmware-9086),
+[trigger isolation and analog recovery](../research/apex6.md#trigger-routing-on-pro-firmware-9086).
+Both Apex 6 models support the same relay trigger choices. Physical playback
+on the base model remains unverified.
 
 ## Desktop routing
 
@@ -246,9 +245,8 @@ Additional static anchors from the same pinned native executable:
 The emulator models area-1 writes as volatile and RAM 6 as the persistent
 motor mapping. It resets live modes when the profile changes and requires
 realtime setup on each selected waveform target. The standalone grip CLI
-disables trigger output during playback. The USB relay enables mode 3 for
-the trigger pair, then sends game effects as samples in `0x57` packets
-without waiting for per-effect ACKs.
+disables trigger output during playback. The USB relay defaults to independent mode 4 presets.
+Only the [shared Fusion option](#trigger-feedback) enables mode 3 for the pair.
 Session cleanup uses native stop commands and replays the fresh motor
 mapping without waiting for mode ACKs.
 
@@ -338,38 +336,59 @@ mappings. [SDL #16596](https://github.com/libsdl-org/SDL/issues/16596) · [ApexS
 
 ### Trigger feedback
 
-Each flagged 11-byte DualSense effect updates one
-trigger. The relay uses the native xHaptics real-time setup (command `0x53`,
-area 1, target 2, mode 3, parameters `00 40`). It renders eight samples
-every 8 ms into the trigger lane of packet `0x57`. Physical XInput travel
-drives both the virtual input and the effect gate. Grip channels are
-independent. The ordinary Apex 6 keeps its own 60 Hz rotary grip output.
-The decoder recognizes **16 wire type IDs**. Eleven produce tactile effects,
-two stop playback, and three factory/debug IDs silence the addressed side.
-Slopes and per-zone strengths are variations of the same wire types.
+Both Apex 6 models offer **independent presets** by default and **shared
+Fusion** with `--fusion-triggers`. The choice stays fixed through reconnects,
+missing acknowledgements and lost motion reports. Each flagged 11-byte
+DualSense block updates one side. The relay retains the latest recognized
+effect per side between output ticks. Unflagged sides and unknown IDs keep
+their previous effect. A stop and reapplication between ticks can merge.
 
-| DualSense effect | Trigger waveform |
-|---|---|
-| Feedback (`01`, `11`, `21`) | An 85 Hz buzz gated by position, using the requested strength for the active zone. Ten-zone reports can describe slopes and isolated zones. |
-| Weapon (`02`, `12`, `25`) | A short, decaying 95 Hz kick when travel crosses the break point. Returning below the start rearms it. |
-| Vibration (`06`, `26`) | A tone at the requested frequency and strength, gated by start position or individual zone levels. |
-| Bow (`22`) | A rising draw cue followed by a snap, using the two supplied strengths. |
-| Galloping (`23`) and Machine (`27`) | Timed pulses or amplitude changes inside the requested travel interval. |
-| Stop or Off (`00`, `05`), factory/debug (`fc`–`fe`) | Silence on the addressed side. Unflagged sides and unrecognized type IDs retain their previous effect. |
+| DualSense effect | Independent presets (Mode 4) | Shared Fusion (Mode 3) |
+|---|---|---|
+| Feedback (`01`, `11`, `21`) | 85 Hz loop at the strongest requested level, starting at the first active position. | 85 Hz buzz that follows position and individual zone strengths. |
+| Weapon (`02`, `12`, `25`) | One-shot at the break point. | Decaying 95 Hz kick on crossing the break point. Release below the start to rearm. |
+| Vibration (`06`, `26`) | Loop at the requested frequency and peak level. | Tone at the requested frequency, gated by start position or individual zone levels. |
+| Bow (`22`) | One-shot at the snap point. | Rising draw followed by a snap. |
+| Galloping (`23`) and Machine (`27`) | Constant loop at the requested rate. | Timed pulses or amplitude changes within the travel interval. |
+| Stop or Off (`00`, `05`), factory/debug (`fc`–`fe`) | Clear the addressed preset. | Silence the addressed side. |
 
-The carriers and their envelopes are tactile approximations. The trigger
-stream carries one waveform at a time. Following the native Forza mixer,
-matching active blocks play on both sides. If the blocks differ, the side
-with the larger encoded peak plays, with the right side winning a tie.
-The relay samples the current effects and travel once per block. A stop
-and reapplication between samples can merge into one continuous cue.
-[Renderer](../../flydigi/ds5_trigger_waveform.py) · [DualSense effect fields](https://gist.github.com/Nielk1/6d54cc2c00d2201ccb8c2720ad7538db) · [PadForge carrier frequencies](https://padforge.org/docs/reference/flydigi-apex-internals/#apex-6-pro)
+**Independent presets.** The relay disables trigger streaming at setup.
+It sends a [runtime command](../protocol/waveforms.md#independent-trigger-presets)
+only when a side’s translated preset changes or needs a retry. The controller
+handles activation and release locally. A single preset has one threshold
+and strength, so it cannot reproduce gaps between zones or a changing envelope.
+The relay sets a minimum threshold of 32/255 to leave room for release hysteresis.
 
-A separate mode-3 waveform experiment addressed one motor at a time under a
-light hold. The operator identified left then right before learning the order.
-This verified the selectors used for trigger waveform playback.
+The relay sends at most one preset change per 8 ms output tick and allows
+16 ms for its reply. A missing reply schedules one retry after 125 ms.
+A newer request on that side supersedes the retry. A second timeout or
+explicit refusal of a preset is logged as unconfirmed. A failed clear is
+retried once, then the relay attempts cleanup and reopens the feedback session
+if the retry fails. Acknowledgements carry no side or effect identifier.
+
+For each armed side the relay uses bytes 15 and 16 (LT and RT) of a valid
+unwrapped `0xef` report while bit `0x08` of byte 30 is clear and the sample
+is less than 50 ms old. Otherwise it uses the corresponding evdev axis.
+Raw travel can bypass profile processing. The virtual L2/R2 button bits
+follow the selected nonzero values. The Pro can report only 0 or 255 on
+XInput during a preset. [Measurements and firmware evidence](../research/apex6.md#trigger-routing-on-pro-firmware-9086)
+
+**Shared Fusion.** The relay enables the trigger pair with `0x53` payload
+`01 02 03 00 40`. Every 8 ms it renders eight samples per side using XInput
+travel. A single active cue passes through. Identical encoded blocks play
+once at their original level. For different active blocks, opposite signs
+sum directly and same-sign magnitudes mix as `a + b − a × b`. This keeps
+both cues within full scale. Both held triggers can reproduce that single
+`0x57` column. The Pro’s two grip columns remain independent. The base pad
+continues to use 60 Hz rotary grip output.
+
+[Relay](../../flydigi/ds5_apex6.py) · [Effect decoder and mixer](../../flydigi/ds5_trigger_waveform.py) · [Effect tests](../../tests/test_ds5_trigger_waveform.py) · [DualSense effect fields](https://gist.github.com/Nielk1/6d54cc2c00d2201ccb8c2720ad7538db) · [PadForge carrier frequencies](https://padforge.org/docs/reference/flydigi-apex-internals/#apex-6-pro)
 
 #### Deathloop trigger waveform capture
+
+The [December Mode 4 tests](../research/apex6.md#trigger-routing-on-pro-firmware-9086)
+reused the three blocks below. The waveform measurements in this section
+predate the shared mixer.
 
 On November 30, 2026, simultaneous USB captures on the Pro and its virtual
 DualSense recorded these game-supplied blocks.

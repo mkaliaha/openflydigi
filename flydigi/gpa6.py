@@ -464,7 +464,7 @@ class Protocol:
                     raise ProtocolError(f"{exc}; transfer abort failed: {cleanup}") from exc
                 raise
 
-    def mode(self, target, mode, params=b"", *, wait_for_ack=True):
+    def mode(self, target, mode, params=b"", *, wait_for_ack=True, timeout=0.5):
         """Set a runtime motor mode; the native lifecycle uses no ACKs.
 
         A successful unacknowledged write only establishes transport completion.
@@ -474,7 +474,7 @@ class Protocol:
         if not wait_for_ack:
             self.write(0x53, payload)
             return
-        status = self.ask(0x53, 1, payload, timeout=0.5)[0]
+        status = self.ask(0x53, 1, payload, timeout=timeout)[0]
         if status != 0:
             raise ProtocolError(f"motor configuration refused: status {status}")
 

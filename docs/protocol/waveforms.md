@@ -166,9 +166,36 @@ motor mapping through 0xA3 and attempts to replay it using writes alone. This is
 not proof that firmware accepts restoration. See the
 [restoration investigation](../research/apex6.md#native-engine-restoration-investigation) for the
 observed refusals and the distinction between stopping output and restoring
-the saved live modes. The Pro operator verified the left and right
-selectors used by the relay's mode-3 trigger waveform path.
-[Trigger feedback](../development/apex6.md#trigger-feedback)
+the saved live modes.
+
+**Selector limitation on Pro firmware 9.0.8.6.** With the trigger column
+enabled, the firmware routes its samples to both trigger paths. The two
+low bits encode the sender’s intent. A released trigger can remain quiet
+even though both paths receive the waveform. The grip columns remain
+separate. [Firmware and physical checks](../research/apex6.md#trigger-routing-on-pro-firmware-9086)
+
+## Independent trigger presets
+
+The DualSense relay uses volatile command `0x53` with area `01`. Target
+`00` selects LT and `01` selects RT. The table shows payload bytes after
+the GPA6 header. The relay uses these forms on both Apex 6 models.
+
+| Payload | Action |
+|---|---|
+| `01 side 04 00 strength frequency threshold` | Arm a repeating cue on one trigger. |
+| `01 side 04 01 strength 01 threshold` | Arm a one-shot cue. The relay uses `01` in the third parameter byte. |
+| `01 side 00` | Clear the runtime effect for that side. |
+| `01 02 00` | Clear both trigger overrides. |
+
+The trigger firmware compares travel to the last parameter. On the tested
+Pro, release must cross below the activation threshold minus ten counts.
+A threshold of ten or less can leave the trigger latched. The relay’s
+minimum of 32 is a tuning choice. Mode 4 is independent of the grip stream.
+A Pro can continue receiving grip-only `0x57` packets with control `98`.
+
+The `0x53` reply identifies the command and status. It carries no target,
+mode or preset bytes. A timeout alone cannot establish whether the pad
+applied the command. See [relay timing and input recovery](../development/apex6.md#trigger-feedback).
 
 ## Streaming and validation
 

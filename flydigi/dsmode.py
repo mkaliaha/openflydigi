@@ -126,7 +126,8 @@ def attached(server, args, log, *, native=False):
                 drop_privileges()
             selector = ds5_session.target(args.device)
             with ds5_session.claim(selector, native=native, motors=args.motors,
-                                   logged=args.desktop_log, hide_physical=hide) as publish:
+                                   logged=args.desktop_log, hide_physical=hide,
+                                   fusion_triggers=getattr(args, "fusion_triggers", False)) as publish:
                 if mask:
                     mask.changed = publish
                 server.device.features = feature_reports(selector)
@@ -141,7 +142,7 @@ def attached(server, args, log, *, native=False):
 
 
 def relay_argv(haptics=True, motors=True, quiet=True, extra=(), device=None,
-               native=False, hide_physical=False):
+               native=False, hide_physical=False, fusion_triggers=False):
     """The relay's own command line, without the escalation in front of it."""
     argv = [RELAY]
     if device is not None:
@@ -152,6 +153,10 @@ def relay_argv(haptics=True, motors=True, quiet=True, extra=(), device=None,
         if not device:
             raise ValueError("The experimental Apex 6 relay needs a selected controller")
         argv.append("--experimental-apex6")
+    if fusion_triggers:
+        if not native:
+            raise ValueError("Shared Fusion triggers require the Apex 6 relay")
+        argv.append("--fusion-triggers")
     if hide_physical:
         if not device:
             raise ValueError("Physical masking needs a selected controller")
@@ -410,6 +415,7 @@ def state(device=None, *, sessions=None):
             details["motors"] = session["motors"]
             details["logged"] = session["logged"]
             details["hide_physical"] = session.get("hide_physical", False)
+            details["fusion_triggers"] = session.get("fusion_triggers", False)
             details["masked"] = session.get("masked", False)
     return {
         **details,

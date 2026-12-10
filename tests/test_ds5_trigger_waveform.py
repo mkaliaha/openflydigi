@@ -11,7 +11,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from flydigi import ds5, gpa6
-from flydigi.ds5_trigger_waveform import ACTIVE_TYPES, QUIET_TYPES, SUPPORTED_TYPES, TriggerWaveforms
+from flydigi.ds5_trigger_waveform import ACTIVE_TYPES, QUIET_TYPES, SUPPORTED_TYPES, TriggerWaveforms, preset
 
 
 def command(block, side=0):
@@ -47,6 +47,28 @@ class TriggerWaveformTests(unittest.TestCase):
             self.assertEqual(selector, side)
             self.assertTone(samples, 15, 1)
             self.assertEqual(r.render({side: command("05", side)}, travel, 13), ((), 0))
+
+    def test_mode4_presets_cover_all_decoded_types_on_either_side(self):
+        cases = {
+            # SDL testcontroller's two active example packets.
+            "01 00 6e": (0, 110, 85, 32),
+            "06 0f 3f 80": (0, 192, 15, 128),
+            "02 34 4d ff": (1, 96, 1, 77),
+            "11 2a 05": (0, 128, 85, 42),
+            "12 10 40 05": (1, 48, 1, 64),
+            "21 04 00 00 00 00 00": (0, 32, 85, 52),
+            "22 22 00 39": (1, 96, 1, 128),
+            "23 02 01 0d 0a": (0, 192, 10, 32),
+            "25 0c 00 00": (1, 12, 1, 77),
+            "26 ff 03 24 49 92 24 00 00 17": (0, 120, 23, 32),
+            "27 02 02 07 7d 02": (0, 192, 125, 32),
+        }
+        self.assertEqual({command(block).type for block in cases}, ACTIVE_TYPES)
+        for side in (0, 1):
+            for block, expected in cases.items():
+                self.assertEqual(preset(command(block, side)), bytes(expected), block)
+            for block in ("05", "00", "06 00 3f 00", "21 00 00", "25 0e 00 07", "27 02 02 07 7d 00"):
+                self.assertIsNone(preset(command(block, side)), block)
 
     def test_progressive_and_discontinuous_zones(self):
         # Include zones 8/9 whose 3-bit levels live in the fourth strength byte.
@@ -184,17 +206,20 @@ class TriggerWaveformTests(unittest.TestCase):
             cmd = ds5.TriggerEffect("left", kind, b"")
             self.assertEqual(TriggerWaveforms().render({0: cmd}, (255, 255), 0), ((), 0))
 
-    def test_quantized_arbitration_shared_stronger_right_tie_and_noise_floor(self):
+    def test_shared_mix_is_symmetric_bounded_and_preserves_noise_floor(self):
         def render(left_cmd, right_cmd):
             effects = {0: command(left_cmd), 1: command(right_cmd, 1)}
             return TriggerWaveforms().render(effects, (220, 220), 0)
         full = "06 7d 3f 00"
-        self.assertEqual(render(full, full)[1], 2)
-        self.assertEqual(render(full, "06 fa 0f 00")[1], 0)
-        self.assertEqual(render("06 fa 0f 00", full)[1], 1)
-        block, side = render(full, "06 fa 3f 00")
-        self.assertEqual(side, 1)
-        self.assertTone(block, 250, 1)
+        single, _ = render(full, "05")
+        self.assertEqual(render(full, full), (single, 2))
+        for other in ("06 fa 0f 00", "06 fa 3f 00"):
+            block, side = render(full, other)
+            self.assertEqual((block, side), render(other, full))
+            self.assertEqual(side, 2)
+            self.assertNotEqual(block, single)
+            self.assertNotEqual(block, render(other, "05")[0])
+            self.assertLessEqual(max(map(abs, block)), 1)
         # A 10 Hz wave at the boosted minimum level peaks one unit from neutral.
         level = 1 / 63 + .4 * (1 / 63) * (62 / 63)
         weak = tuple(level * math.sin(math.tau * 10 * i / 1000) for i in range(8))

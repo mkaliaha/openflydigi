@@ -217,6 +217,9 @@ def main():
                          "--hide-physical" not in argv and
                          dsmode.relay_argv(device=selected, hide_physical=True)[1:4] ==
                          ["--device", selected, "--hide-physical"]))
+    results.append(check("Apex 6 can force shared Fusion triggers",
+                         "--fusion-triggers" not in dsmode.relay_argv(device=selected, native=True) and
+                         "--fusion-triggers" in dsmode.relay_argv(device=selected, native=True, fusion_triggers=True)))
     full = dsmode.start_argv()
     results.append(check("the app escalates rather than assuming root",
                          "pkexec" in full, str(full)))

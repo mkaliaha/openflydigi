@@ -143,6 +143,34 @@ def _decode(kind, p):
     return None
 
 
+def preset(command):
+    """Approximate a DualSense envelope with one GPA6 mode 4 scene."""
+    if command is None:
+        return None
+    effect = _decode(command.type, command.params)
+    # A scene has one threshold and one level. Keep the threshold above
+    # the firmware's ten-count release hysteresis, even for full-range cues.
+    if isinstance(effect, _Break):
+        strength = round(96 * effect.level)
+        return bytes((1, strength, 1, max(32, effect.end))) if strength else None
+    if isinstance(effect, _Tone):
+        if not any(effect.levels):
+            return None
+        first = next(i for i, level in enumerate(effect.levels) if level)
+        start = max(effect.start, _zone_start(first))
+        scale = 192 if command.type in (0x06, 0x26) else 255
+        strength = round(scale * max(effect.levels))
+    elif isinstance(effect, (_Gallop, _Machine)):
+        start = _zone_start(effect.start)
+        strength = 192 if isinstance(effect, _Gallop) else round(
+            192 * (max(effect.first, effect.peak) if effect.period else effect.first) / 7)
+    else:
+        return None
+    if strength and effect.frequency:
+        return bytes((0, strength, effect.frequency, max(32, start)))
+    return None
+
+
 def _tone(level, frequency, elapsed):
     if not level or not frequency:
         return ()
@@ -248,7 +276,10 @@ class TriggerWaveforms:
             return (), 0
         if encoded[0] == encoded[1]:
             return samples[0], 2
-        # The native racing renderer picks the higher quantized peak; right
-        # wins equal peaks when the two blocks differ.
-        selector = 1 if peaks[1] >= peaks[0] else 0
-        return samples[selector], selector
+        if min(peaks) <= 1:
+            side = int(peaks[1] > peaks[0])
+            return samples[side], side
+        # Both held triggers reproduce the same column. Sum opposing
+        # samples and use the remaining headroom for same-sign samples.
+        return tuple(a + b - math.copysign(a * b, a) if a * b > 0 else a + b
+                     for a, b in zip(*samples)), 2
