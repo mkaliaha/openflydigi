@@ -65,7 +65,18 @@ class AutoTests(unittest.TestCase):
         objects = [node("running", "Stream/Output/Audio"), node("idle", "Stream/Output/Audio"),
                    node("running", "Stream/Input/Audio"), client]
         with patch.object(subprocess, "check_output", return_value=json.dumps(objects)):
-            self.assertEqual(auto.matching_streams({13: (GAME, 1)}, auto.playback_nodes()), {"42": ["62"]})
+            self.assertEqual(auto.matching_streams({13: (GAME, 1)}, desktop.playback_nodes()), {"42": ["62"]})
+
+    def test_desktop_game_excludes_other_apps_and_keeps_proton_streams(self):
+        nodes = [{"object.serial": 1, "application.name": "Firefox", "application.process.id": 12},
+                 {"object.serial": 2, "application.process.binary": r"C:\Games\OnimushaWotS.exe"},
+                 {"object.serial": 3, "application.name": "wine", "application.process.id": 13}]
+        with patch.object(desktop, "RENDERER", Path(sys.executable)), \
+                patch.object(desktop, "playback_nodes", return_value=nodes), \
+                patch.object(desktop, "candidate_names", side_effect=lambda pid: {
+                    "12": {"firefox"}, "13": {"onimushawots", "onimushawots.exe"}}[pid]):
+            self.assertEqual([r["serial"] for r in desktop.streams("OnimushaWotS")], ["2", "3"])
+            self.assertEqual(desktop.streams("Another.exe"), [])
 
     def test_pid_and_proton_executable_matching(self):
         nodes = [{"object.serial": 1, "application.process.id": "123"},
@@ -93,6 +104,8 @@ class AutoTests(unittest.TestCase):
             self.assertEqual(engine.players[PAD][:2], ("42", "2"))
             self.assertIn(PAD, launch.call_args.args[0])
             self.assertIn("--watch", launch.call_args.args[0])
+            argv = launch.call_args.args[0]
+            self.assertEqual(argv[argv.index("--diagnostics") + 1], "Auto")
             audible.side_effect = lambda _: False
             engine.tick()
             first.terminate.assert_not_called()

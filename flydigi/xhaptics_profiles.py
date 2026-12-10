@@ -81,7 +81,7 @@ def resolve(name):
     local = presets.directory() / "game_profiles" / (name + ".json")
     if local.is_file():
         return local, []
-    packages = catalog.catalog()
+    packages = catalog.catalog(include_telemetry=True)
     if not packages:
         raise ValueError("run tools/fetch-configs --xhaptics-list or add a custom game with tools/xhaptics-profiles add")
     package = catalog.select(packages, name)

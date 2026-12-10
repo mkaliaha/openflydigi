@@ -3,8 +3,6 @@
 
 """Opt-in Apex 6 playback. Keep each launcher pinned to one UUID and stream."""
 from concurrent.futures import ThreadPoolExecutor
-import json
-import os
 import subprocess
 import time
 
@@ -17,23 +15,6 @@ def log(message):
     print(f"[apex6] {message}", flush=True)
 
 
-def playback_nodes():
-    data = subprocess.check_output(["pw-dump"], timeout=3)
-    objects = json.loads(data)
-    # Native PipeWire often stores the process ID on the client alone.
-    clients = {str(o["id"]): (o.get("info") or {}).get("props", {}) for o in objects
-               if o.get("type") == "PipeWire:Interface:Client"}
-    for node in objects:
-        if node.get("type") != "PipeWire:Interface:Node":
-            continue
-        info = node.get("info") or {}
-        props = info.get("props", {})
-        if props.get("media.class") != "Stream/Output/Audio" or info.get("state") != "running":
-            continue
-        if str(props.get("object.serial", "")).isdecimal():
-            yield {**clients.get(str(props.get("client.id")), {}), **props}
-
-
 def matching_streams(matches, nodes):
     """Prefer a process ID. Wine/Pulse can also publish the Windows executable."""
     result = {}
@@ -44,9 +25,8 @@ def matching_streams(matches, nodes):
         if match and match[1]:
             key = match[0]["key"]
         else:
-            names = {os.path.basename(str(props.get(k, "")).replace("\\", "/")).lower().removesuffix(".exe")
-                     for k in ("application.process.binary", "application.name", "node.name")}
-            keys = [k for k, g in running.items() if g["process"].lower().removesuffix(".exe") in names]
+            names = desktop.stream_names(props)
+            keys = [k for k, g in running.items() if desktop.executable(g["process"]) in names]
             if len(keys) != 1:
                 continue
             key = keys[0]
@@ -111,7 +91,7 @@ class Engine:
             self.index = index
             self.scanner = Scanner(index)
         matches = self.scanner.refresh()
-        return matching_streams(matches, playback_nodes()) if matches else {}
+        return matching_streams(matches, desktop.playback_nodes()) if matches else {}
 
     def tick(self):
         enabled = desktop.automatic()
@@ -158,7 +138,7 @@ class Engine:
                     self.stop(selector)
                 # The CLI resolves this full UUID again and gates each motor
                 # pair on live capabilities before enabling output.
-                argv = desktop.command(selector, key, serial, True, True)
+                argv = desktop.command(selector, key, serial, True, True, automatic=True)
                 log(f"Starting {key} on {selector}, stream {serial}")
                 self.players[selector] = key, serial, subprocess.Popen(argv)
                 break

@@ -211,6 +211,11 @@ func processHops(grip *liveGrip, q <-chan audioHop, dst io.Writer, preview *pres
 	var next uint64
 	var phase int
 	var last time.Time
+	var meter *meters
+	if os.Getenv("OPENFLYDIGI_XHAPTICS_STATS") == "1" {
+		meter = newMeters(os.Stderr)
+		defer meter.close()
+	}
 	for h := range q {
 		start := time.Now()
 		s.maxQueue = max(s.maxQueue, start.Sub(h.received))
@@ -254,11 +259,13 @@ func processHops(grip *liveGrip, q <-chan audioHop, dst io.Writer, preview *pres
 		phase = (phase + 1) % 3
 		next, last = h.seq+1, h.received
 		input := decodePCM(h.raw[:], true)
+		var peak float64
 		for side := range input {
 			for _, v := range input[side] {
-				s.inputPeak = max(s.inputPeak, math.Abs(v))
+				peak = max(peak, math.Abs(v))
 			}
 		}
+		s.inputPeak = max(s.inputPeak, peak)
 		gains := xhaptics.VoiceGains{Grip: 1, Trigger: 1}
 		if grip.voice != nil {
 			var err error
@@ -289,6 +296,9 @@ func processHops(grip *liveGrip, q <-chan audioHop, dst io.Writer, preview *pres
 			return s, fmt.Errorf("trigger and grip clocks disagree or missing routing profile")
 		}
 		routed := shape(&limiter, preview, block.Valid, frames, s.ticks, &trigger)
+		if meter != nil {
+			meter.update(start, peak, routed[:block.Count], grip.voice != nil)
+		}
 		elapsed := time.Since(start)
 		s.dsp += elapsed
 		s.maxDSP = max(s.maxDSP, elapsed)

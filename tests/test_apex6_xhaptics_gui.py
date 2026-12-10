@@ -3,7 +3,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 """Exercise the real shell with temporary DSP files and a harmless child process."""
+import json
 from pathlib import Path
+from threading import Event
 import sys
 import time
 import unittest
@@ -93,6 +95,81 @@ class PageTests(ProfileFixture):
         self.assertFalse(self.control("xhPlay").property("enabled"))
         self.assertFalse(shell.WARNINGS)
 
+    def test_game_streams_refresh_and_ignore_late_global_results(self):
+        ready, release = Event(), Event()
+        firefox = dict(serial="12", label="Firefox")
+        game = dict(serial="45", label="Game")
+        rows = []
+
+        def scan(process):
+            if process is None:
+                ready.set()
+                release.wait(3)
+                return [firefox]
+            self.assertEqual(process, "Example.exe")
+            return list(rows)
+
+        with patch.object(desktop, "streams", side_effect=scan):
+            self.model.pollStreams()
+            self.assertTrue(ready.wait(1))
+            self.change("add", "Example", "Example.exe")
+            release.set()
+            self.until(lambda: not self.model._scanning)
+            picker = self.control("xhStream")
+            self.assertEqual(picker.property("count"), 0)
+            self.assertFalse(self.control("xhPlay").property("enabled"))
+            rows.append(game)
+            self.until(lambda: picker.property("currentText") == "Game")
+            self.assertEqual(self.model.sources["serial"], "45")
+            rows.insert(0, dict(serial="46", label="Other game stream"))
+            self.model.pollStreams()
+            self.until(lambda: picker.property("count") == 2)
+            self.assertEqual(picker.property("currentText"), "Game")
+            self.change("select", "default")
+            self.until(lambda: picker.property("currentText") == "Firefox")
+            self.assertFalse(shell.WARNINGS)
+
+    def test_downloads_reload_catalog_and_protect_telemetry_only_entries(self):
+        root = self.base.parents[1]
+        tool = root / "tools/fetch-configs"
+        tool.parent.mkdir()
+        digest = "a" * 64
+        package = dict(revision="1", sha256=digest,
+                       downloadUrl=f"https://api-web.cdn.flydigi.com/realtime-audio/42/{digest}/game.zip")
+        catalog = dict(status=0, data=[
+            dict(gid=42, enGameName="Sample", processGameName="Sample",
+                 profilePackagesV1={"realtime-audio": package}),
+            dict(gid=3230, enGameName="ForzaHorizon6", processGameName="ForzaHorizon6", isRacingTelemetry=1)])
+        tool.write_text("import sys, pathlib\n"
+                        "if sys.argv[1:] == ['--xhaptics-list']:\n"
+                        f"    pathlib.Path({str(root / 'catalog.json')!r}).write_text({json.dumps(catalog)!r})\n"
+                        "elif sys.argv[1:] == ['--xhaptics']:\n"
+                        "    sys.exit('Offline')\n"
+                        "else: assert sys.argv[1:] == ['--xhaptics-game', '42']\n")
+        with patch.object(desktop, "ROOT", root):
+            dialog = self.control("xhDownloads")
+            dialog.open()
+            self.until(lambda: dialog.property("visible"))
+            dialog.findChild(shell.QObject, "xhUpdateList").click()
+            self.until(lambda: not self.model.editor["busy"])
+            self.assertEqual(self.model.editor["catalogCount"], 2)
+            self.assertIn("2 games", self.model.editor["notice"])
+            self.change("select", "3230")
+            self.assertTrue(self.model.editor["telemetry"])
+            self.assertFalse(dialog.findChild(shell.QObject, "xhGetGame").property("enabled"))
+            self.assertEqual(profiles.Profile("3230").path.name, "3230.json")
+            self.model.download("game")
+            self.assertFalse(self.model.editor["busy"])
+            self.change("select", "42")
+            self.model.download("game")
+            self.until(lambda: not self.model.editor["busy"])
+            self.assertIn("shared defaults", self.model.editor["notice"])
+            self.model.download("presets")
+            self.until(lambda: not self.model.editor["busy"])
+            self.assertEqual(self.model.editor["error"], "Offline")
+            self.assertEqual(self.model.editor["game"], "42")
+            self.assertFalse(shell.WARNINGS)
+
     def test_slider_drag_and_reset(self):
         field = "trigger.mix.trigger.gain"
         self.control("xhTabs").setProperty("currentIndex", 2)
@@ -111,6 +188,7 @@ class PageTests(ProfileFixture):
         self.assertEqual(slider.property("value"), .3)
 
     def test_routing_lifetime_and_switch(self):
+        self.assertTrue(self.control("xhConfigurationNotice").property("visible"))
         self.assertTrue(self.control("xhGrips").property("visible"))
         self.pad.features &= ~(1 << gpa6.FEATURES.index("haptic_grip"))
         self.app.devices.refresh()
@@ -125,9 +203,32 @@ class PageTests(ProfileFixture):
             self.open_page()
             self.assertEqual(self.control("xhStream").property("currentIndex"), 1)
             self.assertEqual(self.control("xhPlay").property("text"), "Stop")
+            self.until(lambda: any(label.property("visible") for label in
+                                   self.window.findChildren(shell.QObject, "xhConfigurationNotice")))
             self.app.devices.select(1)
             self.until(lambda: not self.model.running and self.app.padReady)
             self.assertNotIn("xHaptics", self.window.property("drawerSections").toVariant())
+            self.assertFalse(shell.WARNINGS)
+
+    def test_diagnostics_follow_controller_and_retain_summary(self):
+        from flydigi import xhaptics_diagnostics as diag
+        key = self.app.devices.pad
+        argv = desktop.command(key, "default", "34", True, True)
+        self.assertEqual(argv[argv.index("--diagnostics") + 1], "Manual")
+        with patch.object(diag, "directory", return_value=self.base.parent / "state"):
+            with diag.record(key, "Auto", "Example", "34") as log:
+                log.data.update(packets=123, input=.75, gripPeak=.2, triggers=False, grips=True, voice=False)
+                log.publish()
+                self.control("xhTabs").setProperty("currentIndex", 5)
+                self.until(lambda: "Running" in self.control("xhSession").property("text"))
+                self.assertIn("Packets 123", self.control("xhCounters").property("text"))
+                log.event("Fusion packets=123")
+            self.until(lambda: "Stopped" in self.control("xhSession").property("text"))
+            self.assertIn("Fusion packets=123", self.control("xhLog").property("text"))
+            self.control("xhCopyLog").click()
+            self.assertEqual(QT.clipboard().text(), self.model.diagnostics["log"])
+            self.model.target("uid:" + "ab" * 16, {}, False)
+            self.assertEqual(self.model.diagnostics, {})
             self.assertFalse(shell.WARNINGS)
 
     def test_worker_failure_and_shutdown(self):

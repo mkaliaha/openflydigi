@@ -28,10 +28,23 @@ Kirigami.ScrollablePage {
     readonly property bool automatic: !!editor.auto && (editor.auto[App.devices.pad] || []).includes(editor.game)
 
     Component.onCompleted: engine.refresh()
+    Timer {
+        interval: 2000
+        repeat: true
+        running: page.visible && page.Window.window?.visible === true && !page.engine.running && !streams.popup.visible
+        onTriggered: page.engine.pollStreams()
+    }
     onGripsChanged: if (!grips && tabs.currentIndex === 1) tabs.currentIndex = 0
     onTriggersChanged: if (!triggers && tabs.currentIndex === 2) tabs.currentIndex = 0
 
     actions: [
+        Kirigami.Action {
+            objectName: "xhDownloadsAction"
+            icon.name: "download"
+            text: page.editor.fetching ? "Downloading…" : "Downloads"
+            enabled: !page.locked && !page.owner.path
+            onTriggered: downloads.open()
+        },
         Kirigami.Action {
             icon.name: "view-refresh"
             text: "Refresh"
@@ -72,10 +85,15 @@ Kirigami.ScrollablePage {
                     id: streams
                     objectName: "xhStream"
                     model: page.sources.rows
-                    currentIndex: count ? Math.max(0, model.findIndex(s => s.serial === page.engine.output.serial)) : -1
+                    currentIndex: model.findIndex(s => s.serial === page.sources.serial)
+                    onActivated: index => page.engine.selectStream(model[index].serial)
                     textRole: "label"
-                    enabled: !page.engine.running && !page.sources.busy
-                    displayText: page.sources.busy ? "Looking for audio…" : count ? currentText : "No playback streams"
+                    enabled: count > 0 && !page.engine.running && !page.sources.busy
+                    displayText: page.sources.busy ? "Looking for audio…"
+                        : currentIndex >= 0 ? currentText
+                        : count ? "Select a playback stream"
+                        : page.global ? "No playback streams"
+                        : "Waiting for audio from " + (page.editor.process || page.editor.game) + "…"
                 }
                 Controls.Button {
                     objectName: "xhPlay"
@@ -92,6 +110,57 @@ Kirigami.ScrollablePage {
                     }
                 }
             }
+            Controls.Label {
+                objectName: "xhConfigurationNotice"
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: "Controller settings are unavailable while xHaptics runs. You can still adjust the mix."
+            }
+        }
+    }
+
+    Kirigami.Dialog {
+        id: downloads
+        objectName: "xhDownloads"
+        title: "xHaptics downloads"
+        standardButtons: Kirigami.Dialog.Close
+        preferredWidth: Kirigami.Units.gridUnit * 26
+
+        function fetch(kind: string) {
+            downloads.close()
+            page.engine.download(kind)
+        }
+
+        ColumnLayout {
+            enabled: !page.locked && !page.owner.path
+            FormCard.FormButtonDelegate {
+                objectName: "xhUpdateList"
+                Layout.fillWidth: true
+                icon.name: "view-refresh"
+                text: "Update game list"
+                description: "Get the latest game names and executables from Flydigi."
+                onClicked: downloads.fetch("catalog")
+            }
+            FormCard.FormButtonDelegate {
+                objectName: "xhGetPresets"
+                Layout.fillWidth: true
+                icon.name: "download"
+                text: "Download shared presets (61 MB)"
+                description: "Verify and extract the default mix and audio presets. Your edits and saved mixes stay intact."
+                onClicked: downloads.fetch("presets")
+            }
+            FormCard.FormButtonDelegate {
+                objectName: "xhGetGame"
+                Layout.fillWidth: true
+                icon.name: "applications-games"
+                enabled: !!page.editor.audioPackage && !!page.editor.values
+                text: "Check for game tuning"
+                description: page.editor.telemetry ? "This game has a Windows UDP preset only."
+                    : !page.editor.audioPackage ? "Select a catalog game with an audio package first."
+                    : !page.editor.values ? "Download shared presets first."
+                    : "Download and verify the audio mix for " + games.currentText + "."
+                onClicked: downloads.fetch("game")
+            }
         }
     }
 
@@ -102,7 +171,7 @@ Kirigami.ScrollablePage {
         onAccepted: page.engine.change("add", gameName.text.trim(), executable.text.trim())
         ColumnLayout {
             Controls.TextField { id: gameName; placeholderText: "Game name"; Layout.fillWidth: true }
-            Controls.TextField { id: executable; placeholderText: "Executable for Auto (optional)"; Layout.fillWidth: true }
+            Controls.TextField { id: executable; placeholderText: "Executable for stream matching and Auto"; Layout.fillWidth: true }
         }
     }
 
@@ -234,6 +303,20 @@ Kirigami.ScrollablePage {
 
     ColumnLayout {
         spacing: Kirigami.Units.largeSpacing
+        Controls.ProgressBar {
+            Layout.fillWidth: true
+            visible: !!page.editor.fetching
+            indeterminate: visible
+        }
+        Controls.Label {
+            Layout.fillWidth: true
+            visible: !!text
+            wrapMode: Text.Wrap
+            text: page.editor.fetching === "catalog" ? "Updating the Flydigi game list…"
+                : page.editor.fetching === "presets" ? "Downloading and verifying shared presets…"
+                : page.editor.fetching === "game" ? "Checking game tuning…"
+                : page.editor.notice || ""
+        }
         Kirigami.InlineMessage {
             Layout.fillWidth: true
             visible: !!text
@@ -254,10 +337,13 @@ Kirigami.ScrollablePage {
             Controls.CheckBox { id: playTriggers; objectName: "xhTriggers"; visible: page.triggers; checked: page.engine.output.triggers !== false; text: "Triggers" }
         }
         Controls.Label {
-            visible: !page.editor.titles || !page.editor.titles.some(t => /^\d+$/.test(t.key))
-            text: "For catalog games, run tools/fetch-configs --xhaptics-list."
             Layout.fillWidth: true
+            visible: !!text
             wrapMode: Text.Wrap
+            text: page.editor.telemetry
+                ? "Flydigi’s Windows preset uses UDP racing telemetry. This mix uses audio and rumble. Apex 6 UDP playback is not supported yet."
+                : !page.editor.catalogCount ? "Open Downloads → Update game list to add catalog games."
+                : ""
         }
         FormCard.FormCard {
             visible: !page.global
@@ -288,6 +374,7 @@ Kirigami.ScrollablePage {
             Controls.TabButton { text: "Triggers"; enabled: page.triggers }
             Controls.TabButton { text: "Routing" }
             Controls.TabButton { text: "Saved mixes" }
+            Controls.TabButton { text: "Diagnostics" }
         }
         ColumnLayout {
             visible: tabs.currentIndex === 0
@@ -348,6 +435,10 @@ Kirigami.ScrollablePage {
                 enabled: (page.editor.overrides || []).length > 0
                 onClicked: page.engine.change("reset", "", null)
             }
+        }
+        XHapticsDiagnostics {
+            Layout.fillWidth: true
+            visible: tabs.currentIndex === 5
         }
     }
 }

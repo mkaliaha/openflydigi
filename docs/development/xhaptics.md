@@ -606,21 +606,47 @@ The Apex 5 Games page keeps its own IDs, preferences and routes.
 
 ### Manual playback
 
-1. [Build the renderer](#build-the-renderer) and [fetch the presets](#fetch-renderer-presets).
-   Start audio in the game and use **Refresh** to list PipeWire playback streams.
-2. Select **Global defaults**, a [catalog game](game-detection.md#apex-6-xhaptics-catalog)
-   or **Add game**. A custom game needs no catalog. Supply its executable
-   name, including the extension for a Windows game, to use Auto.
-3. Select the stream by application and serial, choose the available outputs
-   and press **Start**. Stop before changing the game, stream or outputs.
+1. [Build the renderer](#build-the-renderer). In **xHaptics → Downloads**,
+   choose **Download shared presets** (61 MB) and **Update game list**.
+   For a selected audio game, **Check for game tuning** verifies its package
+   and installs any differences from the shared mix. User edits stay separate.
+2. **Global defaults** lists all playback streams. Selecting a game limits
+   the list to its executable, including Proton processes. The open page
+   checks every two seconds while stopped. Start audio in the game and
+   the first matching stream appears automatically. Choose a different
+   matching stream if needed. **Refresh** also reloads local settings.
+3. **Add game** works without a catalog. Supply the executable name for
+   stream matching and Auto. Without one the page tries the custom name
+   for manual matching. Forza Horizon 4, 5 and 6 share the list and use
+   the default audio mix. Their Windows UDP presets need a separate engine.
+4. Choose the available outputs and press **Start**. Stop before changing
+   the game, stream or outputs.
    [The app model](../../gui/models/xhaptics.py) owns the launcher across page
    navigation. Changing devices or quitting stops manual playback. The launcher
    and DualSense share an exclusive per-controller session lock.
-4. Tune **Audio**, **Grips**, **Triggers** and **Routing** while playing.
+5. Tune **Audio**, **Grips**, **Triggers** and **Routing** while playing.
    [Watch mode](#reload-settings-during-playback) applies valid edits at packet
    boundaries. The page shows inherited settings and individual reset controls.
    **Saved mixes** stores named snapshots of the effective settings. Restoring
    or resetting a mix leaves Auto unchanged. See [profile storage](#save-and-restore-settings).
+
+### Diagnostics
+
+**Diagnostics** follows the selected controller across manual and Auto sessions.
+The tab refreshes once a second. Audio shows the peak across both input channels.
+Each enabled motor pair shows its largest routed sample before transport. These
+levels describe the signal sent to the output queue, not physical measurements.
+The speech filter indicator follows the running renderer. Packet counts include
+successful writes, with idle intervals, discarded 1 ms ticks, underrun events and
+resyncs counted separately.
+
+**Copy log** copies up to 100 recent events from the current or last session.
+**Open log folder** opens `$XDG_STATE_HOME/openflydigi/xhaptics/` (default
+`~/.local/state/openflydigi/xhaptics/`). Each controller UUID has a latest JSON
+snapshot and a 1 MiB text log with three rotated backups. Logs include the game,
+stream, controller, profile reloads, errors and final counters. No audio is saved.
+Recording starts when the launcher claims the controller. Direct CLI playback
+can opt in with `fusion-play --diagnostics Manual`.
 
 ### Automatic playback
 
@@ -638,8 +664,9 @@ Run `python3 tests/test_apex6_xhaptics_gui.py` for the offscreen editor and
 launcher lifecycle, `python3 tests/test_auto_apex6.py` for simulated detection
 and ownership, and the [Qt suites](../../gui/README.md#tests) on the desktop.
 A private PipeWire graph with two synthetic players selected the audible
-stream and stopped a dummy launcher when that stream closed. The new desktop
-and automatic paths still need a physical pad and a game. See the
+stream and stopped a dummy launcher when that stream closed. Manual startup
+with Onimusha on the Apex 6 Pro produced feedback in both grips and triggers.
+Automatic playback and reconnect still need a physical test. See the
 [profile replay results](../research/xhaptics.md#profile-and-live-reload-checks)
 for earlier renderer evidence.
 

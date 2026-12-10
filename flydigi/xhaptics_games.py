@@ -20,10 +20,18 @@ MAX_PACKAGE = 1024 * 1024
 
 
 @dataclass(frozen=True)
-class Package:
+class Game:
     gid: str
     name: str
     process: str
+
+    @property
+    def path(self):
+        return presets.game_profile("default")
+
+
+@dataclass(frozen=True)
+class Package(Game):
     revision: str
     digest: str
     url: str
@@ -45,7 +53,7 @@ def _download(url, limit):
     return data
 
 
-def _catalog(raw):
+def _catalog(raw, *, include_telemetry=False):
     payload = json.loads(raw)
     if not isinstance(payload, dict) or payload.get("status") != 0 or not isinstance(payload.get("data"), list):
         raise ValueError("invalid xHaptics catalog response")
@@ -79,15 +87,28 @@ def _catalog(raw):
         packages[gid] = Package(gid, name, process, rev, digest, url)
     if not packages:
         raise ValueError("no single-config realtime-audio packages in the catalog")
+    if include_telemetry:
+        # Windows also lists racing titles with a separate UDP engine. They
+        # can use the shared audio mix, but have no audio package to install.
+        for entry in payload["data"]:
+            gid = str(entry.get("gid"))
+            if entry.get("isRacingTelemetry") != 1 or gid in packages:
+                continue
+            name = entry.get("enGameName") or entry.get("gameName") or gid
+            process = entry.get("processGameName") or ""
+            if (re.fullmatch(r"[1-9][0-9]{0,15}", gid) and isinstance(name, str)
+                    and isinstance(process, str)):
+                name = re.sub(r"^ForzaHorizon *(\d+)$", r"Forza Horizon \1", name)
+                packages[gid] = Game(gid, name, process)
     return list(packages.values())
 
 
-def catalog(refresh=False):
+def catalog(refresh=False, *, include_telemetry=False):
     path = presets.directory() / "catalog.json"
     if not refresh:
-        return _catalog(path.read_bytes()) if path.is_file() else []
+        return _catalog(path.read_bytes(), include_telemetry=include_telemetry) if path.is_file() else []
     raw = _download(CATALOG, 4 * MAX_PACKAGE)
-    packages = _catalog(raw)
+    packages = _catalog(raw, include_telemetry=include_telemetry)
     games.write_download(path, raw)
     return packages
 

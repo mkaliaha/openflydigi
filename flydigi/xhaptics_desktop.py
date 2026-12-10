@@ -9,18 +9,20 @@ from pathlib import Path
 import subprocess
 import sys
 
+from .auto_apex5 import candidate_names
 from . import ds5_session, games, xhaptics_games, xhaptics_profiles as profiles
 
 ROOT = Path(__file__).resolve().parents[1]
 RENDERER = ROOT / "bin/xhaptics-render"
 
 
-def command(selector, game, serial, grips, triggers):
+def command(selector, game, serial, grips, triggers, *, automatic=False):
     if not ds5_session.full_selector(selector) or not (grips or triggers):
         raise ValueError("Select an Apex 6 with a supported output")
     return [sys.executable, str(ROOT / "tools/flydigi-apex6"), "--device", selector,
             "--experimental", "fusion-play", "--profile=" + game, "--stream", str(serial),
-            "--watch"] + ([] if grips else ["--no-grips"]) + ([] if triggers else ["--no-triggers"])
+            "--diagnostics", "Auto" if automatic else "Manual", "--watch",
+            *([] if grips else ["--no-grips"]), *([] if triggers else ["--no-triggers"])]
 
 
 def voice_status():
@@ -34,9 +36,53 @@ def voice_status():
     return "Speech filtering unavailable. " + result.stderr.strip().split("\n")[0]
 
 
-def streams():
+def playback_nodes(*, running_only=True):
+    data = subprocess.check_output(["pw-dump"], timeout=3)
+    objects = json.loads(data)
+    # Native PipeWire often stores the process ID on the client alone.
+    clients = {str(o["id"]): (o.get("info") or {}).get("props", {}) for o in objects
+               if o.get("type") == "PipeWire:Interface:Client"}
+    for node in objects:
+        if node.get("type") != "PipeWire:Interface:Node":
+            continue
+        info = node.get("info") or {}
+        props = info.get("props", {})
+        if props.get("media.class") != "Stream/Output/Audio" or (running_only and info.get("state") != "running"):
+            continue
+        if str(props.get("object.serial", "")).isdecimal():
+            yield {**clients.get(str(props.get("client.id")), {}), **props}
+
+
+def executable(name):
+    return os.path.basename(name.replace("\\", "/")).lower().removesuffix(".exe")
+
+
+def stream_names(props):
+    return {executable(str(props.get(k, ""))) for k in
+            ("application.process.binary", "application.name", "node.name")}
+
+
+def _game_streams(process):
+    wanted = executable(process)
+    rows = []
+    for props in playback_nodes(running_only=False):
+        # A Proton node can identify Wine as its binary. Check the owning
+        # client's command line as well, without scanning unrelated processes.
+        if wanted not in stream_names(props):
+            pid = str(props.get("application.process.id", ""))
+            if not pid.isdecimal() or wanted not in candidate_names(pid):
+                continue
+        serial = str(props["object.serial"])
+        labels = dict.fromkeys(str(props.get(k) or "") for k in ("application.name", "node.name", "media.name"))
+        rows.append(dict(serial=serial, label=" · ".join([*filter(None, labels), "#" + serial])))
+    return rows
+
+
+def streams(process=None):
     if not os.access(RENDERER, os.X_OK):
         raise ValueError("Missing renderer. Run make -C xhaptics")
+    if process is not None:
+        return _game_streams(process) if executable(process) else []
     result = subprocess.run([RENDERER, "-list"], capture_output=True, text=True, timeout=5)
     if result.returncode:
         raise ValueError(result.stderr.strip() or "Cannot list PipeWire playback streams")
@@ -54,7 +100,11 @@ def titles():
     inventory = profiles.inventory()
     custom = [dict(key=g["name"], label=g["name"] + " (custom)", process=g["process"] or "")
               for g in inventory["custom"]]
-    catalog = [dict(key=p.gid, label=p.name, process=p.process) for p in xhaptics_games.catalog()]
+    catalog = []
+    for game in xhaptics_games.catalog(include_telemetry=True):
+        audio = isinstance(game, xhaptics_games.Package)
+        catalog.append(dict(key=game.gid, label=game.name if audio else game.name + " (audio only)",
+                            process=game.process, audioPackage=audio, telemetry=not audio))
     return custom + sorted(catalog, key=lambda g: g["label"].casefold()), inventory["saved"]
 
 

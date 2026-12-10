@@ -440,6 +440,61 @@ class RumbleTests(unittest.TestCase):
         for frame in self.pad.frames:
             self.assertEqual(frame[5:29], bytes((128, gpa6.quantize(.5), gpa6.quantize(-.25))) * 8)
 
+    def test_fusion_diagnostics_capture_and_restore(self):
+        from flydigi import xhaptics_diagnostics as diag
+        tool = runpy.run_path(str(ROOT / "tools/flydigi-apex6"))
+        sample = dict(input=.75, gripPeak=.5, triggerPeak=0, voice=True)
+        code = ("import os,struct,sys\n"
+                "assert os.environ['OPENFLYDIGI_XHAPTICS_STATS'] == '1'\n"
+                "print('Capturing test', file=sys.stderr)\n"
+                f"print('XH_STATS {json.dumps(sample)}', file=sys.stderr)\n"
+                "os.write(1,struct.pack('<4sB24f', b'XH01', 12, *([0,.5,-.25]*8))*3)\n"
+                "print('Reloaded profile', file=sys.stderr)")
+        argv = ["flydigi-apex6", "--experimental", "fusion-play", "--diagnostics", "Auto",
+                "--no-triggers", sys.executable, "-c", code]
+        with tempfile.TemporaryDirectory() as state, patch.dict(os.environ, XDG_STATE_HOME=state), \
+                patch("sys.argv", argv), patch.dict(tool["main"].__globals__, open_selected=lambda _: self.pad), \
+                patch("sys.stderr", io.StringIO()) as stderr, patch.object(xhaptics, "controller_input") as source:
+            axes = source.return_value.__enter__.return_value
+            axes.fileno.return_value = self.pad.fd
+            axes.axis.return_value = 0
+            axes.pressed.return_value = False
+            axes.axes = {}
+            self.assertEqual(tool["main"](), 0)
+            self.assertIn("Capturing test", stderr.getvalue())
+            self.assertNotIn("XH_STATS", stderr.getvalue())
+            data = diag.latest("uid:" + self.pad.uid)
+            self.assertEqual((data["status"], data["mode"], data["packets"]), ("Stopped", "Auto", 3))
+            self.assertTrue(data["grips"])
+            self.assertFalse(data["triggers"])
+            for key, value in sample.items():
+                self.assertEqual(data[key], value)
+            self.assertIn("Reloaded profile", data["log"])
+            self.assertIn("Fusion packets=3", data["log"])
+            self.assertEqual(next(diag.directory().glob("*.log")).read_text().strip(), data["log"])
+            self.assertEqual(diag.latest("uid:" + "ab"*16), {})
+            self.assertEqual(diag.latest("../other"), {})
+
+    def test_diagnostics_rotation_failure_and_stale_status(self):
+        from flydigi import xhaptics_diagnostics as diag
+        key = "uid:" + self.pad.uid
+        with tempfile.TemporaryDirectory() as state, patch.dict(os.environ, XDG_STATE_HOME=state):
+            with self.assertRaisesRegex(ValueError, "bad output"), diag.record(key, "Manual", "test", "12") as log:
+                log.handler.maxBytes = 180
+                for i in range(10):
+                    log.event(f"Reload {i} " + "x" * 100)
+                log.publish()
+                self.assertEqual(diag.latest(key)["status"], "Running")
+                os.utime(log.path, (1, 1))
+                self.assertEqual(diag.latest(key)["status"], "Interrupted")
+                raise ValueError("bad output")
+            self.assertEqual(len(list(diag.directory().glob("*.log.*"))), 3)
+            self.assertEqual(diag.latest(key)["status"], "Failed")
+            self.assertIn("bad output", diag.latest(key)["log"])
+            with patch.object(diag, "directory", return_value=log.path / "bad"), patch("sys.stderr", io.StringIO()):
+                with diag.record(key, "Manual", "test", "12") as unavailable:
+                    self.assertIsNone(unavailable)
+
     def test_cli_fusion_defaults_and_overrides_by_capability(self):
         tool = runpy.run_path(str(ROOT / "tools/flydigi-apex6"))
         for sku, features, options, preset, grips in (

@@ -252,7 +252,7 @@ def pump(session, worker, axes=None):
         session.stop()
 
 
-def play(ctrl, uid, command, reader, *, experimental, trigger_profile, grips):
+def play(ctrl, uid, command, reader, *, experimental, trigger_profile, grips, diagnostics=None):
     triggers = trigger_profile is not None
     session = FusionSession(ctrl, experimental=experimental, expected_uid=uid,
                             stream_triggers=triggers, stream_grips=grips)
@@ -261,11 +261,19 @@ def play(ctrl, uid, command, reader, *, experimental, trigger_profile, grips):
     if triggers:
         command = [*command, "-trigger-profile", trigger_profile]
     command = [*command, "-controls-stdin" if grips else "-pressure-stdin"]
+    options = {}
+    if diagnostics:
+        options = dict(stderr=subprocess.PIPE, env=dict(os.environ, OPENFLYDIGI_XHAPTICS_STATS="1"))
     with controller_input(ctrl) as axes, \
             subprocess.Popen(command, pass_fds=(reader,), stdout=subprocess.PIPE,
-                             stdin=subprocess.PIPE) as worker:
+                             stdin=subprocess.PIPE, **options) as worker:
         try:
-            return pump(session, worker, axes)
+            if diagnostics:
+                diagnostics.start(session, worker.stderr)
+            result = pump(session, worker, axes)
+            if diagnostics:
+                diagnostics.result = result
+            return result
         except subprocess.TimeoutExpired as exc:
             raise OSError("renderer did not exit after closing stdout") from exc
         finally:
@@ -276,5 +284,8 @@ def play(ctrl, uid, command, reader, *, experimental, trigger_profile, grips):
                 except subprocess.TimeoutExpired:
                     worker.kill()
                     worker.wait()
-            print(f"Fusion packets={session.sent} idle={session.idle} dropped={session.dropped} "
-                  f"underruns={session.underruns} resyncs={session.resyncs}", file=sys.stderr)
+            summary = (f"Fusion packets={session.sent} idle={session.idle} dropped={session.dropped} "
+                       f"underruns={session.underruns} resyncs={session.resyncs}")
+            print(summary, file=sys.stderr)
+            if diagnostics:
+                diagnostics.finish(summary)
