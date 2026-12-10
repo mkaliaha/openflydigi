@@ -115,6 +115,12 @@ for layer limits, curve previews, selected-pad recording and scene conflicts.
 
 ### Apex 6 game-audio synthesis
 
+**Next up is the [xHaptics desktop page](docs/development/xhaptics.md#desktop-handoff).**
+The CLI supports optional voice filtering, per-game settings, custom games,
+named snapshots and live tuning. [Software replays](docs/research/xhaptics.md#profile-and-live-reload-checks)
+verified profile switching. Stream selection is manual. The Apex 6 automatic
+engine and installed-game discovery remain open.
+
 **Apex 6 Pro grip Fusion passed.** Two 60-second
 [Forza Horizon 6 runs](docs/research/xhaptics.md#forza-horizon-6-grip-playback)
 combined live game audio and rumble without drops, underruns or resyncs.

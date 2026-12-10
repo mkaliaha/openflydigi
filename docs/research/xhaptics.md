@@ -156,6 +156,27 @@ level. A separate [unit test](../../xhaptics/voice_test.go) checks that
 active rumble-driven Fusion survives even zero audio gains. These tests
 did not use physical motors or capture a game.
 
+### Profile and live reload checks
+
+On December 10, 2026, the unified default profile produced byte-identical
+output to the earlier explicit module invocation in six paced replays.
+The checks covered grips alone, triggers alone and both, each with and
+without simulated rumble. Each run produced 5,728 ticks. Routed output
+contained 716 complete packets. The comparison used the Linux renderer
+before and after profile loading was added.
+
+A separate replay rejected malformed JSON and applied five valid edits,
+including changing the voice preset and disabling and re-enabling filtering.
+Muting both audio gains produced zero output during the muted interval.
+The [persistent settings](../development/xhaptics.md#save-and-restore-settings)
+replay started without a global file, muted the global grip gain, overrode
+it for a custom game, saved a snapshot, reset the game, restored the snapshot
+and reset the global setting. The observed output followed each change.
+All 537 audio blocks and 179 voice windows completed without dropped blocks
+or missed voice deadlines. These replays used synthetic input and a substitute
+for PipeWire. Physical dialogue filtering and the feel of live profile
+transitions remain unverified.
+
 ### Fusion reference checks
 
 `--fusion` compares [Go Fusion](../../xhaptics/fusion.go) with the pinned

@@ -271,6 +271,10 @@ edits.
 
 ### Available pages
 
+The planned [xHaptics page](../docs/development/xhaptics.md#desktop-handoff)
+will manage host-side game audio. See the handoff for the backend APIs,
+manual playback flow and remaining daemon work.
+
 The Apex 6 sidebar includes Controller, Device, Buttons, Macros, Sticks,
 Gyro, Vibration, Triggers, Lighting and DualSense. Screen also requires
 `App.screen.nativePanel`.
