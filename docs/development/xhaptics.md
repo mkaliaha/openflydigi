@@ -387,7 +387,8 @@ ordinary rumble alone with live game audio and rumble together. Forza Data Out u
 - [x] Mix grip Fusion with audio and implement source handover using the default gains and timing.
 - [x] Verify [normal exit and Ctrl+C recovery](../research/xhaptics.md#apex-6-pro-fusion-playback) on the Pro.
 - [x] Verify [live grip Fusion in FH6](../research/xhaptics.md#forza-horizon-6-grip-playback) on the Pro in two 60-second runs.
-- [ ] Measure handover timing and onset delay with a repeatable audio and rumble sequence. Compare the same clip through both engines.
+- [x] Compare [grip handover timing and onset delay](../research/xhaptics.md#synthetic-grip-handover-timing) through both engines with the same synthetic audio and rumble sequence.
+- [x] Measure the delay from synthetic rumble reports to corresponding [waveform writes on the Pro](../research/xhaptics.md#apex-6-pro-waveform-writes).
 
 ### Trigger Fusion and voice filtering
 

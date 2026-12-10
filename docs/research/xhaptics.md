@@ -128,6 +128,59 @@ Across 3,625 stereo ticks, maximum absolute mixed sample error was
 Balanced HPSS. Trigger handover matched exactly. The Python check also
 compares the native envelope to a separate double-precision calculation.
 
+### Synthetic grip handover timing
+
+On December 10, 2026, the Go renderer ran a 3.2-second clip of repeating
+48 kHz stereo noise (Python random seed 123) with two 300 ms rumble bursts
+at left/right levels 90/65. The run used Responsive gain, Balanced HPSS,
+Texture High Fusion and the default grip mix. The pinned 5.0.2.12 Windows
+routines then processed the same post-gain PCM and rumble snapshots under
+emulation. Both mixers agreed on every mute boundary and every zero versus
+nonzero sample. Maximum absolute error before limiting was 0.000000358
+across 3,178 stereo ticks.
+
+| Event on the 1 kHz mixer clock | First burst (ms) | Second burst (ms) |
+|---|---:|---:|
+| First hop with nonzero rumble | 576 | 1877 |
+| Audio-only contribution muted | 586 | 1888 |
+| First nonzero Fusion sample | 596 | 1897 |
+| First hop with zero rumble after the burst | 885 | 2176 |
+| Fusion envelope inactive | 981 | 2272 |
+| Audio-only contribution resumed | 1051 | 2342 |
+
+The audio gate acts on whole hops at onset, so it closed 10 or 11 ms
+after the input changed. The first Fusion sample arrived at 20 ms in both
+cases. After each zero report the envelope took 96 ms to become inactive.
+The configured 70 ms hold then brought the total to 166 ms. These timings
+depend on the preset, levels and hop alignment. They exclude transport and
+physical motor response.
+
+#### Apex 6 Pro waveform writes
+
+The same clip ran through the receiver on Pro firmware 9.0.8.6 with
+simulated controls at rest. The operator felt both rumble bursts.
+The logged PCM, report snapshots, timer
+states, carriers and mixed grip samples matched the offline run byte for
+byte. The table measures elapsed time from injecting each synthetic report
+into the renderer's input pipe to completion of the host write containing
+the first corresponding nonneutral grip sample.
+
+| Transition | First burst | Second burst |
+|---|---:|---:|
+| Rumble starts to first Fusion write with signal | 78.8 ms | 82.8 ms |
+| Rumble stops to first write with audio restored | 234.8 ms | 222.9 ms |
+
+These intervals include input scheduling, buffering and eight-sample
+packet alignment. The second burst began with a neutral packet. Neither
+measurement establishes when the motors moved.
+
+With no simulated button or axis activity, the grips woke on Fusion and
+stayed enabled briefly after audio returned. The router skipped 276 idle
+packets and the sender wrote 121 grip packets. The 820 ms gap between
+bursts triggered the normal motor setup before the second burst. There
+were no drops, underruns, resyncs or DSP resets. Slot 0, profile blocks
+and global settings matched the backup after cleanup.
+
 ### Offline trigger Fusion
 
 The trigger presets select the mono HPSS mapper. The engine initializes it

@@ -143,6 +143,11 @@ produced light vibration in the grips and held triggers during quiet stretches.
 with RT held and simulated rumble active.
 A [15-minute synthetic Fusion run](docs/research/xhaptics.md#apex-6-pro-sustained-fusion-pacing)
 averaged 8.000 ms between host writes with no drops, underruns or resyncs.
+In a [synthetic grip handover comparison](docs/research/xhaptics.md#synthetic-grip-handover-timing),
+both mixers produced Fusion output after 20 ms and restored audio 166 ms
+after rumble went to zero.
+On the Pro, [host writes carrying the first Fusion samples](docs/research/xhaptics.md#apex-6-pro-waveform-writes)
+completed 79–83 ms after synthetic rumble started.
 The [xHaptics feature checklist](docs/development/xhaptics.md#xhaptics-feature-checklist)
 tracks the remaining work and hardware checks.
 
@@ -261,7 +266,7 @@ license metadata when the REUSE tool is available.
 |---|---|---|
 | P0 | Complete CLI v3.2 backup/restore | `flydigi-mapping backup` uses packed profile + macro-store data and remains compatible with legacy raw files |
 | P0 | Resolve selector gaps in Apex-specific tools | `flydigi-haptics` and `flydigi-run` find the first compatible Apex rather than failing when a Vader sorts first; probes either select explicitly or document their exact gate |
-| P1 | Extend experimental Apex 6 support | Complete the remaining configuration codecs, validate the ordinary Apex 6 on hardware and measure Fusion handover timing. |
+| P1 | Extend experimental Apex 6 support | Complete the remaining configuration codecs and validate the ordinary Apex 6 on hardware. |
 | P1 | Validate Vader 5 on hardware | Identity, permissions, profile/settings I/O, macros, factory restore, lighting, motion, rumble, and reconnect paths have recorded results |
 | P1 | Generalize and validate Vader DualSense mode | Real evdev discovery, model-specific ignore ID, udev access, input, gyro, rumble, and haptic audio pass end to end |
 | P1 | Add the Vader trigger-motor page | Editor matches the stored block and has hardware verification, including live-rumble interaction |
