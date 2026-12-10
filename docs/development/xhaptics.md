@@ -620,7 +620,8 @@ The Apex 5 Games page keeps its own IDs, preferences and routes.
    for manual matching. Forza Horizon 4, 5 and 6 share the list and use
    the default audio mix. Their Windows UDP presets need a separate engine.
 4. Choose the available outputs and press **Start**. Stop before changing
-   the game, stream or outputs.
+   the game, stream or outputs, or configuring the controller. Mix editing
+   stays available during playback.
    [The app model](../../gui/models/xhaptics.py) owns the launcher across page
    navigation. Changing devices or quitting stops manual playback. The launcher
    and DualSense share an exclusive per-controller session lock.
@@ -669,6 +670,30 @@ with Onimusha on the Apex 6 Pro produced feedback in both grips and triggers.
 Automatic playback and reconnect still need a physical test. See the
 [profile replay results](../research/xhaptics.md#profile-and-live-reload-checks)
 for earlier renderer evidence.
+
+### Physical Auto test
+
+Use an Apex 6 Pro and Onimusha for comparison with the manual test. Run on
+the host. Record the initial game detection and per-game Auto settings so
+they can be restored afterwards.
+
+1. Stop manual playback. Verify the [renderer build](#build-the-renderer) and
+   [reinstall the host helper](../guides/setup.md#host-helper) from the current
+   checkout. For a voice build, check the installed copy with
+   `~/.local/lib/openflydigi/current/bin/xhaptics-render -check-voice`.
+2. Enable **Auto on this controller** for Onimusha and **Setup → Game detection**.
+   Leave the login preference unchanged. Play unrelated audio before starting
+   the game and check that the controller remains available.
+3. Launch the game without pressing **Start**. Once game audio plays, check
+   **Diagnostics** for Auto, the correct controller and stream, advancing
+   counters and grip and trigger activity. Confirm feedback on the pad.
+4. Disconnect and reconnect the same pad while the game is audible. Check
+   that playback resumes on that UUID. Exit the game and verify that playback
+   stops, the final log remains visible and controller settings are available.
+5. Check manual playback and DualSense separately. Start each before the game
+   becomes audible and verify that Auto leaves the occupied controller alone.
+   Restore the original preferences. For detection failures before a session
+   starts, inspect `journalctl --user -u flydigid.service -b`.
 
 ## xHaptics feature checklist
 
@@ -731,7 +756,8 @@ ordinary rumble alone with live game audio and rumble together. Forza Data Out u
 - [ ] Use a native [PipeWire stream](https://docs.pipewire.org/page_streams.html) for graph timestamps and discontinuity flags. Keep the bounded queue and 512-frame hops. Keep locks, inference, HID access and logging off the real-time callback.
 - [x] Register Apex 6 with the [daemon](../../flydigi/auto_engines.py) to detect games, load profiles and start or stop playback.
 - [x] Coordinate device ownership with the DualSense relay and recover sessions after disconnects.
-- [ ] Verify desktop and automatic playback with a physical pad, including disconnect and reconnect.
+- [x] Start manual desktop playback on an Apex 6 Pro and confirm grip and trigger feedback in Onimusha.
+- [ ] Verify [automatic playback, ownership and reconnect](#physical-auto-test) on a physical pad.
 - [ ] Add live waveform monitoring to the desktop app.
 
 ### Optional legacy grip models

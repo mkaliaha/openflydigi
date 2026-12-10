@@ -435,6 +435,7 @@ Use [`tools/xhaptics-profiles`](../development/xhaptics.md#save-and-restore-sett
 to register custom games and save global or per-game settings.
 Add [`--watch`](../development/xhaptics.md#reload-settings-during-playback)
 to reload edits during playback. Use `--no-voice` to skip speech filtering.
+Add `--diagnostics Manual` to save [session statistics and rotating logs](../development/xhaptics.md#diagnostics).
 See [Fusion playback](../development/xhaptics.md#play-live-fusion) for manual renderer options.
 `fusion-play` defaults to [live triggers](../development/xhaptics.md#play-live-triggers)
 and any available linear grips. All playback modes read the selected pad’s
@@ -444,8 +445,8 @@ Use `--no-grips` or `--no-triggers` before the renderer path to disable one
 pair. On Pro firmware 9.0.8.6, `--no-triggers` also silenced
 [firmware-bound RT rumble](../research/xhaptics.md#rt-binding-during-grip-only-fusion)
 until normal exit. Use `--triggers PRESET` to override the game profile’s trigger preset.
-On the base Apex 6 the player skips rotary grip commands. Physical trigger
-playback and base-model rumble remain unverified. `fusion-preview` leaves
+On the base Apex 6 the player skips rotary grip commands. Trigger playback
+and rotary rumble still need physical testing on that model. `fusion-preview` leaves
 streaming off and writes samples to stdout. Both require `--experimental`
 for temporary rumble reporting and neither supports automatic reconnection.
 

@@ -9,12 +9,15 @@ For Apex 5 vibration presets, telemetry or mods, use [per-game routes](#apex-5-p
 Only the automatic detector needs the service below. Ordinary controller
 configuration and the DualSense relay work independently of it.
 
-## Optional Apex 5 game detection
+## Optional game detection
 
-After the [quick start](../../README.md#quick-start), run these commands from the repository
-root to enable automatic game detection for Apex 5. Before you start,
-[fetch the game data](#fetch-game-data) and check the
-[host helper requirements](setup.md#feature-specific-requirements).
+Check the [host helper requirements](setup.md#feature-specific-requirements).
+For Apex 5, [fetch the game data](#fetch-game-data). For Apex 6, [build the
+renderer and choose a game](#apex-6-xhaptics) before installing the helper.
+
+In **Setup → Host helper**, choose **Install** or **Reinstall**, then turn on
+**Game detection**. **Detect games at login** controls future logins separately.
+The equivalent commands for installing, enabling at login and starting now are
 
 ~~~bash
 tools/apex5-setup install-unit
@@ -57,11 +60,18 @@ the data is refreshed.
 
 ## Apex 6 xHaptics
 
-[Build the renderer and fetch its presets](../development/xhaptics.md#desktop-handoff),
-then select the controller and open **xHaptics**. Choose a mix, select a playback
-stream and press **Start**. For automatic playback, select a game with an executable
-and turn on **Auto on this controller**. Use **Setup** to install or refresh the
-host helper after building the renderer and enable game detection.
+1. [Build the renderer](../development/xhaptics.md#build-the-renderer). Select the
+   controller and open **xHaptics → Downloads**. Choose **Download shared presets**
+   and **Update game list**.
+2. Select a game and start its audio. The stream list refreshes automatically
+   and shows matching processes. **Global defaults** shows all playback streams.
+   Forza Horizon 4–6 use the audio mix. Their UDP telemetry presets are unsupported.
+3. Choose the stream and press **Start**. You can adjust the mix during playback.
+   Press **Stop** before configuring the controller. [Diagnostics](../development/xhaptics.md#diagnostics)
+   shows levels, packet counters and the latest session log.
+4. For Auto, choose a game with an executable, turn on **Auto on this controller**
+   and [enable game detection](#optional-game-detection). Auto waits for audible
+   game audio. It skips a controller in use by manual playback or DualSense.
 
 ## Apex 5 per-game routes
 

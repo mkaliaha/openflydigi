@@ -278,7 +278,7 @@ must report haptic triggers or linear grips. Run
 `python3 tests/test_apex6_xhaptics_gui.py` for the offscreen editor tests.
 
 The Apex 6 sidebar includes Controller, Device, Buttons, Macros, Sticks,
-Gyro, Vibration, Triggers, Lighting and DualSense. Screen also requires
+Gyro, Vibration, Triggers, Lighting, xHaptics on supported pads and DualSense. Screen also requires
 `App.screen.nativePanel`.
 
 Native Triggers exposes scenes and response/zones without depending on the legacy

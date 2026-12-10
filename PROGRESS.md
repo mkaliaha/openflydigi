@@ -116,10 +116,11 @@ for layer limits, curve previews, selected-pad recording and scene conflicts.
 ### Apex 6 game-audio synthesis
 
 **[Apex 6 xHaptics](docs/development/xhaptics.md#desktop-handoff)** now has
-a desktop mix editor, manual playback and opt-in per-game detection. Mock
-controller tests cover page navigation, device changes and shutdown. A private
-PipeWire test selected the audible stream and stopped a dummy launcher on exit.
-Physical desktop and daemon playback and installed-game discovery remain open.
+a desktop mix editor, preset downloads, diagnostics and opt-in per-game detection.
+Manual startup from the desktop produced grip and trigger feedback in Onimusha
+on the Apex 6 Pro. A private PipeWire test selected the audible stream and
+stopped a dummy launcher on exit. [Physical Auto and reconnect tests](docs/development/xhaptics.md#physical-auto-test)
+and installed-game discovery remain open.
 
 **Apex 6 Pro grip Fusion passed.** Two 60-second
 [Forza Horizon 6 runs](docs/research/xhaptics.md#forza-horizon-6-grip-playback)

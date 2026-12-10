@@ -151,7 +151,10 @@ tools/apex5-setup install-unit
 
 This copies the helper, detector and driver tools to `~/.local/lib/openflydigi/`
 and registers the user services and D-Bus activation on the host.
-[Enable automatic game detection](gaming.md#optional-apex-5-game-detection)
+For Apex 6 Auto, [build the renderer](../development/xhaptics.md#build-the-renderer)
+before installing. The installer copies `bin/xhaptics-render` and an adjacent
+`bin/libonnxruntime.so.1` when present. Use **Reinstall** after changing the
+renderer, local speech library or daemon code. [Enable automatic game detection](gaming.md#optional-game-detection)
 separately.
 
 The GUI and CLI share one helper per user. D-Bus activates
