@@ -999,17 +999,24 @@ class WiringTests(unittest.TestCase):
                          (32767, -32768, 0, 32767, -32768, -21))
 
     def test_raw_motion_routing_restores_only_the_stream_this_session_enabled(self):
-        for requested, features, active in ((True, 0xf7, False), (True, 0xf7, True),
-                                            (False, 0xf7, False), (True, 0xf6, False)):
-            with self.subTest(requested=requested, features=features, active=active):
+        for motion, fusion, features, active, needs_raw in (
+                (True, True, 0xf7, False, True),
+                (True, True, 0xf6, False, False),
+                (False, True, 0xf7, False, False),
+                (False, False, 0xf7, True, True),
+                (False, False, 0xf7, False, True),
+                (False, False, 0xe7, False, False),
+                (False, False, 0xf6, False, True)):
+            with self.subTest(motion=motion, fusion=fusion, features=features, active=active):
                 pad = FakeApex6(features=features)
                 pad.raw_motion = active
-                feedback = bridge.Feedback(pad.uid, open_pad=lambda _: pad, motion=requested)
+                feedback = bridge.Feedback(pad.uid, open_pad=lambda _: pad, motion=motion,
+                                           fusion_triggers=fusion)
                 try:
                     feedback.set_connected(True)
                     feedback.step()
                     self.assertTrue(feedback.accepting)
-                    self.assertEqual(pad.raw_motion, bool(active or (requested and features & 1)))
+                    self.assertEqual(pad.raw_motion, bool(active or (needs_raw and features & 1)))
                     if not feedback.session.owns_raw_motion:
                         self.assertIsNone(feedback.recovery)
                 finally:
@@ -1017,7 +1024,7 @@ class WiringTests(unittest.TestCase):
                 self.assertEqual(pad.raw_motion, active)
                 routes = [payload for cmd, payload in pad.history if cmd == 0x11]
                 expected = ([bytes((255, value, 255, 255, 255)) + bytes(22) for value in (1, 0)]
-                            if requested and features & 1 and not active else [])
+                            if needs_raw and not active else [])
                 self.assertEqual(routes, expected)
                 self.assertFalse(any(cmd == 0x1c for cmd, _ in pad.history))
 
@@ -1117,17 +1124,72 @@ class WiringTests(unittest.TestCase):
                 self.assertEqual(tuple(link.read_motion()[0]), (64, 0, 0))
                 link.close(restore=False)
 
-    def test_motion_reader_only_opens_for_enabled_imu(self):
-        for enabled, features in ((False, 0xf7), (True, 0xf6)):
-            with self.subTest(enabled=enabled, features=features):
+    def test_raw_reader_matches_trigger_and_motion_capabilities(self):
+        for motion, fusion, features, read_raw, forward in (
+                (False, True, 0xf7, False, False),
+                (True, True, 0xf6, False, False),
+                (True, True, 0xf7, True, True),
+                (True, False, 0xf6, True, False),
+                (False, False, 0xe7, False, False)):
+            with self.subTest(motion=motion, fusion=fusion, features=features):
                 pad = FakeApex6(features=features)
-                link = bridge.InputLink(pad.path, motion=enabled)
+                pad.fd = 42
+                link = bridge.InputLink(pad.path, motion=motion, fusion_triggers=fusion)
                 link.path, link.uid = pad.path, pad.uid
                 with patch.object(bridge.registry, "open_pad", return_value=pad):
                     link._verify_input_peer()
-                self.assertIsNone(link.ctrl)
-                self.assertIsNone(link.read_motion())
+                self.assertEqual(link.motion_on, read_raw)
+                self.assertEqual(link.forward_motion, forward)
+                self.assertIs(link.ctrl, pad if read_raw else None)
                 link.close(restore=False)
+
+    def test_no_motion_keeps_mode4_analog_input_and_skips_raw_stream_for_fusion(self):
+        for model, features in ((149, 0x77), (150, 0xf7)):
+            for fusion in (False, True):
+                with self.subTest(model=model, fusion=fusion):
+                    pad = FakeApex6(device_type=model, features=features)
+                    pad.fd = 42
+                    link = bridge.InputLink(pad.path, motion=False, fusion_triggers=fusion)
+                    link.path, link.uid = pad.path, pad.uid
+                    with patch.object(bridge.registry, "open_pad", return_value=pad):
+                        link._verify_input_peer()
+                    link.open = Mock(return_value=(True, None))
+                    link.poll = Mock(return_value=False)
+                    link.reader = Mock(path="/dev/input/event1", axes={})
+                    link.reader.fileno.return_value = 41
+                    link.reader.axis.side_effect = lambda code, lo, hi, default: (
+                        1.0 if code in (evdev.ABS_Z, evdev.ABS_RZ) else default)
+                    link.reader.pressed.return_value = False
+                    clock = Clock()
+                    f = bridge.Feedback(pad.uid, clock=clock, open_pad=lambda _: pad,
+                                        open_rumble=Mock(), motion=False, fusion_triggers=fusion)
+                    f.start = f.step
+                    server = Mock(failed=None)
+                    args = SimpleNamespace(motors=True, no_motion=True, verify=False)
+                    raw = bytearray(CAPTURED_MOTION)
+                    raw[15:17] = bytes((71, 126))
+                    raw[31] = sum(raw[2:31]) & 255
+
+                    def select_step(watch, *_):
+                        self.assertEqual(42 in watch, not fusion)
+                        self.assertEqual(pad.raw_motion, not fusion)
+                        if server.complete_one.call_count == 2:
+                            raise KeyboardInterrupt
+                        clock.now += waveform.PERIOD
+                        f.on_output(trigger_report(left=VIBRATION, right=VIBRATION))
+                        f.step()
+                        return ([] if fusion else [42]), [], []
+
+                    with patch.object(bridge.time, "monotonic", clock), \
+                            patch.object(bridge.select, "select", side_effect=select_step), \
+                            patch.object(bridge.os, "read", side_effect=[raw, BlockingIOError()] * 2):
+                        bridge._serve(args, lambda _: None, None, f, None, server, link, None, None)
+                    report = server.complete_one.call_args.args[1]
+                    self.assertEqual(report[5:7], bytes((255, 255) if fusion else (71, 126)))
+                    self.assertEqual(report[16:32], bytes(16))
+                    self.assertFalse(pad.raw_motion)
+                    self.assertEqual([p[1] for c, p in pad.history if c == 0x11],
+                                     [] if fusion else [1, 0])
 
     def test_masked_worker_owns_claim_and_cleanup(self):
         pad = FakeApex6()

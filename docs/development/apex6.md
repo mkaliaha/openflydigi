@@ -287,14 +287,18 @@ interfaces and exposes a virtual DualSense gamepad and audio device per pad.
 
 ### Motion input
 
-When the pad advertises an IMU, the relay reads unsolicited
-`0xef` reports on a separate handle to the same vendor interface. If the
-stream is idle, command `0x11` enables raw input for the session. On exit,
+The relay reads unsolicited `0xef` reports on a separate vendor handle
+for either of two purposes. Independent Mode 4 uses raw trigger travel.
+Motion forwarding uses gyro and acceleration when the pad advertises an IMU.
+With `--no-motion`, Mode 4 keeps reading trigger travel and shared Fusion
+skips the raw stream. Only forwarded samples count toward `motion`.
+
+If the stream is idle, command `0x11` enables raw input for the session. On exit,
 the relay releases the route it enabled. Each valid sample supplies six
 signed words starting at byte 17 of the unwrapped report. The relay maps
 gyro to `(Y, −X, −Z)` and acceleration to `(X, Z, −Y)`, then encodes
 both using the calibration in the virtual DualSense’s feature report
-`0x05`. Use `--no-motion` to skip this route. [Decoder](../../flydigi/gpa6.py) · [Pro receiver report fixture](../../tests/test_ds5_apex6.py)
+`0x05`. [Decoder](../../flydigi/gpa6.py) · [Pro receiver report fixture](../../tests/test_ds5_apex6.py)
 
 A brief wireless power cycle can leave the receiver enumerated and gamepad
 input working while raw motion stops. The relay watches valid motion reports,

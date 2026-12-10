@@ -184,10 +184,11 @@ per controller. The relay keeps that mode until you restart it.
 | Independent motors (Mode 4) | Default. Leave **Use shared Fusion triggers** off. | Each trigger plays its own preset. In Deathloop, the light aiming buzz on LT can continue through the kick on RT. |
 | Shared Fusion (Mode 3) | Turn on **Use shared Fusion triggers** or add `--fusion-triggers` to the command above. | The relay mixes the two effects into one waveform. Both held triggers can feel the mix, including changes in strength and timing. |
 
-**Keep motion enabled for independent motors.** While a preset is armed,
+**Analog travel with independent motors.** While a preset is armed,
 the pad can report only released or fully pressed over XInput. The relay
 recovers analog travel from the same raw stream that supplies gyro input.
-If the stream stops, carries mapped values or is disabled with `--no-motion`,
+With `--no-motion`, the relay still reads raw travel and leaves gyro and
+accelerometer input disabled. If the stream stops or carries mapped values,
 an affected trigger can act like an on/off button until raw readings resume.
 For games that depend on partial pulls, choose shared Fusion if you need
 normal XInput travel throughout. [Effect mappings and limits](../development/apex6.md#trigger-feedback)

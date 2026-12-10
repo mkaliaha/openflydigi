@@ -139,7 +139,7 @@ It cannot measure individual event rates or packet loss.
 | `--fusion-triggers` | off | With `--experimental-apex6`, mix both effects into a shared waveform for the session. The default uses independent presets. |
 | `--dump` | off | Legacy route only. Decode output effects without driving the physical pad. The relay still reads physical input and verifies identity. |
 | `--quiet` | off | Suppress per-effect output on the Apex 5 route. Both Apex 6 models already log periodic totals. |
-| `--no-motion` | off | Disable the vendor motion stream. This also disables analog travel recovery for Apex 6 Mode 4. |
+| `--no-motion` | off | Disable gyro and accelerometer forwarding. Apex 6 Mode 4 still reads raw trigger travel. Shared Fusion uses XInput alone for travel. |
 | `--gyro-scale` | `1.0` | Scale relayed gyro values. |
 | `--accel-scale` | Apex 5 approximately `2.441`, Apex 6 and Pro approximately `2.0` | Override the raw accelerometer multiplier. Both Apex 6 models derive each axis's default from the virtual USB calibration. |
 | `--haptics` | off | Report per-channel haptic-audio energy. |

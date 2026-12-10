@@ -128,7 +128,8 @@ def main():
     ap.add_argument("--quiet", action="store_true")
     ap.add_argument("--desktop-log", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--no-motion", action="store_true",
-                    help="do not enable the vendor motion stream (no gyro)")
+                    help="disable gyro and accelerometer forwarding. Apex 6 independent "
+                         "triggers still read raw input for analog travel")
     ap.add_argument("--gyro-scale", type=float, default=1.0)
     registry.add_device_argument(
         ap, help="select the physical pad for input and feedback, required on Apex 6 and Apex 6 Pro")
@@ -144,7 +145,7 @@ def main():
                          "haptic audio on linear or rotary grips (requires --device)")
     ap.add_argument("--fusion-triggers", action="store_true",
                     help="use shared Fusion vibration on Apex 6/6 Pro. Default independent Mode 4 "
-                         "uses raw travel. Without raw input (including --no-motion), active "
+                         "uses raw travel. Without raw input, active "
                          "triggers may behave as on/off buttons")
     ap.add_argument("--gain", type=float, default=haptics_dsp.USB_GAIN)
     ap.add_argument("--crossover", type=float, default=haptics_dsp.USB_CROSSOVER_HZ)

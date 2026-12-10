@@ -46,6 +46,11 @@ _ACCEL_UNIT = tuple((_CAL[i] - _CAL[i + 1]) / (2 * 4096) for i in (11, 13, 15))
 _ACCEL_CENTER = tuple((_CAL[i] + _CAL[i + 1]) / 2 for i in (11, 13, 15))
 
 
+def _needs_raw_input(info, motion, fusion_triggers):
+    # The same operator report carries pre-conversion LT/RT and IMU data.
+    return (motion and info["imu"]) or (info["trigger_haptic"] and not fusion_triggers)
+
+
 def _apply_motion(state, sample, now, gyro_scale, accel_scale):
     gyro, accel = sample
     def word(value):
@@ -64,11 +69,13 @@ class InputLink(relay.PadLink):
 
     MODEL_CODES = ("k6",)
 
-    def __init__(self, selector, *, motion=True, **kwargs):
+    def __init__(self, selector, *, motion=True, fusion_triggers=False, **kwargs):
         if not selector:
             raise ValueError("experimental Apex 6 relay requires --device")
         super().__init__(want_ctrl=False, want_motion=False, pad=selector, **kwargs)
-        self.read_imu = motion
+        self.motion = motion
+        self.fusion_triggers = fusion_triggers
+        self.forward_motion = False
         self.on_control = None
         self.raw_travel = None
 
@@ -80,9 +87,10 @@ class InputLink(relay.PadLink):
                 raise identity.WrongDevice("selected Apex 6 UUID changed while opening input")
             if not (info["trigger_haptic"] or info["haptic_grip"]):
                 raise identity.WrongDevice("selected Apex 6 reports no waveform actuators")
-            if self.read_imu and info["imu"] and ctrl.fd is not None:
+            self.forward_motion = self.motion and info["imu"]
+            if _needs_raw_input(info, self.motion, self.fusion_triggers) and ctrl.fd is not None:
                 # One hidraw open per reader. The motor worker can drain its
-                # own ACK queue without consuming this handle's IMU reports.
+                # own ACK queue without consuming this handle's raw input.
                 self.ctrl = ctrl
                 self.motion_on = True
                 stack.pop_all()
@@ -187,7 +195,7 @@ class DualSenseSession(waveform.GripSession):
                 self.log(f"Rotary grip rumble unavailable: {exc}")
             else:
                 self.rotary = ds5_rotary.RotaryGrips(self.ff_output, **self.rotary_options)
-        if self.motion and self.info["imu"]:
+        if _needs_raw_input(self.info, self.motion, self.stream_triggers):
             try:
                 if not self.protocol.motion_in_use():
                     if self.protocol.uid() != self.uid:
@@ -462,7 +470,7 @@ class Feedback:
 
     def on_motion(self, travel=None):
         with self.lock:
-            if self.motion and not self.fusion_triggers and self.accepting:
+            if not self.fusion_triggers and self.accepting:
                 self.raw_travel = travel
                 self.raw_until = self.clock() + TRAVEL_TIMEOUT
             if self.recovery:
@@ -721,9 +729,10 @@ class Feedback:
 
 def run(args, log, diagnostics=None):
     """Run the explicitly selected experimental route without legacy writes."""
-    feedback = Feedback(None, motion=not args.no_motion, audio=args.motors, gain=args.gain, crossover=args.crossover,
-                        gate=args.gate, curve=args.curve, log=log,
-                        fusion_triggers=getattr(args, "fusion_triggers", False))
+    fusion_triggers = getattr(args, "fusion_triggers", False)
+    feedback = Feedback(None, motion=not args.no_motion, fusion_triggers=fusion_triggers,
+                        audio=args.motors, gain=args.gain, crossover=args.crossover,
+                        gate=args.gate, curve=args.curve, log=log)
     # Diagnostics run on the main thread through their own bounded queue.
     meter_lock = threading.Lock()
     meter_blocks = deque(maxlen=8)
@@ -739,7 +748,8 @@ def run(args, log, diagnostics=None):
     with dsmode.attached(server, args, log, native=True) as (selector, publish, mask):
         feedback.mask = mask
         _serve(args, log, diagnostics, feedback, device, server,
-               InputLink(selector, motion=not args.no_motion, log=log, identified=publish),
+               InputLink(selector, motion=not args.no_motion, fusion_triggers=fusion_triggers,
+                         log=log, identified=publish),
                meter_lock, meter_blocks)
 
 
@@ -801,9 +811,10 @@ def _serve(args, log, diagnostics, feedback, device, server, pad, meter_lock, me
                 sample = pad.read_motion()
                 if sample is not None:
                     feedback.on_motion(pad.raw_travel)
-                    _apply_motion(state, sample, now, args.gyro_scale, args.accel_scale)
-                    last_motion = now
-                    motion_frames += 1
+                    if pad.forward_motion:
+                        _apply_motion(state, sample, now, args.gyro_scale, args.accel_scale)
+                        last_motion = now
+                        motion_frames += 1
             if last_motion is not None and now - last_motion > MOTION_TIMEOUT:
                 state.gyro, state.accel = [0] * 3, [0] * 3
                 state.sensor_timestamp = int(now * 3_000_000) & 0xffffffff
