@@ -261,6 +261,50 @@ A separate ordinary rumble check with Fusion off used 260 ms pulses at
 as lower in pitch and stronger and the right as higher in pitch and weaker.
 Both grips responded. Frequency and mechanical amplitude were not measured.
 
+### Apex 6 Pro trigger-only Fusion strength
+
+On December 10, 2026, two runs on Pro firmware 9.0.8.6 used silent audio,
+RT held, LT released and grip streaming disabled. SDL3 sent three 650 ms
+rumble requests per run at low/high levels of 40,000/55,000. The receiver
+reported 156/214 in both runs. Both used the original Texture High carriers
+and the default 20/80 left/right weights.
+
+Flydigi’s xHaptics UI scales native trigger strength from 10% to 150%
+in 10 percentage point steps. It divides the displayed percentage by
+150 and rounds to four decimal places for `trigger.mix.fusion.gain`.
+A temporary profile changed only that gain.
+
+| Native trigger strength | Fusion gain | Peak trigger sample |
+|---|---:|---:|
+| 100% (default) | 0.6667 | 0.522 |
+| 150% | 1.0000 | 0.721 |
+
+The operator felt stronger trigger vibration at 150%. The 38% increase
+in peak sample magnitude measures the outgoing waveform. The default
+profile remains unchanged.
+
+At 150%, the operator also felt the three middle pulses in the palms.
+They felt close to the ordinary rumble pulses before and after streaming.
+Both grip waveform columns stayed neutral. The test did not isolate the
+grip motors from vibration transmitted through the controller body.
+
+### RT binding during grip-only Fusion
+
+On December 10, 2026, an Apex 6 Pro on firmware 9.0.8.6 had both
+firmware trigger bindings (Mode 2) and the grips enabled at level 5.
+With RT held and LT released, SDL3 sent five identical 650 ms rumble
+requests at low/high levels of 40,000/55,000. The first and last used
+ordinary rumble. The three middle pulses ran during six seconds of
+`fusion-play --no-triggers` with silent audio.
+
+On the repeat run, the operator felt RT vibrate on the first and last
+pulses. During all three middle pulses the grips vibrated and RT stayed
+silent. RT travel stayed at 204–217 of 255 during streaming. All 749
+packets enabled only the grips. There were no drops, underruns or resyncs.
+The active slot, mapping, lighting, motor block and global settings matched
+the pre-test snapshot. This confirms RT binding resumed after normal exit.
+LT and interrupted playback were outside this test.
+
 ### Forza Horizon 6 grip playback
 
 On December 9, 2026, an Apex 6 Pro connected through its receiver passed

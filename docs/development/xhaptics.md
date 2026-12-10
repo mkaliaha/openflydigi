@@ -213,8 +213,9 @@ cover the rotary-grip case offline. Actual base-model rumble is unverified.
 
 Put output options before the renderer path. Use `--no-grips` for triggers
 alone or `--no-triggers` to reproduce the grip-only Pro tests. Disabling a
-linear motor pair selects mode 0 during the session. This does not guarantee
-ordinary game rumble on that pair. The following grip-only command requires
+linear motor pair selects mode 0 during the session. With `--no-grips`,
+the [Pro tester felt feedback close to ordinary grip rumble](../research/xhaptics.md#apex-6-pro-trigger-only-fusion-strength)
+while holding RT. The following grip-only command requires
 linear grips and suppresses ordinary game rumble on the tested Pro.
 
 ```sh
@@ -408,7 +409,8 @@ ordinary rumble alone with live game audio and rumble together. Forza Data Out u
 - [x] Verify [grip sleep and wake on the Pro](../research/xhaptics.md#apex-6-pro-grip-sleep-and-wake) with a three-second hold.
 - [x] Verify grip attenuation and recovery during separate LT and RT pulls on the Pro.
 - [x] Select supported outputs by default and allow independent trigger and grip overrides.
-- [ ] Verify ordinary rumble behavior for disabled motor pairs.
+- [x] Compare palm feedback during trigger-only Fusion with ordinary rumble before and after streaming on the Pro.
+- [x] Verify that [RT binding stops during grip-only Fusion and resumes after normal exit](../research/xhaptics.md#rt-binding-during-grip-only-fusion) on the Pro.
 - [ ] Measure long-session pacing and late packets. Induce an underrun and verify recovery on the Pro.
 - [ ] Verify [motor-mode restoration](../research/apex6.md#native-engine-restoration-investigation) after streaming.
 - [x] Compare base Apex 6 trigger-only setup, stop and replay selection with the native engine. Preserve DualSense rotary output.

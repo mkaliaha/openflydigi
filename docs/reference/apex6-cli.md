@@ -427,7 +427,9 @@ and any available linear grips. All playback modes read the selected pad’s
 gamepad input node. Controller activity wakes audio-driven grips and starts
 the profile’s idle timer on release. The timer only affects grips.
 Use `--no-grips` or `--no-triggers` before the renderer path to disable one
-pair. Use `--triggers PRESET` to override the game profile’s trigger preset.
+pair. On Pro firmware 9.0.8.6, `--no-triggers` also silenced
+[firmware-bound RT rumble](../research/xhaptics.md#rt-binding-during-grip-only-fusion)
+until normal exit. Use `--triggers PRESET` to override the game profile’s trigger preset.
 On the base Apex 6 the player skips rotary grip commands. Physical trigger
 playback and base-model rumble remain unverified. `fusion-preview` leaves
 streaming off and writes samples to stdout. Both require `--experimental`
