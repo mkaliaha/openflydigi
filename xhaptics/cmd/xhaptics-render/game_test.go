@@ -179,3 +179,48 @@ func TestGameValidationAndOverrides(t *testing.T) {
 		t.Fatalf("standalone profile: %v", err)
 	}
 }
+
+func TestUserSettingsLayers(t *testing.T) {
+	loader := testLoader(t)
+	dir := t.TempDir()
+	global, local := filepath.Join(dir, "global.json"), filepath.Join(dir, "game.json")
+	loader.settings = []string{global, local}
+	original, err := loader.load()
+	if err != nil || original.files.changed() {
+		t.Fatalf("missing optional files: %v", err)
+	}
+	writeGameFile(t, global, json.RawMessage(`{"version":1,"settings":{"runtime":{"triggerDuckGripPct":10},"grip":{"mix":{"grip":{"gain":0.65}}},"voiceVad":{"enabled":false}}}`))
+	if !original.files.changed() {
+		t.Fatal("missed first save")
+	}
+	writeGameFile(t, local, json.RawMessage(`{"version":1,"name":"Custom","settings":{"grip":{"mix":{"grip":{"gain":0},"fusion":{"enabled":false}}}}}`))
+	game, err := loadGame(loader.path, "", loader.settings...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grip := game.Grip.Mix
+	if *grip.Grip.Gain != 0 || grip.Grip.Profile != "grip_dsp/a" || !grip.Grip.Enabled || grip.Fusion.Enabled ||
+		game.Runtime.TriggerDuckGripPct != 10 || game.Runtime.TriggerMixFullPct != 20 || game.VoiceVad.Enabled {
+		t.Fatalf("sparse layers lost fields: %+v", game)
+	}
+	active, err := loader.load()
+	if err != nil || active.files.changed() {
+		t.Fatalf("active settings: %v", err)
+	}
+	for _, bad := range []string{
+		`{"version":2,"settings":{}}`,
+		`{"version":1,"settings":{"id":12}}`,
+		`{"version":1,"settings":{"runtime":{"unknown":true}}}`,
+		`{"version":1,"settings":{"trigger":{"mix":{"handoverMs":-5}}}}`,
+	} {
+		writeGameFile(t, local, json.RawMessage(bad))
+		if _, err := loader.load(); err == nil {
+			t.Fatalf("accepted %s", bad)
+		}
+	}
+	writeGameFile(t, local, json.RawMessage(`{"version":1,"settings":{}}`))
+	game, err = loadGame(loader.path, "", loader.settings...)
+	if !active.files.changed() || err != nil || *game.Grip.Mix.Grip.Gain != .65 || !game.Grip.Mix.Fusion.Enabled {
+		t.Fatalf("reset failed: %v", err)
+	}
+}

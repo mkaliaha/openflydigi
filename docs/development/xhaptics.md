@@ -90,7 +90,7 @@ The launcher resolves `--profile 3216`, `--profile helldivers2` and other
 catalog names offline after either command. It uses the shared default
 until a checked package supplies different settings. The downloader keeps
 those under `$config/packages/` and removes the managed override if a later
-revision returns to the default. Keep your own edits in a separate JSON file.
+revision returns to the default. Keep your own edits in [user settings](#save-and-restore-settings).
 Restart playback after changing which file a game resolves to. The watcher
 follows the file selected at startup.
 
@@ -135,10 +135,64 @@ profile requests it. The [voice build](#voice-filtering) loads the requested
 filter automatically and needs ONNX Runtime. Use `--no-voice` on the launcher
 or `-no-voice` on the renderer to skip it.
 
+### Save and restore settings
+
+Use [`tools/xhaptics-profiles`](../../tools/xhaptics-profiles) after fetching
+the shared presets. These commands work offline and never open a controller.
+Use `default` for global settings. For a specific game, use a catalog ID,
+title, process name or a custom game name.
+
+```sh
+tools/xhaptics-profiles show default
+tools/xhaptics-profiles set default voiceVad.enabled=false
+tools/xhaptics-profiles add "My Game" --process MyGame.exe
+tools/xhaptics-profiles set "My Game" grip.mix.grip.gain=0.5 trigger.mix.handoverMs=35
+tools/xhaptics-profiles show "My Game" --overrides
+tools/xhaptics-profiles save "My Game" evening
+tools/xhaptics-profiles list
+```
+
+`show` prints the effective settings. Use the same keys separated by dots
+with `set`. For example, `grip.mix.grip.profile=grip_dsp/hpss-sharp` changes
+the grip audio preset. Use lowercase `true` or `false` for switches.
+Multiple changes in one command are validated and saved together.
+
+Playback starts with the published game configuration or the shared default.
+Your global changes apply next, then the selected game's changes. Each scope
+stores only values that differ from what it inherits when saved. A catalog
+game uses its numeric ID even when selected by title. A custom game needs
+no catalog entry. Its optional process name is recorded for future detection.
+Select it manually with `--profile "My Game"`. An explicit JSON path skips
+these user settings.
+
+```sh
+tools/xhaptics-profiles reset "My Game" grip.mix.grip.gain
+tools/xhaptics-profiles reset "My Game"
+tools/xhaptics-profiles restore "My Game" evening
+tools/xhaptics-profiles reset default voiceVad.enabled
+```
+
+Resetting one key resumes inheritance for that key. Resetting a whole game
+keeps its registration. A saved profile captures the effective settings,
+including inherited values. Saving the same name replaces that snapshot.
+Restore can apply it to a different game or to `default`. The destination
+keeps its identity and stores the differences from its current baseline.
+
+User files live under `$XDG_CONFIG_HOME/flydigi/xhaptics` (normally
+`~/.config/flydigi/xhaptics`). The global file is `global.json`, with
+separate `games/`, `custom/` and `saved/` directories. Refreshing downloaded
+presets leaves this directory alone. Direct renderer calls can pass
+`-settings FILE` repeatedly in order, global first and game last.
+
 ### Reload settings during playback
 
 Add `--watch` to `fusion-play` or `fusion-preview` to tune a local profile
-while the game runs. Start with a copy outside the download directory.
+while the game runs. For a named profile, the renderer also watches its
+global and game settings files, including the first time you create them.
+Run `set`, `reset` or `restore` in another terminal. Saving a snapshot
+alone leaves playback unchanged.
+
+For direct JSON editing, start with a copy outside the download directory.
 
 ```sh
 cp -n "$config/game_profiles/default.json" ./custom.json
@@ -148,7 +202,7 @@ tools/flydigi-apex6 --device uid:YOUR_UUID --experimental fusion-play \
 
 Edit and save `custom.json` while playback runs. The renderer checks the
 file and all presets in use every 250 ms. It prepares the new settings in
-the background. A missing file or invalid edit leaves the previous settings
+the background. A missing required preset or invalid edit leaves the previous settings
 active and prints a warning. Fix the file and save again to retry.
 
 The renderer switches at the next 32 ms boundary, where three audio blocks
@@ -590,7 +644,7 @@ ordinary rumble alone with live game audio and rumble together. Forza Data Out u
 - [ ] Import the separate legacy StyleSpec collections if needed. Their style IDs and mix rules differ from the single-config format.
 - [x] Load [independent grip and trigger presets, mix gains and handover times](#load-a-game-profile) at startup.
 - [x] [Apply configuration changes between audio blocks](#reload-settings-during-playback) and keep the last valid mix after an invalid edit.
-- [ ] Support global defaults, per-game overrides, custom games and saved profiles. Test persistence, reset and recovery.
+- [x] Support [global defaults, per-game overrides, custom games and saved profiles](#save-and-restore-settings). Test persistence, reset and recovery.
 
 ### Capture, automation and desktop
 

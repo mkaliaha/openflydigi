@@ -127,7 +127,7 @@ def _number(value, maximum=3.4028234663852886e38):
         raise ValueError(f"invalid mix value {value!r}")
 
 
-def _validate(config, gid):
+def validate_profile(config, gid):
     if (config["schemaVersion"] not in (2, 3) or config["id"] != gid
             or not isinstance(config["runtime"], dict)):
         raise ValueError(f"wrong schema, ID or routing for game {gid}")
@@ -167,7 +167,7 @@ def install(package):
                 raise ValueError("expected a single bounded config.json")
             raw = archive.read("config.json")
         config = json.loads(raw)
-        refs = _validate(config, package.gid)
+        refs = validate_profile(config, package.gid)
     except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, KeyError, TypeError, AttributeError) as exc:
         raise ValueError(f"invalid xHaptics package for {package.gid}: {exc}") from exc
     # Keep one shared baseline. A refresh may also retire a previous override.

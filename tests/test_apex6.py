@@ -332,16 +332,24 @@ class RumbleTests(unittest.TestCase):
         from flydigi import games, xhaptics_presets
 
         tool = runpy.run_path(str(ROOT / "tools/flydigi-apex6"))
-        with tempfile.TemporaryDirectory() as tmp, patch.object(games, "DATA_DIR", Path(tmp)):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(games, "DATA_DIR", Path(tmp)), \
+                patch.dict(os.environ, XDG_CONFIG_HOME=tmp):
             preset = xhaptics_presets.directory() / "game_profiles/default.json"
             preset.parent.mkdir(parents=True)
             preset.write_text("{}")
             custom = Path(tmp) / "custom.json"
             custom.write_text("{}")
+            from flydigi import xhaptics_profiles
+            xhaptics_profiles.add("Example")
             for flags, expected in (
                 (["--stream", "42"], ["-game-profile", str(preset), "-stream", "42"]),
                 (["--profile", "default", "--stream", "silence", "--duration", "3s", "--no-voice", "--watch"],
-                 ["-game-profile", str(preset), "-stream", "silence", "-duration", "3s", "-no-voice", "-watch"]),
+                 ["-game-profile", str(preset), "-stream", "silence", "-settings",
+                  str(Path(tmp) / "flydigi/xhaptics/global.json"), "-duration", "3s", "-no-voice", "-watch"]),
+                (["--profile", "Example", "--stream", "9", "--watch"],
+                 ["-game-profile", str(preset), "-stream", "9",
+                  "-settings", str(Path(tmp) / "flydigi/xhaptics/global.json"),
+                  "-settings", str(Path(tmp) / "flydigi/xhaptics/custom/example.json"), "-watch"]),
                 (["--profile", str(custom), "--stream", "9"],
                  ["-game-profile", str(custom), "-stream", "9", "-dsp-dir", str(preset.parents[1] / "dsp_profiles")]),
             ):
@@ -362,7 +370,7 @@ class RumbleTests(unittest.TestCase):
         tool = runpy.run_path(str(ROOT / "tools/flydigi-apex6"))
         argv = ["flydigi-apex6", "--experimental", "fusion-play", "--profile", "default", "--stream", "42"]
         with tempfile.TemporaryDirectory() as tmp, patch.object(games, "DATA_DIR", Path(tmp)), \
-                patch("sys.argv", argv), patch("sys.stderr", io.StringIO()), \
+                patch.dict(os.environ, XDG_CONFIG_HOME=tmp), patch("sys.argv", argv), patch("sys.stderr", io.StringIO()), \
                 patch.dict(tool["main"].__globals__, open_selected=lambda _: self.pad,
                            __file__=str(Path(tmp) / "tools/flydigi-apex6")):
             with self.assertRaises(SystemExit):

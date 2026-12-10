@@ -36,6 +36,14 @@ func main() {
 	floatPCM := flag.Bool("f32", false, "read stereo f32le instead of s16le from stdin")
 	gamePath := flag.String("game-profile", "", "load the full game profile JSON and its DSP modules")
 	dspDir := flag.String("dsp-dir", "", "module directory for a standalone -game-profile file")
+	var settings []string
+	flag.Func("settings", "optional user settings layer for -game-profile (repeat in priority order)", func(path string) error {
+		if path == "" {
+			return fmt.Errorf("missing settings path")
+		}
+		settings = append(settings, path)
+		return nil
+	})
 	watch := flag.Bool("watch", false, "reload a live -game-profile and its presets on changes")
 	noVoice := flag.Bool("no-voice", false, "ignore the game profile voice filter")
 	profilePath := flag.String("profile", "", "path to a stereo grip HPSS preset JSON file")
@@ -61,6 +69,9 @@ func main() {
 		return
 	}
 	unified := *gamePath != ""
+	if len(settings) != 0 && !unified {
+		fail(fmt.Errorf("-settings requires -game-profile"))
+	}
 	if *watch && (!unified || *stream == "") {
 		fail(fmt.Errorf("-watch requires -game-profile and -stream"))
 	}
@@ -109,7 +120,7 @@ func main() {
 	var files profileFiles
 	var err error
 	if unified {
-		loader = gameLoader{path: *gamePath, dir: *dspDir, triggerPath: *triggerPath, voicePath: *voicePath,
+		loader = gameLoader{path: *gamePath, dir: *dspDir, settings: settings, triggerPath: *triggerPath, voicePath: *voicePath,
 			noGrips: *noGrips, noVoice: *noVoice, live: *stream != "", left: *left, right: *right, channels: channels, log: os.Stderr}
 		settings, err := loader.load()
 		if err != nil {

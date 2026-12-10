@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -57,7 +58,7 @@ func readGame(path string) (*gameProfile, error) {
 	return &g, nil
 }
 
-func loadGame(path, dir string) (*gameProfile, error) {
+func loadGame(path, dir string, settings ...string) (*gameProfile, error) {
 	g, err := readGame(path)
 	if err != nil {
 		return nil, err
@@ -65,10 +66,62 @@ func loadGame(path, dir string) (*gameProfile, error) {
 	if g.SchemaVersion != 2 && g.SchemaVersion != 3 {
 		return nil, fmt.Errorf("unsupported game profile schema %d", g.SchemaVersion)
 	}
+	for _, file := range settings {
+		if err := g.applySettings(file); err != nil {
+			return nil, fmt.Errorf("settings %s: %w", file, err)
+		}
+	}
 	if dir != "" {
 		g.dir = dir
 	}
 	return g, nil
+}
+
+// User settings are sparse. Decode into the existing nested structs so a
+// changed gain leaves its source, enable switch and other pairs intact.
+func (g *gameProfile) applySettings(path string) error {
+	data, err := g.files.read(path)
+	if os.IsNotExist(err) {
+		// Watch for the first edit even if the scope has never been saved.
+		g.files[path] = [sha256.Size]byte{}
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var layer struct {
+		Version  int
+		Settings map[string]json.RawMessage
+	}
+	if err := json.Unmarshal(data, &layer); err != nil {
+		return err
+	}
+	if layer.Version != 1 || layer.Settings == nil {
+		return fmt.Errorf("invalid settings or unsupported version")
+	}
+	for key, raw := range layer.Settings {
+		var dest any
+		switch key {
+		case "grip":
+			dest = &g.Grip
+		case "trigger":
+			dest = &g.Trigger
+		case "autoGain":
+			dest = &g.AutoGain
+		case "voiceVad":
+			dest = &g.VoiceVad
+		case "runtime":
+			dest = &g.Runtime
+		default:
+			return fmt.Errorf("unknown section %q", key)
+		}
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(dest); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // References must name a single file in the correct module directory.
@@ -241,6 +294,9 @@ func (files profileFiles) read(path string) ([]byte, error) {
 func (files profileFiles) changed() bool {
 	for path, digest := range files {
 		data, err := os.ReadFile(path)
+		if os.IsNotExist(err) && digest == ([sha256.Size]byte{}) {
+			continue
+		}
 		if err != nil || sha256.Sum256(data) != digest {
 			return true
 		}

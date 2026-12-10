@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+
+"""Manage local xHaptics settings without opening a controller."""
+import argparse
+import json
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from flydigi import xhaptics_profiles as profiles  # noqa: E402
+
+
+def assignments(items):
+    values = {}
+    for item in items:
+        key, sep, value = item.partition("=")
+        if not sep or not value or key in values:
+            raise ValueError(f"expected a unique KEY=VALUE, got {item!r}")
+        values[key] = value if key.endswith(".profile") else json.loads(value)
+    return values
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="action", required=True)
+    sub.add_parser("list", help="list custom games, overridden game IDs and saved profiles")
+    add = sub.add_parser("add", help="register a custom game using the shared defaults")
+    add.add_argument("name")
+    add.add_argument("--process", help="optional executable name for the game")
+    for action, help_text in (("show", "show effective settings"), ("set", "change one or more settings"),
+                              ("reset", "inherit selected settings or reset the whole scope"),
+                              ("save", "save effective settings as a named snapshot"),
+                              ("restore", "apply a named snapshot to this scope")):
+        cmd = sub.add_parser(action, help=help_text)
+        cmd.add_argument("game", help="default, catalog ID/title/process, or custom game name")
+        if action == "show":
+            cmd.add_argument("--overrides", action="store_true")
+        elif action == "set":
+            cmd.add_argument("changes", nargs="+", metavar="KEY=VALUE")
+        elif action == "reset":
+            cmd.add_argument("keys", nargs="*", metavar="KEY")
+        else:
+            cmd.add_argument("name")
+    args = parser.parse_args()
+    try:
+        if args.action == "list":
+            result = profiles.inventory()
+        elif args.action == "show":
+            result = profiles.Profile(args.game).show(args.overrides)
+        else:
+            with profiles.editing():
+                if args.action == "add":
+                    profiles.add(args.name, args.process)
+                    return
+                profile = profiles.Profile(args.game)
+                if args.action == "set":
+                    profile.set(assignments(args.changes))
+                elif args.action == "reset":
+                    profile.reset(args.keys)
+                elif args.action == "save":
+                    profile.save(args.name)
+                else:
+                    profile.restore(args.name)
+                return
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        parser.exit(1, f"xhaptics-profiles: {exc}\n")
+
+
+if __name__ == "__main__":
+    main()

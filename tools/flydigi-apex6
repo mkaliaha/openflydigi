@@ -38,10 +38,10 @@ def fusion_options(args, parser):
     elif not args.stream.isascii() or not args.stream.isdecimal() or not args.stream.strip("0"):
         parser.error("--stream needs a positive PipeWire serial or silence")
 
-    from flydigi import xhaptics_presets
+    from flydigi import xhaptics_presets, xhaptics_profiles
     try:
-        path = xhaptics_presets.game_profile("default" if args.profile is None else args.profile)
-    except ValueError as exc:
+        path, layers = xhaptics_profiles.resolve("default" if args.profile is None else args.profile)
+    except (OSError, ValueError) as exc:
         parser.error(str(exc))
     if args.renderer is None:
         binary = Path(__file__).resolve().parents[1] / "bin" / "xhaptics-render"
@@ -51,6 +51,9 @@ def fusion_options(args, parser):
     args.options = ["-game-profile", str(path), "-stream", args.stream]
     if path.parent.name != "game_profiles":
         args.options.extend(["-dsp-dir", str(xhaptics_presets.directory() / "dsp_profiles")])
+    for layer in layers:
+        if args.watch or layer.exists():
+            args.options.extend(["-settings", str(layer)])
     if args.duration is not None:
         args.options.extend(["-duration", args.duration])
     if args.no_voice:

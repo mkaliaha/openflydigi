@@ -16,6 +16,7 @@ import (
 // Session options stay fixed, including the output format and motor pairs.
 // Only the loader goroutine reads files or initializes the ONNX session.
 type gameLoader struct {
+	settings                          []string
 	path, dir, triggerPath, voicePath string
 	noGrips, noVoice, live            bool
 	left, right                       int
@@ -35,7 +36,7 @@ type gameSettings struct {
 }
 
 func (l *gameLoader) load() (*gameSettings, error) {
-	game, err := loadGame(l.path, l.dir)
+	game, err := loadGame(l.path, l.dir, l.settings...)
 	if err != nil {
 		return nil, err
 	}
