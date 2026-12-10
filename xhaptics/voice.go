@@ -145,6 +145,20 @@ func (f *VoiceFilter) Reset() {
 	f.grip, f.trigger = voiceGate{gain: 1}, voiceGate{gain: 1}
 }
 
+// SetProfile changes the gates on the processing goroutine. The detector
+// and its audio context are independent of the attenuation thresholds.
+func (f *VoiceFilter) SetProfile(p VoiceProfile) error {
+	if p == f.profile {
+		return nil
+	}
+	if err := p.Validate(); err != nil {
+		return err
+	}
+	f.profile = p
+	f.grip, f.trigger = voiceGate{gain: 1}, voiceGate{gain: 1}
+	return nil
+}
+
 func (f *VoiceFilter) Stats() VoiceStats { return f.stats }
 
 // Close drains the final request and releases the detector.

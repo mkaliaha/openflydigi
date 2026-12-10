@@ -91,8 +91,8 @@ ffmpeg -v error -i game.wav -ac 2 -ar 48000 -f s16le - |
   bin/xhaptics-render -game-profile "$config/game_profiles/default.json" > grips.f32le
 ```
 
-The renderer reads a schema 2 or 3 game profile at startup. Restart to pick
-up edits. An explicit selection works even when the top-level `enabled`
+The renderer reads a schema 2 or 3 game profile at startup.
+An explicit selection works even when the top-level `enabled`
 flag is false, as in the packaged default. Each requested pair needs at least
 one enabled source. The profile supplies audio and Fusion presets, gains,
 handover times, trigger weights, input gain, voice filtering and routing.
@@ -109,6 +109,32 @@ The regular build warns and continues without voice filtering when the
 profile requests it. The [voice build](#voice-filtering) loads the requested
 filter automatically and needs ONNX Runtime. Use `--no-voice` on the launcher
 or `-no-voice` on the renderer to skip it.
+
+### Reload settings during playback
+
+Add `--watch` to `fusion-play` or `fusion-preview` to tune a local profile
+while the game runs. Start with a copy outside the download directory.
+
+```sh
+cp -n "$config/game_profiles/default.json" ./custom.json
+tools/flydigi-apex6 --device uid:YOUR_UUID --experimental fusion-play \
+  --profile ./custom.json --stream "$serial" --watch
+```
+
+Edit and save `custom.json` while playback runs. The renderer checks the
+file and all presets in use every 250 ms. It prepares the new settings in
+the background. A missing file or invalid edit leaves the previous settings
+active and prints a warning. Fix the file and save again to retry.
+
+The renderer switches at the next 32 ms boundary, where three audio blocks
+end on a complete motor packet. The new mix starts with fresh filter and
+routing state, so you may feel a brief change as the filters settle.
+Capture, controller input and rumble reporting continue. The voice detector
+is reused if already loaded. Restart to change the stream, selected motor
+pairs or command-line overrides.
+
+When running the renderer directly, use `-watch` with `-game-profile` and
+`-stream`. Without the watch flag, edits take effect on the next launch.
 
 ## Voice filtering
 
@@ -537,7 +563,7 @@ ordinary rumble alone with live game audio and rumble together. Forza Data Out u
 
 - [ ] Download and validate versioned [game packages](game-detection.md#apex-6-xhaptics-catalog). Resolve the selected style, revision and module references.
 - [x] Load [independent grip and trigger presets, mix gains and handover times](#load-a-game-profile) at startup.
-- [ ] Apply configuration changes between audio blocks.
+- [x] [Apply configuration changes between audio blocks](#reload-settings-during-playback) and keep the last valid mix after an invalid edit.
 - [ ] Support global defaults, per-game overrides, custom games and saved profiles. Test persistence, reset and recovery.
 
 ### Capture, automation and desktop

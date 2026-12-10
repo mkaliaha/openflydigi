@@ -25,7 +25,7 @@ from flydigi import gpa6_backup, xhaptics
 def fusion_options(args, parser):
     """Keep the original renderer passthrough alongside the profile shorthand."""
     if args.profile is None and args.stream is None:
-        if not args.renderer or args.duration is not None or args.no_voice:
+        if not args.renderer or args.duration is not None or args.no_voice or args.watch:
             parser.error("provide --stream SERIAL with a game profile, or a renderer and its flags")
         return
     if args.options:
@@ -55,6 +55,8 @@ def fusion_options(args, parser):
         args.options.extend(["-duration", args.duration])
     if args.no_voice:
         args.options.append("-no-voice")
+    if args.watch:
+        args.options.append("-watch")
 
 
 def action_target(text):
@@ -304,6 +306,7 @@ def main():
         fusion.add_argument("--profile", metavar="NAME_OR_JSON", help="game profile name or file (default with --stream: default)")
         fusion.add_argument("--stream", help="PipeWire playback serial or silence for a timed test")
         fusion.add_argument("--duration", metavar="TIME", help="stop after a duration such as 30s")
+        fusion.add_argument("--watch", action="store_true", help="reload the game profile and presets during playback")
         fusion.add_argument("--no-voice", action="store_true", help="skip the profile's speech filter")
         fusion.add_argument("renderer", nargs="?", help="renderer path (defaults to bin/xhaptics-render with --stream)")
         fusion.add_argument("options", nargs=argparse.REMAINDER, help="renderer flags including -profile, -fusion and -stream")

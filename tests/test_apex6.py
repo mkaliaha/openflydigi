@@ -340,8 +340,8 @@ class RumbleTests(unittest.TestCase):
             custom.write_text("{}")
             for flags, expected in (
                 (["--stream", "42"], ["-game-profile", str(preset), "-stream", "42"]),
-                (["--profile", "default", "--stream", "silence", "--duration", "3s", "--no-voice"],
-                 ["-game-profile", str(preset), "-stream", "silence", "-duration", "3s", "-no-voice"]),
+                (["--profile", "default", "--stream", "silence", "--duration", "3s", "--no-voice", "--watch"],
+                 ["-game-profile", str(preset), "-stream", "silence", "-duration", "3s", "-no-voice", "-watch"]),
                 (["--profile", str(custom), "--stream", "9"],
                  ["-game-profile", str(custom), "-stream", "9", "-dsp-dir", str(preset.parents[1] / "dsp_profiles")]),
             ):

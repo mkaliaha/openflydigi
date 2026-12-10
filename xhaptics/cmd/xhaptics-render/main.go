@@ -36,6 +36,7 @@ func main() {
 	floatPCM := flag.Bool("f32", false, "read stereo f32le instead of s16le from stdin")
 	gamePath := flag.String("game-profile", "", "load the full game profile JSON and its DSP modules")
 	dspDir := flag.String("dsp-dir", "", "module directory for a standalone -game-profile file")
+	watch := flag.Bool("watch", false, "reload a live -game-profile and its presets on changes")
 	noVoice := flag.Bool("no-voice", false, "ignore the game profile voice filter")
 	profilePath := flag.String("profile", "", "path to a stereo grip HPSS preset JSON file")
 	voicePath := flag.String("voice", "", "optional voice_vad preset JSON (requires the voice build and ONNX Runtime)")
@@ -60,6 +61,9 @@ func main() {
 		return
 	}
 	unified := *gamePath != ""
+	if *watch && (!unified || *stream == "") {
+		fail(fmt.Errorf("-watch requires -game-profile and -stream"))
+	}
 	if !unified && *dspDir != "" {
 		fail(fmt.Errorf("-dsp-dir requires -game-profile"))
 	}
@@ -101,30 +105,19 @@ func main() {
 	}
 	var grip liveGrip
 	var preview *pressurePreview
-	var voice *xhaptics.VoiceProfile
+	var loader gameLoader
+	var files profileFiles
 	var err error
 	if unified {
-		game, err := loadGame(*gamePath, *dspDir)
+		loader = gameLoader{path: *gamePath, dir: *dspDir, triggerPath: *triggerPath, voicePath: *voicePath,
+			noGrips: *noGrips, noVoice: *noVoice, live: *stream != "", left: *left, right: *right, channels: channels, log: os.Stderr}
+		settings, err := loader.load()
 		if err != nil {
 			fail(err)
 		}
-		preview, err = game.preview(*left, *right, channels)
-		if err != nil {
+		preview, files = settings.preview, settings.files
+		if err := settings.apply(&grip, preview); err != nil {
 			fail(err)
-		}
-		grip.fusion, grip.trigger, err = game.motors(*noGrips, *triggerPath)
-		if err != nil {
-			fail(err)
-		}
-		if !*noVoice && *voicePath == "" && game.VoiceVad.Enabled {
-			if models.Available {
-				voice = new(xhaptics.VoiceProfile)
-				if err = game.module("voice_vad", game.VoiceVad.Profile, "", voice); err != nil {
-					fail(err)
-				}
-			} else {
-				fmt.Fprintln(os.Stderr, "Voice filtering unavailable in this build. Continuing without it. Build with make -C xhaptics voice to enable it.")
-			}
 		}
 	} else {
 		profile, err := loadProfile(*profilePath, *gainPath)
@@ -168,14 +161,12 @@ func main() {
 		preview.pressure = new(atomic.Uint32)
 		go readPressure(os.Stdin, preview.pressure)
 	}
-	if *voicePath != "" {
-		voice = new(xhaptics.VoiceProfile)
-		if err = readPreset(*voicePath, voice); err != nil {
+	if !unified && *voicePath != "" {
+		var voice xhaptics.VoiceProfile
+		if err = readPreset(*voicePath, &voice); err != nil {
 			fail(err)
 		}
-	}
-	if voice != nil {
-		grip.voice, err = openVoice(*voice, *stream != "")
+		grip.voice, err = openVoice(voice, *stream != "")
 		if err != nil {
 			fail(err)
 		}
@@ -184,8 +175,25 @@ func main() {
 		err = render(&grip, os.Stdin, os.Stdout, preview, *floatPCM)
 	} else {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		var watchDone chan struct{}
+		if *watch {
+			ticker := time.NewTicker(250 * time.Millisecond)
+			defer ticker.Stop()
+			updates := make(chan *gameSettings)
+			grip.updates = updates
+			watchDone = make(chan struct{})
+			go func() {
+				defer close(watchDone)
+				loader.watch(ctx, files, ticker.C, updates)
+			}()
+		}
 		err = grip.run(ctx, *rumbleFD, serial, *duration, preview, os.Stdout)
 		stop()
+		if *watch {
+			// Join the loader before closing a possibly disabled detector.
+			<-watchDone
+			grip.voice = loader.filter
+		}
 	}
 	if grip.voice != nil {
 		err = errors.Join(err, grip.voice.Close())

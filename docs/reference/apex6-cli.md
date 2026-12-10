@@ -430,7 +430,8 @@ tools/flydigi-apex6 --device uid:YOUR_UUID --experimental fusion-play \
 ~~~
 
 The [game profile](../development/xhaptics.md#load-a-game-profile) can also
-be a local JSON path. Use `--no-voice` to skip speech filtering.
+be a local JSON path. Add [`--watch`](../development/xhaptics.md#reload-settings-during-playback)
+to reload edits during playback. Use `--no-voice` to skip speech filtering.
 See [Fusion playback](../development/xhaptics.md#play-live-fusion) for manual renderer options.
 `fusion-play` defaults to [live triggers](../development/xhaptics.md#play-live-triggers)
 and any available linear grips. All playback modes read the selected pad’s

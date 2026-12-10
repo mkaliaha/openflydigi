@@ -150,3 +150,37 @@ func TestVoiceMixIsolation(t *testing.T) {
 		t.Fatal("voice gains affected rumble-driven Fusion")
 	}
 }
+
+func TestVoiceProfileChange(t *testing.T) {
+	d := &fakeVoice{score: 1}
+	p := testVoiceProfile()
+	f, err := NewVoiceFilter(p, d, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var input [2]Hop
+	for range 7 {
+		if _, err = f.Process(&input); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !f.grip.active {
+		t.Fatal("gate not active")
+	}
+	if f.SetProfile(VoiceProfile{}) == nil || !f.grip.active {
+		t.Fatal("bad edit changed active gates")
+	}
+	p.Grip.MinGain = .5
+	if err = f.SetProfile(p); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []float32{1, .5} {
+		got, err := f.Process(&input)
+		if err != nil || got.Grip != want {
+			t.Fatalf("gain=%v want=%v err=%v", got, want, err)
+		}
+	}
+	if err = f.Close(); err != nil || d.resets != 1 || len(d.windows) != 3 {
+		t.Fatalf("detector restarted: %+v %v", d, err)
+	}
+}

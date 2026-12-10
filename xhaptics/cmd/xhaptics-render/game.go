@@ -4,6 +4,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -38,10 +39,12 @@ type gameProfile struct {
 	Runtime *xhaptics.MotorRoutingConfig
 	DSP     map[string]json.RawMessage
 	dir     string
+	files   profileFiles
 }
 
 func readGame(path string) (*gameProfile, error) {
-	data, err := os.ReadFile(path)
+	files := make(profileFiles)
+	data, err := files.read(path)
 	if err != nil {
 		return nil, err
 	}
@@ -49,6 +52,7 @@ func readGame(path string) (*gameProfile, error) {
 	if err = json.Unmarshal(trimProfileCommas(data), &g); err != nil {
 		return nil, fmt.Errorf("decode game profile %s: %w", path, err)
 	}
+	g.files = files
 	g.dir = filepath.Join(filepath.Dir(path), "..", "dsp_profiles")
 	return &g, nil
 }
@@ -80,12 +84,12 @@ func (g *gameProfile) module(kind, ref, override string, dest any) error {
 	}
 	patch, ok := g.DSP[kind]
 	if !ok {
-		return readPreset(path, dest)
+		return g.files.preset(path, dest)
 	}
 	// Overlay nested objects but replace arrays, including every mapper band.
 	// A second unmarshal into a populated slice would retain stale fields.
 	var base, changes map[string]any
-	if err := readPreset(path, &base); err != nil {
+	if err := g.files.preset(path, &base); err != nil {
 		return err
 	}
 	if err := json.Unmarshal(patch, &changes); err != nil || changes == nil || base == nil {
@@ -223,8 +227,33 @@ func (g *gameProfile) motors(noGrips bool, triggerPath string) (*xhaptics.Fusion
 	return motors, trigger, err
 }
 
-func readPreset(path string, dest any) error {
+// Hash the exact bytes used for each module before trimming commas in place.
+type profileFiles map[string][sha256.Size]byte
+
+func (files profileFiles) read(path string) ([]byte, error) {
 	data, err := os.ReadFile(path)
+	if err == nil && files != nil {
+		files[path] = sha256.Sum256(data)
+	}
+	return data, err
+}
+
+func (files profileFiles) changed() bool {
+	for path, digest := range files {
+		data, err := os.ReadFile(path)
+		if err != nil || sha256.Sum256(data) != digest {
+			return true
+		}
+	}
+	return false
+}
+
+func readPreset(path string, dest any) error {
+	return profileFiles(nil).preset(path, dest)
+}
+
+func (files profileFiles) preset(path string, dest any) error {
+	data, err := files.read(path)
 	if err != nil {
 		return err
 	}

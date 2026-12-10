@@ -209,6 +209,7 @@ func processHops(grip *liveGrip, q <-chan audioHop, dst io.Writer, preview *pres
 	var limiter xhaptics.DefaultGripLimiter
 	var packets motorPackets
 	var next uint64
+	var phase int
 	var last time.Time
 	for h := range q {
 		start := time.Now()
@@ -229,12 +230,28 @@ func processHops(grip *liveGrip, q <-chan audioHop, dst io.Writer, preview *pres
 			if grip.voice != nil {
 				grip.voice.Reset()
 			}
+			phase = 0
 			packets = motorPackets{}
 			limiter.Reset()
 			if preview != nil {
 				preview.router.Reset()
 			}
 		}
+		// Three 512-frame hops produce 10 + 11 + 11 ticks, exactly four
+		// eight-tick packets. Start fresh clocks only at this common boundary.
+		if phase == 0 && grip.updates != nil {
+			select {
+			case settings, ok := <-grip.updates:
+				if ok {
+					if err := settings.apply(grip, preview); err != nil {
+						return s, err
+					}
+					limiter.Reset()
+				}
+			default:
+			}
+		}
+		phase = (phase + 1) % 3
 		next, last = h.seq+1, h.received
 		input := decodePCM(h.raw[:], true)
 		for side := range input {
