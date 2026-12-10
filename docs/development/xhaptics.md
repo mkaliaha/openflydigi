@@ -14,7 +14,8 @@ accepts live Apex 6 rumble alongside PipeWire or paced silence.
 [Reference comparisons](../research/xhaptics.md#reproduce-the-comparisons) exercise the signal
 path against the pinned Windows executable. [Experimental playback](#play-live-fusion)
 routes the mixed samples to haptic triggers and any linear grips. Two [Forza Horizon 6 runs](../research/xhaptics.md#forza-horizon-6-grip-playback)
-verified grip-only playback on an Apex 6 Pro. Trigger playback has mock coverage.
+verified grip-only playback on an Apex 6 Pro.
+Two synthetic audio tests verified [trigger pressure and grip attenuation](../research/xhaptics.md#apex-6-pro-trigger-pressure-and-grip-attenuation).
 
 See the [reference build and signal path](../research/xhaptics.md) for the source of the presets and measurements.
 
@@ -314,8 +315,9 @@ packets with no drops, underruns or resyncs. The selector followed release,
 LT, RT, both and release. On Pro firmware 9.0.8.6 the [waveform handler](../research/apex6.md#waveform-routing)
 routes the trigger column to both sides even with a single-side selector.
 The standalone audio player uses this shared path. The [DualSense relay](apex6.md#trigger-feedback)
-also offers independent presets for game-supplied effects. Full live audio
-tests of trigger playback, grip attenuation and cleanup remain open.
+also offers independent presets for game-supplied effects. The Pro passed both synthetic audio tests of
+[trigger pressure and grip attenuation](../research/xhaptics.md#apex-6-pro-trigger-pressure-and-grip-attenuation).
+[FH6 with live audio and rumble](../research/xhaptics.md#fh6-combined-trigger-and-grip-playback) also passed on the Pro.
 
 ## Experimental grip delivery
 
@@ -374,9 +376,8 @@ Measure the mixer, capture latency and voice inference as they come online.
 ## xHaptics feature checklist
 
 This tracks the Linux implementation against [Flydigi 5.0.2.12](../research/xhaptics.md).
-A check covers only the work named on that line. **Physical Apex 6 Pro trigger testing
-is next.** Forza Data Out uses a separate telemetry engine. The FH6 tests
-below exercised game audio and ordinary rumble.
+A check covers only the work named on that line. The combined FH6 tests compared
+ordinary rumble alone with live game audio and rumble together. Forza Data Out uses a separate telemetry engine.
 
 ### Grip playback
 
@@ -392,7 +393,11 @@ below exercised game audio and ordinary rumble.
 - [x] Synthesize the trigger waveform from game audio and mix in Fusion using the profile’s left and right rumble weights.
 - [x] Match trigger shaping, limiting and handover against native reference fixtures.
 - [x] Carry the trigger waveform, selector and channel enables alongside both grips in the live player.
-- [ ] On the Pro, verify each trigger’s response to travel, simultaneous grip playback and cleanup after normal exit and Ctrl+C.
+- [x] Verify LT pressure response with both grips playing and vibration stopping on normal exit on the Pro.
+- [x] Verify RT pressure response with LT released and both grips playing on the Pro.
+- [x] Verify that [Ctrl+C stops combined trigger and grip playback](../research/xhaptics.md#apex-6-pro-combined-playback-interruption) on the Pro and leaves readable settings unchanged.
+- [x] Verify [FH6 rumble-only Fusion](../research/xhaptics.md#fh6-rumble-only-fusion) with triggers and grips enabled on the Pro.
+- [x] Verify [combined trigger and grip playback with live FH6 audio and rumble](../research/xhaptics.md#fh6-combined-trigger-and-grip-playback) on the Pro.
 - [ ] Implement voice activity detection (VAD) and independent speech attenuation for triggers and grips. Test dialogue alone and over game effects.
 
 ### Live routing and hardware
@@ -401,7 +406,7 @@ below exercised game audio and ordinary rumble.
 - [x] Feed trigger travel from the selected pad into live trigger playback.
 - [x] Track controller activity in combined and grip-only playback. Verify sleep and wake with simulated input.
 - [x] Verify [grip sleep and wake on the Pro](../research/xhaptics.md#apex-6-pro-grip-sleep-and-wake) with a three-second hold.
-- [ ] Verify grip attenuation during trigger playback on the Pro.
+- [x] Verify grip attenuation and recovery during separate LT and RT pulls on the Pro.
 - [x] Select supported outputs by default and allow independent trigger and grip overrides.
 - [ ] Verify ordinary rumble behavior for disabled motor pairs.
 - [ ] Measure long-session pacing and late packets. Induce an underrun and verify recovery on the Pro.

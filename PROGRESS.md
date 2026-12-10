@@ -131,7 +131,14 @@ after release.
 [Base Apex 6 motor selection](docs/research/xhaptics.md#motor-selection-on-the-base-apex-6)
 matches the native driver offline. Physical rotary rumble remains unverified.
 Pro [waveform routing checks](docs/research/apex6.md#waveform-routing)
-found a shared trigger column. Full live game-audio trigger testing remains open.
+found a shared trigger column. Two [synthetic audio tests](docs/research/xhaptics.md#apex-6-pro-trigger-pressure-and-grip-attenuation)
+confirmed LT and RT pressure response, grip attenuation and a clean stop on normal
+exit. [Ctrl+C stopped combined playback](docs/research/xhaptics.md#apex-6-pro-combined-playback-interruption)
+with readable settings unchanged. Physical cutoff latency remains unmeasured.
+With [FH6 rumble alone](docs/research/xhaptics.md#fh6-rumble-only-fusion),
+feedback followed game rumble and stayed silent on straight asphalt.
+[Adding live FH6 audio](docs/research/xhaptics.md#fh6-combined-trigger-and-grip-playback)
+produced light vibration in the grips and held triggers during quiet stretches.
 The [xHaptics feature checklist](docs/development/xhaptics.md#xhaptics-feature-checklist)
 tracks the remaining work and hardware checks.
 
@@ -250,7 +257,6 @@ license metadata when the REUSE tool is available.
 |---|---|---|
 | P0 | Complete CLI v3.2 backup/restore | `flydigi-mapping backup` uses packed profile + macro-store data and remains compatible with legacy raw files |
 | P0 | Resolve selector gaps in Apex-specific tools | `flydigi-haptics` and `flydigi-run` find the first compatible Apex rather than failing when a Vader sorts first; probes either select explicitly or document their exact gate |
-| P1 | Apex 6 Pro trigger Fusion (next for xHaptics) | Verify trigger travel, simultaneous grip playback and cleanup after normal exit and Ctrl+C on the Pro. |
 | P1 | Extend experimental Apex 6 support | Complete the remaining configuration codecs, validate the ordinary Apex 6 on hardware, measure Fusion handover timing, and verify underrun recovery on a physical Pro. |
 | P1 | Validate Vader 5 on hardware | Identity, permissions, profile/settings I/O, macros, factory restore, lighting, motion, rumble, and reconnect paths have recorded results |
 | P1 | Generalize and validate Vader DualSense mode | Real evdev discovery, model-specific ignore ID, udev access, input, gyro, rumble, and haptic audio pass end to end |

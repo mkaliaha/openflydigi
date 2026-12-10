@@ -280,6 +280,49 @@ buzz and disappeared after playback stopped during straight driving.
 The test did not isolate audio from game rumble, measure handover timing
 or exercise underrun recovery.
 
+### FH6 rumble-only Fusion
+
+On December 10, 2026, the operator verified that the Audi R8 produced
+no ordinary rumble while driving straight on asphalt. A 60-second run on
+the Apex 6 Pro (9.0.8.6) fed paced silence to Fusion while keeping FH6
+rumble, Mode 3 triggers and both grips enabled. The operator felt vibration
+when the game produced rumble and silence while driving straight.
+
+A separate reader captured 682 valid rumble reports, 513 with nonzero
+levels. Both triggers spanned 0–255. The shared trigger signal peaked at
+0.570 with LT alone enabled and 0.567 with RT alone enabled. With RT
+enabled, the longest stretch of zero output across all three waveform
+columns lasted 2.07 seconds. Driving input ended about 22 seconds into
+the run. No telemetry was recorded to associate packets with maneuvers.
+
+The sender wrote 7,500 packets without drops, underruns or resyncs.
+The active slot, mapping, lighting, motor block and global settings
+matched the pre-test snapshot.
+
+### FH6 combined trigger and grip playback
+
+A second 60-second run on December 10, 2026 added the first FH6 PipeWire
+stream to live rumble on the same Pro. The second stream was silent during
+the level check. The run used the bundled 5.0.2.12 default mix with Balanced
+grips, Punch triggers, Texture High Fusion and Responsive automatic gain.
+While driving the Audi R8 straight on asphalt, the operator felt light
+vibration in the grips and held triggers where ordinary rumble had been
+silent. The operator considered the test a pass at the default gains.
+
+From 1.30 to 5.38 seconds, RT was enabled and the separate reader saw no
+nonzero rumble requests. Across 511 packets, median absolute packet peaks
+were 0.063 for the trigger, 0.023 for the left grip and 0.021 for the right.
+The rumble-only run had zero output on all three channels during its
+longest comparable stretch with RT enabled and at least one second since
+the last nonzero request. The runs were separate drives. They did not
+measure handover timing.
+
+Across the full run, 1,099 of 1,370 valid rumble reports were nonzero.
+Both grip signals peaked at 1.0 and the trigger signal at 0.798. The
+sender wrote 7,496 packets with no dropped hops, resets, dropped motor
+samples, underruns or resyncs. The active slot, mapping, lighting, motor
+block and global settings matched the pre-test snapshot.
+
 ### Trigger pressure and grip activity
 
 The engine samples each enabled trigger's 0–255 pressure. It converts travel
@@ -328,8 +371,44 @@ delivery on the host, not physical motor latency.
 The sender wrote 2,146 packets and skipped 2,852 idle packets, with no
 drops, underruns or resyncs. After normal exit, the active slot, mapping,
 lighting, motor block and global settings matched the pre-test backup
-and settings readout. Trigger output was disabled, so grip attenuation
-during trigger playback remains unverified on hardware.
+and settings readout. Trigger output was disabled for this test.
+
+### Apex 6 Pro trigger pressure and grip attenuation
+
+On December 10, 2026, two 35-second Mode 3 Fusion runs on Pro firmware
+9.0.8.6 used repeating synthetic stereo noise, live controller travel and
+the default 5.0.2.12 routing profile. The operator felt the same response
+on each trigger. Vibration built with pressure, both grips softened during
+pulls and recovered on release, and all vibration stopped on normal exit.
+
+| Trigger tested | Travel | Other trigger | Grip signal retained on each side | Packets sent | Idle groups |
+|---|---|---|---|---:|---:|
+| LT | 0–255 | RT briefly reached 51 | 80.05% | 4,361 | 12 |
+| RT | 0–255 | LT stayed at 0 | 80.07% | 4,373 | 0 |
+
+For each grip, the percentage compares mean eight-sample peaks during
+trigger activation with those during release. The comparison matched
+positions in the repeating one-second input after the first four seconds
+and excluded packets with both triggers enabled. These percentages measure
+the outgoing signal. Mode 3 uses a [shared trigger waveform](apex6.md#waveform-routing).
+
+Neither run had drops, underruns or resyncs. After each run the active
+slot, mapping, lighting, motor block and global settings matched the
+pre-test snapshot.
+
+### Apex 6 Pro combined playback interruption
+
+A third run used the same synthetic input and Mode 3 profile. The harness
+sent SIGINT (Ctrl+C) to the playback process group while RT was at 255
+and LT was released. The last packet carried signal on the trigger and
+both grip channels. The operator confirmed that vibration stopped. Chat
+timing prevented a precise comparison with the interrupt. The 121.6 ms
+interval from SIGINT to process exit measures host shutdown only.
+
+The sender wrote 1,070 packets with no drops, underruns or resyncs.
+Playback exited successfully. The active slot, mapping, lighting, motor
+block and global settings matched the pre-test snapshot. These readbacks
+cannot establish the firmware’s runtime motor mode.
 
 ### Automatic gain
 
