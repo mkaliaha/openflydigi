@@ -305,6 +305,27 @@ The active slot, mapping, lighting, motor block and global settings matched
 the pre-test snapshot. This confirms RT binding resumed after normal exit.
 LT and interrupted playback were outside this test.
 
+### Apex 6 Pro grip recovery after an underrun
+
+On December 10, 2026, a seven-second run on Pro firmware 9.0.8.6 paused
+synthetic audio delivery for 500 ms with RT held. With audio alone the
+operator could not feel the grips. Offline reconstruction matched all 810
+logged waveform prefixes and packet peaks from the repeat run. The Pro
+firmware halved each grip sample’s signed distance from 128 and interpolated
+between samples. In emulation about 78% of the resulting grip samples were
+within one count of neutral on both sides of the gap. This weak signal made
+the audio-only run inconclusive.
+
+A controlled repeat added simulated rumble reports (156/214) around the
+pause. The operator felt strong vibration in both grips before and after
+the gap without releasing RT. The host trace showed 400 waveform writes,
+a 450 ms gap and 410 more writes. Both motor setup commands preceded the
+first resumed packet. The sender counted two underruns with one prolonged
+gap, no drops and no resyncs. The renderer reset once. The active slot,
+profile blocks and global settings matched the pre-test snapshot.
+The [replay error](apex6.md#native-engine-restoration-investigation)
+occurred during cleanup after the last waveform write.
+
 ### Forza Horizon 6 grip playback
 
 On December 9, 2026, an Apex 6 Pro connected through its receiver passed

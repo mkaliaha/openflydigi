@@ -411,8 +411,9 @@ ordinary rumble alone with live game audio and rumble together. Forza Data Out u
 - [x] Select supported outputs by default and allow independent trigger and grip overrides.
 - [x] Compare palm feedback during trigger-only Fusion with ordinary rumble before and after streaming on the Pro.
 - [x] Verify that [RT binding stops during grip-only Fusion and resumes after normal exit](../research/xhaptics.md#rt-binding-during-grip-only-fusion) on the Pro.
-- [ ] Measure long-session pacing and late packets. Induce an underrun and verify recovery on the Pro.
-- [ ] Verify [motor-mode restoration](../research/apex6.md#native-engine-restoration-investigation) after streaming.
+- [x] Verify [grip recovery after an induced underrun](../research/xhaptics.md#apex-6-pro-grip-recovery-after-an-underrun) on the Pro with RT held.
+- [ ] Measure long-session pacing and late packets.
+- [x] Verify [Mode 0 restoration and replay replies](../research/apex6.md#native-engine-restoration-investigation) for the tested Pro 9.0.8.6 profile.
 - [x] Compare base Apex 6 trigger-only setup, stop and replay selection with the native engine. Preserve DualSense rotary output.
 - [ ] Confirm base Apex 6 trigger playback and rotary rumble if hardware becomes available.
 

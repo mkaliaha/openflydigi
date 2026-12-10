@@ -300,6 +300,41 @@ and no profile writes or selections.
 
 #### Native engine restoration investigation
 
+##### Pro firmware 9.0.8.6 and xHaptics 5.0.2.12
+
+On December 10, 2026, the Pro (SKU 150) returned success for both runtime
+stop commands and error 1 for **each** of the four subsequent replay
+commands. The receiver skipped three replies in the first pass. Fresh
+connections with separate 650 ms reply windows resolved all three. The
+active slot, mapping, lighting, motor block and global settings were unchanged.
+
+| Area-1 payload | Pro reply | Effect in firmware emulation |
+|---|---|---|
+| `01 02 00` | Success | Clear both trigger overrides and reload the saved Mode 2 bindings |
+| `01 12 00` | Success | Clear both grip overrides and reload the saved Mode 1 settings |
+| `01 00 02 00 40 06`, `01 01 02 00 40 06` | Error 1 each | Reject Mode 2 as a runtime trigger override |
+| `01 10 01 40`, `01 11 01 40` | Error 1 each | Reject Mode 1 as a runtime grip override |
+
+With the captured RAM 6 data, the firmware runtime handler at `0x08012848`
+cleared the override flags on Mode 0. The trigger and grip loaders at
+`0x08012624` and `0x080125dc` passed the saved entries to `0x080121a8`.
+Each replay returned −2 before applying a motor change. The command handler
+at `0x08018fb8` maps nonzero results to error 1. This explains why
+[RT binding returned](xhaptics.md#rt-binding-during-grip-only-fusion)
+despite replay errors.
+
+Flydigi’s 5.0.2.12 session requests restoration after a successful backend
+stop for a connected target (RVA `250658`). Offline execution of its stop
+and restore routines (`283920`, `288770`) with the captured motor data and
+simulated HID I/O matched all 11 OpenFlydigi GPA6 frames byte for byte.
+Both send two stops, read the slot once, read four RAM 6 chunks and replay
+LT, RT, left grip and right grip in order. Only the five reads wait for
+replies, each with a 1,500 ms timeout. OpenFlydigi also verifies the UUID
+before cleanup. The comparison covers motor commands and reply waits.
+It does not measure Windows USB timing.
+
+##### Earlier 5.0.1.4 and Pro 9.0.6.8 investigation
+
 On 2026-11-07, the native engine and browser paths were compared with the real
 controller replies. The native executable is the pinned **xHaptics Engine
 5.0.1.4**, SHA-256
@@ -430,7 +465,7 @@ A both-sides update issues two reports in left-to-right order.
 
 Cleanup reports success once the stop and replay writes finish. It checks for
 read and transport failures, and sends lifecycle mode writes without waiting
-for ACKs. Firmware acceptance and exact live-mode restoration remain unverified.
+for ACKs. The 9.0.8.6 findings above explain the replay errors on that build.
 Cleanup uses the current motor mapping without changing the profile.
 
 The shorter cleanup also exposed a repeat-read timing edge on the receiver.
