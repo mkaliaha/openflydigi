@@ -326,6 +326,32 @@ profile blocks and global settings matched the pre-test snapshot.
 The [replay error](apex6.md#native-engine-restoration-investigation)
 occurred during cleanup after the last waveform write.
 
+### Apex 6 Pro sustained Fusion pacing
+
+On December 10, 2026, an Apex 6 Pro on firmware 9.0.8.6 ran combined
+Fusion through its receiver for 15 minutes. A synthetic source supplied
+48 kHz stereo noise in 512-frame blocks. Simulated rumble bursts lasted
+500 ms every five seconds. Simulated trigger travel cycled through RT,
+neither, LT, both and neither at two-second intervals. This measured host
+write timing with real hardware. It did not measure actuator latency or
+exercise live PipeWire capture.
+
+The renderer processed 84,373 blocks and produced 899,978 motor ticks.
+The sender wrote all 112,497 complete eight-tick packets. The final two
+ticks did not fill a packet. There were no dropped blocks or motor samples,
+DSP resets, underruns, resyncs or motor mode reinitializations. DSP time
+averaged 0.794 ms per block and peaked at 1.425 ms. The longest wait for
+DSP processing was 0.109 ms. The sender held 48–64 ticks before each
+write until the final queue drain.
+
+Host write completions averaged 8.000 ms apart across all three five-minute
+windows. The 99th percentile was 8.018 ms overall. Of 112,496 intervals,
+329 exceeded 10 ms and the longest was 10.030 ms. The latest completion
+was 2.319 ms after its scheduled send time, so every write finished before
+the next scheduled send. The trace showed one setup per motor group and
+the usual stop and replay sequence. Slot 0, profile blocks and global
+settings matched the pre-test snapshot.
+
 ### Forza Horizon 6 grip playback
 
 On December 9, 2026, an Apex 6 Pro connected through its receiver passed
