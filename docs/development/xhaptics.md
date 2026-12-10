@@ -204,8 +204,9 @@ used live requests on an Apex 6 Pro.
 ## Play live Fusion
 
 Use the build and preset paths from [Preview live Fusion](#preview-live-fusion).
-Stop any active relay. `fusion-play` enables the waveform actuators the
-controller reports. Both models support trigger playback. Only pads with
+Rebuild the renderer and stop any active relay. All `fusion-play` modes need
+read access to the selected pad’s gamepad input node. The player enables
+the waveform actuators the controller reports. Both models support trigger playback. Only pads with
 linear grips receive grip waveforms. The [native motor selection checks](../research/xhaptics.md#motor-selection-on-the-base-apex-6)
 cover the rotary-grip case offline. Actual base-model rumble is unverified.
 
@@ -223,12 +224,19 @@ tools/flydigi-apex6 --device uid:YOUR_UUID --experimental fusion-play --no-trigg
   -routing-profile "$config/game_profiles/default.json"
 ```
 
-Use a playback serial instead of `silence` to include game audio. In grip-only mode the
-[Python session](../../flydigi/xhaptics.py) reads the same stereo f32le pipe
-as the preview and calls `GripSession.feed_motor`. It starts streaming on
-the first complete stereo pair. The 10/11/11-pair hop cycle spans four
-eight-pair packets. The sender uses a monotonic clock and queue depth.
-No per-sample timestamps cross this pipe.
+Use a playback serial instead of `silence` to include game audio.
+Grip-only and combined playback use the same eight-tick packets. The
+[Python session](../../flydigi/xhaptics.py) starts streaming on the first
+complete packet. The 10/11/11-tick hop cycle spans four packets. The
+sender uses a monotonic clock and queue depth.
+
+**Grip auto sleep.** If the pad starts at rest, press a button to wake
+audio-driven grips. Holding a control keeps them awake. After release,
+the default profile waits 15 minutes and Enhance waits 60 seconds before
+fading the grips over about 0.8 seconds. Active grip Fusion overrides
+the fade. Trigger playback follows travel independently. These rules also
+apply with `--no-triggers`, which disables trigger output and grip ducking.
+Standalone audio previews continue to assume activity.
 
 - Native producer `f4610` discards the oldest samples above 200 queued pairs.
 - At `fb068` the sender waits for 24 pairs before the first packet. Once
@@ -261,9 +269,7 @@ cannot receive cleanup. See [grip lifecycle limitations](../reference/apex6-cli.
 
 ### Play live triggers
 
-Rebuild the renderer. Trigger playback requires read access to the
-selected pad’s gamepad input node. Stop any active relay. By default the
-worker resolves the trigger preset from `trigger.mix.trigger.profile` in
+By default the worker resolves the trigger preset from `trigger.mix.trigger.profile` in
 the routing profile. If omitted, the routing profile defaults to
 `game_profiles/default.json` in the extracted Fusion preset tree.
 Use `--triggers PRESET` before the renderer path to override the preset.
@@ -281,15 +287,18 @@ tools/flydigi-apex6 --device uid:YOUR_UUID --experimental fusion-play \
   -routing-profile "$config/game_profiles/default.json"
 ```
 
-Python matches the input node to the opened controller’s USB parent and
-sends LT/RT byte pairs to the worker on startup and travel changes. Leave
-out `-lt`, `-rt` and `-pressure-stdin`. The renderer reads the trigger mix
-gains, weights and handover from the routing profile. Both trigger sources
-must be enabled. Both mixes share the selected Fusion preset and input gain.
-Grip gains still use the pinned defaults. The router assumes continuous
-activity, so idle sleep and wake remain untested.
+Python matches the input node to the opened controller’s USB parent.
+Leave out `-lt`, `-rt`, `-pressure-stdin` and `-controls-stdin`. The launcher
+uses LT/RT byte pairs for trigger-only playback. With linear grips it
+adds a third byte for idle (0), held (1) or released (2). The worker
+times the hold from release on its monotonic clock. See the
+[activity thresholds](../research/xhaptics.md#trigger-pressure-and-grip-activity).
+The renderer reads trigger mix gains, weights and handover from the routing
+profile. Both trigger sources must be enabled for trigger playback.
+Both mixes share the selected Fusion preset and input gain. Grip gains
+still use the pinned defaults.
 
-With `-trigger-profile` the [worker](../../xhaptics/cmd/xhaptics-render/trigger.go)
+With `-trigger-profile` or `-controls-stdin` the [worker](../../xhaptics/cmd/xhaptics-render/trigger.go)
 writes 101-byte records. Each starts with ASCII `XH01` and a mask byte
 (bits 0–3 select LT, RT, left grip and right grip), followed by eight
 little-endian float32 triples in trigger, left grip, right grip order.
@@ -385,7 +394,9 @@ below exercised game audio and ordinary rumble.
 
 - [x] Verify pressure curves, grip attenuation and inactivity logic against [reference inputs](../research/xhaptics.md#trigger-pressure-and-grip-activity).
 - [x] Feed trigger travel from the selected pad into live trigger playback.
-- [ ] Track controller activity and verify grip attenuation, idle sleep and wake on hardware.
+- [x] Track controller activity in combined and grip-only playback. Verify sleep and wake with simulated input.
+- [x] Verify [grip sleep and wake on the Pro](../research/xhaptics.md#apex-6-pro-grip-sleep-and-wake) with a three-second hold.
+- [ ] Verify grip attenuation during trigger playback on the Pro.
 - [x] Select supported outputs by default and allow independent trigger and grip overrides.
 - [ ] Verify ordinary rumble behavior for disabled motor pairs.
 - [ ] Measure long-session pacing and late packets. Induce an underrun and verify recovery on the Pro.

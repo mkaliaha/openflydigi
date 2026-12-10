@@ -155,7 +155,7 @@ func TestAutomaticTriggerPresetAndNoGrips(t *testing.T) {
 			t.Fatalf("preset %q: %v", name, err)
 		}
 	}
-	p, err := loadPressurePreview(game, 255, 255, false)
+	p, err := loadPressurePreview(game, 255, 255, triggerChannels)
 	if err != nil {
 		t.Fatal(err)
 	}

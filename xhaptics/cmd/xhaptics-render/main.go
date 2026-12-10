@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"sync/atomic"
 	"syscall"
+	"time"
 
 	"github.com/mkaliaha/openflydigi/xhaptics"
 )
@@ -35,6 +36,7 @@ func main() {
 	profilePath := flag.String("profile", "", "path to a stereo grip HPSS preset JSON file")
 	gainPath := flag.String("auto-gain", "", "optional auto_gain preset JSON for stereo input normalization")
 	routingPath := flag.String("routing-profile", "", "game profile JSON supplying the optional runtime pressure settings")
+	controls := flag.Bool("controls-stdin", false, "read LT/RT/activity triples for live grip Fusion and write XH01 packets")
 	dynamic := flag.Bool("pressure-stdin", false, "read live LT/RT byte pairs from stdin with -stream and -routing-profile")
 	left := flag.Int("lt", 0, "held left trigger pressure (0–255) for the routing preview")
 	right := flag.Int("rt", 0, "held right trigger pressure (0–255) for the routing preview")
@@ -60,7 +62,7 @@ func main() {
 	if *noGrips && *triggerPath == "" {
 		fail(fmt.Errorf("-no-grips requires -trigger-profile"))
 	}
-	if *triggerPath != "" && *routingPath == "" && *fusionPath != "" {
+	if (*triggerPath != "" || *controls) && *routingPath == "" && *fusionPath != "" {
 		*routingPath = filepath.Join(filepath.Dir(*fusionPath), "..", "..", "game_profiles", "default.json")
 	}
 	if *noGrips {
@@ -83,7 +85,14 @@ func main() {
 	if err != nil {
 		fail(err)
 	}
-	preview, err := loadPressurePreview(*routingPath, *left, *right, !*noGrips)
+	// Standalone previews model trigger ducking even without trigger audio.
+	channels := gripChannels | triggerChannels
+	if *noGrips {
+		channels = triggerChannels
+	} else if *controls && *triggerPath == "" {
+		channels = gripChannels
+	}
+	preview, err := loadPressurePreview(*routingPath, *left, *right, channels)
 	if err != nil {
 		fail(err)
 	}
@@ -95,6 +104,13 @@ func main() {
 		if err != nil {
 			fail(err)
 		}
+	}
+	if *controls {
+		if *noGrips || grip.fusion == nil || preview == nil || *dynamic || *left != 0 || *right != 0 {
+			fail(fmt.Errorf("-controls-stdin needs live grip Fusion without other pressure options"))
+		}
+		preview.controls = new(liveControls)
+		go preview.controls.read(os.Stdin)
 	}
 	if *dynamic {
 		if *stream == "" || preview == nil || *left != 0 || *right != 0 {
@@ -205,14 +221,18 @@ func shape(limiter *xhaptics.DefaultGripLimiter, preview *pressurePreview, valid
 	frames []xhaptics.GripMotorFrame, writtenFrames uint64, trigger *xhaptics.TriggerMotorBlock) (routed routedHop) {
 	limiter.Apply(frames)
 	if preview != nil && valid {
-		if preview.pressure != nil {
+		if preview.controls != nil {
+			preview.controls.snapshot(&preview.input, time.Now())
+		} else if preview.pressure != nil {
 			pair := preview.pressure.Load()
 			preview.input.LeftPressure, preview.input.RightPressure = uint8(pair), uint8(pair>>8)
 		}
 		for i, frame := range frames {
-			// Simulate a continuously active controller. Its first tick is 1 ms.
-			preview.input.NowMs = writtenFrames + uint64(i) + 1
-			preview.input.LastActivityMs = preview.input.NowMs
+			if preview.controls == nil {
+				// Standalone previews assume continuous input.
+				preview.input.NowMs = writtenFrames + uint64(i) + 1
+				preview.input.LastActivityMs = preview.input.NowMs
+			}
 			var sample float32
 			if trigger != nil {
 				sample = trigger.Samples[i]

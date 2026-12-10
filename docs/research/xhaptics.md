@@ -295,12 +295,41 @@ pressure 25 leaves both grip levels alone. Pressure 26 crosses the 10% start
 threshold and selects 80% of the current level. A full pull gives the same
 grip level. The bundled `enhance` profile retains 40% and `test` retains 60%.
 
+The XInput poller at `1ced8d` tests the selected pad’s button mask,
+including the D-pad, either trigger at 30 or above, and each signed stick
+axis independently. Absolute values of at least 7,849 on the left or
+8,689 on the right count as activity. The branch at `1cee12` updates the
+timestamp while active and on the first neutral poll after activity.
+A newly selected pad has no recorded activity. At the default settings,
+trigger travel of 26–29 enables a trigger without waking idle grips.
+
 Recent controller activity sets the underlying grip gain to one. Once the
 activity hold expires, the gain drops by 0.01 per eight ticks. Active grip
 Fusion overrides this fade, with a release timer decremented in 8 ms steps.
 Trigger attenuation applies after this activity gain. The mixer and router
 can therefore be tested using synthetic source waveforms, timestamps and
 pressure snapshots. [Go mixer and router](../../xhaptics/routing.go)
+
+### Apex 6 Pro grip sleep and wake
+
+A 40-second grip-only test on an Apex 6 Pro running firmware 9.0.8.6
+used paced synthetic stereo noise and the balanced grip preset. A temporary
+copy of the default routing profile set `gripActiveHoldSec` to 3. The
+controller’s own sleep setting stayed unchanged. The operator confirmed
+that the grips woke on input, stayed active while held and faded to silence
+after release.
+
+The sender started idle. Across three wakes, the first grip packet went
+out 66–69 ms after the launcher forwarded activity to the renderer.
+The two completed cycles returned to idle 3.863 and 3.867 seconds after
+release. These timings include the playback queue. They measure packet
+delivery on the host, not physical motor latency.
+
+The sender wrote 2,146 packets and skipped 2,852 idle packets, with no
+drops, underruns or resyncs. After normal exit, the active slot, mapping,
+lighting, motor block and global settings matched the pre-test backup
+and settings readout. Trigger output was disabled, so grip attenuation
+during trigger playback remains unverified on hardware.
 
 ### Automatic gain
 
@@ -415,6 +444,15 @@ All eight presets exercised
 the grip output path. Separate stereo tests cover independent signals, left-only,
 identical and opposite-polarity inputs.
 [Profile comparison](../../xhaptics/hpss_test.go) · [Stereo routing and carrier frequency tests](../../xhaptics/grip_test.go)
+
+The `--routing` check compares the [evdev activity test](../../flydigi/xhaptics.py)
+against the native XInput branch for 571 states with both prior activity
+values. It covers individual buttons, all LT and RT values, stick thresholds
+and release. A separate simulated playback run with a one-second hold,
+silent audio and LT at 29 produced channel masks 1 → 13 → 1 → 13 as a
+button woke the grips, the hold and fade expired, and another press woke
+them again. Grip-only playback produced 0 → 12 → 0 → 12. Neither run
+exercised physical motors.
 
 The routing comparison exercises the native mixer and full output routine
 with 306 synthetic stereo block pairs, including empty and unequal inputs.

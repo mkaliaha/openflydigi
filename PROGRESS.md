@@ -124,6 +124,10 @@ Trigger waveform output was disabled in both runs.
 All three trigger presets matched the native routines within 0.00000304
 after mixing and shaping across 2,175 ticks. [Live trigger playback](docs/development/xhaptics.md#play-live-triggers)
 reads the selected pad’s trigger travel and includes linear grips when present.
+[Grip sleep and wake](docs/research/xhaptics.md#apex-6-pro-grip-sleep-and-wake)
+passed on the Apex 6 Pro with a temporary three-second hold and trigger
+output disabled. Both completed cycles returned to idle about 3.86 seconds
+after release.
 [Base Apex 6 motor selection](docs/research/xhaptics.md#motor-selection-on-the-base-apex-6)
 matches the native driver offline. Physical rotary rumble remains unverified.
 Physical Apex 6 Pro trigger testing is next.

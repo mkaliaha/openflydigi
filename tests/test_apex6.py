@@ -347,15 +347,22 @@ class RumbleTests(unittest.TestCase):
         with self.assertRaises(OSError):
             os.fstat(fd)
 
-    def test_cli_fusion_play_routes_stereo_and_restores(self):
+    def test_cli_fusion_play_routes_grips_and_restores(self):
         tool = runpy.run_path(str(ROOT / "tools/flydigi-apex6"))
-        # A stand-in renderer produces the native 10/11/11 block sequence.
-        code = ("import os,struct\nfor n in (10,11,11):\n"
-                " os.write(1, struct.pack('<ff', .5, -.25)*n)")
+        # Grips sleep, wake, then sleep again without sending idle packets.
+        code = ("import os,struct,sys\nassert sys.argv[-1] == '-controls-stdin'\n"
+                "assert os.read(0, 3) == bytes([0, 0, 0])\n"
+                "for mask in (0,12,12,12,12,0):\n"
+                " os.write(1,struct.pack('<4sB24f', b'XH01', mask, *([0,.5,-.25]*8)))")
         argv = ["flydigi-apex6", "--experimental", "fusion-play", "--no-triggers", sys.executable, "-c", code]
         original = self.pad.runtime.copy()
         with patch("sys.argv", argv), patch.dict(tool["main"].__globals__, open_selected=lambda _: self.pad), \
-                patch("sys.stderr", io.StringIO()):
+                patch("sys.stderr", io.StringIO()), patch.object(xhaptics, "controller_input") as source:
+            axes = source.return_value.__enter__.return_value
+            axes.fileno.return_value = self.pad.fd
+            axes.axis.return_value = 0
+            axes.pressed.return_value = False
+            axes.axes = {}
             self.assertEqual(tool["main"](), 0)
         self.assertEqual([c[5] for c in self.commands], [1, 3, 2])
         self.assertEqual(self.pad.runtime, original)
@@ -376,16 +383,18 @@ class RumbleTests(unittest.TestCase):
                 self.pad.frames.clear()
                 self.pad.history.clear()
                 self.commands.clear()
+                flag = "-controls-stdin" if grips else "-pressure-stdin"
+                packet = bytes([0, 255, 1] if grips else [0, 255])
                 code = ("import os,struct,sys\n"
-                        f"assert sys.argv[-3:] == ['-trigger-profile', '{preset}', '-pressure-stdin']\n"
+                        f"assert sys.argv[-3:] == ['-trigger-profile', '{preset}', '{flag}']\n"
                         f"assert ('-no-grips' in sys.argv) == {not grips}\n"
-                        "assert os.read(0, 2) == bytes([0, 255])\n"
+                        f"assert os.read(0, {len(packet)}) == {packet!r}\n"
                         f"os.write(1,struct.pack('<4sB24f', b'XH01', {14 if grips else 2}, *([.25,.25,-.25]*8))*3)")
                 argv = ["flydigi-apex6", "--experimental", "fusion-play", *options,
                         sys.executable, "-c", code, "-routing-profile", "default"]
                 original = self.pad.runtime.copy(), self.pad.trigger_runtime.copy()
                 with patch("sys.argv", argv), patch.dict(tool["main"].__globals__, open_selected=lambda _: self.pad), \
-                        patch("sys.stderr", io.StringIO()), patch.object(xhaptics, "trigger_input") as source:
+                        patch("sys.stderr", io.StringIO()), patch.object(xhaptics, "controller_input") as source:
                     axes = source.return_value.__enter__.return_value
                     axes.fileno.return_value = self.pad.fd
                     axes.axis.side_effect = [0, 1]
@@ -423,7 +432,12 @@ class RumbleTests(unittest.TestCase):
         tool = runpy.run_path(str(ROOT / "tools/flydigi-apex6"))
         argv = ["flydigi-apex6", "--experimental", "fusion-play", "--no-triggers", sys.executable, "-c", "exit(7)"]
         with patch("sys.argv", argv), patch.dict(tool["main"].__globals__, open_selected=lambda _: self.pad), \
-                patch("sys.stderr", io.StringIO()):
+                patch("sys.stderr", io.StringIO()), patch.object(xhaptics, "controller_input") as source:
+            axes = source.return_value.__enter__.return_value
+            axes.fileno.return_value = self.pad.fd
+            axes.axis.return_value = 0
+            axes.pressed.return_value = False
+            axes.axes = {}
             self.assertEqual(tool["main"](), 7)
         self.assertEqual([c[5] for c in self.commands], [1, 3, 2])
         self.assertFalse(any(c in (0x53, 0x57) for c, _ in self.pad.history))
@@ -518,18 +532,53 @@ class FusionPlaybackTests(unittest.TestCase):
                 patch.object(xhaptics.evdev, "Reader") as reader:
             axes = reader.return_value.__enter__.return_value
             axes.belongs_to.return_value = False
-            with self.assertRaises(identity.WrongDevice), xhaptics.trigger_input(self.pad):
+            with self.assertRaises(identity.WrongDevice), xhaptics.controller_input(self.pad):
                 self.fail("accepted input from another USB device")
             find.assert_called_once_with(usb_root="/usb/pad", axes=True, require_gamepad=True)
             axes.belongs_to.return_value = True
             axes.abs = {}
-            with self.assertRaises(identity.WrongDevice), xhaptics.trigger_input(self.pad):
+            with self.assertRaises(identity.WrongDevice), xhaptics.controller_input(self.pad):
                 self.fail("accepted missing axes")
+
+    def test_grip_activity_thresholds_and_coalesced_tap(self):
+        ev = xhaptics.evdev
+        pad = unittest.mock.Mock()
+        pad.axes = {}
+        pad.pressed.return_value = False
+        pad.axis.side_effect = lambda code, *args: pad.axes.get(code, 0)
+        self.assertFalse(xhaptics._active(pad, (29, 29)))
+        for pair in ((30, 0), (0, 30)):
+            self.assertTrue(xhaptics._active(pad, pair))
+        for code, threshold in ((ev.ABS_X, 7849), (ev.ABS_Y, 7849),
+                                (ev.ABS_RX, 8689), (ev.ABS_RY, 8689),
+                                (ev.ABS_HAT0X, 1), (ev.ABS_HAT0Y, 1)):
+            for sign in (-1, 1):
+                pad.axes = {code: sign * (threshold - 1)}
+                self.assertFalse(xhaptics._active(pad, (0, 0)))
+                pad.axes = {code: sign * threshold}
+                self.assertTrue(xhaptics._active(pad, (0, 0)))
+        pad.axes = {}
+        controls = xhaptics._Controls(True)
+        with patch("os.write") as write:
+            controls.update(pad)
+            controls.send(2)
+            pad.pressed.side_effect = lambda code: code == ev.BTN_SOUTH
+            controls.update(pad)
+            self.assertEqual(controls.pending, bytes((0, 0, 1)))
+            pad.pressed.side_effect = None
+            controls.update(pad)
+            controls.update(pad)
+            controls.send(2)
+            write.assert_called_with(2, bytes((0, 0, 2)))
+            self.assertEqual(controls.pending, controls.sent)
+            pad.axes = {ev.ABS_Z: 29/255}
+            controls.update(pad)
+            self.assertEqual(controls.pending, bytes((29, 0, 0)))
 
     def test_trigger_pressure_updates_and_input_disconnect(self):
         axes = unittest.mock.Mock()
-        axes.axis.side_effect = [-.1, 1.1, .5, 0]
-        axes.read.side_effect = [True, OSError("input disconnected")]
+        axes.read.side_effect = lambda on_frame: on_frame(axes)
+        axes.axis.side_effect = [-.1, 1.1, .5, 0, OSError("input disconnected")]
         worker = unittest.mock.Mock()
         worker.stdout.fileno.return_value = 1
         worker.stdin.fileno.return_value = 2
@@ -541,16 +590,16 @@ class FusionPlaybackTests(unittest.TestCase):
                 patch("os.read", return_value=record * 3), patch("os.write") as write:
             with self.assertRaisesRegex(OSError, "input disconnected"):
                 xhaptics.pump(session, worker, axes)
-        self.assertEqual(write.call_args_list, [unittest.mock.call(2, bytes((0, 255))),
-                                               unittest.mock.call(2, bytes((128, 0)))])
+        self.assertEqual(write.call_args_list, [unittest.mock.call(2, bytes((0, 255, 1))),
+                                               unittest.mock.call(2, bytes((128, 0, 1)))])
         self.assertEqual(self.pad.frame_count, 1)
         self.assertEqual((self.pad.runtime, self.pad.trigger_runtime), original)
 
     def test_fragmented_worker_and_failures(self):
-        data = struct.pack("<ff", .125, -.5) * 32
+        data = struct.pack("<4sB24f", b"XH01", 12, *([0, .125, -.5] * 8)) * 4
         for chunks, error in (([data[:3], data[3:100], data[100:], b""], None),
                               ([data[:81], b""], ValueError),
-                              ([struct.pack("<ff", float("nan"), 0)], ValueError),
+                              ([data[:4] + bytes([13]) + data[5:]], ValueError),
                               ([data], OSError)):
             pad = FakeApex6()
             original = pad.runtime.copy()
@@ -569,7 +618,7 @@ class FusionPlaybackTests(unittest.TestCase):
                     self.assertEqual(pad.frame_count, 4)
                     self.assertEqual(pad.frames[-1][5:8], bytes((128, gpa6.quantize(.125), gpa6.quantize(-.5))))
             self.assertEqual(pad.runtime, original)
-            self.assertIsNone(pad._grip_session)
+            self.assertIsNone(getattr(pad, "_grip_session", None))
 
 
 class AudioTests(unittest.TestCase):

@@ -82,6 +82,15 @@ class ReaderTests(unittest.TestCase):
             self.assertEqual(request & 255, 0x18)
             buf[evdev.BTN_EAST // 8] |= 1 << (evdev.BTN_EAST % 8)
 
+    def test_frame_callback_preserves_tap_in_one_read(self):
+        reader = self.reader()
+        report = event(evdev.EV_SYN, evdev.SYN_REPORT)
+        data = b"".join(event(evdev.EV_KEY, evdev.BTN_EAST, down) + report for down in (1, 0))
+        states = []
+        with patch.object(evdev.os, "read", return_value=data):
+            self.assertTrue(reader.read(on_frame=lambda pad: states.append(pad.pressed(evdev.BTN_EAST))))
+        self.assertEqual(states, [True, False])
+
     def test_ordinary_frames_do_not_query_or_discard_input(self):
         reader = self.reader()
         data = event(evdev.EV_ABS, evdev.ABS_Z, 0) + event(evdev.EV_SYN, evdev.SYN_REPORT)

@@ -10,17 +10,24 @@ import (
 	"io"
 	"os"
 	"sync/atomic"
+	"time"
 
 	"github.com/mkaliaha/openflydigi/xhaptics"
 )
 
+const (
+	gripChannels    = xhaptics.LeftGrip | xhaptics.RightGrip
+	triggerChannels = xhaptics.LeftTrigger | xhaptics.RightTrigger
+)
+
 type pressurePreview struct {
 	pressure *atomic.Uint32
+	controls *liveControls
 	router   *xhaptics.MotorRouter
 	input    xhaptics.MotorControls
 }
 
-func loadPressurePreview(path string, left, right int, grips bool) (*pressurePreview, error) {
+func loadPressurePreview(path string, left, right int, channels xhaptics.MotorChannels) (*pressurePreview, error) {
 	if left < 0 || left > 255 || right < 0 || right > 255 {
 		return nil, fmt.Errorf("trigger pressures must be in 0–255")
 	}
@@ -43,10 +50,6 @@ func loadPressurePreview(path string, left, right int, grips bool) (*pressurePre
 	}
 	if profile.Runtime == nil {
 		return nil, fmt.Errorf("missing runtime settings in %s", path)
-	}
-	channels := xhaptics.LeftTrigger | xhaptics.RightTrigger
-	if grips {
-		channels |= xhaptics.LeftGrip | xhaptics.RightGrip
 	}
 	router, err := xhaptics.NewMotorRouter(*profile.Runtime, channels)
 	if err != nil {
@@ -92,5 +95,49 @@ func readPressure(src io.Reader, pressure *atomic.Uint32) {
 			return
 		}
 		pressure.Store(uint32(pair[0]) | uint32(pair[1])<<8)
+	}
+}
+
+// Live grip sessions receive LT, RT and activity together. A held control
+// stays active even if evdev sends no further changes. Only release starts
+// the hold timer. Pressure changes below the activity threshold leave it alone.
+type controlState struct {
+	left, right byte
+	held        bool
+	released    time.Time
+}
+
+type liveControls struct {
+	latest atomic.Pointer[controlState]
+}
+
+func (c *liveControls) read(src io.Reader) {
+	var record [3]byte
+	var released time.Time
+	for {
+		if _, err := io.ReadFull(src, record[:]); err != nil {
+			return
+		}
+		if record[2] == 2 {
+			released = time.Now()
+		}
+		c.latest.Store(&controlState{record[0], record[1], record[2] == 1, released})
+	}
+}
+
+func (c *liveControls) snapshot(input *xhaptics.MotorControls, now time.Time) {
+	state := c.latest.Load()
+	input.InputAvailable = state != nil
+	if state == nil {
+		return
+	}
+	input.LeftPressure, input.RightPressure = state.left, state.right
+	// Rebase at release. Zero is reserved for a pad with no activity yet.
+	input.NowMs, input.LastActivityMs = 1, 0
+	if state.held {
+		input.LastActivityMs = 1
+	} else if !state.released.IsZero() {
+		input.LastActivityMs = 1
+		input.NowMs += uint64(max(0, now.Sub(state.released).Milliseconds()))
 	}
 }

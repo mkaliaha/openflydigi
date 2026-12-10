@@ -781,6 +781,48 @@ def check_trigger(engine):
                            cwd=module, env=dict(os.environ, XHAPTICS_TRIGGER_REFERENCE=str(fixture)), check=True)
 
 
+def check_activity(engine):
+    """Compare evdev activity with the XInput polling branch, stopping before the clock call."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from flydigi import evdev, xhaptics
+
+    ref = Reference(engine)
+    vm = ref.vm
+    stack = ref.stack - 0x100
+    stamp, skip = ref.base + 0x1cee1c, ref.base + 0x1cee41
+    vm.hook_add(UC_HOOK_CODE, lambda uc, *_: uc.emu_stop(), begin=stamp, end=stamp)
+    pad = evdev.Reader.__new__(evdev.Reader)
+    sticks = (evdev.ABS_X, evdev.ABS_Y, evdev.ABS_RX, evdev.ABS_RY)
+    pad.abs = {code: evdev.AbsInfo(struct.pack("<6i", 0, -32768, 32767, 0, 0, 0)) for code in sticks}
+    cases = [(0, 0, 0, 0, 0, 0, 0)]
+    button_bits = [1 << b for b in (*range(10), *range(12, 16))]
+    positions = (-32768, -8690, -8689, -8688, -7849, -7848, 7848, 7849, 8688, 8689, 32767)
+    for i, values in enumerate((button_bits, range(256), range(256), *([positions] * 4))):
+        for value in values:
+            row = [0] * 7
+            row[i] = value
+            cases.append(tuple(row))
+    buttons = {4: evdev.BTN_START, 5: evdev.BTN_SELECT, 6: evdev.BTN_THUMBL, 7: evdev.BTN_THUMBR,
+               8: evdev.BTN_TL, 9: evdev.BTN_TR, 12: evdev.BTN_SOUTH, 13: evdev.BTN_EAST,
+               14: evdev.BTN_X, 15: evdev.BTN_Y}
+    for row in cases:
+        keys, lt, rt, *axes = row
+        pad.keys = {code: keys & (1 << bit) for bit, code in buttons.items()}
+        pad.axes = dict(zip(sticks, axes))
+        pad.axes[evdev.ABS_HAT0X] = bool(keys & 8) - bool(keys & 4)
+        pad.axes[evdev.ABS_HAT0Y] = bool(keys & 2) - bool(keys & 1)
+        active = xhaptics._active(pad, (lt, rt))
+        for previous in (0, 1):
+            vm.reg_write(UC_X86_REG_RSP, stack)
+            vm.reg_write(UC_X86_REG_RBP, previous)
+            vm.mem_write(stack + 0x50, struct.pack("<IHBB4h", 0, *row))
+            vm.emu_start(ref.base + 0x1ced8d, skip, count=80)
+            if (vm.reg_read(UC_X86_REG_RIP) != (stamp if active or previous else skip)
+                    or vm.reg_read(UC_X86_REG_RDI) & 255 != active):
+                raise AssertionError((row, previous, active))
+    print(f"XInput activity and release matched for {len(cases)} states with both prior states")
+
+
 def check_routing(engine):
     """Compare the two-source mixer and the full post-Composer output routine."""
     ref = Reference(engine)
@@ -1034,6 +1076,7 @@ if __name__ == "__main__":
     if args.trigger:
         check_trigger(args.engine)
     if args.routing:
+        check_activity(args.engine)
         check_routing(args.engine)
     if args.packets:
         check_packets(args.engine)

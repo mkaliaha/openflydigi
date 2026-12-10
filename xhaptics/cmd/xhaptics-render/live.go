@@ -218,8 +218,8 @@ func processHops(grip *liveGrip, q <-chan audioHop, dst io.Writer, preview *pres
 			}
 			if grip.trigger != nil {
 				grip.trigger.Reset()
-				packets = motorPackets{}
 			}
+			packets = motorPackets{}
 			limiter.Reset()
 			if preview != nil {
 				preview.router.Reset()
@@ -264,7 +264,7 @@ func processHops(grip *liveGrip, q <-chan audioHop, dst io.Writer, preview *pres
 			s.peak[0] = max(s.peak[0], math.Abs(float64(f.Left)))
 			s.peak[1] = max(s.peak[1], math.Abs(float64(f.Right)))
 		}
-		if grip.trigger != nil {
+		if grip.trigger != nil || (preview != nil && preview.controls != nil) {
 			for _, f := range routed[:block.Count] {
 				if f.Enabled&(xhaptics.LeftTrigger|xhaptics.RightTrigger) != 0 {
 					s.triggerPeak = max(s.triggerPeak, math.Abs(float64(f.Trigger)))

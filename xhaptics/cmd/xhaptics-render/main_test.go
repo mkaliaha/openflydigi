@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/iotest"
+	"time"
 
 	"github.com/mkaliaha/openflydigi/xhaptics"
 )
@@ -37,7 +38,7 @@ func TestPressurePreviewLoadsGameRuntime(t *testing.T) {
 		r    int
 		gain float32
 	}{{25, 1}, {26, 0.4}, {255, 0.4}} {
-		p, err := loadPressurePreview(path, 0, step.r, true)
+		p, err := loadPressurePreview(path, 0, step.r, gripChannels|triggerChannels)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -47,7 +48,7 @@ func TestPressurePreviewLoadsGameRuntime(t *testing.T) {
 			t.Errorf("pressure %d: gain %g, want %g", step.r, got.Grips.Left, step.gain)
 		}
 	}
-	p, err := loadPressurePreview(path, 0, 0, true)
+	p, err := loadPressurePreview(path, 0, 0, gripChannels|triggerChannels)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,11 +68,11 @@ func TestPressurePreviewLoadsGameRuntime(t *testing.T) {
 		}
 	}
 	for _, invalid := range []int{-1, 256} {
-		if _, err := loadPressurePreview(path, invalid, 0, true); err == nil {
+		if _, err := loadPressurePreview(path, invalid, 0, gripChannels|triggerChannels); err == nil {
 			t.Fatalf("accepted left pressure %d", invalid)
 		}
 	}
-	if _, err := loadPressurePreview("", 0, 1, true); err == nil {
+	if _, err := loadPressurePreview("", 0, 1, gripChannels|triggerChannels); err == nil {
 		t.Fatal("accepted pressure without routing settings")
 	}
 }
@@ -194,4 +195,96 @@ func loadGrip(profilePath, gainPath string) (*xhaptics.StereoGrip, error) {
 		return nil, err
 	}
 	return xhaptics.NewStereoGrip(p)
+}
+
+func TestLiveGripActivity(t *testing.T) {
+	router, err := xhaptics.NewMotorRouter(xhaptics.MotorRoutingConfig{
+		TriggerMixStartPct: 10, TriggerMixFullPct: 20, TriggerMixCurve: 1, GripActiveHoldSec: 1, FusionReleaseMs: 16,
+	}, 15)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var controls liveControls
+	var input xhaptics.MotorControls
+	// Pressure 29 enables LT but is below the XInput activity threshold.
+	controls.read(iotest.OneByteReader(bytes.NewReader([]byte{29, 0, 0})))
+	now := time.Now()
+	packet := func(at time.Time) xhaptics.RoutedMotorFrame {
+		controls.snapshot(&input, at)
+		var f xhaptics.RoutedMotorFrame
+		for range 8 {
+			f = router.Route(1, xhaptics.GripMotorFrame{Left: 1, Right: -1}, input)
+		}
+		return f
+	}
+	idle := packet(now)
+	if idle.Enabled != 1 || idle.Trigger <= 0 {
+		t.Fatal(idle)
+	}
+	controls.read(bytes.NewReader([]byte{29, 0, 1}))
+	awake := packet(now.Add(time.Hour))
+	if awake.Enabled != 13 || awake.Grips.Left != 1 || awake.Trigger != idle.Trigger {
+		t.Fatal(awake)
+	}
+	controls.read(iotest.OneByteReader(bytes.NewReader([]byte{0, 0, 2, 29, 0, 0, 0})))
+	released := controls.latest.Load().released
+	if released.IsZero() || packet(released.Add(time.Second)) != awake {
+		t.Fatal("lost release or inclusive hold boundary")
+	}
+	expired := released.Add(time.Second + time.Millisecond)
+	if f := packet(expired); f.Grips.Left != .99 || f.Trigger != idle.Trigger {
+		t.Fatal(f)
+	}
+	for i := range 101 {
+		if f := packet(expired.Add(time.Duration(i+1) * 8 * time.Millisecond)); f.Trigger != idle.Trigger {
+			t.Fatal(f)
+		}
+	}
+	later := expired.Add(time.Second)
+	if f := packet(later); f != idle {
+		t.Fatal(f)
+	}
+	input.FusionActive = true
+	if f := packet(later); f != awake {
+		t.Fatal(f)
+	}
+	input.FusionActive = false
+	if packet(later) != awake || packet(later) != idle {
+		t.Fatal("incorrect Fusion release")
+	}
+	controls.read(bytes.NewReader([]byte{29, 0, 1}))
+	if f := packet(later); f != awake {
+		t.Fatal(f)
+	}
+}
+
+func TestGripOnlyControlPackets(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "game.json")
+	if err := os.WriteFile(path, []byte(`{"runtime":{"triggerDuckGripPct":100,"gripActiveHoldSec":1}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p, err := loadPressurePreview(path, 0, 0, gripChannels)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.controls = new(liveControls)
+	for _, state := range []byte{0, 1} {
+		p.controls.read(bytes.NewReader([]byte{255, 0, state}))
+		q := make(chan audioHop, 3)
+		for i := range 3 {
+			q <- audioHop{seq: uint64(i), received: time.Now()}
+		}
+		close(q)
+		var out bytes.Buffer
+		_, err := processHops(testFusion(t), q, &out, p)
+		if err != nil || out.Len() != 404 {
+			t.Fatalf("got %d bytes, %v", out.Len(), err)
+		}
+		for i := 0; i < 4; i++ {
+			if mask := out.Bytes()[101*i+4]; mask != state*12 {
+				t.Fatalf("state %d mask %d", state, mask)
+			}
+		}
+		p.router.Reset()
+	}
 }

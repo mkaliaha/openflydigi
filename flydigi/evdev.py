@@ -227,8 +227,8 @@ class Reader:
     def fileno(self):
         return self.fd
 
-    def read(self):
-        """Consume pending events. Returns True if a SYN completed a frame."""
+    def read(self, on_frame=None):
+        """Return whether a frame completed, optionally reporting each snapshot."""
         synced = False
         try:
             data = os.read(self.fd, EVENT_SIZE * 64)
@@ -248,6 +248,8 @@ class Reader:
                     # before obtaining a fresh kernel snapshot.
                     self._resync()
                     self._dropped = False
+                    if on_frame:
+                        on_frame(self)
                     return True
             elif etype == EV_ABS:
                 self.axes[code] = value
@@ -255,6 +257,8 @@ class Reader:
                 self.keys[code] = value
             elif etype == EV_SYN and code == SYN_REPORT:
                 synced = True
+                if on_frame:
+                    on_frame(self)
         return synced
 
     def _resync(self):
@@ -270,6 +274,10 @@ class Reader:
             fcntl.ioctl(self.fd, _eviocgabs(code), buf, True)
             self.abs[code] = AbsInfo(bytes(buf))
             self.axes[code] = self.abs[code].value
+        self.refresh_keys()
+
+    def refresh_keys(self):
+        """Include buttons already held when the reader opened."""
         size = KEY_CNT // 8
         keys = bytearray(size)
         request = (_IOC_READ << 30) | (size << 16) | (ord('E') << 8) | 0x18

@@ -348,8 +348,8 @@ def main():
             parser.error("enable at least one Fusion output")
         if args.triggers == "":
             parser.error("--triggers requires a preset")
-        if not args.no_triggers and flags & {"lt", "rt", "pressure-stdin"}:
-            parser.error("live trigger playback reads pressure from the selected controller")
+        if flags & {"lt", "rt", "pressure-stdin", "controls-stdin"}:
+            parser.error("live Fusion reads input from the selected controller")
     if fusion_command and args.reconnect:
         parser.error("Fusion sessions do not support --reconnect")
     if (fusion_command or args.command in ("tone", "play", "set-setting", "map", "timing", "slot", "save",

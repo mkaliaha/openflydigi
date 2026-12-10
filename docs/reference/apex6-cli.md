@@ -423,7 +423,9 @@ samples and underruns emit neutral samples. The filter adds 8 ms of delay.
 
 For live game rumble and audio, see [Fusion playback](../development/xhaptics.md#play-live-fusion).
 `fusion-play` defaults to [live triggers](../development/xhaptics.md#play-live-triggers)
-and any available linear grips. It reads trigger travel from the selected pad.
+and any available linear grips. All playback modes read the selected pad’s
+gamepad input node. Controller activity wakes audio-driven grips and starts
+the profile’s idle timer on release. The timer only affects grips.
 Use `--no-grips` or `--no-triggers` before the renderer path to disable one
 pair. Use `--triggers PRESET` to override the game profile’s trigger preset.
 On the base Apex 6 the player skips rotary grip commands. Physical trigger
