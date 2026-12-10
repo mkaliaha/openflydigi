@@ -63,10 +63,9 @@ Apex 5, Vader 5 Pro and CD2 also support nickname selection.
   from your distribution, then run `python3 -m gui` from the checkout.
 - **Command line** — [Read settings and back up a profile](docs/guides/controllers.md#common-workflows)
   before editing. On Apex 6 models, applied changes can persist without saving.
-- **Experimental Apex 6 xHaptics** — With Make and Go 1.24 or newer, run
-  `make -C xhaptics` or `make -C xhaptics voice` for [speech filtering](docs/development/xhaptics.md#voice-filtering).
-  Open **xHaptics → Downloads** to get the shared presets and game list.
-  [Try manual playback](docs/guides/gaming.md#apex-6-xhaptics) before enabling Auto.
+- **Experimental Apex 6 xHaptics** — [Build the renderer and check PipeWire](docs/guides/setup.md#apex-6-xhaptics).
+  Download the shared presets and game list, then [try manual playback](docs/guides/gaming.md#apex-6-xhaptics).
+  For Auto, install or reinstall the host helper after building.
 - **Automatic game detection** — The [background service](docs/guides/gaming.md#optional-game-detection)
   runs Apex 5 adaptive triggers and Apex 6 xHaptics for games you enable.
 

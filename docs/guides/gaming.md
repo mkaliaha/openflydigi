@@ -16,14 +16,16 @@ For Apex 5, [fetch the game data](#fetch-game-data). For Apex 6, [build the
 renderer and choose a game](#apex-6-xhaptics) before installing the helper.
 
 In **Setup → Host helper**, choose **Install** or **Reinstall**, then turn on
-**Game detection**. **Detect games at login** controls future logins separately.
-The equivalent commands for installing, enabling at login and starting now are
+**Game detection**. To do the same from the checkout for this session, run
 
 ~~~bash
 tools/apex5-setup install-unit
-tools/apex5-setup enable
 tools/apex5-setup start
 ~~~
+
+To start detection at future logins too, turn on **Detect games at login**
+or run `tools/apex5-setup enable`. This setting is independent of the current
+session. Use `tools/apex5-setup stop` to stop detection now.
 
 ## Fetch game data
 
@@ -60,7 +62,7 @@ the data is refreshed.
 
 ## Apex 6 xHaptics
 
-1. [Build the renderer](../development/xhaptics.md#build-the-renderer). Select the
+1. [Build the renderer and check PipeWire](setup.md#apex-6-xhaptics). Select the
    controller and open **xHaptics → Downloads**. Choose **Download shared presets**
    and **Update game list**.
 2. Select a game and start its audio. The stream list refreshes automatically
@@ -69,9 +71,17 @@ the data is refreshed.
 3. Choose the stream and press **Start**. You can adjust the mix during playback.
    Press **Stop** before configuring the controller. [Diagnostics](../development/xhaptics.md#diagnostics)
    shows levels, packet counters and the latest session log.
-4. For Auto, choose a game with an executable, turn on **Auto on this controller**
-   and [enable game detection](#optional-game-detection). Auto waits for audible
-   game audio. It skips a controller in use by manual playback or DualSense.
+4. Stop manual playback. Select a game with an executable and turn on **Auto on
+   this controller**. [Install or reinstall the helper and start detection](#optional-game-detection).
+   Launch the game without pressing **Start**. Once the game produces sound,
+   check **Diagnostics** for **Auto**, the game title and the matching stream.
+   Try a scene with effects and squeeze each trigger. Quiet scenes can show
+   input activity with no motor output.
+
+Auto waits while manual playback or DualSense owns the pad. If the game is
+still audible when the pad becomes available, Auto can start immediately.
+If nothing starts, check the [installed renderer](setup.md#host-helper) and
+run `journalctl --user -u flydigid.service -b` for detection errors.
 
 ## Apex 5 per-game routes
 

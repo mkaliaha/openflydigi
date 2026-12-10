@@ -14,7 +14,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from flydigi import auto_apex6 as auto, ds5_session, xhaptics_desktop as desktop
+from flydigi import auto_apex6 as auto, ds5_session, xhaptics_desktop as desktop, xhaptics_diagnostics as diag
 
 PAD = "uid:" + "ab" * 16
 SECOND = "uid:" + "cd" * 16
@@ -26,7 +26,7 @@ class AutoTests(unittest.TestCase):
         stack = ExitStack()
         self.addCleanup(stack.close)
         root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
-        stack.enter_context(patch.dict(os.environ, XDG_CONFIG_HOME=str(root)))
+        stack.enter_context(patch.dict(os.environ, XDG_CONFIG_HOME=str(root), XDG_STATE_HOME=str(root)))
         stack.enter_context(patch.object(ds5_session, "_directory", return_value=root / "locks"))
 
     def test_lock_excludes_relays_in_both_directions(self):
@@ -85,6 +85,62 @@ class AutoTests(unittest.TestCase):
         self.assertEqual(auto.matching_streams({123: (GAME, 2)}, nodes), {"42": ["1", "2"]})
         self.assertEqual(auto.matching_streams({123: (GAME, 0)}, nodes), {})
         self.assertEqual(auto.matching_streams({}, nodes), {})
+
+    def test_stream_closes_before_game_or_while_game_keeps_running(self):
+        alive = {10: (GAME, 2), 11: (GAME, 0)}
+        wrapper = {11: (GAME, 0)}
+        for exits in (True, False):
+            with self.subTest(exits=exits), patch.object(diag, "Scanner") as scanner, \
+                    patch.object(desktop, "titles", return_value=([dict(GAME, label="Example")], [])), \
+                    patch.object(desktop, "playback_nodes", return_value=[]), \
+                    patch.object(auto.time, "monotonic", return_value=10) as clock, \
+                    patch.object(auto.time, "sleep") as sleep, patch("sys.stderr"):
+                sleep.side_effect = lambda dt: setattr(clock, "return_value", clock.return_value + dt)
+                refresh = scanner.return_value.refresh
+                refresh.side_effect = [alive] * 12 + [wrapper if exits else alive]
+                with diag.record(PAD, "Auto", "42", "34") as log:
+                    log.receive(b'XH_STATS {"input":0.5,"gripPeak":0,"triggerPeak":0,"voice":false}')
+                    log.receive(b"xhaptics-render: pw-record: exit status 1")
+                    log.result = log.renderer_result(1)
+                self.assertEqual(clock.return_value, 13)
+                data = diag.latest(PAD)
+                self.assertEqual(data["status"], "Stopped" if exits else "Failed")
+                self.assertIn("Game exited" if exits else "still running", data["log"])
+
+    def test_capture_errors_are_not_game_exits(self):
+        with patch.object(desktop, "titles", return_value=([dict(GAME, label="Example")], [])), \
+                patch.object(diag, "game_exited") as check, patch("sys.stderr"):
+            for mode in ("Manual", "Auto"):
+                with diag.record(PAD, mode, "42", "34") as log:
+                    log.receive(b"xhaptics-render: pw-record: exit status 1")
+                    self.assertEqual(log.renderer_result(1), 1)  # No audio received.
+                    log.last_sample = 1
+                    with patch.object(desktop, "playback_nodes", return_value=[{"object.serial": 34}]):
+                        self.assertEqual(log.renderer_result(1), 1)
+                    with patch.object(desktop, "playback_nodes", side_effect=OSError("offline")):
+                        self.assertEqual(log.renderer_result(1), 1)
+                    with patch.object(desktop, "playback_nodes", return_value=[]):
+                        if mode == "Manual":
+                            self.assertEqual(log.renderer_result(1), 1)
+                        log.capture_ended = False
+                        self.assertEqual(log.renderer_result(1), 1)
+            check.assert_not_called()
+
+    def test_detector_allows_shutdown_grace_and_skips_wrapper_only_matches(self):
+        desktop.set_auto(PAD, "42", True)
+        engine = auto.Engine()
+        proc = Mock(poll=Mock(return_value=None))
+        engine.players[PAD] = "42", "1", proc
+        with patch.object(desktop, "titles", return_value=([GAME], [])), \
+                patch.object(auto, "Scanner") as scanner, patch.object(desktop, "playback_nodes", return_value=[]):
+            refresh = scanner.return_value.refresh
+            refresh.return_value = {10: (GAME, 1)}
+            engine.tick()
+            proc.terminate.assert_not_called()
+            refresh.return_value = {11: (GAME, 0)}
+            engine.tick()
+            proc.terminate.assert_called_once()
+            self.assertFalse(engine.missing_since)
 
     def test_silence_recreation_worker_exit_reconnect_and_game_exit(self):
         engine = auto.Engine()

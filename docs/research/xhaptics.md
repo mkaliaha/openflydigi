@@ -575,6 +575,51 @@ sender wrote 7,496 packets with no dropped hops, resets, dropped motor
 samples, underruns or resyncs. The active slot, mapping, lighting, motor
 block and global settings matched the pre-test snapshot.
 
+### Onimusha Auto playback on the Apex 6 Pro
+
+On December 10, 2026, the installed detector on Fedora 45 KDE matched
+Onimusha: Way of the Sword under Proton (`OnimushaWotS.exe`, catalog ID
+`3247`). The Pro ran firmware `9.0.8.6`. Firefox was already playing and
+the controller remained available until Onimusha produced audio. The voice
+build selected the game stream and enabled speech filtering.
+
+| Auto session | Seconds | Packets written | Idle intervals | Left / right grip peaks | Trigger peak |
+|---|---:|---:|---:|---:|---:|
+| Before power-off | 82 | 8,009 | 2,260 | 0.800 / 0.807 | 0.795 |
+| After reconnect | 48 | 5,974 | 0 | 1.000 / 0.833 | 0.797 |
+
+Both sessions reported zero dropped ticks, underruns and resyncs. The peaks
+are routed samples. The operator felt grip and trigger feedback in both
+sessions. Power-off ended the first launcher with `ENODEV`. One retry found
+no controller. The next started on the same UUID and PipeWire serial 13 seconds
+after the disconnect.
+
+On game exit the pad became available and the final log remained readable.
+Global settings and the active profile's mapping, lighting and motor blocks
+matched the backup. On two game exits, PipeWire lost the capture target and
+`pw-record` exited with status 1. Diagnostics showed **Failed** both times.
+Stopping detection while the game was running produced **Stopped** and exit 0.
+
+Two further launches tested ownership separately. A manual Fusion session
+with paced silence and a masked USB DualSense relay each kept the Pro through
+five audible game probes. Auto started only after each owner released the pad.
+The [physical checklist](../development/xhaptics.md#physical-auto-test) covers
+the setup and cleanup.
+
+After adding the shutdown grace period, a separate Fedora PipeWire check
+used a silent `pw-play` stream, the live renderer and a stand-in game process.
+Removing the stream and exiting the process 1.5 seconds later gave **Stopped**
+after 1.52 seconds. Keeping the process alive gave **Failed** after 3.01 seconds.
+This check used no controller.
+
+On the Pro with the updated helper, the Onimusha audio stream disappeared
+about 0.6 seconds before the game process exited (sampled every 50 ms).
+The log retained the underlying `pw-record` error, then reported
+`Game exited after audio stream closed` and **Stopped** with exit code 0.
+The 50-second session recorded 6,187 packets, 12 idle intervals, one underrun,
+no dropped ticks and no resyncs. The pad was available again. Global settings
+matched and only the capture timestamp differed between profile backups.
+
 ### Trigger pressure and grip activity
 
 The engine samples each enabled trigger's 0–255 pressure. It converts travel

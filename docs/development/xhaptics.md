@@ -667,8 +667,11 @@ and ownership, and the [Qt suites](../../gui/README.md#tests) on the desktop.
 A private PipeWire graph with two synthetic players selected the audible
 stream and stopped a dummy launcher when that stream closed. Manual startup
 with Onimusha on the Apex 6 Pro produced feedback in both grips and triggers.
-Automatic playback and reconnect still need a physical test. See the
-[profile replay results](../research/xhaptics.md#profile-and-live-reload-checks)
+[Physical Auto testing](../research/xhaptics.md#onimusha-auto-playback-on-the-apex-6-pro)
+confirmed feedback, reconnect and exclusive ownership on the Pro. With the
+[shutdown grace period](game-detection.md#automatic-daemon), normal Onimusha
+exit released the pad and left **Stopped** in Diagnostics.
+See the [profile replay results](../research/xhaptics.md#profile-and-live-reload-checks)
 for earlier renderer evidence.
 
 ### Physical Auto test
@@ -689,7 +692,7 @@ they can be restored afterwards.
    counters and grip and trigger activity. Confirm feedback on the pad.
 4. Disconnect and reconnect the same pad while the game is audible. Check
    that playback resumes on that UUID. Exit the game and verify that playback
-   stops, the final log remains visible and controller settings are available.
+   stops, the final log shows **Stopped** and controller settings are available.
 5. Check manual playback and DualSense separately. Start each before the game
    becomes audible and verify that Auto leaves the occupied controller alone.
    Restore the original preferences. For detection failures before a session
@@ -757,7 +760,9 @@ ordinary rumble alone with live game audio and rumble together. Forza Data Out u
 - [x] Register Apex 6 with the [daemon](../../flydigi/auto_engines.py) to detect games, load profiles and start or stop playback.
 - [x] Coordinate device ownership with the DualSense relay and recover sessions after disconnects.
 - [x] Start manual desktop playback on an Apex 6 Pro and confirm grip and trigger feedback in Onimusha.
-- [ ] Verify [automatic playback, ownership and reconnect](#physical-auto-test) on a physical pad.
+- [x] Verify [automatic playback, ownership and reconnect](../research/xhaptics.md#onimusha-auto-playback-on-the-apex-6-pro) on the Apex 6 Pro.
+- [x] Check for game exit after an established Auto stream disappears.
+- [x] Recheck **Stopped** on normal Onimusha exit with the updated helper.
 - [ ] Add live waveform monitoring to the desktop app.
 
 ### Optional legacy grip models

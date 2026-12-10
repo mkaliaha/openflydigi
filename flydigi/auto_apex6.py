@@ -60,10 +60,13 @@ class Engine:
     def __init__(self):
         self.players = {}
         self.retry = {}
+        self.running = set()
+        self.missing_since = {}
         self.index = None
         self.scanner = None
 
     def stop(self, selector):
+        self.missing_since.pop(selector, None)
         _, _, proc = self.players.pop(selector)
         if proc.poll() is None:
             proc.terminate()
@@ -78,6 +81,7 @@ class Engine:
             self.stop(selector)
 
     def candidates(self, enabled):
+        self.running.clear()
         if not any(enabled.values()):
             self.index = self.scanner = None
             return {}
@@ -91,6 +95,7 @@ class Engine:
             self.index = index
             self.scanner = Scanner(index)
         matches = self.scanner.refresh()
+        self.running.update(g["key"] for g, confidence in matches.values() if confidence)
         return matching_streams(matches, desktop.playback_nodes()) if matches else {}
 
     def tick(self):
@@ -98,17 +103,29 @@ class Engine:
         candidates = self.candidates(enabled)
         now = time.monotonic()
         for selector, (game, serial, proc) in list(self.players.items()):
-            if proc.poll() is not None:
-                self.retry[selector] = now + 5
+            result = proc.poll()
+            if result is not None:
+                if result and serial in candidates.get(game, []):
+                    self.retry[selector] = now + 5
                 self.stop(selector)
-            elif game not in enabled.get(selector, []) or serial not in candidates.get(game, []):
+            elif game not in enabled.get(selector, []):
                 self.stop(selector)
+            elif serial not in candidates.get(game, []):
+                # Let the launcher distinguish capture loss from game shutdown.
+                # SIGTERM would report a clean stop even if the game stayed up.
+                if (game not in self.running or
+                        now - self.missing_since.setdefault(selector, now) >= desktop.GAME_EXIT_GRACE + 1):
+                    self.stop(selector)
+            else:
+                self.missing_since.pop(selector, None)
         if not candidates:
             return
         probes = set()
         targets = {}
         owners = ds5_session.playback_sessions()
         for selector, keys in enabled.items():
+            if selector in self.missing_since:
+                continue
             current = self.players.get(selector)
             if not current and (selector in owners or ds5_session.current(selector)
                                 or now < self.retry.get(selector, 0)):

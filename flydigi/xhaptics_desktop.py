@@ -14,6 +14,7 @@ from . import ds5_session, games, xhaptics_games, xhaptics_profiles as profiles
 
 ROOT = Path(__file__).resolve().parents[1]
 RENDERER = ROOT / "bin/xhaptics-render"
+GAME_EXIT_GRACE = 3.0
 
 
 def command(selector, game, serial, grips, triggers, *, automatic=False):

@@ -74,10 +74,19 @@ With no games enabled it skips process, device and audio scans. It matches runni
 executables, including Proton command lines, to running PipeWire playback nodes by
 process ID or executable name. A short targeted capture checks for audible audio.
 A silent stream cannot start playback. During a quiet scene the current stream
-stays selected unless another matching stream is audible. When a stream goes away
-the launcher stops and the engine looks for a replacement. A failed launcher can
-retry after five seconds, always with the same controller UUID. Disabling Auto,
-exiting the game or stopping detection releases the controller.
+stays selected unless another matching stream is audible.
+
+When an established capture ends and its PipeWire serial disappears, the
+launcher stops motor output and checks the game process every 250 ms for up
+to three seconds. This gives games time to close after tearing down audio.
+Diagnostics reports **Stopped** if the game exits and **Failed** if it stays
+running. A Proton wrapper alone does not count as the game. Capture errors
+with the stream still present remain failures.
+
+The detector keeps looking for a matching audible replacement on the same
+controller UUID. If the launcher fails with its original stream still active,
+it waits five seconds before retrying. Disabling Auto, exiting the game or
+stopping detection releases the controller.
 
 ```bash
 tools/flydigid [--engine apex5] [--engine apex6] [--interval SECONDS] [--reassert SECONDS] [--device SELECTOR]

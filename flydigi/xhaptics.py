@@ -271,9 +271,6 @@ def play(ctrl, uid, command, reader, *, experimental, trigger_profile, grips, di
             if diagnostics:
                 diagnostics.start(session, worker.stderr)
             result = pump(session, worker, axes)
-            if diagnostics:
-                diagnostics.result = result
-            return result
         except subprocess.TimeoutExpired as exc:
             raise OSError("renderer did not exit after closing stdout") from exc
         finally:
@@ -289,3 +286,8 @@ def play(ctrl, uid, command, reader, *, experimental, trigger_profile, grips, di
             print(summary, file=sys.stderr)
             if diagnostics:
                 diagnostics.finish(summary)
+    if diagnostics:
+        # The monitor has consumed the renderer's final stderr and the motors
+        # have stopped. Never wait for game shutdown on the packet path.
+        result = diagnostics.result = diagnostics.renderer_result(result)
+    return result

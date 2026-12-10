@@ -135,6 +135,33 @@ The short form adds simulated devices alongside any physical ones.
 Use [a JSON mock bus with `hide_real`](../../AGENTS.md#mock-desktop) to hide
 physical devices from enumeration. The CLI, daemon and app share this option.
 
+## Apex 6 xHaptics
+
+For live playback on Fedora KDE, install the [desktop packages](#desktop-application)
+and the following tools on the host. Skip `golang` if you already have Go 1.24
+or newer on your PATH. Auto also needs `python3-gobject-base` for the host helper.
+
+~~~bash
+sudo dnf install make golang pipewire-utils python3-gobject-base
+~~~
+
+From the checkout root, build the renderer and list your playback streams.
+Start some audio first so you have a stream to look for.
+
+~~~bash
+make -C xhaptics
+bin/xhaptics-render -list
+~~~
+
+For [speech filtering](../development/xhaptics.md#voice-filtering), use
+`make -C xhaptics voice` in place of the first command. Both builds write
+the same file. If you use a local ONNX Runtime, link its shared library as
+`bin/libonnxruntime.so.1` and run `bin/xhaptics-render -check-voice`.
+
+Next, [download the presets and try playback](gaming.md#apex-6-xhaptics).
+Manual playback uses the checkout. Auto runs the copy installed by the
+[host helper](#host-helper).
+
 ## Host helper
 
 The desktop can start DualSense emulation directly from a checkout. When
@@ -154,8 +181,16 @@ and registers the user services and D-Bus activation on the host.
 For Apex 6 Auto, [build the renderer](../development/xhaptics.md#build-the-renderer)
 before installing. The installer copies `bin/xhaptics-render` and an adjacent
 `bin/libonnxruntime.so.1` when present. Use **Reinstall** after changing the
-renderer, local speech library or daemon code. [Enable automatic game detection](gaming.md#optional-game-detection)
-separately.
+renderer, local speech library or daemon code. To verify the installed copy,
+play some audio and run
+
+~~~bash
+~/.local/lib/openflydigi/current/bin/xhaptics-render -list
+# Voice build only
+~/.local/lib/openflydigi/current/bin/xhaptics-render -check-voice
+~~~
+
+Then [start game detection](gaming.md#optional-game-detection).
 
 The GUI and CLI share one helper per user. D-Bus activates
 `openflydigi-host.service` on demand. The separate `flydigid.service` watches

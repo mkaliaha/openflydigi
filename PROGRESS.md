@@ -117,10 +117,13 @@ for layer limits, curve previews, selected-pad recording and scene conflicts.
 
 **[Apex 6 xHaptics](docs/development/xhaptics.md#desktop-handoff)** now has
 a desktop mix editor, preset downloads, diagnostics and opt-in per-game detection.
-Manual startup from the desktop produced grip and trigger feedback in Onimusha
-on the Apex 6 Pro. A private PipeWire test selected the audible stream and
-stopped a dummy launcher on exit. [Physical Auto and reconnect tests](docs/development/xhaptics.md#physical-auto-test)
-and installed-game discovery remain open.
+Manual and [automatic playback in Onimusha](docs/research/xhaptics.md#onimusha-auto-playback-on-the-apex-6-pro)
+produced grip and trigger feedback on the Apex 6 Pro. Auto resumed after
+reconnect and waited for manual playback or DualSense to release the pad.
+Onimusha closed its audio stream about 0.6 seconds before exiting. With the
+[shutdown grace period](docs/development/game-detection.md#automatic-daemon),
+Diagnostics showed **Stopped** and the pad was available again.
+Installed-game discovery remains open.
 
 **Apex 6 Pro grip Fusion passed.** Two 60-second
 [Forza Horizon 6 runs](docs/research/xhaptics.md#forza-horizon-6-grip-playback)

@@ -11,11 +11,26 @@ import math
 import os
 from pathlib import Path
 import select
+import subprocess
 import sys
 import threading
 import time
 
 from . import ds5_session, games, xhaptics_desktop
+from .auto_apex5 import Scanner
+
+
+def game_exited(process):
+    """Proton can close audio before the executable exits. Ignore launcher wrappers."""
+    scanner = Scanner(games.process_index([dict(processGameName=process)]))
+    deadline = time.monotonic() + xhaptics_desktop.GAME_EXIT_GRACE
+    while True:
+        if not any(confidence for _, confidence in scanner.refresh().values()):
+            return True
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        time.sleep(min(.25, remaining))
 
 
 def directory():
@@ -51,6 +66,8 @@ class Recorder:
         self.lines = deque(maxlen=100)
         self.session = None
         self.result = 0
+        self.process = None
+        self.capture_ended = False
         self.last_sample = 0
         self.done = threading.Event()
         self.thread = None
@@ -95,6 +112,8 @@ class Recorder:
             self.last_sample = time.monotonic()
             self.data.update(levels, voice=sample["voice"])
         elif line:
+            if line.startswith(("xhaptics-render: pw-record:", "xhaptics-render: playback stream ended")):
+                self.capture_ended = True
             self.event(line)
             print(line, file=sys.stderr)
 
@@ -132,19 +151,40 @@ class Recorder:
             self.thread.join()
         self.event(summary)
 
+    def renderer_result(self, result):
+        """A lost capture is a normal exit only if both stream and game went away."""
+        if not (result == 1 and self.capture_ended and self.process and self.last_sample):
+            return result
+        try:
+            nodes = xhaptics_desktop.playback_nodes(running_only=False)
+            if any(str(n["object.serial"]) == self.data["stream"] for n in nodes):
+                return result
+            if game_exited(self.process):
+                self.event("Game exited after audio stream closed")
+                return 0
+            self.event("Audio stream disappeared while the game was still running")
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            self.event(f"Could not verify game exit: {exc}")
+        return result
+
 
 @contextmanager
 def record(selector, mode, game, stream):
     if not mode or not ds5_session.full_selector(selector):
         yield None
         return
+    title = None
     try:
         titles, _ = xhaptics_desktop.titles()
-        game = next((t["label"] for t in titles if t["key"] == game), game)
+        title = next((t for t in titles if t["key"] == game), None)
+        if title:
+            game = title["label"]
     except (OSError, ValueError, TypeError, KeyError):
         pass
     try:
         log = Recorder(selector, mode, game, stream)
+        if mode == "Auto" and title:
+            log.process = title.get("process")
     except OSError as exc:
         print(f"xHaptics diagnostics unavailable: {exc}", file=sys.stderr)
         yield None
