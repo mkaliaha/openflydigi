@@ -197,6 +197,13 @@ func live(grip *liveGrip, src io.ReadCloser, dst io.Writer, preview *pressurePre
 	return stats, readErr
 }
 
+func (g *liveGrip) process(seq uint64, input *[2]xhaptics.Hop, report xhaptics.RumbleSnapshot, gains xhaptics.VoiceGains) (xhaptics.GripMotorBlock, xhaptics.TriggerMotorBlock, bool) {
+	if g.fusion != nil {
+		return g.fusion.ProcessMotorsWithVoice(seq, input, report, g.trigger, gains)
+	}
+	return g.audio.ProcessMotorWithGain(seq, input, gains.Grip), xhaptics.TriggerMotorBlock{}, false
+}
+
 func processHops(grip *liveGrip, q <-chan audioHop, dst io.Writer, preview *pressurePreview) (liveStats, error) {
 	var s liveStats
 	var limiter xhaptics.DefaultGripLimiter
@@ -243,15 +250,12 @@ func processHops(grip *liveGrip, q <-chan audioHop, dst io.Writer, preview *pres
 				return s, err
 			}
 		}
-		var block xhaptics.GripMotorBlock
-		var trigger xhaptics.TriggerMotorBlock
+		block, trigger, active := grip.process(h.seq, &input, h.report.snapshot(start), gains)
 		var db float32
-		var ok, active bool
+		var ok bool
 		if grip.fusion != nil {
-			block, trigger, active = grip.fusion.ProcessMotorsWithVoice(h.seq, &input, h.report.snapshot(start), grip.trigger, gains)
 			db, ok = grip.fusion.AutoGainDB()
 		} else {
-			block = grip.audio.ProcessMotorWithGain(h.seq, &input, gains.Grip)
 			db, ok = grip.audio.AutoGainDB()
 		}
 		if preview != nil {

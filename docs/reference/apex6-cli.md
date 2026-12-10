@@ -421,7 +421,17 @@ preserves stereo, filters before resampling to 1 kHz, and sends eight samples
 per packet. The queue holds at most 40 ms; scheduler stalls discard stale
 samples and underruns emit neutral samples. The filter adds 8 ms of delay.
 
-For live game rumble and audio, see [Fusion playback](../development/xhaptics.md#play-live-fusion).
+For live game rumble and audio, [build the renderer and fetch presets](../development/xhaptics.md#build-the-renderer).
+Find the game's PipeWire serial with `bin/xhaptics-render -list`, then run
+
+~~~bash
+tools/flydigi-apex6 --device uid:YOUR_UUID --experimental fusion-play \
+  --profile default --stream "$serial" --duration 30s
+~~~
+
+The [game profile](../development/xhaptics.md#load-a-game-profile) can also
+be a local JSON path. Use `--no-voice` to skip speech filtering.
+See [Fusion playback](../development/xhaptics.md#play-live-fusion) for manual renderer options.
 `fusion-play` defaults to [live triggers](../development/xhaptics.md#play-live-triggers)
 and any available linear grips. All playback modes read the selected pad’s
 gamepad input node. Controller activity wakes audio-driven grips and starts

@@ -17,8 +17,7 @@ import (
 	"github.com/mkaliaha/openflydigi/xhaptics"
 )
 
-func testFusion(t *testing.T) *liveGrip {
-	t.Helper()
+func testFusionConfig() xhaptics.FusionConfig {
 	profile := testProfile()
 	c := xhaptics.FusionConfig{Enabled: true, OutputGainLeft: 1, OutputGainRight: 1, SupplementGain: 1, MismatchRatio: 1, Mapper: profile.Mapper}
 	c.Window.AttackLeftMs, c.Window.AttackRightMs = 3, 3
@@ -26,7 +25,12 @@ func testFusion(t *testing.T) *liveGrip {
 	c.Target.Left.Gamma, c.Target.Right.Gamma = 1, 1
 	c.Carriers.Left.LowHz, c.Carriers.Left.MidHz = 60, 80
 	c.Carriers.Right.MidHz, c.Carriers.Right.HighHz = 80, 180
-	g, err := xhaptics.NewFusionGrip(profile, c, .3, .8, 70)
+	return c
+}
+
+func testFusion(t *testing.T) *liveGrip {
+	t.Helper()
+	g, err := xhaptics.NewFusionGrip(testProfile(), testFusionConfig(), .3, .8, 70)
 	if err != nil {
 		t.Fatal(err)
 	}

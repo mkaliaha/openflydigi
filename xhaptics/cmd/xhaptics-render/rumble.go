@@ -5,7 +5,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -63,13 +62,9 @@ type liveGrip struct {
 }
 
 func loadFusion(profile xhaptics.GripProfile, path string, noGrips bool) (*xhaptics.FusionGrip, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
 	var preset xhaptics.FusionConfig
-	if err := json.Unmarshal(data, &preset); err != nil {
-		return nil, fmt.Errorf("decode Fusion preset %s: %w", path, err)
+	if err := readPreset(path, &preset); err != nil {
+		return nil, err
 	}
 	if noGrips {
 		return xhaptics.NewTriggerOnlyFusion(profile.AutoGain, preset)
@@ -84,7 +79,7 @@ func (g *liveGrip) run(ctx context.Context, fd int, serial uint64, duration time
 		ctx, cancel = context.WithTimeout(ctx, duration)
 		defer cancel()
 	}
-	if g.fusion == nil {
+	if fd == -1 {
 		return capture(ctx, serial, g, preview, dst)
 	}
 

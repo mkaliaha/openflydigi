@@ -300,7 +300,7 @@ func (h *FusionHandover) applyTrigger(trigger []float32, triggerActive bool) {
 // Composer limiter. Pass the returned activity to MotorControls.FusionActive.
 type FusionGrip struct {
 	audio                 *StereoGrip
-	fusion                *Fusion
+	fusion, triggerFusion *Fusion
 	gain                  *autoGain
 	handover              *FusionHandover
 	audioGain, fusionGain float32
@@ -309,41 +309,64 @@ type FusionGrip struct {
 // NewFusionGrip creates a grip mix with both sources enabled.
 // The shared gain ramp precedes both the HPSS and Fusion branches.
 func NewFusionGrip(profile GripProfile, preset FusionConfig, audioGain, fusionGain, handoverMs float32) (*FusionGrip, error) {
-	return newFusionMix(profile, preset, audioGain, fusionGain, handoverMs, true)
+	return NewMotorMix(MotorMix{
+		Grip: &profile, AutoGain: profile.AutoGain, GripFusion: &preset, TriggerFusion: &preset,
+		AudioGain: audioGain, FusionGain: fusionGain, HandoverMs: handoverMs,
+	})
 }
 
 // NewTriggerOnlyFusion keeps both native rumble sources for the trigger mix
 // without constructing either linear grip channel. Pass a trigger to ProcessMotors.
 func NewTriggerOnlyFusion(gain *AutoGainConfig, preset FusionConfig) (*FusionGrip, error) {
-	return newFusionMix(GripProfile{AutoGain: gain}, preset, 0, 0, 0, false)
+	return NewMotorMix(MotorMix{AutoGain: gain, TriggerFusion: &preset})
 }
 
-func newFusionMix(profile GripProfile, preset FusionConfig, audioGain, fusionGain, handoverMs float32, grips bool) (*FusionGrip, error) {
-	if !(audioGain >= 0 && audioGain <= math.MaxFloat32 && fusionGain >= 0 && fusionGain <= math.MaxFloat32) {
+// MotorMix selects each source independently. A nil preset disables the source.
+// Point both Fusion fields at the same preset to share its clock and DSP.
+// AutoGain is applied once to all enabled paths, including trigger-only sessions.
+type MotorMix struct {
+	Grip                              *GripProfile
+	AutoGain                          *AutoGainConfig
+	GripFusion, TriggerFusion         *FusionConfig
+	AudioGain, FusionGain, HandoverMs float32
+}
+
+func NewMotorMix(m MotorMix) (*FusionGrip, error) {
+	if !(m.AudioGain >= 0 && m.AudioGain <= math.MaxFloat32 && m.FusionGain >= 0 && m.FusionGain <= math.MaxFloat32) {
 		return nil, fmt.Errorf("invalid grip mix gain")
 	}
-	handover, err := NewFusionHandover(0, handoverMs)
+	handover, err := NewFusionHandover(0, m.HandoverMs)
 	if err != nil {
 		return nil, err
 	}
-	fusion, err := NewFusion(preset)
-	if err != nil {
-		return nil, err
-	}
-	g := &FusionGrip{fusion: fusion, handover: handover, audioGain: audioGain, fusionGain: fusionGain}
-	if profile.AutoGain != nil {
-		g.gain, err = newAutoGain(*profile.AutoGain)
+	g := &FusionGrip{handover: handover, audioGain: m.AudioGain, fusionGain: m.FusionGain}
+	if m.AutoGain != nil {
+		g.gain, err = newAutoGain(*m.AutoGain)
 		if err != nil {
 			return nil, err
 		}
+	}
+	if m.Grip != nil {
+		profile := *m.Grip
 		profile.AutoGain = nil
+		g.audio, err = NewStereoGrip(profile)
+		if err != nil {
+			return nil, err
+		}
 	}
-	if !grips {
-		return g, nil
+	if m.GripFusion != nil {
+		g.fusion, err = NewFusion(*m.GripFusion)
+		if err != nil {
+			return nil, err
+		}
 	}
-	g.audio, err = NewStereoGrip(profile)
-	if err != nil {
-		return nil, err
+	if m.TriggerFusion == m.GripFusion {
+		g.triggerFusion = g.fusion
+	} else if m.TriggerFusion != nil {
+		g.triggerFusion, err = NewFusion(*m.TriggerFusion)
+		if err != nil {
+			return nil, err
+		}
 	}
 	return g, nil
 }
@@ -360,7 +383,12 @@ func (g *FusionGrip) Reset() {
 	if g.audio != nil {
 		g.audio.Reset()
 	}
-	g.fusion.Reset()
+	if g.fusion != nil {
+		g.fusion.Reset()
+	}
+	if g.triggerFusion != nil && g.triggerFusion != g.fusion {
+		g.triggerFusion.Reset()
+	}
 	g.handover.Reset()
 	if g.gain != nil {
 		g.gain.reset()
@@ -374,7 +402,7 @@ func (g *FusionGrip) ProcessMotor(seq uint64, input *[2]Hop, report RumbleSnapsh
 	return grips, active
 }
 
-// ProcessMotors runs both mixes with one input gain ramp and one Fusion clock.
+// ProcessMotors runs both mixes with one shared input gain ramp.
 // Reset the optional trigger alongside the grips on an explicit source change.
 func (g *FusionGrip) ProcessMotors(seq uint64, input *[2]Hop, report RumbleSnapshot, trigger *FusionTrigger) (GripMotorBlock, TriggerMotorBlock, bool) {
 	return g.ProcessMotorsWithVoice(seq, input, report, trigger, VoiceGains{1, 1})
@@ -382,23 +410,41 @@ func (g *FusionGrip) ProcessMotors(seq uint64, input *[2]Hop, report RumbleSnaps
 
 // ProcessMotorsWithVoice leaves the rumble-driven Fusion branch at full gain.
 func (g *FusionGrip) ProcessMotorsWithVoice(seq uint64, input *[2]Hop, report RumbleSnapshot, trigger *FusionTrigger, voice VoiceGains) (GripMotorBlock, TriggerMotorBlock, bool) {
-	if g.fusion.started && seq != g.fusion.last+1 {
+	if g.fusion != nil && g.fusion.started && seq != g.fusion.last+1 {
 		g.handover.Reset()
+	}
+	if trigger != nil && trigger.audio == nil && g.triggerFusion != nil && g.triggerFusion.started && seq != g.triggerFusion.last+1 {
+		// With no HPSS channel there is no audio clock to reset the limiter.
+		trigger.resetMotor()
 	}
 	var normalized [2]Hop
 	if g.gain != nil {
 		g.gain.process(seq, input, &normalized)
 		input = &normalized
 	}
-	fusion, active := g.fusion.ProcessMotor(seq, input, report)
+	fusion := GripMotorBlock{SourceSeq: seq}
+	var active bool
+	if g.fusion != nil {
+		fusion, active = g.fusion.ProcessMotor(seq, input, report)
+	}
 	var t TriggerMotorBlock
 	if trigger != nil {
-		t = trigger.processMotor(seq, input, fusion, active, voice.Trigger)
+		tf, ta := fusion, active
+		if g.triggerFusion != g.fusion {
+			tf, ta = GripMotorBlock{}, false
+			if g.triggerFusion != nil {
+				tf, ta = g.triggerFusion.ProcessMotor(seq, input, report)
+			}
+		}
+		t = trigger.processMotor(seq, input, tf, ta, voice.Trigger)
 	}
-	if g.audio == nil {
-		return GripMotorBlock{SourceSeq: seq, Count: fusion.Count, Valid: fusion.Valid}, t, false
+	if g.audio == nil && g.fusion == nil {
+		return GripMotorBlock{SourceSeq: seq, Count: t.Count, Valid: t.Valid}, t, false
 	}
-	audio := g.audio.ProcessMotorWithGain(seq, input, voice.Grip)
-	g.handover.Apply(nil, &audio, false, active)
+	var audio GripMotorBlock
+	if g.audio != nil {
+		audio = g.audio.ProcessMotorWithGain(seq, input, voice.Grip)
+		g.handover.Apply(nil, &audio, false, active)
+	}
 	return MixGripSources(audio, fusion, g.audioGain, g.fusionGain), t, active
 }

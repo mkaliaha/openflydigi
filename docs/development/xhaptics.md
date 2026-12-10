@@ -69,6 +69,47 @@ Only the exact 5.0.2.12 build is supported. This command leaves the Apex 5
 catalog and game rules alone. The shared presets are separate from
 [game-specific downloads](game-detection.md#apex-6-xhaptics-catalog).
 
+## Load a game profile
+
+After building the renderer and fetching presets, use `bin/xhaptics-render -list`
+to find a playback serial. Set `serial` to that number. For a live test,
+review the [playback and cleanup notes](#play-live-fusion) first.
+
+```sh
+tools/flydigi-apex6 --device uid:YOUR_UUID --experimental fusion-play \
+  --profile default --stream "$serial" --duration 30s
+```
+
+With `--stream`, the launcher defaults to `--profile default` and
+`bin/xhaptics-render`. Use `--no-grips` or `--no-triggers` to skip a pair.
+Use `fusion-preview` with the same options to write stereo grip samples to
+stdout without streaming to the motors. Both commands use the pad for rumble
+reports. For an offline check without a controller, run
+
+```sh
+ffmpeg -v error -i game.wav -ac 2 -ar 48000 -f s16le - |
+  bin/xhaptics-render -game-profile "$config/game_profiles/default.json" > grips.f32le
+```
+
+The renderer reads a schema 2 or 3 game profile at startup. Restart to pick
+up edits. An explicit selection works even when the top-level `enabled`
+flag is false, as in the packaged default. Each requested pair needs at least
+one enabled source. The profile supplies audio and Fusion presets, gains,
+handover times, trigger weights, input gain, voice filtering and routing.
+Matching Fusion references share one processor. Distinct references run
+independently. Inline `dsp` overrides merge nested objects and replace arrays.
+
+Pass `--profile /path/to/custom.json` to use a local copy. The launcher
+uses the downloaded DSP presets for standalone files. Profiles inside
+`game_profiles/` use the adjacent `dsp_profiles/` tree. When invoking
+the renderer directly, use `-dsp-dir "$dsp"` for a standalone file.
+The explicit per-module commands below remain available.
+
+The regular build warns and continues without voice filtering when the
+profile requests it. The [voice build](#voice-filtering) loads the requested
+filter automatically and needs ONNX Runtime. Use `--no-voice` on the launcher
+or `-no-voice` on the renderer to skip it.
+
 ## Voice filtering
 
 Run `make -C xhaptics voice` **instead of the regular build** to write
@@ -80,8 +121,8 @@ can be reused offline. Include the [third-party notices](../../NOTICE)
 when redistributing the binary.
 
 Install the Linux CPU shared library from [ONNX Runtime](https://github.com/microsoft/onnxruntime/releases)
-1.22 or newer. The renderer loads `libonnxruntime.so.1` only when you pass
-`-voice`. If it is outside the loader search path, set `ONNXRUNTIME_LIB`
+1.22 or newer. The renderer loads `libonnxruntime.so.1` when a game profile or
+`-voice` requests filtering. If it is outside the loader search path, set `ONNXRUNTIME_LIB`
 to the absolute path of the library. Run `make -C xhaptics test-voice`
 to check the model, runtime and Go code together.
 
@@ -94,7 +135,7 @@ ffmpeg -v error -i game.wav -ac 2 -ar 48000 -f s16le - |
     -voice "$dsp/voice_vad/strict.json" > grips-voice.f32le
 ```
 
-Use `balanced.json` or `relaxed.json` for lighter filtering. Omit
+Use `balanced.json` or `relaxed.json` for lighter filtering. With explicit module flags, omit
 `-voice` to disable detection. For live Fusion, add the same flag after
 the renderer path. To filter only one motor pair, copy the JSON outside
 the download directory and set the other pair's `enabled` field to
@@ -254,10 +295,10 @@ tools/flydigi-apex6 --experimental fusion-preview bin/xhaptics-render \
 
 Select a particular pad with `--device` before `fusion-preview` if necessary.
 Replace `silence` with a PipeWire playback serial for game audio. Silence
-requires a positive duration. The preview uses the pinned default mix
+requires a positive duration. This explicit command uses the pinned default mix
 of 0.3 HPSS gain, 0.8 Fusion gain and 70 ms grip handover. The optional
 routing profile supplies runtime pressure and activity settings only.
-The renderer does not resolve per-game styles.
+Use [a game profile](#load-a-game-profile) to load both mixes together.
 
 The [reader](../../xhaptics/cmd/xhaptics-render/rumble.go) timestamps recognized
 reports on receipt. Each complete audio hop retains the latest report
@@ -367,8 +408,8 @@ uses LT/RT byte pairs for trigger-only playback. With linear grips it
 adds a third byte for idle (0), held (1) or released (2). The worker
 times the hold from release on its monotonic clock. See the
 [activity thresholds](../research/xhaptics.md#trigger-pressure-and-grip-activity).
-The renderer reads trigger mix gains, weights and handover from the routing
-profile. Both trigger sources must be enabled for trigger playback.
+In this explicit command the renderer reads trigger mix gains, weights
+and handover from the routing profile. Both trigger sources must be enabled for trigger playback.
 Both mixes share the selected Fusion preset and input gain. Grip gains
 still use the pinned defaults.
 
@@ -495,7 +536,8 @@ ordinary rumble alone with live game audio and rumble together. Forza Data Out u
 ### Game profiles and settings
 
 - [ ] Download and validate versioned [game packages](game-detection.md#apex-6-xhaptics-catalog). Resolve the selected style, revision and module references.
-- [ ] Load independent grip and trigger presets, mix gains and handover times. Apply configuration changes between audio blocks.
+- [x] Load [independent grip and trigger presets, mix gains and handover times](#load-a-game-profile) at startup.
+- [ ] Apply configuration changes between audio blocks.
 - [ ] Support global defaults, per-game overrides, custom games and saved profiles. Test persistence, reset and recovery.
 
 ### Capture, automation and desktop

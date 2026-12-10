@@ -5,10 +5,8 @@ package main
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"io"
-	"os"
 	"sync/atomic"
 	"time"
 
@@ -28,28 +26,25 @@ type pressurePreview struct {
 }
 
 func loadPressurePreview(path string, left, right int, channels xhaptics.MotorChannels) (*pressurePreview, error) {
-	if left < 0 || left > 255 || right < 0 || right > 255 {
-		return nil, fmt.Errorf("trigger pressures must be in 0–255")
-	}
 	if path == "" {
 		if left != 0 || right != 0 {
 			return nil, fmt.Errorf("held trigger pressure requires -routing-profile")
 		}
 		return nil, nil
 	}
-	data, err := os.ReadFile(path)
+	profile, err := readGame(path)
 	if err != nil {
 		return nil, err
 	}
-	var profile struct{ Runtime *xhaptics.MotorRoutingConfig }
-	// Some bundled game profiles have trailing commas, including test.json.
-	// Leave quoted strings and offsets for JSON syntax errors intact.
-	data = trimProfileCommas(data)
-	if err := json.Unmarshal(data, &profile); err != nil {
-		return nil, fmt.Errorf("decode routing profile %s: %w", path, err)
-	}
+	return profile.preview(left, right, channels)
+}
+
+func (profile *gameProfile) preview(left, right int, channels xhaptics.MotorChannels) (*pressurePreview, error) {
 	if profile.Runtime == nil {
-		return nil, fmt.Errorf("missing runtime settings in %s", path)
+		return nil, fmt.Errorf("missing runtime settings in game profile")
+	}
+	if left < 0 || left > 255 || right < 0 || right > 255 {
+		return nil, fmt.Errorf("trigger pressures must be in 0–255")
 	}
 	router, err := xhaptics.NewMotorRouter(*profile.Runtime, channels)
 	if err != nil {

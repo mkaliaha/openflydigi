@@ -272,9 +272,13 @@ class RumbleTests(unittest.TestCase):
         self.pad.fd, writer = os.pipe()
         self.addCleanup(os.close, writer)
         self.addCleanup(os.close, self.pad.fd)
-        opener = patch("flydigi.waveform.os.open", side_effect=lambda *a: os.dup(self.pad.fd))
-        self.open = opener.start()
+        # Keep the fake hidraw opener local to waveform. tempfile also uses os.open.
+        opener = patch.object(waveform, "os", wraps=os)
+        device_os = opener.start()
         self.addCleanup(opener.stop)
+        device_os.O_RDONLY, device_os.O_NONBLOCK = os.O_RDONLY, os.O_NONBLOCK
+        self.open = device_os.open
+        self.open.side_effect = lambda *a: os.dup(self.pad.fd)
         self.commands = []
         self.status = {
             1: "5aa5fc0801010101000008",
@@ -323,6 +327,59 @@ class RumbleTests(unittest.TestCase):
         self.assertNotEqual(fd, self.pad.fd)
         run.assert_called_once_with(["renderer", *options, "-rumble-fd", str(fd)], pass_fds=(fd,))
         self.assertEqual([c[5] for c in self.commands], [1, 3, 2])
+
+    def test_cli_fusion_game_profile(self):
+        from flydigi import games, xhaptics_presets
+
+        tool = runpy.run_path(str(ROOT / "tools/flydigi-apex6"))
+        with tempfile.TemporaryDirectory() as tmp, patch.object(games, "DATA_DIR", Path(tmp)):
+            preset = xhaptics_presets.directory() / "game_profiles/default.json"
+            preset.parent.mkdir(parents=True)
+            preset.write_text("{}")
+            custom = Path(tmp) / "custom.json"
+            custom.write_text("{}")
+            for flags, expected in (
+                (["--stream", "42"], ["-game-profile", str(preset), "-stream", "42"]),
+                (["--profile", "default", "--stream", "silence", "--duration", "3s", "--no-voice"],
+                 ["-game-profile", str(preset), "-stream", "silence", "-duration", "3s", "-no-voice"]),
+                (["--profile", str(custom), "--stream", "9"],
+                 ["-game-profile", str(custom), "-stream", "9", "-dsp-dir", str(preset.parents[1] / "dsp_profiles")]),
+            ):
+                self.commands.clear()
+                argv = ["flydigi-apex6", "--experimental", "fusion-preview", *flags, "renderer"]
+                with self.subTest(flags=flags), patch("sys.argv", argv), \
+                        patch.dict(tool["main"].__globals__, open_selected=lambda _: self.pad), \
+                        patch("subprocess.run") as run:
+                    run.return_value.returncode = 0
+                    self.assertEqual(tool["main"](), 0)
+                    fd, = run.call_args.kwargs["pass_fds"]
+                    run.assert_called_once_with(["renderer", *expected, "-rumble-fd", str(fd)], pass_fds=(fd,))
+                    self.assertEqual([c[5] for c in self.commands], [1, 3, 2])
+
+    def test_cli_fusion_shortcut_and_missing_profile(self):
+        from flydigi import games, xhaptics_presets
+
+        tool = runpy.run_path(str(ROOT / "tools/flydigi-apex6"))
+        argv = ["flydigi-apex6", "--experimental", "fusion-play", "--profile", "default", "--stream", "42"]
+        with tempfile.TemporaryDirectory() as tmp, patch.object(games, "DATA_DIR", Path(tmp)), \
+                patch("sys.argv", argv), patch("sys.stderr", io.StringIO()), \
+                patch.dict(tool["main"].__globals__, open_selected=lambda _: self.pad,
+                           __file__=str(Path(tmp) / "tools/flydigi-apex6")):
+            with self.assertRaises(SystemExit):
+                tool["main"]()
+            self.assertFalse(self.commands)
+            preset = xhaptics_presets.directory() / "game_profiles/default.json"
+            preset.parent.mkdir(parents=True)
+            preset.write_text("{}")
+            renderer = Path(tmp) / "bin/xhaptics-render"
+            renderer.parent.mkdir()
+            renderer.symlink_to(sys.executable)
+            with patch.object(xhaptics, "play", return_value=0) as play:
+                self.assertEqual(tool["main"](), 0)
+                command = play.call_args.args[2]
+                self.assertEqual(command[:-2], [str(renderer), "-game-profile", str(preset), "-stream", "42"])
+                self.assertEqual(play.call_args.kwargs["trigger_profile"], "auto")
+                self.assertTrue(play.call_args.kwargs["grips"])
 
     def test_bad_status_stops_partial_start(self):
         for invalid in ("5aa5fc080103010100000b", "5aa5fc0801030100000009", "5aa5fc08"):

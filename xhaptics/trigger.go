@@ -29,10 +29,10 @@ type TriggerMotorBlock struct {
 	Samples   [(HopSize + audioFramesPerMotorFrame - 1) / audioFramesPerMotorFrame]float32
 }
 
-// FusionTrigger consumes the same normalized audio and stereo Fusion output as
-// the grips. The caller advances Fusion just once per hop, before either mix.
+// FusionTrigger consumes normalized audio and its selected stereo Fusion output.
+// Both pairs can share the same Fusion processor.
 type FusionTrigger struct {
-	audio    hpssChannel
+	audio    *hpssChannel
 	mix      TriggerMix
 	handover *FusionHandover
 	clock    triggerClock
@@ -40,6 +40,11 @@ type FusionTrigger struct {
 }
 
 func NewFusionTrigger(profile TriggerProfile, mix TriggerMix) (*FusionTrigger, error) {
+	return NewTriggerMix(&profile, mix)
+}
+
+// NewTriggerMix accepts a nil audio preset for a Fusion-only trigger.
+func NewTriggerMix(profile *TriggerProfile, mix TriggerMix) (*FusionTrigger, error) {
 	for _, v := range []float32{mix.AudioGain, mix.FusionGain, mix.LeftWeight, mix.RightWeight} {
 		if !(v >= 0 && v <= math.MaxFloat32) {
 			return nil, fmt.Errorf("invalid trigger gain or weight")
@@ -49,15 +54,20 @@ func NewFusionTrigger(profile TriggerProfile, mix TriggerMix) (*FusionTrigger, e
 	if err != nil {
 		return nil, err
 	}
+	if profile == nil {
+		return &FusionTrigger{mix: mix, handover: h}, nil
+	}
 	ch, err := newHPSSChannel(profile.HPSS, profile.Mapper)
 	if err != nil {
 		return nil, err
 	}
-	return &FusionTrigger{audio: ch, mix: mix, handover: h}, nil
+	return &FusionTrigger{audio: &ch, mix: mix, handover: h}, nil
 }
 
 func (t *FusionTrigger) Reset() {
-	t.audio.reset()
+	if t.audio != nil {
+		t.audio.reset()
+	}
 	t.resetMotor()
 }
 
@@ -122,7 +132,10 @@ func (t *FusionTrigger) ProcessMotor(seq uint64, input *[2]Hop, fusion GripMotor
 }
 
 func (t *FusionTrigger) processMotor(seq uint64, input *[2]Hop, fusion GripMotorBlock, active bool, gain float32) TriggerMotorBlock {
-	audio := t.processAudio(seq, input, gain)
+	var audio TriggerMotorBlock
+	if t.audio != nil {
+		audio = t.processAudio(seq, input, gain)
+	}
 	t.handover.applyTrigger(audio.Samples[:audio.Count], active)
 	out := t.mixSources(audio, fusion)
 	for i := range out.Count {

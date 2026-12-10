@@ -59,7 +59,7 @@ func TestLiveMatchesOffline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := render(testGrip(t), bytes.NewReader(pcm), &want, nil, true, nil); err != nil {
+	if err := render(&liveGrip{audio: testGrip(t)}, bytes.NewReader(pcm), &want, nil, true); err != nil {
 		t.Fatal(err)
 	}
 	if stats.ticks != 32 || stats.hops != 3 || stats.dropped != 0 || stats.peak[0] == 0 || stats.peak[1] != 0 || got.Len() != 32*8 || !bytes.Equal(got.Bytes(), want.Bytes()[:32*8]) {
@@ -135,7 +135,7 @@ func TestPipeWireReplay(t *testing.T) {
 		t.Fatalf("incomplete capture: read=%v recorder=%v", err, waitErr)
 	}
 	grip.Reset()
-	if err := render(grip, &pcm, &want, nil, true, nil); err != nil {
+	if err := render(&liveGrip{audio: grip}, &pcm, &want, nil, true); err != nil {
 		t.Fatal(err)
 	}
 	// The offline renderer also flushes the last hop and any partial tail.

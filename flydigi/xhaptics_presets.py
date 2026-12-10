@@ -4,7 +4,6 @@
 """Read the standalone renderer presets from one verified Flydigi release."""
 import hashlib
 import json
-import lzma
 from pathlib import Path
 import urllib.request
 
@@ -23,7 +22,25 @@ DSP_START = 32_668_600
 DEFAULT_END = 32_706_042
 
 
+def directory():
+    return games.DATA_DIR / "xhaptics" / VERSION
+
+
+def game_profile(name):
+    """Resolve a downloaded profile by ID or accept an explicit JSON path."""
+    path = Path(name)
+    if not name or name in (".", ".."):
+        raise ValueError("specify a game profile name or JSON file")
+    if path.name == name and path.suffix != ".json":
+        path = directory() / "game_profiles" / (name + ".json")
+    if not path.is_file():
+        raise ValueError(f"missing game profile {path}. Run tools/fetch-configs --xhaptics for the default")
+    return path
+
+
 def _extract(installer):
+    import lzma
+
     if len(installer) != SIZE or hashlib.sha256(installer).hexdigest() != SHA256:
         raise ValueError(f"expected Flydigi Engine {VERSION} installer (size or SHA-256 mismatch)")
 
@@ -59,7 +76,7 @@ def fetch(installer=None):
     """Validate the entire set before replacing any installed file."""
     with (open(installer, "rb") if installer else urllib.request.urlopen(URL, timeout=90)) as src:
         profiles = _extract(src.read(SIZE + 1))
-    dest = games.DATA_DIR / "xhaptics" / VERSION
+    dest = directory()
     for path, content in profiles.items():
         games.write_download(dest / path, content)
     return dest

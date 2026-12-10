@@ -16,6 +16,8 @@ import (
 	ort "github.com/yalue/onnxruntime_go"
 )
 
+const Available = true
+
 //go:embed silero_vad.onnx
 var model []byte
 
