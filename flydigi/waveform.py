@@ -154,9 +154,7 @@ class GripSession:
             self._prepare_output()
             # A partial setup can change the pad even if a later write fails.
             self.dirty = True
-            self.protocol.grip_stream(True, linear_grips=self.info["haptic_grip"],
-                                      triggers=self.stream_triggers and self.info["trigger_haptic"],
-                                      grips=self.stream_grips)
+            self._enable_stream()
             self.active = True
             self.queue.clear()
             self.resampler.reset()
@@ -166,6 +164,11 @@ class GripSession:
         except BaseException as exc:
             self._stop_after_error(exc)
             raise
+
+    def _enable_stream(self):
+        self.protocol.grip_stream(True, linear_grips=self.info["haptic_grip"],
+                                  triggers=self.stream_triggers and self.info["trigger_haptic"],
+                                  grips=self.stream_grips)
 
     def _prepare_output(self):
         if not self.info["haptic_grip"]:

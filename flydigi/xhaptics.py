@@ -18,6 +18,7 @@ class FusionSession(GripSession):
     """Apply the 5.0.2.12 output queue rules only to live Fusion playback."""
 
     PRIME = 24
+    REARM_AFTER = 0.050
 
     def __init__(self, ctrl, *, experimental=False, expected_uid=None, clock=time.monotonic,
                  stream_triggers=False, stream_grips=True):
@@ -37,6 +38,7 @@ class FusionSession(GripSession):
     def start(self):
         super().start()
         self.primed = self.starved = False
+        self.last_write = None
         return self
 
     def feed(self, pcm, now=None):
@@ -96,6 +98,10 @@ class FusionSession(GripSession):
             # Native sender fb8af skips the write when all channels are off.
             write = bool(mask)
             if write:
+                # fb91d–fbae8: after a gap, restore the session's configured
+                # outputs before sending the current packet's channel mask.
+                if self.last_write is not None and now >= self.last_write + self.REARM_AFTER:
+                    self._enable_stream()
                 # LT/RT bits 01, 10, 11 select left, right or both.
                 selector = max(0, (mask & 3) - 1)
                 frame = gpa6.waveform(trigger, left, right, selector=selector,
@@ -106,6 +112,8 @@ class FusionSession(GripSession):
                 self.idle += 1
             # Keep the 8 ms phase unless the next deadline has already passed.
             finished = max(now, self.clock())
+            if write:
+                self.last_write = finished
             self.next_packet += self.period
             if restart or self.next_packet <= finished:
                 self.next_packet = finished + self.period

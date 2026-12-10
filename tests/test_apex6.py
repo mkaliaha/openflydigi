@@ -448,6 +448,57 @@ class FusionPlaybackTests(unittest.TestCase):
         self.pad, self.clock = FakeApex6(), Clock()
         self.session = xhaptics.FusionSession(self.pad, experimental=True, clock=self.clock)
 
+    def test_reapply_configured_outputs_after_gap(self):
+        for features, triggers, grips, mask in (
+                (0x9f, True, False, 2), (0x9f, True, True, 13),
+                (0x9f, False, True, 12), (0x77, True, False, 1)):
+            with self.subTest(features=features, triggers=triggers, grips=grips):
+                pad = FakeApex6(features=features)
+                clock = Clock()
+                with xhaptics.FusionSession(pad, experimental=True, clock=clock,
+                                           stream_triggers=triggers, stream_grips=grips) as s:
+                    setup = [pair for pair in pad.history if pair[0] == 0x53]
+                    self.assertEqual(len(setup), 2 if features == 0x9f else 1)
+                    s._feed_routed([(m, .25, 0, 0) for m in (0, mask, 0, mask, mask)
+                                    for _ in range(8)])
+                    pad.history.clear()
+                    for now, expected in ((.1, False), (.2, True), (.24, False)):
+                        clock.now = now
+                        self.assertEqual(s.tick(), expected)
+                    self.assertEqual([cmd for cmd, _ in pad.history], [0x57])
+                    pad.history.clear()
+                    clock.now = .25
+                    self.assertTrue(s.tick())
+                    self.assertEqual(list(pad.history)[:-1], setup)
+                    self.assertEqual(pad.history[-1][0], 0x57)
+                    pad.history.clear()
+                    clock.now = s.next_packet
+                    self.assertTrue(s.tick())
+                    self.assertEqual([cmd for cmd, _ in pad.history], [0x57])
+
+    def test_rearm_uses_write_completion_and_cleans_up_on_failure(self):
+        original = self.pad.runtime.copy(), self.pad.trigger_runtime.copy()
+        with self.session as s:
+            s.feed_motor([(.25, 0)] * 24)
+            send = self.pad.send
+            def slow_write(*args, **kwargs):
+                self.clock.now += .010
+                return send(*args, **kwargs)
+
+            with patch.object(self.pad, "send", side_effect=slow_write):
+                self.assertTrue(s.tick())
+            self.pad.history.clear()
+            self.clock.now = .059999999
+            self.assertTrue(s.tick())
+            self.assertEqual([cmd for cmd, _ in self.pad.history], [0x57])
+            self.clock.now += .1
+            self.pad.faults[0x53] = deque(["write_error"])
+            with self.assertRaises(OSError):
+                s.tick()
+            self.assertFalse(s.active)
+            self.assertEqual(self.pad.frame_count, 2)
+            self.assertEqual((self.pad.runtime, self.pad.trigger_runtime), original)
+
     def test_priming_starvation_and_restart(self):
         with self.session as s:
             for count in (10, 11, 2):
