@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+
+"""Verify game package selection and refresh without using Flydigi data."""
+import hashlib
+import io
+import json
+from pathlib import Path
+import runpy
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from flydigi import games, xhaptics_games as audio, xhaptics_presets as presets  # noqa: E402
+
+
+class GamePackages(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        data = patch.object(games, "DATA_DIR", Path(tmp.name))
+        data.start()
+        self.addCleanup(data.stop)
+        self.config = dict(id="42", schemaVersion=3, runtime={})
+        for pair in ("grip", "trigger"):
+            module = f"{pair}_dsp"
+            source = dict(enabled=True, gain=1, profile=f"{module}/test")
+            self.config[pair] = dict(mix={pair: source, "handoverMs": 70, "fusion": {"enabled": False}})
+            preset = dict(id="test", module=module, algorithm="hpss-mapper-v2")
+            games.write_download(presets.directory() / "dsp_profiles" / module / "test.json",
+                                 json.dumps(preset).encode())
+        self.default = presets.directory() / "game_profiles/default.json"
+        games.write_download(self.default, json.dumps(dict(self.config, id="default")).encode())
+
+    def archive(self, extra=False):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as archive:
+            archive.writestr("config.json", json.dumps(self.config))
+            if extra:
+                archive.writestr("../extra", "bad")
+        return buf.getvalue()
+
+    def catalog(self, blob, gid=42):
+        digest = hashlib.sha256(blob).hexdigest()
+        info = dict(revision="5", sha256=digest, downloadUrl=f"{audio.CDN}{gid}/{digest}/game.zip")
+        return dict(gid=gid, enGameName=f"Sample {gid}", processGameName=f"sample{gid}",
+                    profilePackagesV1=json.dumps({"realtime-audio": info}))
+
+    def fetch(self, blob, *entries):
+        raw = json.dumps(dict(status=0, data=list(entries) or [self.catalog(blob)])).encode()
+        with patch("urllib.request.urlopen", return_value=io.BytesIO(raw)) as get:
+            packages = audio.catalog(refresh=True)
+        get.assert_called_once_with(audio.CATALOG, timeout=30)
+        return packages
+
+    def test_select_and_isolate(self):
+        blob = self.archive()
+        packages = self.fetch(blob, self.catalog(blob), self.catalog(blob, 43), {"profilePackages": "{}"})
+        self.assertEqual(len(packages), 2)
+        with patch("urllib.request.urlopen") as get:
+            for query in ("42", "Sample 42", "SAMPLE42"):
+                self.assertEqual(presets.game_profile(query), self.default)
+            with self.assertRaisesRegex(ValueError, "ambiguous"):
+                presets.game_profile("sample")
+            with self.assertRaisesRegex(ValueError, "no xHaptics"):
+                presets.game_profile("4")
+            get.assert_not_called()
+        self.assertFalse((games.DATA_DIR / "gamelist.json").exists())
+
+    def test_default_custom_revert(self):
+        for gain, custom in ((1, False), (.75, True), (1, False)):
+            self.config["grip"]["mix"]["grip"]["gain"] = gain
+            blob = self.archive()
+            package, = self.fetch(blob)
+            with patch("urllib.request.urlopen", return_value=io.BytesIO(blob)):
+                self.assertEqual(audio.install(package), ["grip_dsp/test", "trigger_dsp/test"])
+            self.assertEqual(package.override.exists(), custom)
+            self.assertEqual(presets.game_profile("sample42"), package.override if custom else self.default)
+            self.assertEqual(json.loads(package.path.read_bytes())["grip"]["mix"]["grip"]["gain"], gain)
+
+    def test_reject_invalid_updates(self):
+        original = self.archive()
+        package, = self.fetch(original)
+        games.write_download(package.override, b"previous")
+        def reject(blob, message, digest_of=None):
+            p, = self.fetch(digest_of or blob)
+            with patch("urllib.request.urlopen", return_value=io.BytesIO(blob)):
+                with self.assertRaisesRegex(ValueError, message):
+                    audio.install(p)
+            self.assertEqual(p.override.read_bytes(), b"previous")
+
+        reject(b"corrupt", "SHA-256", original)
+        reject(b"bad zip", "invalid xHaptics")
+        reject(self.archive(extra=True), "single bounded")
+        self.config["id"] = "23"
+        reject(self.archive(), "wrong schema")
+        self.config["id"] = "42"
+        source = self.config["trigger"]["mix"]["trigger"]
+        source["profile"] = "trigger_dsp/../../test"
+        reject(self.archive(), "invalid trigger_dsp")
+        source["profile"] = "trigger_dsp/unknown"
+        reject(self.archive(), "missing trigger_dsp")
+        source["gain"] = -1
+        reject(self.archive(), "invalid mix")
+
+    def test_bad_catalog_keeps_previous(self):
+        blob = self.archive()
+        entry = self.catalog(blob)
+        previous = self.fetch(blob)
+        bad = dict(entry, profilePackagesV1=entry["profilePackagesV1"].replace("https:", "file:"))
+        for entries in [(bad,), (entry, entry), ({"profilePackages": "{}"},)]:
+            with self.assertRaises(ValueError):
+                self.fetch(blob, *entries)
+            self.assertEqual(audio.catalog(), previous)
+
+    def test_cli(self):
+        blob = self.archive()
+        catalog = json.dumps(dict(status=0, data=[self.catalog(blob)])).encode()
+        for flags, replies, expected in [
+            (["--xhaptics-list"], [catalog], "Sample 42"),
+            (["--xhaptics-game", "sample42"], [catalog, blob], "shared default"),
+        ]:
+            with patch("sys.argv", ["fetch-configs", *flags]), patch("sys.stdout", io.StringIO()) as out, \
+                    patch("urllib.request.urlopen", side_effect=[io.BytesIO(b) for b in replies]):
+                runpy.run_path(str(ROOT / "tools/fetch-configs"), run_name="__main__")
+            self.assertIn(expected, out.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

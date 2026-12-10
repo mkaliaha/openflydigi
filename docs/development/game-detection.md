@@ -33,6 +33,25 @@ refreshed game list is ignored.
 
 ### Apex 6 xHaptics catalog
 
+On December 10, 2026 the [versioned catalog](https://api.flydigi.com/pc/adapter_trigger/list?version=5.0.2.12)
+returned 95 games. All 39 entries with `isRealtimeAudio=1` had two audio
+packages. The remaining 56 had neither. The catalog also records process names,
+platform IDs and supported integrations. Forza Horizon 4–6 had racing
+telemetry and Phantom Blade Zero had native support.
+
+All 78 archive SHA-256 hashes matched the catalog. Comparing parsed JSON
+across the 39 games gave the following results.
+
+| Catalog field | Contents | Differences across games |
+|---|---|---|
+| `profilePackagesV1` | One schema 3 `config.json` per game, revision 5 | Only `id` differed from the packaged default. |
+| `profilePackages` | A StyleSpec manifest, five grip styles and two trigger styles | Only manifest `gameId` and `revision` varied. Each style matched its counterpart in every game. |
+
+[OpenFlydigi's downloader](../../flydigi/xhaptics_games.py) uses the single-config
+format. The renderer can process an unlisted game's audio with the same
+[shared default](xhaptics.md#load-a-game-profile). The catalog does not
+establish why Flydigi publishes identical settings separately.
+
 On November 30, 2026 the Flydigi production catalog returned 81 games for
 both requested versions, 5.0.1.4 and 5.0.2.12. Only Phantom Blade Zero
 carried `isNative=1`. Its entry had no downloadable profile or weapon

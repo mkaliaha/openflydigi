@@ -47,7 +47,9 @@ tools/fetch-configs --all-mods
 
 For the experimental Apex 6 renderer, run `tools/fetch-configs --xhaptics`
 separately. It downloads [shared DSP presets](../development/xhaptics.md#fetch-renderer-presets)
-without refreshing the game list or downloading mods.
+without refreshing the game list or downloading mods. The default works
+with unlisted games too. Use [`tools/fetch-configs --xhaptics-list`](../development/xhaptics.md#check-for-game-specific-tuning)
+for the optional Apex 6 catalog.
 
 The desktop Games page can fetch the current game list with **Update list**.
 Counts in the upstream list are not project constants and may change whenever

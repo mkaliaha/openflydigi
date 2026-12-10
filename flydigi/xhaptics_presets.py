@@ -33,6 +33,12 @@ def game_profile(name):
         raise ValueError("specify a game profile name or JSON file")
     if path.name == name and path.suffix != ".json":
         path = directory() / "game_profiles" / (name + ".json")
+        if not path.is_file() and name != "default":
+            from . import xhaptics_games
+            packages = xhaptics_games.catalog()
+            if packages:
+                return xhaptics_games.select(packages, name).path
+            raise ValueError("no game catalog. Run tools/fetch-configs --xhaptics-list")
     if not path.is_file():
         raise ValueError(f"missing game profile {path}. Run tools/fetch-configs --xhaptics for the default")
     return path

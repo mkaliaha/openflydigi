@@ -69,6 +69,31 @@ Only the exact 5.0.2.12 build is supported. This command leaves the Apex 5
 catalog and game rules alone. The shared presets are separate from
 [game-specific downloads](game-detection.md#apex-6-xhaptics-catalog).
 
+### Check for game-specific tuning
+
+The shared default works with any playback stream. Game detection and
+per-game downloads are optional. To refresh the separate xHaptics catalog
+and check a game's published settings, run
+
+```sh
+tools/fetch-configs --xhaptics-list
+tools/fetch-configs --xhaptics-game helldivers2
+```
+
+The list shows each game ID, title, process name and published revision.
+Use the ID for an ambiguous title. Each game check refreshes the catalog,
+verifies the package SHA-256, checks the game ID and resolves the referenced
+DSP presets. It prints the active preset IDs. The [December comparison](game-detection.md#apex-6-xhaptics-catalog)
+found the same settings for all 39 audio games.
+
+The launcher resolves `--profile 3216`, `--profile helldivers2` and other
+catalog names offline after either command. It uses the shared default
+until a checked package supplies different settings. The downloader keeps
+those under `$config/packages/` and removes the managed override if a later
+revision returns to the default. Keep your own edits in a separate JSON file.
+Restart playback after changing which file a game resolves to. The watcher
+follows the file selected at startup.
+
 ## Load a game profile
 
 After building the renderer and fetching presets, use `bin/xhaptics-render -list`
@@ -561,7 +586,8 @@ ordinary rumble alone with live game audio and rumble together. Forza Data Out u
 
 ### Game profiles and settings
 
-- [ ] Download and validate versioned [game packages](game-detection.md#apex-6-xhaptics-catalog). Resolve the selected style, revision and module references.
+- [x] [Check versioned game packages](#check-for-game-specific-tuning) and resolve single-config module references.
+- [ ] Import the separate legacy StyleSpec collections if needed. Their style IDs and mix rules differ from the single-config format.
 - [x] Load [independent grip and trigger presets, mix gains and handover times](#load-a-game-profile) at startup.
 - [x] [Apply configuration changes between audio blocks](#reload-settings-during-playback) and keep the last valid mix after an invalid edit.
 - [ ] Support global defaults, per-game overrides, custom games and saved profiles. Test persistence, reset and recovery.
