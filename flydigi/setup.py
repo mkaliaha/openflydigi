@@ -586,6 +586,19 @@ def _access(key, label, node):
     return Check(key, label, OK, node, None)
 
 
+def _uhid_check():
+    label = "Legacy HID-only DualSense (/dev/uhid)"
+    # systemd can create a root-only static node before the driver registers.
+    # Only a live misc device can receive the udev seat ACL.
+    if not os.path.isdir("/sys/class/misc/uhid"):
+        if usbip.module_installed("uhid"):
+            return Check("uhid", label, SKIP, "Optional. Load uhid on the host for legacy HID-only mode.", None)
+        return Check("uhid", label, FAIL, "No uhid driver found for the running kernel.", None)
+    if not os.path.exists("/dev/uhid"):
+        return Check("uhid", label, FAIL, "The host driver is active but /dev/uhid is unavailable here.", None)
+    return _access("uhid", label, "/dev/uhid")
+
+
 def _screen_readiness(path, bootloader_ready):
     pad = registry.probe(path, registry.KIND_PAD, skip_busy=True)
     label = f"Screen upload · {pad.get('model') or path}"
@@ -635,7 +648,7 @@ def _rules_check(expected, installed):
     return Check("rules", "udev rules", FAIL, detail, "install-rules")
 
 
-def checks():
+def checks(*, include_uhid=True):
     """Every requirement, in the order a person would fix them.
 
     A check is SKIP when the hardware it concerns is absent -- an unplugged pad
@@ -664,11 +677,8 @@ def checks():
             if family == device.FAMILY_PAD and access.state == OK:
                 out.append(_screen_readiness(path, bootloader_ready))
 
-    label = "Legacy HID-only DualSense (/dev/uhid)"
-    if os.path.exists("/dev/uhid"):
-        out.append(_access("uhid", label, "/dev/uhid"))
-    else:
-        out.append(Check("uhid", label, FAIL, "Load the host uhid module for this route", None))
+    if include_uhid:
+        out.append(_uhid_check())
 
     # DualSense mode's own requirement. Not loading it here: the relay does
     # that as root at the moment the switch is turned on, so an unloaded module

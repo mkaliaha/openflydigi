@@ -1906,9 +1906,13 @@ def test_setup_reports_access_for_each_attached_device():
         stack.enter_context(patch.object(host_client, "info", side_effect=host_client.MissingHelper))
         stack.enter_context(patch.object(system_setup.usbip, "module_loaded", return_value=False))
         stack.enter_context(patch.object(system_setup.usbip, "module_available", return_value=True))
+        stack.enter_context(patch.object(system_setup.usbip, "module_installed", return_value=False))
         rows = {c.id: c for c in system_setup.checks()}
         info["connect_type"] = "wired"
-        wired = {c.id: c for c in system_setup.checks()}
+        with patch.object(system_setup, "_uhid_check") as legacy:
+            wired = {c.id: c for c in system_setup.checks(include_uhid=False)}
+        check("desktop skips legacy HID probing and keeps USB DualSense",
+              not legacy.called and "uhid" not in wired and "vhci" in wired)
     check("older rules can provide wired screen access", wired["screen:/pad/a"].state == system_setup.OK
           and wired["rules"].state == system_setup.FAIL)
     check("first pad is accessible", rows["hidraw:/pad/a"].state == system_setup.OK)
@@ -1921,8 +1925,24 @@ def test_setup_reports_access_for_each_attached_device():
           and rows["uhid"].fix is None)
 
 
+def test_setup_distinguishes_static_uhid_node_from_live_device():
+    from unittest.mock import patch
+    with patch.object(os.path, "isdir", return_value=False) as registered, \
+            patch.object(os.path, "exists", return_value=True) as node, \
+            patch.object(system_setup.usbip, "module_installed", return_value=True), \
+            patch.object(os, "open", side_effect=PermissionError) as attempt:
+        idle = system_setup._uhid_check()
+        check("unloaded uhid skips the placeholder", idle.state == system_setup.SKIP
+              and idle.fix is None and not attempt.called)
+        registered.return_value = True
+        check("denied live uhid needs rules", system_setup._uhid_check().fix == "install-rules")
+        node.return_value = False
+        missing = system_setup._uhid_check()
+        check("missing live node has no rules action", missing.state == system_setup.FAIL and missing.fix is None)
+
+
 def test_setup_asks_for_root_only_when_something_needs_it():
-    model = make_setup(ok("rules"), failing("vhci"), failing("uhid"))
+    model = make_setup(ok("rules"), failing("vhci"))
     check("a missing module does not ask for rules", not model.rulesNeeded)
     model = make_setup(system_setup.Check("dock:/dock/a", "", system_setup.FAIL, "", "install-rules"))
     check("an unreachable dock asks for rules", model.rulesNeeded)
@@ -3385,7 +3405,7 @@ def test_a_second_setup_reading_replaces_the_checklist():
     Every other setup test builds a fresh model, so none of them would notice
     an index that merged rather than replaced.
     """
-    model = make_setup(ok("hidraw"), ok("uhid"), ok("input"), ok("rules"),
+    model = make_setup(ok("hidraw"), ok("vhci"), ok("input"), ok("rules"),
                        ok("unit"))
     check("installed unit is present", model.unitInstalled)
 
@@ -3395,7 +3415,7 @@ def test_a_second_setup_reading_replaces_the_checklist():
           model._checks.state("hidraw") == system_setup.UNKNOWN,
           model._checks.state("hidraw"))
 
-    model._checks.setChecks([ok("unit"), ok("hidraw"), ok("uhid"),
+    model._checks.setChecks([ok("unit"), ok("hidraw"), ok("vhci"),
                              ok("input"), ok("rules")])
     check("and a fixed requirement goes green", model.unitInstalled)
 
@@ -3434,7 +3454,7 @@ def test_a_reported_setup_worker_is_still_there_to_be_waited_on():
     """
     model = models.SetupModel()
     real = system_setup.checks
-    system_setup.checks = lambda: [ok("unit")]
+    system_setup.checks = lambda *, include_uhid=True: [ok("unit")] if not include_uhid else []
     try:
         model.refresh()
         check("it is busy while the thread runs", model.busy)
@@ -4377,6 +4397,7 @@ def main():
                  test_dsmode_polls_only_while_it_is_asked_to,
                  test_dsmode_reports_a_cancelled_authentication,
                  test_setup_reports_access_for_each_attached_device,
+                 test_setup_distinguishes_static_uhid_node_from_live_device,
                  test_setup_asks_for_root_only_when_something_needs_it,
                  test_setup_keeps_running_and_starting_at_login_apart,
                  test_failed_setup_refresh_clears_previous_results,

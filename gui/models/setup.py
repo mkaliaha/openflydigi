@@ -82,7 +82,8 @@ class SetupWorker(QThread):
         except Exception as exc:                  # subprocess, permissions, OS
             error = str(exc)
         try:
-            checks = setup.checks()
+            # Only the standalone Apex 5 CLI launches the legacy HID relay.
+            checks = setup.checks(include_uhid=False)
         except Exception as exc:
             checks = []
             error = " ".join(filter(None, (error, f"Could not check setup: {exc}")))

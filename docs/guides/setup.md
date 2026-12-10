@@ -43,7 +43,7 @@ acted on. The setup command also removes the obsolete
 | CLI image/GIF conversion and preview | Pillow |
 | Macro recording and DualSense input | Read access to the selected controller’s physical gamepad event node (`/dev/input/event*`) |
 | Memory-monitor game route | Run on the host with permission to read the game process. [Probe the game first](../development/game-detection.md#monitor-bring-up). |
-| Apex 5 virtual DualSense over uhid | Writable `/dev/uhid` |
+| Apex 5 legacy DualSense via `tools/flydigi-ds5` (CLI only) | Read and write access to `/dev/uhid` |
 | Virtual DualSense with USB audio/haptics | The `vhci-hcd` kernel module and one authentication to attach the virtual USB device |
 | Hide a physical pad during DualSense emulation | OpenFlydigi's bundled helper, started by the relay with desktop authentication or `sudo`. Works without InputPlumber. |
 | [Optional xHaptics voice filtering](../development/xhaptics.md#voice-filtering) | Build with `make -C xhaptics voice` using a C compiler, curl and sha256sum. Filtering loads ONNX Runtime 1.22 or newer. |

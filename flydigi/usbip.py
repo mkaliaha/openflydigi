@@ -127,8 +127,11 @@ def module_available(release=None, root=None):
     An explicit `root` searches only that tree, so callers and tests can inspect
     a separate module tree without falling back to this machine's modules.
     """
-    if module_loaded():
-        return True
+    return module_loaded() or module_installed(MODULE, release, root)
+
+
+def module_installed(name, release=None, root=None):
+    """Look up a loadable kernel module in the running host's dependency list."""
     release = release or os.uname().release
     roots = MODULES_ROOTS if root is None else (root,)
     for module_root in roots:
@@ -138,7 +141,7 @@ def module_available(release=None, root=None):
                     # Lines are "path/to/mod.ko[.xz]: deps...", so the module name
                     # is bounded by a slash and a dot on the left-hand side only.
                     path = line.split(":", 1)[0]
-                    if os.path.basename(path).split(".", 1)[0] == MODULE:
+                    if os.path.basename(path).split(".", 1)[0] == name:
                         return True
         except OSError:
             continue
