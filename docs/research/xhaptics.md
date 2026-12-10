@@ -69,6 +69,59 @@ drive and a 0.8 ceiling. The voice detector has per-path attenuation and hold
 settings. Numeric comparisons cover grip and
 trigger synthesis, mixing, shaping and a separate pressure-routing pass. The packet builder has separate fixtures.
 
+### Voice activity detection
+
+The model in both packaged locations matches the public
+[Silero v6.2.3 ONNX file](https://github.com/snakers4/silero-vad/blob/v6.2.3/src/silero_vad/data/silero_vad.onnx)
+byte for byte (2,327,524 bytes, SHA-256
+`1a153a22f4509e292a94e67d6f9b85e8deb25b4988682b7e174c65279d8788e3`).
+This identifies a compatible release. Several tags can share weights.
+Use upstream sources and retain the [MIT notice](https://github.com/snakers4/silero-vad/blob/v6.2.3/LICENSE)
+if redistributing the model.
+
+1. Before automatic gain, `1eab10` collects three 512-frame mono hops at
+   48 kHz. It takes samples 0, 3, 6 and so on, yielding 512 samples at
+   16 kHz every 32 ms. It prepends the previous 64 samples (4 ms).
+2. The worker at `1b16e0` calls `1b2150` with 576 samples. ONNX Runtime
+   returns a speech probability and recurrent state for the next call.
+   The [upstream streaming wrapper](https://github.com/snakers4/silero-vad/blob/v6.2.3/src/silero_vad/utils_vad.py)
+   uses the same framing. At each three-hop boundary the engine submits
+   work and reads the latest available result (`1b2db0`, `1b2c20`).
+   That score can belong to an earlier window.
+3. Each 512-frame hop, `1d04fe` and `1d053d` update independent grip and
+   trigger gates using the cached result. Both use `1eaf50`. A missing
+   valid result leaves the gate unchanged. Two consecutive updates at or
+   above the start threshold activate it. The first update below start
+   holds the old gain and the second restores unity. At exact equality
+   the counter advances but the gain stays unchanged.
+4. While active and above start, compute
+   `t = clamp((p - start) / (full - start), 0, 1)` and
+   `gain = 1 - (1 - minimum) * t² * (3 - 2t)`. The engine scales the
+   synthesized grip pair and trigger waveform before rate conversion.
+   Fusion receives the separate post-auto-gain PCM at `1d0b53`. Speech
+   can therefore weaken simultaneous audio effects while leaving the
+   rumble-driven contribution intact.
+
+| Template profile | Start | Full | Minimum amplitude |
+|---|---:|---:|---:|
+| Strict | 0.20 | 0.35 | 5% |
+| Balanced | 0.35 | 0.60 | 15% |
+| Relaxed | 0.50 | 0.80 | 35% |
+
+All three ship identical settings for grips and triggers. In an emulated
+Strict test with injected results, a score of 0.35 on hop 3 left gain at
+1 on hop 3 and reduced it to 0.05 on hop 4. A score of 0.275 on hop 6
+gave 0.525. A score of 0.10 on hop 9 held 0.525 until hop 10 restored
+unity. Thus confirmation takes one additional 10⅔ ms hop after a high
+score becomes available. This test excludes worker scheduling latency.
+
+In a separate CPU smoke test with the public model, 150 of 179 windows
+reached the Strict start threshold for synthesized speech, 0 for a rising
+tone with noise bursts, and 173 for their equal-RMS mix. Silence also
+scored below threshold throughout. These counts measure detector output
+on synthetic clips only. Real game dialogue and motor response remain
+untested.
+
 ### Fusion reference checks
 
 `--fusion` compares [Go Fusion](../../xhaptics/fusion.go) with the pinned

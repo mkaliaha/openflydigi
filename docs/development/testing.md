@@ -41,5 +41,5 @@ Run the offline audio tests separately with Go 1.24 or newer. The first run
 downloads Gonum unless it is already cached. No vendor files are needed.
 
 ~~~bash
-go -C xhaptics test -count=1 ./... && go -C xhaptics vet ./...
+make -C xhaptics test
 ~~~

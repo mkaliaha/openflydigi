@@ -65,6 +65,9 @@ Apex 5, Vader 5 Pro and CD2 also support nickname selection.
   before editing. On Apex 6 models, applied changes can persist without saving.
 - **Automatic game detection** — [Fetch the game data](docs/guides/gaming.md#fetch-game-data)
   and [set up the background service](docs/guides/gaming.md#optional-apex-5-game-detection) for Apex 5 adaptive triggers.
+- **Experimental xHaptics** — With Make and Go 1.24 or newer, run
+  `make -C xhaptics` to build `bin/xhaptics-render`. Run `tools/fetch-configs --xhaptics`
+  to [fetch the renderer presets](docs/development/xhaptics.md#fetch-renderer-presets) from Flydigi.
 
 ## Documentation
 
@@ -88,7 +91,7 @@ of the factory profile data. The following paths are local and ignored:
 - `gamelist.json` and `configs/` as checkout fallbacks. [Game downloads](docs/guides/gaming.md#fetch-game-data)
   normally go to `$XDG_DATA_HOME/openflydigi/` (default `~/.local/share/openflydigi/`).
 - `mods/` for optional mod archives downloaded into the checkout.
-- `decompiled/`, `bundle/`, `asar/`, `bin/`,
+- `decompiled/`, `bundle/`, `asar/`, `bin/SpaceStationService.exe`,
   `installer-listing.txt`, and `work/`, produced during local protocol research.
 
 These are not part of the public repository layout and are not required for
@@ -104,7 +107,7 @@ to their respective owners.
 The protocol was determined by reverse engineering for interoperability. Laws
 vary by jurisdiction; check what applies where you are.
 
-`tools/fetch-configs` contacts Flydigi's public API only when a user runs it and
+`tools/fetch-configs` contacts Flydigi only when a user runs it and
 stores the result locally.
 
 The software is provided as-is, without warranty. Writing configuration or

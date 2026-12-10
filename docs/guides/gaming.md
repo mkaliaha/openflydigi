@@ -45,6 +45,10 @@ tools/fetch-configs --monitor-configs
 tools/fetch-configs --all-mods
 ~~~
 
+For the experimental Apex 6 renderer, run `tools/fetch-configs --xhaptics`
+separately. It downloads [shared DSP presets](../development/xhaptics.md#fetch-renderer-presets)
+without refreshing the game list or downloading mods.
+
 The desktop Games page can fetch the current game list with **Update list**.
 Counts in the upstream list are not project constants and may change whenever
 the data is refreshed.

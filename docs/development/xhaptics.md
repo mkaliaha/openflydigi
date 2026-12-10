@@ -19,34 +19,73 @@ Two synthetic audio tests verified [trigger pressure and grip attenuation](../re
 
 See the [reference build and signal path](../research/xhaptics.md) for the source of the presets and measurements.
 
-## Render a recording
+## Build the renderer
 
-Use Go 1.24 or newer. The [standalone tests](testing.md#tests) require
-the Go module dependencies. The examples below also need FFmpeg and the
-extracted 5.0.2.12 presets, which are excluded from Git. Run the commands
-from the checkout root in the same shell.
+Install Make and Go 1.24 or newer. From the checkout root, run
+
+```sh
+make -C xhaptics
+bin/xhaptics-render -help
+```
+
+Go downloads Gonum on the first build unless it is already cached.
+`make -C xhaptics test` runs the Go tests and vet. Neither building nor
+testing requires Flydigi files. `make -C xhaptics clean` removes only
+`bin/xhaptics-render`. To use a Go installation outside your PATH, pass
+`GO=/path/to/go` to Make.
+
+For [voice detection research](../research/xhaptics.md#voice-activity-detection),
+`make -C xhaptics model` uses curl and sha256sum to fetch and verify
+Silero VAD v6.2.3 in `xhaptics/models/silero_vad.onnx`. It reuses a verified
+copy offline. The renderer does not yet use this model.
+
+If you already have a local Go toolchain and populated module cache in
+the research directory, you can build offline with these settings.
 
 ```sh
 research="$PWD/work/xhaptics-5.0.2.12"
-```
-
-If you already have a local Go toolchain and populated module cache in
-that directory, you can optionally work offline.
-
-```sh
 export PATH="$research/go/bin:$PATH" GOPATH="$research/go-work" GOCACHE="$research/go-cache"
 export GOTOOLCHAIN=local GOPROXY=off
+make -C xhaptics
 ```
+
+## Fetch renderer presets
+
+Run this once from the checkout root. Keep the two shell variables for
+the recording and live playback examples below.
+
+```sh
+tools/fetch-configs --xhaptics
+config="${XDG_DATA_HOME:-$HOME/.local/share}/openflydigi/xhaptics/5.0.2.12"
+dsp="$config/dsp_profiles"
+```
+
+The tool downloads the [pinned 61 MB installer](../research/xhaptics.md#release-evidence)
+from Flydigi, checks its SHA-256 and reads the compressed data in memory
+with Python's `lzma` module. It never runs the installer. It verifies all
+22 DSP profiles and the default game profile against the release manifest
+before writing JSON files. Repeating the command refreshes these files.
+Keep custom presets elsewhere.
+
+For an offline import, pass the installer path after `--xhaptics`.
+Only the exact 5.0.2.12 build is supported. This command leaves the Apex 5
+catalog and game rules alone. The shared presets are separate from
+[game-specific downloads](game-detection.md#apex-6-xhaptics-catalog).
+
+## Render a recording
+
+[Build the renderer](#build-the-renderer) and [fetch the presets](#fetch-renderer-presets)
+first. The recording examples also need FFmpeg.
 
 From the repository root, render a recording with the extracted balanced grip
 preset. FFmpeg decodes the recording into interleaved stereo signed 16-bit
-little-endian PCM. The Go command writes headerless stereo float32
+little-endian PCM. The renderer writes headerless stereo float32
 little-endian samples, left grip first, at 1,000 frames per second.
 
 ```sh
-preset="$research/unpacked/{app}/config/x-haptics/dsp_profiles/grip_dsp/hpss-balanced.json"
+preset="$dsp/grip_dsp/hpss-balanced.json"
 ffmpeg -v error -i game.wav -ac 2 -ar 48000 -f s16le - |
-  go -C xhaptics run ./cmd/xhaptics-render -profile "$preset" > grips.f32le
+  bin/xhaptics-render -profile "$preset" > grips.f32le
 ```
 
 The renderer preserves the 512-frame reconstruction delay and flushes the
@@ -58,7 +97,7 @@ add `-auto-gain "$gain"` to either recording or live commands. Choose
 `default.json` or `stable.json` in the same directory for slower recovery.
 
 ```sh
-gain="$research/unpacked/{app}/config/x-haptics/dsp_profiles/auto_gain/responsive.json"
+gain="$dsp/auto_gain/responsive.json"
 ```
 
 [Renderer](../../xhaptics/cmd/xhaptics-render/main.go)
@@ -70,20 +109,20 @@ writes only the two grip channels. At `-rt 26` the default profile retains
 80% of the grip level.
 
 ```sh
-policy="$research/unpacked/{app}/config/x-haptics/game_profiles/default.json"
+policy="$config/game_profiles/default.json"
 ffmpeg -v error -i game.wav -ac 2 -ar 48000 -f s16le - |
-  go -C xhaptics run ./cmd/xhaptics-render -profile "$preset" \
+  bin/xhaptics-render -profile "$preset" \
     -routing-profile "$policy" -rt 26 > grips-held.f32le
 ```
 
 ## Preview a live game
 
-Use the Go environment and `preset` from [Render a recording](#render-a-recording)
+Use the built renderer and `preset` from [Render a recording](#render-a-recording)
 on the host with the game's PipeWire session. Live mode needs `pw-dump` and
 `pw-record`. Start the game and list playback streams.
 
 ```sh
-go -C xhaptics run ./cmd/xhaptics-render -list
+bin/xhaptics-render -list
 ```
 
 The columns give the object serial, application, node and media name.
@@ -92,7 +131,7 @@ game restart. PipeWire node IDs from `wpctl status` can differ from serials.
 
 ```sh
 serial=1234  # replace with the game's serial
-go -C xhaptics run ./cmd/xhaptics-render -profile "$preset" \
+bin/xhaptics-render -profile "$preset" \
   -auto-gain "$gain" -stream "$serial" -duration 15s > /dev/null
 ```
 
@@ -166,15 +205,12 @@ again before disabling reporting. This temporarily enables reporting
 only. The tested pad still plays ordinary game rumble.
 The synthesized waveform goes to stdout.
 
-From the checkout root, with `research` set as in [Render a recording](#render-a-recording),
+From the checkout root, with `config` and `dsp` set as in [Fetch renderer presets](#fetch-renderer-presets),
 run this ten-second preview. Trigger rumble from a game or test tool
 during the preview. The reader gets the requests directly from the pad.
 
 ```sh
-config="$research/unpacked/{app}/config/x-haptics"
-dsp="$config/dsp_profiles"
-go -C xhaptics build -o "$research/xhaptics-render" ./cmd/xhaptics-render
-tools/flydigi-apex6 --experimental fusion-preview "$research/xhaptics-render" \
+tools/flydigi-apex6 --experimental fusion-preview bin/xhaptics-render \
   -stream silence -duration 10s -profile "$dsp/grip_dsp/hpss-balanced.json" \
   -fusion "$dsp/fusion_dsp/texture-high.json" -auto-gain "$dsp/auto_gain/responsive.json" \
   -routing-profile "$config/game_profiles/default.json" > grips-fusion.f32le
@@ -220,7 +256,7 @@ linear grips and suppresses ordinary game rumble on the tested Pro.
 
 ```sh
 tools/flydigi-apex6 --device uid:YOUR_UUID --experimental fusion-play --no-triggers \
-  "$research/xhaptics-render" -stream silence -duration 10s \
+  bin/xhaptics-render -stream silence -duration 10s \
   -profile "$dsp/grip_dsp/hpss-balanced.json" \
   -fusion "$dsp/fusion_dsp/texture-high.json" -auto-gain "$dsp/auto_gain/responsive.json" \
   -routing-profile "$config/game_profiles/default.json"
@@ -283,7 +319,7 @@ Use the game’s PipeWire serial from `-list`. For rumble alone, replace
 
 ```sh
 tools/flydigi-apex6 --device uid:YOUR_UUID --experimental fusion-play \
-  "$research/xhaptics-render" -stream "$serial" -duration 15s \
+  bin/xhaptics-render -stream "$serial" -duration 15s \
   -profile "$dsp/grip_dsp/hpss-balanced.json" \
   -fusion "$dsp/fusion_dsp/texture-high.json" -auto-gain "$dsp/auto_gain/responsive.json" \
   -routing-profile "$config/game_profiles/default.json"

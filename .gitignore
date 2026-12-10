@@ -16,6 +16,9 @@ gamelist.json
 # Scratch: extracted mods, cloned reference repos
 work/
 
+# Optional upstream Silero model and temporary downloads
+/xhaptics/models/silero_vad.onnx*
+
 # Python
 __pycache__/
 *.py[cod]

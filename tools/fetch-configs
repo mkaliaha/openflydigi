@@ -11,6 +11,7 @@ their API is public and unauthenticated, so we fetch it on demand instead.
 
     tools/fetch-configs              # game list + Forza rule config
     tools/fetch-configs --all-mods   # also every downloadable mod (~44 MB)
+    tools/fetch-configs --xhaptics  # only xHaptics renderer presets (~61 MB download)
 """
 import argparse
 import io
@@ -106,7 +107,23 @@ def main():
                     help="also download every mod archive (~44 MB)")
     ap.add_argument("--monitor-configs", action="store_true",
                     help="extract the JSON config from every XGameMonitor mod")
+    ap.add_argument("--xhaptics", nargs="?", const="", metavar="INSTALLER",
+                    help="fetch only xHaptics presets, optionally from a local 5.0.2.12 installer")
     args = ap.parse_args()
+
+    if args.xhaptics is not None:
+        if args.all_mods or args.monitor_configs:
+            ap.error("--xhaptics runs separately from --all-mods and --monitor-configs")
+        from flydigi import xhaptics_presets
+
+        log(f"Reading Flydigi Engine {xhaptics_presets.VERSION} from "
+            f"{args.xhaptics or xhaptics_presets.URL}")
+        try:
+            dest = xhaptics_presets.fetch(args.xhaptics)
+        except (OSError, ValueError) as exc:
+            ap.exit(1, f"Could not fetch xHaptics presets: {exc}\n")
+        log(f"xHaptics presets -> {dest}")
+        return
 
     data = fetch_gamelist()
     fetch_forza(data)
