@@ -28,7 +28,7 @@ from flydigi import games
 
 from .models import (DeviceModel, DevicesModel, DockModel, DsModeModel,
                      GameFilterModel, GameListModel, LightingModel,
-                     ProfileLibraryModel, ProfileModel, ScreenModel, SettingsModel, SetupModel)
+                     ProfileLibraryModel, ProfileModel, ScreenModel, SettingsModel, SetupModel, XHapticsModel)
 from .worker import DeviceThread
 from .models.macros import RECORD_SECONDS
 
@@ -112,6 +112,9 @@ class App(QObject):
         self._screen = ScreenModel(self)
         self._settings = SettingsModel(self)
         self._setup = SetupModel(self)
+        self._xhaptics = XHapticsModel(self)
+        self._xhaptics.refreshDevices.connect(self._devices.refresh)
+        self._xhaptics.playbackChanged.connect(self._select_relay)
         self._dsmodels = {}
         self._sessions = {}
         self._session_error = ""
@@ -300,7 +303,7 @@ class App(QObject):
                 self._poll_pad()
 
     def _poll_pad(self):
-        if self._pending_selections:
+        if self._pending_selections or self._xhaptics.running:
             return
         if self._requested_pad:
             self.requestInfo.emit()
@@ -309,6 +312,7 @@ class App(QObject):
 
     @Slot()
     def shutdown(self):
+        self._xhaptics.shutdown()
         self.stopVibrationTest()
         self._cancel_macro_recording()
         if self._polling:
@@ -493,7 +497,13 @@ class App(QObject):
             self._dsmode = model
             model._repoll()
             self.dsModeChanged.emit()
-        model.set_can_start(bool(supported and self.padReady and self._requested_pad == selector))
+        ready = bool(supported and self.padReady and self._requested_pad == selector)
+        self._xhaptics.target(selector if code == "k6" else "", self._devices.capabilities, ready)
+        model.set_can_start(ready and not self._xhaptics.running)
+
+    @Property(XHapticsModel, constant=True)
+    def xhaptics(self):
+        return self._xhaptics
 
     @Property(DsModeModel, notify=dsModeChanged)
     def dsmode(self):

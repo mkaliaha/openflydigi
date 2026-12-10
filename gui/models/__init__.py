@@ -18,6 +18,7 @@ from .apex6_motion_mapping import Apex6MotionMappingModel
 from .devices import DevicesModel
 from .dock import (DIRECTION_NAMES, MODE_NAMES, SWITCH_LABELS, SWITCHES,
                    DockColoursModel, DockModel)
+from .xhaptics import XHapticsModel
 from .dsmode import DsModeModel
 from .games import (ALL_ROUTES, APPLIABLE_ROUTE, ROUTE_NAMES, TIER_LABELS,
                     GameFilterModel, GameListModel, game_name, route_detail,
@@ -43,6 +44,7 @@ from .settings import (PRECISION_NAMES, PRECISION_WIRE, SENSITIVITY_NAMES,
 from .setup import SetupChecksModel, SetupModel
 
 __all__ = [
+    "XHapticsModel",
     "Apex6ButtonsModel", "Apex6AnalogModel", "Apex6MacrosModel",
     "Apex6FeedbackModel", "Apex6HapticsModel", "Apex6GyroModel", "Apex6MotionMappingModel",
     "ALL_ROUTES", "APPLIABLE_ROUTE", "BATTERY_STEPS", "CURVE_PRESETS",

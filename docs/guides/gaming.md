@@ -55,11 +55,18 @@ The desktop Games page can fetch the current game list with **Update list**.
 Counts in the upstream list are not project constants and may change whenever
 the data is refreshed.
 
+## Apex 6 xHaptics
+
+[Build the renderer and fetch its presets](../development/xhaptics.md#desktop-handoff),
+then select the controller and open **xHaptics**. Choose a mix, select a playback
+stream and press **Start**. For automatic playback, select a game with an executable
+and turn on **Auto on this controller**. Use **Setup** to install or refresh the
+host helper after building the renderer and enable game detection.
+
 ## Apex 5 per-game routes
 
 The [game detection service](../development/game-detection.md#automatic-daemon)
-supervises the Apex 5 adaptive-trigger engine. It is the only registered
-engine. Use `flydigid` in the foreground only when the service is stopped.
+supervises the Apex 5 adaptive-trigger and Apex 6 xHaptics engines. Use `flydigid` in the foreground only when the service is stopped.
 
 [Fetch the game data](#fetch-game-data), then run `tools/flydigi-auto list`
 to check the title and route. An exact English title takes precedence.

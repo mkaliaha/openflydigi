@@ -1,6 +1,6 @@
 # Game detection and adaptive-trigger routes
 
-[Auto mode](#automatic-daemon) runs the Apex 5 game engine. Its vibration
+[Auto mode](#automatic-daemon) runs the Apex 5 and Apex 6 engines. The Apex 5 vibration
 route affects every compatible pad. Monitor, telemetry and DSX each drive
 one selected pad. [DualSense emulation](#dualsense-mode) is a separate,
 per-pad option for Apex 5, Apex 6 and Apex 6 Pro. The [Apex 6 catalog](#apex-6-xhaptics-catalog)
@@ -67,10 +67,20 @@ to motor frequencies.
 
 `tools/flydigid` supervises one foreground process per selected engine.
 The Apex 5 engine owns its game list, preferences, process scanner, trigger
-bindings and per-game helpers. It is the only engine currently registered.
+bindings and per-game helpers.
+
+The [Apex 6 engine](../../flydigi/auto_apex6.py) reads the [xHaptics Auto preferences](xhaptics.md#automatic-playback).
+With no games enabled it skips process, device and audio scans. It matches running
+executables, including Proton command lines, to running PipeWire playback nodes by
+process ID or executable name. A short targeted capture checks for audible audio.
+A silent stream cannot start playback. During a quiet scene the current stream
+stays selected unless another matching stream is audible. When a stream goes away
+the launcher stops and the engine looks for a replacement. A failed launcher can
+retry after five seconds, always with the same controller UUID. Disabling Auto,
+exiting the game or stopping detection releases the controller.
 
 ```bash
-tools/flydigid [--engine apex5] [--interval SECONDS] [--reassert SECONDS] [--device SELECTOR]
+tools/flydigid [--engine apex5] [--engine apex6] [--interval SECONDS] [--reassert SECONDS] [--device SELECTOR]
 ```
 
 To plug in another engine, add a named `Engine` to the registry. Its command

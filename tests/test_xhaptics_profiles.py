@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT))
 from flydigi import games, xhaptics_games, xhaptics_presets, xhaptics_profiles as profiles  # noqa: E402
 
 
-class ProfileTests(unittest.TestCase):
+class ProfileFixture(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -41,6 +41,8 @@ class ProfileTests(unittest.TestCase):
         self.original = json.dumps(config).encode()
         games.write_download(self.base, self.original)
 
+
+class ProfileTests(ProfileFixture):
     def cli(self, *args):
         with patch("sys.argv", ["xhaptics-profiles", *args]), patch("sys.stdout", io.StringIO()) as out:
             runpy.run_path(str(ROOT / "tools/xhaptics-profiles"), run_name="__main__")

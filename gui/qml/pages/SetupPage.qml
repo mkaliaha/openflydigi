@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Controller access, feature prerequisites and the optional Apex 5 game daemon.
+// Controller access, feature prerequisites and the optional game daemon.
 //
 // The game daemon needs the host process list. Service actions use the
 // host's systemd user manager, which must be reachable from the GUI.
@@ -111,7 +111,7 @@ Kirigami.ScrollablePage {
             Controls.Label {
                 objectName: "daemonExplanation"
                 text: "The host helper manages DualSense relays. Game detection watches for "
-                      + "Apex 5 games with Auto enabled."
+                      + "Apex 5 games and Apex 6 xHaptics mixes with Auto enabled."
                 wrapMode: Text.WordWrap
                 color: Kirigami.Theme.disabledTextColor
                 font: Kirigami.Theme.smallFont

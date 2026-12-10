@@ -268,6 +268,11 @@ class ProtocolTests(unittest.TestCase):
 
 class RumbleTests(unittest.TestCase):
     def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        directory = patch("flydigi.ds5_session._directory", return_value=Path(tmp.name))
+        directory.start()
+        self.addCleanup(directory.stop)
         self.pad = FakeApex6()
         self.pad.fd, writer = os.pipe()
         self.addCleanup(os.close, writer)

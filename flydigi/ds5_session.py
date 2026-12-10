@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: MIT
 
-"""One relay per physical controller, identifiable after the desktop restarts."""
+"""One relay or Fusion owner per controller, identifiable after desktop restarts."""
 import contextlib
 import fcntl
 import json
@@ -58,7 +58,7 @@ def _start_time(pid):
 
 @contextlib.contextmanager
 def claim(selector, *, native=False, motors=False, usb=True, logged=False, hide_physical=False,
-          fusion_triggers=False):
+          fusion_triggers=False, playback=None):
     """Publish ownership while holding the lock, including through sleep and cleanup."""
     if not full_selector(selector):
         raise ValueError("A relay needs a full controller UUID")
@@ -69,11 +69,16 @@ def claim(selector, *, native=False, motors=False, usb=True, logged=False, hide_
         try:
             fcntl.flock(record, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
+            if playback or _owner(selector).get("playback"):
+                raise ValueError(f"Stop DualSense or xHaptics playback on {selector} first") from None
             raise RuntimeError(f"DualSense emulation is already running for {selector}") from None
         info = dict(pid=os.getpid(), start=_start_time(os.getpid()),
                     native=native, motors=motors, usb=usb, logged=logged, hide_physical=hide_physical,
                     fusion_triggers=fusion_triggers)
 
+        if playback:
+            info["usb"] = None  # Older relay listings must skip both USB and HID controls.
+            info["playback"] = playback
         write_lock = threading.Lock()
 
         def publish(entry=None, *, masked=None):
@@ -92,7 +97,7 @@ def claim(selector, *, native=False, motors=False, usb=True, logged=False, hide_
         yield publish
 
 
-def current(selector):
+def _owner(selector):
     """A dead relay leaves an unlocked file. Its old PID must never be signalled."""
     if not full_selector(selector):
         return {}
@@ -107,6 +112,21 @@ def current(selector):
     except (OSError, ValueError, KeyError, IndexError, TypeError):
         pass
     return {}
+
+
+def current(selector):
+    record = _owner(selector)
+    return {} if record.get("playback") else record
+
+
+def playback_sessions():
+    result = {}
+    for file in _directory().glob("*"):
+        selector = "uid:" + file.name
+        playback = _owner(selector).get("playback")
+        if playback:
+            result[selector] = playback
+    return result
 
 
 def active_sessions(*, include_hid=False):

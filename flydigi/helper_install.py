@@ -15,7 +15,7 @@ from . import games
 ROOT = Path(__file__).resolve().parents[1]
 BASE = Path.home() / ".local/lib/openflydigi"
 CURRENT = BASE / "current"
-TOOLS = ("openflydigi-host", "flydigid", "flydigi-monitor", "flydigi-forza", "flydigi-dsx")
+TOOLS = ("openflydigi-host", "flydigid", "flydigi-monitor", "flydigi-forza", "flydigi-dsx", "flydigi-apex6")
 
 
 @contextmanager
@@ -71,6 +71,13 @@ def install():
         (directory / "tools").mkdir()
         for name in TOOLS:
             shutil.copy2(ROOT / "tools" / name, directory / "tools" / name)
+        renderer = ROOT / "bin/xhaptics-render"
+        if renderer.is_file():
+            (directory / "bin").mkdir()
+            shutil.copy2(renderer, directory / "bin" / renderer.name)
+            runtime_lib = renderer.with_name("libonnxruntime.so.1")
+            if runtime_lib.is_file():
+                shutil.copy2(runtime_lib, directory / "bin" / runtime_lib.name)
         (directory / ".source-install").touch()
         _import_downloads()
         _select(directory)

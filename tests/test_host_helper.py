@@ -204,6 +204,10 @@ class HostHelperTests(unittest.TestCase):
         current = self.directory / "user lib/openflydigi/current"
         old = current.resolve(strict=True)
         self.assertTrue((current / "tools/flydigid").is_file())
+        self.assertTrue((current / "tools/flydigi-apex6").is_file())
+        for name in ("xhaptics-render", "libonnxruntime.so.1"):
+            if (ROOT / "bin" / name).is_file():
+                self.assertTrue((current / "bin" / name).is_file())
         self.assertIn(str(current), worker.read_text())
         self.assertNotIn(str(ROOT), worker.read_text())
         subprocess.run(["systemd-analyze", "--user", "verify", str(worker),

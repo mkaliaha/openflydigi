@@ -122,6 +122,19 @@ def _module(kind, source):
     return ref
 
 
+def module_choices():
+    result = {}
+    for kind in ("auto_gain", "voice_vad", "grip_dsp", "trigger_dsp", "fusion_dsp"):
+        result[kind] = []
+        for path in sorted((presets.directory() / "dsp_profiles" / kind).glob("*.json")):
+            try:
+                ref = _module(kind, {"profile": f"{kind}/{path.stem}"})
+            except (ValueError, OSError, AttributeError):
+                continue
+            result[kind].append(ref)
+    return result
+
+
 def _number(value, maximum=3.4028234663852886e38):
     if type(value) not in (int, float) or not 0 <= value <= maximum or not math.isfinite(value):
         raise ValueError(f"invalid mix value {value!r}")

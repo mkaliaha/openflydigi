@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"github.com/mkaliaha/openflydigi/xhaptics"
 	ort "github.com/yalue/onnxruntime_go"
@@ -32,6 +33,13 @@ func Open() (xhaptics.VoiceDetector, error) {
 	lib := os.Getenv("ONNXRUNTIME_LIB")
 	if lib == "" {
 		lib = "libonnxruntime.so.1"
+		// Desktop launchers and systemd services need not inherit shell exports.
+		if executable, err := os.Executable(); err == nil {
+			local := filepath.Join(filepath.Dir(executable), lib)
+			if info, err := os.Stat(local); err == nil && info.Mode().IsRegular() {
+				lib = local
+			}
+		}
 	}
 	ort.SetSharedLibraryPath(lib)
 	if err := ort.InitializeEnvironment(); err != nil {

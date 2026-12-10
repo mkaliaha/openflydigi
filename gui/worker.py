@@ -18,7 +18,7 @@ from PySide6.QtCore import QObject, QThread, Signal, Slot
 
 import time
 
-from flydigi import (blobs, charger, device, effects, gpa6_backup, gpa6_haptics,
+from flydigi import (blobs, charger, device, ds5_session, effects, gpa6_backup, gpa6_haptics,
                      gpa6_screen, host_client, identity, lighting, macros, mapping, motion,
                      profile_write, registry, screen, screen_ota, settings)
 
@@ -224,7 +224,18 @@ class DeviceWorker(QObject):
         try:
             self.refresh_sessions()
             sessions = self._sessions
-            entries = registry.list_devices(deep=True, skip_busy=bool(sessions or self._session_error))
+            playback = ds5_session.playback_sessions()
+            entries = registry.list_devices(deep=True, skip_busy=bool(sessions or playback or self._session_error))
+            # The launcher holds the HID claim. Keep a read-only row for Stop
+            # and Auto, without authorizing editor writes to a recycled node.
+            for key, owner in playback.items():
+                entry = next((e for e in entries if registry.key(e) == key or
+                              (not e.get("uid") and e["path"] == owner["path"])), None)
+                if entry is None:
+                    continue
+                entry.update(uid=key[4:], code="k6", dialect="gpa6", model=entry.get("model") or "Apex 6",
+                             features=owner.get("features", {}), playback=owner, relay_only=True,
+                             error="xHaptics active")
             # A native relay owns the vendor interface for its whole grip
             # session. Keep it selectable for Stop, including after app restart.
             for key, session in sessions.items():

@@ -77,6 +77,8 @@ Kirigami.ApplicationWindow {
         // into a controller and choose that game's route.
         {name: "Games", icon: "applications-games", url: "pages/GamesPage.qml",
          kinds: ["pad"], needs: "adaptive_triggers"},
+        {name: "xHaptics", icon: "audio-volume-high", url: "pages/XHapticsPage.qml",
+         kinds: ["pad"]},
         {name: "DualSense", icon: "input-gaming-symbolic", url: "pages/DualSensePage.qml",
          kinds: ["pad"]},
         // The charging dock's own pages. `kinds` is what keeps them and the pad's
@@ -118,6 +120,9 @@ Kirigami.ApplicationWindow {
         const kinds = section.kinds
         if (kinds && kinds.indexOf(App.devices.currentKind) < 0)
             return false
+        if (section.name === "xHaptics")
+            return selectedCode === "k6" && (App.devices.capabilities.trigger_haptic === true
+                   || App.devices.capabilities.haptic_grip === true || App.xhaptics.running)
         if (section.name === "DualSense")
             return supportsDualSense
         if (App.profile.apex6 && section.name === "Screen")

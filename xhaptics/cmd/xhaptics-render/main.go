@@ -26,6 +26,7 @@ import (
 )
 
 func main() {
+	checkVoice := flag.Bool("check-voice", false, "check speech filtering and ONNX Runtime, then exit")
 	list := flag.Bool("list", false, "list PipeWire playback stream serials and exit")
 	stream := flag.String("stream", "", "PipeWire playback serial or silence for a timed Fusion test")
 	fusionPath := flag.String("fusion", "", "Fusion preset for live grip mixing (requires -rumble-fd)")
@@ -62,6 +63,16 @@ func main() {
 		flag.PrintDefaults()
 	}
 	flag.Parse()
+	if *checkVoice && flag.NFlag() == 1 && flag.NArg() == 0 {
+		detector, err := models.Open()
+		if err != nil {
+			fail(err)
+		}
+		if err := detector.Close(); err != nil {
+			fail(err)
+		}
+		return
+	}
 	if *list && flag.NFlag() == 1 && flag.NArg() == 0 {
 		if err := listStreams(os.Stdout); err != nil {
 			fail(err)
@@ -103,7 +114,7 @@ func main() {
 	if *noGrips {
 		*profilePath = ""
 	}
-	if *list || (!unified && !*noGrips && *profilePath == "") || flag.NArg() != 0 || invalidLive || *duration < 0 || (*stream == "" && *duration != 0) {
+	if *checkVoice || *list || (!unified && !*noGrips && *profilePath == "") || flag.NArg() != 0 || invalidLive || *duration < 0 || (*stream == "" && *duration != 0) {
 		flag.Usage()
 		os.Exit(2)
 	}

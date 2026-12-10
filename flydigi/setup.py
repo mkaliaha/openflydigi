@@ -723,7 +723,7 @@ def checks():
         try:
             running, enabled = host_client.detection()
         except host_client.HelperError as exc:
-            out.append(Check("detection", "Apex 5 game detection", FAIL, str(exc), None))
+            out.append(Check("detection", "Game detection", FAIL, str(exc), None))
 
     if desktop_installed():
         out.append(Check("desktop", "Menu entry", OK, DESKTOP_PATH, None))

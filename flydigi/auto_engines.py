@@ -45,4 +45,7 @@ def apex5_command(args):
 
 # Each factory returns argv for one long-running foreground process. Configuration,
 # game detection, hardware and any helper processes belong to that engine.
-ENGINES = {"apex5": Engine(apex5_command, apex5_options)}
+ENGINES = {
+    "apex5": Engine(apex5_command, apex5_options),
+    "apex6": Engine(lambda _args: [sys.executable, "-m", "flydigi.auto_apex6"]),
+}

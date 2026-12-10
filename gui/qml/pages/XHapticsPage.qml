@@ -1,0 +1,353 @@
+// SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+pragma ComponentBehavior: Bound
+
+import QtQuick
+import QtQuick.Controls as Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import org.kde.kirigamiaddons.formcard as FormCard
+import Apex5
+import "../components"
+
+Kirigami.ScrollablePage {
+    id: page
+    objectName: "xhapticsPage"
+    title: "xHaptics"
+    readonly property var engine: App.xhaptics
+    readonly property var editor: engine.editor
+    readonly property var values: editor.values || ({})
+    readonly property var sources: engine.sources
+    readonly property var caps: App.devices.capabilities
+    readonly property bool grips: caps.haptic_grip === true
+    readonly property bool triggers: caps.trigger_haptic === true
+    readonly property bool global: !editor.game || editor.game === "default"
+    readonly property bool locked: engine.running || editor.busy
+    readonly property var owner: caps.playback || ({})
+    readonly property bool automatic: !!editor.auto && (editor.auto[App.devices.pad] || []).includes(editor.game)
+
+    Component.onCompleted: engine.refresh()
+    onGripsChanged: if (!grips && tabs.currentIndex === 1) tabs.currentIndex = 0
+    onTriggersChanged: if (!triggers && tabs.currentIndex === 2) tabs.currentIndex = 0
+
+    actions: [
+        Kirigami.Action {
+            icon.name: "view-refresh"
+            text: "Refresh"
+            enabled: !page.locked && !page.sources.busy
+            onTriggered: page.engine.refresh()
+        }
+    ]
+
+    component Picker: Controls.ComboBox {
+        Layout.fillWidth: true
+        Layout.minimumWidth: 0
+        Layout.preferredWidth: Kirigami.Units.gridUnit * 14
+        wheelEnabled: false
+    }
+
+    header: Controls.ToolBar {
+        contentItem: ColumnLayout {
+            RowLayout {
+                Controls.Label { text: "Mix" }
+                Picker {
+                    id: games
+                    objectName: "xhGame"
+                    enabled: !page.locked
+                    model: page.editor.titles || []
+                    textRole: "label"
+                    currentIndex: model.findIndex(t => t.key === page.editor.game)
+                    onActivated: index => page.engine.change("select", model[index].key, null)
+                }
+                Controls.Button {
+                    text: "Add game"
+                    icon.name: "list-add"
+                    enabled: !page.locked
+                    onClicked: addGame.open()
+                }
+            }
+            RowLayout {
+                Picker {
+                    id: streams
+                    objectName: "xhStream"
+                    model: page.sources.rows
+                    currentIndex: count ? Math.max(0, model.findIndex(s => s.serial === page.engine.output.serial)) : -1
+                    textRole: "label"
+                    enabled: !page.engine.running && !page.sources.busy
+                    displayText: page.sources.busy ? "Looking for audio…" : count ? currentText : "No playback streams"
+                }
+                Controls.Button {
+                    objectName: "xhPlay"
+                    text: page.engine.running ? "Stop" : "Start"
+                    icon.name: page.engine.running ? "media-playback-stop" : "media-playback-start"
+                    enabled: page.engine.running || (App.padReady && !page.locked && !!page.editor.values
+                             && !page.sources.busy && streams.currentIndex >= 0 && !page.owner.path
+                             && !App.dsmode.running && !App.dsmode.busy && !App.vibrationTesting
+                             && ((page.grips && playGrips.checked) || (page.triggers && playTriggers.checked)))
+                    onClicked: {
+                        if (page.engine.running) page.engine.stop()
+                        else page.engine.start(streams.model[streams.currentIndex].serial,
+                                               playGrips.checked, playTriggers.checked)
+                    }
+                }
+            }
+        }
+    }
+
+    Kirigami.Dialog {
+        id: addGame
+        title: "Add custom game"
+        standardButtons: Kirigami.Dialog.Ok | Kirigami.Dialog.Cancel
+        onAccepted: page.engine.change("add", gameName.text.trim(), executable.text.trim())
+        ColumnLayout {
+            Controls.TextField { id: gameName; placeholderText: "Game name"; Layout.fillWidth: true }
+            Controls.TextField { id: executable; placeholderText: "Executable for Auto (optional)"; Layout.fillWidth: true }
+        }
+    }
+
+    component Setting: RowLayout {
+        id: row
+        required property string field
+        required property string label
+        property string module: ""
+        property real maximum: 0
+        property real increment: 0.01
+        readonly property var actual: page.values[field]
+        readonly property bool overridden: (page.editor.overrides || []).includes(field)
+        readonly property var base: (page.editor.inherited || ({}))[field]
+        visible: actual !== undefined
+        Layout.fillWidth: true
+        enabled: !page.editor.busy
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.preferredWidth: Kirigami.Units.gridUnit * 11
+            spacing: 0
+            Controls.Label { Layout.fillWidth: true; text: row.label; wrapMode: Text.Wrap }
+            Controls.Label {
+                Layout.fillWidth: true
+                opacity: 0.7
+                font: Kirigami.Theme.smallFont
+                text: row.overridden ? "Override · reset to " + row.base
+                                     : page.global ? "Downloaded default" : "Inherited"
+                wrapMode: Text.WrapAnywhere
+            }
+        }
+        Controls.Switch {
+            id: toggle
+            objectName: row.field + "Switch"
+            visible: typeof row.actual === "boolean"
+            Binding {
+                target: toggle
+                property: "checked"
+                value: row.actual === true
+                when: !page.editor.busy
+                restoreMode: Binding.RestoreNone
+            }
+            onToggled: page.engine.change("set", row.field, checked)
+        }
+        Picker {
+            objectName: row.field + "Preset"
+            visible: !!row.module
+            Layout.fillWidth: false
+            model: (page.editor.choices || ({}))[row.module] || []
+            currentIndex: model.indexOf(row.actual)
+            displayText: currentText.split("/").pop()
+            onActivated: index => page.engine.change("set", row.field, model[index])
+        }
+        Controls.Slider {
+            id: slider
+            objectName: row.field + "Slider"
+            visible: row.maximum > 0 && row.width > Kirigami.Units.gridUnit * 24
+            Layout.fillWidth: true
+            Layout.preferredWidth: Kirigami.Units.gridUnit * 13
+            Accessible.name: row.label
+            to: Math.max(row.maximum, Number(row.actual) || 0)
+            stepSize: row.increment
+            snapMode: Controls.Slider.SnapAlways
+            Binding {
+                target: slider
+                property: "value"
+                value: Number(row.actual) || 0
+                when: !slider.pressed && !page.editor.busy
+                restoreMode: Binding.RestoreNone
+            }
+            // Write once on release. The text field also accepts values above the slider range.
+            property bool adjusted: false
+            function commit() {
+                if (!adjusted) return
+                adjusted = false
+                page.engine.change("set", row.field, Number(value.toFixed(4)))
+            }
+            onMoved: {
+                adjusted = true
+                if (!pressed) commit()
+            }
+            onPressedChanged: if (!pressed) commit()
+            SliderWheelGuard {}
+        }
+        Controls.TextField {
+            id: number
+            objectName: row.field + "Value"
+            visible: typeof row.actual === "number"
+            Layout.preferredWidth: Kirigami.Units.gridUnit * 6
+            horizontalAlignment: TextInput.AlignRight
+            inputMethodHints: Qt.ImhFormattedNumbersOnly
+            Accessible.name: row.label
+            text: slider.pressed ? String(Number(slider.value.toFixed(4))) : String(row.actual)
+            onEditingFinished: {
+                if (!visible || !acceptableInput || text === String(row.actual)) return
+                const value = text.trim() === "" ? NaN : Number(text)
+                text = Qt.binding(() => slider.pressed ? String(Number(slider.value.toFixed(4))) : String(row.actual))
+                page.engine.change("set", row.field, value)
+            }
+        }
+        Controls.ToolButton {
+            objectName: row.field + "Reset"
+            icon.name: "edit-undo"
+            text: "Reset " + row.label
+            display: Controls.AbstractButton.IconOnly
+            enabled: row.overridden
+            onClicked: page.engine.change("reset", row.field, null)
+            Controls.ToolTip.visible: hovered
+            Controls.ToolTip.text: text
+        }
+    }
+
+    component Mix: ColumnLayout {
+        id: mix
+        required property string pair
+        readonly property string prefix: pair + ".mix."
+        readonly property string audio: prefix + pair + "."
+        readonly property string fusion: prefix + "fusion."
+        Setting { field: mix.audio + "enabled"; label: "Audio" }
+        Setting { field: mix.audio + "profile"; label: "Audio preset"; module: mix.pair + "_dsp" }
+        Setting { field: mix.audio + "gain"; label: "Audio gain"; maximum: 2 }
+        Kirigami.Separator { Layout.fillWidth: true }
+        Setting { field: mix.fusion + "enabled"; label: "Fusion with game rumble" }
+        Setting { field: mix.fusion + "profile"; label: "Fusion preset"; module: "fusion_dsp" }
+        Setting { field: mix.fusion + "gain"; label: "Fusion gain"; maximum: 2 }
+        Setting { field: mix.fusion + "leftWeight"; label: "Left rumble weight"; maximum: 1 }
+        Setting { field: mix.fusion + "rightWeight"; label: "Right rumble weight"; maximum: 1 }
+        Setting { field: mix.prefix + "handoverMs"; label: "Handover (ms)"; maximum: 1000; increment: 1 }
+    }
+
+    ColumnLayout {
+        spacing: Kirigami.Units.largeSpacing
+        Kirigami.InlineMessage {
+            Layout.fillWidth: true
+            visible: !!text
+            text: [page.editor.error, page.sources.error].filter(Boolean).join("\n")
+            type: Kirigami.MessageType.Error
+        }
+        Controls.Label {
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            text: App.dsmode.running || App.dsmode.busy ? "Stop DualSense before starting xHaptics."
+                : page.owner.path && !page.engine.running ? "Another session is playing " + page.owner.game + " on stream " + page.owner.stream + "."
+                : page.engine.status || "Experimental playback combines game audio and rumble. Changes save on this computer and apply live."
+        }
+        RowLayout {
+            enabled: !page.engine.running
+            Controls.Label { text: "Outputs" }
+            Controls.CheckBox { id: playGrips; objectName: "xhGrips"; visible: page.grips; checked: page.engine.output.grips !== false; text: "Linear grips" }
+            Controls.CheckBox { id: playTriggers; objectName: "xhTriggers"; visible: page.triggers; checked: page.engine.output.triggers !== false; text: "Triggers" }
+        }
+        Controls.Label {
+            visible: !page.editor.titles || !page.editor.titles.some(t => /^\d+$/.test(t.key))
+            text: "For catalog games, run tools/fetch-configs --xhaptics-list."
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+        }
+        FormCard.FormCard {
+            visible: !page.global
+            Layout.alignment: Qt.AlignLeft
+            FormCard.FormSwitchDelegate {
+                id: autoToggle
+                objectName: "xhAuto"
+                text: "Auto on this controller"
+                description: page.editor.process ? page.editor.process + " · Enable game detection in Setup."
+                                                 : "Auto requires a game executable."
+                enabled: !page.editor.busy && (page.automatic || !!page.editor.process)
+                Binding {
+                    target: autoToggle
+                    property: "checked"
+                    value: page.automatic
+                    when: !page.editor.busy
+                    restoreMode: Binding.RestoreNone
+                }
+                onToggled: page.engine.change("auto", "", checked)
+            }
+        }
+        Controls.TabBar {
+            id: tabs
+            objectName: "xhTabs"
+            Layout.fillWidth: true
+            Controls.TabButton { text: "Audio" }
+            Controls.TabButton { text: "Grips"; enabled: page.grips }
+            Controls.TabButton { text: "Triggers"; enabled: page.triggers }
+            Controls.TabButton { text: "Routing" }
+            Controls.TabButton { text: "Saved mixes" }
+        }
+        ColumnLayout {
+            visible: tabs.currentIndex === 0
+            Setting { field: "autoGain.enabled"; label: "Automatic gain" }
+            Setting { field: "autoGain.profile"; label: "Gain preset"; module: "auto_gain" }
+            Kirigami.Separator { Layout.fillWidth: true }
+            Setting { field: "voiceVad.enabled"; label: "Filter speech" }
+            Setting { field: "voiceVad.profile"; label: "Speech preset"; module: "voice_vad" }
+            Controls.Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: page.sources.voice || "Checking speech filtering…"
+            }
+        }
+        Mix { pair: "grip"; visible: tabs.currentIndex === 1 && page.grips }
+        Mix { pair: "trigger"; visible: tabs.currentIndex === 2 && page.triggers }
+        ColumnLayout {
+            visible: tabs.currentIndex === 3
+            ColumnLayout {
+                visible: page.triggers
+                Setting { field: "runtime.triggerMixStartPct"; label: "Start at trigger pressure (%)" }
+                Setting { field: "runtime.triggerMixFullPct"; label: "Full mix at pressure (%)" }
+                Setting { field: "runtime.triggerMixCurve"; label: "Pressure curve" }
+            }
+            ColumnLayout {
+                visible: page.grips
+                Setting { field: "runtime.triggerDuckGripPct"; label: "Grip reduction on trigger press (%)" }
+                Setting { field: "runtime.gripActiveHoldSec"; label: "Grip activity hold (s)" }
+            }
+            Setting { field: "runtime.fusionReleaseMs"; label: "Fusion release (ms)"; maximum: 5000; increment: 1 }
+        }
+        ColumnLayout {
+            visible: tabs.currentIndex === 4
+            enabled: !page.editor.busy && !!page.editor.values
+            Controls.Label {
+                text: "Save the effective mix or restore it to the selected game or defaults. Auto stays unchanged."
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+            }
+            RowLayout {
+                Controls.TextField { id: snapshot; placeholderText: "Mix name"; Layout.fillWidth: true }
+                Controls.Button {
+                    text: (page.editor.saved || []).some(n => n.toLowerCase() === snapshot.text.trim().toLowerCase()) ? "Overwrite" : "Save"
+                    enabled: !!snapshot.text.trim()
+                    onClicked: page.engine.change("save", snapshot.text.trim(), null)
+                }
+            }
+            RowLayout {
+                Picker { id: saved; model: page.editor.saved || [] }
+                Controls.Button {
+                    text: "Restore"
+                    enabled: saved.currentIndex >= 0
+                    onClicked: page.engine.change("restore", saved.currentText, null)
+                }
+            }
+            Controls.Button {
+                text: page.global ? "Reset global defaults" : "Reset all game overrides"
+                enabled: (page.editor.overrides || []).length > 0
+                onClicked: page.engine.change("reset", "", null)
+            }
+        }
+    }
+}

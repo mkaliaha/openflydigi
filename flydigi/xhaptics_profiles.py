@@ -183,6 +183,12 @@ class Profile:
         _check(values)
         return _nested(values)
 
+    def editor_values(self):
+        changes = _flatten(self.show(overrides=True))
+        values = {**self.inherited, **changes}
+        _validate(values)
+        return values, list(changes)
+
     def _replace(self, data, changes):
         effective = {**self.inherited, **changes}
         _validate(effective)

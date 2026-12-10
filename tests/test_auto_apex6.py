@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+
+"""No bus, processes or audio capture required."""
+from contextlib import ExitStack
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from flydigi import auto_apex6 as auto, ds5_session, xhaptics_desktop as desktop
+
+PAD = "uid:" + "ab" * 16
+SECOND = "uid:" + "cd" * 16
+GAME = dict(key="42", process="Example.exe")
+
+
+class AutoTests(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        stack.enter_context(patch.dict(os.environ, XDG_CONFIG_HOME=str(root)))
+        stack.enter_context(patch.object(ds5_session, "_directory", return_value=root / "locks"))
+
+    def test_lock_excludes_relays_in_both_directions(self):
+        with ds5_session.claim(PAD, playback={"path": "mock:pad0"}):
+            self.assertFalse(ds5_session.current(PAD))
+            self.assertEqual(ds5_session.active_sessions(include_hid=True), {})
+            self.assertIn(PAD, ds5_session.playback_sessions())
+            with self.assertRaises(ValueError), ds5_session.claim(PAD):
+                self.fail()
+        with ds5_session.claim(PAD):
+            self.assertEqual(ds5_session.playback_sessions(), {})
+            with self.assertRaises(ValueError), ds5_session.claim(PAD, playback={"path": "other"}):
+                self.fail()
+
+    def test_default_off_and_separate_devices(self):
+        self.assertEqual(desktop.automatic(), {})
+        desktop.set_auto(PAD, "42", True)
+        desktop.set_auto(SECOND, "42", True)
+        desktop.set_auto(PAD, "42", False)
+        self.assertEqual(desktop.automatic(), {SECOND: ["42"]})
+        with self.assertRaises(ValueError):
+            desktop.set_auto(PAD, "default", True)
+
+    def test_listing_escaped_labels_and_missing_renderer(self):
+        result = subprocess.CompletedProcess([], 0, '52\t"Example"\t"Example"\t"menu\\tgame"\n')
+        with patch.object(desktop, "RENDERER", Path(sys.executable)), patch.object(subprocess, "run", return_value=result):
+            self.assertEqual(desktop.streams(), [{"serial": "52", "label": "Example · menu\tgame · #52"}])
+        with patch.object(desktop, "RENDERER", Path("/no/such/renderer")), self.assertRaisesRegex(ValueError, "make -C"):
+            desktop.streams()
+
+    def test_native_client_pid_and_running_outputs_only(self):
+        client = {"type": "PipeWire:Interface:Client", "id": 8, "info": {"props": {"application.process.id": 13}}}
+        def node(state, kind):
+            return {"type": "PipeWire:Interface:Node", "info": {"state": state, "props": {
+                "media.class": kind, "client.id": 8, "object.serial": 62}}}
+        objects = [node("running", "Stream/Output/Audio"), node("idle", "Stream/Output/Audio"),
+                   node("running", "Stream/Input/Audio"), client]
+        with patch.object(subprocess, "check_output", return_value=json.dumps(objects)):
+            self.assertEqual(auto.matching_streams({13: (GAME, 1)}, auto.playback_nodes()), {"42": ["62"]})
+
+    def test_pid_and_proton_executable_matching(self):
+        nodes = [{"object.serial": 1, "application.process.id": "123"},
+                 {"object.serial": 2, "application.process.binary": r"C:\Games\EXAMPLE.EXE"},
+                 {"object.serial": 3, "application.name": "Example Launcher"}]
+        self.assertEqual(auto.matching_streams({123: (GAME, 2)}, nodes), {"42": ["1", "2"]})
+        self.assertEqual(auto.matching_streams({123: (GAME, 0)}, nodes), {})
+        self.assertEqual(auto.matching_streams({}, nodes), {})
+
+    def test_silence_recreation_worker_exit_reconnect_and_game_exit(self):
+        engine = auto.Engine()
+        desktop.set_auto(PAD, "42", True)
+        fake = lambda *_: Mock(poll=Mock(return_value=None))
+        with patch.object(engine, "candidates", return_value={"42": ["1", "2"]}) as candidates, \
+                patch.object(auto, "audible", return_value=False) as audible, \
+                patch.object(subprocess, "Popen", side_effect=fake) as launch:
+            engine.tick()
+            launch.assert_not_called()
+            audible.side_effect = lambda serial: serial == "2"
+            with ds5_session.claim(PAD):
+                engine.tick()
+                launch.assert_not_called()
+            engine.tick()
+            first = engine.players[PAD][2]
+            self.assertEqual(engine.players[PAD][:2], ("42", "2"))
+            self.assertIn(PAD, launch.call_args.args[0])
+            self.assertIn("--watch", launch.call_args.args[0])
+            audible.side_effect = lambda _: False
+            engine.tick()
+            first.terminate.assert_not_called()
+            audible.side_effect = lambda serial: serial == "1"
+            engine.tick()
+            first.terminate.assert_called_once()
+            self.assertEqual(engine.players[PAD][1], "1")
+            candidates.return_value = {"42": ["3"]}
+            audible.side_effect = lambda _: True
+            engine.tick()
+            self.assertEqual(engine.players[PAD][1], "3")
+            engine.players[PAD][2].poll.return_value = 1
+            engine.tick()
+            self.assertFalse(engine.players)
+            engine.retry[PAD] = 0
+            engine.tick()
+            last = engine.players[PAD][2]
+            candidates.return_value = {}
+            engine.tick()
+            last.terminate.assert_called_once()
+            self.assertFalse(engine.players)
+
+
+if __name__ == "__main__":
+    unittest.main()

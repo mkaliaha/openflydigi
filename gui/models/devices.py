@@ -509,6 +509,10 @@ class DevicesModel(QAbstractListModel):
         entry = self._entries[row]
         caps = dict(identity.CAPABILITIES.get(entry.get("code"), {}))
         # A running relay can own the HID interface. Keep its Stop control visible.
+        if entry.get("code") == "k6":
+            for key in ("trigger_haptic", "haptic_grip"):
+                caps[key] = bool(entry.get("features", {}).get(key))
+            caps["playback"] = entry.get("playback", {})
         caps["dualsense_relay"] = bool(_supports_dualsense(entry) or entry.get("relay_only"))
         presets = factory_config.FACTORY_LIGHTING.get(entry.get("device_type"), ())
         caps["factory_lighting_slots"] = [i for i, preset in enumerate(presets) if preset is not None]

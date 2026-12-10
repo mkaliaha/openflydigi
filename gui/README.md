@@ -271,9 +271,11 @@ edits.
 
 ### Available pages
 
-The planned [xHaptics page](../docs/development/xhaptics.md#desktop-handoff)
-will manage host-side game audio. See the handoff for the backend APIs,
-manual playback flow and remaining daemon work.
+The [xHaptics page](../docs/development/xhaptics.md#desktop-handoff) manages
+host audio settings, manual playback and per-game Auto. The app owns the
+launcher independently of the QML page and native slots. The selected pad
+must report haptic triggers or linear grips. Run
+`python3 tests/test_apex6_xhaptics_gui.py` for the offscreen editor tests.
 
 The Apex 6 sidebar includes Controller, Device, Buttons, Macros, Sticks,
 Gyro, Vibration, Triggers, Lighting and DualSense. Screen also requires

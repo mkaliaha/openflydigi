@@ -228,7 +228,12 @@ when redistributing the binary.
 Install the Linux CPU shared library from [ONNX Runtime](https://github.com/microsoft/onnxruntime/releases)
 1.22 or newer. The renderer loads `libonnxruntime.so.1` when a game profile or
 `-voice` requests filtering. If it is outside the loader search path, set `ONNXRUNTIME_LIB`
-to the absolute path of the library. Run `make -C xhaptics test-voice`
+to the absolute path of the library. Alternatively, place or link the library
+as `bin/libonnxruntime.so.1` beside the renderer. The explicit variable takes
+precedence, followed by the adjacent library and the system loader. The host
+helper installer copies the adjacent library with the renderer.
+Run `bin/xhaptics-render -check-voice` to test initialization and
+`make -C xhaptics test-voice`
 to check the model, runtime and Go code together.
 
 After [fetching the presets](#fetch-renderer-presets), use the same
@@ -594,72 +599,49 @@ Monitor capture latency and missed voice windows during sustained playback.
 
 ## Desktop handoff
 
-**Next task as of December 10, 2026** — build a dedicated **xHaptics**
-page for Apex 6 and Apex 6 Pro. Start with manual playback and persistent
-settings. Leave the existing Apex 5 Games page unchanged. Automatic playback
-comes after the page. Discovery of all installed games is deferred.
+The [xHaptics page](../../gui/qml/pages/XHapticsPage.qml) appears for Apex 6
+controllers reporting haptic triggers or linear grips. The two capabilities
+are independent. Native Vibration and Triggers still edit controller settings.
+The Apex 5 Games page keeps its own IDs, preferences and routes.
 
-### What already works
+### Manual playback
 
-| Area | Entry points and behavior |
-|---|---|
-| Build and downloads (`1c251d4`) | [Build](#build-the-renderer) and [fetch presets](#fetch-renderer-presets) separately. Keep vendor files out of Git. Surface missing dependencies and the commands to install them. |
-| Voice filtering (`d91429a`) | [Optional Silero build](#voice-filtering) with ONNX Runtime. The regular build warns and skips filtering. Show when filtering is unavailable. |
-| Game selection (`ac85954`, `080b033`) | [Single-config catalog](game-detection.md#apex-6-xhaptics-catalog) and [game loader](#load-a-game-profile). All 39 checked games shared the default tuning. Custom games need no catalog. Use the supported DSP modules, including HPSS grip and trigger presets. Legacy StyleSpec import and the `m1` and `layered` models remain open. |
-| Live edits (`8c90aa2`) | [Watch mode](#reload-settings-during-playback) validates changes in the background and switches at complete motor packets. Changing the stream or motor pairs requires a restart. |
-| Persistence (`c4f5c7b`) | [Profile commands](#save-and-restore-settings) and [Python API](../../flydigi/xhaptics_profiles.py). The launcher applies the downloaded base, global changes and per-game changes in that order. Explicit JSON paths bypass the user layers. |
+1. [Build the renderer](#build-the-renderer) and [fetch the presets](#fetch-renderer-presets).
+   Start audio in the game and use **Refresh** to list PipeWire playback streams.
+2. Select **Global defaults**, a [catalog game](game-detection.md#apex-6-xhaptics-catalog)
+   or **Add game**. A custom game needs no catalog. Supply its executable
+   name, including the extension for a Windows game, to use Auto.
+3. Select the stream by application and serial, choose the available outputs
+   and press **Start**. Stop before changing the game, stream or outputs.
+   [The app model](../../gui/models/xhaptics.py) owns the launcher across page
+   navigation. Changing devices or quitting stops manual playback. The launcher
+   and DualSense share an exclusive per-controller session lock.
+4. Tune **Audio**, **Grips**, **Triggers** and **Routing** while playing.
+   [Watch mode](#reload-settings-during-playback) applies valid edits at packet
+   boundaries. The page shows inherited settings and individual reset controls.
+   **Saved mixes** stores named snapshots of the effective settings. Restoring
+   or resetting a mix leaves Auto unchanged. See [profile storage](#save-and-restore-settings).
 
-### First desktop milestone
+### Automatic playback
 
-1. Add the page to [Main.qml](../../gui/qml/Main.qml) and its native page
-   allowlist. Check the selected pad's `trigger_haptic` and `haptic_grip`
-   capabilities independently. A base Apex 6 can have haptic triggers and
-   rotary grips. Keep the existing native Vibration and Triggers editors
-   separate from these host-side audio settings.
-2. Offer global defaults, catalog and custom games, preset selection,
-   grip and trigger gains, Fusion weights and handover, routing, auto-gain,
-   voice filtering, and named save, restore and reset. Reuse
-   `xhaptics_profiles.Profile`, `editing()`, `inventory()` and `add()`.
-   Read the catalog through [xhaptics_games](../../flydigi/xhaptics_games.py).
-   Keep the UI model independent of native controller slots. Show inherited
-   values and allow resetting individual overrides.
-3. List playback streams with `bin/xhaptics-render -list`. Let the user
-   select a serial, start and stop [experimental playback](#play-live-fusion),
-   tune with `--watch` and see running status and errors. Follow
-   [the CLI launcher](../../tools/flydigi-apex6) for the selected UUID,
-   [rumble reporting](../../flydigi/waveform.py) and
-   [session cleanup](../../flydigi/xhaptics.py). Keep blocking work off the
-   UI thread. Handle device changes, worker exit, cancellation and ownership
-   conflicts with the DualSense relay. Page navigation can destroy a QML
-   page, so give the session an explicit owner and lifetime.
-4. Plan a per-game **Auto** switch, initially off. Store this preference
-   separately from the editable DSP values so saving, restoring or resetting
-   a mix cannot enable automatic playback. There is no Auto field or Apex 6
-   daemon engine yet. Make that limitation visible if the page stores the
-   preference before the engine ships.
+**Auto on this controller** starts off for every game and pad. It stores the
+catalog ID or custom name under the full pad UUID in
+`$XDG_CONFIG_HOME/flydigi/xhaptics/auto.json`. Enable game detection in
+**Setup** to run [the Apex 6 engine](game-detection.md#automatic-daemon).
+Build the renderer before installing or reinstalling the host helper so the
+service receives the same binary. Reinstall after changing the build.
+Installed-game discovery is deferred.
 
-For the existing pattern, [Apex 5 Games](../../gui/qml/pages/GamesPage.qml)
-uses [per-game preferences](../../flydigi/prefs.py) and the shared
-[Setup page](../../gui/qml/pages/SetupPage.qml) controls detection now and at
-login. Apex 5 uses its own game IDs and route defaults. Keep xHaptics
-preferences independent. Later, register an Apex 6 engine with
-[flydigid](../../flydigi/auto_engines.py), reuse those service controls and
-match enabled running games, including Proton processes, to PipeWire streams.
-Handle multiple streams, silence, recreation, game exit and reconnection.
-A stored custom executable name is currently metadata only.
+### Verification
 
-### Verification for the page
-
-Follow the [GUI guide](../../gui/README.md#apex-6-routing) and
-[mock desktop setup](../../AGENTS.md#mock-desktop). Exercise both pad variants,
-switching devices, a missing renderer or preset, invalid edits and clean
-shutdown. Run `distrobox enter apex-dev -- python3 tests/test_qml.py` from the
-checkout root along with the relevant model, shell and static checks.
-[Profile tests](../../tests/test_xhaptics_profiles.py) and
-[launcher tests](../../tests/test_apex6.py) run without a controller.
-See [software replay results](../research/xhaptics.md#profile-and-live-reload-checks)
-and the [hardware checklist](#xhaptics-feature-checklist) for the limits of
-existing evidence.
+Run `python3 tests/test_apex6_xhaptics_gui.py` for the offscreen editor and
+launcher lifecycle, `python3 tests/test_auto_apex6.py` for simulated detection
+and ownership, and the [Qt suites](../../gui/README.md#tests) on the desktop.
+A private PipeWire graph with two synthetic players selected the audible
+stream and stopped a dummy launcher when that stream closed. The new desktop
+and automatic paths still need a physical pad and a game. See the
+[profile replay results](../research/xhaptics.md#profile-and-live-reload-checks)
+for earlier renderer evidence.
 
 ## xHaptics feature checklist
 
@@ -717,11 +699,12 @@ ordinary rumble alone with live game audio and rumble together. Forza Data Out u
 
 ### Capture, automation and desktop
 
-- [ ] Build the [Apex 6 xHaptics page](#desktop-handoff) with manual playback, live tuning, profile management and per-game Auto preferences.
-- [ ] Match the running game to its audio streams. Handle multiple streams, silent streams and stream recreation.
+- [x] Build the [Apex 6 xHaptics page](#desktop-handoff) with manual playback, live tuning, profile management and per-game Auto preferences.
+- [x] Match the running game to its audio streams. Handle multiple streams, silent streams and stream recreation.
 - [ ] Use a native [PipeWire stream](https://docs.pipewire.org/page_streams.html) for graph timestamps and discontinuity flags. Keep the bounded queue and 512-frame hops. Keep locks, inference, HID access and logging off the real-time callback.
-- [ ] Register Apex 6 with the [daemon](../../flydigi/auto_engines.py) to detect games, load profiles and start or stop playback.
-- [ ] Coordinate device ownership with the DualSense relay and recover sessions after disconnects.
+- [x] Register Apex 6 with the [daemon](../../flydigi/auto_engines.py) to detect games, load profiles and start or stop playback.
+- [x] Coordinate device ownership with the DualSense relay and recover sessions after disconnects.
+- [ ] Verify desktop and automatic playback with a physical pad, including disconnect and reconnect.
 - [ ] Add live waveform monitoring to the desktop app.
 
 ### Optional legacy grip models
