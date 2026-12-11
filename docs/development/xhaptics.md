@@ -137,18 +137,20 @@ tools/flydigi-apex6 --device uid:YOUR_UUID --experimental forza-play \
 ```
 
 Use `enhanced` for the other preset. On the [FH6 reference drive](../research/xhaptics.md#horizon-data-out-replay)
-it sent braking effects with a silent RT block. Firmware 9.0.8.6 can
-apply the selected column to both pressed triggers. Check both pedals
+it sent braking effects with a silent RT block. In Mode 3, Pro firmware
+9.0.8.6 routes the selected waveform to both trigger paths regardless
+of the LT/RT selector. A released trigger can remain quiet. Check both pedals
 individually and together. Check the grips during acceleration, shifts,
 braking and rough surfaces. A menu packet or 500 ms without fresh data
 stops playback and restores the current grip and trigger settings.
 Resume driving to rearm. Exit with Ctrl+C or let the timer finish, then
 check trigger travel and both grip modes. Reconnect requires a new run.
 
-This experimental command uses Data Out and the native Go renderer.
-It has passed mock playback and offline replay. Physical UDP playback
-still needs testing. Desktop playback and Auto still use the shared audio
-mix for Horizon.
+The experimental CLI uses Data Out and the native Go renderer. Balanced
+and Enhanced each ran for 60 seconds on a physical Pro. With Enhanced
+active, Fedora reported full travel and release on each trigger. Both runs
+restored the original profile and global settings. Desktop playback and
+Auto still use the shared audio mix for Horizon.
 
 ## Load a game profile
 

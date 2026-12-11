@@ -156,8 +156,10 @@ the setup prefix `03 5a a5 53 07 01 02 03 06 40` (checksum `a6`).
 The validator accepted this report and a right-trigger waveform report.
 It rejected both captured Deathloop mode-4 commands when supplied with the
 racing report ID and their correct checksums. Those two commands come from
-the separate game-trigger translator. Physical XInput travel during the
-Forza waveform remains unmeasured.
+the separate game-trigger translator. During FH6 Enhanced playback on Pro
+firmware 9.0.8.6, the Linux XInput gamepad reported intermediate values,
+full press (255) and release (0) on each trigger.
+[Physical run](../research/xhaptics.md#horizon-data-out-replay)
 
 Mode command **0x53 / 83** now takes `[area, target, mode, ...params]`, confirmed
 in both web and native code. The engine's general motor-setting API checks ACK

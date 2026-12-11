@@ -899,8 +899,8 @@ drive peaked below the Balanced redline threshold.
 
 Both synthesized trigger blocks matched for every report. Neither preset
 selected both on this drive. Enhanced had a silent RT block throughout.
-The Pro firmware can still drive both pressed triggers from that single
-column. See [selector behavior](../protocol/waveforms.md).
+Pro firmware 9.0.8.6 routes that single column to both trigger paths
+regardless of the selector. See [selector behavior](../protocol/waveforms.md).
 
 A shift can interrupt wheel lock. The engine saves the phase and envelope
 until the next lock request, even across a quiet interval. Grip synthesis
@@ -921,5 +921,23 @@ modes with zero dropped packets. A separate CLI smoke test opened both
 installed presets for each of Horizon 4, 5 and 6. All six sessions delivered
 31 reports to a mock Pro without drops. The comparison covers one real drive
 and synthetic cases. It does not establish parity for electric vehicles,
-puddles, collisions or landing effects. Physical UDP response and game
-input travel remain untested.
+puddles, collisions or landing effects.
+
+On December 11, 2026, the Fedora CLI ran FH6 Balanced for 60 seconds on an
+Apex 6 Pro with firmware 9.0.8.6. It wrote 7,490 waveform reports to the
+controller and dropped seven. Readback after exit matched the original
+slot, mapping, lighting, 64-byte motor block and global settings.
+The tester described the overall feedback as feeling OK. With both
+triggers held, the buzz felt paired at times and separate at others.
+Both trigger paths received the same Mode 3 waveform. The independently
+driven grips may have contributed to the sensation of separation.
+
+A second 60-second run used FH6 Enhanced on the same Pro. The CLI wrote
+7,463 reports and dropped six. Of the delivered reports, 1,050 selected LT
+and 6,413 disabled the trigger column. Both Linux gamepad axes reached 255
+and returned to zero before and during playback. While the stream was active,
+evdev reported 98 distinct LT values and 195 distinct RT values. It recorded
+each trigger fully pressed with the other released, both fully pressed, and
+both released. The active profile and global settings matched after exit.
+The tester tentatively described Enhanced as softer overall and found the
+two drives hard to compare.
