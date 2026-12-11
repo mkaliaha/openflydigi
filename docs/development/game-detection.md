@@ -212,9 +212,7 @@ fresh budget after its next failure. A later game launch also starts with a new
 budget.
 
 The monitor route waits for a process that has mapped the game executable before
-starting. Its helper performs its own process lookup and would otherwise exit
-during the launcher phase. Telemetry and bespoke routes may start from any
-matching process because they do not require a game PID.
+starting. Its helper uses that mapping to find the game in memory.
 
 ## Process detection
 
@@ -224,34 +222,21 @@ cannot displace another title's authoritative executable name. This ordering
 gives deterministic ownership to the overlapping Uncharted aliases and rejects
 the unrelated aliases in OVERWATCH's plural list.
 
-A game remains active while any matching process in its Proton wrapper chain
-remains alive. The scanner ranks candidates by confidence.
+Apex 5 Auto starts a preset or helper once a game process reaches confidence 1
+or 2. The monitor helper requires confidence 2 to start. When the last game
+process exits, Auto clears the active session on the next poll, even if a
+Steam or Proton launcher is still running.
 
 | Confidence | Evidence |
 |---:|---|
 | 2 | The process maps the named executable. |
-| 1 | Its `comm` and the executable stem match up to the shorter length. Linux truncates `comm` to 15 characters. |
+| 1 | Its Linux process name (`comm`) matches the executable name or stem, allowing for the kernel's 15-byte truncation. |
 | 0 | A command-line argument basename matches. |
 
-Low-confidence processes are reconsidered on each poll because a Wine process
-may map the executable after it first appears.
-
-### False-positive safety limitation
-
-The daemon may act on a confidence-0 name. It indexes the basename of every
-command-line argument, including very short executable aliases. Vibration is
-automatic by default, so an unrelated argument named like one of these aliases
-can cause the engine to write command 82 to every adaptive-trigger pad.
-Short aliases in the snapshot include the following names.
-
-```text
-bf6  ds2  nfs14  re9  tll  wrc  wrc7  wrc8  wrc9  wrc10  wwm  yysls
-```
-
-This policy gives vibration effects as soon as a Proton wrapper appears, before
-the game executable is mapped, but permits false positives. Treat `wrc` and
-similarly short path basenames with particular care. Disable Auto for an
-affected game if such a name is used by an unrelated program.
+The scanner rechecks matches below confidence 2 on each poll. This lets a
+Wine process qualify when it adopts the game's name or maps its executable.
+The [daemon integration test](../../tests/test_auto_mode.py) checks preset
+application, reset and relaunch with a mock pad while a wrapper stays alive.
 
 ## Reconnection and reassertion
 
@@ -306,7 +291,7 @@ physical game test. [Deathloop trigger capture](apex6.md#deathloop-trigger-wavef
 
 | Integration | Supported behavior or evidence | Required setup or limitation |
 |---|---|---|
-| Vibration bind | Automated for 33 entries; compatible pads are tracked and rebound independently after reconnect. | May false-positive at confidence 0; affects every compatible attached pad. `--reassert` periodically refreshes live state that other software may overwrite. |
+| Vibration bind | Automated for 33 entries. Compatible pads are tracked and rebound independently after reconnect. | Applies to every compatible attached pad. `--reassert` periodically refreshes live state that other software may overwrite. |
 | Forza telemetry | 311-byte and 324-byte Data Out formats supported; four game entries use the same rule set. | Enable Data Out to `127.0.0.1:5300`. Other lengths require `--accept LEN:OFFSET`. |
 | XGameMonitor | Dark Souls: Remastered is the validated configuration, using its downloaded config and Wine module base. | Requires permission to read game memory. Yama can restrict access even for the same user. Pointer chains are build-specific. |
 | DSX listener | Accepts DSX-compatible local JSON commands. | Listener and external game mod are required; see [third-party mods](../reference/third-party-mods.md). |

@@ -80,29 +80,18 @@ class Scanner:
         self.matches = {}
 
     def _match(self, entry):
-        """(game, confidence) for a pid, or None.
-
-        Confidence matters because under Proton a whole chain matches by name.
-        Starting Dark Souls: Remastered produced eight matching processes --
-        reaper, steam-runtime-launcher, two bwraps, pv-adverb, a python3,
-        steam.exe and the game -- because every wrapper carries the game's path
-        in its command line. Taking the first by pid takes `reaper`, the
-        outermost wrapper, since it starts first.
-
-        For the pad-side route that is survivable: the preset is written once
-        and no one asks which process asked for it. For the memory route it is
-        fatal and silent -- a wrapper has no game memory in it, the pointer
-        chain reads zero, and zero is indistinguishable from "no effect".
-
-        So a process that actually mapped the executable, or whose own name is
-        the game's, beats one that merely mentions it. `comm` counts because
-        native Linux games have no PE to look for at all.
-        """
+        """Return the strongest game match among this process's name and arguments."""
+        best = None
         for name in candidate_names(entry):
             game = self.index.get(name)
-            if game is not None:
-                return game, self._confidence(entry, name)
-        return None
+            if game is None:
+                continue
+            confidence = self._confidence(entry, name)
+            if confidence == 2:
+                return game, confidence
+            if best is None or confidence > best[1]:
+                best = game, confidence
+        return best
 
     @staticmethod
     def _confidence(entry, matched):
@@ -114,10 +103,9 @@ class Scanner:
                 comm = fh.read().strip().lower()
         except OSError:
             return 0
-        # comm is truncated to 15 characters -- the real Dark Souls process is
-        # "DarkSoulsRemast" -- so a prefix is as much as can be asked for.
+        # Linux can truncate comm to 15 bytes, including part of the .exe suffix.
         stem = matched[:-4] if matched.endswith(".exe") else matched
-        if comm and (stem.startswith(comm) or comm.startswith(stem)):
+        if comm.removesuffix(".exe") == stem or os.fsencode(comm) == os.fsencode(stem + ".exe")[:15]:
             return 1
         return 0
 
@@ -142,33 +130,18 @@ class Scanner:
         return self.matches
 
     def candidate(self):
-        """(game, pid-of-the-game-itself-or-None) for what appears to be running.
-
-        Two different questions, and only one of them is usually interesting.
-        *Which game is running* needs no ranking at all -- every process in the
-        chain agrees on that, which is the whole point of matching by name.
-
-        The pid is returned separately and only when a process has really
-        mapped the executable, because one route cares: `flydigi-monitor` looks
-        the game up itself and gives up if the PE is not there yet. Started
-        while only wrappers are up, it exits immediately -- and a driver that
-        exits on its own only gets DRIVER_RESTARTS attempts, so auto mode would
-        spend them all on a game that was merely still loading.
-        """
+        """Select a running game. The monitor needs a PID with the executable mapped."""
         if not self.matches:
             return None, None
         pid, (game, confidence) = max(self.matches.items(),
                                       key=lambda kv: (kv[1][1], kv[0]))
+        if confidence == 0:
+            return None, None
         return game, (pid if confidence >= 2 else None)
 
     def is_running(self, game):
-        """Whether any process still says this game is up.
-
-        The wrapper chain comes and goes around the game -- reaper outlives it,
-        inner wrappers exit before it -- so watching one pid picks an arbitrary
-        moment to call it over. Nothing running at all is the honest signal.
-        """
-        return any(found is game for found, _ in self.matches.values())
+        """Keep the session active while a game process remains."""
+        return any(found is game and confidence > 0 for found, confidence in self.matches.values())
 
     def reset(self):
         """Re-examine every process on the next refresh.
@@ -591,9 +564,8 @@ def watch(args, stopped):
                             last_assert = time.time()
                     elif argv is not None:
                         if route in NEEDS_GAME_PROCESS and game_pid is None:
-                            # Only the launcher chain is up so far. Starting the
-                            # driver now would have it fail to find the game and
-                            # exit, and an exited driver is not restarted.
+                            # The process name matches. Wait for Wine to map the
+                            # executable so the monitor can locate its game data.
                             if key not in waiting:
                                 waiting.add(key)
                                 log(f"{game.get('enGameName')}: launching — waiting "

@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shutil
 import signal
 import subprocess
 import sys
@@ -78,9 +79,9 @@ class AutoModeTests(unittest.TestCase):
             proc.terminate()
             proc.wait(timeout=20)
 
-    def await_log(self, line):
+    def await_log(self, line, count=1):
         deadline = time.monotonic() + 8
-        while line not in self.log.read_text():
+        while self.log.read_text().count(line) < count:
             self.assertIsNone(self.daemon.poll(), self.log.read_text())
             self.assertLess(time.monotonic(), deadline, self.log.read_text())
             time.sleep(.025)
@@ -90,14 +91,25 @@ class AutoModeTests(unittest.TestCase):
         self.catalog.write_text(json.dumps({"data": [{
             "id": 1, "enGameName": "Test game", "processGameName": process_name,
             "isVibration": True, "vibParams": "10,20,30,40"}]}))
-        game = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", process_name])
+        executable = self.directory / process_name
+        executable.symlink_to(shutil.which("sleep"))
+        wrapper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", str(executable)])
+        self.addCleanup(self.stop, wrapper)
+        game = subprocess.Popen([executable, "60"])
         self.addCleanup(self.stop, game)
         self.launch(DAEMON, "--interval", "0.05", "--reassert", "0", "--device", "ignored")
         self.await_log("left=ok, right=ok")
+        self.stop(game)
+        self.await_log("triggers reset on")
+        self.assertIsNone(wrapper.poll())
+
+        game = subprocess.Popen([executable, "60"])
+        self.addCleanup(self.stop, game)
+        self.await_log("left=ok, right=ok", count=2)
         self.daemon.send_signal(signal.SIGINT)
         self.assertEqual(self.daemon.wait(timeout=8), 0)
-        self.assertIn("triggers reset on", self.log.read_text())
-        self.assertEqual(self.log.read_text().count("applied for Test game"), 1)
+        self.assertEqual(self.log.read_text().count("triggers reset on"), 2)
+        self.assertEqual(self.log.read_text().count("applied for Test game"), 2)
 
     def test_failed_catalog_restarts_independently(self):
         self.catalog.write_text("invalid Apex 5 catalog")

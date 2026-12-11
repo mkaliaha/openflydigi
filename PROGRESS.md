@@ -299,7 +299,7 @@ license metadata when the REUSE tool is available.
 | P2 | Cache profile titles safely | Cache is keyed by device UID, slot, and version tag without changing the active profile |
 | P2 | Implement and validate cooperative command 28 lock | Write path is measured and failure/recovery behavior is documented |
 | P2 | Validate controller restart command 29 | Hardware result is recorded before the desktop app exposes it |
-| P2 | Tighten daemon process matching | Reduce confidence-zero cmdline false positives without regressing supported Proton launches |
+| P2 | Verify Apex 5 Auto detection in a Proton session | Confirm preset application on game launch and cleanup on exit while Steam stays open. [Detection rules and automated coverage](docs/development/game-detection.md#process-detection) |
 
 ## Safety invariants
 

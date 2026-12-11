@@ -17,6 +17,7 @@ The Apex 5 adaptive-trigger engine runs against the mock bus.
 
     python3 tests/test_daemon.py
 """
+import io
 import json
 import os
 import sys
@@ -77,7 +78,46 @@ def main():
     return 1 if FAILED else 0
 
 
+def check_game_detection():
+    game = {"processGameName": "SHProto-Win64-Shipping"}
+    other = {"processGameName": "OtherGame"}
+    scanner = engine.Scanner(games.process_index([game, other]))
+    exe = "SHProto-Win64-Shipping.exe"
+    processes = {"10": {"comm": "sh", "cmdline": b"sh\0/game/" + exe.encode(), "maps": ""}}
+
+    def proc_file(path, mode="r"):
+        _, _, pid, field = path.split("/")
+        if pid not in processes:
+            raise FileNotFoundError(path)
+        value = processes[pid][field]
+        return io.BytesIO(value) if mode == "rb" else io.StringIO(value)
+
+    with patch.object(os, "listdir", side_effect=lambda _: list(processes)), \
+            patch("builtins.open", side_effect=proc_file):
+        scanner.refresh()
+        check("a shell carrying the game path cannot start Auto",
+              scanner.candidate() == (None, None))
+        processes["11"] = dict(comm="wine", cmdline=exe.encode() + b"\0/game/OtherGame.exe", maps="")
+        scanner.refresh()
+        check("Wine waits for game-process evidence", scanner.candidate() == (None, None))
+        processes["11"]["comm"] = exe[:15]
+        scanner.refresh()
+        check("a truncated game process name starts a preset while the monitor waits",
+              scanner.candidate() == (game, None) and scanner.is_running(game))
+        processes["11"]["maps"] = f"1000-2000 r-xp 00000000 00:01 1 /game/{exe}\n"
+        # Examine the argument for the other title first, regardless of Python's hash seed.
+        names = engine.candidate_names
+        with patch.object(engine, "candidate_names", side_effect=lambda pid: sorted(names(pid))):
+            scanner.refresh()
+        check("the mapped executable supplies the game PID", scanner.candidate() == (game, 11))
+        del processes["11"]
+        scanner.refresh()
+        check("a surviving launcher cannot keep or restart the preset",
+              not scanner.is_running(game) and scanner.candidate() == (None, None))
+
+
 def run():
+    check_game_detection()
     game = vibration_game()
 
     check("the pad is present when any pad is", engine.pad_present())
