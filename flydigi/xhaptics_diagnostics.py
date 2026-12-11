@@ -91,7 +91,7 @@ class Recorder:
     def publish(self):
         s = self.session
         if s is not None and "preset" in self.data:
-            phase = "Driving" if s.active else "Waiting for Data Out"
+            phase = "Driving" if s.driving else "Waiting for Data Out"
             if self.data["status"] == "Running" and phase != self.data.get("phase"):
                 self.event(phase)
             self.data.update(packets=s.sent, dropped=s.dropped, phase=phase)

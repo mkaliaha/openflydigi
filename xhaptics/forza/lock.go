@@ -63,7 +63,10 @@ func (w *WheelLock) strength(m Frame) float32 {
 
 // Update runs once per accepted game frame, including repeated pedal values.
 func (w *WheelLock) Update(m Frame) {
-	target := w.strength(m)
+	w.setTarget(w.strength(m))
+}
+
+func (w *WheelLock) setTarget(target float32) {
 	if target == 0 {
 		if w.target > 0 {
 			w.target = 0
@@ -86,6 +89,13 @@ func (w *WheelLock) Update(m Frame) {
 		w.attack = 25
 	}
 	w.release = 0
+}
+
+// A different sampled LT effect replaces the lock oscillator immediately.
+func (w *WheelLock) clear() {
+	w.target, w.level, w.phase = 0, 0, 0
+	w.attack, w.release, w.transient = 0, 0, 0
+	w.armed = true
 }
 
 func (w *WheelLock) Tick() (out Block) {

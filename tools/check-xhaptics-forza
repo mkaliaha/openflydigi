@@ -107,15 +107,18 @@ class Racing(Reference):
         vm.reg_write(UC_X86_REG_RAX, result)
         self.skip_stack_probe(vm, address, size, None)
 
-    def configure(self, config):
+    def configure(self, config, game_id="3230", *, linear_grips=True):
         self.config = self.alloc(0x300)
         self.obj = self.alloc(0x2000)
-        gid = self.blob(self.string("3230"))
+        gid = self.blob(self.string(game_id))
         self.call(0x19ffe0, self.config, self.blob(self.value(config)), gid)
         self.call(0x1f4870, self.obj)
-        self.write(self.obj + 0x1ae0, b"\1")
-        profile = q(53) + self.string("test") + self.value(config["settings"])
+        self.call(0x1f7ff0, self.obj, int(linear_grips))
+        profile = q(config["version"]) + self.string(config["profile"]) + self.value(config["settings"])
         self.call(0x1f8000, self.obj, self.blob(profile), gid)
+
+    def samples(self):
+        return self.read(self.base+0x3173a0, 88) + self.read(self.base+0x317400, 616) + self.read(self.base+0x316810, 96)
 
     def loop(self, effect, slot, gain):
         engine = self.obj + 0xa18
@@ -306,7 +309,7 @@ def observations(ref, package):
         ref.configure(cfg)
         profiles.append(dict(road=road, settings=cfg["settings"], ticks=ticks, pedals=pedals, beds=beds,
                              events=list(ref.replay(shifts_and_slip()))))
-    samples = ref.read(ref.base+0x3173a0, 88) + ref.read(ref.base+0x317400, 616)
+    samples = ref.samples()
     shifts = [ref.shift(g, d) for g in (0, .5, 1, 1.2, 2, 4)
               for d in (0, 88, 98.5, 185, 301, 500)]
     loops = [ref.loop(name, slot, g) for name, slot in (
@@ -317,8 +320,8 @@ def observations(ref, package):
                 shifts=shifts, loops=loops)
 
 
-def drive(path):
-    # First continuous drive only. Bound VM work even on malformed timing.
+def drive(path, include_menu=False):
+    # Anchor the tick clock at the first active datagram. Bound VM work even on malformed timing.
     frames = []
     with path.open("rb") as source:
         while header := source.read(10):
@@ -329,9 +332,10 @@ def drive(path):
             if size < 323 or size > 1024 or len(packet) != size:
                 raise ValueError("invalid Horizon datagram length")
             if not any(packet[:4]):
-                if frames:
+                if not frames:
+                    continue
+                if not include_menu:
                     break
-                continue
             if frames and ts < frames[-1][0]:
                 raise ValueError("non-monotonic trace")
             if len(frames) >= 16000 or frames and ts-frames[0][0] > 100_000_000_000:
@@ -347,14 +351,17 @@ def main():
     parser.add_argument("engine", type=Path)
     parser.add_argument("fh6", type=Path)
     parser.add_argument("--trace", type=Path, help="compare the first drive in a forza-monitor capture")
+    parser.add_argument("--include-menu", action="store_true", help="continue replay through menu packets after the first drive")
     args = parser.parse_args()
+    if args.include_menu and args.trace is None:
+        parser.error("--include-menu requires a trace")
     if hashlib.sha256(args.fh6.read_bytes()).hexdigest() != FH6_SHA:
         parser.error("expected Horizon 6 racing package revision 2026082001")
     with zipfile.ZipFile(args.fh6) as package, tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "reference.json"
         data = observations(Racing(args.engine), package)
         if args.trace:
-            frames = drive(args.trace)
+            frames = drive(args.trace, args.include_menu)
             for name, profile in zip(("balanced", "enhanced"), data["profiles"]):
                 ref = Racing(args.engine, arena=0x10000000)
                 ref.configure(json.loads(package.read(f"profiles/{name}.json"))["algorithm"]["config"])

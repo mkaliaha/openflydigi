@@ -209,7 +209,11 @@ class PageTests(ProfileFixture):
         self.assertTrue(self.control("xhGetGame").property("enabled"))
         (root / "racing").mkdir()
         (root / "racing/3230.json").touch()
-        (root / "racing/samples.bin").touch()
+        bank = root / "racing/samples.bin"
+        bank.write_bytes(bytes(704))
+        self.change("load")
+        self.assertFalse(self.model.editor["racingReady"])
+        bank.write_bytes(bytes(800))
         self.base.unlink()  # UDP works without the shared audio mix.
         self.change("load")
         self.assertFalse(self.model.editor["error"])
@@ -308,7 +312,7 @@ class PageTests(ProfileFixture):
             self.assertTrue(self.model.diagnostics)
             (root / "racing").mkdir()
             (root / "racing/3230.json").touch()
-            (root / "racing/samples.bin").touch()
+            (root / "racing/samples.bin").write_bytes(bytes(800))
             self.change("load")
             with patch.object(desktop, "command", return_value=[sys.executable, "-c", "import time; time.sleep(20)"]):
                 self.model.start("", True, True)

@@ -8,13 +8,17 @@ import (
 	"math"
 )
 
-// EngineBed produces the continuous combustion engine signal on smooth roads.
-// Impact, slip and other event waveforms use separate paths in the engine.
+// EngineBed produces the continuous combustion or electric motor waveform.
 type EngineBed struct {
 	duck                          float64
 	duckSamples                   int
 	curve                         curve
 	gain                          float64
+	enabled                       bool
+	last                          Frame
+	electricMillis                int
+	electricMix, electricLevel    float64
+	electricPhase                 float64
 	initialized                   bool
 	ratio, frequency, amplitude   float64
 	phase, half, upper, mod       float64
@@ -26,11 +30,20 @@ func NewEngineBed(settings map[string]any) (*EngineBed, error) {
 	if err != nil {
 		return nil, err
 	}
-	g, ok := settings["grip_engine_gain"].(float64)
-	if !ok || !finite(g) {
-		return nil, fmt.Errorf("invalid grip engine gain")
+	// Both combustion and electric drive read the master gain in v53.
+	gain, ok := settings["grip_master_gain"].(float64)
+	if !ok || !finite(float64(float32(gain))) {
+		return nil, fmt.Errorf("invalid grip master gain")
 	}
-	return &EngineBed{curve: rpm.engine, gain: min(2, max(0, float64(float32(g)))), duck: 1, frequency: 48, flutter: 1.7, firing: .9}, nil
+	immersive, immersiveOK := settings["enable_grip_immersive_beta"].(bool)
+	bed, bedOK := settings["enable_grip_engine_bed"].(bool)
+	if !immersiveOK || !bedOK {
+		return nil, fmt.Errorf("invalid grip engine bed settings")
+	}
+	return &EngineBed{
+		curve: rpm.engine, enabled: immersive && bed, gain: min(2, max(0, float64(float32(gain)))),
+		duck: 1, frequency: 48, flutter: 1.7, firing: .9,
+	}, nil
 }
 
 func ease(x float64) float64 {
@@ -74,14 +87,44 @@ func (b *EngineBed) sample(h harmonics, t idleTone) float64 {
 	if b.idle > 0 {
 		v += (b.idleSample(t) - v) * b.idle
 	}
-	if b.idle >= .5 {
+	if b.idle >= .5 || b.electricMix >= .5 {
 		return v
 	}
 	return v + (math.Tanh(1.65*v)/math.Tanh(1.65)-v)*(.44+.18*b.ratio)*(1+(h.drive-1)*blend)
 }
 
 func (b *EngineBed) Tick(m Frame) Block { return b.advance(m, true) }
+
+func (b *EngineBed) active() bool { return b.amplitude*127/64*b.duck > .5 }
+
+// Only the combustion driving bed participates in the grip transition fade.
+func (b *EngineBed) canFade() bool {
+	return b.active() && b.electricMix < .5 && b.idle < .5
+}
+
+// Menu packets clear the race flag but preserve the last vehicle and RPM.
+// On fresh data the engine can snap the RPM immediately while the bed is quiet.
+func (b *EngineBed) update(m Frame) {
+	if m.Race {
+		b.last = m
+		if !b.initialized || b.amplitude*127/64 <= .5 {
+			b.ratio, b.initialized = m.RPMRatio, true
+		}
+	}
+}
+
+func (b *EngineBed) advanceMuted(m Frame) {
+	b.advanceBed(m, false, false)
+}
+
 func (b *EngineBed) advance(m Frame, render bool) (out Block) {
+	return b.advanceBed(m, render, b.enabled && m.Race)
+}
+
+func (b *EngineBed) advanceBed(m Frame, render, enabled bool) (out Block) {
+	if !m.Race {
+		m = b.last
+	}
 	if !b.initialized {
 		b.ratio = m.RPMRatio
 		b.initialized = true
@@ -94,11 +137,11 @@ func (b *EngineBed) advance(m Frame, render bool) (out Block) {
 	tone := idleTone{35, 44, 3.7, 5.1, 26, .64, .24, .08, .04, .1, .06, .68, .1, .07, .03}
 	switch {
 	case m.Cylinders >= 1 && m.Cylinders <= 4:
-		tone = idleTone{frequency: 34}
+		tone = idleTone{34, 0, 5.4, 7.2, 22, .66, .1, .08, .16, .025, .015, .78, .04, .025, .015}
 		scale = .7 * (.58 + .42*ease((x-.45)/.15))
 		h = harmonics{.5, 1.3, 1.15, .7, 1}
 	case m.Cylinders >= 5 && m.Cylinders <= 7:
-		tone = idleTone{frequency: 40}
+		tone = idleTone{40, 0, 4.8, 6.4, 30, .7, .17, .07, .06, .04, .025, .76, .06, .04, .02}
 		scale = .86 * (1 - .18*ease((x-.65)*4))
 		freq++
 		h = harmonics{.72, 1.08, .95, .78, 1}
@@ -107,12 +150,16 @@ func (b *EngineBed) advance(m Frame, render bool) (out Block) {
 	}
 	target := min(63*min(1, scale), min(108.813, b.curve.at(x)*106.394/100*b.gain)*scale)
 	idleTarget, smoothing := 0., .1
-	if m.Cylinders > 0 && x <= .24 && m.SpeedKMH <= 3 && m.Accel <= 20 {
+	if enabled && m.Cylinders > 0 && x <= .24 && m.SpeedKMH <= 3 && m.Accel <= 20 {
 		freq = tone.frequency
 		target = tone.amplitude * 1.1
 		if tone.amplitude > 0 {
 			idleTarget, smoothing = 1, .28
 		}
+	}
+	target, freq = b.blendElectric(m, target, freq)
+	if !enabled {
+		target = 0
 	}
 	b.idle += (idleTarget - b.idle) * (1 - math.Exp(-.008/smoothing))
 	b.frequency += (freq - b.frequency) * (1 - math.Exp(-8./60))
@@ -131,7 +178,9 @@ func (b *EngineBed) advance(m Frame, render bool) (out Block) {
 	wobble := tone.wobble + .25*math.Sin(b.mod*.37+.9)
 	flutter := tone.flutter + .3*math.Sin(b.mod*.29+1.4)
 	for i := range out {
-		out[i] = byte(math.RoundToEven(128 + amp*b.sample(h, tone)))
+		sample := b.sample(h, tone)
+		sample += (math.Sin(b.electricPhase) - sample) * b.electricMix
+		out[i] = motor(128 + amp*sample)
 		b.phase = math.Mod(b.phase+b.frequency*tau/1000, tau)
 		b.half = math.Mod(b.half+b.frequency*.5*tau/1000, tau)
 		b.upper = math.Mod(b.upper+b.frequency*1.37*tau/1000, tau)
@@ -139,6 +188,34 @@ func (b *EngineBed) advance(m Frame, render bool) (out Block) {
 		b.flutter = math.Mod(b.flutter+flutter*tau/1000, tau)
 		b.firing = math.Mod(b.firing+tone.firing*tau/1000, tau)
 		b.mod = math.Mod(b.mod+(2.3+1.9*x)*tau/1000, tau)
+		b.electricPhase = math.Mod(b.electricPhase+375*tau/1000, tau)
 	}
 	return
+}
+
+// The v53 engine requires a positive car ordinal before identifying a
+// zero-cylinder vehicle. It silences the combustion bed while qualifying the
+// car, then crossfades into a fixed 375 Hz motor. On release the last electric
+// amplitude is held while the mix decays back to the combustion bed.
+func (b *EngineBed) blendElectric(m Frame, target, freq float64) (float64, float64) {
+	want, smoothing := 0., .12
+	electric := m.Cylinders == 0 && m.Ordinal > 0 && m.MaxRPM >= 1000
+	if electric {
+		b.electricMillis = min(250, b.electricMillis+8)
+		if b.electricMillis == 250 {
+			want, smoothing = 1, .18
+		}
+		b.electricLevel = 0
+		if b.ratio > .03 {
+			curveGain := .55 + .45*b.curve.at(b.ratio)/100
+			b.electricLevel = min(37.12, max(0, 37.12*curveGain*(.25+.75*ease(b.ratio))*b.gain))
+		}
+	} else {
+		b.electricMillis = 0
+	}
+	b.electricMix += (want - b.electricMix) * (1 - math.Exp(-.008/smoothing))
+	if electric && b.electricMix == 0 {
+		target = 0
+	}
+	return min(63, target+(b.electricLevel-target)*b.electricMix), freq + (375-freq)*b.electricMix
 }

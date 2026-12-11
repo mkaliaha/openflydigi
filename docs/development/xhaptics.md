@@ -61,9 +61,9 @@ The tool downloads the [pinned 61 MB installer](../research/xhaptics.md#release-
 from Flydigi, checks its SHA-256 and reads the compressed data in memory
 with Python's `lzma` module. It never runs the installer. It verifies all
 22 DSP profiles and the default game profile against the release manifest
-before writing JSON files. It also checks and installs five racing
-waveforms as `$config/racing/samples.bin` (704 bytes). Rerun the command
-if your existing installation predates telemetry support.
+before writing JSON files. It also checks and installs six racing
+waveforms as `$config/racing/samples.bin` (800 bytes). Rerun the command
+to upgrade a 704-byte bank with the grip impact waveform.
 Keep custom presets elsewhere.
 
 For an offline import, pass the installer path after `--xhaptics`.
@@ -141,16 +141,18 @@ it sent braking effects with a silent RT block. In Mode 3, Pro firmware
 9.0.8.6 routes the selected waveform to both trigger paths regardless
 of the LT/RT selector. A released trigger can remain quiet. Check both pedals
 individually and together. Check the grips during acceleration, shifts,
-braking and rough surfaces. A menu packet or 500 ms without fresh data
-stops playback and restores the current grip and trigger settings.
-Resume driving to rearm. Exit with Ctrl+C or let the timer finish, then
+braking and rough surfaces. Menu packets allow active effects to decay.
+After more than 500 ms without an accepted packet the adapter clears its
+playback state. Sustained water switches the controller to native rumble.
+Exit with Ctrl+C or let the timer finish to restore the controller settings, then
 check trigger travel and both grip modes. Reconnect requires a new run.
 
 The experimental CLI uses Data Out and the native Go renderer. Balanced
 and Enhanced each ran for 60 seconds on a physical Pro. With Enhanced
 active, Fedora reported full travel and release on each trigger. Both runs
 restored the original profile and global settings. The [desktop](#manual-playback)
-and Auto launch the same CLI for Horizon UDP.
+and Auto launch the same CLI for Horizon UDP. The [effect replay](../research/xhaptics.md#horizon-telemetry-effect-trace)
+compares Balanced and Enhanced against Flydigi's motor reports.
 
 ## Load a game profile
 
@@ -713,8 +715,8 @@ successful writes, with idle intervals, discarded 1 ms ticks, underrun events an
 resyncs counted separately.
 
 UDP diagnostics show the preset, waiting or driving state, delivered waveform
-reports and dropped reports. A menu or stale telemetry releases the motors and
-leaves the listener ready for the next drive.
+reports and dropped reports. Menu packets let active waveforms decay. After a
+telemetry timeout, the listener waits for the next drive and retains controller ownership.
 
 **Copy log** copies up to 100 recent events from the current or last session.
 **Open log folder** opens `$XDG_STATE_HOME/openflydigi/xhaptics/` (default

@@ -1,0 +1,332 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+
+"""Replay Horizon telemetry through the pinned Windows engine, native Go mixer and mock HID sender."""
+import argparse
+import base64
+import hashlib
+import itertools
+import math
+import json
+import os
+from pathlib import Path
+import runpy
+import struct
+import subprocess
+import sys
+import tempfile
+import zipfile
+
+from unicorn import UC_HOOK_CODE
+
+checker = runpy.run_path(str(Path(__file__).with_name("check-xhaptics-forza")))
+Racing = checker["Racing"]
+ARCHIVES = {
+    "444": "97db680ce113fb9ac49f10eeffefe3eca6d6c3fdc8f2fff4f29a36dcd288c0b2",
+    "268": "b09f1cc7e7c2879b9a639e9aba9d6acbab167367eae96915c4fddfbc76db1a3c",
+    "3230": checker["FH6_SHA"],
+}
+
+# Offsets in a Horizon Data Out datagram. Each case starts in a fresh engine.
+FIELDS = {
+    "race": (0, "I"), "maxrpm": (8, "f"), "idle": (12, "f"), "rpm": (16, "f"),
+    "acceleration": (20, "3f"), "velocity": (32, "3f"), "suspension": (68, "4f"),
+    "slip": (84, "4f"), "rotation": (100, "4f"), "strip": (116, "4i"),
+    "puddle": (132, "4f"), "surface": (148, "4f"), "combined": (180, "4f"),
+    "travel": (196, "4f"), "ordinal": (212, "i"), "drive": (224, "i"),
+    "cylinders": (228, "i"), "impact": (236, "2f"), "speed": (256, "f"),
+    "throttle": (315, "B"), "brake": (316, "B"), "handbrake": (318, "B"), "gear": (319, "B"),
+}
+CRUISE = dict(race=1, maxrpm=8000, idle=900, rpm=4500, speed=23, velocity=(0, 0, 23),
+              suspension=(.42,) * 4, rotation=(46,) * 4, ordinal=1, drive=1,
+              cylinders=8, throttle=72, gear=3)
+IDLE = dict(speed=0, velocity=(0, 0, 0), rpm=900, throttle=0, rotation=(0,) * 4)
+EV = dict(cylinders=0, maxrpm=18000, idle=0, rpm=7000, gear=1)
+SLOW = dict(speed=4, velocity=(0, 0, 4))
+PUDDLE = dict(puddle=(.35, 0, .2, 0))
+STRIP = dict(strip=(1, 0, 1, 0))
+ROUGH = dict(surface=(.7, .2, 0, 0))
+SLIP = dict(combined=(0, 0, 2.5, 2.5))
+BRAKE = dict(brake=205, slip=(2,) * 4)
+SHIFT = dict(gear=4, brake=140)
+
+# A tick can have a sustained event, an onset impulse and a persistent change.
+# Leaving the rest of the sequence quiet exposes holds, release and recovery.
+def inputs(start=None, event=None, onset=None, after=None):
+    return start or {}, event or {}, onset or {}, after or {}
+
+
+CASES = {
+    "cruise": inputs(), "asphalt": inputs(event=dict(surface=(.012,) * 4)),
+    **{f"idle-{n}": inputs(IDLE | dict(cylinders=n)) for n in (4, 6, 8, 10, 12, 16)},
+    "idle-light-throttle": inputs(IDLE | dict(throttle=25)),
+    "electric": inputs(EV), "electric-release": inputs(EV, after=dict(cylinders=8)),
+    "electric-unknown-car": inputs(EV | dict(ordinal=0)),
+    "light-road": inputs(event=dict(surface=(.26, .2, 0, 0))),
+    "heavy-road": inputs(event=ROUGH), "curb": inputs(event=STRIP),
+    "curb-and-road": inputs(event=STRIP | ROUGH),
+    "puddle": inputs(event=PUDDLE), "brief-puddle": inputs(onset=PUDDLE),
+    "puddle-and-road": inputs(event=PUDDLE | ROUGH),
+    "tire-slip": inputs(event=dict(combined=(2.4, .4, 1.8, .2))),
+    "braking-slip": inputs(event=BRAKE),
+    "lock": inputs(event=BRAKE | dict(rotation=(0, 46, 0, 46))),
+    "tire-limit": inputs(event=dict(brake=205, slip=(.8, 0, 0, 0))),
+    "handbrake": inputs(event=dict(handbrake=245)), "both-pedal-walls": inputs(event=dict(throttle=255, brake=255)),
+    "shift": inputs(event=SHIFT), "launch": inputs(SLOW, SLIP | dict(throttle=255)),
+    "wheelspin": inputs(event=SLIP | dict(throttle=255)),
+    "limiter": inputs(event=dict(rpm=7990, throttle=255)),
+    "wall": inputs(onset=dict(acceleration=(35, 0, -55)), after=dict(speed=16, velocity=(0, 0, 16))),
+    "smashable": inputs(onset=dict(impact=(15, 2), acceleration=(8, 0, 0))),
+    "landing": inputs(SLOW, onset=dict(acceleration=(0, 42, 0)), after=dict(suspension=(1,) * 4)),
+    "suspension-hit": inputs(SLOW, onset=dict(acceleration=(0, 42, 0)), after=dict(suspension=(1, .42, 1, .42))),
+    "travel-hit": inputs(SLOW | dict(suspension=(0,) * 4, travel=(.2,) * 4),
+                         onset=dict(acceleration=(0, 42, 0)), after=dict(travel=(.1,) * 4)),
+    "impact-and-shift": inputs(event=SHIFT, onset=dict(impact=(15, 2))),
+    "water-and-impact": inputs(event=PUDDLE | ROUGH | BRAKE, onset=dict(impact=(15, 2))),
+    "fwd-front-slip": inputs(dict(drive=0), dict(throttle=255, combined=(2.5, 2.5, 0, 0))),
+    "fwd-rear-slip": inputs(dict(drive=0), SLIP | dict(throttle=255)),
+    "awd-front-slip": inputs(dict(drive=2), dict(throttle=255, combined=(2.5, 2.5, 0, 0))),
+    "menu-resume": inputs(event=dict(race=0)), "zero-menu-resume": inputs(), "timeout-resume": inputs(),
+    "packet-order": inputs(),
+}
+# Pair one stimulus from each of ten independent input groups. Their
+# datagram fields are disjoint, so combining them preserves both requests.
+OVERLAPS = {
+    "water": inputs(event=PUDDLE), "curb": inputs(event=STRIP), "rough": inputs(event=ROUGH),
+    "slip": inputs(event=SLIP), "lock": inputs(event=BRAKE | dict(rotation=(0, 46, 0, 46))),
+    "shift": inputs(event=dict(gear=4)), "limiter": inputs(event=dict(rpm=7990, throttle=255)),
+    "smash": inputs(onset=dict(impact=(15, 2))), "suspension": inputs(onset=dict(acceleration=(0, 42, 0)),
+                                                                      after=dict(suspension=(1, .42, 1, .42))),
+    "electric": inputs(dict(cylinders=0)),
+}
+for left, right in itertools.combinations(OVERLAPS, 2):
+    CASES[left + "+" + right] = tuple(a | b for a, b in zip(OVERLAPS[left], OVERLAPS[right]))
+# Events may start before another one has released. Each entry is a
+# half-open interval on the output clock, applied over the cruise input.
+SEQUENCES = {
+    "rough-into-curb": [(85, 135, ROUGH), (115, 147, STRIP)],
+    "curb-into-rough": [(85, 135, STRIP), (120, 166, ROUGH)],
+    "left-into-right-curb": [(85, 120, STRIP), (120, 141, dict(strip=(0, 1, 0, 1)))],
+    "inferred-curb": [(81, 140, dict(surface=(.24, 0, .24, 0)))],
+    "curb-suspension-motion": [(100, 170, STRIP)] + [
+        (i, i + 1, dict(suspension=(.4 + .12 * math.sin(i * .22), .42, .4 + .06 * math.sin(i * .44), .4)))
+        for i in range(100, 185)],
+    "rough-suspension-motion": [(85, 100, ROUGH),
+                                (100, 130, dict(surface=(1.1, .4, .6, .3), suspension=(.9, .65, .7, .5))),
+                                (130, 150, dict(surface=(.78, .5, 0, 0), suspension=(.6, .7, .8, .75)))],
+    "brief-puddle-into-rough": [(100, 104, PUDDLE), (104, 162, ROUGH)],
+    "rough-into-brief-puddle": [(80, 132, ROUGH), (132, 136, PUDDLE)],
+    "brief-puddle-into-slip": [(100, 104, PUDDLE), (104, 142, SLIP)],
+    "repeated-impact": [(84, 85, dict(impact=(15, 2))), (145, 170, SLIP), (178, 179, dict(impact=(15, 2)))],
+    "sustained-impact": [(85, 195, dict(impact=(15, 2)))],
+    "impact-during-rough": [(75, 195, ROUGH), (85, 86, dict(impact=(15, 2)))],
+    "partial-lock": [(80, 100, BRAKE | dict(rotation=(.45, 46, .7, 46))),
+                     (100, 120, BRAKE | dict(rotation=(.3, 46, .2, 46))),
+                     (120, 140, BRAKE | dict(rotation=(4.5, 46, .2, 46)))],
+    "coasting-shift": [(0, 234, dict(throttle=0)), (128, 234, dict(gear=4))],
+    "start-in-slip": [(0, 234, SLIP)],
+    "spin-before-shift": [(112, 128, SLIP | dict(throttle=255)), (128, 234, dict(gear=4))],
+    "lock-during-shift": [(112, 234, dict(gear=4)), (128, 145, BRAKE | dict(rotation=(0, 46, 0, 46)))],
+    "spin-before-limiter": [(128, 145, SLIP | dict(throttle=255)), (145, 180, dict(rpm=7990, throttle=255))],
+    "limiter-before-spin": [(128, 145, dict(rpm=7990, throttle=255)), (145, 180, SLIP | dict(throttle=255))],
+    "menu-during-shift": [(112, 234, dict(gear=4)), (121, 142, dict(race=0, throttle=0))],
+    "menu-after-spin": [(96, 125, SLIP | dict(throttle=255)), (125, 155, dict(race=0, throttle=0))],
+    "spin-rearm": [(112, 114, SLIP), (120, 131, SLIP), (133, 145, SLIP)],
+    "spin-rearm-during-brake-shift": [(96, 128, SLIP), (128, 234, dict(gear=4)),
+                                      (128, 135, dict(brake=150, throttle=0)),
+                                      (135, 142, SLIP | dict(throttle=240, rpm=7990)),
+                                      (142, 160, dict(throttle=240, rpm=7990))],
+    "lock-before-brake-shift": [(112, 156, BRAKE | dict(rotation=(0, 46, 0, 46))),
+                                (128, 234, dict(gear=4, throttle=0))],
+    "limiter-before-brake-shift": [(112, 128, dict(throttle=255, rpm=7990)),
+                                   (128, 234, dict(gear=4, throttle=0, brake=120)),
+                                   (145, 172, dict(rpm=7990, throttle=60))],
+    "spin-to-launch": [(112, 145, SLOW | SLIP), (128, 145, dict(throttle=255))],
+    "light-brake-before-relock": [(102, 150, BRAKE), (129, 131, dict(brake=20))],
+    "spin-onset-before-shift": [(110, 165, SLIP), (112, 234, dict(gear=4))],
+    "rapid-gear-changes": [(113, 127, dict(gear=4)), (127, 134, dict(gear=5)),
+                           (134, 154, dict(gear=2)), (154, 234, dict(gear=3))],
+}
+CASES.update({name: inputs() for name in SEQUENCES})
+# Three Data Out packets arrive 3, 2 and 1 ms before a motor tick. Each
+# tuple changes one of the packets while leaving the others in the base state.
+MULTI_RECEIPTS = {
+    "lock-between-ticks": (BRAKE, ({}, dict(brake=0), {})),
+    "spin-between-ticks": (SLIP, ({}, dict(combined=(0,) * 4), {})),
+    "shift-between-ticks": (BRAKE | SLIP, (dict(gear=4), dict(gear=5, brake=0), dict(gear=4))),
+}
+CASES.update({name: inputs(event=base) for name, (base, _) in MULTI_RECEIPTS.items()})
+
+TICKS = 234
+
+
+def datagram(name, tick, *, update=None, offset_ms=0):
+    start, event, onset, after = CASES[name]
+    if name == "timeout-resume" and 128 <= tick < 212:
+        return None
+    values = CRUISE | start
+    if tick >= 128:
+        values.update(after)
+    if 128 <= tick < 154:
+        values.update(event)
+    if tick == 128:
+        values.update(onset)
+    for begin, end, fields in SEQUENCES.get(name, ()):
+        if begin <= tick < end:
+            values.update(fields)
+    packet = bytearray(324)
+    stamp = 1000 + tick * 8 + offset_ms
+    if update:
+        values.update(update)
+    if name == "zero-menu-resume" and 128 <= tick < 154:
+        values = {}
+    if name == "packet-order":
+        # Exercise wrap, duplicate, backwards, zero, a short packet and NaN.
+        stamp = (0xfffffc00 + tick * 8) & 0xffffffff
+        if tick == 132:
+            stamp -= 8
+        if tick == 133:
+            stamp -= 24
+        if tick == 134:
+            stamp = 0
+        if tick == 135:
+            return bytes(319)
+        if tick == 136:
+            values["rpm"] = float("nan")
+    struct.pack_into("<I", packet, 4, stamp)
+    for field, value in values.items():
+        offset, fmt = FIELDS[field]
+        struct.pack_into("<" + fmt, packet, offset, *(value if isinstance(value, tuple) else (value,)))
+    return bytes(packet)
+
+
+def text_at(ref, offset):
+    addr = ref.obj + offset
+    ptr, length, capacity = struct.unpack("<Q8xQQ", ref.read(addr, 32))
+    if length > 128:
+        raise ValueError(f"invalid engine label length at {offset:x}")
+    return ref.read(addr if capacity < 16 else ptr, length).decode()
+
+
+def encoded(data):
+    return base64.b64encode(data).decode()
+
+
+def observe(ref, name):
+    tag = ref.blob(ref.string("test"))
+    # Grip candidate, rendered grip, reported LT/RT decision, active LT/RT loop.
+    # The reported pedal decision can differ from the waveform actually playing.
+    offsets = (0xd58 + 0x148, 0xd58 + 0x700, 0x16c8, 0x1708, 0xa98 + 40, 0xb30 + 40)
+    labels = [set() for _ in offsets]
+    decisions = set()
+    # These are intermediate pedal decisions. Some never select a separate
+    # Mode 3 waveform. Keep them separate from the rendered grip label.
+    for rva, decision in ((0x21135b, "brake_tire_limit"), (0x2115bb, "static_brake_wall"),
+                          (0x2117db, "handbrake_bonus"), (0x211a35, "handbrake_bonus"),
+                          (0x211b94, "idle_buzz")):
+        ref.vm.hook_add(UC_HOOK_CODE, lambda vm, pc, size, label: decisions.add(label),
+                        decision, ref.base + rva, ref.base + rva)
+    def receive(packet, now):
+        frame = ref.parse(packet)
+        accepted = bool(frame and ref.call(0x1fc560, ref.obj, frame, now, tag) & 255)
+        return dict(packet=encoded(packet), accepted=accepted)
+
+    ticks = []
+    for i in range(TICKS):
+        now = 1_000_000_000 + i * 8_000_000
+        tick = {"time": now}
+        if name in MULTI_RECEIPTS:
+            _, burst = MULTI_RECEIPTS[name]
+            packets = []
+            for offset, fields in zip((-3, -2, -1), burst):
+                packet = datagram(name, i, update=fields if 137 <= i < 148 else {}, offset_ms=offset)
+                arrival = now + offset * 1_000_000
+                packets.append(dict(time=arrival, **receive(packet, arrival)))
+            tick["packets"] = packets
+        else:
+            packet = datagram(name, i)
+            if packet is not None:
+                tick.update(receive(packet, now))
+        reports, _ = ref.reports(now)
+        # Keep every report, including disable/setup and an intentionally empty tick.
+        tick["reports"] = [encoded(r) for r in reports]
+        for values, offset in zip(labels, offsets):
+            label = text_at(ref, offset)
+            if label:
+                values.add(label)
+        ticks.append(tick)
+    return dict(name=name, ticks=ticks, labels=[sorted(s) for s in labels], decisions=sorted(decisions))
+
+
+def check_sender(case, rotary):
+    """Round-trip the reference actions through the Linux transport on a fake pad."""
+    from flydigi import gpa6, xhaptics_racing
+    from flydigi.mock.apex6 import FakeApex6
+
+    class Capture(FakeApex6):
+        def send(self, report, **kwargs):
+            if report[3] in (0x53, 0x57):
+                sent.append(bytes(report))
+            return super().send(report, **kwargs)
+
+    sent = []
+    pad = Capture(features=0x77 if rotary else 0xf7, layout=gpa6.ReportLayout(3, 32))
+    session = xhaptics_racing.RacingSession(pad, experimental=True, expected_uid=pad.uid)
+    try:
+        for i, tick in enumerate(case["ticks"]):
+            expected = [base64.b64decode(r) for r in tick["reports"]]
+            sent.clear()
+            if expected and expected[0][3] == 0x53:
+                first = expected[0][5:8]
+                if first == bytes((1, 2, 3)):
+                    session.deliver(xhaptics_racing.REALTIME)
+                elif first == bytes((1, 2, 0)):
+                    session.deliver(xhaptics_racing.NATIVE_WATER)
+                else:
+                    raise ValueError(f"unknown reference mode {first.hex()}")
+            for r in expected:
+                if r[3] == 0x57:
+                    session.deliver(r[5:30])
+            if not expected:
+                session.deliver(xhaptics_racing.QUIET)
+            if sent != expected:
+                raise ValueError(f"{case['name']} tick {i}: mock HID {sent!r}, Windows {expected!r}")
+    finally:
+        session.stop()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("engine", type=Path)
+    parser.add_argument("archive", type=Path, help="published Horizon 4, 5 or 6 revision 2026082001 ZIP")
+    parser.add_argument("--rotary-grips", action="store_true", help="trace the trigger-only controller capability")
+    parser.add_argument("--case", dest="cases", action="append", choices=CASES, help="limit the trace (repeatable)")
+    args = parser.parse_args()
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    digest = hashlib.sha256(args.archive.read_bytes()).hexdigest()
+    with zipfile.ZipFile(args.archive) as z, tempfile.TemporaryDirectory() as tmp:
+        game = json.loads(z.read("manifest.json"))["gameId"]
+        if ARCHIVES.get(game) != digest:
+            parser.error("expected a pinned revision 2026082001 archive")
+        data = {"game": game, "rotary": args.rotary_grips, "profiles": []}
+        for preset in ("balanced", "enhanced"):
+            cfg = json.loads(z.read(f"profiles/{preset}.json"))["algorithm"]["config"]
+            cases = []
+            for name in args.cases or CASES:
+                ref = Racing(args.engine)
+                ref.configure(cfg, game, linear_grips=not args.rotary_grips)
+                case = observe(ref, name)
+                check_sender(case, args.rotary_grips)
+                cases.append(case)
+            data["profiles"].append(dict(name=preset, settings=cfg["settings"], cases=cases))
+        data["samples"] = encoded(ref.samples())
+        path = Path(tmp) / "trace.json"
+        path.write_text(json.dumps(data))
+        return subprocess.run(["go", "test", "./cmd/xhaptics-render", "-count=1", "-run", "^TestHorizonEffectTrace$", "-v"],
+                              cwd=Path(__file__).resolve().parents[1] / "xhaptics",
+                              env=dict(os.environ, FORZA_EFFECT_TRACE=str(path))).returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

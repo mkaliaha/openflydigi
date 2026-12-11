@@ -592,6 +592,37 @@ class RacingPlaybackTests(unittest.TestCase):
             self.assertEqual((self.pad.trigger_runtime, self.pad.runtime), original)
         self.assertEqual(self.pad.frame_count, 3)
 
+    def test_waiting_and_rearming_owned_controller(self):
+        session = self.session
+        session.deliver(xhaptics_racing.WAITING)
+        self.assertFalse(session.driving)
+        self.assertFalse(self.pad.history)
+        session.deliver(xhaptics_racing.REALTIME)
+        session.deliver(bytes([0x80]) + bytes([128]) * 24)
+        reports = list(self.pad.history)
+        session.deliver(xhaptics_racing.WAITING)
+        self.assertFalse(session.driving)
+        self.assertTrue(session.active)
+        self.assertEqual(list(self.pad.history), reports)
+        session.deliver(xhaptics_racing.NATIVE_WATER)
+        self.assertTrue(session.driving)
+        self.assertEqual(self.pad.runtime[16], (1, b"\x40"))
+        session.deliver(xhaptics_racing.REALTIME)
+        self.assertEqual(self.pad.runtime[16], (2, b"\x40\x00"))
+        session.stop()
+
+    def test_native_water_restores_individual_rotary_grip_gains(self):
+        pad = FakeApex6(features=0x77)
+        original = pad.runtime.copy()
+        session = xhaptics_racing.RacingSession(pad, experimental=True, expected_uid=pad.uid)
+        session.deliver(xhaptics_racing.REALTIME)
+        session.deliver(xhaptics_racing.NATIVE_WATER)
+        self.assertEqual(pad.runtime[16], (1, b"\x40"))
+        self.assertEqual(pad.runtime[17], (1, b"\x40"))
+        session.deliver(xhaptics_racing.REALTIME)
+        session.stop()
+        self.assertEqual(pad.runtime, original)
+
     def test_reject_bad_control_and_wrong_device(self):
         for record in (b"", bytes(8), bytes([0x9f]) + bytes(24), bytes([0x98]) + bytes(24)):
             with self.assertRaises(ValueError):
@@ -613,6 +644,24 @@ class RacingPlaybackTests(unittest.TestCase):
                 xhaptics_racing.play(self.pad, self.pad.uid, command, experimental=True)
         self.assertEqual((self.pad.trigger_runtime, self.pad.runtime), original)
         self.assertIsNone(self.pad._grip_session)
+
+    def test_sender_acknowledges_after_writing_a_whole_tick(self):
+        # The child will send its second tick only after both records from
+        # the first have reached the simulated controller.
+        code = """
+import os
+mode = bytes([2]) + bytes(24)
+wave = bytes([0x84]) + bytes([130,128,128]) * 8
+os.write(1, mode + wave)
+assert os.read(0, 1) == b'\\x01'
+assert os.read(0, 1) == b'\\x01'
+os.write(1, wave)
+assert os.read(0, 1) == b'\\x01'
+"""
+        command = [sys.executable, "-c", code]
+        self.assertEqual(xhaptics_racing.play(self.pad, self.pad.uid, command,
+                                             experimental=True, synchronize=True), 0)
+        self.assertEqual(self.pad.frame_count, 2)
 
     def test_truncated_record_does_not_arm(self):
         command = [sys.executable, "-c", "import os; os.write(1, b'x')"]

@@ -10,7 +10,7 @@ import subprocess
 import sys
 
 from .auto_apex5 import candidate_names
-from . import ds5_session, games, xhaptics_games, xhaptics_profiles as profiles
+from . import ds5_session, games, xhaptics_games, xhaptics_presets, xhaptics_profiles as profiles
 
 ROOT = Path(__file__).resolve().parents[1]
 RENDERER = ROOT / "bin/xhaptics-render"
@@ -104,6 +104,13 @@ def streams(process=None):
     return rows
 
 
+def _racing_ready(path):
+    try:
+        return path.is_file() and path.with_name("samples.bin").stat().st_size == xhaptics_presets.RACING_SAMPLE_SIZE
+    except FileNotFoundError:
+        return False
+
+
 def titles():
     inventory = profiles.inventory()
     custom = [dict(key=g["name"], label=g["name"] + " (custom)", process=g["process"] or "")
@@ -114,8 +121,7 @@ def titles():
         racing = isinstance(game, xhaptics_games.RacingPackage) and game.gid in xhaptics_games.HORIZON_GAMES
         catalog.append(dict(key=game.gid, label=game.name if audio or racing else game.name + " (audio only)",
                             process=game.process, audioPackage=audio, telemetry=not audio, racing=racing,
-                            racingReady=racing and game.racing_path.is_file()
-                            and game.racing_path.with_name("samples.bin").is_file()))
+                            racingReady=racing and _racing_ready(game.racing_path)))
     return custom + sorted(catalog, key=lambda g: g["label"].casefold()), inventory["saved"]
 
 

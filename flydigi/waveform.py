@@ -151,6 +151,7 @@ class GripSession:
                 raise identity.WrongDevice("selected Apex 6 UUID changed; refusing replacement pad")
             self.versions = self.protocol.versions()
             self.slot = self.protocol.slot()
+            self._restore_grip_modes = self.info["haptic_grip"]
             self._prepare_output()
             # A partial setup can change the pad even if a later write fails.
             self.dirty = True
@@ -299,7 +300,7 @@ class GripSession:
                 self.protocol.grip_stream(False, linear_grips=self.info["haptic_grip"])
                 # Native restoration runs only after successful stop writes,
                 # always rereads RAM and stops replay at the first write error.
-                self.protocol.restore_motors(linear_grips=self.info["haptic_grip"])
+                self.protocol.restore_motors(linear_grips=self._restore_grip_modes)
         finally:
             self.dirty = False
             claim, self._claim = self._claim, None

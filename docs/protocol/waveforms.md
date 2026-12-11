@@ -176,7 +176,11 @@ each trigger block's peak absolute distance from 128. Peaks of 0 or 1
 are inactive. Two inactive blocks disable the column. Identical active
 blocks select both triggers. Otherwise the stronger block wins, with RT
 winning equal peaks. Selection runs again for each packet, even when both
-pedal positions stay fixed.
+pedal positions stay fixed. In 5.0.2.12 the racing builder also fills the
+left and right grip bytes on a controller whose linear-grip enable bits
+are clear. Software setup and the transition to native rumble during
+sustained water have distinct ordered `0x53` sequences.
+[Horizon motor tick and mode changes](../research/xhaptics.md#horizon-telemetry-effect-trace)
 
 **Selector limitation on Pro firmware 9.0.8.6.** With the trigger column
 enabled, the firmware routes its samples to both trigger paths. The two

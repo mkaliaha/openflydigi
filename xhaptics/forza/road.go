@@ -5,7 +5,6 @@ package forza
 
 import (
 	"math"
-	"time"
 )
 
 // Each side follows the stronger wheel. A surface event freezes its own
@@ -14,8 +13,6 @@ type road struct {
 	light, heavy, gain float32
 	kind               bodyKind
 	remaining          int
-	input              bool
-	last               time.Duration
 	speed              float64
 	level, suspension  [2]float64
 	phase, mod         float64
@@ -30,45 +27,48 @@ func (r *road) snapshot(m Frame) {
 	}
 }
 
-func (r *road) update(m, previous Frame, now time.Duration, ticks int) bool {
-	dt := (now - r.last).Seconds()
-	r.last = now
+func (r *road) update(m, previous Frame, ticks int, minimumSpeed float32, history *contactHistory, dt float64) bool {
 	surface := func(i int) float32 {
 		a, b := m.Surface[i], m.Surface[i+2]
 		return max(a, -a, b, -b)
 	}
 	peak := max(surface(0), surface(1))
-	if peak < r.light || m.SpeedKMH < 2 {
-		r.input = false
+	if peak <= r.light || m.SpeedKMH < minimumSpeed {
+		history.active = false
 		return false
 	}
 	r.kind = lightRoad
-	if peak >= r.heavy {
+	if peak > r.heavy {
 		r.kind = heavyRoad
 	}
 	r.snapshot(m)
 	r.remaining = ticks
-	span := max(.75, r.heavy-r.light+.35, r.heavy-r.light+3*max(float32(.05), r.heavy-r.light))
+	light := max(float32(0), r.light)
+	width := max(light, r.heavy) - light
+	span := max(.75, width+.35, width+3*max(float32(.05), width))
 	current, prev, limit := m.Suspension, previous.Suspension, float32(.16)
-	if current == [4]float32{} {
+	if !hasTravel(current) {
 		current, prev, limit = m.Travel, previous.Travel, .025
 	}
 	for side := range 2 {
-		base := float32(math.Pow(float64(min(1, max(0, (surface(side)-r.light)/span))), .75))
-		if !r.input || dt <= 0 || dt > .2 {
+		base := float32(math.Pow(float64(min(1, max(0, (surface(side)-light)/span))), .75))
+		if !history.active || dt <= 0 || dt > .2 {
 			r.level[side] = float64(base)
 			continue
 		}
 		x, y := current[side]-prev[side], current[side+2]-prev[side+2]
 		delta := min(1, max(x, -x, y, -y)/limit)
+		if hasTravel(m.Suspension) != hasTravel(previous.Suspension) {
+			delta = 0
+		}
 		target := float64(max(base, .55*base+.85*delta*(.78+.22*min(1, m.SpeedKMH/80))))
 		tau := .07
-		if target > r.level[side] {
+		if target > history.level[side] {
 			tau = .035
 		}
-		r.level[side] += (target - r.level[side]) * (1 - math.Exp(-dt/tau))
+		r.level[side] = history.level[side] + (target-history.level[side])*(1-math.Exp(-dt/tau))
 	}
-	r.input = true
+	history.active, history.level = true, r.level
 	return true
 }
 

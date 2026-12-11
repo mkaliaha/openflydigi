@@ -49,11 +49,10 @@ func Output(lt, rt, left, right Block, grips bool) (payload [25]byte) {
 	if grips {
 		payload[0] |= 0x18
 	}
+	// The enables gate the actuators. The packet builder still copies
+	// both scaled grip columns, including on a trigger-only controller.
 	for i, v := range trigger {
-		payload[1+3*i], payload[2+3*i], payload[3+3*i] = v, 128, 128
-		if grips {
-			payload[2+3*i], payload[3+3*i] = grip(left[i]), grip(right[i])
-		}
+		payload[1+3*i], payload[2+3*i], payload[3+3*i] = v, grip(left[i]), grip(right[i])
 	}
 	return
 }

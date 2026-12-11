@@ -939,14 +939,16 @@ is optional.
 ```sh
 tools/check-xhaptics-forza "$engine" "$fh6_zip"
 tools/check-xhaptics-forza "$engine" "$fh6_zip" --trace work/fh6.bin
+tools/check-xhaptics-forza "$engine" "$fh6_zip" --trace work/fh6.bin --include-menu
 ```
 
 The test calls the profile compiler at RVA `19ffe0`, supplies its result
 in place of the Windows TLS lookup and runs the parser (`1f3330`), feed
 (`1fc560`) and tick (`1fa2b0`) routines offline. It assumes linear grips.
 The trace comparison starts the 8 ms clock on the first active datagram,
-preserves receive timing and stops at the first menu packet, 100 seconds
-or 16,000 input frames. It compares both pre-routing trigger blocks,
+preserves receive timing and normally stops at the first menu packet.
+Both replay modes process up to 100 seconds or 16,000 frames. The checker
+compares both pre-routing trigger blocks,
 the control byte and all 24 interleaved samples. It also checks whether
 each tick produces a waveform report.
 
@@ -963,6 +965,11 @@ drive peaked below the Balanced redline threshold.
 | Balanced | 7,804 | 7,804 | 0 | 674 | 6,772 | 358 |
 | Enhanced | 7,804 | 7,786 | 18 | 1,142 | 0 | 6,644 |
 
+With `--include-menu`, the checker also replayed the 1,333 menu datagrams
+following the drive. All 9,127 ticks per preset matched. Balanced sent
+7,825 waveforms and had 1,302 quiet ticks. Enhanced sent 7,833 and had
+1,294 quiet ticks.
+
 Both synthesized trigger blocks matched for every report. Neither preset
 selected both on this drive. Enhanced had a silent RT block throughout.
 Pro firmware 9.0.8.6 routes that single column to both trigger paths
@@ -975,9 +982,10 @@ ABS, wheel lock and changing road texture. During a shift, the engine
 updates its amplitude while the carrier phase pauses. Switching between
 engine and road or braking effects can blend over 32 samples.
 
-The five source waveforms total 704 bytes. The downloader verifies the
-installer, skips the padding between shift waveforms and verifies the
-sample digest. The renderer reads the same data locally. Only the offline
+The six source waveforms total 800 bytes, including the 96-byte impact
+waveform at RVA `316810`. The downloader verifies the installer, skips
+padding between the waveform tables and verifies the assembled bank against
+SHA-256 `df730648900f531a0773b82962be1e89b7e0f63093a20d15841a841cd56988fa`. The renderer reads the same data locally. Only the offline
 reference checker runs Windows instructions.
 
 The [UDP command](../development/xhaptics.md#preview-and-test-horizon-playback)
@@ -985,9 +993,8 @@ delivered 151 packets per preset to a mock Pro in a local test with a menu
 pause, resume and telemetry timeout. Both runs restored the original motor
 modes with zero dropped packets. A separate CLI smoke test opened both
 installed presets for each of Horizon 4, 5 and 6. All six sessions delivered
-31 reports to a mock Pro without drops. The comparison covers one real drive
-and synthetic cases. It does not establish parity for electric vehicles,
-puddles, collisions or landing effects.
+31 reports to a mock Pro without drops. The [effect trace](#horizon-telemetry-effect-trace)
+extends the comparison to electric vehicles, water, collisions and landings.
 
 On December 11, 2026, the Fedora CLI ran FH6 Balanced for 60 seconds on an
 Apex 6 Pro with firmware 9.0.8.6. It wrote 7,490 waveform reports to the
@@ -1007,6 +1014,64 @@ each trigger fully pressed with the other released, both fully pressed, and
 both released. The active profile and global settings matched after exit.
 The tester tentatively described Enhanced as softer overall and found the
 two drives hard to compare.
+
+### Horizon telemetry effect trace
+
+The [effect checker](../../tools/trace-xhaptics-forza) exercises the released
+Balanced and Enhanced presets with the linear and rotary grip capabilities.
+It runs the pinned Windows engine locally. Both implementations receive the
+same datagrams at the same times. The comparison checks packet acceptance,
+mode commands, whether a waveform is sent, its enable mask and all 24
+samples. A fake controller verifies the Python sender's HID report bytes,
+order and checksums. The checker generates the reference data in a temporary
+directory.
+
+```sh
+tools/trace-xhaptics-forza "$engine" "$fh4_zip"
+tools/trace-xhaptics-forza "$engine" "$fh5_zip" --rotary-grips
+tools/trace-xhaptics-forza "$engine" "$fh6_zip" --case curb --case 'slip+limiter'
+```
+
+The matrix covers Horizon 4 (`444`), 5 (`268`) and 6 (`3230`), archive
+revision `2026082001`. Each combination of game, preset and grip capability
+matched all 120 cases of 234 motor ticks, for 336,960 matching ticks.
+The cases include electric and combustion vehicles, water, collision and
+suspension events, simultaneous effects and interruptions, several receipts
+per motor tick, menus, telemetry expiry and restart. The
+[recorded FH6 drive](#horizon-data-out-replay) exercises a separate input.
+
+#### Racing engine routines
+
+RVAs refer to the 5.0.2.12 executable with SHA-256
+`f98397ae3fdef32925335c64b5d6b446b9e67c498502f8b3233a4a77498ffb26`.
+
+| Stage | Windows routines | Native implementation |
+|---|---|---|
+| Telemetry | `1f3330` decodes the dash layout. `1fc560` orders packets and supplies receipt-time data to the selectors. | [Decoder and stream](../../xhaptics/forza/telemetry.go) |
+| Pedals | `210ac0` selects pedal effects, `1fbca0` renders RPM, `212640` computes wheel-lock strength and `2164b0` advances the sampled loops. | [Pedals](../../xhaptics/forza/pedals.go), [wheel lock](../../xhaptics/forza/lock.go), [sample playback](../../xhaptics/forza/samples.go) |
+| Grip candidates | `202d20` evaluates collisions (`1ff620`), suspension (`200020`), wheel contacts (`200640`) and their holds (`1fed90`). | [Grip selector](../../xhaptics/forza/grips.go), [impact](../../xhaptics/forza/impact.go), [wheel contacts](../../xhaptics/forza/surface_effects.go) |
+| Grip playback | `205e30` updates effect slots, `20eff0` selects the slot to render, `205700` advances the engine bed and `209490` synthesizes body effects. | [Engine bed](../../xhaptics/forza/bed.go), [road texture](../../xhaptics/forza/road.go) |
+| Motor tick | `1fa2b0` advances the adapter. `1f7ed0` selects one trigger column, `1f7150` scales the grips and `1fd0c0` builds the waveform report. | [Mixer](../../xhaptics/forza/mixer.go), [packet builder](../../xhaptics/forza/output.go), [HID sender](../../flydigi/xhaptics_racing.py) |
+
+The adapter advances eight 1 kHz samples per 8 ms motor tick. Wheelspin can
+continue releasing after the selector requests the limiter. A shift can
+suspend the wheel-lock phase and envelope until the next lock request.
+Identical active trigger blocks select both sides. Otherwise the stronger
+block wins, with RT winning ties. Generator activity can request a neutral
+report even when neither trigger exceeds one count above or below 128.
+
+| Tick condition | Controller traffic |
+|---|---|
+| First software output | Set target `02` to mode `03 06 40`. With linear grips also set target `12` to mode `02 40 00`. Send the `57` waveform in the same tick. |
+| Nonzero depth on any wheel persists for 80 ms | Set target `02` to mode `00`, disable linear-grip streaming if present, then set target `12` to native mode `01 40`. Pedal clocks continue under water. |
+| All four depths stay zero for 250 ms | Reset grip playback and return an empty tick. Software setup can resume on the following tick. |
+| More than 500 ms since the last accepted datagram | Clear playback and setup state, preserving the last game timestamp for ordering. Expiry itself sends zero controller reports. |
+
+The Windows output worker (`1ede90`) waits for each HID write before its next
+motor decision. UDP receipt continues during the write. A delay of more than
+two motor periods resets the schedule. On exit, the Windows racing worker
+(`1f0ac0`) closes the transport. OpenFlydigi also restores the controller's
+saved motor settings.
 
 ### FH6 desktop Manual and Auto on the Apex 6 Pro
 

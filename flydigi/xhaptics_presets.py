@@ -21,16 +21,18 @@ MANIFEST = slice(27_331_699, 27_363_523)
 DSP_START = 32_668_600
 DEFAULT_END = 32_706_042
 
-# The solid stream also contains five unsigned 1 kHz racing waveforms.
+# The solid stream also contains the racing trigger samples and the grip impact waveform.
 # Skip the eight padding bytes between the short and long shift samples.
+IMPACT_START = 30_827_083
 RACING_START = 30_830_043
-RACING_SHA256 = "e655ff90ff3915dfdbad7259a1640589c084607785a0575c1d1b1d66935dc6c0"
+RACING_SAMPLE_SIZE = 800
+RACING_SHA256 = "df730648900f531a0773b82962be1e89b7e0f63093a20d15841a841cd56988fa"
 
 
 def _racing_samples(data):
     start = RACING_START
-    samples = data[start:start+88] + data[start+96:start+712]
-    if len(samples) != 704 or hashlib.sha256(samples).hexdigest() != RACING_SHA256:
+    samples = data[start:start+88] + data[start+96:start+712] + data[IMPACT_START:IMPACT_START+96]
+    if len(samples) != RACING_SAMPLE_SIZE or hashlib.sha256(samples).hexdigest() != RACING_SHA256:
         raise ValueError("racing sample SHA-256 mismatch")
     return samples
 

@@ -38,15 +38,15 @@ class PresetTests(unittest.TestCase):
         if bad_digest:
             entries[-1]["sha256"] = "0" * 64
         manifest = json.dumps({"files": entries}).encode()
-        self.samples = bytes(i % 256 for i in range(704))
-        bank = self.samples[:88] + b"padding!" + self.samples[88:]
+        self.samples = bytes(i % 256 for i in range(800))
+        bank = self.samples[704:] + self.samples[:88] + b"padding!" + self.samples[88:704]
         stream = bank + manifest + payload
         digest = "0"*64 if bad_samples else hashlib.sha256(self.samples).hexdigest()
         installer = b"stubzlb\x1a\x1c" + lzma.compress(
             stream, format=lzma.FORMAT_RAW, filters=[dict(id=lzma.FILTER_LZMA2, dict_size=1 << 20)]
         )
         layout = patch.multiple(presets, SIZE=len(installer), SHA256=hashlib.sha256(installer).hexdigest(),
-                                RACING_START=0, RACING_SHA256=digest, DEFAULT_END=len(stream),
+                                IMPACT_START=0, RACING_START=96, RACING_SHA256=digest, DEFAULT_END=len(stream),
                                 MANIFEST=slice(len(bank), len(bank)+len(manifest)),
                                 DSP_START=len(bank)+len(manifest))
         layout.start()

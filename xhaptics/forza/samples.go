@@ -19,15 +19,16 @@ type Samples struct {
 	Redline     [96]byte
 	ABS         [144]byte
 	Wheelspin   [200]byte
+	Impact      [96]byte
 }
 
 func ReadSamples(r io.Reader) (*Samples, error) {
-	const digest = "e655ff90ff3915dfdbad7259a1640589c084607785a0575c1d1b1d66935dc6c0"
-	raw, err := io.ReadAll(io.LimitReader(r, 705))
+	const digest = "df730648900f531a0773b82962be1e89b7e0f63093a20d15841a841cd56988fa"
+	raw, err := io.ReadAll(io.LimitReader(r, 801))
 	if err != nil {
 		return nil, err
 	}
-	if len(raw) != 704 || fmt.Sprintf("%x", sha256.Sum256(raw)) != digest {
+	if len(raw) != 800 || fmt.Sprintf("%x", sha256.Sum256(raw)) != digest {
 		return nil, fmt.Errorf("invalid racing samples: refresh tools/fetch-configs --xhaptics")
 	}
 	return &Samples{
@@ -36,10 +37,11 @@ func ReadSamples(r io.Reader) (*Samples, error) {
 		Redline:     [96]byte(raw[264:]),
 		ABS:         [144]byte(raw[360:]),
 		Wheelspin:   [200]byte(raw[504:]),
+		Impact:      [96]byte(raw[704:]),
 	}, nil
 }
 
-// GearShift builds the linear-grip racing engine's delayed trigger effect.
+// GearShift builds the racing engine's delayed trigger effect.
 // The native builder scales before decimation, rounds the pair averages,
 // and finally normalizes peaks that would exceed the symmetric range.
 func (s *Samples) GearShift(gain, durationMS float64) ([]byte, error) {
@@ -66,14 +68,13 @@ func (s *Samples) GearShift(gain, durationMS float64) ([]byte, error) {
 	return out, nil
 }
 
-// Loop plays one of the repeating trigger effects on the linear-grip model.
+// Loop plays a repeating trigger effect on either grip motor family.
 // Wheelspin starts after a delay and ramps gain at the 1 kHz sample rate.
 type Loop struct {
-	releasing          bool
-	samples            []byte
-	peak               int
-	index, delay, ramp int
-	level, target      float32
+	samples                       []byte
+	peak                          int
+	index, delay, attack, release int
+	level, target                 float32
 }
 
 func (s *Samples) Loop(effect string, gain float32) (*Loop, error) {
@@ -89,7 +90,7 @@ func (s *Samples) Loop(effect string, gain float32) (*Loop, error) {
 	case "wheelspin", "wheelspin_tarmac", "launch_spin":
 		l.samples = s.Wheelspin[:]
 		l.delay = 25
-		l.ramp = 40
+		l.attack = 40
 		l.level = 0
 	default:
 		return nil, fmt.Errorf("unknown racing loop %q", effect)
@@ -108,9 +109,15 @@ func (l *Loop) Tick() (out Block) {
 			out[i] = 128
 			continue
 		}
-		if l.ramp > 0 {
-			l.level += (l.target - l.level) / float32(l.ramp)
-			l.ramp--
+		switch {
+		case l.target > l.level && l.attack > 0:
+			l.level += (l.target - l.level) / float32(l.attack)
+			l.attack--
+		case l.target < l.level && l.release > 0:
+			l.level += (l.target - l.level) / float32(l.release)
+			l.release--
+		default:
+			l.level = l.target
 		}
 		v := int(l.samples[l.index]) - 128
 		l.index = (l.index + 1) % len(l.samples)

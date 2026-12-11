@@ -31,6 +31,8 @@ type RPM struct {
 	gain                                  float64
 	engine                                curve
 	frequency, amplitude, phase, modPhase float64
+	targetFrequency, modulation           float64
+	quietTicks                            int
 }
 
 func NewRPM(settings map[string]any) (*RPM, error) {
@@ -39,7 +41,7 @@ func NewRPM(settings map[string]any) (*RPM, error) {
 	if !ok || !valid || gain < 0 || !finite(gain) {
 		return nil, fmt.Errorf("invalid racing RPM settings")
 	}
-	r := &RPM{enabled: enabled, gain: gain, frequency: 40}
+	r := &RPM{enabled: enabled, gain: gain, frequency: 40, targetFrequency: 40, modulation: 1}
 	for i := 1; i <= 5; i++ {
 		x, xok := settings[fmt.Sprintf("grip_engine_curve_x%d", i)].(float64)
 		y, yok := settings[fmt.Sprintf("grip_engine_curve_y%d", i)].(float64)
@@ -81,17 +83,25 @@ func (r *RPM) target(m Frame) (float64, float64) {
 }
 
 func (r *RPM) Tick(m Frame, suppress bool) (out Block) {
+	quiet := r.quietTicks > 0 && !suppress
+	if quiet {
+		r.quietTicks--
+	}
 	if !r.enabled {
 		return silence()
 	}
 	amp, mod := r.target(m)
-	if suppress || !m.Race {
+	if m.Race {
+		r.targetFrequency = 40 + 40*m.RPMRatio
+		r.modulation = mod
+	}
+	if suppress || quiet || !m.Race {
 		amp = 0
 	}
-	r.frequency += (40 + 40*m.RPMRatio - r.frequency) * (1 - math.Exp(-8./60))
+	r.frequency += (r.targetFrequency - r.frequency) * (1 - math.Exp(-8./60))
 	r.amplitude += (amp*64/127 - r.amplitude) * (1 - math.Exp(-8./80))
 	a := r.amplitude * 127 / 64
-	depth := min(.22, max(0, (a-10)/70)) * mod
+	depth := min(.22, max(0, (a-10)/70)) * r.modulation
 	const tau = 2 * math.Pi
 	step := tau * r.frequency / 1000
 	slow := tau * (14 + min(16, r.frequency*.18)) / 1000

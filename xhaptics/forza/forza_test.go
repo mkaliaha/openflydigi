@@ -112,7 +112,8 @@ func TestUDP(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer send.Close()
-	for _, d := range [][]byte{{1}, dash(5), dash(3)} {
+	extended := append(dash(6), make([]byte, 700)...)
+	for _, d := range [][]byte{{1}, dash(5), dash(3), append(dash(7), make([]byte, 701)...), extended} {
 		if _, err = send.Write(d); err != nil {
 			t.Fatal(err)
 		}
@@ -122,17 +123,101 @@ func TestUDP(t *testing.T) {
 	seen := false
 	var trace bytes.Buffer
 	err = Receive(ctx, conn, &trace, nil, func(s Snapshot) error {
-		if s.Accepted == 1 && s.Rejected == 2 && s.Fresh && s.Frame.Timestamp == 5 {
+		if s.Accepted == 2 && s.Rejected == 3 && s.Fresh && s.Frame.Timestamp == 6 {
 			seen = true
 			cancel()
 		}
 		return nil
 	})
-	if trace.Len() != 334 || binary.LittleEndian.Uint16(trace.Bytes()[8:10]) != 324 || !bytes.Equal(trace.Bytes()[10:], dash(5)) {
+	if trace.Len() != 334+1034 || binary.LittleEndian.Uint16(trace.Bytes()[8:10]) != 324 ||
+		!bytes.Equal(trace.Bytes()[10:334], dash(5)) || !bytes.Equal(trace.Bytes()[344:], extended) {
 		t.Fatal("invalid capture")
 	}
 	if err != nil || !seen {
 		t.Fatal(err, seen)
+	}
+}
+
+func TestUDPUpdatesDuringHIDWrite(t *testing.T) {
+	conn, err := Listen(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	sender, err := net.DialUDP("udp4", nil, conn.LocalAddr().(*net.UDPAddr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sender.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	writing := make(chan struct{})
+	release := make(chan struct{})
+	updates := make(chan Frame, 3)
+	nextTick := make(chan Snapshot, 1)
+	done := make(chan error, 1)
+	go func() {
+		first := true
+		update := func(f Frame, _ time.Duration) { updates <- f }
+		done <- ReceiveWithOutput(ctx, conn, nil, update, func(s Snapshot) func() error {
+			if first {
+				first = false
+				return func() error {
+					close(writing)
+					select {
+					case <-ctx.Done():
+					case <-release:
+					}
+					return nil
+				}
+			}
+			nextTick <- s
+			cancel()
+			return nil
+		})
+	}()
+	select {
+	case <-writing:
+	case <-ctx.Done():
+		t.Fatal("motor did not start")
+	}
+	for i, racing := range []byte{1, 0, 1} {
+		packet := dash(uint32(i + 1))
+		packet[0] = racing
+		if _, err := sender.Write(packet); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case frame := <-updates:
+			if frame.Timestamp != uint32(i+1) || frame.Race != (racing == 1) {
+				t.Fatal("out-of-order drive/menu transition", frame)
+			}
+		case <-ctx.Done():
+			t.Fatal("HID write stalled telemetry")
+		}
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case s := <-nextTick:
+		if s.Accepted != 3 || !s.Frame.Race || s.Frame.Timestamp != 3 {
+			t.Fatal(s)
+		}
+	default:
+		t.Fatal("next motor tick did not see the latest frame")
+	}
+	// Cancellation joined the idle reader. Its previous socket can be reused.
+	if _, err := sender.Write([]byte{77}); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	var reply [1]byte
+	if _, _, err := conn.ReadFromUDP(reply[:]); err != nil || reply[0] != 77 {
+		t.Fatalf("socket after cancellation: %v, %v", reply, err)
 	}
 }
 
@@ -142,7 +227,7 @@ func motorSettings() map[string]any {
 		"enable_wheel_lock": true, "wheel_lock_rotation_threshold": 1.0,
 		"abs_min_speed_kmh": 10.0, "abs_slip_ratio_threshold": 1.0,
 		"abs_combined_slip_threshold": 1.0, "wheel_lock_gain_scale": 1.0,
-		"grip_engine_gain": 1.0,
+		"grip_master_gain": 1.0, "enable_grip_immersive_beta": true, "enable_grip_engine_bed": true,
 	}
 	for i := 1; i <= 5; i++ {
 		settings[fmt.Sprintf("grip_engine_curve_x%d", i)] = float64(i-1) / 4
@@ -200,29 +285,41 @@ func TestMotorLayers(t *testing.T) {
 	}
 }
 
-// Exercise the whole output path without downloading a profile or samples.
-func TestMixer(t *testing.T) {
+// Settings shared by the standalone motor tests.
+func mixerSettings() map[string]any {
 	settings := motorSettings()
 	for _, key := range []string{
 		"enable_gear_shift", "enable_gear_shift_brake", "enable_wheelspin_buzz",
-		"enable_rev_limiter", "enable_grip_abs_body", "enable_grip_wheel_lock_body",
+		"enable_rev_limiter", "enable_abs", "enable_slip_haptics", "enable_launch_spin_haptics",
+		"enable_grip_abs_body", "enable_grip_wheel_lock_body",
+		"enable_grip_shift_kick", "enable_grip_tire_slip_body", "enable_grip_tire_slip_body_output",
+		"enable_grip_abs_body_output", "enable_grip_wheel_lock_body_output", "enable_grip_body_low_output",
+		"enable_grip_wall_impact", "enable_grip_wall_impact_output", "enable_grip_puddle", "enable_grip_puddle_output",
+		"enable_grip_rough_surface", "enable_grip_rough_surface_output",
 	} {
 		settings[key] = true
 	}
 	for _, key := range []string{
 		"launch_spin_gain_scale", "slip_gain_scale", "shift_gain_scale", "redline_gain_scale",
-		"grip_shift_gain", "grip_abs_body_gain", "grip_wheel_lock_body_gain", "grip_rough_surface_gain",
+		"abs_gain_scale", "grip_shift_gain", "grip_abs_body_gain", "grip_wheel_lock_body_gain", "grip_rough_surface_gain",
 		"grip_tire_slip_body_gain", "grip_slip_body_threshold", "wheelspin_combined_slip_threshold",
 		"launch_spin_combined_slip_threshold",
 	} {
 		settings[key] = 1.
 	}
 	for k, v := range map[string]float64{
-		"grip_slip_body_min_speed_kmh": 10, "grip_event_hold_ms": 80,
+		"grip_slip_body_min_speed_kmh": 10,
+		"grip_event_hold_ms":           80, "grip_event_release_ms": 80,
 		"grip_rough_light_threshold": .15, "grip_rough_heavy_threshold": .4,
 		"gear_shift_duration_ms": 110, "redline_ratio": .95, "rev_limit_hold_ms": 80,
 		"launch_spin_accel_threshold": 200, "launch_spin_speed_kmh": 15, "accel_deadzone": 20,
-		"abs_brake_threshold": 80,
+		"abs_brake_threshold": 80, "grip_rumble_strip_hold_ms": 80,
+		"grip_puddle_gain": 1, "grip_puddle_depth_threshold": .1, "grip_body_event_min_speed_kmh": 2,
+		"grip_wall_impact_gain": 1, "grip_wall_impact_min_speed_kmh": 20,
+		"grip_wall_impact_speed_drop_kmh": 20, "grip_wall_impact_accel_threshold": 25,
+		"grip_wall_impact_cooldown_ms": 500, "grip_collision_vel_threshold": 4,
+		"grip_suspension_thud_delta_m": .1, "grip_suspension_hit_delta_per_s": 1,
+		"grip_landing_impact_threshold": 10,
 	} {
 		settings[k] = v
 	}
@@ -230,6 +327,11 @@ func TestMixer(t *testing.T) {
 		settings[fmt.Sprintf("grip_slip_curve_x%d", i)] = float64(i - 1)
 		settings[fmt.Sprintf("grip_slip_curve_y%d", i)] = float64(i-1) * 25
 	}
+	return settings
+}
+
+func TestMixer(t *testing.T) {
+	settings := mixerSettings()
 	bank := new(Samples)
 	for i := range bank.ShiftSource {
 		bank.ShiftSource[i] = byte(96 + 64*(i%4/2))
@@ -293,5 +395,60 @@ func TestMixer(t *testing.T) {
 	delete(settings, "grip_rough_surface_gain")
 	if _, err := NewMixer(settings, bank); err == nil {
 		t.Fatal("incomplete profile accepted")
+	}
+}
+
+// Receipt time drives the handoff even if no datagram arrived on a motor tick.
+func TestMixerWaterTimesAndExpiry(t *testing.T) {
+	m, err := NewMixer(mixerSettings(), new(Samples))
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame := Frame{Race: true, Gear: 2, RPMRatio: .65, MaxRPM: 8000, Cylinders: 8,
+		SpeedKMH: 90, Accel: 150, Puddle: [4]float32{0, 0, -.001, 0}}
+	m.Update(frame, 0)
+	if tick := m.Step(0, true); tick.Mode != Realtime || !tick.Send {
+		t.Fatal("initial software setup", tick)
+	}
+	if tick := m.Step(80*time.Millisecond-1, true); tick.Mode != KeepMode {
+		t.Fatal("early water handoff", tick)
+	}
+	if tick := m.Step(80*time.Millisecond, true); tick.Mode != NativeWater || tick.Send {
+		t.Fatal("native water handoff", tick)
+	}
+	frame.Puddle = [4]float32{}
+	m.Update(frame, 100*time.Millisecond)
+	if tick := m.Step(350*time.Millisecond-1, true); tick.Mode != KeepMode || tick.Send {
+		t.Fatal("early dry handoff", tick)
+	}
+	if tick := m.Step(350*time.Millisecond, true); tick.Mode != KeepMode || tick.Send {
+		t.Fatal("dry reset tick", tick)
+	}
+	m.Update(frame, 354*time.Millisecond)
+	if tick := m.Step(358*time.Millisecond, true); tick.Mode != Realtime || !tick.Send {
+		t.Fatal("dry rearm", tick)
+	}
+	if tick := m.Step(854*time.Millisecond, true); !tick.Send {
+		t.Fatal("expired at exactly 500 ms")
+	}
+	if tick := m.Step(854*time.Millisecond+1, true); tick.Mode != KeepMode || tick.Send {
+		t.Fatal("expiry sent a report", tick)
+	}
+	m.Update(frame, time.Second)
+	if tick := m.Step(time.Second, false); tick.Mode != Realtime || !tick.Send || tick.Payload[0]&0x18 != 0 {
+		t.Fatal("trigger-only rearm", tick)
+	}
+}
+
+func TestMotorClockAfterDelay(t *testing.T) {
+	scheduled := time.Unix(42, 0)
+	for _, c := range []struct{ delay, next time.Duration }{
+		{0, Period}, {Period, Period}, {2 * Period, Period},
+		{2*Period + 1, 3*Period + 1}, {5 * Period, 6 * Period},
+	} {
+		got := nextMotorTick(scheduled, scheduled.Add(c.delay)).Sub(scheduled)
+		if got != c.next {
+			t.Errorf("delay %v: next tick at %v, want %v", c.delay, got, c.next)
+		}
 	}
 }

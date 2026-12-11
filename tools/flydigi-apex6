@@ -298,7 +298,7 @@ def main():
     tone.add_argument("--amplitude", type=float, default=0.15)
     play = sub.add_parser("play", help="play 48 kHz s16 PCM WAV; stereo or four-channel DualSense capture")
     play.add_argument("wav")
-    racing = sub.add_parser("forza-play", help="experimental Horizon Data Out grip and trigger playback on Apex 6 Pro")
+    racing = sub.add_parser("forza-play", help="experimental Horizon Data Out haptic triggers and optional linear grips on Apex 6")
     racing.add_argument("--game", choices=xhaptics_games.HORIZON_GAMES, required=True, help="Horizon 4, 5 or 6 game ID")
     racing.add_argument("--preset", choices=xhaptics_games.RACING_PRESETS, default="balanced")
     racing.add_argument("--diagnostics", choices=("Manual", "Auto"), help="save UDP session statistics and logs")
@@ -503,12 +503,14 @@ def main():
                     info = identity.require_apex6_info(ctrl)
                     if protocol.uid() != args.device[4:].lower():
                         raise identity.WrongDevice("selected Apex 6 UUID changed before Horizon playback")
-                if not (info["haptic_grip"] and info["trigger_haptic"]):
-                    raise identity.WrongDevice("Horizon UDP playback requires an Apex 6 Pro")
+                if not info["trigger_haptic"]:
+                    raise identity.WrongDevice("Horizon UDP playback requires haptic triggers")
+                if not info["haptic_grip"]:
+                    command.append("-rotary-grips")
                 playback.update(features={k: info[k] for k in ("trigger_haptic", "haptic_grip")}, preset=args.preset)
                 publish()
                 return xhaptics_racing.play(ctrl, args.device[4:].lower(), command, experimental=args.experimental,
-                                           diagnostics=log)
+                                           diagnostics=log, synchronize=True)
         if fusion_command:
             playback = dict(path=ctrl.path, game=args.profile or "default", stream=args.stream)
             with ds5_session.claim("uid:" + uid, native=True, playback=playback) as publish, \

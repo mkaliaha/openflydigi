@@ -69,7 +69,7 @@ the data is refreshed.
    **Downloads → Download racing presets**. Choose **Balanced (UDP)** or
    **Enhanced (UDP)**. In the game's HUD and Gameplay settings, enable
    **Data Out** at `127.0.0.1:5300`. One listener can use that port at a time.
-3. Press **Start** and drive. Menus pause motor output and driving resumes it.
+3. Press **Start** and drive. Active effects fade in menus. Driving resumes feedback.
    For **Audio and rumble** or another audio game, start game audio, choose
    its PipeWire stream and press **Start**. You can adjust the audio mix live.
    Press **Stop** before configuring the controller. [Diagnostics](../development/xhaptics.md#diagnostics)
