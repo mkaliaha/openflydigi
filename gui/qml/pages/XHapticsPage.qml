@@ -82,7 +82,7 @@ Kirigami.ScrollablePage {
                 }
             }
             RowLayout {
-                visible: !!page.editor.racing && page.grips && page.triggers
+                visible: !!page.editor.racing && page.triggers
                 Controls.Label { text: "Playback" }
                 Picker {
                     objectName: "xhHorizonMode"
@@ -366,7 +366,7 @@ Kirigami.ScrollablePage {
             wrapMode: Text.Wrap
             text: page.udp && !page.editor.racingReady
                 ? "Open Downloads and install the shared presets and this game’s racing presets."
-                : page.editor.telemetry && !page.udp && !(page.grips && page.triggers && page.editor.racing)
+                : page.editor.telemetry && !page.udp && !(page.triggers && page.editor.racing)
                 ? "This controller and game use the shared audio mix."
                 : !page.editor.catalogCount ? "Open Downloads → Update game list to add catalog games."
                 : ""

@@ -121,6 +121,12 @@ SEQUENCES = {
     "repeated-impact": [(84, 85, dict(impact=(15, 2))), (145, 170, SLIP), (178, 179, dict(impact=(15, 2)))],
     "sustained-impact": [(85, 195, dict(impact=(15, 2)))],
     "impact-during-rough": [(75, 195, ROUGH), (85, 86, dict(impact=(15, 2)))],
+    "impact-during-grip-shift": [(45, 234, dict(gear=4)), (49, 50, dict(impact=(20, 3)))],
+    "shift-during-impact-guard": [(10, 11, dict(impact=(20, 3))), (72, 234, dict(gear=4))],
+    "impact-guard-between-packets": [(60, 61, dict(impact=(20, 3)))],
+    "shift-to-wheelspin-between-packets": [(54, 234, dict(gear=4)), (59, 234, SLIP)],
+    "shift-to-braking-between-packets": [(54, 234, dict(gear=4)), (59, 234, BRAKE)],
+    "shift-during-output-stall": [(128, 234, dict(gear=4))],
     "partial-lock": [(80, 100, BRAKE | dict(rotation=(.45, 46, .7, 46))),
                      (100, 120, BRAKE | dict(rotation=(.3, 46, .2, 46))),
                      (120, 140, BRAKE | dict(rotation=(4.5, 46, .2, 46)))],
@@ -149,6 +155,10 @@ SEQUENCES = {
                            (134, 154, dict(gear=2)), (154, 234, dict(gear=3))],
 }
 CASES.update({name: inputs() for name in SEQUENCES})
+# Switch to one datagram every 16 ms. Align the skipped motor tick with
+# completion of the pedal shift or the end of the post-impact quiet period.
+FIRST_SKIPPED_PACKET = {"shift-to-wheelspin-between-packets": 1, "shift-to-braking-between-packets": 1,
+                        "impact-guard-between-packets": 90}
 # Three Data Out packets arrive 3, 2 and 1 ms before a motor tick. Each
 # tuple changes one of the packets while leaving the others in the base state.
 MULTI_RECEIPTS = {
@@ -163,7 +173,12 @@ TICKS = 234
 
 def datagram(name, tick, *, update=None, offset_ms=0):
     start, event, onset, after = CASES[name]
+    first = FIRST_SKIPPED_PACKET.get(name)
+    if first is not None and tick >= first and (tick - first) % 2 == 0:
+        return None
     if name == "timeout-resume" and 128 <= tick < 212:
+        return None
+    if name == "shift-during-output-stall" and 134 <= tick < 160:
         return None
     values = CRUISE | start
     if tick >= 128:
@@ -235,6 +250,8 @@ def observe(ref, name):
     ticks = []
     for i in range(TICKS):
         now = 1_000_000_000 + i * 8_000_000
+        if name == "shift-during-output-stall" and i >= 134:
+            now += 175_000_000  # The delayed write completes while UDP is quiet.
         tick = {"time": now}
         if name in MULTI_RECEIPTS:
             _, burst = MULTI_RECEIPTS[name]

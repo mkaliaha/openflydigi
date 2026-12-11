@@ -89,7 +89,7 @@ process ID or executable name. A short targeted capture checks for audible audio
 A silent stream cannot start playback. During a quiet scene the current stream
 stays selected unless another matching stream is audible.
 
-For Horizon UDP on the Apex 6 Pro, Auto starts the selected Balanced or Enhanced
+For Horizon UDP on the Apex 6 and Apex 6 Pro, Auto starts the selected Balanced or Enhanced
 listener when it finds the game executable. Driving telemetry starts motor
 output. Menus and telemetry timeouts pause it. Game exit, disabling Auto
 or stopping detection closes the listener. One listener owns UDP port 5300.

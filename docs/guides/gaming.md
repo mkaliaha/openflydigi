@@ -65,13 +65,14 @@ the data is refreshed.
 1. [Build the renderer](setup.md#apex-6-xhaptics). Select the
    controller and open **xHaptics → Downloads**. Choose **Download shared presets**
    and **Update game list**.
-2. For **Forza Horizon 4, 5 or 6** on a Pro, select the game, then
+2. For **Forza Horizon 4, 5 or 6**, select the game, then
    **Downloads → Download racing presets**. Choose **Balanced (UDP)** or
    **Enhanced (UDP)**. In the game's HUD and Gameplay settings, enable
    **Data Out** at `127.0.0.1:5300`. One listener can use that port at a time.
 3. Press **Start** and drive. Active effects fade in menus. Driving resumes feedback.
    For **Audio and rumble** or another audio game, start game audio, choose
-   its PipeWire stream and press **Start**. You can adjust the audio mix live.
+   its PipeWire stream and press **Start**. The base Apex 6 plays audio haptics
+   on the triggers. The Pro also supports linear grip output. You can adjust the audio mix live.
    Press **Stop** before configuring the controller. [Diagnostics](../development/xhaptics.md#diagnostics)
    shows levels, packet counters and the latest session log.
 4. Stop manual playback. Select a game with an executable and turn on **Auto on

@@ -78,9 +78,11 @@ class RacingSession(GripSession):
         self.driving = True
 
 
-def play(ctrl, uid, command, *, experimental, diagnostics=None, synchronize=False):
+def play(ctrl, uid, command, *, experimental, grips, diagnostics=None, synchronize=False):
     session = RacingSession(ctrl, experimental=experimental, expected_uid=uid,
-                            stream_triggers=True, stream_grips=True)
+                            stream_triggers=True, stream_grips=grips)
+    if not grips:
+        command = [*command, "-rotary-grips"]
     if synchronize:
         command = [*command, "-motor-ack"]
     with subprocess.Popen(command, stdin=subprocess.PIPE if synchronize else None,

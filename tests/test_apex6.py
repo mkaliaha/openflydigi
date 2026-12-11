@@ -609,6 +609,7 @@ class RacingPlaybackTests(unittest.TestCase):
         self.assertEqual(self.pad.runtime[16], (1, b"\x40"))
         session.deliver(xhaptics_racing.REALTIME)
         self.assertEqual(self.pad.runtime[16], (2, b"\x40\x00"))
+        self.assertEqual([cmd for cmd, _ in self.pad.history].count(4), 1)  # Only startup reads the UUID.
         session.stop()
 
     def test_native_water_restores_individual_rotary_grip_gains(self):
@@ -622,6 +623,33 @@ class RacingPlaybackTests(unittest.TestCase):
         session.deliver(xhaptics_racing.REALTIME)
         session.stop()
         self.assertEqual(pad.runtime, original)
+
+    def test_cli_racing_diagnostics_follow_controller_outputs(self):
+        from flydigi import ds5_session, xhaptics_diagnostics as diag
+        tool = runpy.run_path(str(ROOT / "tools/flydigi-apex6"))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            renderer = root / "bin/xhaptics-render"
+            renderer.parent.mkdir()
+            renderer.write_text(f"#!{sys.executable}\n"
+                                "import os, sys\n"
+                                "mask = 0x85 if '-rotary-grips' in sys.argv else 0x9d\n"
+                                "os.write(1, bytes([mask]) + bytes([130,128,128]) * 8)\n"
+                                "assert os.read(0, 1) == bytes([1])\n")
+            renderer.chmod(0o755)
+            for kind, features, grips in ((149, 0x77, False), (150, 0xf7, True)):
+                pad = FakeApex6(kind, features=features)
+                selector = "uid:" + pad.uid
+                argv = ["flydigi-apex6", "--device", selector, "--experimental", "forza-play",
+                        "--game", "3230", "--preset", "balanced", "--diagnostics", "Manual"]
+                with self.subTest(grips=grips), patch("sys.argv", argv), patch("sys.stderr", io.StringIO()), \
+                        patch.dict(os.environ, XDG_STATE_HOME=tmp, XDG_DATA_HOME=tmp), \
+                        patch.object(ds5_session, "_directory", return_value=root / "claims"), \
+                        patch.dict(tool["main"].__globals__, __file__=str(root / "tools/flydigi-apex6"),
+                                   open_selected=lambda _: pad):
+                    self.assertEqual(tool["main"](), 0)
+                    self.assertEqual([frame[4] for frame in pad.frames], [0x9d if grips else 0x85])
+                    self.assertIn(f"Outputs · grips={grips} triggers=True", diag.latest(selector)["log"])
 
     def test_reject_bad_control_and_wrong_device(self):
         for record in (b"", bytes(8), bytes([0x9f]) + bytes(24), bytes([0x98]) + bytes(24)):
@@ -641,7 +669,7 @@ class RacingPlaybackTests(unittest.TestCase):
                 raise OSError("test write error")
             deliver.side_effect = fail_after_setup
             with self.assertRaisesRegex(OSError, "test write error"):
-                xhaptics_racing.play(self.pad, self.pad.uid, command, experimental=True)
+                xhaptics_racing.play(self.pad, self.pad.uid, command, experimental=True, grips=True)
         self.assertEqual((self.pad.trigger_runtime, self.pad.runtime), original)
         self.assertIsNone(self.pad._grip_session)
 
@@ -660,13 +688,13 @@ assert os.read(0, 1) == b'\\x01'
 """
         command = [sys.executable, "-c", code]
         self.assertEqual(xhaptics_racing.play(self.pad, self.pad.uid, command,
-                                             experimental=True, synchronize=True), 0)
+                                             experimental=True, grips=True, synchronize=True), 0)
         self.assertEqual(self.pad.frame_count, 2)
 
     def test_truncated_record_does_not_arm(self):
         command = [sys.executable, "-c", "import os; os.write(1, b'x')"]
         with self.assertRaisesRegex(ValueError, "truncated"):
-            xhaptics_racing.play(self.pad, self.pad.uid, command, experimental=True)
+            xhaptics_racing.play(self.pad, self.pad.uid, command, experimental=True, grips=True)
         self.assertFalse(self.pad.history)
 
 

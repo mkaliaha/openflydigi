@@ -234,6 +234,39 @@ class PageTests(ProfileFixture):
         self.assertIn("fetch-configs", self.model.editor["error"])
         self.assertFalse(shell.WARNINGS)
 
+    def test_base_apex6_manual_uses_triggers_for_udp_and_audio(self):
+        root = self.horizon_catalog()
+        (root / "racing").mkdir()
+        (root / "racing/3230.json").touch()
+        (root / "racing/samples.bin").write_bytes(bytes(800))
+        self.pad.features &= ~(1 << gpa6.FEATURES.index("haptic_grip"))
+        self.app.devices.refresh()
+        self.until(lambda: not self.control("xhGrips").property("visible"))
+        self.change("select", "3230")
+        picker = self.control("xhHorizonMode")
+        self.assertTrue(picker.property("visible"))
+        with patch.object(self.model._process, "start") as launch:
+            for index, preset in enumerate(("balanced", "enhanced")):
+                picker.activated.emit(index)
+                self.until(lambda: not self.model.editor["busy"] and self.model.editor["mode"] == preset)
+                self.control("xhPlay").click()
+                argv = launch.call_args.args[1]
+                self.assertIn("forza-play", argv)
+                self.assertEqual(argv[argv.index("--preset") + 1], preset)
+                self.assertEqual((self.model.output["grips"], self.model.output["triggers"]), (False, True))
+                launch.reset_mock()
+            self.change("auto", "", True)
+            self.assertEqual(desktop.racing_modes()[self.app.devices.pad]["3230"], "enhanced")
+            picker.activated.emit(2)
+            self.until(lambda: self.model.editor["mode"] == "audio" and self.control("xhPlay").property("enabled"))
+            self.assertTrue(self.control("xhTriggers").property("visible"))
+            self.assertFalse(self.control("xhGrips").property("visible"))
+            self.control("xhPlay").click()
+            argv = launch.call_args.args[1]
+            self.assertIn("fusion-play", argv)
+            self.assertIn("--no-grips", argv)
+            self.assertNotIn("--no-triggers", argv)
+
     def test_routing_lifetime_and_switch(self):
         self.assertTrue(self.control("xhConfigurationNotice").property("visible"))
         self.assertTrue(self.control("xhGrips").property("visible"))

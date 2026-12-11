@@ -245,6 +245,8 @@ func holdTicks(ms, fallback float32) int {
 func (g *Grips) Update(m Frame, now time.Duration) {
 	prev := g.previous
 	g.previous = m
+	// Only a telemetry receipt can enable the engine again after the guard.
+	g.bed.mutedByImpact = g.impact.ticks > 0 || g.impact.guard > 0
 	g.bed.update(m)
 	dt := (now - g.contact.last).Seconds()
 	g.contact.last = now
@@ -273,7 +275,7 @@ func (g *Grips) Update(m Frame, now time.Duration) {
 	if hit != engine {
 		if g.impact.start() {
 			g.remaining, g.road.remaining, g.surfaces.remaining = 0, 0, 0
-			g.shiftIndex = g.shiftDuration
+			g.bed.mutedByImpact = true
 		}
 		return
 	}
@@ -326,7 +328,7 @@ func (g *Grips) Update(m Frame, now time.Duration) {
 }
 
 // Shift eligibility is checked after submitting (or holding) the grip
-// candidate, so a newly latched impact can cancel a simultaneous shift.
+// candidate, so a newly latched impact can block a simultaneous shift.
 func (g *Grips) updateShift(now time.Duration) {
 	if !g.immersive || !g.shiftEnabled || g.impact.latched || g.shifted && now-g.lastShift < 150*time.Millisecond {
 		return
@@ -390,7 +392,7 @@ func (g *Grips) Tick() (left, right Block) {
 		return left, left
 	}
 	if g.impact.guard > 0 {
-		g.bed.advanceMuted(g.frame)
+		g.bed.advance(g.frame, false)
 		left = silence()
 		g.playing, g.fade, g.last = impactGuard, 0, [2]byte{128, 128}
 		g.impact.guard -= 8
@@ -399,35 +401,34 @@ func (g *Grips) Tick() (left, right Block) {
 		}
 		return left, left
 	}
-	if g.shiftIndex < min(g.shiftDuration, 100) {
-		g.bed.advance(g.frame, false)
-		left = silence()
-		g.shift(left[:], false)
-		g.last = [2]byte{left[7], left[7]}
-		g.fade = 0
-		g.playing = shiftKick
-		return left, left
-	}
 	next := engine
-	if g.remaining > 0 && g.immersive && g.bodyOutput && g.outputEnabled(g.kind) && g.shiftIndex >= g.shiftDuration {
-		next = g.kind
-	}
-	if g.road.remaining > 0 && g.immersive && g.surfaces.stripOutput && g.shiftIndex >= g.shiftDuration {
-		next = g.road.kind
-	}
-	if g.surfaces.remaining > 0 && g.immersive && (g.surfaces.kind == puddle && g.surfaces.waterOutput || g.surfaces.kind == rumbleStrip && g.surfaces.stripOutput) && g.shiftIndex >= g.shiftDuration {
-		next = g.surfaces.kind
+	if g.shiftIndex < min(g.shiftDuration, 100) {
+		next = shiftKick
+	} else if g.shiftIndex >= g.shiftDuration && g.immersive {
+		switch {
+		case g.surfaces.remaining > 0 && (g.surfaces.kind == puddle && g.surfaces.waterOutput || g.surfaces.kind == rumbleStrip && g.surfaces.stripOutput):
+			next = g.surfaces.kind
+		case g.road.remaining > 0 && g.surfaces.stripOutput:
+			next = g.road.kind
+		case g.remaining > 0 && g.bodyOutput && g.outputEnabled(g.kind):
+			next = g.kind
+		}
 	}
 	if next != g.playing {
 		g.from = g.last
 		g.fade = 32
-		if !g.started || g.playing == wallImpact || g.playing == impactGuard || (g.playing == engine && !g.bed.canFade()) || next == puddle || g.playing == puddle || g.playing == shiftKick || (g.playing == lightRoad || g.playing == heavyRoad) && g.road.speed <= 1 {
+		if !g.started || g.playing == wallImpact || g.playing == impactGuard || (g.playing == engine && !g.bed.canFade()) || next == puddle || g.playing == puddle || next == shiftKick || g.playing == shiftKick || (g.playing == lightRoad || g.playing == heavyRoad) && g.road.speed <= 1 {
 			g.fade = 0
 		}
 		g.playing = next
 	}
 	g.started = true
-	if next == rumbleStrip || next == puddle {
+	if next == shiftKick {
+		g.bed.advance(g.frame, false)
+		left = silence()
+		g.shift(left[:], false)
+		right = left
+	} else if next == rumbleStrip || next == puddle {
 		left, right = g.surfaces.tick(g.road.gain)
 	} else if next == lightRoad || next == heavyRoad {
 		left, right = g.road.tick()

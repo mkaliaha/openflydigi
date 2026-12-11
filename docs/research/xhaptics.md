@@ -424,6 +424,15 @@ triggers from linear grips. In 5.0.2.12 the backend at `102a33`–`102a7f`
 checks grip support before requesting either grip. Trigger selection is
 independent. Both triggers enabled select target 2.
 
+Flydigi’s [Space Station xHaptics page](https://space_station.flydigi.com/assets/XHapticsPage-CsggJAeO.js)
+uses the same game sidebar for both models. Horizon’s racing presets are
+available on both. The base shows the trigger section in the audio editor
+and the standard settings in the custom racing editor. Linear grips add a
+grip audio section and additional custom racing settings. When a game
+advertises a native integration, the Pro is offered Native. The base gets
+the game's remaining advertised modes. The December 12 catalog marked
+Phantom Blade Zero as native and the three Horizon games as racing telemetry.
+
 | Stage | Haptic triggers with rotary grips | Additional commands with linear grips |
 |---|---|---|
 | Setup (`2834d0`) | `53` payload `01 02 03 00 40` | `01 12 02 40 00` if enabled, `01 12 00` otherwise |
@@ -440,7 +449,10 @@ The [reference tool](../../tools/check-xhaptics-stft) with `--packets` supplies
 the capability result and requested channels to the native selection branch.
 It compares complete setup and stop frames with the Python driver for
 trigger-only on rotary grips and all three nonempty combinations on linear
-grips. It also checks the replay target filter. Device opens and writes are
+grips. In a separate replay of the default audio profile, both capability
+sets matched the Windows routing masks for 725 ticks. Peak trigger amplitude
+was 0.79145 in both runs and the rotary grip channels stayed at zero.
+The packet check also covers the replay target filter. Device opens and writes are
 simulated. A separate mock run with the Go worker exercised LT, RT, both
 and release without a grip mode write. These checks cannot establish whether
 base firmware continues playing ordinary game rumble during trigger streaming.
@@ -1076,7 +1088,7 @@ tools/trace-xhaptics-forza "$engine" "$fh6_zip" --case curb --case 'slip+limiter
 
 The matrix covers Horizon 4 (`444`), 5 (`268`) and 6 (`3230`), archive
 revision `2026082001`. Each combination of game, preset and grip capability
-matched all 120 cases of 234 motor ticks, for 336,960 matching ticks.
+matched all 126 cases of 234 motor ticks, for 353,808 matching ticks.
 The cases include electric and combustion vehicles, water, collision and
 suspension events, simultaneous effects and interruptions, several receipts
 per motor tick, menus, telemetry expiry and restart. The
@@ -1098,6 +1110,10 @@ RVAs refer to the 5.0.2.12 executable with SHA-256
 The adapter advances eight 1 kHz samples per 8 ms motor tick. Wheelspin can
 continue releasing after the selector requests the limiter. A shift can
 suspend the wheel-lock phase and envelope until the next lock request.
+When a pedal shift ends, the next motor tick can start a cached pedal effect
+without another datagram. On the grips, an impact pauses the shift waveform
+through the strike and quiet period. The shift resumes under the recovery
+fade. The engine vibration waits for a new datagram after the quiet period.
 Identical active trigger blocks select both sides. Otherwise the stronger
 block wins, with RT winning ties. Generator activity can request a neutral
 report even when neither trigger exceeds one count above or below 128.
@@ -1111,9 +1127,12 @@ report even when neither trigger exceeds one count above or below 128.
 
 The Windows output worker (`1ede90`) waits for each HID write before its next
 motor decision. UDP receipt continues during the write. A delay of more than
-two motor periods resets the schedule. On exit, the Windows racing worker
-(`1f0ac0`) closes the transport. OpenFlydigi also restores the controller's
-saved motor settings.
+two motor periods resets the schedule. In Balanced, a new datagram can end
+the shift request at 185 ms. The motor guard expires at 218 ms. In the
+175 ms stall replay, the trigger shift resumes from its saved sample when
+output restarts. With no new telemetry, nine more reports carry the audible shift. On exit,
+the Windows racing worker (`1f0ac0`) closes the transport. OpenFlydigi also
+restores the controller's saved motor settings.
 
 ### FH6 desktop Manual and Auto on the Apex 6 Pro
 

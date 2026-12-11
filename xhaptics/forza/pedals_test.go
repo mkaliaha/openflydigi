@@ -33,3 +33,170 @@ func TestWheelLockRearmsBetweenMotorTicks(t *testing.T) {
 		t.Fatalf("remaining onset samples %d, want 17 after reapplying the brake", p.lock.transient)
 	}
 }
+
+func TestShiftReleasesBothPedalsBetweenDatagrams(t *testing.T) {
+	settings := mixerSettings()
+	settings["gear_shift_duration_ms"] = 185.
+	p, err := NewPedals(settings, new(Samples))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := Frame{Race: true, Gear: 3, Accel: 180, SpeedKMH: 90, Drive: 1}
+	for tick := 0; tick <= 28; tick++ {
+		now := time.Duration(tick) * Period
+		if tick%2 == 0 {
+			if tick == 2 {
+				f.Gear = 4
+			}
+			if tick == 8 {
+				f.Brake = 205
+				f.CombinedSlip = [4]float32{0, 0, 2.5, 2.5}
+			}
+			p.Update(f, now)
+		}
+		p.TickAt(now)
+	}
+	// The last shift block was tick 28. Tick 29 has no telemetry.
+	if p.lock.target != 0 || p.spin != nil {
+		t.Fatal("wheel lock or wheelspin started before the end of the shift")
+	}
+	lt, _ := p.TickAt(29 * Period)
+	if p.lock.target <= 0 || lt.peak() == 0 || p.spin == nil || p.spin.delay != 17 {
+		t.Fatal("the first post-shift tick did not start both pending effects")
+	}
+}
+
+func TestShiftSelectionAfterMotorStall(t *testing.T) {
+	settings := mixerSettings()
+	settings["gear_shift_duration_ms"] = 185.
+	settings["enable_rpm_haptics"] = false
+	bank := new(Samples)
+	for i := range bank.ShiftSource {
+		bank.ShiftSource[i] = 180
+	}
+	for _, tc := range []struct {
+		name      string
+		receiptMS int
+		lt, rt    byte
+		wantLT    bool
+		wantRT    bool
+	}{
+		{"no-new-packet", 0, 0, 0, true, true},
+		{"before-expiry", 184, 110, 150, true, true},
+		{"brake-only", 184, 110, 5, true, false},
+		{"throttle-only", 184, 5, 150, false, true},
+		{"at-expiry", 185, 110, 150, false, false},
+		{"during-guard", 210, 110, 150, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, err := NewPedals(settings, bank)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f := Frame{Race: true, Gear: 3, Accel: 150, Brake: 110}
+			start := time.Second
+			p.Update(f, start-Period)
+			p.TickAt(start - Period)
+			f.Gear = 4
+			p.Update(f, start)
+			p.TickAt(start)
+			p.TickAt(start + Period)
+			if tc.receiptMS > 0 {
+				f.Brake, f.Accel = tc.lt, tc.rt
+				p.Update(f, start+time.Duration(tc.receiptMS)*time.Millisecond)
+			}
+			// Only two blocks have played when the 218 ms guard expires.
+			p.TickAt(start + 220*time.Millisecond)
+			lt, rt := p.TickAt(start + 228*time.Millisecond)
+			active := Block(p.shift[24:32])
+			if active == silence() {
+				t.Fatal("expected an audible shift block at sample 24")
+			}
+			wantLT, wantRT := silence(), silence()
+			if tc.wantLT {
+				wantLT = active
+			}
+			if tc.wantRT {
+				wantRT = active
+			}
+			if lt != wantLT || rt != wantRT {
+				t.Fatalf("LT/RT %x/%x, want %x/%x", lt, rt, wantLT, wantRT)
+			}
+		})
+	}
+}
+
+func TestShiftCursorExpiresWithTelemetry(t *testing.T) {
+	settings := mixerSettings()
+	settings["gear_shift_duration_ms"] = 185.
+	settings["enable_rpm_haptics"] = false
+	m, err := NewMixer(settings, new(Samples))
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Second
+	f := Frame{Race: true, Gear: 3, Accel: 180}
+	m.Update(f, start-Period)
+	m.Step(start-Period, false)
+	f.Gear = 4
+	m.Update(f, start)
+	m.Step(start, false)
+	// One motor stall leaves an active cursor at the last fresh instant.
+	if tick := m.Step(start+inputTimeout, false); !tick.Send {
+		t.Fatal("lost the pending shift at exactly 500 ms")
+	}
+	if tick := m.Step(start+inputTimeout+1, false); tick.Mode != KeepMode || tick.Send {
+		t.Fatal("expected a quiet timeout", tick)
+	}
+	m.Update(f, start+time.Second)
+	if tick := m.Step(start+time.Second, false); tick.Send {
+		t.Fatal("replayed the stale shift on resuming the same gear", tick)
+	}
+	f.Gear = 5
+	m.Update(f, start+time.Second+Period)
+	if tick := m.Step(start+time.Second+Period, false); !tick.Send {
+		t.Fatal("lost the first new shift after timeout")
+	}
+}
+
+func TestInterruptedShiftWithSavedWheelspin(t *testing.T) {
+	settings := mixerSettings()
+	settings["gear_shift_duration_ms"] = 185.
+	settings["enable_rpm_haptics"] = false
+	for _, resume := range []bool{false, true} {
+		p, err := NewPedals(settings, new(Samples))
+		if err != nil {
+			t.Fatal(err)
+		}
+		start := time.Second
+		f := Frame{Race: true, Gear: 3, Accel: 150, SpeedKMH: 90, Drive: 1}
+		slip := [4]float32{0, 0, 2.5, 2.5}
+		f.CombinedSlip = slip
+		p.Update(f, start-10*Period)
+		for i := 10; i > 0; i-- {
+			p.TickAt(start - time.Duration(i)*Period)
+		}
+		savedIndex := p.spin.index
+		f.Gear, f.CombinedSlip = 4, [4]float32{}
+		p.Update(f, start)
+		p.TickAt(start)
+		if resume {
+			f.CombinedSlip = slip
+		}
+		p.Update(f, start+185*time.Millisecond)
+		_, rt := p.TickAt(start + 218*time.Millisecond)
+		if !resume {
+			if p.spin != nil || rt != silence() {
+				t.Fatal("resistance resumed the saved wheelspin")
+			}
+			continue
+		}
+		if p.spin == nil || p.spin.index != savedIndex || rt != silence() {
+			t.Fatal("wheelspin advanced during its eight-sample resume delay")
+		}
+		p.TickAt(start + 226*time.Millisecond)
+		if p.spin.index != savedIndex+8 {
+			t.Fatal("wheelspin did not resume at the saved cursor")
+		}
+	}
+}

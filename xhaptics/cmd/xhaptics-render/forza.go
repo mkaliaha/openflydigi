@@ -108,11 +108,8 @@ func forzaMonitor(args []string) error {
 					idx = 3
 				}
 				counts[idx]++
-				for i := range 8 {
-					if record[2+3*i] != 128 || record[3+3*i] != 128 {
-						activeGrips++
-						break
-					}
+				if hasActiveGrip(record) {
+					activeGrips++
 				}
 			}
 		}
@@ -137,6 +134,15 @@ func forzaMonitor(args []string) error {
 		return nil
 	}
 	return err
+}
+
+func hasActiveGrip(record [25]byte) bool {
+	for i := range 8 {
+		if record[0]&0x08 != 0 && record[2+3*i] != 128 || record[0]&0x10 != 0 && record[3+3*i] != 128 {
+			return true
+		}
+	}
+	return false
 }
 
 // One pipe write carries the ordered mode command and waveform for a tick.

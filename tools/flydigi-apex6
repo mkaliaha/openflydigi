@@ -505,12 +505,10 @@ def main():
                         raise identity.WrongDevice("selected Apex 6 UUID changed before Horizon playback")
                 if not info["trigger_haptic"]:
                     raise identity.WrongDevice("Horizon UDP playback requires haptic triggers")
-                if not info["haptic_grip"]:
-                    command.append("-rotary-grips")
                 playback.update(features={k: info[k] for k in ("trigger_haptic", "haptic_grip")}, preset=args.preset)
                 publish()
                 return xhaptics_racing.play(ctrl, args.device[4:].lower(), command, experimental=args.experimental,
-                                           diagnostics=log, synchronize=True)
+                                           grips=info["haptic_grip"], diagnostics=log, synchronize=True)
         if fusion_command:
             playback = dict(path=ctrl.path, game=args.profile or "default", stream=args.stream)
             with ds5_session.claim("uid:" + uid, native=True, playback=playback) as publish, \

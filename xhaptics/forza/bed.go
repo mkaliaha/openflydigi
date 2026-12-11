@@ -14,7 +14,7 @@ type EngineBed struct {
 	duckSamples                   int
 	curve                         curve
 	gain                          float64
-	enabled                       bool
+	enabled, mutedByImpact        bool
 	last                          Frame
 	electricMillis                int
 	electricMix, electricLevel    float64
@@ -113,15 +113,8 @@ func (b *EngineBed) update(m Frame) {
 	}
 }
 
-func (b *EngineBed) advanceMuted(m Frame) {
-	b.advanceBed(m, false, false)
-}
-
 func (b *EngineBed) advance(m Frame, render bool) (out Block) {
-	return b.advanceBed(m, render, b.enabled && m.Race)
-}
-
-func (b *EngineBed) advanceBed(m Frame, render, enabled bool) (out Block) {
+	enabled := b.enabled && m.Race && !b.mutedByImpact
 	if !m.Race {
 		m = b.last
 	}

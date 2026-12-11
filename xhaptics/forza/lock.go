@@ -91,13 +91,6 @@ func (w *WheelLock) setTarget(target float32) {
 	w.release = 0
 }
 
-// A different sampled LT effect replaces the lock oscillator immediately.
-func (w *WheelLock) clear() {
-	w.target, w.level, w.phase = 0, 0, 0
-	w.attack, w.release, w.transient = 0, 0, 0
-	w.armed = true
-}
-
 func (w *WheelLock) Tick() (out Block) {
 	if w.target == 0 && w.release == 0 {
 		return silence()

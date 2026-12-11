@@ -686,11 +686,12 @@ The Apex 5 Games page keeps its own IDs, preferences and routes.
 3. **Add game** works without a catalog. Supply the executable name for
    stream matching and Auto. Without one the page tries the custom name
    for manual matching.
-   For Horizon 4, 5 or 6 on a Pro, use **Downloads → Download racing presets**,
+   For Horizon 4, 5 or 6, use **Downloads → Download racing presets**,
    enable [Data Out](#check-forza-horizon-data-out), and choose **Balanced (UDP)**
    or **Enhanced (UDP)**. **Start** listens on port 5300 until you press **Stop**.
-   Both motor pairs follow the selected preset. Choose **Audio and rumble**
-   to use the audio mixer instead. The base Apex 6 uses the audio route.
+   Choose **Audio and rumble** for the game audio mixer. For either source,
+   the base Apex 6 plays the haptic waveform on its triggers. The Pro can
+   also play independent left and right grip waveforms.
 4. Choose the available outputs and press **Start**. Stop before changing
    the game, stream or outputs, or configuring the controller. Mix editing
    stays available during playback.
@@ -739,7 +740,7 @@ service receives the same binary. Reinstall after changing the build.
 Installed-game discovery is deferred.
 
 The Horizon playback choice is stored per controller UUID and game in
-`racing.json` beside `auto.json`. New Pro selections default to Balanced.
+`racing.json` beside `auto.json`. New selections default to Balanced.
 Previously enabled Horizon Auto entries keep their audio route until you
 select a racing preset. UDP Auto listens when the game executable appears,
 including while the game is silent, and releases the port when the game exits.

@@ -112,7 +112,7 @@ class XHapticsModel(QObject):
                     error=self._error or (self._data.get("mixError", "") if mode == "audio" else ""))
 
     def _mode(self):
-        if not (self._data.get("racing") and self._grips and self._triggers):
+        if not (self._data.get("racing") and self._triggers):
             return "audio"
         game = self._data["game"]
         default = "audio" if game in self._data["auto"].get(self._selector, []) else "balanced"
@@ -237,9 +237,9 @@ class XHapticsModel(QObject):
     def change(self, action, field, value, *, downloaded=""):
         if self._closed or self._busy or self._fetching or (self.running and action in ("select", "add", "racing")):
             return
-        if action == "auto" and self._data.get("racing") and self._grips and self._triggers:
+        if action == "auto" and self._data.get("racing") and self._triggers:
             field = self._mode()
-        if action == "racing" and not (self._data.get("racing") and self._grips and self._triggers):
+        if action == "racing" and not (self._data.get("racing") and self._triggers):
             return
         self._notice = ""
         self._busy = True
@@ -354,7 +354,7 @@ class XHapticsModel(QObject):
         if self._mode() != "audio":
             if not self._data.get("racingReady"):
                 return
-            source, grips, triggers = self._mode(), True, True
+            source, grips, triggers = self._mode(), self._grips, self._triggers
         else:
             if not self._data.get("values") or not any(row["serial"] == serial for row in self._streams):
                 return

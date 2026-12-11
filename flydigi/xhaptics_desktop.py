@@ -24,8 +24,8 @@ def command(selector, game, source, grips, triggers, *, automatic=False):
     launcher = [sys.executable, str(ROOT / "tools/flydigi-apex6"), "--device", selector, "--experimental"]
     mode = "Auto" if automatic else "Manual"
     if source in xhaptics_games.RACING_PRESETS:
-        if game not in xhaptics_games.HORIZON_GAMES or not (grips and triggers):
-            raise ValueError("Horizon UDP playback requires an Apex 6 Pro")
+        if game not in xhaptics_games.HORIZON_GAMES or not triggers:
+            raise ValueError("Horizon UDP playback requires a supported game and haptic triggers")
         return [*launcher, "forza-play", "--game", game, "--preset", source, "--duration", "0s",
                 "--diagnostics", mode]
     return [*launcher, "fusion-play", "--profile=" + game, "--stream", str(source),

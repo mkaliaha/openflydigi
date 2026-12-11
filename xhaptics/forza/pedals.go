@@ -8,6 +8,8 @@ import (
 	"time"
 )
 
+const shiftCooldown = 150 * time.Millisecond
+
 // Pedals tracks the racing trigger effects independently of the grip mixer.
 // Call Update for every accepted game packet and Tick at the motor rate.
 type Pedals struct {
@@ -22,22 +24,22 @@ type Pedals struct {
 	emit       bool
 	targets    pedalTargets
 
-	shiftEnabled, brakeShift bool
-	shiftAudible             bool
-	shift                    []byte
-	shiftIndex               int
-	shiftLeft, shiftRight    bool
-	lastShift                time.Duration
-	shiftUntil, shiftGuard   time.Duration
-	shiftCancelled           bool
+	shiftEnabled, brakeShift             bool
+	shiftAudible                         bool
+	shift                                []byte
+	shiftIndex                           int
+	shiftLeft, shiftRight                bool
+	lastMotorShift, lastPacketShift      time.Duration
+	shiftUntil                           time.Duration
+	packetShiftDuration, motorShiftGuard time.Duration
+	shiftPlaying, shiftReserved          bool
+	shiftRequested                       bool
+	rightShiftActive                     bool
 
 	spinEnabled, slipEnabled, launchEnabled    bool
 	accelMin, launchAccel, launchSpeed         float32
 	launchSlip, spinSlip, launchGain, spinGain float32
 	spin                                       *Loop
-	absEnabled                                 bool
-	absBrake, absGain                          float32
-	abs                                        *Loop
 
 	revEnabled, revRequested     bool
 	revRatio, revGain, revHoldMS float32
@@ -47,7 +49,6 @@ type Pedals struct {
 
 type pedalTargets struct {
 	lock, spin float32
-	abs        bool
 }
 
 func NewPedals(settings map[string]any, bank *Samples) (*Pedals, error) {
@@ -62,11 +63,10 @@ func NewPedals(settings map[string]any, bank *Samples) (*Pedals, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &Pedals{bank: bank, rpm: r, lock: l}
+	p := &Pedals{bank: bank, rpm: r, lock: l, lastPacketShift: -shiftCooldown}
 	for key, dst := range map[string]*bool{
 		"enable_slip_haptics":        &p.slipEnabled,
 		"enable_launch_spin_haptics": &p.launchEnabled,
-		"enable_abs":                 &p.absEnabled,
 		"enable_rev_limiter":         &p.revEnabled,
 		"enable_gear_shift":          &p.shiftEnabled,
 		"enable_gear_shift_brake":    &p.brakeShift,
@@ -79,8 +79,6 @@ func NewPedals(settings map[string]any, bank *Samples) (*Pedals, error) {
 		*dst = v
 	}
 	for key, dst := range map[string]*float32{
-		"abs_brake_threshold":                 &p.absBrake,
-		"abs_gain_scale":                      &p.absGain,
 		"redline_ratio":                       &p.revRatio,
 		"redline_gain_scale":                  &p.revGain,
 		"rev_limit_hold_ms":                   &p.revHoldMS,
@@ -98,7 +96,6 @@ func NewPedals(settings map[string]any, bank *Samples) (*Pedals, error) {
 		}
 		*dst = float32(v)
 	}
-	p.absGain = min(2, max(0, p.absGain))
 	p.revGain = min(2, max(0, p.revGain))
 	p.revRatio = min(1, max(0, p.revRatio))
 	p.revHoldMS = max(0, p.revHoldMS)
@@ -113,7 +110,8 @@ func NewPedals(settings map[string]any, bank *Samples) (*Pedals, error) {
 		return nil, err
 	}
 	p.shiftIndex = len(p.shift)
-	p.shiftGuard = time.Duration((max(float32(duration), 88) + 33) * float32(time.Millisecond))
+	p.packetShiftDuration = time.Duration(float32(duration)) * time.Millisecond
+	p.motorShiftGuard = time.Duration((max(float32(duration), 88) + 33) * float32(time.Millisecond))
 	return p, nil
 }
 
@@ -145,18 +143,42 @@ func (p *Pedals) wheelspin(m Frame) float32 {
 	return 0
 }
 
-func (p *Pedals) Update(m Frame, now time.Duration) {
-	if m.Race && p.frame.Race && p.frame.Gear != m.Gear && (p.shiftEnabled || p.brakeShift) &&
-		(m.Brake > 5 || m.Accel > 5) && (p.lastShift == 0 || now-p.lastShift >= 150*time.Millisecond) {
-		p.lastShift = now
-		p.shiftLeft, p.shiftRight = m.Brake > 5, m.Accel > 5
-		p.shiftIndex, p.shiftCancelled = 0, false
-		p.shiftUntil = now + p.shiftGuard
-		if p.shiftAudible && p.shiftLeft && (p.lock.target > 0 || p.lock.release > 0) {
-			p.lockPaused = true
-		}
-		p.rpm.amplitude, p.rpm.quietTicks = 0, 0
+func (p *Pedals) updateShift(m Frame, now time.Duration) {
+	if !m.Race {
+		// Returning to the menu resets the packet classifier's debounce.
+		// The separate motor guard retains the last accepted gear change.
+		p.lastPacketShift, p.shiftRequested = -shiftCooldown, false
+		return
 	}
+	if !(p.shiftEnabled || p.brakeShift) {
+		return
+	}
+	if p.frame.Race && p.frame.Gear != m.Gear {
+		pressed := m.Brake > 5 || m.Accel > 5
+		p.shiftRequested = pressed && now-p.lastPacketShift >= shiftCooldown
+		if p.shiftRequested {
+			p.lastPacketShift = now
+		}
+		// The motor adapter treats a change recorded at time zero as its
+		// initial state, even on a second packet with a different gear.
+		if pressed && (p.lastMotorShift == 0 || now-p.lastMotorShift >= shiftCooldown) {
+			p.lastMotorShift = now
+			p.shiftLeft, p.shiftRight = m.Brake > 5, m.Accel > 5
+			p.shiftIndex, p.shiftPlaying = 0, p.shiftAudible
+			p.shiftUntil = now + p.motorShiftGuard
+			if p.shiftAudible && p.shiftLeft && (p.lock.target > 0 || p.lock.release > 0) {
+				p.lockPaused = true
+			}
+			p.rpm.amplitude = 0
+		}
+	}
+	// The packet classifier drops the shift request at its configured
+	// duration. The motor guard lasts longer and can outlive that packet.
+	p.shiftRequested = p.shiftRequested && now-p.lastPacketShift < p.packetShiftDuration
+}
+
+func (p *Pedals) Update(m Frame, now time.Duration) {
+	p.updateShift(m, now)
 	if m.Race {
 		p.rpm.targetFrequency = 40 + 40*m.RPMRatio
 	}
@@ -182,15 +204,6 @@ func (p *Pedals) Update(m Frame, now time.Duration) {
 	}
 	p.updated = true
 	p.targets = pedalTargets{lock: p.lock.strength(m), spin: p.wheelspin(m)}
-	if p.targets.lock == 0 && p.absEnabled && m.Race && float32(m.Brake) >= max(1, p.absBrake) && m.SpeedKMH >= p.lock.minimum {
-		for i, ratio := range m.SlipRatio {
-			combined := m.CombinedSlip[i]
-			if max(ratio, -ratio) >= p.lock.slip || max(combined, -combined) >= p.lock.combined {
-				p.targets.abs = p.absGain > 0
-				break
-			}
-		}
-	}
 	if p.lock.gain == 0 {
 		p.targets.lock = 0
 	}
@@ -227,7 +240,7 @@ func (p *Pedals) Tick() (lt, rt Block) {
 }
 
 func (p *Pedals) active() bool {
-	return p.emit || p.frame.Race && p.rpm.enabled || p.rpm.amplitude*127/64 > .5 || p.rpm.quietTicks > 0
+	return p.emit || p.frame.Race && p.rpm.enabled || p.rpm.amplitude*127/64 > .5
 }
 
 // TickAt uses the adapter's motor clock for the shift guard. It runs one
@@ -236,11 +249,19 @@ func (p *Pedals) TickAt(now time.Duration) (lt, rt Block) {
 	p.now = now + Period
 	m := p.frame
 	guard := now < p.shiftUntil
-	if !m.Race {
-		p.shiftCancelled = true
-	}
-	shifting := guard && p.shiftAudible && !p.shiftCancelled && p.shiftIndex < len(p.shift)
-	if p.updated {
+	// The guard forces the original gear-change decision while the sample
+	// plays. After a delayed tick crosses the deadline, an existing cursor
+	// can continue on each side still selected by the latest datagram.
+	canPlay := m.Race && p.shiftPlaying && p.shiftIndex < len(p.shift)
+	reserved := guard && canPlay
+	retained := canPlay && p.shiftIndex > 0 && p.shiftRequested
+	shiftLT := p.shiftLeft && (reserved || retained && p.brakeShift && m.Brake > 5 && p.targets.lock == 0)
+	shiftRT := p.shiftRight && (reserved || retained && p.shiftEnabled && m.Accel > 5 && p.targets.spin == 0)
+	shifting := shiftLT || shiftRT
+	reselect := p.shiftPlaying && !shifting || p.shiftReserved && !reserved
+	interruptedRT := p.rightShiftActive && !shiftRT && p.shiftIndex < len(p.shift)
+	p.shiftPlaying, p.shiftReserved, p.rightShiftActive = shifting, reserved, shiftRT
+	if p.updated || reselect {
 		// In between motor ticks, intermediate packets may update or
 		// release an existing loop. Only the final decision starts a loop.
 		if !guard {
@@ -251,16 +272,10 @@ func (p *Pedals) TickAt(now time.Duration) (lt, rt Block) {
 				if p.spin != nil {
 					p.updateSpin(target.spin)
 				}
-				if !target.abs {
-					p.abs = nil
-				}
 			}
 		}
 		p.pending = p.pending[:0]
-		if !p.targets.abs {
-			p.abs = nil
-		}
-		if !shifting {
+		if !reserved && !shiftLT {
 			// A shift saves the active wheel-lock phase and envelope. They
 			// resume only on the next lock request, even after a quiet interval.
 			if p.lockPaused && p.targets.lock > 0 {
@@ -270,23 +285,31 @@ func (p *Pedals) TickAt(now time.Duration) (lt, rt Block) {
 			if !p.lockPaused {
 				p.lock.setTarget(p.targets.lock)
 			}
+		} else if !shiftLT && !p.lockPaused {
+			p.lock.Update(Frame{})
+		}
+		if interruptedRT && p.spin != nil {
+			// A direct return from an unfinished shift restores wheelspin
+			// with eight samples of delay. Other requests drop the saved loop.
+			if p.targets.spin > 0 {
+				p.spin.delay = max(8, p.spin.delay)
+				p.spin.target = p.targets.spin
+			} else {
+				p.spin = nil
+			}
+		} else if !reserved && !shiftRT {
 			p.updateSpin(p.targets.spin)
 		} else {
-			// Both pedal selectors are reserved for the shift. On a side
-			// without the shift waveform, an existing loop fades out.
-			if !p.shiftLeft && !p.lockPaused {
-				p.lock.Update(Frame{})
-			}
 			if p.spin != nil {
 				p.updateSpin(p.targets.spin)
-				if p.spin != nil && p.shiftRight && p.shiftIndex == 0 {
+				if p.spin != nil && shiftRT && p.shiftIndex == 0 {
 					// The shift saves the cursor after applying the latest
 					// drive-wheel request. Its envelope restarts from zero.
 					p.spin.delay, p.spin.level = 0, 0
 					p.spin.attack, p.spin.release = 60, 0
 				}
 			}
-			if !p.shiftRight {
+			if !shiftRT {
 				p.updateSpin(0)
 			}
 		}
@@ -294,27 +317,13 @@ func (p *Pedals) TickAt(now time.Duration) (lt, rt Block) {
 	}
 	lt, rt = silence(), silence()
 	p.emit = shifting
-	if !(shifting && p.shiftLeft) {
-		if !shifting && p.targets.abs {
-			if p.abs == nil {
-				p.abs, _ = p.bank.Loop("abs", p.absGain)
-				if !p.lockPaused {
-					p.lock.clear()
-				}
-			}
-			lt = p.abs.Tick()
-			p.emit = true
-		} else {
-			p.abs = nil
-			if !p.lockPaused {
-				p.emit = p.emit || p.lock.target > 0 || p.lock.release > 0
-				lt = p.lock.Tick()
-			}
-		}
+	if !shiftLT && !p.lockPaused {
+		p.emit = p.emit || p.lock.target > 0 || p.lock.release > 0
+		lt = p.lock.Tick()
 	}
 
 	rightLoop := false
-	if !(shifting && p.shiftRight) {
+	if !shiftRT {
 		switch {
 		case p.spin != nil:
 			if p.spin.target == 0 && p.spin.level <= 1e-6 {
@@ -338,7 +347,9 @@ func (p *Pedals) TickAt(now time.Duration) (lt, rt Block) {
 	if !guard || p.shiftIndex >= 113 {
 		// During a brake-only shift RPM continues under a secondary RT
 		// effect. An ordinary loop suppresses its amplitude target.
-		rpm = p.rpm.Tick(m, rightLoop && !(guard && p.shiftLeft && !p.shiftRight))
+		brakeShiftOnly := p.shiftLeft && !p.shiftRight
+		suppress := (rightLoop || shiftLT && !shiftRT) && !(guard && brakeShiftOnly)
+		rpm = p.rpm.Tick(m, suppress)
 	}
 	if !rightLoop {
 		rt = rpm
@@ -346,19 +357,20 @@ func (p *Pedals) TickAt(now time.Duration) (lt, rt Block) {
 	if shifting {
 		effect := silence()
 		copy(effect[:], p.shift[p.shiftIndex:])
-		if p.shiftLeft {
+		if shiftLT {
 			lt = effect
 		}
-		if p.shiftRight {
-			for i, v := range effect {
-				rt[i] = byte(min(255, max(0, int(v)+int(rpm[i])-128)))
+		if shiftRT {
+			if guard {
+				for i, v := range effect {
+					rt[i] = byte(min(255, max(0, int(v)+int(rpm[i])-128)))
+				}
+			} else if effect != silence() {
+				rt = effect
 			}
 		}
 	}
-	if guard {
-		if p.shiftIndex < len(p.shift) && p.shiftIndex+8 >= len(p.shift) && len(p.shift) <= 113 {
-			p.rpm.quietTicks = 18
-		}
+	if guard || shifting {
 		p.shiftIndex += 8
 	}
 	return

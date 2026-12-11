@@ -48,3 +48,45 @@ func TestGripImpactHolds(t *testing.T) {
 		})
 	}
 }
+
+func TestGripShiftResumesAfterImpact(t *testing.T) {
+	g, err := NewGrips(mixerSettings(), &Samples{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := Frame{Race: true, SpeedKMH: 80, RPMRatio: .8, Cylinders: 8, Gear: 2, Accel: 80}
+	g.Update(f, 0)
+	g.Tick()
+	f.Gear++
+	g.Update(f, Period)
+	for range 4 {
+		g.Tick()
+	}
+	f.Impact = [2]float32{20, 3}
+	g.Update(f, 5*Period)
+	f.Impact = [2]float32{}
+	// The 160 ms strike and its 480 ms guard preempt the in-flight shift.
+	for i := range 80 {
+		if i%2 == 1 {
+			g.Update(f, time.Duration(5+i)*Period)
+		}
+		g.Tick()
+	}
+	if g.shiftIndex != 32 || g.impact.recovery != 420 {
+		t.Fatalf("after guard: shift cursor %d, recovery %d ms", g.shiftIndex, g.impact.recovery)
+	}
+	level := g.bed.amplitude
+	left, right := g.Tick()
+	if left != silence() || right != silence() || g.shiftIndex != 40 || g.impact.recovery != 412 {
+		t.Fatalf("first recovery block: %x %x, shift cursor %d, recovery %d ms", left, right, g.shiftIndex, g.impact.recovery)
+	}
+	if g.bed.amplitude >= level {
+		t.Fatal("engine bed began recovering before the next telemetry receipt")
+	}
+	level = g.bed.amplitude
+	g.Update(f, 86*Period)
+	g.Tick()
+	if g.bed.amplitude <= level {
+		t.Fatal("engine bed stayed muted after receiving new telemetry")
+	}
+}

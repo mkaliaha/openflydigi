@@ -32,7 +32,6 @@ type RPM struct {
 	engine                                curve
 	frequency, amplitude, phase, modPhase float64
 	targetFrequency, modulation           float64
-	quietTicks                            int
 }
 
 func NewRPM(settings map[string]any) (*RPM, error) {
@@ -83,10 +82,6 @@ func (r *RPM) target(m Frame) (float64, float64) {
 }
 
 func (r *RPM) Tick(m Frame, suppress bool) (out Block) {
-	quiet := r.quietTicks > 0 && !suppress
-	if quiet {
-		r.quietTicks--
-	}
 	if !r.enabled {
 		return silence()
 	}
@@ -95,7 +90,7 @@ func (r *RPM) Tick(m Frame, suppress bool) (out Block) {
 		r.targetFrequency = 40 + 40*m.RPMRatio
 		r.modulation = mod
 	}
-	if suppress || quiet || !m.Race {
+	if suppress || !m.Race {
 		amp = 0
 	}
 	r.frequency += (r.targetFrequency - r.frequency) * (1 - math.Exp(-8./60))

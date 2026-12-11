@@ -184,6 +184,31 @@ func TestHorizonEffectTrace(t *testing.T) {
 	}
 }
 
+func TestRacingMonitorCountsEnabledGrips(t *testing.T) {
+	for _, tt := range []struct {
+		control, left, right byte
+		active               bool
+	}{
+		{0x85, 255, 0, false},   // Rotary output carries both grip columns.
+		{0x88, 128, 255, false}, // Disabled right grip.
+		{0x90, 0, 128, false},   // Disabled left grip.
+		{0x88, 127, 128, true},  // Left grip only.
+		{0x90, 128, 129, true},  // Right grip only.
+		{0x9d, 128, 128, false}, // Trigger only, both grips silent.
+		{0x9d, 255, 0, true},
+	} {
+		var record [25]byte
+		record[0] = tt.control
+		for i := range 8 {
+			record[1+3*i], record[2+3*i], record[3+3*i] = 255, 128, 128
+		}
+		record[23], record[24] = tt.left, tt.right
+		if got := hasActiveGrip(record); got != tt.active {
+			t.Errorf("control %02x, grips %d/%d: got %t, want %t", tt.control, tt.left, tt.right, got, tt.active)
+		}
+	}
+}
+
 func TestRacingPipeRecords(t *testing.T) {
 	payload := [25]byte{0x85, 0x7f}
 	for _, c := range []struct {
