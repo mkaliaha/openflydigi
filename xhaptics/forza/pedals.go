@@ -27,14 +27,14 @@ type Pedals struct {
 	shiftEnabled, brakeShift             bool
 	shiftAudible                         bool
 	shift                                []byte
-	shiftIndex                           int
+	leftCursor, rightCursor              shiftCursor
+	guardSamples                         int
 	shiftLeft, shiftRight                bool
 	lastMotorShift, lastPacketShift      time.Duration
 	shiftUntil                           time.Duration
 	packetShiftDuration, motorShiftGuard time.Duration
-	shiftPlaying, shiftReserved          bool
+	shiftPending                         bool
 	shiftRequested                       bool
-	rightShiftActive                     bool
 
 	spinEnabled, slipEnabled, launchEnabled    bool
 	accelMin, launchAccel, launchSpeed         float32
@@ -45,6 +45,21 @@ type Pedals struct {
 	revRatio, revGain, revHoldMS float32
 	revUntil                     time.Duration
 	rev                          *Loop
+}
+
+// A side releases its slot at zero and keeps a completed clip at len(clip)
+// while the other side can still own the shift.
+type shiftCursor int
+
+func (c shiftCursor) live(clip []byte) bool {
+	return c > 0 && int(c) < len(clip)
+}
+
+func (c *shiftCursor) tick(clip []byte) Block {
+	out := silence()
+	n := copy(out[:], clip[*c:])
+	*c += shiftCursor(n)
+	return out
 }
 
 type pedalTargets struct {
@@ -109,7 +124,6 @@ func NewPedals(settings map[string]any, bank *Samples) (*Pedals, error) {
 	if err != nil {
 		return nil, err
 	}
-	p.shiftIndex = len(p.shift)
 	p.packetShiftDuration = time.Duration(float32(duration)) * time.Millisecond
 	p.motorShiftGuard = time.Duration((max(float32(duration), 88) + 33) * float32(time.Millisecond))
 	return p, nil
@@ -164,11 +178,9 @@ func (p *Pedals) updateShift(m Frame, now time.Duration) {
 		if pressed && (p.lastMotorShift == 0 || now-p.lastMotorShift >= shiftCooldown) {
 			p.lastMotorShift = now
 			p.shiftLeft, p.shiftRight = m.Brake > 5, m.Accel > 5
-			p.shiftIndex, p.shiftPlaying = 0, p.shiftAudible
+			p.guardSamples = 0
+			p.shiftPending = p.shiftAudible
 			p.shiftUntil = now + p.motorShiftGuard
-			if p.shiftAudible && p.shiftLeft && (p.lock.target > 0 || p.lock.release > 0) {
-				p.lockPaused = true
-			}
 			p.rpm.amplitude = 0
 		}
 	}
@@ -250,17 +262,22 @@ func (p *Pedals) TickAt(now time.Duration) (lt, rt Block) {
 	m := p.frame
 	guard := now < p.shiftUntil
 	// The guard forces the original gear-change decision while the sample
-	// plays. After a delayed tick crosses the deadline, an existing cursor
-	// can continue on each side still selected by the latest datagram.
-	canPlay := m.Race && p.shiftPlaying && p.shiftIndex < len(p.shift)
-	reserved := guard && canPlay
-	retained := canPlay && p.shiftIndex > 0 && p.shiftRequested
+	// plays. After the deadline, either live slot allows the latest pedal
+	// requests to keep, release or restart each side independently.
+	live := p.leftCursor.live(p.shift) || p.rightCursor.live(p.shift)
+	reserved := guard && m.Race && (p.shiftPending || live)
+	retained := !guard && m.Race && live && p.shiftRequested
 	shiftLT := p.shiftLeft && (reserved || retained && p.brakeShift && m.Brake > 5 && p.targets.lock == 0)
 	shiftRT := p.shiftRight && (reserved || retained && p.shiftEnabled && m.Accel > 5 && p.targets.spin == 0)
 	shifting := shiftLT || shiftRT
-	reselect := p.shiftPlaying && !shifting || p.shiftReserved && !reserved
-	interruptedRT := p.rightShiftActive && !shiftRT && p.shiftIndex < len(p.shift)
-	p.shiftPlaying, p.shiftReserved, p.rightShiftActive = shifting, reserved, shiftRT
+	reselect := p.leftCursor != 0 && !shiftLT || p.rightCursor != 0 && !shiftRT || p.guardSamples > 0 && !guard
+	interruptedRT := p.rightCursor.live(p.shift) && !shiftRT
+	if p.shiftPending {
+		// The previous slots take part in selection until this motor tick.
+		// A newly selected shift then starts at the beginning of its clip.
+		p.leftCursor, p.rightCursor = 0, 0
+		p.shiftPending = false
+	}
 	if p.updated || reselect {
 		// In between motor ticks, intermediate packets may update or
 		// release an existing loop. Only the final decision starts a loop.
@@ -275,6 +292,9 @@ func (p *Pedals) TickAt(now time.Duration) (lt, rt Block) {
 			}
 		}
 		p.pending = p.pending[:0]
+		if shiftLT && (p.lock.target > 0 || p.lock.release > 0) {
+			p.lockPaused = true
+		}
 		if !reserved && !shiftLT {
 			// A shift saves the active wheel-lock phase and envelope. They
 			// resume only on the next lock request, even after a quiet interval.
@@ -302,7 +322,7 @@ func (p *Pedals) TickAt(now time.Duration) (lt, rt Block) {
 		} else {
 			if p.spin != nil {
 				p.updateSpin(p.targets.spin)
-				if p.spin != nil && shiftRT && p.shiftIndex == 0 {
+				if p.spin != nil && shiftRT && p.rightCursor == 0 {
 					// The shift saves the cursor after applying the latest
 					// drive-wheel request. Its envelope restarts from zero.
 					p.spin.delay, p.spin.level = 0, 0
@@ -344,7 +364,7 @@ func (p *Pedals) TickAt(now time.Duration) (lt, rt Block) {
 	}
 	p.emit = p.emit || rightLoop
 	rpm := silence()
-	if !guard || p.shiftIndex >= 113 {
+	if !guard || p.guardSamples >= 113 {
 		// During a brake-only shift RPM continues under a secondary RT
 		// effect. An ordinary loop suppresses its amplitude target.
 		brakeShiftOnly := p.shiftLeft && !p.shiftRight
@@ -354,24 +374,27 @@ func (p *Pedals) TickAt(now time.Duration) (lt, rt Block) {
 	if !rightLoop {
 		rt = rpm
 	}
-	if shifting {
-		effect := silence()
-		copy(effect[:], p.shift[p.shiftIndex:])
-		if shiftLT {
-			lt = effect
-		}
-		if shiftRT {
-			if guard {
-				for i, v := range effect {
-					rt[i] = byte(min(255, max(0, int(v)+int(rpm[i])-128)))
-				}
-			} else if effect != silence() {
-				rt = effect
-			}
-		}
+	if shiftLT {
+		lt = p.leftCursor.tick(p.shift)
+	} else {
+		p.leftCursor = 0
 	}
-	if guard || shifting {
-		p.shiftIndex += 8
+	if shiftRT {
+		effect := p.rightCursor.tick(p.shift)
+		if guard {
+			for i, v := range effect {
+				rt[i] = byte(min(255, max(0, int(v)+int(rpm[i])-128)))
+			}
+		} else if effect != silence() {
+			rt = effect
+		}
+	} else {
+		p.rightCursor = 0
+	}
+	if guard {
+		p.guardSamples += 8
+	} else {
+		p.guardSamples = 0
 	}
 	return
 }

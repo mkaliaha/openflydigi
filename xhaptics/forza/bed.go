@@ -93,7 +93,15 @@ func (b *EngineBed) sample(h harmonics, t idleTone) float64 {
 	return v + (math.Tanh(1.65*v)/math.Tanh(1.65)-v)*(.44+.18*b.ratio)*(1+(h.drive-1)*blend)
 }
 
-func (b *EngineBed) Tick(m Frame) Block { return b.advance(m, true) }
+type bedRenderMode uint8
+
+const (
+	bedEnvelopeOnly bedRenderMode = iota
+	bedNormal
+	bedShiftTail
+)
+
+func (b *EngineBed) Tick(m Frame) Block { return b.advance(m, bedNormal) }
 
 func (b *EngineBed) active() bool { return b.amplitude*127/64*b.duck > .5 }
 
@@ -113,7 +121,7 @@ func (b *EngineBed) update(m Frame) {
 	}
 }
 
-func (b *EngineBed) advance(m Frame, render bool) (out Block) {
+func (b *EngineBed) advance(m Frame, mode bedRenderMode) (out Block) {
 	enabled := b.enabled && m.Race && !b.mutedByImpact
 	if !m.Race {
 		m = b.last
@@ -164,7 +172,8 @@ func (b *EngineBed) advance(m Frame, render bool) (out Block) {
 	}
 	b.duck += (targetPower - b.duck) * (1 - math.Exp(-8./60))
 	amp := b.amplitude * 127 / 64 * b.duck
-	if !render || amp <= .5 {
+	// The shift tail renders a full block even below the audible threshold.
+	if mode == bedEnvelopeOnly || mode == bedNormal && amp <= .5 {
 		return silence()
 	}
 	const tau = 2 * math.Pi

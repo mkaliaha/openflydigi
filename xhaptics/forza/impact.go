@@ -68,7 +68,7 @@ func (p *impactPlayback) start() bool {
 	}
 	// The output slot replaces the classifier's level and directional weights
 	// with 1.0 on both sides for all four candidates (206a09).
-	p.ticks, p.index, p.guard, p.recovery, p.previousSample = 20, 0, 480, 0, 0
+	p.ticks, p.index, p.guard, p.previousSample = 20, 0, 480, 0
 	p.latched = true
 	return true
 }

@@ -38,3 +38,27 @@ func TestElectricBedQualificationAndRelease(t *testing.T) {
 		t.Fatal("combustion bed did not resume")
 	}
 }
+
+func TestQuietBedAdvancesOnlyOnShiftTail(t *testing.T) {
+	settings := mixerSettings()
+	settings["gear_shift_duration_ms"] = 185.
+	g, err := NewGrips(settings, new(Samples))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := Frame{Race: true, Gear: 3, Cylinders: 4, RPMRatio: .15}
+	g.Update(f, 0)
+	g.Tick()
+	f.Gear, f.Accel = 4, 12
+	g.Update(f, Period)
+	for range 13 { // Blocks starting at samples 0 through 96 are primary.
+		g.Tick()
+	}
+	if g.bed.phase != 0 {
+		t.Fatal("quiet bed advanced during primary shift")
+	}
+	g.Tick()
+	if g.bed.phase == 0 || g.bed.active() {
+		t.Fatal("first quiet tail block should advance the bed oscillator")
+	}
+}

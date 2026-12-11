@@ -90,3 +90,22 @@ func TestGripShiftResumesAfterImpact(t *testing.T) {
 		t.Fatal("engine bed stayed muted after receiving new telemetry")
 	}
 }
+
+func TestRepeatedImpactPreservesRecoveryDuringStrike(t *testing.T) {
+	g, err := NewGrips(mixerSettings(), new(Samples))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.impact.recovery = 308
+	g.Update(Frame{Race: true, SpeedKMH: 80, Impact: [2]float32{15, 2}}, time.Second)
+	for range 79 {
+		g.Tick()
+	}
+	if g.impact.recovery != 308 || g.impact.guard != 8 {
+		t.Fatalf("during second guard: recovery %d, guard %d", g.impact.recovery, g.impact.guard)
+	}
+	g.Tick()
+	if g.impact.recovery != 420 {
+		t.Fatalf("second guard ended with %d ms recovery", g.impact.recovery)
+	}
+}

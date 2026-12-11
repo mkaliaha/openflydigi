@@ -64,7 +64,7 @@ type Grips struct {
 	remaining              int
 	levels                 [2]float32
 	phase, pulse           float64
-	strength               float32
+	strength, bodySpeed    float32
 
 	kind, playing bodyKind
 	fade          int
@@ -248,6 +248,51 @@ func (g *Grips) Update(m Frame, now time.Duration) {
 	// Only a telemetry receipt can enable the engine again after the guard.
 	g.bed.mutedByImpact = g.impact.ticks > 0 || g.impact.guard > 0
 	g.bed.update(m)
+	kind := g.classify(m, prev, now)
+	g.frame = m
+	if !m.Race {
+		// Menu clears the playback slots. Receipt-time holds and wheel
+		// history can still supply the first candidate when driving resumes.
+		g.remaining, g.road.remaining, g.surfaces.remaining = 0, 0, 0
+		g.shiftIndex = g.shiftDuration
+		g.impact.ticks, g.impact.guard, g.impact.recovery = 0, 0, 0
+		g.impact.latched = false
+		return
+	}
+	switch kind {
+	case wallImpact, smashCollision, landingImpact, suspensionHit:
+		if g.impact.start() {
+			g.remaining, g.road.remaining, g.surfaces.remaining = 0, 0, 0
+			g.bed.mutedByImpact = true
+		}
+	case rumbleStrip, puddle:
+		g.road.remaining = 0
+		g.surfaces.schedule(m, g.holdMS)
+	case lightRoad, heavyRoad:
+		g.surfaces.remaining = 0
+		g.road.snapshot(m)
+		g.road.remaining = holdTicks(g.holdMS, 140)
+	case tireSlip, absPulse, lockPulse:
+		if g.lastPulse != kind {
+			g.lastPulse = kind
+			g.phase, g.pulse = 0, 0
+			g.impact.index = 0
+		}
+		g.kind, g.bodySpeed = kind, m.SpeedKMH
+		g.remaining = holdTicks(g.holdMS, 100)
+	default:
+		if now >= g.until && g.impact.ticks == 0 {
+			g.impact.latched = false
+		}
+	}
+	if prev.Race && m.Gear != prev.Gear && (m.Accel > 5 || m.Brake > 5) {
+		g.updateShift(now)
+	}
+}
+
+// Classify every accepted receipt. Held body and road events refresh their
+// motor slots with the current vehicle speed until the receipt deadline.
+func (g *Grips) classify(m, prev Frame, now time.Duration) bodyKind {
 	dt := (now - g.contact.last).Seconds()
 	g.contact.last = now
 	wallHeld := (g.held == wallImpact || g.held == smashCollision) && now < g.until
@@ -256,75 +301,30 @@ func (g *Grips) Update(m Frame, now time.Duration) {
 	if hit != engine {
 		g.held, g.until = hit, now+receiptDuration(max(impactHoldMS(hit), g.holdMS, g.releaseMS))
 		g.contact.active = false
-	}
-	g.frame = m
-	if !m.Race {
-		g.remaining, g.road.remaining, g.surfaces.remaining = 0, 0, 0
-		if impactHoldMS(g.held) == 0 {
-			g.until = 0
-		}
-		g.shiftIndex = g.shiftDuration
-		g.impact.ticks, g.impact.guard, g.impact.recovery = 0, 0, 0
-		g.impact.latched = false
-		g.contact.active = false
-		return
-	}
-	if prev.Race && m.Gear != prev.Gear && (m.Accel > 5 || m.Brake > 5) {
-		defer g.updateShift(now)
-	}
-	if hit != engine {
-		if g.impact.start() {
-			g.remaining, g.road.remaining, g.surfaces.remaining = 0, 0, 0
-			g.bed.mutedByImpact = true
-		}
-		return
+		return hit
 	}
 	if wallHeld {
-		return
+		return engine
 	}
 	g.surfaces.update(m, prev, now, g.holdMS, g.releaseMS, g.road.light, g.road.heavy, &g.contact, dt)
 	if g.surfaces.candidate {
-		g.road.remaining = 0
 		g.held, g.until = g.surfaces.kind, g.surfaces.until
-		return
+		return g.held
 	}
-	if g.surfaces.stripEnabled && g.road.update(m, prev, holdTicks(g.holdMS, 140), g.surfaces.minimumSpeed, &g.contact, dt) {
-		g.held = g.road.kind
-		g.surfaces.remaining = 0
-		g.until = now + receiptDuration(max(g.holdMS, g.releaseMS))
-		return
+	if g.surfaces.stripEnabled && g.road.update(m, prev, g.surfaces.minimumSpeed, &g.contact, dt) {
+		g.held, g.until = g.road.kind, now+receiptDuration(max(g.holdMS, g.releaseMS))
+		return g.held
 	}
 	kind, levels, strength := g.bodyCandidate(m)
 	if strength > 0 {
-		g.held = kind
-		if g.lastPulse != kind {
-			g.lastPulse = kind
-			g.phase, g.pulse = 0, 0
-			g.impact.index = 0
-		}
-		g.kind, g.strength = kind, strength
-		g.levels = levels
+		g.held, g.levels, g.strength = kind, levels, strength
 		g.until = now + receiptDuration(max(g.holdMS, g.releaseMS, 90))
-		g.remaining = holdTicks(g.holdMS, 100)
-		return
+		return kind
 	}
-	if now < g.until {
-		if g.held == puddle {
-			g.surfaces.schedule(m, g.holdMS)
-			return
-		}
-		if g.held == rumbleStrip || g.held == landingImpact || g.held == suspensionHit {
-			return
-		}
-		if g.held == lightRoad || g.held == heavyRoad {
-			g.road.remaining = holdTicks(g.holdMS, 140)
-			g.road.snapshot(m)
-			return
-		}
-		g.remaining = holdTicks(g.holdMS, 100)
-	} else if g.impact.ticks == 0 {
-		g.impact.latched = false
+	if now < g.until && g.held != rumbleStrip && impactHoldMS(g.held) == 0 {
+		return g.held
 	}
+	return engine
 }
 
 // Shift eligibility is checked after submitting (or holding) the grip
@@ -392,7 +392,7 @@ func (g *Grips) Tick() (left, right Block) {
 		return left, left
 	}
 	if g.impact.guard > 0 {
-		g.bed.advance(g.frame, false)
+		g.bed.advance(g.frame, bedEnvelopeOnly)
 		left = silence()
 		g.playing, g.fade, g.last = impactGuard, 0, [2]byte{128, 128}
 		g.impact.guard -= 8
@@ -424,7 +424,7 @@ func (g *Grips) Tick() (left, right Block) {
 	}
 	g.started = true
 	if next == shiftKick {
-		g.bed.advance(g.frame, false)
+		g.bed.advance(g.frame, bedEnvelopeOnly)
 		left = silence()
 		g.shift(left[:], false)
 		right = left
@@ -436,12 +436,16 @@ func (g *Grips) Tick() (left, right Block) {
 		g.remaining--
 		left, right = g.body()
 	} else {
-		left = g.bed.Tick(g.frame)
+		g.shiftTail = g.shiftIndex < g.shiftDuration
+		mode := bedNormal
+		if g.shiftTail {
+			mode = bedShiftTail
+		}
+		left = g.bed.advance(g.frame, mode)
 		if !g.bed.canFade() {
 			g.fade = 0
 		}
-		if g.shiftIndex < g.shiftDuration {
-			g.shiftTail = true
+		if g.shiftTail {
 			g.shift(left[:], true)
 		}
 		right = left
@@ -504,7 +508,7 @@ func (g *Grips) body() (left, right Block) {
 	switch g.kind {
 	case absPulse:
 		freq = 106 + 18*strength
-		mod = min(12, 7+2.5*strength+g.frame.SpeedKMH/110)
+		mod = min(12, 7+2.5*strength+g.bodySpeed/110)
 		amp = g.absGain * (66 + 42*strength)
 	case lockPulse:
 		freq = 52 + 12*strength

@@ -142,7 +142,7 @@ func (s *surfaceEffects) update(m, prev Frame, now time.Duration, holdMS, releas
 	}
 	hasStrip := mask != 0 && m.SpeedKMH >= s.minimumSpeed
 	for i := range 2 {
-		if m.SpeedKMH < s.minimumSpeed || !m.Race {
+		if m.SpeedKMH < s.minimumSpeed {
 			continue
 		}
 		water[i] = float64(max(waterLevel(m.Puddle[i], s.puddleDepth), waterLevel(m.Puddle[i+2], s.puddleDepth)))
@@ -188,9 +188,6 @@ func (s *surfaceEffects) update(m, prev Frame, now time.Duration, holdMS, releas
 			s.level[i] = history.level[i] + (target-history.level[i])*(1-math.Exp(-dt/tau))
 		}
 		history.active, history.level = true, s.level
-	}
-	if s.candidate {
-		s.schedule(m, holdMS)
 	}
 }
 

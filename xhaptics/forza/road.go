@@ -27,7 +27,7 @@ func (r *road) snapshot(m Frame) {
 	}
 }
 
-func (r *road) update(m, previous Frame, ticks int, minimumSpeed float32, history *contactHistory, dt float64) bool {
+func (r *road) update(m, previous Frame, minimumSpeed float32, history *contactHistory, dt float64) bool {
 	surface := func(i int) float32 {
 		a, b := m.Surface[i], m.Surface[i+2]
 		return max(a, -a, b, -b)
@@ -41,8 +41,6 @@ func (r *road) update(m, previous Frame, ticks int, minimumSpeed float32, histor
 	if peak > r.heavy {
 		r.kind = heavyRoad
 	}
-	r.snapshot(m)
-	r.remaining = ticks
 	light := max(float32(0), r.light)
 	width := max(light, r.heavy) - light
 	span := max(.75, width+.35, width+3*max(float32(.05), width))
