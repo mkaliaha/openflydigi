@@ -146,7 +146,7 @@ func (g *StereoGrip) ProcessMotorWithGain(seq uint64, input *[2]Hop, gain float3
 func (g *StereoGrip) processCarriers(seq uint64, input, output *[2]Hop) (int, bool) {
 	var normalized [2]Hop
 	if g.gain != nil {
-		g.gain.process(seq, input, &normalized)
+		g.gain.process(seq, input, &normalized, nil)
 		input = &normalized
 	}
 	var unused Hop

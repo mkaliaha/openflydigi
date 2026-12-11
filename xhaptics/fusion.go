@@ -402,7 +402,7 @@ func (g *FusionGrip) ProcessMotor(seq uint64, input *[2]Hop, report RumbleSnapsh
 	return grips, active
 }
 
-// ProcessMotors runs both mixes with one shared input gain ramp.
+// ProcessMotors runs both mixes with one input level estimate.
 // Reset the optional trigger alongside the grips on an explicit source change.
 func (g *FusionGrip) ProcessMotors(seq uint64, input *[2]Hop, report RumbleSnapshot, trigger *FusionTrigger) (GripMotorBlock, TriggerMotorBlock, bool) {
 	return g.ProcessMotorsWithVoice(seq, input, report, trigger, VoiceGains{1, 1})
@@ -417,10 +417,17 @@ func (g *FusionGrip) ProcessMotorsWithVoice(seq uint64, input *[2]Hop, report Ru
 		// With no HPSS channel there is no audio clock to reset the limiter.
 		trigger.resetMotor()
 	}
+	var mono Hop
+	var triggerMono *Hop
+	if trigger != nil && trigger.audio != nil {
+		triggerMono = &mono
+	}
 	var normalized [2]Hop
 	if g.gain != nil {
-		g.gain.process(seq, input, &normalized)
+		g.gain.process(seq, input, &normalized, triggerMono)
 		input = &normalized
+	} else if triggerMono != nil {
+		mono = stereoMono(input)
 	}
 	fusion := GripMotorBlock{SourceSeq: seq}
 	var active bool
@@ -436,14 +443,21 @@ func (g *FusionGrip) ProcessMotorsWithVoice(seq uint64, input *[2]Hop, report Ru
 				tf, ta = g.triggerFusion.ProcessMotor(seq, input, report)
 			}
 		}
-		t = trigger.processMotor(seq, input, tf, ta, voice.Trigger)
+		t = trigger.processMotor(seq, triggerMono, tf, ta, voice.Trigger)
 	}
 	if g.audio == nil && g.fusion == nil {
 		return GripMotorBlock{SourceSeq: seq, Count: t.Count, Valid: t.Valid}, t, false
 	}
 	var audio GripMotorBlock
 	if g.audio != nil {
+		// The live engine adds 3 dB to grip audio before motor-rate mixing.
+		// Fusion rumble has its own gain and bypasses this stage.
+		const gripBoost float32 = 1.4125376 // powf(10, 0.15)
 		audio = g.audio.ProcessMotorWithGain(seq, input, voice.Grip)
+		for i := range audio.Count {
+			audio.Samples[i].Left *= gripBoost
+			audio.Samples[i].Right *= gripBoost
+		}
 		g.handover.Apply(nil, &audio, false, active)
 	}
 	return MixGripSources(audio, fusion, g.audioGain, g.fusionGain), t, active

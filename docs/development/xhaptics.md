@@ -182,6 +182,12 @@ handover times, trigger weights, input gain, voice filtering and routing.
 Matching Fusion references share one processor. Distinct references run
 independently. Inline `dsp` overrides merge nested objects and replace arrays.
 
+All 39 audio games in the December 10 catalog start with Balanced grip HPSS
+and Punch trigger HPSS. Manual and Auto load the same per-game selections.
+The five grip HPSS choices (Balanced, Full Texture, Rounded, Sensitive and
+Sharp) can each pair with any of the three trigger choices (Punch, Sensitive
+and Vehicle). All 15 pairs passed the [Windows reference replay](../research/xhaptics.md#single-config-game-playback).
+
 Pass `--profile /path/to/custom.json` to use a local copy. The launcher
 uses the downloaded DSP presets for standalone files. Profiles inside
 `game_profiles/` use the adjacent `dsp_profiles/` tree. When invoking
@@ -830,7 +836,8 @@ ordinary rumble alone with live game audio and rumble together. Forza Data Out u
 ### Game profiles and settings
 
 - [x] [Check versioned game packages](#check-for-game-specific-tuning) and resolve single-config module references.
-- [ ] Import the separate legacy StyleSpec collections if needed. Their style IDs and mix rules differ from the single-config format.
+- [x] Verify that the 5.0.2.12 engine uses the [single-config audio packages](game-detection.md#apex-6-xhaptics-catalog). Resolve all 39 published game configs in Manual and Auto.
+- [x] Replay all 15 HPSS grip/trigger pairs against Windows with identical inputs, including the +3 dB grip audio gain and the per-hop trigger gain. Check independent per-game overrides in Manual and Auto. [Offline results](../research/xhaptics.md#single-config-game-playback)
 - [x] Load [independent grip and trigger presets, mix gains and handover times](#load-a-game-profile) at startup.
 - [x] [Apply configuration changes between audio blocks](#reload-settings-during-playback) and keep the last valid mix after an invalid edit.
 - [x] Support [global defaults, per-game overrides, custom games and saved profiles](#save-and-restore-settings). Test persistence, reset and recovery.
@@ -843,12 +850,17 @@ ordinary rumble alone with live game audio and rumble together. Forza Data Out u
 - [x] Register Apex 6 with the [daemon](../../flydigi/auto_engines.py) to detect games, load profiles and start or stop playback.
 - [x] Coordinate device ownership with the DualSense relay and recover sessions after disconnects.
 - [x] Start manual desktop playback on an Apex 6 Pro and confirm grip and trigger feedback in Onimusha.
+- [x] Retest the corrected Balanced grip and Punch trigger mix in Onimusha on the Pro. Verify packet delivery and settings restoration. [Three-minute Manual retest](../research/xhaptics.md#onimusha-audio-preset-retest-on-the-apex-6-pro)
 - [x] Verify [automatic playback, ownership and reconnect](../research/xhaptics.md#onimusha-auto-playback-on-the-apex-6-pro) on the Apex 6 Pro.
 - [x] Check for game exit after an established Auto stream disappears.
 - [x] Recheck **Stopped** on normal Onimusha exit with the updated helper.
+- [ ] Discover installed catalog games for the desktop game picker.
 - [ ] Add live waveform monitoring to the desktop app.
 
 ### Optional legacy grip models
+
+The 5.0.2.12 DSP directory includes two additional grip algorithms.
+All 39 published audio configs in the December 10 snapshot select HPSS.
 
 - [ ] X-Grip v1 (`m1`).
 - [ ] X-Grip v2 (`layered`).

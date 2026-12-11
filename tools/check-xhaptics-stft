@@ -40,7 +40,7 @@ class Reference:
     spectrum, audio, masked = 0x213000, 0x215000, 0x217000
     stop, stack = 0x100000, 0x23ffa8
 
-    def __init__(self, path):
+    def __init__(self, path, *, analysis_band=(50, 300)):
         data = path.read_bytes()
         if hashlib.sha256(data).hexdigest() != ENGINE_HASH:
             raise ValueError("the routine addresses require xHaptics Engine.exe 5.0.2.12")
@@ -54,7 +54,7 @@ class Reference:
         # __chkstk touches Windows thread data. Our entire stack is backed.
         probe = self.base + 0x29ef20
         vm.hook_add(UC_HOOK_CODE, self.skip_stack_probe, begin=probe, end=probe)
-        vm.mem_write(self.params, struct.pack("<ff", 50, 300))
+        vm.mem_write(self.params, struct.pack("<ff", *analysis_band))
         if not self.call(0x1d7dd0, self.state, self.params) & 255:
             raise RuntimeError("reference STFT initialization failed")
 
@@ -136,20 +136,31 @@ GAIN_PARAMS = (
 ).split()
 
 
+class GainReference(Reference):
+    gain_state, gain_params, result = 0x300000, 0x304000, 0x305000
+
+    def __init__(self, engine, cfg):
+        super().__init__(engine, analysis_band=(cfg["autoGainBandLowHz"], cfg["autoGainBandHighHz"]))
+        self.vm.mem_map(self.gain_state, 0x10000)
+        target = [cfg["targetLevelDb"], -30, 30]
+        self.vm.mem_write(self.gain_params, struct.pack("<21f", *(cfg[k] for k in GAIN_PARAMS), *target, *target))
+        if not self.call(0x1e5710, self.gain_state, self.gain_params, self.gain_params+60, self.gain_params+72) & 255:
+            raise RuntimeError("reference auto-gain initialization failed")
+
+    def normalize(self, seq, channels):
+        self.vm.mem_write(self.pcm + 16, b"".join(channels))
+        self.analyze(seq, [(a+b)*.5 for a, b in zip(*(HOP_FORMAT.unpack(ch) for ch in channels))])
+        self.call(0x1e5a90, self.gain_state, self.result, self.pcm, self.spectrum)
+        return self.vm.mem_read(self.result+16, HOP_FORMAT.size*3)
+
+
 def check_auto_gain(engine):
     profiles = engine.parent / "config/x-haptics/dsp_profiles/auto_gain"
     module = Path(__file__).resolve().parents[1] / "xhaptics"
     for name in ("responsive", "default", "stable"):
         profile = profiles / f"{name}.json"
         cfg = json.loads(profile.read_bytes())
-        ref = Reference(engine)
-        vm = ref.vm
-        state, params, result = 0x300000, 0x304000, 0x305000
-        vm.mem_map(state, 0x10000)
-        target = [cfg["targetLevelDb"], -30, 30]
-        vm.mem_write(params, struct.pack("<21f", *(cfg[k] for k in GAIN_PARAMS), *target, *target))
-        if not ref.call(0x1e5710, state, params, params + 60, params + 72) & 255:
-            raise RuntimeError("reference auto-gain initialization failed")
+        ref = GainReference(engine, cfg)
         rng = random.Random(730)
         with tempfile.TemporaryDirectory() as tmp:
             fixture = Path(tmp) / "gain.bin"
@@ -168,16 +179,12 @@ def check_auto_gain(engine):
                         samples = [scale * (level * rng.uniform(-1, 1) + bass * math.sin(j * math.pi / 128))
                                    for j in range(HOP)]
                         channels.append(HOP_FORMAT.pack(*samples))
-                    stereo = b"".join(channels)
-                    vm.mem_write(ref.pcm + 16, stereo)
-                    mono = [(a + b) / 2 for a, b in zip(*(HOP_FORMAT.unpack(ch) for ch in channels))]
-                    ref.analyze(seq, mono)
-                    ref.call(0x1e5a90, state, result, ref.pcm, ref.spectrum)
+                    normalized = ref.normalize(seq, channels)
                     f.write(struct.pack("<Q", seq))
-                    f.write(stereo)
-                    f.write(vm.mem_read(result + 0x1818, 20))  # peak, percentile, tracked peak, spread, confidence
-                    f.write(vm.mem_read(result + 0x1858, 8))   # stereo ramp endpoints
-                    f.write(vm.mem_read(result + 16, len(stereo)))
+                    f.write(b"".join(channels))
+                    f.write(ref.vm.mem_read(ref.result + 0x1818, 20))  # peak, percentile, tracked peak, spread, confidence
+                    f.write(ref.vm.mem_read(ref.result + 0x1858, 8))   # stereo ramp endpoints
+                    f.write(normalized)  # left, right and the separately scaled mono trigger input
             subprocess.run(["go", "test", "-count=1", "-v", "-run", "^TestFlydigiAutoGainReference$"],
                            cwd=module, env=dict(os.environ, XHAPTICS_GAIN_REFERENCE=str(fixture),
                                         XHAPTICS_GAIN_PROFILE=str(profile.resolve())), check=True)
@@ -372,10 +379,10 @@ class FusionReference(Reference):
     def get(self, addr, fmt):
         return struct.unpack("<"+fmt, self.vm.mem_read(addr, struct.calcsize("<"+fmt)))
 
-    def segment(self, start, stop, registers):
+    def segment(self, start, stop, registers, *, budget=10000):
         for reg, value in registers:
             self.vm.reg_write(reg, value)
-        self.vm.emu_start(self.base+start, self.base+stop, count=10000)
+        self.vm.emu_start(self.base+start, self.base+stop, count=budget)
         if self.vm.reg_read(UC_X86_REG_RIP) != self.base+stop:
             raise ValueError(f"native segment {start:x} did not reach {stop:x}")
 
@@ -607,6 +614,10 @@ def fusion_inputs():
 def fusion_hpss(engine, root, profile):
     composer = json.loads((root / "composer/default.json").read_bytes())["grip"]
     sides = [ProfileReference(engine, profile, composer) for _ in range(2)]
+    # Only the HPSS stream receives the fixed live gain. For the grip's
+    # final-sample reducer, scaling selected samples gives the same result.
+    sides[0].call(0x11b0)
+    grip_gain, = struct.unpack("<f", sides[0].vm.mem_read(sides[0].base+0x3b15c8, 4))
     frames = []
     for n, stereo, *_ in fusion_inputs():
         pair = []
@@ -619,7 +630,7 @@ def fusion_hpss(engine, root, profile):
             ref.synthesize(n, bins)
             ref.carriers()
             motor = ref.motor_samples(n, valid)
-            pair.append([frame[side] for frame in motor["samples"]])
+            pair.append([grip_gain * frame[side] for frame in motor["samples"]])
         frames.append(pair)
     return frames
 

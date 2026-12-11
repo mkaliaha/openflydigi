@@ -61,7 +61,8 @@ func TestFlydigiTriggerReference(t *testing.T) {
 	var heardAudio, heardFusion bool
 	for n, row := range fixture.Rows {
 		seq := uint64(n)
-		raw := audio.processAudio(seq, &row.Input, 1)
+		mono := stereoMono(&row.Input)
+		raw := audio.processAudio(seq, &mono, 1)
 		b, on := f.ProcessMotor(seq, &row.Input, RumbleSnapshot{row.Levels[0], row.Levels[1], row.Fresh, row.Checksum})
 		out := trigger.ProcessMotor(seq, &row.Input, b, on)
 		if out.Count != len(row.Output) || raw.Count != len(row.Raw) || out.Count != len(row.Gated) || out.Count != raw.Count || !out.Valid || out.SourceSeq != seq {

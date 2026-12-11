@@ -101,12 +101,9 @@ func (c *triggerClock) reduce(carrier *Hop) (out TriggerMotorBlock) {
 	return out
 }
 
-func (t *FusionTrigger) processAudio(seq uint64, input *[2]Hop, gain float32) TriggerMotorBlock {
-	var mono, carrier, unused Hop
-	for i := range mono {
-		mono[i] = float64((float32(input[0][i]) + float32(input[1][i])) * 0.5)
-	}
-	continuous := t.audio.process(seq, &mono, &carrier, &unused)
+func (t *FusionTrigger) processAudio(seq uint64, mono *Hop, gain float32) TriggerMotorBlock {
+	var carrier, unused Hop
+	continuous := t.audio.process(seq, mono, &carrier, &unused)
 	if !continuous {
 		t.resetMotor()
 	}
@@ -128,13 +125,17 @@ func (t *FusionTrigger) processAudio(seq uint64, input *[2]Hop, gain float32) Tr
 // Pass both results of Fusion.ProcessMotor for this hop. Reset both processors
 // together when changing sources.
 func (t *FusionTrigger) ProcessMotor(seq uint64, input *[2]Hop, fusion GripMotorBlock, active bool) TriggerMotorBlock {
-	return t.processMotor(seq, input, fusion, active, 1)
+	if t.audio == nil {
+		return t.processMotor(seq, nil, fusion, active, 1)
+	}
+	mono := stereoMono(input)
+	return t.processMotor(seq, &mono, fusion, active, 1)
 }
 
-func (t *FusionTrigger) processMotor(seq uint64, input *[2]Hop, fusion GripMotorBlock, active bool, gain float32) TriggerMotorBlock {
+func (t *FusionTrigger) processMotor(seq uint64, mono *Hop, fusion GripMotorBlock, active bool, gain float32) TriggerMotorBlock {
 	var audio TriggerMotorBlock
 	if t.audio != nil {
-		audio = t.processAudio(seq, input, gain)
+		audio = t.processAudio(seq, mono, gain)
 	}
 	t.handover.applyTrigger(audio.Samples[:audio.Count], active)
 	out := t.mixSources(audio, fusion)

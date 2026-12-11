@@ -82,6 +82,13 @@ the data is refreshed.
    Try a scene with effects and squeeze each trigger. Quiet scenes can show
    input activity with no motor output.
 
+For an audio game, select its title in **xHaptics**. Choose **Grips → Audio
+preset** and **Triggers → Audio preset** independently. Onimusha defaults
+to `hpss-balanced` for grips and `hpss-punch` for triggers. **Audio gain**
+adjusts feedback from sounds such as footsteps. **Fusion gain** adjusts the
+game-rumble contribution on the same tab. Manual and Auto use the saved
+choices for that game.
+
 Auto waits while manual playback or DualSense owns the pad. If the game is
 still running when the pad becomes available, UDP Auto can start immediately.
 If nothing starts, check the [installed renderer](setup.md#host-helper) and

@@ -60,14 +60,17 @@ func (a *autoGain) reset() {
 	a.hold, a.lastGain = 0, 0
 }
 
-// A gap discards the signal filters' delay lines but retains the level history.
-func (a *autoGain) measure(seq uint64, input *[2]Hop) (float32, float32) {
-	var mono Hop
+func stereoMono(input *[2]Hop) (mono Hop) {
 	for i := range mono {
 		mono[i] = float64((float32(input[0][i]) + float32(input[1][i])) * .5)
 	}
+	return mono
+}
+
+// A gap discards the signal filters' delay lines but retains the level history.
+func (a *autoGain) measure(seq uint64, mono *Hop) (float32, float32) {
 	var bins Spectrum
-	if !a.stft.Analyze(seq, &mono, &bins) {
+	if !a.stft.Analyze(seq, mono, &bins) {
 		for i := range a.highPass {
 			a.highPass[i].z1, a.highPass[i].z2 = 0, 0
 		}
@@ -148,8 +151,17 @@ func (a *autoGain) track(peak, band float32) gainFrame {
 	return gainFrame{peak, p, a.current, spread, confidence, start, a.lastGain}
 }
 
-func (a *autoGain) process(seq uint64, input, output *[2]Hop) gainFrame {
-	frame := a.track(a.measure(seq, input))
+func (a *autoGain) process(seq uint64, input, output *[2]Hop, triggerMono *Hop) gainFrame {
+	mono := stereoMono(input)
+	frame := a.track(a.measure(seq, &mono))
+	if triggerMono != nil {
+		// Native mono analysis uses the new gain for the whole hop. Only
+		// stereo grip and Fusion input interpolate from the previous gain.
+		level := float32(math.Pow(10, float64(frame.end/20)))
+		for i, v := range mono {
+			triggerMono[i] = float64(float32(v) * level)
+		}
+	}
 	for i := range HopSize {
 		db := frame.start + float32(i+1)/HopSize*(frame.end-frame.start)
 		gain := float32(math.Pow(10, float64(db/20)))

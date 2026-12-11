@@ -40,9 +40,9 @@ func TestFlydigiAutoGainReference(t *testing.T) {
 		Seq    uint64
 		Input  [2][HopSize]float32
 		Stats  [7]float32
-		Output [2][HopSize]float32
+		Output [3][HopSize]float32
 	}
-	var errors [8]float64
+	var errors [9]float64
 	var frames int
 	for {
 		err := binary.Read(r, binary.LittleEndian, &ref)
@@ -59,21 +59,25 @@ func TestFlydigiAutoGainReference(t *testing.T) {
 				input[side][i] = float64(x)
 			}
 		}
-		g := a.process(ref.Seq, &input, &output)
+		var mono Hop
+		g := a.process(ref.Seq, &input, &output, &mono)
 		for i, x := range [7]float32{g.peak, g.percentile, g.current, g.spread, g.confidence, g.start, g.end} {
 			errors[i] = max(errors[i], math.Abs(float64(x-ref.Stats[i])))
 		}
-		for side, ch := range ref.Output {
+		for side, ch := range ref.Output[:2] {
 			for i, x := range ch {
 				errors[7] = max(errors[7], math.Abs(output[side][i]-float64(x)))
 			}
 		}
+		for i, x := range ref.Output[2] {
+			errors[8] = max(errors[8], math.Abs(mono[i]-float64(x)))
+		}
 	}
-	t.Logf("%d hops, max errors [peak percentile tracked spread confidence start end PCM] %g", frames, errors)
+	t.Logf("%d hops, max errors [peak percentile tracked spread confidence start end stereoPCM monoPCM] %g", frames, errors)
 	if frames <= len(a.peaks) {
 		t.Fatal("incomplete gain history")
 	}
-	for i, limit := range [...]float64{1e-4, 1e-4, 1e-4, 1e-4, 1e-4, 1e-4, 1e-4, 1e-5} {
+	for i, limit := range [...]float64{1e-4, 1e-4, 1e-4, 1e-4, 1e-4, 1e-4, 1e-4, 1e-5, 1e-5} {
 		if !(errors[i] <= limit) {
 			t.Errorf("field %d error %g exceeds %g", i, errors[i], limit)
 		}

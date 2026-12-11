@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+
+"""Replay a 5.0.2.12 single-config HPSS game through the PE and the Go game loader."""
+import argparse
+import itertools
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import tempfile
+
+from unicorn.x86_const import UC_X86_REG_RBP, UC_X86_REG_RSI, UC_X86_REG_RSP
+
+stft = runpy.run_path(str(Path(__file__).with_name("check-xhaptics-stft")))
+hop = stft["HOP_FORMAT"]
+
+
+def read(path):
+    return json.loads(path.read_bytes())
+
+
+class GameReference(stft["FusionReference"]):
+    # The published audio games use a common stereo Fusion source and a
+    # separate HPSS analysis for each grip and the mono trigger mix.
+    route, config, controls, output = 0x40c400, 0x40c700, 0x40c800, 0x40c900
+    mixed_trigger, mixed_left, mixed_right = 0x40cb00, 0x40cc00, 0x40cd00
+
+    def __init__(self, engine, game, dsp):
+        def module(ref):
+            return read(dsp / (ref + ".json"))
+
+        grip, trigger = (game[k]["mix"] for k in ("grip", "trigger"))
+        sources = (grip["fusion"], grip["grip"], trigger["fusion"], trigger["trigger"])
+        if (game.get("dsp") or not all(source["enabled"] for source in sources)
+                or grip["fusion"]["profile"] != trigger["fusion"]["profile"]):
+            raise ValueError("this reference replay requires both HPSS sources and shared Fusion")
+        super().__init__(engine, module(grip["fusion"]["profile"]))
+        composer = module("composer/default")
+        profiles = (trigger["trigger"]["profile"], grip["grip"]["profile"], grip["grip"]["profile"])
+        self.channels = [stft["ProfileReference"](engine, module(ref), composer["grip"])
+                         for ref in profiles]
+        if game["autoGain"].get("enabled") is False:
+            raise ValueError("this replay expects the published automatic input gain")
+        self.gain = stft["GainReference"](engine, module(game["autoGain"]["profile"]))
+        self.call(0x11b0)  # fixed live grip and trigger carrier gains
+        self.call(0x11e0)
+        for i in range(1, 5):
+            self.put(self.live+0x280970+24*i+16, "I", 1)
+        self.put(self.live+0x280d1c, "??", True, True)
+        self.put(self.live+0x280c70, "f", grip["handoverMs"])
+        self.put(self.live+0x280c98, "f", trigger["handoverMs"])
+        self.put(self.mixer+0x60, "2f", grip["fusion"]["gain"], grip["grip"]["gain"])
+        f = trigger["fusion"]
+        self.put(self.mixer+0x94, "5f", f["leftWeight"], f["rightWeight"], f["gain"], 1, trigger["trigger"]["gain"])
+
+        r = game["runtime"]
+        self.put(self.config+8, "4?", True, True, True, True)
+        self.put(self.config+16, "6f", r["triggerMixStartPct"], r["triggerMixFullPct"], r["triggerMixCurve"],
+                 100-r["triggerDuckGripPct"], r["gripActiveHoldSec"], r["fusionReleaseMs"])
+        for offset, key in ((0x28, "trigger"), (0x50, "grip")):
+            c = composer[key]
+            self.put(self.config+offset, "I9f", c["enabled"], c["driveGainDb"], c["knee"], c["ceiling"],
+                     0, 0, 1, 1, c["resonanceReleaseMs"], c["resonanceRmsLimit"])
+        if not self.call(0x1d2170, self.route, self.config) & 255:
+            raise ValueError("native output routing initialization failed")
+        self.call(0x1d2940, self.route)
+
+    def render(self, seq, stereo, levels, fresh, checksum, pressure):
+        normalized = self.gain.normalize(seq, [hop.pack(*side) for side in stereo])
+        left, right, mono = hop.iter_unpack(normalized)
+        self.process(seq, (left, right), levels, fresh, checksum)
+        for channel, samples, side, offset in zip(self.channels, (mono, left, right), (0, 0, 1),
+                                                   (-0x90, 0x3bc8, 0x43e0), strict=True):
+            valid, _ = channel.analyze(seq, samples)
+            if not valid:
+                channel.call(0x1d4cb0, channel.separator)
+                channel.call(0x1d7510, channel.mapper)
+            bins, *_ = channel.separate()
+            channel.synthesize(seq, bins)
+            carrier = channel.carriers()[side]
+            self.put(self.frame+offset, "QQ?3x512f", max(0, seq-1), 0, valid, *carrier)
+        for i, offset in enumerate((0x6c58, 0x7470)):
+            self.vm.mem_write(self.frame+offset, bytes(self.vm.mem_read(self.result+0x818*i, 0x818)))
+        self.put(self.live+0x28046c, "2f", *self.get(self.dsp+0x4960, "2f"))
+        # Execute both live gain multipliers, all five reducers and handover
+        # before calling the native mix and USB output functions.
+        self.segment(0x13eede, 0x13f4ff, ((UC_X86_REG_RBP, self.frame), (UC_X86_REG_RSI, self.live),
+                                         (UC_X86_REG_RSP, self.frame-0x100)), budget=100_000)
+        active, = self.get(self.live+0x280d1f, "?")
+        tr, gl, gr, fl, fr = (self.frame+0x17d0+64*i for i in range(5))
+        self.put(self.stack+0x28, "Q", fr)
+        self.call(0x1cf2f0, self.mixer, self.mixed_trigger, tr, fl)
+        self.call(0x1cf260, self.mixer, self.mixed_left, gl, fl)
+        self.call(0x1cf260, self.mixer, self.mixed_right, gr, fr)
+        self.put(self.controls+1, "?", True)
+        self.put(self.controls+8, "BB", *pressure)
+        self.put(self.controls+16, "QQ", seq+1, seq+1)
+        self.put(self.stack+0x28, "3Q", self.mixed_right, self.controls, active)
+        self.call(0x1d24f0, self.route, self.output, self.mixed_trigger, self.mixed_left)
+        count, = self.get(self.output+0x118, "Q")
+        if count not in (10, 11):
+            raise ValueError(f"unexpected native motor count {count}")
+        return [self.get(self.output+0x18+24*j, "fffB") for j in range(count)]
+
+
+def compare(engine, profile, dsp, tmp, pair=None):
+    game = read(profile)
+    settings = []
+    if pair:
+        layer = {}
+        for side, module in zip(("grip", "trigger"), pair, strict=True):
+            name = module.relative_to(dsp).with_suffix("").as_posix()
+            game[side]["mix"][side]["profile"] = name
+            layer[side] = {"mix": {side: {"profile": name}}}
+        override = tmp / "settings.json"
+        override.write_text(json.dumps({"version": 1, "settings": layer}))
+        settings.append(str(override))
+    print(game["grip"]["mix"]["grip"]["profile"], game["trigger"]["mix"]["trigger"]["profile"], flush=True)
+    ref = GameReference(engine, game, dsp)
+    rows = []
+    for n, stereo, levels, fresh, checksum in stft["fusion_inputs"]():
+        stereo = [hop.unpack(hop.pack(*side)) for side in stereo]
+        pressure = ((0, 0), (0, 255), (40, 0), (255, 255))[(n//5) % 4]
+        output = ref.render(n, stereo, levels, fresh, checksum, pressure)
+        rows.append(dict(input=stereo, levels=levels, fresh=fresh, checksum=checksum, pressure=pressure, output=output))
+    path = tmp / "game.json"
+    path.write_text(json.dumps(dict(profile=str(profile), dsp=str(dsp), settings=settings, rows=rows), allow_nan=False))
+    subprocess.run(["go", "test", "-count=1", "-v", "-run", "^TestPublishedGameReference$", "./cmd/xhaptics-render"],
+                   cwd=Path(__file__).resolve().parents[1] / "xhaptics",
+                   env=dict(os.environ, XHAPTICS_GAME_REFERENCE=str(path)), check=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("engine", type=Path)
+    parser.add_argument("game_profile", type=Path, help="published schema 3 config.json")
+    parser.add_argument("--all-hpss-pairs", action="store_true", help="replay every packaged HPSS grip/trigger pair")
+    args = parser.parse_args()
+    dsp = args.engine.resolve().parent / "config/x-haptics/dsp_profiles"
+    with tempfile.TemporaryDirectory() as tmp:
+        if args.all_hpss_pairs:
+            choices = [sorted((dsp / kind).glob("hpss-*.json")) for kind in ("grip_dsp", "trigger_dsp")]
+            if not all(choices):
+                parser.error(f"missing HPSS modules under {dsp}")
+            for pair in itertools.product(*choices):
+                compare(args.engine, args.game_profile.resolve(), dsp, Path(tmp), pair)
+        else:
+            compare(args.engine, args.game_profile.resolve(), dsp, Path(tmp))
+
+
+if __name__ == "__main__":
+    main()

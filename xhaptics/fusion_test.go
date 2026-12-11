@@ -251,10 +251,6 @@ func TestFusionSharedGain(t *testing.T) {
 	}
 	trigger, reference := newTrigger(), newTrigger()
 	var input, normalized [2]Hop
-	for i := range input[0] {
-		input[0][i] = 0.03 * math.Sin(2*math.Pi*1800*float64(i)/SampleRate)
-		input[1][i] = input[0][i] * 0.5
-	}
 	for run := range 2 {
 		both.Reset()
 		trigger.Reset()
@@ -263,14 +259,27 @@ func TestFusionSharedGain(t *testing.T) {
 		fusion.Reset()
 		ramp.reset()
 		for n := range uint64(12) {
+			amplitude := 0.03
+			if n == 2 {
+				amplitude = 0.9 // force a gain change before rumble handover
+			}
+			for i := range input[0] {
+				input[0][i] = amplitude * math.Sin(2*math.Pi*1800*float64(i)/SampleRate)
+				input[1][i] = input[0][i] * 0.5
+			}
 			r := RumbleSnapshot{65535, 32768, n >= 6, true}
 			got, routed, on := both.ProcessMotors(n, &input, r, trigger)
-			ramp.process(n, &input, &normalized)
+			frame := ramp.process(n, &input, &normalized, nil)
+			mono := stereoMono(&input)
+			level := float32(math.Pow(10, float64(frame.end/20)))
+			for j := range mono {
+				mono[j] = float64(float32(mono[j]) * level)
+			}
 			f, active := fusion.ProcessMotor(n, &normalized, r)
-			if routed != reference.ProcessMotor(n, &normalized, f, active) {
+			if routed != reference.processMotor(n, &mono, f, active, 1) {
 				t.Fatalf("run %d hop %d: shared trigger gain mismatch", run, n)
 			}
-			a := audio.ProcessMotor(n, &input)
+			a := audio.ProcessMotorWithGain(n, &input, float32(math.Pow(10, 3.0/20)))
 			if active {
 				clear(a.Samples[:])
 			}

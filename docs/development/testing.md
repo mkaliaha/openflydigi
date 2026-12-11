@@ -43,3 +43,7 @@ downloads Gonum unless it is already cached. No vendor files are needed.
 ~~~bash
 make -C xhaptics test
 ~~~
+
+With the local 5.0.2.12 engine and presets, the [Windows reference comparisons](../research/xhaptics.md#reproduce-the-comparisons)
+also exercise the complete audio mix, including all 15 HPSS grip and trigger
+combinations. These checks run offline on Fedora.

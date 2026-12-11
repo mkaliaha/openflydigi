@@ -125,6 +125,18 @@ Onimusha closed its audio stream about 0.6 seconds before exiting. With the
 Diagnostics showed **Stopped** and the pad was available again.
 Installed-game discovery remains open.
 
+Flydigi 5.0.2.12 uses a single audio config per game. All 39 published audio
+configs in the December 10 catalog resolved in Manual and Auto. With the
+corrected grip and trigger gains, all 15 HPSS preset pairs matched Windows
+within 0.0000212 across 10,875 motor ticks. Every motor enable bit matched.
+[Offline comparison](docs/research/xhaptics.md#single-config-game-playback)
+
+In the three-minute Onimusha Manual retest on the Pro, the operator felt
+slightly punchier triggers and grip vibration while walking. The change in
+grip strength was inconclusive. The run had zero drops, underruns or resyncs,
+and the active profile and global settings matched after playback stopped.
+[Physical retest](docs/research/xhaptics.md#onimusha-audio-preset-retest-on-the-apex-6-pro)
+
 **Apex 6 Pro grip Fusion passed.** Two 60-second
 [Forza Horizon 6 runs](docs/research/xhaptics.md#forza-horizon-6-grip-playback)
 combined live game audio and rumble without drops, underruns or resyncs.

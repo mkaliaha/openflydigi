@@ -48,7 +48,12 @@ across the 39 games gave the following results.
 | `profilePackages` | A StyleSpec manifest, five grip styles and two trigger styles | Only manifest `gameId` and `revision` varied. Each style matched its counterpart in every game. |
 
 [OpenFlydigi's downloader](../../flydigi/xhaptics_games.py) uses the single-config
-format for audio. The renderer can process an unlisted game's audio with the same
+format for audio. The 5.0.2.12 executable explicitly retires the real-time
+audio StyleSpec endpoint with HTTP 410. Its replacement selects HPSS and
+Fusion modules separately for each motor pair. All 39 games enable Fusion
+in both mixes. [Executable evidence and playback comparison](../research/xhaptics.md#release-evidence)
+
+The renderer can process an unlisted game's audio with the same
 [shared default](xhaptics.md#load-a-game-profile). The catalog does not
 establish why Flydigi publishes identical settings separately.
 

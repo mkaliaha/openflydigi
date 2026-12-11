@@ -32,11 +32,14 @@ listed files matched.
 `realtime-audio-template/`, module profiles, ONNX Runtime and a Silero voice
 activity detection (VAD) model. Its business template is schema 3, with
 `enabled=false`, responsive auto-gain, strict voice detection, separate
-grip/trigger mixes and a 70 ms handover. Treat these as template values.
-Flydigi's bundled config guide says that a game's delivered profile selection
-takes precedence. In particular a preset-v1 grip style disables Fusion,
-while a fusion-v2 style supplies its own Fusion and grip parameters. The
-game catalog and the controller's stored motor profiles are separate inputs.
+grip/trigger mixes and a 70 ms handover. In 5.0.2.12 the real-time audio
+package handler at `95662`–`95748` returns HTTP 410 with
+`realtime-audio-profile-packages-retired`. The response builder at `8a180`
+directs clients to single-config. The executable advertises
+`realtime-audio-single-config-v1`. Its bundled config README still describes
+the earlier StyleSpec contract, in which a preset-v1 grip disables Fusion.
+The [39 published single-config games](#single-config-game-playback) explicitly
+enable Fusion for both grips and triggers.
 [Game catalog findings](../development/game-detection.md#apex-6-xhaptics-catalog) · [Earlier engine evidence](apex6.md#evidence-and-versions)
 
 ## Signal path recovered from the executable
@@ -68,6 +71,57 @@ pressure. The packaged Composer default enables trigger shaping with 8 dB
 drive and a 0.8 ceiling. The voice detector has per-path attenuation and hold
 settings. Numeric comparisons cover grip and
 trigger synthesis, mixing, shaping and a separate pressure-routing pass. The packet builder has separate fixtures.
+
+### Single-config game playback
+
+The December 10 catalog's 39 audio games all select Balanced grip HPSS,
+Punch trigger HPSS, Texture High Fusion, Responsive automatic gain and Strict
+voice detection. Their revision 5 configs match the packaged default after
+removing the game ID. This includes Onimusha: Way of the Sword and Hollow
+Knight: Silksong. The two Fusion gain settings are 0.8 for grips and 0.6667
+for triggers. Both mixes specify a 70 ms handover.
+
+The [game comparison](../../tools/check-xhaptics-game) replays identical
+48 kHz float32 stereo, rumble reports and trigger pressures through the pinned
+Windows routines and the Go game loader, mixer and output router. It exercises
+audio alone, rumble handover and recovery, stale and invalid reports, and
+neither, one or both triggers held. Speech attenuation is held at unity.
+Each run compares the trigger and both grip amplitudes and the motor enable
+bits before HID encoding.
+
+Two operations affect all 39 defaults. In `1e5d8b`–`1e5fb0` automatic gain
+ramps the stereo channels and multiplies the raw mono average by the final gain
+for the entire trigger hop. The live path applies a fixed +3 dB to both grip
+audio carriers (`11b0`, `13efa5`, `13f067`) before rate reduction and the
+profile's mix gains. The rumble-driven Fusion carriers bypass this boost.
+
+| Comparison | Motor ticks | Maximum absolute error on a full-scale amplitude of 1 |
+|---|---:|---:|
+| Published Balanced grip / Punch trigger | 725 | 0.00000185 |
+| Every pair of five grip and three trigger HPSS presets | 10,875 | 0.0000212 |
+
+Every motor enable bit matched. A separate Fedora playback check installed
+all 39 cached audio packages into a temporary data directory and resolved each
+through both Manual and Auto. With the voice-enabled renderer and synthetic
+capture, a per-game Sharp grip override changed only Onimusha's grip samples,
+and a Vehicle trigger override changed only Silksong's trigger samples.
+Manual and Auto produced identical output for each game across 720 packetized
+ticks.
+
+### Onimusha audio preset retest on the Apex 6 Pro
+
+On December 11, 2026, an Apex 6 Pro on firmware 9.0.8.6 ran the corrected
+mix in Manual with live Onimusha audio and rumble. The game used its published
+Balanced grip and Punch trigger presets, with Strict speech filtering active.
+The operator felt slightly punchier triggers and some grip vibration while
+walking. The change in grip strength was inconclusive. The walking observation
+did not isolate the HPSS audio and Fusion contributions.
+
+The three-minute run sent 22,496 packets with zero drops, underruns or
+resyncs. Peak amplitudes were 1.000 and 0.965 for the grips and 0.800 for
+the triggers. The active slot, mapping, lighting, motor block and global
+settings matched the pre-test snapshot after playback stopped. The speech
+filter processed 5,624 windows and applied no attenuation during this run.
 
 ### Voice activity detection
 
@@ -225,14 +279,14 @@ The [comparison](../../xhaptics/fusion_test.go) checks five presets over
 68 hops each, including delay-buffer wraparound. Constant trigger and grip
 signals expose the exact mute boundaries with 20 ms trigger and 70 ms grip
 handover settings. A second mix uses Balanced HPSS from the same PCM with
-0.8 Fusion gain and 0.3 HPSS gain. Both comparisons end at the grip mixer.
+the fixed +3 dB live grip boost, 0.8 Fusion gain and 0.3 HPSS gain. Both comparisons end at the grip mixer.
 The separate `--auto-gain` and `--routing` checks cover the upstream gain
 ramp and downstream processing.
 
 Across 348,160 individual channel samples, Go matched every native rumble
 envelope exactly. Maximum absolute carrier error was **0.000000477**.
 Across 3,625 stereo ticks, maximum absolute mixed sample error was
-**0.000000358** with constant audio contributions and **0.00000138** with
+**0.000000358** with constant audio contributions and **0.00000203** with
 Balanced HPSS. Trigger handover matched exactly. The Python check also
 compares the native envelope to a separate double-precision calculation.
 
@@ -731,7 +785,8 @@ below the estimate by more than the deadband. At or below −120 dB the
 history still advances while the estimate and hold freeze.
 
 The [Go implementation](../../xhaptics/autogain.go) applies the first gain
-immediately and interpolates subsequent changes in dB over 512 samples.
+immediately. Subsequent stereo hops interpolate the change in dB over 512
+samples. Mono trigger analysis uses the new gain throughout each hop.
 A sequence gap clears signal filters while preserving the estimate. An
 explicit stream reset also clears the history, hold and previous gain.
 
@@ -788,6 +843,16 @@ PYTHONPATH=work/apex6-research/python-tools tools/check-xhaptics-stft --auto-gai
   'work/xhaptics-5.0.2.12/unpacked/{app}/xHaptics Engine.exe'
 ```
 
+For combined game playback, supply a downloaded schema 3 `config.json` or
+the packaged default. Omit `--all-hpss-pairs` to check just its selected mix.
+The full run applies each pair through temporary per-game settings files.
+
+```sh
+app='work/xhaptics-5.0.2.12/unpacked/{app}'
+PYTHONPATH=work/apex6-research/python-tools tools/check-xhaptics-game --all-hpss-pairs \
+  "$app/xHaptics Engine.exe" "$app/config/x-haptics/game_profiles/default.json"
+```
+
 All 15 transform-only hops matched within tolerance, including silence, an impulse, a
 bin-centred tone, DC, Nyquist, seeded noise, a skipped hop, a repeated
 sequence and a rewind. Each hop compares all 513 complex bins and all 512
@@ -802,7 +867,8 @@ The [automatic gain comparison](../../xhaptics/autogain_test.go) covered 2,649
 hops across all three presets. It varied bass independently of broadband
 hits, filled and wrapped each history, and included silence and a sequence
 gap. Maximum absolute error was below 0.000002 dB at the stereo ramp
-endpoints and below 0.0000002 in normalized stereo PCM.
+endpoints, below 0.0000002 in normalized stereo PCM and below 0.000000012
+in normalized mono PCM.
 
 The profile comparison feeds the same 84 synthetic hops through all five grip
 and three trigger presets, 672 preset–hop comparisons in total. Inputs cover
