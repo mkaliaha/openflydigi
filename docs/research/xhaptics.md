@@ -1094,6 +1094,13 @@ suspension events, simultaneous effects and interruptions, several receipts
 per motor tick, menus, telemetry expiry and restart. The
 [recorded FH6 drive](#horizon-data-out-replay) exercises a separate input.
 
+#### Stock effect branch audit
+
+The corrected mixer matches the Windows reference on all 923,680 motor ticks
+in the stock FH4, FH5 and FH6 replay inventory. The [Horizon effect audit](horizon-effects.md)
+describes the five output differences, including a held ABS pulse during
+ordinary acceleration, and records the remaining coverage gaps.
+
 #### Racing engine routines
 
 RVAs refer to the 5.0.2.12 executable with SHA-256

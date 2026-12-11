@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+
+"""Inventory stock Horizon runtime decisions and trace their actual outcomes on a pinned Windows engine."""
+import argparse
+import base64
+import csv
+import ctypes
+import gc
+import gzip
+import hashlib
+import json
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import tempfile
+import zipfile
+
+from unicorn import UC_HOOK_CODE
+from unicorn.unicorn_py3.unicorn import uclib
+from unicorn.x86_const import UC_X86_REG_EFLAGS
+
+tool_dir = Path(__file__).resolve().parent
+support = tool_dir / "horizon-audit"
+sys.path.insert(0, str(support))
+import inventory
+import scenarios
+
+api = runpy.run_path(str(tool_dir / "trace-xhaptics-forza"))
+
+
+def probe_library(tmp, base, sites):
+    shared = tmp / "conditions.so"
+    subprocess.run(["cc", "-O2", "-Wall", "-Wextra", "-std=c99", "-shared", "-fPIC",
+                    str(support / "conditions.c"), "-o", str(shared)], check=True)
+    lib = ctypes.CDLL(str(shared))
+    lib.initialize.argtypes = [ctypes.c_uint64, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_int]
+    lib.watch.argtypes = [ctypes.c_uint32, ctypes.c_ubyte, ctypes.c_ubyte, ctypes.c_uint32]
+    lib.watch.restype = None
+    lib.outcome.argtypes = [ctypes.c_uint32]
+    if not lib.initialize(base + inventory.START, inventory.END - inventory.START,
+                          ctypes.cast(uclib.uc_reg_read, ctypes.c_void_p), UC_X86_REG_EFLAGS):
+        raise MemoryError("could not allocate the decision table")
+    for s in sites:
+        if s.target is not None and not inventory.START <= s.target < inventory.END:
+            raise ValueError(f"jump {s.address:x} leaves the traced address range")
+        lib.watch(s.address - inventory.START, 1 if s.target is not None else 2,
+                  inventory.CONDITIONS.index(s.condition), s.target - inventory.START if s.target is not None else 0)
+    return lib
+
+
+def run_preset(exe, game, config, linear, base, sites, cases, destination, archive_hash, save_trace, capture, supplemental, simd_peak):
+    witnesses = [["", ""] for _ in sites]
+    reference = []
+    counts = {}
+    with tempfile.TemporaryDirectory() as name:
+        lib = probe_library(Path(name), base, sites)
+        for case in cases:
+            arena = 0x10000000 if case == "recorded-drive" else 0x1000000
+            ref = api["Racing"](exe, arena=arena)
+            ref.configure(config, game, linear_grips=linear)
+            if simd_peak:
+                # The Windows CRT normally initializes this capability. The
+                # only read in the racing code is the sample-bank peak scan.
+                ref.write(ref.base + 0x395810, (2).to_bytes(4, "little"))
+            # uc_hook is a size_t. The Python wrapper has no public interface
+            # for a C callback; both functions below use the same Unicorn VM.
+            handle = ctypes.c_size_t()
+            status = uclib.uc_hook_add(ref.vm._uch, ctypes.byref(handle), UC_HOOK_CODE,
+                                       ctypes.cast(lib.instruction, ctypes.c_void_p), None,
+                                       base + inventory.START, base + inventory.END - 1)
+            if status:
+                raise RuntimeError(f"Unicorn rejected instruction tracing ({status})")
+            if case in supplemental:
+                timeline = ((t, [(ts, base64.b64decode(raw, validate=True)) for ts, raw in arrivals])
+                            for t, arrivals in supplemental[case])
+                trace = scenarios.observe(ref, case, api, timeline)
+            elif case == "recorded-drive":
+                trace = scenarios.observe(ref, case, api, scenarios.captured_schedule(capture))
+            elif case in scenarios.CASES:
+                trace = scenarios.observe(ref, case, api, scenarios.schedule(case, api))
+            else:
+                trace = api["observe"](ref, case)
+            counts[case] = len(trace["ticks"])
+            if save_trace:
+                reference.append(trace)
+            for s, w in zip(sites, witnesses):
+                mask = lib.outcome(s.address - inventory.START)
+                if mask < 0:
+                    raise RuntimeError("Unicorn could not read the x86 flags")
+                if mask & 1 and not w[0]:
+                    w[0] = case
+                if mask & 2 and not w[1]:
+                    w[1] = case
+            del ref
+            gc.collect()
+    destination.mkdir(parents=True, exist_ok=True)
+    with (destination / "conditions.csv").open("w", newline="") as out:
+        writer = csv.writer(out)
+        writer.writerow(("routine_rva", "site_rva", "instruction", "jump_target_rva",
+                         "first_case_false", "first_case_true"))
+        for s, w in zip(sites, witnesses):
+            writer.writerow((f"{s.owner:x}", f"{s.address:x}", s.operation,
+                             f"{s.target:x}" if s.target is not None else "", *w))
+    if save_trace:
+        (destination / "replay.json").write_text(json.dumps(reference, separators=(",", ":")))
+    summary = dict(engine_sha256=hashlib.sha256(exe.read_bytes()).hexdigest(), archive_sha256=archive_hash,
+                   game=game, linear_grips=linear, simd_peak=simd_peak, preset=config["profile"], motor_ticks=counts)
+    (destination / "inputs.json").write_text(json.dumps(summary, indent=2) + "\n")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("engine", type=Path)
+    parser.add_argument("archive", type=Path)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--case", dest="cases", action="append", choices=[*api["CASES"], *scenarios.CASES, "recorded-drive"])
+    parser.add_argument("--preset", choices=("balanced", "enhanced"), action="append")
+    parser.add_argument("--rotary-grips", action="store_true")
+    parser.add_argument("--schedules", type=Path,
+                        help="additional timestamped input schedules in JSON or .json.gz")
+    parser.add_argument("--supplement-only", action="store_true", help="run only the supplied --schedules")
+    parser.add_argument("--capture", type=Path, help="include a forza-monitor capture through its menu tail")
+    parser.add_argument("--simd-peak", action="store_true", help="exercise the stock x86 vector sample-peak scan")
+    parser.add_argument("--save-trace", action="store_true",
+                        help="also save Windows reference reports for the Go TestHorizonEffectTrace runner")
+    args = parser.parse_args()
+    digest = hashlib.sha256(args.archive.read_bytes()).hexdigest()
+    with zipfile.ZipFile(args.archive) as z:
+        game = json.loads(z.read("manifest.json"))["gameId"]
+        if api["ARCHIVES"].get(game) != digest:
+            parser.error("expected a pinned revision 2026082001 Horizon archive")
+        configs = {p: json.loads(z.read(f"profiles/{p}.json"))["algorithm"]["config"]
+                   for p in ("balanced", "enhanced") if not args.preset or p in args.preset}
+    base, sites, functions, calls = inventory.catalog(args.engine)
+    args.output.mkdir(parents=True, exist_ok=True)
+    with (args.output / "calls.csv").open("w", newline="") as out:
+        writer = csv.writer(out)
+        writer.writerow(("runtime_routine_rva", "call_site_rva", "transfer", "target", "inside_racing_slice"))
+        for routine in functions:
+            if routine not in calls:
+                writer.writerow((f"{routine:x}", "", "", "", ""))
+            for pc, op, target in sorted(calls[routine]):
+                inside = target.startswith("0x") and int(target, 16) in functions
+                writer.writerow((f"{routine:x}", f"{pc:x}", op, target, inside))
+    cases = args.cases or [*api["CASES"], *scenarios.CASES]
+    if "recorded-drive" in cases and not args.capture:
+        parser.error("--case recorded-drive requires --capture")
+    capture = None
+    if args.capture:
+        capture = api["checker"]["drive"](args.capture, include_menu=True)
+        if "recorded-drive" not in cases:
+            cases.append("recorded-drive")
+    supplemental = {}
+    if args.supplement_only and (not args.schedules or args.cases or args.capture):
+        parser.error("--supplement-only requires --schedules and excludes --case and --capture")
+    if args.schedules:
+        opener = gzip.open if args.schedules.suffix == ".gz" else open
+        with opener(args.schedules, "rt") as source:
+            data = json.load(source)
+        if data["game"] != game or not data["cases"]:
+            parser.error("input schedule game must match the archive and contain at least one case")
+        supplemental = data["cases"]
+        if set(supplemental) & set(cases):
+            parser.error("supplemental case names must be distinct from built-in schedules")
+        cases = list(supplemental) if args.supplement_only else [*cases, *supplemental]
+    capability = "rotary" if args.rotary_grips else "linear"
+    for preset, cfg in configs.items():
+        dest = args.output / f"{preset}-{capability}"
+        run_preset(args.engine, game, cfg, not args.rotary_grips, base, sites, cases,
+                   dest, digest, args.save_trace, capture, supplemental, args.simd_peak)
+        print(f"{preset} {capability}: {len(cases)} schedules, {len(sites)} decision sites", flush=True)
+    if args.save_trace and len(configs) == 2:
+        profiles = []
+        for p, cfg in configs.items():
+            dest = args.output / f"{p}-{capability}"
+            profiles.append(dict(name=p, settings=cfg["settings"], cases=json.loads((dest / "replay.json").read_text())))
+        ref = api["Racing"](args.engine)
+        data = dict(game=game, rotary=args.rotary_grips, samples=api["encoded"](ref.samples()), profiles=profiles)
+        (args.output / f"reference-{capability}.json").write_text(json.dumps(data, separators=(",", ":")))
+
+
+if __name__ == "__main__":
+    main()
