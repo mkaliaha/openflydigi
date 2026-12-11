@@ -189,6 +189,8 @@ and Punch trigger HPSS. Manual and Auto load the same per-game selections.
 The five grip HPSS choices (Balanced, Full Texture, Rounded, Sensitive and
 Sharp) can each pair with any of the three trigger choices (Punch, Sensitive
 and Vehicle). All 15 pairs passed the [Windows reference replay](../research/xhaptics.md#single-config-game-playback).
+Flydigi also ships two classic grip algorithms, `m1` and `layered`. Support
+for either can be revisited if a published game profile selects it.
 
 Pass `--profile /path/to/custom.json` to use a local copy. The launcher
 uses the downloaded DSP presets for standalone files. Profiles inside
@@ -817,7 +819,8 @@ ordinary rumble alone with live game audio and rumble together. Forza Data Out u
 - [x] Verify [combined trigger and grip playback with live FH6 audio and rumble](../research/xhaptics.md#fh6-combined-trigger-and-grip-playback) on the Pro.
 - [x] Implement [voice activity detection](#voice-filtering) and independent grip and trigger attenuation.
 - [x] Check [synthesized speech and effects](../research/xhaptics.md#linux-voice-filter-checks) offline and replay speech through the live renderer.
-- [ ] Check dialogue alone and over game effects during physical controller playback.
+- [x] Compare [synthetic speech, clicks and rumble](../research/xhaptics.md#synthetic-speech-effects-and-rumble) with filtering off and Strict on the Pro. Speech felt softer and rumble pulses stayed clear.
+- Game dialogue alone and over effects is **probably fine** based on the synthetic Pro test above. A game dialogue scene has yet to be compared with filtering off and on.
 
 ### Live routing and hardware
 
@@ -858,11 +861,3 @@ ordinary rumble alone with live game audio and rumble together. Forza Data Out u
 - [x] Recheck **Stopped** on normal Onimusha exit with the updated helper.
 - [ ] Discover installed catalog games for the desktop game picker.
 - [ ] Add live waveform monitoring to the desktop app.
-
-### Optional legacy grip models
-
-The 5.0.2.12 DSP directory includes two additional grip algorithms.
-All 39 published audio configs in the December 10 snapshot select HPSS.
-
-- [ ] X-Grip v1 (`m1`).
-- [ ] X-Grip v2 (`layered`).

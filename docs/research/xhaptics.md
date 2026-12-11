@@ -173,8 +173,8 @@ In a separate CPU smoke test with the public model, 150 of 179 windows
 reached the Strict start threshold for synthesized speech, 0 for a rising
 tone with noise bursts, and 173 for their equal-RMS mix. Silence also
 scored below threshold throughout. These counts measure detector output
-on synthetic clips only. Real game dialogue and motor response remain
-untested.
+on synthetic clips. The [controller test](#synthetic-speech-effects-and-rumble)
+below also measures the routed motor output.
 
 ### Linux voice filter checks
 
@@ -209,6 +209,48 @@ enabled, trigger RMS was 26.1% and each grip was 21.1% of its unfiltered
 level. A separate [unit test](../../xhaptics/voice_test.go) checks that
 active rumble-driven Fusion survives even zero audio gains. These tests
 did not use physical motors or capture a game.
+
+### Synthetic speech, effects and rumble
+
+On December 11, 2026, the native renderer replayed a 35.2-second sequence
+twice with the bundled 5.0.2.12 default game profile (Balanced grips,
+Punch triggers). The only profile change between passes was switching
+voice filtering from off to Strict. Each pass received the same 48 kHz
+stereo PCM and the same checksummed rumble reports. The offline comparison
+held RT at full pressure. The table gives motor RMS with Strict as a
+percentage of the unfiltered value over each scene, including its decay.
+
+| Input | Trigger | Left grip | Right grip |
+|---|---:|---:|---:|
+| Three clicks | 100% | 100% | 100% |
+| Three rumble pulses | 100% | 100% | 100% |
+| Speech | 31.0% | 29.3% | 29.3% |
+| Speech with clicks | 13.6% | 14.7% | 14.7% |
+| Speech with rumble pulses | 86.3% | 98.4% | 97.7% |
+
+The speech was eSpeak NG's US English voice at 156 words per minute
+saying “We can hear the footsteps coming down the hall.” Each click
+was a decaying tone and noise burst. Each rumble pulse lasted 320 ms
+at left/right levels 108/84 on a 0–255 scale. Clicks alone and rumble
+alone produced byte-identical motor samples in both passes. During speech
+with rumble, all three motor channels also matched sample for sample
+from 139 to 277 ms into each pulse. Across the sequence, Strict attenuated
+756 of 3,300 hops on each path and missed none of its 1,100 inference
+windows.
+
+The same two passes ran on an Apex 6 Pro with firmware 9.0.8.6, using
+live trigger pressure, the normal Fusion sender and audible scene cues.
+The cues played through PipeWire and were excluded from the motor input.
+The operator felt softer speech with Strict and could still clearly feel
+the rumble pulses. The live renderer produced the same motor samples as
+the corresponding offline pass and met all inference deadlines.
+
+The sender wrote 4,293 of 4,400 packets with filtering off and 4,269
+with Strict. It dropped 856 and 1,048 motor ticks, respectively, and
+resynchronized 11 and 16 times. The off pass had one underrun. This
+confirms the perceived filter effect with some gaps in hardware delivery.
+After playback the active slot, all slot CRCs, global CRC and all four
+readable RAM blocks matched the pre-test snapshot.
 
 ### Profile and live reload checks
 
