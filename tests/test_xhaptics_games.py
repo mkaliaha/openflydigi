@@ -118,6 +118,45 @@ class GamePackages(unittest.TestCase):
                 self.fetch(blob, *entries)
             self.assertEqual(audio.catalog(), previous)
 
+    def racing(self, *, extra=False, version=53, gid="3230"):
+        paths = {name: {"file": f"profiles/{name}.json"} for name in ("balanced", "enhanced")}
+        slot = dict(defaultProfileId="balanced", profiles=paths)
+        manifest = dict(schemaVersion=1, revision="7", gameId=gid, backend="racing-telemetry",
+                        adapter=dict(implementation="forza-horizon-v1"), slots=dict(telemetry=slot))
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as archive:
+            archive.writestr("manifest.json", json.dumps(manifest))
+            for name, info in paths.items():
+                config = dict(version=version, settings=dict(enable_rpm_haptics=name == "balanced"))
+                algorithm = dict(implementation="forza-haptics-v1", config=config)
+                archive.writestr(info["file"], json.dumps(dict(schemaVersion=1, algorithm=algorithm)))
+            if extra:
+                archive.writestr("../extra", "bad")
+        blob = buf.getvalue()
+        item = dict(revision="7", sha256=hashlib.sha256(blob).hexdigest(),
+                    downloadUrl="http://api-web.cdn.flydigi.com/pcspacegame/2026/08/27/" + "a"*32 + ".zip")
+        race = dict(gid=3230, enGameName="ForzaHorizon6", isRacingTelemetry=1,
+                    profilePackages=json.dumps({"racing-telemetry": item}))
+        self.fetch(blob, self.catalog(blob), race)
+        return audio.catalog(include_telemetry=True)[1], blob
+
+    def test_racing(self):
+        package, blob = self.racing()
+        self.assertEqual(package.name, "Forza Horizon 6")
+        self.assertEqual(package.path, self.default)
+        self.assertTrue(package.url.startswith("https://"))
+        self.assertEqual(len(audio.catalog()), 1)
+        with patch.object(audio, "_download", return_value=blob):
+            self.assertEqual(audio.install_racing(package), ("balanced", "enhanced"))
+        previous = package.racing_path.read_bytes()
+        self.assertTrue(json.loads(previous)["profiles"]["balanced"]["enable_rpm_haptics"])
+        for bad, data in [(package, b"wrong digest"), self.racing(extra=True),
+                          self.racing(version=54), self.racing(gid="444")]:
+            with patch.object(audio, "_download", return_value=data), self.assertRaises(ValueError):
+                audio.install_racing(bad)
+            self.assertEqual(package.racing_path.read_bytes(), previous)
+            self.assertEqual(package.path, self.default)
+
     def test_cli(self):
         blob = self.archive()
         catalog = json.dumps(dict(status=0, data=[self.catalog(blob)])).encode()

@@ -1,0 +1,369 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+
+"""Generate transient Forza observations from xHaptics 5.0.2.12 and compare Go."""
+import argparse
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import random
+import runpy
+import struct
+import subprocess
+import tempfile
+import zipfile
+
+from unicorn import UC_HOOK_CODE
+from unicorn.x86_const import UC_X86_REG_RAX, UC_X86_REG_RCX, UC_X86_REG_RDX, UC_X86_REG_R8, UC_X86_REG_XMM2, UC_X86_REG_XMM3
+
+Reference = runpy.run_path(str(Path(__file__).with_name("check-xhaptics-stft")))["Reference"]
+FH6_SHA = "f2899c4cd1d7371cb05df681a53526461714fd4eb8e50404dd76ef1b07dd7733"
+
+
+def q(n):
+    return struct.pack("<Q", n)
+
+
+class Racing(Reference):
+    # A bounded, zero-initialized arena for one offline replay.
+    cursor = 0x400000
+
+    def __init__(self, path, arena=0x1000000):
+        super().__init__(path)
+        self.vm.mem_map(self.cursor, arena)
+        self.limit = self.cursor + arena
+        self.write = self.vm.mem_write
+        for offset in (0x29e740, 0x29e790, 0x2d4c80, 0x2d4b80, 0x1a21f0):
+            addr = self.base + offset
+            self.vm.hook_add(UC_HOOK_CODE, self.runtime, begin=addr, end=addr)
+
+    def alloc(self, size):
+        start = self.cursor
+        self.cursor += (size + 15) & ~15
+        if self.cursor > self.limit:
+            raise MemoryError("reference arena full")
+        return start
+
+    def read(self, addr, size):
+        return bytes(self.vm.mem_read(addr, size))
+
+    def blob(self, data):
+        p = self.alloc(len(data))
+        self.write(p, data)
+        return p
+
+    def string(self, value):
+        raw = value.encode()
+        n = len(raw)
+        buf = raw.ljust(16, b"\0") if n < 16 else q(self.blob(raw + b"\0")) + q(0)
+        return buf + q(n) + q(max(n, 15))
+
+    def value(self, obj):
+        # Supply the read-only scalar/object subset of the MSVC JSON ABI.
+        if isinstance(obj, bool):
+            return q(4) + q(obj)
+        if isinstance(obj, int):
+            return q(5) + q(obj)
+        if isinstance(obj, float):
+            return q(7) + struct.pack("<d", obj)
+        if isinstance(obj, str):
+            return q(3) + q(self.blob(self.string(obj)))
+        head = self.alloc(80)
+        nodes = [self.blob(bytes(32) + self.string(k) + self.value(v))
+                 for k, v in sorted(obj.items())]
+
+        def tree(items, parent):
+            if not items:
+                return head
+            mid = len(items) // 2
+            node = items[mid]
+            self.write(node, q(tree(items[:mid], node)) + q(parent)
+                       + q(tree(items[mid + 1:], node)) + b"\1")
+            return node
+
+        self.write(head, q(nodes[0]) + q(tree(nodes, head)) + q(nodes[-1]) + b"\1\1")
+        return q(1) + q(self.blob(q(head) + q(len(nodes))))
+
+    def runtime(self, vm, address, size, _):
+        offset = address - self.base
+        dst, src, n = (vm.reg_read(reg) for reg in (UC_X86_REG_RCX, UC_X86_REG_RDX, UC_X86_REG_R8))
+        result = 0
+        if offset == 0x29e740:
+            result = self.alloc(dst)
+        elif offset == 0x2d4c80:
+            if n:
+                self.write(dst, self.read(src, n))
+            result = dst
+        elif offset == 0x2d4b80:
+            a, b = self.read(dst, n), self.read(src, n)
+            result = (a > b) - (a < b)
+        elif offset == 0x1a21f0:
+            # Supply the native compiler's result without Windows TLS lookup.
+            self.write(dst, self.read(self.config, 0x2e8) + b"\1")
+            result = dst
+        vm.reg_write(UC_X86_REG_RAX, result)
+        self.skip_stack_probe(vm, address, size, None)
+
+    def configure(self, config):
+        self.config = self.alloc(0x300)
+        self.obj = self.alloc(0x2000)
+        gid = self.blob(self.string("3230"))
+        self.call(0x19ffe0, self.config, self.blob(self.value(config)), gid)
+        self.call(0x1f4870, self.obj)
+        self.write(self.obj + 0x1ae0, b"\1")
+        profile = q(53) + self.string("test") + self.value(config["settings"])
+        self.call(0x1f8000, self.obj, self.blob(profile), gid)
+
+    def loop(self, effect, slot, gain):
+        engine = self.obj + 0xa18
+        state = self.alloc(256)
+        out = self.alloc(16)
+        ramp = slot == 72
+        params = struct.pack("<ffiii", gain, 0 if ramp else gain, 40 if ramp else 0, 0, 25 if ramp else 0)
+        self.write(state, q(engine+slot) + q(0) + params + bytes(4) + self.string(effect))
+        blocks = []
+        for _ in range(60):
+            self.call(0x2164b0, engine, out, state, out+8)
+            blocks.append(list(self.read(out, 8)))
+        return dict(effect=effect, gain=gain, blocks=blocks)
+
+    def shift(self, gain, duration):
+        out = self.alloc(24)
+        self.vm.reg_write(UC_X86_REG_XMM2, int.from_bytes(struct.pack("<d", gain), "little"))
+        self.vm.reg_write(UC_X86_REG_XMM3, int.from_bytes(struct.pack("<f", duration), "little"))
+        self.call(0x214f40, self.obj + 0xa18, out)
+        start, end = struct.unpack("<QQ", self.read(out, 16))
+        return dict(gain=gain, duration=duration, samples=list(self.read(start, end-start)))
+
+    def parse(self, packet):
+        frame = self.alloc(512)
+        self.call(0x1f3330, 0, frame, self.blob(q(self.blob(packet)) + q(len(packet))))
+        return frame if self.read(frame + 0x180, 1) == b"\0" else None
+
+    def rpm(self, frame, suppress):
+        self.write(self.obj + 0x1508, self.read(frame, 320))
+        out = self.alloc(16)
+        self.call(0x1fbca0, self.obj, out, out + 8, int(suppress))
+        return list(self.read(out, 8))
+
+    def reports(self, now):
+        out = self.alloc(256)
+        self.call(0x1fa2b0, self.obj, out, now)
+        start, end = struct.unpack("<QQ", self.read(out, 16))
+        reports = [self.read(pos, 33) for pos in range(start, end, 33)]
+        return reports, self.read(out+24, 16)
+
+    def replay(self, frames):
+        label = self.blob(self.string("test"))
+        i = 0
+        now = frames[0][0]
+        while i < len(frames):
+            incoming = []
+            times = []
+            while i < len(frames) and frames[i][0] <= now:
+                ts, packet = frames[i]
+                i += 1
+                frame = self.parse(packet)
+                if frame is None:
+                    raise ValueError(f"engine rejected captured frame {i}")
+                self.call(0x1fc560, self.obj, frame, ts, label)
+                incoming.append(list(packet))
+                times.append(ts)
+            reports, blocks = self.reports(now)
+            waveform = next((r[5:30] for r in reports if r[3] == 0x57), b"")
+            yield dict(frames=incoming, times=times, blocks=list(blocks), payload=list(waveform))
+            now += 8_000_000
+
+    def pedals(self, cylinders=None, idle=False):
+        # Exercise the entire engine, including setup and simultaneous LT/RT.
+        label = self.blob(self.string("test"))
+        for i in range(120 if cylinders is None else 60):
+            packet = bytearray(324)
+            struct.pack_into("<IIfff", packet, 0, 1, 1000+i*16, 8000, 900, 4100)
+            struct.pack_into("<f", packet, 256, 31)
+            packet[315], packet[316], packet[319] = 200, (230, 100, 0, 180)[(i//15) % 4], 3
+            if cylinders is not None:
+                packet[316] = 0
+                struct.pack_into("<f", packet, 16, 4100 + 2700 * math.sin(i / 12))
+                struct.pack_into("<i", packet, 228, cylinders)
+                if idle and i < 38:
+                    packet[315] = 0
+                    struct.pack_into("<f", packet, 256, 0)
+                    struct.pack_into("<f", packet, 16, 900)
+            if i >= 60:
+                struct.pack_into("<f", packet, 84, (i % 12) / 10)
+            now = 1_000_000_000 + i*16_000_000
+            self.call(0x1fc560, self.obj, self.parse(bytes(packet)), now, label)
+            for offset in (0, 8_000_000):
+                reports, blocks = self.reports(now + offset)
+                if not i and not offset:
+                    if [r[:10].hex() for r in reports[:2]] != [
+                            "035aa553070102030640", "035aa553070112024000"]:
+                        raise ValueError("unexpected racing setup")
+                report = reports[-1]
+                if report[3] != 0x57:
+                    raise ValueError("expected waveform")
+                yield dict(data=list(packet) if offset == 0 else None,
+                           left=list(blocks[:8]), right=list(blocks[8:]),
+                           control=report[5], column=list(report[6:30:3]), payload=list(report[5:30]))
+
+    def route(self, blocks):
+        choice = self.call(0x1f7ed0, self.blob(blocks[:16])) & 255
+        column = (blocks[:8], blocks[8:16], blocks[8:16], bytes([128])*8)[choice]
+        samples = bytearray(24)
+        for i in range(8):
+            samples[3*i+1] = self.call(0x1f7150, blocks[16+i]) & 255
+            samples[3*i+2] = self.call(0x1f7150, blocks[24+i]) & 255
+        out = self.alloc(33)
+        self.write(self.stack + 40, q(1) * 3)
+        self.call(0x1fd0c0, out, self.blob(column), self.blob(bytes(samples)), choice | 256)
+        return list(self.read(out+5, 25))
+
+
+def shifts_and_slip():
+    frames = []
+    for i in range(240):
+        packet = bytearray(324)
+        struct.pack_into("<IIfff", packet, 0, 1, 1000+i*16, 8000, 900, 4100)
+        struct.pack_into("<4f", packet, 100, 8, 8, 50, 50)
+        struct.pack_into("<4f", packet, 180, 0, 0, 2 if 10 <= i < 36 else 0, 0)
+        struct.pack_into("<i", packet, 224, 1)
+        struct.pack_into("<f", packet, 256, 6 if i < 22 else 31)
+        if 92 <= i < 102:
+            struct.pack_into("<f", packet, 16, 7840)
+        packet[315] = 255 if i < 120 else 0
+        packet[316] = 230 if 120 <= i < 160 or 200 <= i else 0
+        if packet[316]:
+            struct.pack_into("<f", packet, 84, 1.25)
+        packet[319] = 1 if i < 70 or i >= 150 else 2
+        frames.append((1_000_000_000+i*16_000_000, bytes(packet)))
+    return frames
+
+
+def road_changes():
+    # Exercise asymmetric light and heavy surfaces, the hold on return
+    # to asphalt, changing suspension travel and a rolling wheel lock.
+    frames = []
+    for i in range(160):
+        packet = bytearray(324)
+        struct.pack_into("<IIfff", packet, 0, 1, 1000+i*8, 8000, 900, 4100)
+        struct.pack_into("<4f", packet, 68, .4 + .05*math.sin(i/4), .5, .4, .55)
+        struct.pack_into("<4f", packet, 100, 0 if 110 <= i < 130 else 50, 50, 50, 50)
+        struct.pack_into("<4f", packet, 148, .12 if 12 <= i < 64 else 0,
+                         .6 if 24 <= i < 60 else 0, 0, 0)
+        struct.pack_into("<i", packet, 228, 8)
+        struct.pack_into("<f", packet, 256, 21 + 4*math.sin(i/12))
+        packet[316] = 220 if 110 <= i < 130 else 0
+        packet[319] = 3
+        frames.append((1_000_000_000+i*8_000_000, bytes(packet)))
+    return frames
+
+
+def observations(ref, package):
+    rng = random.Random(50212)
+    cases = []
+    for i in range(256):
+        block = bytes([i]) + bytes([128])*7
+        for other in (block, block[::-1], bytes([128])*8, rng.randbytes(8)):
+            data = block + other + rng.randbytes(16)
+            cases.append(dict(input=list(data), output=ref.route(data)))
+    packets = []
+    for size in (311, 322, 323, 324, 331):
+        packet = bytes(size)
+        packets.append(dict(data=list(packet), valid=ref.parse(packet) is not None))
+    for k in range(0, 324, 4):
+        for value in (math.inf, -math.inf, math.nan):
+            packet = bytearray(324)
+            struct.pack_into("<f", packet, k, value)
+            frame = ref.parse(bytes(packet))
+            packets.append(dict(data=list(packet), valid=frame is not None))
+    profiles = []
+    for name in ("balanced", "enhanced"):
+        cfg = json.loads(package.read(f"profiles/{name}.json"))["algorithm"]["config"]
+        ref.configure(cfg)
+        ticks = []
+        for i in range(1024):
+            packet = bytearray(324)
+            struct.pack_into("<IIfff", packet, 0, 1, i*8, 8000, 900, (i*37) % 8500)
+            struct.pack_into("<ii", packet, 216, i % 7, (0, 600, 700, 900)[i % 4])
+            frame = ref.parse(bytes(packet))
+            suppress = i % 41 < 4
+            ticks.append(dict(data=list(packet), suppress=suppress, output=ref.rpm(frame, suppress)))
+        ref.configure(cfg)
+        pedals = list(ref.pedals())
+        beds = []
+        for cylinders in (4, 6, 8, 12):
+            ref.configure(cfg)
+            beds.append(list(ref.pedals(cylinders)))
+        for cylinders in (10, 12):
+            ref.configure(cfg)
+            beds.append(list(ref.pedals(cylinders, idle=True)))
+        ref.configure(cfg)
+        road = list(ref.replay(road_changes()))
+        ref.configure(cfg)
+        profiles.append(dict(road=road, settings=cfg["settings"], ticks=ticks, pedals=pedals, beds=beds,
+                             events=list(ref.replay(shifts_and_slip()))))
+    samples = ref.read(ref.base+0x3173a0, 88) + ref.read(ref.base+0x317400, 616)
+    shifts = [ref.shift(g, d) for g in (0, .5, 1, 1.2, 2, 4)
+              for d in (0, 88, 98.5, 185, 301, 500)]
+    loops = [ref.loop(name, slot, g) for name, slot in (
+        ("redline", 24), ("rev_limiter", 24), ("abs", 48),
+        ("wheelspin", 72), ("wheelspin_tarmac", 72), ("launch_spin", 72))
+        for g in (.5, 1, 1.2, 2, 4)]
+    return dict(routes=cases, profiles=profiles, packets=packets, samples=list(samples),
+                shifts=shifts, loops=loops)
+
+
+def drive(path):
+    # First continuous drive only. Bound VM work even on malformed timing.
+    frames = []
+    with path.open("rb") as source:
+        while header := source.read(10):
+            if len(header) != 10:
+                raise ValueError("short trace header")
+            ts, size = struct.unpack("<QH", header)
+            packet = source.read(size)
+            if size < 323 or size > 1024 or len(packet) != size:
+                raise ValueError("invalid Horizon datagram length")
+            if not any(packet[:4]):
+                if frames:
+                    break
+                continue
+            if frames and ts < frames[-1][0]:
+                raise ValueError("non-monotonic trace")
+            if len(frames) >= 16000 or frames and ts-frames[0][0] > 100_000_000_000:
+                break
+            frames.append((ts, packet))
+    if not frames:
+        raise ValueError("no active race in trace")
+    return frames
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("engine", type=Path)
+    parser.add_argument("fh6", type=Path)
+    parser.add_argument("--trace", type=Path, help="compare the first drive in a forza-monitor capture")
+    args = parser.parse_args()
+    if hashlib.sha256(args.fh6.read_bytes()).hexdigest() != FH6_SHA:
+        parser.error("expected Horizon 6 racing package revision 2026082001")
+    with zipfile.ZipFile(args.fh6) as package, tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "reference.json"
+        data = observations(Racing(args.engine), package)
+        if args.trace:
+            frames = drive(args.trace)
+            for name, profile in zip(("balanced", "enhanced"), data["profiles"]):
+                ref = Racing(args.engine, arena=0x10000000)
+                ref.configure(json.loads(package.read(f"profiles/{name}.json"))["algorithm"]["config"])
+                profile["drive"] = list(ref.replay(frames))
+        path.write_text(json.dumps(data))
+        subprocess.run(["go", "test", "./forza", "-count=1", "-run", "^TestReference$", "-v"],
+                       cwd=Path(__file__).resolve().parents[1] / "xhaptics",
+                       env=dict(os.environ, FORZA_REFERENCE=str(path)), check=True)
+
+
+if __name__ == "__main__":
+    main()

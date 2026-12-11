@@ -26,6 +26,12 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "forza-monitor" {
+		if err := forzaMonitor(os.Args[2:]); err != nil && !errors.Is(err, flag.ErrHelp) {
+			fail(err)
+		}
+		return
+	}
 	checkVoice := flag.Bool("check-voice", false, "check speech filtering and ONNX Runtime, then exit")
 	list := flag.Bool("list", false, "list PipeWire playback stream serials and exit")
 	stream := flag.String("stream", "", "PipeWire playback serial or silence for a timed Fusion test")
@@ -59,6 +65,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "Usage: xhaptics-render -profile FILE [options] < stereo-48000.s16le > grips-1000.f32le")
 		fmt.Fprintln(os.Stderr, "       xhaptics-render -game-profile FILE [-no-voice] [options]")
 		fmt.Fprintln(os.Stderr, "       xhaptics-render -list")
+		fmt.Fprintln(os.Stderr, "       xhaptics-render forza-monitor [-port 5300] [-duration 10s]")
 		fmt.Fprintln(os.Stderr, "       xhaptics-render -profile FILE -stream SERIAL [-duration 10s] > grips-1000.f32le")
 		flag.PrintDefaults()
 	}

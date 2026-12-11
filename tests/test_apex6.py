@@ -23,7 +23,7 @@ import wave
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from flydigi import device, gpa6, identity, mapping, mock, registry, waveform, xhaptics
+from flydigi import device, gpa6, identity, mapping, mock, registry, waveform, xhaptics, xhaptics_racing
 from flydigi.mock.apex6 import FakeApex6
 
 
@@ -566,6 +566,59 @@ class RumbleTests(unittest.TestCase):
             self.assertEqual(tool["main"](), 7)
         self.assertEqual([c[5] for c in self.commands], [1, 3, 2])
         self.assertFalse(any(c in (0x53, 0x57) for c, _ in self.pad.history))
+
+
+class RacingPlaybackTests(unittest.TestCase):
+    def setUp(self):
+        self.pad = FakeApex6()
+        self.session = xhaptics_racing.RacingSession(
+            self.pad, experimental=True, expected_uid=self.pad.uid,
+            stream_triggers=True, stream_grips=True)
+
+    def test_wait_play_pause_resume(self):
+        original = self.pad.trigger_runtime.copy(), self.pad.runtime.copy()
+        self.session.deliver(bytes(25))
+        self.assertFalse(self.pad.history)
+        for selector in (0x9c, 0x9d, 0x9e):
+            self.session.deliver(bytes([selector]) + bytes(range(24)))
+            self.assertEqual(self.pad.trigger_runtime[0], (3, bytes([6, 64])))
+            command, payload = self.pad.history[-1]
+            self.assertEqual((command, payload[0], payload[1::3]), (0x57, selector, bytes(range(0, 24, 3))))
+            self.assertEqual(payload[1:], bytes(range(24)))
+            self.assertEqual(self.pad.runtime[16], (2, bytes([64, 0])))
+            self.session.deliver(bytes([1]) + bytes(24))
+            self.assertTrue(self.session.active)
+            self.session.deliver(bytes(25))
+            self.assertEqual((self.pad.trigger_runtime, self.pad.runtime), original)
+        self.assertEqual(self.pad.frame_count, 3)
+
+    def test_reject_bad_control_and_wrong_device(self):
+        for record in (b"", bytes(8), bytes([0x9f]) + bytes(24), bytes([0x98]) + bytes(24)):
+            with self.assertRaises(ValueError):
+                self.session.deliver(record)
+        self.pad.uid = "11" * 16
+        with self.assertRaises(identity.WrongDevice):
+            self.session.deliver(bytes([0x9d]) + bytes(24))
+        self.assertFalse(any(c in (0x53, 0x57) for c, _ in self.pad.history))
+
+    def test_error_restores_motor_modes(self):
+        original = self.pad.trigger_runtime.copy(), self.pad.runtime.copy()
+        command = [sys.executable, "-c", "import os; os.write(1, bytes([157])*25)"]
+        with patch.object(xhaptics_racing.RacingSession, "deliver", autospec=True) as deliver:
+            def fail_after_setup(session, record):
+                session.start()
+                raise OSError("test write error")
+            deliver.side_effect = fail_after_setup
+            with self.assertRaisesRegex(OSError, "test write error"):
+                xhaptics_racing.play(self.pad, self.pad.uid, command, experimental=True)
+        self.assertEqual((self.pad.trigger_runtime, self.pad.runtime), original)
+        self.assertIsNone(self.pad._grip_session)
+
+    def test_truncated_record_does_not_arm(self):
+        command = [sys.executable, "-c", "import os; os.write(1, b'x')"]
+        with self.assertRaisesRegex(ValueError, "truncated"):
+            xhaptics_racing.play(self.pad, self.pad.uid, command, experimental=True)
+        self.assertFalse(self.pad.history)
 
 
 class FusionPlaybackTests(unittest.TestCase):

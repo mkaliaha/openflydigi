@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: MIT
 
-"""Flydigi's versioned, single-config realtime-audio packages."""
+"""Flydigi's versioned realtime-audio and Horizon telemetry packages."""
 from dataclasses import dataclass
 import hashlib
 import io
@@ -43,6 +43,78 @@ class Package(Game):
     @property
     def path(self):
         return self.override if self.override.is_file() else presets.game_profile("default")
+
+
+@dataclass(frozen=True)
+class RacingPackage(Game):
+    revision: str
+    digest: str
+    url: str
+
+    @property
+    def racing_path(self):
+        # The inherited path remains the shared mix for audio sessions.
+        return presets.directory() / "racing" / f"{self.gid}.json"
+
+
+def _racing(game, field):
+    backends = json.loads(field) if isinstance(field, str) else field
+    if not isinstance(backends, dict) or "racing-telemetry" not in backends:
+        return game
+    item = backends["racing-telemetry"]
+    if not isinstance(item, dict):
+        raise ValueError(f"invalid telemetry publication for game {game.gid}")
+    revision = str(item.get("revision"))
+    digest = str(item.get("sha256"))
+    url = str(item.get("downloadUrl"))
+    if (not re.fullmatch(r"[0-9]{1,20}", revision) or not re.fullmatch(r"[0-9a-f]{64}", digest)
+            or not re.fullmatch(r"https?://api-web\.cdn\.flydigi\.com/pcspacegame/"
+                                r"[0-9]{4}/[0-9]{2}/[0-9]{2}/[a-f0-9]{32}\.zip", url)):
+        raise ValueError(f"invalid telemetry publication for game {game.gid}")
+    return RacingPackage(game.gid, game.name, game.process, revision, digest,
+                         url.replace("http://", "https://", 1))
+
+
+def install_racing(package):
+    """Replace both Horizon presets together after verifying the whole release."""
+    blob = _download(package.url, MAX_PACKAGE)
+    if hashlib.sha256(blob).hexdigest() != package.digest:
+        raise ValueError(f"SHA-256 mismatch for game {package.gid}")
+    profiles = {}
+    names = ("balanced", "enhanced")
+    files = ["manifest.json", *(f"profiles/{name}.json" for name in names)]
+    try:
+        with zipfile.ZipFile(io.BytesIO(blob)) as archive:
+            if (sorted(archive.namelist()) != files
+                    or sum(info.file_size for info in archive.infolist()) > MAX_PACKAGE):
+                raise ValueError("unexpected racing archive contents or size")
+            manifest = json.loads(archive.read("manifest.json"))
+            slot = manifest["slots"]["telemetry"]
+            if (manifest["schemaVersion"] != 1 or manifest["gameId"] != package.gid
+                    or manifest["revision"] != package.revision or manifest["backend"] != "racing-telemetry"
+                    or manifest["adapter"]["implementation"] != "forza-horizon-v1"
+                    or slot["defaultProfileId"] != "balanced" or set(slot["profiles"]) != set(names)):
+                raise ValueError("unsupported Horizon telemetry manifest")
+            for name in names:
+                path = f"profiles/{name}.json"
+                if slot["profiles"][name]["file"] != path:
+                    raise ValueError(f"invalid racing profile path for {name}")
+                profile = json.loads(archive.read(path))
+                algorithm = profile["algorithm"]
+                config = algorithm["config"]
+                settings = config["settings"]
+                if (profile["schemaVersion"] != 1 or algorithm["implementation"] != "forza-haptics-v1"
+                        or config["version"] != 53 or not isinstance(settings, dict) or not settings
+                        or any(type(v) not in (int, float, bool) or not math.isfinite(v)
+                               for v in settings.values())):
+                    raise ValueError(f"unsupported racing profile {name}")
+                profiles[name] = settings
+    except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, KeyError, TypeError,
+            AttributeError, OverflowError) as exc:
+        raise ValueError(f"invalid racing package for {package.gid}: {exc}") from exc
+    payload = dict(gameId=package.gid, revision=package.revision, version=53, profiles=profiles)
+    games.write_download(package.racing_path, json.dumps(payload, allow_nan=False).encode())
+    return names
 
 
 def _download(url, limit):
@@ -99,7 +171,7 @@ def _catalog(raw, *, include_telemetry=False):
             if (re.fullmatch(r"[1-9][0-9]{0,15}", gid) and isinstance(name, str)
                     and isinstance(process, str)):
                 name = re.sub(r"^ForzaHorizon *(\d+)$", r"Forza Horizon \1", name)
-                packages[gid] = Game(gid, name, process)
+                packages[gid] = _racing(Game(gid, name, process), entry.get("profilePackages"))
     return list(packages.values())
 
 

@@ -168,6 +168,14 @@ not proof that firmware accepts restoration. See the
 observed refusals and the distinction between stopping output and restoring
 the saved live modes.
 
+The [5.0.2.12 Horizon replay](../research/xhaptics.md#horizon-data-out-replay)
+also produced mode 3 with parameters `06 40`. Every 8 ms the engine computes
+each trigger block's peak absolute distance from 128. Peaks of 0 or 1
+are inactive. Two inactive blocks disable the column. Identical active
+blocks select both triggers. Otherwise the stronger block wins, with RT
+winning equal peaks. Selection runs again for each packet, even when both
+pedal positions stay fixed.
+
 **Selector limitation on Pro firmware 9.0.8.6.** With the trigger column
 enabled, the firmware routes its samples to both trigger paths. The two
 low bits encode the sender’s intent. A released trigger can remain quiet

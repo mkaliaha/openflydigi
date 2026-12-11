@@ -853,3 +853,73 @@ the stereo path to **411–413 µs**, about **3.9% of the hop budget**, also at
 the hop budget**, with **0 allocs/op**. These are warmed Go benchmarks.
 Full-engine CPU, scheduler jitter, capture-to-motor latency and
 physical response remain unmeasured.
+
+
+## Horizon Data Out replay
+
+On December 10, 2026 a Fedora host received 15,219 local FH6 datagrams,
+each 324 bytes long. The 62.4-second drive contained 7,696 active frames,
+including 97 with both pedals pressed. It covered a ten-cylinder car,
+gear changes, wheel slip, braking and rough surfaces. No puddle depth was
+recorded. The recording stayed in ignored local storage. No controller
+output was sent during this check.
+
+[The checker](../../tools/check-xhaptics-forza) needs Go, Python with
+`pefile` and `unicorn`, the pinned 5.0.2.12 engine and the original
+Horizon 6 revision `2026082001` archive. It verifies both SHA-256 hashes.
+Use local paths for the two files. The [capture](../development/xhaptics.md#check-forza-horizon-data-out)
+is optional.
+
+```sh
+tools/check-xhaptics-forza "$engine" "$fh6_zip"
+tools/check-xhaptics-forza "$engine" "$fh6_zip" --trace work/fh6.bin
+```
+
+The test calls the profile compiler at RVA `19ffe0`, supplies its result
+in place of the Windows TLS lookup and runs the parser (`1f3330`), feed
+(`1fc560`) and tick (`1fa2b0`) routines offline. It assumes linear grips.
+The trace comparison starts the 8 ms clock on the first active datagram,
+preserves receive timing and stops at the first menu packet, 100 seconds
+or 16,000 input frames. It compares both pre-routing trigger blocks,
+the control byte and all 24 interleaved samples. It also checks whether
+each tick produces a waveform report.
+
+The synthetic checks matched 248 decoder decisions, 1,024 routing cases,
+2,048 isolated RPM blocks, trigger data and control bytes on 480 pedal
+reports, and 1,440 complete payloads for smooth roads and idle transitions.
+The checker also matched 36 shift buffers, 30 repeating effects and 639
+complete event reports per preset. These cover launch slip, gear changes,
+wheel lock, the rev limiter and asymmetric road surfaces. The captured
+drive peaked below the Balanced redline threshold.
+
+| FH6 preset | Motor ticks | Matched 25-byte payloads | Matched ticks without output | LT selected | RT selected | Trigger column off |
+|---|---:|---:|---:|---:|---:|---:|
+| Balanced | 7,804 | 7,804 | 0 | 674 | 6,772 | 358 |
+| Enhanced | 7,804 | 7,786 | 18 | 1,142 | 0 | 6,644 |
+
+Both synthesized trigger blocks matched for every report. Neither preset
+selected both on this drive. Enhanced had a silent RT block throughout.
+The Pro firmware can still drive both pressed triggers from that single
+column. See [selector behavior](../protocol/waveforms.md).
+
+A shift can interrupt wheel lock. The engine saves the phase and envelope
+until the next lock request, even across a quiet interval. Grip synthesis
+includes combustion engine idle, acceleration, shift transients, tire slip,
+ABS, wheel lock and changing road texture. During a shift, the engine
+updates its amplitude while the carrier phase pauses. Switching between
+engine and road or braking effects can blend over 32 samples.
+
+The five source waveforms total 704 bytes. The downloader verifies the
+installer, skips the padding between shift waveforms and verifies the
+sample digest. The renderer reads the same data locally. Only the offline
+reference checker runs Windows instructions.
+
+The [UDP command](../development/xhaptics.md#preview-and-test-horizon-playback)
+delivered 151 packets per preset to a mock Pro in a local test with a menu
+pause, resume and telemetry timeout. Both runs restored the original motor
+modes with zero dropped packets. A separate CLI smoke test opened both
+installed presets for each of Horizon 4, 5 and 6. All six sessions delivered
+31 reports to a mock Pro without drops. The comparison covers one real drive
+and synthetic cases. It does not establish parity for electric vehicles,
+puddles, collisions or landing effects. Physical UDP response and game
+input travel remain untested.

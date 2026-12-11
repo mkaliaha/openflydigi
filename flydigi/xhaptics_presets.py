@@ -21,6 +21,19 @@ MANIFEST = slice(27_331_699, 27_363_523)
 DSP_START = 32_668_600
 DEFAULT_END = 32_706_042
 
+# The solid stream also contains five unsigned 1 kHz racing waveforms.
+# Skip the eight padding bytes between the short and long shift samples.
+RACING_START = 30_830_043
+RACING_SHA256 = "e655ff90ff3915dfdbad7259a1640589c084607785a0575c1d1b1d66935dc6c0"
+
+
+def _racing_samples(data):
+    start = RACING_START
+    samples = data[start:start+88] + data[start+96:start+712]
+    if len(samples) != 704 or hashlib.sha256(samples).hexdigest() != RACING_SHA256:
+        raise ValueError("racing sample SHA-256 mismatch")
+    return samples
+
 
 def directory():
     return games.DATA_DIR / "xhaptics" / VERSION
@@ -75,6 +88,7 @@ def _extract(installer):
         offset += len(content)
     if offset != DEFAULT_END or len(profiles) != 23:
         raise ValueError("incomplete xHaptics preset collection")
+    profiles[Path("racing/samples.bin")] = _racing_samples(data)
     return profiles
 
 

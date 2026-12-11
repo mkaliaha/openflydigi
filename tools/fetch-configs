@@ -110,7 +110,7 @@ def main():
     ap.add_argument("--monitor-configs", action="store_true",
                     help="extract the JSON config from every XGameMonitor mod")
     audio = ap.add_mutually_exclusive_group()
-    audio.add_argument("--xhaptics-list", action="store_true", help="list games with realtime audio packages")
+    audio.add_argument("--xhaptics-list", action="store_true", help="list games with audio or racing packages")
     audio.add_argument("--xhaptics-game", metavar="GAME", help="check for game tuning by ID, name or process")
     audio.add_argument("--xhaptics", nargs="?", const="", metavar="INSTALLER",
                     help="fetch only xHaptics presets, optionally from a local 5.0.2.12 installer")
@@ -124,12 +124,19 @@ def main():
         from flydigi import xhaptics_games
 
         try:
-            packages = xhaptics_games.catalog(refresh=True)
+            packages = xhaptics_games.catalog(refresh=True, include_telemetry=True)
+            packages = [p for p in packages if isinstance(p, (xhaptics_games.Package, xhaptics_games.RacingPackage))]
             if args.xhaptics_list:
                 for p in packages:
-                    print(f"{p.gid}\t{p.name}\t{p.process}\trev {p.revision}")
+                    kind = "UDP" if isinstance(p, xhaptics_games.RacingPackage) else "audio"
+                    print(f"{p.gid}\t{p.name}\t{p.process}\trev {p.revision}\t{kind}")
                 return
             package = xhaptics_games.select(packages, args.xhaptics_game)
+            if isinstance(package, xhaptics_games.RacingPackage):
+                names = xhaptics_games.install_racing(package)
+                log(f"{package.name} ({package.gid}), revision {package.revision} -> {package.racing_path}")
+                log("Downloaded racing presets: " + ", ".join(names))
+                return
             refs = xhaptics_games.install(package)
         except (OSError, ValueError) as exc:
             ap.exit(1, f"Could not fetch xHaptics game data: {exc}\n")

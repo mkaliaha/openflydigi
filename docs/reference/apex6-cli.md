@@ -25,6 +25,7 @@ restore the original values or profile. Record global settings separately with `
 | [Configure motion](#gyro) | `gyro` |
 | [Use XMUL 1.10 features](#xmul-110-mappings) | `tilt-stick`, `stick-mouse`, `zone-output` |
 | [Configure feedback](#vibration-and-trigger-scenes) | `vibration`, `trigger-scene`, `vibration-test` |
+| [Test Horizon UDP playback](../development/xhaptics.md#preview-and-test-horizon-playback) | `forza-play` |
 | [Play grip audio](#grip-audio) | `tone`, `play`, `fusion-preview`, `fusion-play` |
 
 ## Inspect a controller

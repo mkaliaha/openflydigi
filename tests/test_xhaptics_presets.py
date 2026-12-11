@@ -26,7 +26,7 @@ class PresetTests(unittest.TestCase):
         data_dir.start()
         self.addCleanup(data_dir.stop)
 
-    def fixture(self, bad_digest=False):
+    def fixture(self, bad_digest=False, bad_samples=False):
         names = [f"dsp_profiles/test/{i}.json" for i in range(22)] + ["game_profiles/default.json"]
         entries = []
         payload = bytearray()
@@ -38,12 +38,17 @@ class PresetTests(unittest.TestCase):
         if bad_digest:
             entries[-1]["sha256"] = "0" * 64
         manifest = json.dumps({"files": entries}).encode()
-        stream = manifest + payload
+        self.samples = bytes(i % 256 for i in range(704))
+        bank = self.samples[:88] + b"padding!" + self.samples[88:]
+        stream = bank + manifest + payload
+        digest = "0"*64 if bad_samples else hashlib.sha256(self.samples).hexdigest()
         installer = b"stubzlb\x1a\x1c" + lzma.compress(
             stream, format=lzma.FORMAT_RAW, filters=[dict(id=lzma.FILTER_LZMA2, dict_size=1 << 20)]
         )
         layout = patch.multiple(presets, SIZE=len(installer), SHA256=hashlib.sha256(installer).hexdigest(),
-                                MANIFEST=slice(0, len(manifest)), DSP_START=len(manifest), DEFAULT_END=len(stream))
+                                RACING_START=0, RACING_SHA256=digest, DEFAULT_END=len(stream),
+                                MANIFEST=slice(len(bank), len(bank)+len(manifest)),
+                                DSP_START=len(bank)+len(manifest))
         layout.start()
         self.addCleanup(layout.stop)
         return installer
@@ -54,7 +59,16 @@ class PresetTests(unittest.TestCase):
         get.assert_called_once_with(presets.URL, timeout=90)
         self.assertEqual(dest, self.root / "xhaptics" / presets.VERSION)
         self.assertEqual(len(list(self.root.rglob("*.json"))), 23)
+        self.assertEqual((dest / "racing/samples.bin").read_bytes(), self.samples)
         self.assertEqual(json.loads((dest / "game_profiles/default.json").read_bytes()), {"index": 22})
+
+    def test_bad_samples_prevent_install(self):
+        path = self.root / "installer"
+        path.write_bytes(self.fixture(bad_samples=True))
+        with patch.object(presets.games, "write_download") as write:
+            with self.assertRaisesRegex(ValueError, "racing sample SHA-256"):
+                presets.fetch(path)
+            write.assert_not_called()
 
     def test_offline_verification_precedes_writes(self):
         path = self.root / "installer"

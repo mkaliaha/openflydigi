@@ -1,0 +1,86 @@
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+
+"""Horizon Data Out waveform delivery for Apex 6 Pro."""
+import os
+import select
+import subprocess
+import sys
+
+from . import gpa6, identity
+from .waveform import GripSession
+
+
+RECORD_SIZE = 25
+STOP = bytes(RECORD_SIZE)
+QUIET = bytes([1]) + bytes(RECORD_SIZE - 1)
+
+
+class RacingSession(GripSession):
+    """The renderer owns the 8 ms clock. Follow its selector on every report."""
+
+    def _prepare_output(self):
+        super()._prepare_output()
+        if not self.info["trigger_haptic"]:
+            raise identity.WrongDevice("selected Apex 6 lacks haptic triggers")
+
+    def _enable_stream(self):
+        self.protocol.mode(2, 3, b"\x06\x40", wait_for_ack=False)
+        self.protocol.mode(0x12, 2, b"\x40\x00", wait_for_ack=False)
+
+    def deliver(self, record):
+        if record == STOP:
+            if self.active:
+                self.stop()
+            return
+        if record == QUIET:
+            return
+        if (len(record) != RECORD_SIZE or record[0] not in (0x98, 0x9c, 0x9d, 0x9e)
+                or record[0] == 0x98 and record[1::3] != b"\x80" * 8):
+            raise ValueError("invalid racing waveform")
+        if not self.active:
+            self.start()
+        self.ctrl.check_connected()
+        frame = gpa6.frame(0x57, record)
+        self.ctrl.send(self.protocol.layout.wrap(frame), wait=0)
+        self.sent += 1
+
+
+def play(ctrl, uid, command, *, experimental):
+    session = RacingSession(ctrl, experimental=experimental, expected_uid=uid,
+                            stream_triggers=True, stream_grips=True)
+    with subprocess.Popen(command, stdout=subprocess.PIPE) as worker:
+        try:
+            fd = worker.stdout.fileno()
+            while True:
+                if not select.select([fd], [], [], 1)[0]:
+                    raise OSError("racing renderer stalled")
+                # Each record is one atomic pipe write. Skip old ticks after
+                # setup or scheduling delays instead of bursting them to HID.
+                data = os.read(fd, RECORD_SIZE * 1024)
+                if not data:
+                    break
+                if len(data) % RECORD_SIZE:
+                    raise ValueError("truncated racing waveform")
+                for start in range(0, len(data) - RECORD_SIZE, RECORD_SIZE):
+                    record = data[start:start + RECORD_SIZE]
+                    if record == STOP:
+                        session.deliver(STOP)
+                    elif record != QUIET:
+                        session.dropped += 1
+                session.deliver(data[-RECORD_SIZE:])
+            return worker.wait(timeout=2)
+        except subprocess.TimeoutExpired as exc:
+            raise OSError("racing renderer did not exit") from exc
+        finally:
+            try:
+                session.stop()
+            finally:
+                if worker.poll() is None:
+                    worker.terminate()
+                    try:
+                        worker.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        worker.kill()
+                        worker.wait()
+                print(f"Horizon packets={session.sent} dropped={session.dropped}", file=sys.stderr)

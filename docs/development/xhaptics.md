@@ -61,7 +61,9 @@ The tool downloads the [pinned 61 MB installer](../research/xhaptics.md#release-
 from Flydigi, checks its SHA-256 and reads the compressed data in memory
 with Python's `lzma` module. It never runs the installer. It verifies all
 22 DSP profiles and the default game profile against the release manifest
-before writing JSON files. Repeating the command refreshes these files.
+before writing JSON files. It also checks and installs five racing
+waveforms as `$config/racing/samples.bin` (704 bytes). Rerun the command
+if your existing installation predates telemetry support.
 Keep custom presets elsewhere.
 
 For an offline import, pass the installer path after `--xhaptics`.
@@ -80,8 +82,8 @@ tools/fetch-configs --xhaptics-list
 tools/fetch-configs --xhaptics-game helldivers2
 ```
 
-The list shows each game ID, title, process name and published revision.
-Use the ID for an ambiguous title. Each game check refreshes the catalog,
+The list shows the game ID, title, process name, published revision and backend.
+Use the ID for an ambiguous title. Each audio game check refreshes the catalog,
 verifies the package SHA-256, checks the game ID and resolves the referenced
 DSP presets. It prints the active preset IDs. The [December comparison](game-detection.md#apex-6-xhaptics-catalog)
 found the same settings for all 39 audio games.
@@ -93,6 +95,60 @@ those under `$config/packages/` and removes the managed override if a later
 revision returns to the default. Keep your own edits in [user settings](#save-and-restore-settings).
 Restart playback after changing which file a game resolves to. The watcher
 follows the file selected at startup.
+
+## Check Forza Horizon Data Out
+
+Horizon 4, 5 and 6 have separate UDP packages. Use IDs `444`, `268` and
+`3230` respectively. The normal Go build includes the read-only monitor.
+No voice libraries, audio presets, PipeWire stream or controller are required.
+
+1. In **HUD and Gameplay**, enable **Data Out**, set the IP address to
+   `127.0.0.1` and the port to `5300`. Stop any other listener on that port,
+   including the Apex 5 adapter.
+2. Run `bin/xhaptics-render forza-monitor -duration 60s` and drive.
+   Check that the accepted count increases and speed, RPM, gear and pedals
+   follow the game. Menus can send valid packets with `race=false`.
+   After 500 ms without fresh data the monitor returns to waiting.
+3. For an optional local replay, add `-record work/fh6.bin` with a positive
+   duration. Create the directory first. The monitor refuses to overwrite a
+   file. Keep recordings out of Git.
+
+### Preview and test Horizon playback
+
+Build the renderer and [fetch the shared presets](#fetch-renderer-presets)
+for the racing samples. Then download the game package. For Horizon 6, run
+
+```sh
+tools/fetch-configs --xhaptics-game 3230
+bin/xhaptics-render forza-monitor -profile "$config/racing/3230.json" -preset balanced -duration 60s
+```
+
+The downloader checks the archive digest, release, adapter and algorithm,
+then replaces both presets together. The preview counts reports by trigger
+selection and counts packets with active grips. It never opens a controller. Stop it before running playback.
+
+To test a backed-up Apex 6 Pro, stop other playback on that pad, including
+Auto and DualSense. Use the full controller UUID and start driving within
+the test window.
+
+```sh
+tools/flydigi-apex6 --device uid:YOUR_UUID --experimental forza-play \
+  --game 3230 --preset balanced --duration 60s
+```
+
+Use `enhanced` for the other preset. On the [FH6 reference drive](../research/xhaptics.md#horizon-data-out-replay)
+it sent braking effects with a silent RT block. Firmware 9.0.8.6 can
+apply the selected column to both pressed triggers. Check both pedals
+individually and together. Check the grips during acceleration, shifts,
+braking and rough surfaces. A menu packet or 500 ms without fresh data
+stops playback and restores the current grip and trigger settings.
+Resume driving to rearm. Exit with Ctrl+C or let the timer finish, then
+check trigger travel and both grip modes. Reconnect requires a new run.
+
+This experimental command uses Data Out and the native Go renderer.
+It has passed mock playback and offline replay. Physical UDP playback
+still needs testing. Desktop playback and Auto still use the shared audio
+mix for Horizon.
 
 ## Load a game profile
 
@@ -618,7 +674,7 @@ The Apex 5 Games page keeps its own IDs, preferences and routes.
 3. **Add game** works without a catalog. Supply the executable name for
    stream matching and Auto. Without one the page tries the custom name
    for manual matching. Forza Horizon 4, 5 and 6 share the list and use
-   the default audio mix. Their Windows UDP presets need a separate engine.
+   the default audio mix. See [Data Out](#check-forza-horizon-data-out) for UDP diagnostics.
 4. Choose the available outputs and press **Start**. Stop before changing
    the game, stream or outputs, or configuring the controller. Mix editing
    stays available during playback.

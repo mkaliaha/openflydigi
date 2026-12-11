@@ -48,9 +48,17 @@ across the 39 games gave the following results.
 | `profilePackages` | A StyleSpec manifest, five grip styles and two trigger styles | Only manifest `gameId` and `revision` varied. Each style matched its counterpart in every game. |
 
 [OpenFlydigi's downloader](../../flydigi/xhaptics_games.py) uses the single-config
-format. The renderer can process an unlisted game's audio with the same
+format for audio. The renderer can process an unlisted game's audio with the same
 [shared default](xhaptics.md#load-a-game-profile). The catalog does not
 establish why Flydigi publishes identical settings separately.
+
+For Horizon 4, 5 and 6 the `profilePackages` field has one
+`racing-telemetry` backend. All three SHA-256 checks passed for revision
+`2026082001`. The two profile files matched across titles. Flydigi uses
+`balanced` as the default and `enhanced` as the custom base. The English
+manifest labels are Popular mode and Advanced mode. None of the three games
+has a dedicated audio package. Forza Motorsport had no xHaptics package.
+See [Data Out setup](xhaptics.md#check-forza-horizon-data-out).
 
 On November 30, 2026 the Flydigi production catalog returned 81 games for
 both requested versions, 5.0.1.4 and 5.0.2.12. Only Phantom Blade Zero
