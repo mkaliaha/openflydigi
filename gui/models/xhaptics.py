@@ -3,6 +3,7 @@
 
 """App-owned xHaptics session and asynchronous host profile editor."""
 import sys
+import time
 
 from PySide6.QtCore import QObject, Property, QProcess, QThreadPool, QTimer, QUrl, Signal, Slot
 from PySide6.QtQml import QmlElement
@@ -20,7 +21,11 @@ def edit(game, selector, action, field, value):
             profiles.add(field, value or None)
             game = field
         elif action == "auto":
+            if value and field:
+                desktop.set_racing_mode(selector, game, field)
             desktop.set_auto(selector, game, value)
+        elif action == "racing":
+            desktop.set_racing_mode(selector, game, value)
         elif action == "select":
             game = field
         elif action != "load":
@@ -42,13 +47,14 @@ def edit(game, selector, action, field, value):
                     auto=desktop.automatic(), choices=xhaptics_games.module_choices(),
                     catalogCount=sum(t["key"].isdecimal() for t in titles),
                     audioPackage=selected.get("audioPackage", False),
-                    telemetry=selected.get("telemetry", False))
+                    telemetry=selected.get("telemetry", False), racing=selected.get("racing", False),
+                    racingReady=selected.get("racingReady", False), modes=desktop.racing_modes())
         try:
             profile = profiles.Profile(data["game"])
             data["values"], data["overrides"] = profile.editor_values()
             data["inherited"] = profile.inherited
         except (ValueError, OSError, KeyError, TypeError) as exc:
-            data["error"] = str(exc)
+            data["mixError"] = str(exc)
         return data
 
 
@@ -73,6 +79,7 @@ class XHapticsModel(QObject):
         self._snapshot.connect(self._apply_snapshot)
         self._reading = False
         self._diagnostics = {}
+        self._diagnostics_since = 0
         self._data = {}
         self._busy = self._listing = self._stopping = False
         self._capturing = False
@@ -99,8 +106,17 @@ class XHapticsModel(QObject):
 
     @Property("QVariantMap", notify=changed)
     def editor(self):
+        mode = self._mode()
         return dict(self._data, busy=self._busy or bool(self._fetching), fetching=self._fetching,
-                    notice=self._notice, error=self._error or self._data.get("error", ""))
+                    notice=self._notice, mode=mode,
+                    error=self._error or (self._data.get("mixError", "") if mode == "audio" else ""))
+
+    def _mode(self):
+        if not (self._data.get("racing") and self._grips and self._triggers):
+            return "audio"
+        game = self._data["game"]
+        default = "audio" if game in self._data["auto"].get(self._selector, []) else "balanced"
+        return self._data["modes"].get(self._selector, {}).get(game, default)
 
     @Slot(str)
     def download(self, kind):
@@ -109,7 +125,7 @@ class XHapticsModel(QObject):
             return
         game = self._data.get("game", "")
         options = {"catalog": ["--xhaptics-list"], "presets": ["--xhaptics"]}
-        if self._data.get("audioPackage"):
+        if self._data.get("audioPackage") or self._data.get("racing"):
             options["game"] = ["--xhaptics-game", game]
         if kind not in options:
             return
@@ -161,7 +177,22 @@ class XHapticsModel(QObject):
 
     @Property("QVariantMap", notify=diagnosticsChanged)
     def diagnostics(self):
-        return self._diagnostics
+        data = self._diagnostics
+        if not data.get("status"):
+            return data
+        if self._diagnostics_since and data.get("startedAt", data.get("updatedAt", 0)) < self._diagnostics_since:
+            return {}
+        game = self._data.get("game")
+        if game == "default":
+            return data  # Global defaults also provides the controller-wide diagnostics view.
+        preset = data.get("preset") or (None if str(data.get("stream", "")).startswith("UDP ") else "audio")
+        if not game or preset != self._mode():
+            return {}
+        if "gameKey" in data:
+            return data if data["gameKey"] == game else {}
+        # Older helpers recorded only the display name or the raw key.
+        labels = [t["label"] for t in self._data["titles"] if t["key"] == game]
+        return data if data.get("game") == game or data.get("game") in labels else {}
 
     @Property(QUrl, constant=True)
     def logFolder(self):
@@ -183,8 +214,11 @@ class XHapticsModel(QObject):
             self.diagnosticsChanged.emit()
 
     def target(self, selector, caps, ready):
+        old = self._scope()
+        changed = self._selector != selector
         if self._selector != selector:
             self._selector = selector
+            self._diagnostics_since = 0
             self._diagnostics = {}
             self.diagnosticsChanged.emit()
             self.stop()
@@ -194,10 +228,18 @@ class XHapticsModel(QObject):
         self._ready = ready
         self._grips = caps.get("haptic_grip", False)
         self._triggers = caps.get("trigger_haptic", False)
+        if self._scope() != old:
+            self._selection_changed()
+        if changed or self._scope() != old:
+            self.changed.emit()
 
     @Slot(str, str, "QVariant")
     def change(self, action, field, value, *, downloaded=""):
-        if self._closed or self._busy or self._fetching or (self.running and action in ("select", "add")):
+        if self._closed or self._busy or self._fetching or (self.running and action in ("select", "add", "racing")):
+            return
+        if action == "auto" and self._data.get("racing") and self._grips and self._triggers:
+            field = self._mode()
+        if action == "racing" and not (self._data.get("racing") and self._grips and self._triggers):
             return
         self._notice = ""
         self._busy = True
@@ -212,6 +254,8 @@ class XHapticsModel(QObject):
                     result["notice"] = f"Game list updated. {result['catalogCount']} games available."
                 elif downloaded == "presets":
                     result["notice"] = "Shared presets verified and installed."
+                elif downloaded == "game" and result["racing"]:
+                    result["notice"] = "Balanced and Enhanced racing presets installed."
                 elif downloaded == "game":
                     package = xhaptics_games.select(xhaptics_games.catalog(), game)
                     result["notice"] = ("Game tuning verified and installed." if package.override.is_file() else
@@ -224,7 +268,17 @@ class XHapticsModel(QObject):
         self._pool.start(run)
 
     def _scope(self):
-        return self._data.get("game", "default"), self._data.get("process", "")
+        return self._data.get("game", "default"), self._data.get("process", ""), self._mode()
+
+    def _selection_changed(self):
+        self._diagnostics_since = 0
+        self.diagnosticsChanged.emit()
+        if not self.running and self._status:
+            self._log = self._status = ""
+            self.playbackChanged.emit()
+        self._streams, self._serial, self._stream_error = [], "", ""
+        self.streamsChanged.emit()
+        self.pollStreams()
 
     @Slot(object, str)
     def _apply(self, data, error):
@@ -235,9 +289,7 @@ class XHapticsModel(QObject):
         self._error = error
         self._notice = data.get("notice", "") if data else ""
         if self._scope() != old:
-            self._streams, self._serial, self._stream_error = [], "", ""
-            self.streamsChanged.emit()
-            self.pollStreams()
+            self._selection_changed()
         self.changed.emit()
 
     @Slot()
@@ -250,7 +302,7 @@ class XHapticsModel(QObject):
         self._scan(check_voice=False)
 
     def _scan(self, *, check_voice):
-        if self._closed or self._scanning or self.running:
+        if self._closed or self._scanning or self.running or self._mode() != "audio":
             return
         scope = self._scope()
         self._scanning = True
@@ -266,7 +318,7 @@ class XHapticsModel(QObject):
                     voice = desktop.voice_status()
                 except Exception as exc:
                     voice = str(exc)
-            game, process = scope
+            game, process, _ = scope
             try:
                 rows = desktop.streams(None if game == "default" else process or game)
             except Exception as exc:
@@ -297,19 +349,27 @@ class XHapticsModel(QObject):
 
     @Slot(str, bool, bool)
     def start(self, serial, grips, triggers):
-        if (self.running or not self._ready or self._busy or self._fetching or not self._data.get("values")
-                or not any(row["serial"] == serial for row in self._streams)):
+        if self.running or not self._ready or self._busy or self._fetching:
             return
-        grips, triggers = grips and self._grips, triggers and self._triggers
-        if not (grips or triggers):
-            return
-        argv = desktop.command(self._selector, self._data["game"], serial, grips, triggers)
-        self._serial = serial
+        if self._mode() != "audio":
+            if not self._data.get("racingReady"):
+                return
+            source, grips, triggers = self._mode(), True, True
+        else:
+            if not self._data.get("values") or not any(row["serial"] == serial for row in self._streams):
+                return
+            grips, triggers = grips and self._grips, triggers and self._triggers
+            if not (grips or triggers):
+                return
+            source = self._serial = serial
+        argv = desktop.command(self._selector, self._data["game"], source, grips, triggers)
         self._output = dict(serial=serial, grips=grips, triggers=triggers)
         self.streamsChanged.emit()
         self._log = ""
         self._capturing = False
         self._status = "Starting playback…"
+        self._diagnostics_since = time.time()
+        self.diagnosticsChanged.emit()
         self._process.start(argv[0], argv[1:])
         self.playbackChanged.emit()
 
@@ -322,7 +382,7 @@ class XHapticsModel(QObject):
         chunk = bytes(self._process.readAllStandardOutput()).decode(errors="replace")
         self._log = (self._log + chunk)[-3000:]
         if not self._stopping and chunk:
-            if not self._capturing and "Capturing " in self._log:
+            if not self._capturing and ("Capturing " in self._log or "Waiting for Horizon Data Out" in self._log):
                 self._capturing = True
                 self.refreshDevices.emit()
             self._status = self._log.strip().split("\n")[-1]

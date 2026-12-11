@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 import subprocess
 import time
 
-from . import ds5_session, games, xhaptics_desktop as desktop
+from . import ds5_session, games, xhaptics_desktop as desktop, xhaptics_games
 from .auto_apex5 import Scanner
 from .auto_mode import stop_on_signal
 
@@ -96,21 +96,39 @@ class Engine:
             self.scanner = Scanner(index)
         matches = self.scanner.refresh()
         self.running.update(g["key"] for g, confidence in matches.values() if confidence)
-        return matching_streams(matches, desktop.playback_nodes()) if matches else {}
+        audio_keys = {game for routes in enabled.values() for game, mode in routes.items() if mode == "audio"}
+        audio_matches = {pid: (g, c) for pid, (g, c) in matches.items() if c and g["key"] in audio_keys}
+        result = {}
+        if audio_matches:
+            try:
+                streams = matching_streams(audio_matches, desktop.playback_nodes())
+                result.update({(key, "audio"): serials for key, serials in streams.items()})
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                log(f"Audio stream discovery failed: {exc}")
+        for game in titles:
+            key = game["key"]
+            if game.get("racingReady") and key in self.running:
+                for preset in xhaptics_games.RACING_PRESETS:
+                    result[key, preset] = [preset]
+        return result
 
     def tick(self):
-        enabled = desktop.automatic()
+        modes = desktop.racing_modes()
+        enabled = {s: {k: modes.get(s, {}).get(k, "audio") for k in keys}
+                   for s, keys in desktop.automatic().items()}
         candidates = self.candidates(enabled)
         now = time.monotonic()
         for selector, (game, serial, proc) in list(self.players.items()):
+            mode = enabled.get(selector, {}).get(game)
+            available = candidates.get((game, mode), [])
             result = proc.poll()
             if result is not None:
-                if result and serial in candidates.get(game, []):
+                if result and serial in available:
                     self.retry[selector] = now + 5
                 self.stop(selector)
-            elif game not in enabled.get(selector, []):
+            elif mode != (serial if serial in xhaptics_games.RACING_PRESETS else "audio"):
                 self.stop(selector)
-            elif serial not in candidates.get(game, []):
+            elif serial not in available:
                 # Let the launcher distinguish capture loss from game shutdown.
                 # SIGTERM would report a clean stop even if the game stayed up.
                 if (game not in self.running or
@@ -123,7 +141,9 @@ class Engine:
         probes = set()
         targets = {}
         owners = ds5_session.playback_sessions()
-        for selector, keys in enabled.items():
+        udp_taken = (any(source in xhaptics_games.RACING_PRESETS for _, source, _ in self.players.values())
+                     or any(owner.get("stream") == "UDP 5300" for owner in owners.values()))
+        for selector, routes in enabled.items():
             if selector in self.missing_since:
                 continue
             current = self.players.get(selector)
@@ -132,21 +152,27 @@ class Engine:
                 continue
             if current:
                 game = current[0]
-                if len(candidates[game]) == 1:
+                if len(candidates[game, routes[game]]) == 1:
                     continue
-                keys = [game]
-            targets[selector] = [key for key in keys if key in candidates]
-            for key in targets[selector]:
-                probes.update(candidates[key])
-        if not probes:
-            return
+                routes = {game: routes[game]}
+            targets[selector] = {}
+            for key, mode in routes.items():
+                available = candidates.get((key, mode))
+                if not available:
+                    continue
+                targets[selector][key, mode] = available
+                if mode == "audio":
+                    probes.update(available)
         serials = sorted(probes)
         with ThreadPoolExecutor(max_workers=8) as pool:
             active = {s for s, sound in zip(serials, pool.map(audible, serials)) if sound}
-        for selector, keys in targets.items():
+        for selector, choices in targets.items():
             current = self.players.get(selector)
-            for key in keys:
-                serial = choose(candidates[key], current[1] if current else None, active)
+            for (key, mode), available in choices.items():
+                if mode == "audio":
+                    serial = choose(available, current[1] if current else None, active)
+                else:
+                    serial = None if udp_taken else mode
                 if not serial:
                     continue
                 if current and current[1] == serial:
@@ -156,8 +182,11 @@ class Engine:
                 # The CLI resolves this full UUID again and gates each motor
                 # pair on live capabilities before enabling output.
                 argv = desktop.command(selector, key, serial, True, True, automatic=True)
-                log(f"Starting {key} on {selector}, stream {serial}")
+                source = f"stream {serial}" if mode == "audio" else f"{mode} on UDP 5300"
+                log(f"Starting {key} on {selector}, {source}")
                 self.players[selector] = key, serial, subprocess.Popen(argv)
+                if serial in xhaptics_games.RACING_PRESETS:
+                    udp_taken = True
                 break
 
 

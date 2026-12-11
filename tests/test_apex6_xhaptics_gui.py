@@ -187,6 +187,49 @@ class PageTests(ProfileFixture):
         self.until(lambda: not self.model.editor["busy"])
         self.assertEqual(slider.property("value"), .3)
 
+    def horizon_catalog(self):
+        root = self.base.parents[1]
+        digest = "a" * 64
+        audio = dict(revision="1", sha256=digest,
+                     downloadUrl=f"https://api-web.cdn.flydigi.com/realtime-audio/42/{digest}/game.zip")
+        racing = dict(revision="2", sha256=digest,
+                      downloadUrl="https://api-web.cdn.flydigi.com/pcspacegame/2026/08/02/" + "a"*32 + ".zip")
+        (root / "catalog.json").write_text(json.dumps(dict(status=0, data=[
+            dict(gid=42, enGameName="Onimusha", profilePackagesV1={"realtime-audio": audio}),
+            dict(gid=3230, enGameName="Forza Horizon 6", processGameName="ForzaHorizon6", isRacingTelemetry=1,
+                 profilePackages={"racing-telemetry": racing})])))
+        return root
+
+    def test_horizon_manual_and_auto_use_the_selected_racing_preset(self):
+        root = self.horizon_catalog()
+        self.change("select", "3230")
+        self.assertEqual(self.model.editor["mode"], "balanced")
+        self.assertFalse(self.control("xhStream").property("visible"))
+        self.assertFalse(self.control("xhPlay").property("enabled"))
+        self.assertTrue(self.control("xhGetGame").property("enabled"))
+        (root / "racing").mkdir()
+        (root / "racing/3230.json").touch()
+        (root / "racing/samples.bin").touch()
+        self.base.unlink()  # UDP works without the shared audio mix.
+        self.change("load")
+        self.assertFalse(self.model.editor["error"])
+        self.control("xhHorizonMode").activated.emit(1)
+        self.until(lambda: self.model.editor["mode"] == "enhanced")
+        self.change("auto", "", True)
+        selector = self.app.devices.pad
+        self.assertIn("3230", desktop.automatic()[selector])
+        self.assertEqual(desktop.racing_modes()[selector]["3230"], "enhanced")
+        with patch.object(desktop, "command", return_value=[sys.executable, "-c", "import time; time.sleep(20)"]) as cmd:
+            self.control("xhPlay").click()
+            self.until(lambda: self.model.running)
+            cmd.assert_called_once_with(selector, "3230", "enhanced", True, True)
+            self.model.stop()
+            self.until(lambda: not self.model.running)
+        self.change("racing", "", "audio")
+        self.assertTrue(self.control("xhStream").property("visible"))
+        self.assertIn("fetch-configs", self.model.editor["error"])
+        self.assertFalse(shell.WARNINGS)
+
     def test_routing_lifetime_and_switch(self):
         self.assertTrue(self.control("xhConfigurationNotice").property("visible"))
         self.assertTrue(self.control("xhGrips").property("visible"))
@@ -230,6 +273,57 @@ class PageTests(ProfileFixture):
             self.model.target("uid:" + "ab" * 16, {}, False)
             self.assertEqual(self.model.diagnostics, {})
             self.assertFalse(shell.WARNINGS)
+
+    def test_diagnostics_follow_game_preset_and_new_launch(self):
+        from flydigi import xhaptics_diagnostics as diag
+        root = self.horizon_catalog()
+        key = self.app.devices.pad
+        state = root / "state"
+        state.mkdir()
+        snapshot = state / (key[4:] + ".json")
+        # A stopped session from an older helper has only the display name.
+        snapshot.write_text(json.dumps(dict(controller=key, game="Onimusha", status="Stopped",
+                                            stream="9524", log="previous audio session")))
+        with patch.object(diag, "directory", return_value=state):
+            self.change("select", "42")
+            self.control("xhTabs").setProperty("currentIndex", 5)
+            self.until(lambda: self.control("xhLog").property("text") == "previous audio session")
+            self.change("select", "3230")
+            self.assertFalse(self.control("xhLog").property("visible"))
+            self.assertEqual(self.control("xhLog").property("text"), "")
+            self.model.pollDiagnostics()
+            self.until(lambda: not self.model._reading)
+            self.assertFalse(self.model.diagnostics)
+            with diag.record(key, "Auto", "3230", "UDP 5300", preset="balanced") as log:
+                first = diag.latest(key)
+                self.assertEqual((first["gameKey"], first["preset"]), ("3230", "balanced"))
+                log.event("balanced drive")
+            self.model.pollDiagnostics()
+            self.until(lambda: "balanced drive" in self.control("xhLog").property("text"))
+            self.change("racing", "", "enhanced")
+            self.assertFalse(self.model.diagnostics)
+            self.change("racing", "", "audio")
+            self.assertFalse(self.model.diagnostics)
+            self.change("racing", "", "balanced")
+            self.assertTrue(self.model.diagnostics)
+            (root / "racing").mkdir()
+            (root / "racing/3230.json").touch()
+            (root / "racing/samples.bin").touch()
+            self.change("load")
+            with patch.object(desktop, "command", return_value=[sys.executable, "-c", "import time; time.sleep(20)"]):
+                self.model.start("", True, True)
+                self.assertTrue(self.model.running)
+                self.assertFalse(self.model.diagnostics)
+                self.model.pollDiagnostics()
+                self.until(lambda: not self.model._reading)
+                self.assertFalse(self.model.diagnostics)
+                with diag.record(key, "Manual", "3230", "UDP 5300", preset="balanced"):
+                    self.model.pollDiagnostics()
+                    self.until(lambda: self.model.diagnostics.get("mode") == "Manual")
+                    self.assertNotIn("balanced drive", self.control("xhLog").property("text"))
+                self.model.stop()
+                self.until(lambda: not self.model.running)
+        self.assertFalse(shell.WARNINGS)
 
     def test_worker_failure_and_shutdown(self):
         with patch.object(desktop, "command", return_value=[sys.executable, "-c", "raise SystemExit('bad stream')"]):

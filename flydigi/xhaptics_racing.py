@@ -6,6 +6,7 @@ import os
 import select
 import subprocess
 import sys
+import time
 
 from . import gpa6, identity
 from .waveform import GripSession
@@ -46,12 +47,15 @@ class RacingSession(GripSession):
         self.sent += 1
 
 
-def play(ctrl, uid, command, *, experimental):
+def play(ctrl, uid, command, *, experimental, diagnostics=None):
     session = RacingSession(ctrl, experimental=experimental, expected_uid=uid,
                             stream_triggers=True, stream_grips=True)
-    with subprocess.Popen(command, stdout=subprocess.PIPE) as worker:
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE if diagnostics else None) as worker:
         try:
+            if diagnostics:
+                diagnostics.start(session, worker.stderr)
             fd = worker.stdout.fileno()
+            next_check = time.monotonic() + 1
             while True:
                 if not select.select([fd], [], [], 1)[0]:
                     raise OSError("racing renderer stalled")
@@ -62,6 +66,7 @@ def play(ctrl, uid, command, *, experimental):
                     break
                 if len(data) % RECORD_SIZE:
                     raise ValueError("truncated racing waveform")
+                was_active = session.active
                 for start in range(0, len(data) - RECORD_SIZE, RECORD_SIZE):
                     record = data[start:start + RECORD_SIZE]
                     if record == STOP:
@@ -69,7 +74,17 @@ def play(ctrl, uid, command, *, experimental):
                     elif record != QUIET:
                         session.dropped += 1
                 session.deliver(data[-RECORD_SIZE:])
-            return worker.wait(timeout=2)
+                if was_active != session.active:
+                    print("Playing Horizon Data Out" if session.active else "Waiting for Horizon Data Out",
+                          file=sys.stderr, flush=True)
+                now = time.monotonic()
+                if now >= next_check:
+                    ctrl.check_connected()  # Also release a disconnected pad while waiting in a menu.
+                    next_check = now + 1
+            result = worker.wait(timeout=2)
+            if diagnostics:
+                diagnostics.result = result
+            return result
         except subprocess.TimeoutExpired as exc:
             raise OSError("racing renderer did not exit") from exc
         finally:
@@ -83,4 +98,7 @@ def play(ctrl, uid, command, *, experimental):
                     except subprocess.TimeoutExpired:
                         worker.kill()
                         worker.wait()
-                print(f"Horizon packets={session.sent} dropped={session.dropped}", file=sys.stderr)
+                summary = f"Horizon packets={session.sent} dropped={session.dropped}"
+                print(summary, file=sys.stderr)
+                if diagnostics:
+                    diagnostics.finish(summary)

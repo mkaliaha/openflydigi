@@ -142,11 +142,51 @@ class AutoTests(unittest.TestCase):
             proc.terminate.assert_called_once()
             self.assertFalse(engine.missing_since)
 
+    def test_horizon_udp_uses_one_listener_and_follows_game_without_audio(self):
+        game = dict(key="3230", process="ForzaHorizon6", racingReady=True)
+        engine = auto.Engine()
+        for pad, preset in [(PAD, "enhanced"), (SECOND, "balanced")]:
+            desktop.set_racing_mode(pad, game["key"], preset)
+            desktop.set_auto(pad, game["key"], True)
+        with patch.object(desktop, "titles", return_value=([game], [])), \
+                patch.object(auto, "Scanner") as scanner, patch.object(desktop, "playback_nodes") as nodes, \
+                patch.object(auto, "audible") as audible, patch.object(subprocess, "Popen") as launch:
+            matches = scanner.return_value.refresh
+            matches.return_value = {10: (game, 0)}
+            engine.tick()
+            launch.assert_not_called()
+            matches.return_value = {10: (game, 2)}
+            with ds5_session.claim(PAD), ds5_session.claim(SECOND, playback={"path": "mock:pad1"}):
+                engine.tick()
+                launch.assert_not_called()
+            proc = launch.return_value
+            proc.poll.return_value = None
+            engine.tick()
+            argv = launch.call_args.args[0]
+            self.assertIn("forza-play", argv)
+            self.assertEqual(argv[-8:], ["--game", "3230", "--preset", "enhanced", "--duration", "0s",
+                                         "--diagnostics", "Auto"])
+            engine.tick()
+            self.assertEqual(set(engine.players), {PAD})
+            launch.assert_called_once()
+            proc.terminate.assert_not_called()
+            proc.poll.return_value = 1  # Disconnected first pad is in retry backoff.
+            engine.tick()
+            self.assertEqual(set(engine.players), {SECOND})
+            self.assertEqual(engine.players[SECOND][1], "balanced")
+            proc.poll.return_value = None
+            matches.return_value = {}
+            engine.tick()
+            proc.terminate.assert_called_once()
+            self.assertFalse(engine.players)
+            nodes.assert_not_called()
+            audible.assert_not_called()
+
     def test_silence_recreation_worker_exit_reconnect_and_game_exit(self):
         engine = auto.Engine()
         desktop.set_auto(PAD, "42", True)
         fake = lambda *_: Mock(poll=Mock(return_value=None))
-        with patch.object(engine, "candidates", return_value={"42": ["1", "2"]}) as candidates, \
+        with patch.object(engine, "candidates", return_value={("42", "audio"): ["1", "2"]}) as candidates, \
                 patch.object(auto, "audible", return_value=False) as audible, \
                 patch.object(subprocess, "Popen", side_effect=fake) as launch:
             engine.tick()
@@ -169,7 +209,7 @@ class AutoTests(unittest.TestCase):
             engine.tick()
             first.terminate.assert_called_once()
             self.assertEqual(engine.players[PAD][1], "1")
-            candidates.return_value = {"42": ["3"]}
+            candidates.return_value = {("42", "audio"): ["3"]}
             audible.side_effect = lambda _: True
             engine.tick()
             self.assertEqual(engine.players[PAD][1], "3")

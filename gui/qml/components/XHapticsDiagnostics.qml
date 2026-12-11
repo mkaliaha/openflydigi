@@ -29,7 +29,7 @@ ColumnLayout {
         wrapMode: Text.Wrap
         textFormat: Text.PlainText
         visible: !root.session.status || !!root.session.error
-        text: root.session.error || "Start playback to see diagnostics for this controller."
+        text: root.session.error || "Start playback to see diagnostics for this selection."
     }
     component Meter: RowLayout {
         id: meter
@@ -80,17 +80,23 @@ ColumnLayout {
         Controls.Label {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
+            visible: !root.session.preset
             text: "Speech filter " + (root.session.voice === undefined ? "unknown" : root.session.voice ? "on" : "off")
                 + " · " + (root.session.status === "Running" ? "Current peaks" : "Last peaks")
         }
-        Meter { label: "Audio input"; peak: root.session.input }
+        Controls.Label {
+            visible: !!root.session.preset
+            text: [root.session.preset, root.session.status === "Running" ? root.session.phase : ""].filter(Boolean).join(" · ")
+        }
+        Meter { label: "Audio input"; peak: root.session.input; visible: !root.session.preset }
         Meter { label: "Linear grips"; peak: root.session.gripPeak; visible: !!root.session.grips }
         Meter { label: "Triggers"; peak: root.session.triggerPeak; visible: !!root.session.triggers }
         Controls.Label {
             objectName: "xhCounters"
             Layout.fillWidth: true
             wrapMode: Text.Wrap
-            text: "Packets " + (root.session.packets || 0) + " · Idle " + (root.session.idle || 0)
+            text: root.session.preset ? "Packets " + (root.session.packets || 0) + " · Dropped reports " + (root.session.dropped || 0)
+                : "Packets " + (root.session.packets || 0) + " · Idle " + (root.session.idle || 0)
                 + " · Dropped ticks " + (root.session.dropped || 0) + " · Underruns " + (root.session.underruns || 0)
                 + " · Resyncs " + (root.session.resyncs || 0)
         }

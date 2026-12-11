@@ -145,13 +145,15 @@ or newer on your PATH. Auto also needs `python3-gobject-base` for the host helpe
 sudo dnf install make golang pipewire-utils python3-gobject-base
 ~~~
 
-From the checkout root, build the renderer and list your playback streams.
-Start some audio first so you have a stream to look for.
+From the checkout root, build the renderer.
 
 ~~~bash
 make -C xhaptics
-bin/xhaptics-render -list
 ~~~
+
+For audio playback, start some audio and check that
+`bin/xhaptics-render -list` shows its PipeWire stream. Horizon UDP uses
+the game's Data Out setting and the shared racing samples.
 
 For [speech filtering](../development/xhaptics.md#voice-filtering), use
 `make -C xhaptics voice` in place of the first command. Both builds write

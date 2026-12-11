@@ -149,8 +149,8 @@ check trigger travel and both grip modes. Reconnect requires a new run.
 The experimental CLI uses Data Out and the native Go renderer. Balanced
 and Enhanced each ran for 60 seconds on a physical Pro. With Enhanced
 active, Fedora reported full travel and release on each trigger. Both runs
-restored the original profile and global settings. Desktop playback and
-Auto still use the shared audio mix for Horizon.
+restored the original profile and global settings. The [desktop](#manual-playback)
+and Auto launch the same CLI for Horizon UDP.
 
 ## Load a game profile
 
@@ -675,8 +675,12 @@ The Apex 5 Games page keeps its own IDs, preferences and routes.
    matching stream if needed. **Refresh** also reloads local settings.
 3. **Add game** works without a catalog. Supply the executable name for
    stream matching and Auto. Without one the page tries the custom name
-   for manual matching. Forza Horizon 4, 5 and 6 share the list and use
-   the default audio mix. See [Data Out](#check-forza-horizon-data-out) for UDP diagnostics.
+   for manual matching.
+   For Horizon 4, 5 or 6 on a Pro, use **Downloads → Download racing presets**,
+   enable [Data Out](#check-forza-horizon-data-out), and choose **Balanced (UDP)**
+   or **Enhanced (UDP)**. **Start** listens on port 5300 until you press **Stop**.
+   Both motor pairs follow the selected preset. Choose **Audio and rumble**
+   to use the audio mixer instead. The base Apex 6 uses the audio route.
 4. Choose the available outputs and press **Start**. Stop before changing
    the game, stream or outputs, or configuring the controller. Mix editing
    stays available during playback.
@@ -691,13 +695,20 @@ The Apex 5 Games page keeps its own IDs, preferences and routes.
 
 ### Diagnostics
 
-**Diagnostics** follows the selected controller across manual and Auto sessions.
+**Diagnostics** shows the controller's latest manual or Auto session when it
+matches the selected game and playback preset. **Global defaults** shows the
+latest session for the controller across games. Starting manual playback
+clears the previous summary while the new session opens.
 The tab refreshes once a second. Audio shows the peak across both input channels.
 Each enabled motor pair shows its largest routed sample before transport. These
 levels describe the signal sent to the output queue, not physical measurements.
 The speech filter indicator follows the running renderer. Packet counts include
 successful writes, with idle intervals, discarded 1 ms ticks, underrun events and
 resyncs counted separately.
+
+UDP diagnostics show the preset, waiting or driving state, delivered waveform
+reports and dropped reports. A menu or stale telemetry releases the motors and
+leaves the listener ready for the next drive.
 
 **Copy log** copies up to 100 recent events from the current or last session.
 **Open log folder** opens `$XDG_STATE_HOME/openflydigi/xhaptics/` (default
@@ -717,6 +728,12 @@ Build the renderer before installing or reinstalling the host helper so the
 service receives the same binary. Reinstall after changing the build.
 Installed-game discovery is deferred.
 
+The Horizon playback choice is stored per controller UUID and game in
+`racing.json` beside `auto.json`. New Pro selections default to Balanced.
+Previously enabled Horizon Auto entries keep their audio route until you
+select a racing preset. UDP Auto listens when the game executable appears,
+including while the game is silent, and releases the port when the game exits.
+
 ### Verification
 
 Run `python3 tests/test_apex6_xhaptics_gui.py` for the offscreen editor and
@@ -731,6 +748,14 @@ confirmed feedback, reconnect and exclusive ownership on the Pro. With the
 exit released the pad and left **Stopped** in Diagnostics.
 See the [profile replay results](../research/xhaptics.md#profile-and-live-reload-checks)
 for earlier renderer evidence.
+
+On Fedora, a loopback test sent synthetic Horizon telemetry to the native
+renderer with a mock Pro. The Manual Balanced and Auto Enhanced launchers
+each delivered 450 reports with zero drops. Both paused and resumed across
+menu packets and telemetry loss, then released ownership on stop.
+The [physical FH6 desktop test](../research/xhaptics.md#fh6-desktop-manual-and-auto-on-the-apex-6-pro)
+confirmed Balanced feedback in Manual and Auto, pause and resume in the
+same Auto session, and release of the controller and UDP port on game exit.
 
 ### Physical Auto test
 

@@ -62,24 +62,28 @@ the data is refreshed.
 
 ## Apex 6 xHaptics
 
-1. [Build the renderer and check PipeWire](setup.md#apex-6-xhaptics). Select the
+1. [Build the renderer](setup.md#apex-6-xhaptics). Select the
    controller and open **xHaptics → Downloads**. Choose **Download shared presets**
    and **Update game list**.
-2. Select a game and start its audio. The stream list refreshes automatically
-   and shows matching processes. **Global defaults** shows all playback streams.
-   Forza Horizon 4–6 use the audio mix. Their UDP telemetry presets are unsupported.
-3. Choose the stream and press **Start**. You can adjust the mix during playback.
+2. For **Forza Horizon 4, 5 or 6** on a Pro, select the game, then
+   **Downloads → Download racing presets**. Choose **Balanced (UDP)** or
+   **Enhanced (UDP)**. In the game's HUD and Gameplay settings, enable
+   **Data Out** at `127.0.0.1:5300`. One listener can use that port at a time.
+3. Press **Start** and drive. Menus pause motor output and driving resumes it.
+   For **Audio and rumble** or another audio game, start game audio, choose
+   its PipeWire stream and press **Start**. You can adjust the audio mix live.
    Press **Stop** before configuring the controller. [Diagnostics](../development/xhaptics.md#diagnostics)
    shows levels, packet counters and the latest session log.
 4. Stop manual playback. Select a game with an executable and turn on **Auto on
    this controller**. [Install or reinstall the helper and start detection](#optional-game-detection).
-   Launch the game without pressing **Start**. Once the game produces sound,
-   check **Diagnostics** for **Auto**, the game title and the matching stream.
+   Launch the game without pressing **Start**. UDP Auto starts listening when
+   the game process appears. Audio Auto waits for matching sound.
+   Check **Diagnostics** for **Auto**, the game title and the selected source.
    Try a scene with effects and squeeze each trigger. Quiet scenes can show
    input activity with no motor output.
 
 Auto waits while manual playback or DualSense owns the pad. If the game is
-still audible when the pad becomes available, Auto can start immediately.
+still running when the pad becomes available, UDP Auto can start immediately.
 If nothing starts, check the [installed renderer](setup.md#host-helper) and
 run `journalctl --user -u flydigid.service -b` for detection errors.
 

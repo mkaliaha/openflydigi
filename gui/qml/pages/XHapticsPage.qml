@@ -24,6 +24,7 @@ Kirigami.ScrollablePage {
     readonly property bool triggers: caps.trigger_haptic === true
     readonly property bool global: !editor.game || editor.game === "default"
     readonly property bool locked: engine.running || editor.busy
+    readonly property bool udp: editor.mode === "balanced" || editor.mode === "enhanced"
     readonly property var owner: caps.playback || ({})
     readonly property bool automatic: !!editor.auto && (editor.auto[App.devices.pad] || []).includes(editor.game)
 
@@ -31,7 +32,7 @@ Kirigami.ScrollablePage {
     Timer {
         interval: 2000
         repeat: true
-        running: page.visible && page.Window.window?.visible === true && !page.engine.running && !streams.popup.visible
+        running: !page.udp && page.visible && page.Window.window?.visible === true && !page.engine.running && !streams.popup.visible
         onTriggered: page.engine.pollStreams()
     }
     onGripsChanged: if (!grips && tabs.currentIndex === 1) tabs.currentIndex = 0
@@ -63,7 +64,7 @@ Kirigami.ScrollablePage {
     header: Controls.ToolBar {
         contentItem: ColumnLayout {
             RowLayout {
-                Controls.Label { text: "Mix" }
+                Controls.Label { text: "Game" }
                 Picker {
                     id: games
                     objectName: "xhGame"
@@ -81,8 +82,27 @@ Kirigami.ScrollablePage {
                 }
             }
             RowLayout {
+                visible: !!page.editor.racing && page.grips && page.triggers
+                Controls.Label { text: "Playback" }
+                Picker {
+                    objectName: "xhHorizonMode"
+                    enabled: !page.locked && !page.owner.path
+                    model: [{key: "balanced", label: "Balanced (UDP)"}, {key: "enhanced", label: "Enhanced (UDP)"},
+                            {key: "audio", label: "Audio and rumble"}]
+                    textRole: "label"
+                    currentIndex: model.findIndex(m => m.key === page.editor.mode)
+                    onActivated: index => page.engine.change("racing", "", model[index].key)
+                }
+            }
+            RowLayout {
+                Controls.Label {
+                    visible: page.udp
+                    Layout.fillWidth: true
+                    text: "Data Out · 127.0.0.1:5300"
+                }
                 Picker {
                     id: streams
+                    visible: !page.udp
                     objectName: "xhStream"
                     model: page.sources.rows
                     currentIndex: model.findIndex(s => s.serial === page.sources.serial)
@@ -99,13 +119,14 @@ Kirigami.ScrollablePage {
                     objectName: "xhPlay"
                     text: page.engine.running ? "Stop" : "Start"
                     icon.name: page.engine.running ? "media-playback-stop" : "media-playback-start"
-                    enabled: page.engine.running || (App.padReady && !page.locked && !!page.editor.values
-                             && !page.sources.busy && streams.currentIndex >= 0 && !page.owner.path
+                    enabled: page.engine.running || (App.padReady && !page.locked && !page.owner.path
                              && !App.dsmode.running && !App.dsmode.busy && !App.vibrationTesting
-                             && ((page.grips && playGrips.checked) || (page.triggers && playTriggers.checked)))
+                             && (page.udp ? !!page.editor.racingReady : !!page.editor.values
+                                 && !page.sources.busy && streams.currentIndex >= 0
+                                 && ((page.grips && playGrips.checked) || (page.triggers && playTriggers.checked))))
                     onClicked: {
                         if (page.engine.running) page.engine.stop()
-                        else page.engine.start(streams.model[streams.currentIndex].serial,
+                        else page.engine.start(page.udp ? "" : streams.model[streams.currentIndex].serial,
                                                playGrips.checked, playTriggers.checked)
                     }
                 }
@@ -114,7 +135,8 @@ Kirigami.ScrollablePage {
                 objectName: "xhConfigurationNotice"
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
-                text: "Controller settings are unavailable while xHaptics runs. You can still adjust the mix."
+                text: page.udp ? "Stop playback before changing the racing preset or controller settings."
+                    : "Controller settings are unavailable while xHaptics runs. You can still adjust the mix."
             }
         }
     }
@@ -146,16 +168,16 @@ Kirigami.ScrollablePage {
                 Layout.fillWidth: true
                 icon.name: "download"
                 text: "Download shared presets (61 MB)"
-                description: "Verify and extract the default mix and audio presets. Your edits and saved mixes stay intact."
+                description: "Install the default audio mix, DSP presets and Horizon racing samples."
                 onClicked: downloads.fetch("presets")
             }
             FormCard.FormButtonDelegate {
                 objectName: "xhGetGame"
                 Layout.fillWidth: true
                 icon.name: "applications-games"
-                enabled: !!page.editor.audioPackage && !!page.editor.values
-                text: "Check for game tuning"
-                description: page.editor.telemetry ? "This game has a Windows UDP preset only."
+                enabled: !!page.editor.racing || (!!page.editor.audioPackage && !!page.editor.values)
+                text: page.editor.racing ? "Download racing presets" : "Check for game tuning"
+                description: page.editor.racing ? "Install Balanced and Enhanced for " + games.currentText + "."
                     : !page.editor.audioPackage ? "Select a catalog game with an audio package first."
                     : !page.editor.values ? "Download shared presets first."
                     : "Download and verify the audio mix for " + games.currentText + "."
@@ -328,9 +350,11 @@ Kirigami.ScrollablePage {
             wrapMode: Text.Wrap
             text: App.dsmode.running || App.dsmode.busy ? "Stop DualSense before starting xHaptics."
                 : page.owner.path && !page.engine.running ? "Another session is playing " + page.owner.game + " on stream " + page.owner.stream + "."
-                : page.engine.status || "Experimental playback combines game audio and rumble. Changes save on this computer and apply live."
+                : page.engine.status || (page.udp ? "Enable Data Out in the game and start driving."
+                    : "Experimental playback combines game audio and rumble. Changes save on this computer and apply live.")
         }
         RowLayout {
+            visible: !page.udp
             enabled: !page.engine.running
             Controls.Label { text: "Outputs" }
             Controls.CheckBox { id: playGrips; objectName: "xhGrips"; visible: page.grips; checked: page.engine.output.grips !== false; text: "Linear grips" }
@@ -340,8 +364,10 @@ Kirigami.ScrollablePage {
             Layout.fillWidth: true
             visible: !!text
             wrapMode: Text.Wrap
-            text: page.editor.telemetry
-                ? "Flydigi’s Windows preset uses UDP racing telemetry. This mix uses audio and rumble. Apex 6 UDP playback is not supported yet."
+            text: page.udp && !page.editor.racingReady
+                ? "Open Downloads and install the shared presets and this game’s racing presets."
+                : page.editor.telemetry && !page.udp && !(page.grips && page.triggers && page.editor.racing)
+                ? "This controller and game use the shared audio mix."
                 : !page.editor.catalogCount ? "Open Downloads → Update game list to add catalog games."
                 : ""
         }
@@ -354,7 +380,7 @@ Kirigami.ScrollablePage {
                 text: "Auto on this controller"
                 description: page.editor.process ? page.editor.process + " · Enable game detection in Setup."
                                                  : "Auto requires a game executable."
-                enabled: !page.editor.busy && (page.automatic || !!page.editor.process)
+                enabled: !page.editor.busy && (page.automatic || (!!page.editor.process && (!page.udp || !!page.editor.racingReady)))
                 Binding {
                     target: autoToggle
                     property: "checked"
@@ -367,6 +393,7 @@ Kirigami.ScrollablePage {
         }
         Controls.TabBar {
             id: tabs
+            visible: !page.udp
             objectName: "xhTabs"
             Layout.fillWidth: true
             Controls.TabButton { text: "Audio" }
@@ -377,7 +404,7 @@ Kirigami.ScrollablePage {
             Controls.TabButton { text: "Diagnostics" }
         }
         ColumnLayout {
-            visible: tabs.currentIndex === 0
+            visible: !page.udp && tabs.currentIndex === 0
             Setting { field: "autoGain.enabled"; label: "Automatic gain" }
             Setting { field: "autoGain.profile"; label: "Gain preset"; module: "auto_gain" }
             Kirigami.Separator { Layout.fillWidth: true }
@@ -389,10 +416,10 @@ Kirigami.ScrollablePage {
                 text: page.sources.voice || "Checking speech filtering…"
             }
         }
-        Mix { pair: "grip"; visible: tabs.currentIndex === 1 && page.grips }
-        Mix { pair: "trigger"; visible: tabs.currentIndex === 2 && page.triggers }
+        Mix { pair: "grip"; visible: !page.udp && tabs.currentIndex === 1 && page.grips }
+        Mix { pair: "trigger"; visible: !page.udp && tabs.currentIndex === 2 && page.triggers }
         ColumnLayout {
-            visible: tabs.currentIndex === 3
+            visible: !page.udp && tabs.currentIndex === 3
             ColumnLayout {
                 visible: page.triggers
                 Setting { field: "runtime.triggerMixStartPct"; label: "Start at trigger pressure (%)" }
@@ -407,7 +434,7 @@ Kirigami.ScrollablePage {
             Setting { field: "runtime.fusionReleaseMs"; label: "Fusion release (ms)"; maximum: 5000; increment: 1 }
         }
         ColumnLayout {
-            visible: tabs.currentIndex === 4
+            visible: !page.udp && tabs.currentIndex === 4
             enabled: !page.editor.busy && !!page.editor.values
             Controls.Label {
                 text: "Save the effective mix or restore it to the selected game or defaults. Auto stays unchanged."
@@ -438,7 +465,7 @@ Kirigami.ScrollablePage {
         }
         XHapticsDiagnostics {
             Layout.fillWidth: true
-            visible: tabs.currentIndex === 5
+            visible: page.udp || tabs.currentIndex === 5
         }
     }
 }

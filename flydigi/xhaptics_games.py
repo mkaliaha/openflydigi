@@ -17,6 +17,8 @@ from . import games, xhaptics_presets as presets
 CATALOG = f"{games.API_URL}?version={presets.VERSION}"
 CDN = "https://api-web.cdn.flydigi.com/realtime-audio/"
 MAX_PACKAGE = 1024 * 1024
+HORIZON_GAMES = ("444", "268", "3230")
+RACING_PRESETS = ("balanced", "enhanced")
 
 
 @dataclass(frozen=True)
@@ -81,7 +83,7 @@ def install_racing(package):
     if hashlib.sha256(blob).hexdigest() != package.digest:
         raise ValueError(f"SHA-256 mismatch for game {package.gid}")
     profiles = {}
-    names = ("balanced", "enhanced")
+    names = RACING_PRESETS
     files = ["manifest.json", *(f"profiles/{name}.json" for name in names)]
     try:
         with zipfile.ZipFile(io.BytesIO(blob)) as archive:

@@ -43,10 +43,14 @@ def latest(selector):
         return {}
     path = directory() / (selector[4:].lower() + ".json")
     try:
-        data = json.loads(path.read_bytes())
+        with path.open("rb") as stream:
+            data = json.load(stream)
+            modified = os.fstat(stream.fileno()).st_mtime
         if not isinstance(data, dict) or data.get("controller") != selector.lower():
             return {}
-        if data.get("status") == "Running" and time.time() - path.stat().st_mtime > 5:
+        if "startedAt" not in data:
+            data["updatedAt"] = modified  # Older helpers publish only an elapsed time.
+        if data.get("status") == "Running" and time.time() - modified > 5:
             data["status"] = "Interrupted"
         return data
     except FileNotFoundError:
@@ -56,7 +60,7 @@ def latest(selector):
 
 
 class Recorder:
-    def __init__(self, selector, mode, game, stream):
+    def __init__(self, selector, mode, game, stream, *, label=None, preset=None):
         self.started = time.monotonic()
         self.path = directory() / (selector[4:].lower() + ".json")
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -71,8 +75,12 @@ class Recorder:
         self.last_sample = 0
         self.done = threading.Event()
         self.thread = None
-        self.data = dict(mode=mode, controller=selector.lower(), game=game, stream=stream, status="Running")
-        self.event(f"{mode} start · {game} · stream {stream} · {selector}")
+        label = label or game
+        self.data = dict(mode=mode, controller=selector.lower(), game=label, gameKey=game,
+                         stream=stream, status="Running", startedAt=time.time())
+        if preset:
+            self.data["preset"] = preset
+        self.event(f"{mode} start · {label} · stream {stream} · {selector}")
         self.publish()
 
     def event(self, line):
@@ -82,7 +90,12 @@ class Recorder:
 
     def publish(self):
         s = self.session
-        if s is not None:
+        if s is not None and "preset" in self.data:
+            phase = "Driving" if s.active else "Waiting for Data Out"
+            if self.data["status"] == "Running" and phase != self.data.get("phase"):
+                self.event(phase)
+            self.data.update(packets=s.sent, dropped=s.dropped, phase=phase)
+        elif s is not None:
             self.data.update(packets=s.sent, idle=s.idle, dropped=s.dropped, underruns=s.underruns,
                              resyncs=s.resyncs, grips=s.stream_grips, triggers=s.stream_triggers)
         now = time.monotonic()
@@ -169,7 +182,7 @@ class Recorder:
 
 
 @contextmanager
-def record(selector, mode, game, stream):
+def record(selector, mode, game, stream, *, preset=None):
     if not mode or not ds5_session.full_selector(selector):
         yield None
         return
@@ -177,12 +190,10 @@ def record(selector, mode, game, stream):
     try:
         titles, _ = xhaptics_desktop.titles()
         title = next((t for t in titles if t["key"] == game), None)
-        if title:
-            game = title["label"]
     except (OSError, ValueError, TypeError, KeyError):
         pass
     try:
-        log = Recorder(selector, mode, game, stream)
+        log = Recorder(selector, mode, game, stream, label=title["label"] if title else None, preset=preset)
         if mode == "Auto" and title:
             log.process = title.get("process")
     except OSError as exc:

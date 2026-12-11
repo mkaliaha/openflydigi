@@ -78,11 +78,16 @@ The Apex 5 engine owns its game list, preferences, process scanner, trigger
 bindings and per-game helpers.
 
 The [Apex 6 engine](../../flydigi/auto_apex6.py) reads the [xHaptics Auto preferences](xhaptics.md#automatic-playback).
-With no games enabled it skips process, device and audio scans. It matches running
+With no games enabled it skips process, device and audio scans. For audio it matches running
 executables, including Proton command lines, to running PipeWire playback nodes by
 process ID or executable name. A short targeted capture checks for audible audio.
 A silent stream cannot start playback. During a quiet scene the current stream
 stays selected unless another matching stream is audible.
+
+For Horizon UDP on the Apex 6 Pro, Auto starts the selected Balanced or Enhanced
+listener when it finds the game executable. Driving telemetry starts motor
+output. Menus and telemetry timeouts pause it. Game exit, disabling Auto
+or stopping detection closes the listener. One listener owns UDP port 5300.
 
 When an established capture ends and its PipeWire serial disappears, the
 launcher stops motor output and checks the game process every 250 ms for up

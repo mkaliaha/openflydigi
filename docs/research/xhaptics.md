@@ -941,3 +941,20 @@ each trigger fully pressed with the other released, both fully pressed, and
 both released. The active profile and global settings matched after exit.
 The tester tentatively described Enhanced as softer overall and found the
 two drives hard to compare.
+
+### FH6 desktop Manual and Auto on the Apex 6 Pro
+
+On December 11, 2026 the tester confirmed desktop Manual playback with
+Balanced. Diagnostics recorded 8,142 reports. The change in grip feel was
+clearest on asphalt.
+
+With FH6 already running and Manual stopped, starting the installed Fedora
+game detector selected Balanced on the same Pro and bound UDP port 5300.
+The tester felt vibration on asphalt without pressing Start. The pause menu
+held the counter at 3,652 for 27 seconds. Resuming the drive advanced the
+counter within the same Auto session.
+
+Normal game exit left Diagnostics at **Stopped** after 95 seconds, with
+4,641 waveform reports sent and 12 dropped. The port and controller were
+free while detection was still running. The active profile and global
+settings matched the pre-test readback.
