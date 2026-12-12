@@ -1,0 +1,8 @@
+OpenFlydigi is copyright 2026 Mikalai Kaliaha and its contributors.
+Source: https://github.com/mkaliaha/openflydigi
+
+The desktop and its integrated backend are distributed under GPL-3.0-or-later.
+Individual components also carry MIT, BSD-3-Clause and CC0-1.0 terms.
+See the source tree's LICENSE and NOTICE for the file inventory and third-party
+attribution. The binary package appends those notices, the complete license
+texts and the Gonum license here.

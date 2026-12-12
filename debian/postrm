@@ -1,0 +1,13 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+set -e
+#DEBHELPER#
+if [ "$1" = remove ] && [ -z "${DPKG_ROOT:-}" ]; then
+    if [ -S /run/udev/control ]; then
+        udevadm control --reload || true
+    fi
+    if [ -d /run/systemd/system ]; then
+        deb-systemd-invoke --user --no-dbus daemon-reload >/dev/null || true
+    fi
+fi

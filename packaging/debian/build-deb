@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+
+if [[ $# != 2 ]]; then
+    echo "Usage: packaging/debian/build-deb {trixie|resolute} OUTPUT_DIRECTORY" >&2
+    exit 2
+fi
+output=$(realpath -m "$2")
+cd "$(git rev-parse --show-toplevel)"
+revision=$(git rev-parse HEAD)
+build=$(mktemp -d)
+trap 'rm -rf "$build"' EXIT
+git archive --prefix=source/ "$revision" | tar -xf - -C "$build"
+source "$build/source/packaging/debian/target"
+version=$("$build/source/packaging/git-version" "$revision")+${suffix}
+epoch=$(git show -s --format=%ct "$revision")
+# Only the container recipe and dependency metadata enter the image build context.
+mkdir -p "$build/context/debian"
+cp "$build/source/debian/control" "$build/context/debian/"
+cp "$build/source/packaging/debian/Containerfile" "$build/context/"
+builder=$(podman build --quiet --build-arg "BASE=$image" "$build/context")
+podman run --rm -i -v "$build:/build:Z" -w /build/source "$builder" \
+    bash -s -- "$version" "$1" "$epoch" <<'BUILD'
+set -euo pipefail
+version=$1
+suite=$2
+export SOURCE_DATE_EPOCH=$3
+(
+    cd xhaptics
+    GOTOOLCHAIN=local go mod vendor
+    # Compile against the target runtime's C ABI, including in an offline rebuild.
+    rm vendor/github.com/yalue/onnxruntime_go/onnxruntime_c_api.h
+    make model
+)
+cat > debian/changelog <<CHANGELOG
+openflydigi ($version) $suite; urgency=medium
+
+  * Build the upstream OpenFlydigi release for $suite.
+
+ -- $(sed -n 's/^Maintainer: //p' debian/control)  $(date -Ru -d "@$SOURCE_DATE_EPOCH")
+CHANGELOG
+dpkg-buildpackage --build=full -us -uc
+BUILD
+mkdir -p "$output"
+cp "$build"/openflydigi_*.deb "$build"/*.dsc "$build"/*.tar.xz "$output/"

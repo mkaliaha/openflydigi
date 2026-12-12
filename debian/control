@@ -1,0 +1,23 @@
+Source: openflydigi
+Section: utils
+Priority: optional
+Maintainer: Mikalai Kaliaha <nikolaikolyago@gmail.com>
+Build-Depends: debhelper-compat (= 13), dh-python, python3, golang-any (>= 2:1.24~), gcc, libonnxruntime-dev, desktop-file-utils
+Rules-Requires-Root: no
+Homepage: https://github.com/mkaliaha/openflydigi
+
+Package: openflydigi
+Architecture: any
+Depends: ${misc:Depends}, ${python3:Depends}, ${shlibs:Depends}, ${onnx:Depends},
+ python3-gi, gir1.2-glib-2.0, python3-pil,
+ python3-pyside6.qtgui, python3-pyside6.qtwidgets, python3-pyside6.qtqml,
+ python3-pyside6.qtquick, python3-pyside6.qtquickcontrols2,
+ qml6-module-qtquick-controls, qml6-module-qtquick-dialogs, qml6-module-qtquick-layouts,
+ qml6-module-qtquick-shapes, qml6-module-qtqml-workerscript,
+ qml6-module-org-kde-kirigami, qml6-module-org-kde-kirigamiaddons-formcard,
+ qml6-module-org-kde-desktop, init-system-helpers (>= 1.66~), systemd, udev, pkexec, pipewire-bin, pulseaudio-utils
+Recommends: breeze-icon-theme, qt6-wayland
+Description: Configure Flydigi controllers and haptics on Linux
+ Desktop application, command-line tools, device rules and optional game
+ detection for Flydigi controllers. Includes the xHaptics renderer with
+ speech filtering.

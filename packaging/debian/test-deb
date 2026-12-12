@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+if (( $# < 2 || $# > 3 )); then
+    echo "Usage: packaging/debian/test-deb {trixie|resolute} FIRST_DEB [NEWER_DEB]" >&2
+    exit 2
+fi
+scripts=$(dirname "$0")
+source "$scripts/target"
+inputs=$(mktemp -d)
+trap 'rm -rf "$inputs"' EXIT
+cp "$scripts/../test-installed" "$inputs/"
+cp "$2" "$inputs/first.deb"
+if [[ $# == 3 ]]; then
+    cp "$3" "$inputs/upgrade.deb"
+fi
+podman run --rm -i -v "$inputs:/packages:ro,Z" "$image" bash -s <<'TEST'
+set -euo pipefail
+export DEBIAN_FRONTEND=noninteractive
+cd /tmp
+apt-get update -qq
+apt-get install -y --no-install-recommends /packages/first.deb
+apt-get install -y --no-install-recommends dbus-daemon
+useradd -m tester
+runuser -u tester -- bash -c 'mkdir -p ~/.config/openflydigi; touch ~/.config/openflydigi/keep'
+if [[ -f /packages/upgrade.deb ]]; then
+    old=$(dpkg-query -W -f='${Version}' openflydigi)
+    new=$(dpkg-deb -f /packages/upgrade.deb Version)
+    dpkg --compare-versions "$old" lt "$new"
+    apt-get install -y --no-install-recommends /packages/upgrade.deb
+    test "$(dpkg-query -W -f='${Version}' openflydigi)" = "$new"
+fi
+dpkg --verify openflydigi | tee /tmp/verify-openflydigi
+test ! -s /tmp/verify-openflydigi
+test "$(systemctl --global is-enabled flydigid.service)" = disabled
+runuser -u tester -- dbus-run-session -- bash < /packages/test-installed
+apt-get remove -y openflydigi
+test -f /home/tester/.config/openflydigi/keep
+test ! -e /usr/libexec/openflydigi
+test ! -e /usr/share/applications/openflydigi.desktop
+test ! -e /usr/lib/systemd/user/flydigid.service
+test ! -e /usr/lib/systemd/user/openflydigi-host.service
+test ! -e /usr/share/dbus-1/services/org.openflydigi.HostHelper.service
+test ! -e /usr/lib/udev/rules.d/72-flydigi-apex5.rules
+TEST
