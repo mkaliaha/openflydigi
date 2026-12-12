@@ -3,9 +3,25 @@
 Check the model before applying an edit. Apex 5 uses a working copy that
 can be saved to flash. An Apex 6 can retain an edit as soon as you apply it.
 Vader 5 Pro on 7.1.x.x follows the Apex 5 code path. On 7.2.2.8,
-[diagnostic export](../research/vader5.md) runs separately on the device worker
-without opening an editor or switching slots.
-See [support by model](../../PROGRESS.md) and [GUI development](../../gui/README.md).
+DeviceType 130 uses its [own editor](../guides/controllers.md#vader-5-pro).
+[Compare GPA6 desktop controls](../guides/controllers.md#apex-6-and-vader-5-pro-in-the-desktop-app)
+or check [support by model](../../PROGRESS.md).
+
+## Vader 5 Pro on GPA6
+
+The [Vader model](../../gui/models/vader5.py) stages global settings,
+lighting, mapping and motor changes in one working copy. A macro draft
+blocks both Apply and Save until updated or discarded. The worker opens the
+selected path for each request and checks the full UUID. A selection change
+cancels queued requests and prevents late replies from replacing the new view.
+
+The [writer](../../flydigi/vader5_backup.py) requires the original active
+slot, an unchanged baseline and a verified recovery file before mutation.
+Restore checks the source and replaces global settings as well as profile
+data. The editor never switches slots. A Save acknowledgment precedes the
+storage update in [firmware replay](../research/vader5.md#guarded-configuration).
+The Devices page also offers a read-only diagnostic export for profiles
+that cannot pass the backup checks.
 
 ## Apex 6 and Apex 6 Pro
 
@@ -29,7 +45,7 @@ original active slot. **Save profile** sends `0xA7` for the active profile. [Har
 
 ## Apex 5 and Vader 5 Pro
 
-The [profile footer](../../gui/qml/components/ProfileFooter.qml) offers two actions.
+This section covers legacy firmware. The [profile footer](../../gui/qml/components/ProfileFooter.qml) offers two actions.
 
 | Action | Commands | Result |
 |---|---|---|

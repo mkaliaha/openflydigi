@@ -21,10 +21,11 @@ MODE_NAMES = ["Once on press", "Loop while held · stop immediately",
 class Apex6MacrosModel(QObject):
     changed = Signal()
 
-    def __init__(self, profile):
+    def __init__(self, profile, *, check_mapping=None):
         super().__init__(profile)
         self._profile = profile
         self._targets = TargetFields(self)
+        self._check_mapping = check_mapping
         self._layer = 0
         self._id = -1
         self._step = 0
@@ -92,6 +93,10 @@ class Apex6MacrosModel(QObject):
             changes["name"] = changes["name"] or ""
         candidate = config.copy()
         candidate.set_macro(self._id, layer=self._layer, **changes)
+        # A model-specific migration can fail even on a valid timeline.
+        # Keep the draft intact until the whole candidate passes preflight.
+        if self._check_mapping:
+            self._check_mapping(candidate)
         return candidate
 
     def _notify(self):

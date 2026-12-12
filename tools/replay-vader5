@@ -16,13 +16,16 @@ from pathlib import Path
 import struct
 import subprocess
 import sys
+import tempfile
+from unittest.mock import patch
 
 from unicorn import Uc, UC_ARCH_ARM, UC_HOOK_CODE, UC_MODE_MCLASS, UC_MODE_THUMB
 from unicorn import arm_const as arm
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from flydigi import gpa6, gpa6_actions, gpa6_config, gpa6_haptics, gpa6_profile, vader5
+from flydigi import gpa6, gpa6_actions, gpa6_config, gpa6_haptics, gpa6_profile, vader5, vader5_edit
+from flydigi import vader5_backup as backup
 
 DIGEST = "16f5c6e953fa14758bc337e9f61c5ecad75dd7a01918b7a72a66763d82a542db"
 FLASH, SRAM = 0x08000000, 0x20000000
@@ -198,7 +201,23 @@ def replay(fw, suite, raw):
 
 def inventory(fw, factory, web, apex):
     cases = list(mappings())
-    results = Counter((suite, replay(fw, suite, raw)) for suite, raw in cases)
+    source = backup.read_config(fw, expected_uid=gpa6.Protocol(fw).uid())
+
+    def accepted(raw):
+        try:
+            blocks = {**source.blocks(), 5: gpa6_config.wrap_blob(raw)}
+            config = backup.Config(blocks, source.source)
+            restored = backup.unpack_config(backup.pack_config(config))
+        except ValueError:
+            return False
+        assert restored.blocks() == blocks
+        return True
+
+    results = Counter()
+    for suite, raw in cases:
+        status = replay(fw, suite, raw)
+        assert accepted(raw) == (status == "exact"), (suite, status)
+        results[suite, status] += 1
     print("Original XMUL", dict(results))
     assert sum(results.values()) == 483
     assert {k: v for k, v in results.items() if k[1] != "exact"} == {
@@ -223,6 +242,7 @@ def inventory(fw, factory, web, apex):
         else:
             flag = "warning" if decoded.get("activation_warnings") else "clear"
         assert (flag == "clear") == (status == "exact"), (suite, status, flag)
+        assert accepted(raw) == (status == "exact"), (suite, status)
         diagnostics[flag] += 1
         # Compare our offline conversion. Keep the Apex live-write gate intact.
         try:
@@ -241,7 +261,12 @@ def inventory(fw, factory, web, apex):
     print("Offline Python conversion", dict(python))
     print("Vader snapshot diagnostics", dict(diagnostics))
     if apex:
-        rejected = Counter(suite for (suite, _), raw in zip(cases, converted) if apex.load(raw))
+        rejected = Counter()
+        for (suite, _), raw in zip(cases, converted):
+            loaded = apex.load(raw) == 0
+            assert apex_accepts(gpa6_config.wrap_blob(raw)) == loaded, suite
+            if not loaded:
+                rejected[suite] += 1
         assert rejected == {"activators": 4, "zones": 8}, rejected
         print("Apex 6 Pro rejected", dict(rejected))
     print("Web XMUL 1.10", dict(results))
@@ -419,18 +444,199 @@ def persistence(fw, base):
     print("A2 also persisted the previous slot's pending mapping without A7")
 
 
+def guarded_writes(fw, root):
+    """Run the shipping backup and edit path against the dispatcher and tasks."""
+    p = fw.boot()
+    uid = p.uid()
+    original = backup.read_config(fw, expected_uid=uid)
+    backup.export_config(root / "factory.json", original)
+    assert not fw.store and not fw.activate()
+
+    def apply(current, wanted, name, *, save=False):
+        result = backup.write_config(fw, wanted, expected_uid=uid, expected_slot=current.cfg_id,
+                                     expected_config=current, recovery_path=root / name, save=save)
+        assert backup.load_config(root / name).blocks() == current.blocks()
+        assert result.blocks() == wanted.blocks()
+        return result
+
+    # Paired rotary curves live in XMUL. Neither trigger's binding or curve
+    # should follow a grip change. Check each trigger independently as well.
+    current = original
+    for level in range(1, 6):
+        wanted = vader5_edit.edited(current, {"vibration": {"grips": {"level": level}}})
+        current = apply(current, wanted, f"grips-{level}.json")
+        assert fw.activate() == [0] and current.blocks()[6] == original.blocks()[6]
+        for side in ("left", "right"):
+            assert current.mapping.vibration_curve("grip", side)["curve"]["end"] == (255, 51 * level)
+            assert current.vibration(side) == original.vibration(side)
+    for side, other in (("left", "right"), ("right", "left")):
+        previous = current
+        wanted = vader5_edit.edited(current, {"vibration": {side: {"enabled": False}}})
+        current = apply(current, wanted, f"{side}-off.json")
+        assert not fw.activate() and current.blocks()[5] == previous.blocks()[5]
+        assert current.motors.trigger(side)["record"] == bytes(11)
+        wanted = vader5_edit.edited(current, {"vibration": {side: {"enabled": True, "level": 3}}})
+        current = apply(current, wanted, f"{side}-on.json")
+        assert fw.activate() == [0] and current.vibration(side)["level"] == 3
+        assert current.motors.trigger(side)["params"] == bytes.fromhex("00 40 06")
+        assert current.vibration(other) == previous.vibration(other)
+        assert current.motors.trigger(other) == previous.motors.trigger(other)
+    assert not fw.store
+
+    changes = {
+        "settings": {"sleep_time": 8, "local_mapping": True},
+        "lighting": {"mode": 0},
+        "macros": [{"macro_id": 1, "name": "Tap X", "steps": [
+            {"key": "x", "event": 1, "delay": 0}, {"key": "x", "event": 0, "delay": 17}]}],
+        "bindings": [{"source": "c", "activators": [
+            {"type": "simple", "target": {"type": "macro", "macro_id": 1}}]}],
+        "gyro": {"target": "right stick", "keys": "z"},
+        "vibration": {"right": {"enabled": False}},
+    }
+    wanted = vader5_edit.edited(current, changes)
+    # Lose the final trigger ACK *after* the dispatcher modified RAM. This
+    # forces the journal through both A4 blocks and multiple global fields.
+    send = fw.send
+
+    def drop_one(report, **kwargs):
+        nonlocal lost
+        replies = send(report, **kwargs)
+        if report[3] == 0x53 and not lost:
+            lost = True
+            if run_task:
+                assert fw.activate() == [0]
+                check_output(fw, 16, "press_once")
+            return []
+        return replies
+
+    for run_task in (False, True):
+        lost = False
+        name = f"rollback-{run_task}.json"
+        with patch.object(fw, "send", drop_one):
+            try:
+                apply(current, wanted, name, save=True)
+            except gpa6.ReplyTimeout:
+                assert lost
+            else:
+                raise AssertionError("lost trigger ACK was not reported")
+        assert snapshot(p) == current.blocks() == backup.load_config(root / name).blocks()
+        # If both transfers finish before the task runs, the first pending
+        # load fails. In either schedule the restored profile must activate.
+        assert fw.activate() == ([0] if run_task else [5, 0])
+        assert all(fw.step(1 << 16) == 0 for _ in range(20))
+        assert fw.step(0) == 0
+        fw.call(0x22e34)
+        assert not fw.store
+
+    applied = apply(current, wanted, "before-apply.json")
+    assert fw.activate() == [0] and not fw.store
+    check_output(fw, 16, "press_once")
+    apply(applied, applied, "before-save.json", save=True)
+    assert not fw.store
+    fw.call(0x22e34)
+    p = fw.boot(reload=True)
+    assert snapshot(p) == applied.blocks()
+    check_output(fw, 16, "press_once")
+    restored = apply(applied, backup.load_config(root / "factory.json"), "before-restore.json", save=True)
+    assert fw.activate() == [0]
+    fw.call(0x22e34)
+    p = fw.boot(reload=True)
+    assert snapshot(p) == restored.blocks() == original.blocks()
+    assert not any(key.startswith(b"dev_") and not key.endswith(b"_0") for key in fw.store)
+    print("Guarded editor: rotary levels, independent triggers, lost ACK rollback, C macro, Save and restore passed")
+
+    # Simulate the user selecting each other slot outside the editor. Each
+    # recovery package must survive a restart and undo only its own edit.
+    for slot in (1, 2, 3):
+        assert p.ask(0xa2, 11, bytes([slot]))[0] == slot
+        fw.call(0x22108)
+        assert fw.activate() == [0] and p.slot() == slot
+        current = backup.read_config(fw, expected_uid=uid)
+        wanted = vader5_edit.edited(current, {
+            "bindings": [{"source": "z", "activators": [{"type": "simple", "target": "y"}]}],
+            "lighting": {"mode": 0},
+            "vibration": {"left": {"enabled": False}, "right": {"enabled": False}},
+        })
+        name = f"before-slot-{slot}.json"
+        apply(current, wanted, name, save=True)
+        assert fw.activate() == [0]
+        fw.call(0x22e34)
+        p = fw.boot(reload=True)
+        assert p.slot() == slot and snapshot(p) == wanted.blocks() and fw.step(1 << 17) == 8
+        apply(wanted, backup.load_config(root / name), f"undo-slot-{slot}.json", save=True)
+        assert fw.activate() == [0]
+        fw.call(0x22e34)
+        p = fw.boot(reload=True)
+        assert p.slot() == slot and snapshot(p) == current.blocks() and fw.step(1 << 17) == 0
+    print("Guarded editor: slots 2–4 retained Z → Y across reload and recovered their original bytes")
+
+
+def apex_accepts(blob):
+    try:
+        gpa6_profile.mapping_for_write(blob, 110)
+    except gpa6.ProtocolError:
+        return False
+    return True
+
+
 def output_ids(fw, base, apex):
+    """Test wire-encodable outputs independently of the two editor policies."""
+    def compare(cfg, expected, *, disable=False):
+        assert apply_mapping(fw.boot(), cfg.blob) == ([0] if expected else [5])
+        assert bool(vader5.inspect_mapping(cfg.blob).get("activation_warnings")) != expected
+        if apex:
+            assert apex.load(cfg.blob) == (0 if expected or disable else 5)
+            assert apex_accepts(cfg.blob) == (expected or disable)
+
+    def nested(action, expected, *, disable=False):
+        if action["type"] != "turbo_gamepad":
+            cfg = gpa6_profile.MappingConfig(base)
+            cfg.set_macro(1, [dict(target=action, delay=17, event=e) for e in (1, 0)])
+            compare(cfg, expected, disable=disable)
+        zone = dict(target=action, start=5, stop=50)
+        cfg = gpa6_profile.MappingConfig(base)
+        cfg.set_trigger_zones("left", [zone])
+        compare(cfg, expected, disable=disable)
+        cfg = gpa6_profile.MappingConfig(base)
+        cfg.set_stick_zones("left", [dict(zone, dir="up")])
+        compare(cfg, expected, disable=disable)
+
     for target in (*range(22), 255):
+        button = {"type": "btn_gamepad", "id": target}
+        turbo = {"type": "turbo_gamepad", "button_id": target, "turbo_interval_10ms": 5}
         cfg = gpa6_profile.MappingConfig(base)
         bind(cfg, "m1", "direct", target)
-        assert apply_mapping(fw.boot(), cfg.blob) == ([0] if target < 14 else [5])
-        if apex:
-            assert apex.load(cfg.blob) == (0 if target < 14 or target == 255 else 5)
-            if target < 14 or target == 255:
-                assert apex.step(1 << 18) == (1 << target if target < 14 else 0)
-    print("Vader onboard targets: 0–13 accepted, 14–21 and 255 refused")
+        compare(cfg, target < 14, disable=target == 255)
+        if apex and (target < 14 or target == 255):
+            assert apex.step(1 << 18) == (1 << target if target < 14 else 0)
+        cfg.set_activators("m1", [{"type": "simple", "target": turbo}])
+        compare(cfg, target < 14)
+        nested(button, target < 14, disable=target == 255)
+        nested(turbo, target < 14)
+    for key, modifier in ((0, 0), (254, 0), (255, 0), (255, 1), (255, 255)):
+        cfg = gpa6_profile.MappingConfig(base)
+        keyboard = {"type": "btn_keyboard", "key_id": key, "modifier": modifier}
+        cfg.set_activators("m1", [{"type": "simple", "target": keyboard}])
+        compare(cfg, key < 255 or modifier != 0)
+        nested(keyboard, key < 255 or modifier != 0)
+    for interval in (1, 6553, 6554, 65535):
+        cfg = gpa6_profile.MappingConfig(base)
+        turbo = {"type": "turbo_gamepad", "button_id": "x", "turbo_interval_10ms": interval}
+        cfg.set_activators("m1", [{"type": "simple", "target": turbo}])
+        compare(cfg, interval <= 6553)
+    print("Vader buttons, macros and zones: 0–13 accepted, 14–21 and 255 refused")
     if apex:
-        print("Apex 6 Pro loader control: 0–13 and 255 accepted, 14–21 refused")
+        # The K6 image has two 1.9 templates. The extra-button self binding
+        # can result from clearing a local remap with the Turbo shortcut.
+        for address in (0x32a0c, 0x32ac8):
+            cfg = gpa6_profile.MappingConfig(bytes(apex.cpu.mem_read(FLASH + address, 186)))
+            for actions in ([], [{"type": "simple", "target": "m1"}]):
+                cfg.set_activators("m1", actions)
+                assert apex.load(cfg.blob) == 0
+                assert gpa6_profile.mapping_for_write(cfg.blob, 19) == cfg.blob
+                assert apex.load(gpa6_profile.upgrade_to_110(cfg.blob)) == 5
+                assert not apex_accepts(cfg.blob)
+        print("Apex 6 Pro loader control: 0–13 accepted, 14–21 refused, 255 only without turbo")
 
 
 def main():
@@ -452,6 +658,8 @@ def main():
     playback(fw, base)
     shortcuts(fw)
     persistence(fw, base)
+    with tempfile.TemporaryDirectory() as root:
+        guarded_writes(fw, Path(root))
 
 
 if __name__ == "__main__":

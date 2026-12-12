@@ -1,0 +1,369 @@
+// SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+pragma ComponentBehavior: Bound
+
+import QtQuick
+import QtQuick.Controls as Controls
+import QtQuick.Dialogs as Dialogs
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import org.kde.kirigamiaddons.formcard as FormCard
+import Apex5
+import "../components"
+
+Kirigami.ScrollablePage {
+    id: root
+    title: "Vader 5 Pro"
+    readonly property Vader5Model pad: App.vader5
+    readonly property var globals: pad.settings
+    readonly property var light: pad.light
+    readonly property bool restoring: pad.restoreInfo !== ""
+    readonly property bool ready: pad.available && !pad.busy && !restoring
+
+    Dialogs.FileDialog {
+        id: file
+        property int revision
+        property bool restore
+        function choose(forRestore: bool) {
+            revision = root.pad.revision
+            restore = forRestore
+            open()
+        }
+        title: restore ? "Open a Vader 5 Pro backup" : "Back up the active profile to a new file"
+        nameFilters: ["Vader 5 Pro backups (*.json)"]
+        defaultSuffix: "json"
+        fileMode: restore ? Dialogs.FileDialog.OpenFile : Dialogs.FileDialog.SaveFile
+        onAccepted: root.pad.chooseFile(revision, selectedFile, restore)
+    }
+
+    Kirigami.PromptDialog {
+        id: confirm
+        property int revision
+        property string action
+        function request(operation: string) {
+            revision = root.pad.revision
+            action = operation
+            open()
+        }
+        title: action === "reload" ? "Discard edits and reload?"
+             : action === "save" ? "Queue a save for profile " + root.pad.slot + "?"
+             : "Apply to profile " + root.pad.slot + "?"
+        subtitle: action === "reload" ? "Unapplied changes and any macro draft will be lost."
+            : App.devices.pad + "\nThe app will create a recovery backup first. "
+              + (action === "save"
+                 ? "Save includes controller settings and the entire active profile, including any earlier unsaved changes."
+                 : "The controller may keep these settings even without Save. Switching profiles can make them permanent.")
+        standardButtons: Kirigami.Dialog.Cancel
+        customFooterActions: Kirigami.Action {
+            enabled: root.ready && confirm.revision === root.pad.revision
+            text: confirm.action === "reload" ? "Discard and reload" : confirm.action === "save" ? "Queue save" : "Apply"
+            onTriggered: {
+                if (confirm.action === "reload")
+                    root.pad.reload(confirm.revision)
+                else
+                    root.pad.write(confirm.revision, confirm.action === "save")
+                confirm.close()
+            }
+        }
+    }
+
+    footer: Controls.ToolBar {
+        visible: root.pad.loaded && !root.restoring
+        position: Controls.ToolBar.Footer
+        contentItem: RowLayout {
+            Controls.Label {
+                Layout.fillWidth: true
+                Layout.preferredWidth: 0
+                elide: Text.ElideRight
+                text: root.pad.busy ? "Working…" : root.pad.macros.draftDirty ? "Update or discard the macro draft"
+                    : "Profile " + root.pad.slot + (root.pad.dirty ? " · Unapplied changes" : "")
+            }
+            Controls.Button {
+                objectName: "vaderApply"
+                text: "Apply…"
+                enabled: root.pad.editable && !root.pad.macros.draftDirty && root.pad.dirty
+                onClicked: confirm.request("apply")
+            }
+            Controls.Button {
+                objectName: "vaderSave"
+                text: root.pad.dirty ? "Apply and save…" : "Save…"
+                enabled: root.pad.editable && !root.pad.macros.draftDirty
+                onClicked: confirm.request("save")
+            }
+        }
+    }
+
+    ColumnLayout {
+        spacing: Kirigami.Units.largeSpacing
+        Kirigami.InlineMessage {
+            Layout.fillWidth: true
+            visible: true
+            type: Kirigami.MessageType.Warning
+            text: "Experimental GPA6 support for firmware 7.2.2.8. Tested in emulation only. "
+                + "Back up before editing. Apply can persist and a matching read-back does not guarantee playback."
+        }
+        Controls.Label {
+            Layout.fillWidth: true
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            text: root.pad.available ? App.devices.pad + (root.pad.loaded ? " · Active profile " + root.pad.slot : "")
+                                     : "Select a single compatible controller on Devices."
+        }
+        Flow {
+            Layout.fillWidth: true
+            spacing: Kirigami.Units.smallSpacing
+            visible: !root.restoring
+            enabled: root.ready
+            Controls.Button {
+                objectName: "vaderRead"
+                text: root.pad.loaded ? "Reload" : "Read active profile"
+                icon.name: "view-refresh"
+                onClicked: root.pad.dirty ? confirm.request("reload") : root.pad.reload(root.pad.revision)
+            }
+            Controls.Button {
+                objectName: "vaderBackup"
+                text: "Back up from pad…"
+                icon.name: "document-save-as"
+                onClicked: file.choose(false)
+            }
+            Controls.Button {
+                objectName: "vaderRestore"
+                text: "Restore…"
+                enabled: root.pad.loaded && !root.pad.dirty
+                icon.name: "document-open"
+                onClicked: file.choose(true)
+            }
+        }
+        Controls.Label {
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+            visible: text !== ""
+            text: root.pad.busy ? "Working…" : root.pad.message
+        }
+        ColumnLayout {
+            Layout.fillWidth: true
+            visible: root.restoring
+            enabled: !root.pad.busy
+            Controls.Label {
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                text: root.pad.restoreInfo + "\nRestore this backup to profile " + root.pad.slot
+                    + " and replace the controller-wide settings? A recovery copy will be saved first. "
+                    + "Restore can persist without an explicit Save."
+            }
+            RowLayout {
+                Controls.Button { text: "Cancel"; onClicked: root.pad.cancelRestore() }
+                Controls.Button {
+                    objectName: "vaderConfirmRestore"
+                    text: "Restore profile and settings"
+                    onClicked: root.pad.restore(root.pad.revision)
+                }
+            }
+        }
+        FormCard.FormCard {
+            visible: root.pad.loaded && !root.restoring
+            enabled: root.pad.editable
+            FormComboBox {
+                id: section
+                objectName: "vaderSection"
+                text: "Edit"
+                model: ["Controller settings", "Buttons", "Macros", "Sticks", "Triggers", "Gyro", "Vibration", "Lighting"]
+                currentIndex: 0
+            }
+        }
+        Loader {
+            Layout.fillWidth: true
+            enabled: root.pad.editable
+            active: root.pad.loaded && !root.restoring
+            sourceComponent: [settings, buttons, macros, sticks, triggers, gyro, vibration, lighting][section.currentIndex] ?? null
+        }
+    }
+
+    Component { id: buttons; Apex6ButtonsEditor { editor: root.pad.buttons; visible: true } }
+    Component { id: macros; Apex6MacrosEditor { editor: root.pad.macros } }
+    Component { id: triggers; Apex6AnalogEditor { editor: root.pad.triggers } }
+    Component {
+        id: sticks
+        ColumnLayout {
+            Apex6AnalogEditor { Layout.fillWidth: true; editor: root.pad.sticks }
+            Apex6MotionMappingEditor { Layout.fillWidth: true; editor: root.pad.mouse }
+        }
+    }
+    Component {
+        id: gyro
+        ColumnLayout {
+            Apex6GyroEditor { Layout.fillWidth: true; editor: root.pad.gyro }
+            Apex6MotionMappingEditor { Layout.fillWidth: true; editor: root.pad.tilt }
+        }
+    }
+
+    Component {
+        id: settings
+        FormCard.FormCard {
+            FormCard.FormTextDelegate {
+                text: "Controller-wide settings"
+                description: "These settings affect every profile. All changes stay here until Apply or Save."
+            }
+            FormCard.AbstractFormDelegate {
+                background: null
+                contentItem: RowLayout {
+                    Controls.Label { text: "Sleep after (minutes)"; Layout.fillWidth: true; wrapMode: Text.WordWrap }
+                    Controls.SpinBox {
+                        objectName: "vaderSleep"
+                        from: 0
+                        to: 255
+                        editable: true
+                        wheelEnabled: false
+                        Binding on value { value: root.globals.sleep_time ?? 0; restoreMode: Binding.RestoreNone }
+                        onValueModified: root.pad.setSetting("sleep_time", value)
+                    }
+                }
+            }
+            FormComboBox {
+                text: "USB report rate"
+                readonly property var rates: [125, 250, 500, 1000]
+                model: ["125 Hz", "250 Hz", "500 Hz", "1000 Hz"]
+                currentIndex: rates.indexOf(root.globals.usb_report_rate_hz)
+                onActivated: index => root.pad.setSetting("usb_report_rate_hz", rates[index])
+            }
+            FormComboBox {
+                text: "Stick resolution"
+                model: ["8 bits", "9 bits", "10 bits", "11 bits", "12 bits"]
+                currentIndex: (root.globals.stick_resolution ?? 8) - 8
+                onActivated: index => root.pad.setSetting("stick_resolution", index + 8)
+            }
+            ModelSwitch {
+                objectName: "vaderLocalMapping"
+                text: "Local mapping and Turbo"
+                value: root.globals.local_mapping === true
+                onMoved: wanted => root.pad.setSetting("local_mapping", wanted)
+            }
+            ModelSwitch {
+                text: "Switch profiles from the pad"
+                value: root.globals.quick_switch === true
+                onMoved: wanted => root.pad.setSetting("quick_switch", wanted)
+            }
+            ModelSwitch {
+                text: "Stick centre auto-adjust"
+                value: root.globals.stick_center_auto_adjust === true
+                onMoved: wanted => root.pad.setSetting("stick_center_auto_adjust", wanted)
+            }
+            ModelSwitch {
+                text: "Allow third-party control"
+                value: root.globals.allow_third_party === true
+                onMoved: wanted => root.pad.setSetting("allow_third_party", wanted)
+            }
+            ModelSwitch {
+                text: "XInput Home button"
+                value: root.globals.xinput_home === true
+                onMoved: wanted => root.pad.setSetting("xinput_home", wanted)
+            }
+        }
+    }
+
+    Component {
+        id: vibration
+        ColumnLayout {
+            Repeater {
+                model: ["grips", "left", "right"]
+                FormCard.FormCard {
+                    id: motor
+                    required property string modelData
+                    required property int index
+                    readonly property var feedback: root.pad.vibration[modelData] ?? ({})
+                    ModelSwitch {
+                        text: ["Rotary grips", "Left trigger", "Right trigger"][motor.index]
+                        value: motor.feedback.enabled === true
+                        onMoved: wanted => root.pad.setVibration(motor.modelData, "enabled", wanted)
+                    }
+                    SliderRow {
+                        objectName: "vaderLevel" + motor.index
+                        label: "Strength"
+                        description: motor.index === 0 ? "Changing strength enables both grips." : ""
+                        from: 1
+                        to: 5
+                        value: motor.feedback.level ?? 1
+                        onMoved: level => root.pad.setVibration(motor.modelData, "level", level)
+                    }
+                }
+            }
+        }
+    }
+
+    Dialogs.ColorDialog {
+        id: colour
+        property int revision
+        property int index
+        function choose(row: int) {
+            revision = root.pad.revision
+            index = row
+            selectedColor = root.light.colours[row] ?? "#ffffff"
+            open()
+        }
+        title: "Lighting colour"
+        onAccepted: root.pad.setColour(revision, index, selectedColor.toString())
+    }
+
+    Component {
+        id: lighting
+        FormCard.FormCard {
+            id: lights
+            readonly property var colours: root.light.colours ?? []
+            FormComboBox {
+                objectName: "vaderLightMode"
+                text: "Effect"
+                model: root.pad.lightModes
+                currentIndex: root.light.mode ?? 0
+                onActivated: index => root.pad.setLight("mode", index)
+            }
+            SliderRow {
+                objectName: "vaderBrightness"
+                visible: root.light.mode > 0
+                label: "Brightness"
+                to: 100
+                value: root.light.brightness ?? 0
+                onMoved: n => root.pad.setLight("brightness", n)
+            }
+            SliderRow {
+                objectName: "vaderSpeed"
+                visible: root.light.mode > 1
+                label: "Speed"
+                to: 100
+                value: root.light.speed ?? 0
+                onMoved: n => root.pad.setLight("speed", n)
+            }
+            FormCard.AbstractFormDelegate {
+                visible: root.light.mode > 0 && root.light.mode < 4
+                background: null
+                contentItem: Flow {
+                    spacing: Kirigami.Units.smallSpacing
+                    Repeater {
+                        model: lights.colours
+                        Controls.Button {
+                            id: swatch
+                            required property int index
+                            required property string modelData
+                            text: modelData
+                            icon.name: "color-fill"
+                            icon.color: modelData
+                            onClicked: colour.choose(swatch.index)
+                        }
+                    }
+                    Controls.Button {
+                        text: "Add colour…"
+                        visible: root.light.mode !== 1 && lights.colours.length < 8
+                        onClicked: colour.choose(lights.colours.length)
+                    }
+                    Controls.Button {
+                        text: "Remove last"
+                        visible: lights.colours.length > 1
+                        onClicked: root.pad.setColour(root.pad.revision, lights.colours.length - 1, "")
+                    }
+                }
+            }
+        }
+    }
+}

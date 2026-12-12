@@ -325,8 +325,16 @@ could otherwise produce different actions after conversion.
 
 OpenFlydigi also validates every active zone against the new format, even
 when saving an unrelated edit. A zone must start below its stop value.
-Move Shift hold and toggle actions to buttons before migration. Zone turbo
-intervals must be 1–6553 units of 10 ms. See the [format restrictions](../protocol/gpa6.md#xmul-110-on-pro-firmware-9086).
+Move Shift hold and toggle actions to buttons before migration.
+
+On Apex 6 and Apex 6 Pro, protocol 110 writes check every binding, macro
+and zone. Use standard gamepad outputs A through D-pad Right (IDs 0–13).
+The extra buttons remain available as inputs. Use `--clear` to remove an
+empty override. Apex accepts `none` for a disabled gamepad output. Turbo
+requires an actual output and an interval of 1–6553 units of 10 ms.
+Keyboard usage 255 requires a nonzero modifier mask.
+See the [loader comparison](../research/vader5.md#onboard-inputs-and-outputs)
+and [format restrictions](../protocol/gpa6.md#xmul-110-on-pro-firmware-9086).
 
 | Desktop control | Scope |
 |---|---|

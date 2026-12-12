@@ -244,8 +244,8 @@ def identify(ctrl, wait=0.6):
             info = motion.read_info(ctrl, wait=wait)
             if info is None and getattr(ctrl, "unnumbered_legacy", False):
                 # A 2401 receiver can keep its name across the GPA6 change.
-                # Keep the handle in its legacy dialect. Only vader5.snapshot
-                # and its discovery probe can opt in to further native reads.
+                # Keep the handle in its legacy dialect. The dedicated Vader
+                # driver can opt in to further native requests.
                 info = ctrl.probe_native_info(wait)
                 if info and code_for(info["device_type"]) != "f5":
                     raise WrongDevice("Unexpected native device on the Vader receiver")

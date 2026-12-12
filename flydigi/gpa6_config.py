@@ -141,6 +141,13 @@ GLOBAL_FIELDS = {
 }
 
 
+def global_field(name):
+    """Return the A0 field and its slice in the complete RAM 1 block."""
+    command, offset, _ = GLOBAL_FIELDS[name]
+    start = offset + 2
+    return command, slice(start, start + (2 if name == "usb_report_rate_hz" else 1))
+
+
 def _editor(ctrl, expected_uid=None):
     identity.require(ctrl, "k6")
     protocol = gpa6.Protocol(ctrl)
@@ -154,7 +161,8 @@ def set_setting(ctrl, name, value, *, expected_uid=None):
     """Apply one global field and verify all other global bytes are preserved."""
     if name not in GLOBAL_FIELDS:
         raise ValueError("unsupported Apex 6 setting")
-    field, offset, allowed = GLOBAL_FIELDS[name]
+    field, region = global_field(name)
+    allowed = GLOBAL_FIELDS[name][2]
     boolean = type(allowed[0]) is bool
     if type(value) is not (bool if boolean else int) or value not in allowed:
         raise ValueError(f"invalid value for {name}")
@@ -165,10 +173,10 @@ def set_setting(ctrl, name, value, *, expected_uid=None):
         old = global_config(before, version)[name]
         if old == value:
             return global_config(before, version)
-        width = 2 if name == "usb_report_rate_hz" else 1
+        width = region.stop - region.start
         wanted = bytearray(before)
         encoded = int(value).to_bytes(width, "little")
-        wanted[offset + 2:offset + 2 + width] = encoded
+        wanted[region] = encoded
         try:
             protocol.set_global(field, encoded)
             after = protocol.read_ram(1)
@@ -222,8 +230,9 @@ def encode_lighting(config):
                      + payload + struct.pack("<H", sum(payload) & 0xffff))
 
 
-def write_profile_steps(protocol, slot, initial, steps, *, check_identity, read_ram, save):
-    """Apply ordered mapping, lighting and trigger writes under the caller's claim.
+def write_profile_steps(protocol, slot, initial, steps, *, check_identity, read_ram, save,
+                        verify_staged=False):
+    """Apply ordered global, mapping, lighting and trigger writes under the caller's claim.
 
     The caller supplies its participating blocks and read/identity guards.
     Journal each command before sending it, since a lost ACK can follow a
@@ -241,34 +250,43 @@ def write_profile_steps(protocol, slot, initial, steps, *, check_identity, read_
         if read_state() != expected:
             raise gpa6.ProtocolError("concurrent or partial profile change during configuration write")
 
-    def write(ram, side, old, new):
-        if ram == 6:
-            trigger = MotorConfig(new).trigger(side)
-            protocol.configure_trigger(SIDES.index(side), trigger["mode"], trigger["params"])
+    def write(ram, selector, prior, after):
+        old, new = prior[ram], after[ram]
+        if ram == 1:
+            field, region = global_field(selector)
+            protocol.set_global(field, new[region])
+        elif ram == 6:
+            trigger = MotorConfig(new).trigger(selector)
+            protocol.configure_trigger(SIDES.index(selector), trigger["mode"], trigger["params"])
         else:
-            protocol.write_ram(ram, new, expected=(slot, len(old), zlib.crc32(old)))
+            # Vader accepts A3 reads during the staging window. Avoid assuming
+            # that property of other firmware with the same command IDs.
+            guards = {"before_commit": lambda: verify(prior)} if verify_staged else {}
+            protocol.write_ram(ram, new, expected=(slot, len(old), zlib.crc32(old)), **guards)
 
     expected = initial
     journal = []
     try:
-        for ram, old, new, side in steps:
+        for ram, old, new, selector in steps:
+            if old != expected[ram]:
+                raise gpa6.ProtocolError("inconsistent configuration write sequence")
             verify(expected)
             prior = expected
             expected = {**prior, ram: new}
-            journal.append((ram, side, prior, expected))
-            write(ram, side, old, new)
+            journal.append((ram, selector, prior, expected))
+            write(ram, selector, prior, expected)
             verify(expected)
         if not steps:
             verify(expected)
     except BaseException as exc:
         try:
-            for ram, side, prior, after in reversed(journal):
+            for ram, selector, prior, after in reversed(journal):
                 current = read_state()
                 if current == prior:
                     continue
                 if current != after:
                     raise gpa6.ProtocolError("concurrent or partial profile change; automatic rollback refused")
-                write(ram, side, after[ram], prior[ram])
+                write(ram, selector, after, prior)
                 verify(prior)
         except BaseException as cleanup:
             raise gpa6.ProtocolError(f"{exc}; rollback incomplete: {cleanup}") from exc

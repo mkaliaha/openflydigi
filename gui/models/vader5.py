@@ -1,0 +1,330 @@
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""One selected Vader 5 Pro GPA6 controller, always on its active slot."""
+from dataclasses import dataclass, field
+from threading import Event
+
+from PySide6.QtCore import QObject, Property, QUrl, Signal, Slot
+from PySide6.QtQml import QmlElement
+
+from flydigi import gpa6_actions, vader5_backup as backup, vader5_edit
+from ..apex6 import LightingConfig, LIGHT_EFFECTS
+from .apex6_analog import Apex6AnalogModel
+from .apex6_buttons import Apex6ButtonsModel
+from .apex6_gyro import Apex6GyroModel
+from .apex6_macros import Apex6MacrosModel
+from .apex6_motion_mapping import Apex6MotionMappingModel
+from .apex6_target import BUTTON_LABELS
+from .lighting import from_hex, to_hex
+
+QML_IMPORT_NAME = "Apex5"
+QML_IMPORT_MAJOR_VERSION = 1
+
+SOURCES = {k: BUTTON_LABELS[k] for k in gpa6_actions.BUTTONS}
+SOURCES.update(m5="M5", m6="M6")
+
+
+@dataclass(frozen=True)
+class VaderRequest:
+    """A queued operation owns its copies and can never follow a new selection."""
+    action: str
+    path: str
+    uid: str
+    baseline: object = None
+    candidate: object = None
+    filename: str = ""
+    cancelled: Event = field(default_factory=Event)
+
+
+@QmlElement
+class Vader5Model(QObject):
+    allowNativeDisable = False
+    changed = Signal()
+    requested = Signal(object)
+    openRequested = Signal()
+
+    def __init__(self, devices):
+        super().__init__(devices)
+        self._devices = devices
+        self._target = self._pending = None
+        self._baseline = self._restore = self.nativeConfig = None
+        self._message = self._restore_info = ""
+        self.generation = 0
+        # These are independent views over the common XMUL codec. The Apex
+        # profile, its hardware adapter and its actuator model never participate.
+        self._buttons = Apex6ButtonsModel(self, sources=SOURCES)
+        self._macros = Apex6MacrosModel(self, check_mapping=self._checked_mapping)
+        self._sticks = Apex6AnalogModel(self, "stick")
+        self._triggers = Apex6AnalogModel(self, "trigger")
+        self._gyro = Apex6GyroModel(self, labels=SOURCES)
+        self._tilt = Apex6MotionMappingModel(self, "tilt_stick", labels=SOURCES)
+        self._mouse = Apex6MotionMappingModel(self, "stick_mouse", labels=SOURCES)
+        devices.relayTargetChanged.connect(self._selection)
+
+    def _selection(self):
+        target = self._devices.vader5_target()
+        switched = self.loaded and self._devices.pad != "uid:" + self._baseline.source["uid"]
+        if target == self._target and not switched:
+            return
+        if self._pending:
+            self._pending.cancelled.set()
+            self._pending = None
+        self._target = target
+        self._restore = None
+        self._restore_info = self._message = ""
+        # A missing device can return at another node. Keep local edits only
+        # for the same selected UUID. All writes still compare the live bytes.
+        if switched:
+            self._replace(None)
+        else:
+            self.generation += 1
+            self.changed.emit()
+
+    @Property(int, notify=changed)
+    def revision(self):
+        """Bind file dialogs and confirmations to the view that opened them."""
+        return self.generation
+
+    @Property(bool, notify=changed)
+    def available(self):
+        return self._target is not None
+
+    @Property(bool, notify=changed)
+    def busy(self):
+        return self._pending is not None
+
+    @Property(bool, notify=changed)
+    def loaded(self):
+        return self._baseline is not None
+
+    @Property(int, notify=changed)
+    def slot(self):
+        return self._baseline.cfg_id + 1 if self.loaded else 0
+
+    @Property(str, notify=changed)
+    def message(self):
+        return self._message
+
+    @Property(str, notify=changed)
+    def restoreInfo(self):
+        return self._restore_info
+
+    @Property(bool, notify=changed)
+    def dirty(self):
+        return self.loaded and (self._macros.draftDirty or self.nativeConfig.blocks() != self._baseline.blocks())
+
+    @Property(bool, notify=changed)
+    def editable(self):
+        return self.available and self.loaded and not self.busy and self._restore is None
+
+    def _submit(self, action, *, filename="", candidate=None):
+        if not self.available or self.busy:
+            return
+        self._message = ""
+        self.generation += 1
+        self._pending = VaderRequest(action, *self._target, self._baseline.copy() if self.loaded else None,
+                                     candidate.copy() if candidate else None, filename)
+        self.requested.emit(self._pending)
+        self.changed.emit()
+
+    @Slot(int)
+    def reload(self, revision):
+        if revision == self.revision and self._restore is None:
+            self._submit("read")
+
+    @Slot(int, QUrl, bool)
+    def chooseFile(self, revision, url, restore):
+        if revision != self.revision or not self.available or self.busy or self._restore:
+            return
+        if not url.toLocalFile():
+            self._message = "Choose a local JSON file."
+            self.changed.emit()
+        elif not restore:
+            self._submit("backup", filename=url.toLocalFile())
+        elif self.loaded and not self.dirty:
+            self._submit("preview", filename=url.toLocalFile())
+
+    @Slot()
+    def cancelRestore(self):
+        if self._restore and not self.busy:
+            self._restore = None
+            self._restore_info = ""
+            self.generation += 1
+            self.changed.emit()
+
+    @Slot(int, bool)
+    def write(self, revision, save):
+        if revision != self.revision or not self.editable or self._macros.draftDirty:
+            return
+        if save or self.dirty:
+            self._submit("save" if save else "apply", candidate=self.nativeConfig)
+
+    @Slot(int)
+    def restore(self, revision):
+        if revision == self.revision and self._restore and not self.dirty:
+            self._submit("restore", candidate=self._restore)
+
+    @Slot(object, object, str)
+    def finished(self, request, config, message):
+        if request is not self._pending:
+            return
+        self._pending = None
+        self._message = message
+        if config is not None:
+            if request.action == "preview":
+                self._restore = config
+                self._restore_info = (f"{request.filename}\nCaptured {config.source['captured_at']} "
+                                      f"from profile {config.cfg_id + 1} on {config.source['uid']}.")
+            elif request.action != "backup":
+                self._replace(config)
+                return
+        self.changed.emit()
+
+    def _replace(self, config):
+        self._baseline = config
+        self._restore = None
+        self._restore_info = ""
+        self.nativeConfig = config.copy() if config else None
+        self._refresh(reset=True)
+
+    def _refresh(self, *, reset=False):
+        self.generation += 1
+        for editor in (self._buttons, self._macros, self._sticks, self._triggers):
+            if reset:
+                editor.clear()
+            else:
+                editor.refresh()
+        for editor in (self._gyro, self._mouse, self._tilt):
+            editor.refresh()
+        self.changed.emit()
+
+    def markChanged(self):
+        # A macro draft belongs to this editor until committed or discarded.
+        self.generation += 1
+        self.changed.emit()
+
+    @property
+    def mappingFeaturesAvailable(self):
+        return self.loaded
+
+    def mappingFeatureConfig(self):
+        config = self.nativeConfig.copy()
+        config.upgrade_mapping()
+        return config.mapping
+
+    def _checked_mapping(self, mapping):
+        candidate = self.nativeConfig.copy()
+        candidate.mapping = mapping
+        candidate.upgrade_mapping()
+        backup.validate(candidate)
+        return candidate
+
+    def setNativeMapping(self, mapping):
+        if not self.editable or mapping.blob == self.nativeConfig.mapping.blob:
+            return
+        try:
+            self.nativeConfig = self._checked_mapping(mapping)
+        except ValueError as exc:
+            self._message = str(exc)
+            self._refresh()
+            return
+        self._message = ""
+        self._refresh()
+
+    @Property(Apex6ButtonsModel, constant=True)
+    def buttons(self):
+        return self._buttons
+
+    @Property(Apex6MacrosModel, constant=True)
+    def macros(self):
+        return self._macros
+
+    @Property(Apex6AnalogModel, constant=True)
+    def sticks(self):
+        return self._sticks
+
+    @Property(Apex6AnalogModel, constant=True)
+    def triggers(self):
+        return self._triggers
+
+    @Property(Apex6GyroModel, constant=True)
+    def gyro(self):
+        return self._gyro
+
+    @Property(Apex6MotionMappingModel, constant=True)
+    def tilt(self):
+        return self._tilt
+
+    @Property(Apex6MotionMappingModel, constant=True)
+    def mouse(self):
+        return self._mouse
+
+    def _edit(self, changes):
+        if not self.editable:
+            return
+        try:
+            self.nativeConfig = vader5_edit.edited(self.nativeConfig, changes)
+        except ValueError as exc:
+            self._message = str(exc)
+            self.changed.emit()
+            return
+        self._message = ""
+        self._refresh()
+
+    @Property("QVariantMap", notify=changed)
+    def settings(self):
+        return self.nativeConfig.settings() if self.loaded else {}
+
+    @Slot(str, "QVariant")
+    def setSetting(self, name, value):
+        self._edit({"settings": {name: value}})
+
+    @Property("QVariantMap", notify=changed)
+    def vibration(self):
+        if not self.loaded:
+            return {}
+        return {key: self.nativeConfig.vibration(key) for key in ("grips", "left", "right")}
+
+    @Slot(str, str, "QVariant")
+    def setVibration(self, target, key, value):
+        self._edit({"vibration": {target: {key: value}}})
+
+    @Property("QStringList", constant=True)
+    def lightModes(self):
+        return LIGHT_EFFECTS
+
+    @Property("QVariantMap", notify=changed)
+    def light(self):
+        if not self.loaded:
+            return {}
+        light = LightingConfig(self.nativeConfig.lighting)
+        return dict(mode=light.mode, brightness=light.brightness, speed=light.speed,
+                    colours=[to_hex(c) for c in light.colours])
+
+    @Slot(str, int)
+    def setLight(self, key, value):
+        if not self.editable or key not in ("mode", "brightness", "speed"):
+            return
+        light = LightingConfig(self.nativeConfig.lighting)
+        setattr(light, key, value)
+        self._edit({"lighting": light.base()})
+
+    @Slot(int, int, str)
+    def setColour(self, revision, index, colour):
+        if not self.editable or revision != self.revision:
+            return
+        light = LightingConfig(self.nativeConfig.lighting)
+        if light.mode not in (1, 2, 3) or index not in range(len(light.colours) + 1):
+            return
+        if not colour:
+            if len(light.colours) <= 1 or index == len(light.colours):
+                return
+            del light.colours[index]
+        elif index == len(light.colours):
+            if light.mode == 1 or index == 8:
+                return
+            light.colours.append(from_hex(colour))
+        else:
+            light.colours[index] = from_hex(colour)
+        self._edit({"lighting": light.base()})

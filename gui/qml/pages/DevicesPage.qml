@@ -97,7 +97,7 @@ Kirigami.ScrollablePage {
                 required property string iconName
                 required property bool mock
                 required property bool supported
-                required property bool snapshotOnly
+                required property bool vader5Gpa6
                 required property int battery
                 required property int batterySteps
                 required property bool charging
@@ -182,7 +182,7 @@ Kirigami.ScrollablePage {
                             wrapMode: Text.WordWrap
                             font: Kirigami.Theme.smallFont
                             color: Kirigami.Theme.negativeTextColor
-                            visible: card.error !== "" || (!card.supported && !card.snapshotOnly)
+                            visible: card.error !== "" || (!card.supported && !card.vader5Gpa6)
                             text: card.error !== ""
                                 ? card.error
                                 : "This app does not drive it — writes are refused."
@@ -190,15 +190,25 @@ Kirigami.ScrollablePage {
 
                         Controls.Label {
                             Layout.fillWidth: true
-                            visible: card.snapshotOnly
+                            visible: card.vader5Gpa6
                             wrapMode: Text.Wrap
-                            text: "Read-only. Diagnostics include the controller ID, settings "
-                                + "and active profile with macros. Restore is unavailable."
+                            text: "Experimental GPA6 configuration. Diagnostics include the controller ID "
+                                + "and active settings. Use Configure to create a restorable backup."
+                        }
+
+                        Controls.Button {
+                            objectName: "configureVader5"
+                            visible: card.vader5Gpa6
+                            text: "Configure…"
+                            onClicked: {
+                                App.devices.select(card.index)
+                                App.vader5.openRequested()
+                            }
                         }
 
                         Controls.Button {
                             objectName: "exportVaderSnapshot"
-                            visible: card.snapshotOnly
+                            visible: card.vader5Gpa6
                             enabled: card.uid !== "" && !App.devices.snapshotBusy
                             text: "Save diagnostics…"
                             onClicked: {

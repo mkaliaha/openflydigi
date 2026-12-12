@@ -21,9 +21,10 @@ ENABLE_TYPES = (mapping.MOTION_PRESS, mapping.MOTION_CLICK)
 class Apex6GyroModel(QObject):
     changed = Signal()
 
-    def __init__(self, profile):
+    def __init__(self, profile, *, labels=None):
         super().__init__(profile)
         self._profile = profile
+        self._labels = {**KEY_LABELS, **(labels or {})}
         self._error = ""
         self._cache_key = None
         self._cache = {}
@@ -114,7 +115,7 @@ class Apex6GyroModel(QObject):
 
     @Property("QStringList", constant=True)
     def keyNames(self):
-        return [KEY_LABELS[key] for key in KEYS]
+        return [self._labels[key] for key in KEYS]
 
     def _key(self, which):
         return KEYS.index(self._read()["motion"].get("keys", (None, None))[which])
@@ -148,7 +149,7 @@ class Apex6GyroModel(QObject):
     @Property(str, notify=changed)
     def additionalKeys(self):
         slots = self._read()["motion"].get("activation_slots", [])
-        return ", ".join(f"{KEY_LABELS[slot['key']]} ({'hold' if slot['enable_type'] == mapping.MOTION_PRESS else 'toggle'})"
+        return ", ".join(f"{self._labels[slot['key']]} ({'hold' if slot['enable_type'] == mapping.MOTION_PRESS else 'toggle'})"
                          for slot in slots[2:] if slot)
 
     @Property(str, notify=changed)

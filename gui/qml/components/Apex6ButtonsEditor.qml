@@ -10,7 +10,7 @@ import Apex5
 
 ColumnLayout {
     id: root
-    readonly property Apex6ButtonsModel editor: App.profile.nativeButtons
+    property Apex6ButtonsModel editor: App.profile.nativeButtons
     spacing: Kirigami.Units.largeSpacing
     visible: App.profile.loaded
 

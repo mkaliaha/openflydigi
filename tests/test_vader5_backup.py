@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+
+"""Lossless Vader GPA6 backups and failures on either side of an ACK."""
+from collections import deque
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from flydigi import gpa6, gpa6_backup, gpa6_config, identity, vader5, vader5_backup as backup
+from flydigi.mock.apex6 import FakeApex6, FakeVader5
+
+READS = {1, 4, 7, 0xa1, 0xa3}
+
+
+class BackupTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.recovery = Path(tmp.name) / "recovery.json"
+        self.pad = FakeVader5()
+        self.pad.history = deque()
+        self.pad.change_profile(2)
+        self.pad.global_data[-3:] = b"abc"
+        self.pad.maps[2][-4:] = b"tail"
+        # An unknown TLV and a profile title retained through migration.
+        body = self.pad.ram(5)[4:-2] + b"\x71\x03xyz\x20\x06\x04Name\0\xff\0"
+        self.pad.configs[2][5] = gpa6_config.wrap_blob(body)
+        self.current = backup.read_config(self.pad, expected_uid=self.pad.uid)
+        self.wanted = self.current.copy()
+        self.wanted.set_setting("usb_report_rate_hz", 500)
+        self.wanted.set_setting("sleep_time", 23)
+        self.wanted.lighting = gpa6_config.encode_lighting(
+            {"base": {"mode": 5, "config": {"brightness": 30, "speed": 50}}})
+        self.wanted.upgrade_mapping()
+        self.wanted.mapping.set_activators("m6", [{"type": "simple", "target": "a"}])
+        self.wanted.set_vibration("left", enabled=False)
+        self.pad.history.clear()
+
+    def write(self, wanted=None, *, save=False, before=None, path=None):
+        return backup.write_config(self.pad, wanted or self.wanted, expected_uid=self.current.source["uid"],
+                                   expected_slot=2, expected_config=before or self.current, save=save,
+                                   recovery_path=path or self.recovery)
+
+    def mutations(self):
+        return [(cmd, payload) for cmd, payload in self.pad.history if cmd not in READS]
+
+    def live(self):
+        return {ram: self.pad.ram(ram) for ram in gpa6_config.RAM_BLOCKS}
+
+    def test_roundtrip_preserves_identity_title_unknown_bytes_and_other_slots(self):
+        original = self.current.blocks()
+        others = [(dict(self.pad.configs[i]), bytes(self.pad.maps[i])) for i in (0, 1, 3)]
+        packed = backup.pack_config(self.current)
+        self.assertEqual(backup.pack_config(backup.unpack_config(packed)), packed)
+        self.assertEqual([], self.mutations())
+        with self.assertRaises(ValueError):
+            gpa6_backup.unpack_config(packed)
+        result = self.write()
+        self.assertNotIn(0xa7, [command for command, _ in self.mutations()])
+        self.assertEqual(self.live(), result.blocks())
+        self.assertIn(b"xyz\x20\x06\x04Name", result.mapping.blob)
+        self.assertEqual(result.global_data[-3:], b"abc")
+        self.assertEqual(result.motors.blob[12:], original[6][12:])
+        self.assertEqual(self.recovery.stat().st_mode & 0o077, 0)
+        restored = self.write(backup.load_config(self.recovery), before=result,
+                              path=self.recovery.with_name("undo.json"), save=True)
+        self.assertEqual(restored.blocks(), original)
+        self.assertEqual(self.live(), original)
+        self.assertEqual(others, [(dict(self.pad.configs[i]), bytes(self.pad.maps[i])) for i in (0, 1, 3)])
+        self.assertEqual(self.mutations()[-1], (0xa7, b"\x01\x02"))
+        self.assertNotIn(0xa2, [cmd for cmd, _ in self.mutations()])
+
+    def test_schema_metadata_integrity_and_block_validation(self):
+        packed = backup.pack_config(self.current)
+        for bad in (packed[:50], b" " * 65537, b'{"a":1,"a":2}', b'[]', bytes(2500),
+                    json.dumps(vader5.snapshot(self.pad, expected_uid=self.pad.uid)),
+                    gpa6_backup.pack_config(gpa6_backup.read_config(FakeApex6()))):
+            with self.assertRaises(ValueError):
+                backup.unpack_config(bad)
+        doc = json.loads(packed)
+        doc["source"]["uid"] = "02" * 13 + "000000"
+        with self.assertRaisesRegex(ValueError, "checksum"):
+            backup.unpack_config(json.dumps(doc))
+        for section, key, value in (
+            ("source", "slot", True), ("source", "slot", 1), ("source", "mock", 1),
+            ("source", "uid", "0" * 32), ("source", "uid", "1" * 32),
+            ("source", "device_type", 144), ("source", "device_type", 150),
+            ("source", "format_versions", [22, 19, 10]), ("source", "features_raw", 0xf7),
+            ("source", "firmware", [0x7229] + [0] * 6), ("source", "unknown", 1),
+            ("blocks", "unexpected", "00"), ("blocks", "global", "00"),
+            ("blocks", "mapping", self.pad.ram(5)[4:].hex()), ("blocks", "motors", "02"),
+            ("blocks", "lighting", self.pad.ram(4)[:-1].hex() + "ff")):
+            with self.subTest(section=section, key=key), self.assertRaises(ValueError):
+                doc = json.loads(packed)
+                doc.pop("sha256")
+                doc[section][key] = value
+                doc["sha256"] = backup._digest(doc)
+                backup.unpack_config(json.dumps(doc))
+
+    def test_preflight_guards_the_entire_change(self):
+        for change in (
+            lambda c: c.source.update(uid="02" * 13 + "000000"),
+            lambda c: c.source.update(mock=False),
+            lambda c: c.source["firmware"].__setitem__(1, 7),
+            lambda c: c.global_data.__setitem__(9, 0),
+            lambda c: c.global_data.__setitem__(41, 2),
+            lambda c: c.motors.blob.__setitem__(42, 0xff),
+            lambda c: c.motors.blob.__setitem__(15, 0x55),
+            lambda c: c.motors.blob.__setitem__(20, 1),
+            lambda c: c.motors.set_trigger("right", 1, bytes(10)),
+            lambda c: c.mapping.set_activators("m1", []),
+            lambda c: c.mapping.set_activators("z", [{"type": "simple", "target": "none"}]),
+            lambda c: c.mapping.set_stick_zones("left", [{"start": 5, "stop": 80, "dir": "up", "target": "m2"}]),
+        ):
+            candidate = self.wanted.copy()
+            change(candidate)
+            with self.assertRaises(ValueError):
+                self.write(candidate, save=True)
+        self.assertEqual([], self.mutations())
+        self.assertFalse(self.recovery.exists())
+
+    def test_legacy_xmul_must_be_restorable_and_edits_must_upgrade(self):
+        before = self.current.copy()
+        before.mapping.set_activators("m1", [{"type": "simple", "target": "b"}])
+        with self.assertRaisesRegex(ValueError, "1.10"):
+            self.write(before)
+        self.current.mapping.set_motion("left stick")
+        self.pad.configs[2][5] = bytes(self.current.mapping.blob)
+        with self.assertRaisesRegex(ValueError, "restored exactly"):
+            backup.read_config(self.pad, expected_uid=self.pad.uid)
+        self.assertEqual([], self.mutations())
+
+    def test_noop_save_recovery_and_failing_publication(self):
+        self.write(self.current)
+        self.assertFalse(self.recovery.exists())
+        with patch.object(backup, "load_config", return_value=self.wanted):
+            with self.assertRaisesRegex(ValueError, "did not verify"):
+                self.write()
+        with self.assertRaises(FileExistsError):
+            self.write()
+        self.assertEqual([], self.mutations())
+        self.write(self.current, path=self.recovery.with_name("save.json"), save=True)
+        self.assertEqual([(0xa7, b"\x01\x02")], self.mutations())
+
+    def test_stale_data_and_replacement_before_first_mutation(self):
+        for field, value in (("slot", 3), ("uid", "03" * 13 + "000000"), ("main_firmware", 0x7229),
+                             ("features", 0xf7), ("versions", (25, 110, 10)), ("device_type", 145)):
+            with self.subTest(field=field), patch.object(self.pad, field, value), \
+                    self.assertRaises((ValueError, identity.WrongDevice)):
+                self.write(save=True)
+        with patch.dict(self.pad.configs[2], {4: self.wanted.lighting}), self.assertRaisesRegex(ValueError, "changed"):
+            self.write()
+        self.assertFalse(self.recovery.exists())
+        export = backup.export_config
+        def replace(path, config):
+            export(path, config)
+            self.pad.uid = "02" * 13 + "000000"
+        with patch.object(backup, "export_config", replace), self.assertRaises(identity.WrongDevice):
+            self.write()
+        self.assertEqual([], self.mutations())
+
+    def test_lost_acks_reverse_only_completed_steps(self):
+        for command, sequence in ((0xa0, ["drop"]), (0x53, ["drop"]), (0xa4, [None, None, None, "drop"])):
+            with self.subTest(command=command):
+                self.pad.faults[command] = deque(sequence)
+                with self.assertRaises(gpa6.ReplyTimeout):
+                    self.write(path=self.recovery.with_name(f"{command}.json"), save=True)
+                self.assertEqual(self.live(), self.current.blocks())
+                self.assertNotIn(0xa7, [cmd for cmd, _ in self.mutations()])
+
+    def test_lost_save_does_not_retry_or_undo_verified_ram(self):
+        self.pad.faults[0xa7] = deque(["drop"])
+        with self.assertRaisesRegex(ValueError, "Save unconfirmed"):
+            self.write(save=True)
+        self.assertEqual(self.live(), self.wanted.blocks())
+        self.assertEqual(backup.load_config(self.recovery).blocks(), self.current.blocks())
+        self.assertEqual([cmd for cmd, _ in self.mutations()].count(0xa7), 1)
+        self.assertEqual(self.mutations()[-1][0], 0xa7)
+
+    def test_third_party_edit_during_staging_is_never_overwritten(self):
+        send = self.pad.send
+        other = gpa6_config.encode_lighting({"base": {"mode": 4, "config": {"brightness": 70, "speed": 5}}})
+        def change(report, **kwargs):
+            result = send(report, **kwargs)
+            if report[3] == 0xa4 and report[5] == 1:
+                self.pad.configs[2][4] = other
+            return result
+        with patch.object(self.pad, "send", change), self.assertRaisesRegex(gpa6.ProtocolError, "rollback incomplete"):
+            self.write(save=True)
+        self.assertEqual(self.pad.ram(4), other)
+        self.assertIsNone(self.pad.transfer)
+        self.assertFalse(any(cmd == 0xa7 or (cmd == 0xa4 and data[0] == 2) for cmd, data in self.mutations()))
+
+    def test_identity_change_after_write_prevents_further_mutations_including_rollback(self):
+        send = self.pad.send
+        def replace(report, **kwargs):
+            result = send(report, **kwargs)
+            if report[3] == 0xa0:
+                self.pad.main_firmware = 0x7229
+            return result
+        with patch.object(self.pad, "send", replace), self.assertRaisesRegex(gpa6.ProtocolError, "rollback incomplete"):
+            self.write(save=True)
+        self.assertEqual(len(self.mutations()), 1)
+        self.assertEqual(backup.load_config(self.recovery).blocks(), self.current.blocks())
+
+
+if __name__ == "__main__":
+    unittest.main()

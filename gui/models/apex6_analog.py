@@ -24,7 +24,7 @@ class Apex6AnalogModel(QObject):
     def __init__(self, profile, control):
         super().__init__(profile)
         self._profile = profile
-        self._targets = TargetFields(self)
+        self._targets = TargetFields(self, zone=True)
         self._error = ""
         self._control = control
         self._side = self._layer = self._zone = 0
@@ -362,7 +362,7 @@ class Apex6AnalogModel(QObject):
             self._edit(lambda c: c.set_stick_zones(mapping.SIDES[self._side], layer=self._layer,
                        angle_mode=gpa6_profile.ANGLE_MODES[value]))
 
-    @Property("QStringList", constant=True)
+    @Property("QStringList", notify=changed)
     def targetNames(self):
         return self._targets.targetNames
 

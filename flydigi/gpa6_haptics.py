@@ -75,6 +75,19 @@ def _normalize_curve(curve):
     return {"start": point(start), "end": point(end), "points": [point(p) for p in points]}
 
 
+def set_trigger_level(mapping, side, level):
+    """Adjust the shared XMUL vibration curve without changing motor mode."""
+    _level(level)
+    curve = _normalize_curve(mapping.vibration_curve("trigger", side)["curve"])
+
+    def point(p):
+        return p[0], max(0, min(255, _round(p[1] * level / 5)))
+
+    mapping._set_vibration_curve("trigger", side,
+        start=point(curve["start"]), end=point(curve["end"]),
+        points=[point(p) for p in curve["points"]])
+
+
 class MotorConfig:
     """Lossless layout-2 motor data; only persistent trigger settings editable."""
 
@@ -188,12 +201,7 @@ class HapticConfig:
         elif enabled is False:
             self._motor_step(target, 0)
         if level is not None:
-            curve = _normalize_curve(self.mapping.vibration_curve("trigger", target)["curve"])
-            def point(p):
-                return p[0], max(0, min(255, _round(p[1] * level / 5)))
-            self._mapping_step(lambda: self.mapping._set_vibration_curve("trigger", target,
-                start=point(curve["start"]), end=point(curve["end"]),
-                points=[point(p) for p in curve["points"]]))
+            self._mapping_step(lambda: set_trigger_level(self.mapping, target, level))
 
     def describe(self):
         return {"vibration": {target: self.vibration(target) for target in ("grips", *SIDES)},

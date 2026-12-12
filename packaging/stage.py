@@ -17,7 +17,7 @@ COMMANDS = (
     "apex5-setup", "flydigi-apex6", "flydigi-auto", "flydigi-charger",
     "flydigi-devices", "flydigi-ds5", "flydigi-ds5-usbip", "flydigi-dsx",
     "flydigi-forza", "flydigi-haptics", "flydigi-mapping", "flydigi-monitor",
-    "flydigi-run", "flydigi-screen", "flydigi-settings", "flydigid",
+    "flydigi-run", "flydigi-screen", "flydigi-settings", "flydigi-vader5", "flydigid",
     "fetch-configs", "xhaptics-profiles",
 )
 

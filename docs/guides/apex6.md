@@ -17,6 +17,9 @@ mapping survived a slot change and a restart without an explicit save.
 
 ## Desktop profiles and settings
 
+[Compare the Apex and Vader GPA6 editors](controllers.md#apex-6-and-vader-5-pro-in-the-desktop-app)
+before moving profiles. Each family uses its own backup format.
+
 Use **Controller** to read the active profile, select one of four slots or
 save the current slot. **Device** applies global settings immediately.
 **Lighting** offers six effects and up to eight colours. Choose **Apply**
@@ -42,6 +45,13 @@ Enable **Device → Local mapping and Turbo**. These shortcuts were
 Reload the profile to inspect the result in **Buttons**. For a sequence,
 use **[Macros → Record a macro](#macros)**. Trying the Apex 5 recording
 shortcut on this Pro cleared M1 without recording a sequence.
+
+If clearing M1 on the controller leaves an explicit M1 → M1 assignment,
+choose **Buttons → Reset this button** for M1 before saving on protocol 110.
+The [1.10 loader](../research/vader5.md#onboard-inputs-and-outputs) rejects
+extra buttons as outputs, even if an older profile held that assignment.
+Use **Disabled** to suppress an ordinary gamepad action. Turbo needs an
+actual output button.
 
 ## Sticks, triggers and feedback
 

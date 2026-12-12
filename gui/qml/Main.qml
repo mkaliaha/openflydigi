@@ -86,6 +86,8 @@ Kirigami.ApplicationWindow {
         // selected would be offering to edit something that is not on screen.
         {name: "Dock", icon: "battery-full-charging", url: "pages/DockPage.qml",
          kinds: ["dock"]},
+        {name: "Vader 5 Pro", icon: "input-gaming", url: "pages/Vader5Page.qml",
+         kinds: ["pad"]},
         // Neither device's: udev rules, the daemon's unit and the menu entry
         // belong to the installation.
         {name: "Setup", icon: "configure", url: "pages/SetupPage.qml",
@@ -118,7 +120,9 @@ Kirigami.ApplicationWindow {
     function sectionVisible(index) {
         const section = sections[index]
         const kinds = section.kinds
-        if (kinds && (snapshotOnly || kinds.indexOf(App.devices.currentKind) < 0))
+        if (section.name === "Vader 5 Pro")
+            return vader5Gpa6
+        if (kinds && (vader5Gpa6 || kinds.indexOf(App.devices.currentKind) < 0))
             return false
         if (section.name === "xHaptics")
             return selectedCode === "k6" && (App.devices.capabilities.trigger_haptic === true
@@ -150,16 +154,23 @@ Kirigami.ApplicationWindow {
     // a QAbstractListModel is one -- the generated qmltypes names the prototype
     // and stops there, so it reads as assigning the wrong type.
     readonly property string deviceKind: App.devices.currentKind
-    readonly property bool snapshotOnly: App.devices.currentSnapshotOnly
+    readonly property bool vader5Gpa6: App.devices.currentVader5Gpa6
     readonly property bool nativeProfile: App.profile.apex6
     readonly property string selectedCode: App.devices.currentCode
     readonly property bool supportsDualSense: App.devices.capabilities.dualsense_relay === true
     onSupportsDualSenseChanged: leaveHiddenPadPage()
     onSelectedCodeChanged: leaveHiddenPadPage()
     onNativeProfileChanged: leaveHiddenPadPage()
-    onSnapshotOnlyChanged: leaveHiddenPadPage()
+    onVader5Gpa6Changed: leaveHiddenPadPage()
+    Connections {
+        target: App.vader5
+        function onOpenRequested() {
+            if (root.vader5Gpa6)
+                root.openSection(root.indexOfSection("Vader 5 Pro"))
+        }
+    }
     function deviceHome() {
-        return indexOfSection(snapshotOnly ? "Devices" : deviceKind === "dock" ? "Dock" : "Controller")
+        return indexOfSection(vader5Gpa6 ? "Devices" : deviceKind === "dock" ? "Dock" : "Controller")
     }
     function leaveHiddenPadPage() {
         if (currentSection >= 0 && !sectionVisible(currentSection))

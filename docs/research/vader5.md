@@ -5,8 +5,9 @@
 On December 13, 2026, we replayed the Apex 6 configuration fixtures against
 Vader 5 Pro **DeviceType 130, main 7.2.2.8**. We had no physical Vader.
 The most important result for an editor is that **a matching RAM read can
-describe a profile the controller did not activate**. The app and CLI expose
-read-only diagnostics for this combination. Editing and restore remain gated.
+describe a profile the controller did not activate**. The desktop and
+[CLI](../reference/vader5-cli.md) now check proposed mappings before applying
+them. [Backup, restore and editing](#guarded-configuration) are experimental.
 
 ## Which Space Station supports it?
 
@@ -100,15 +101,31 @@ general guarantee of active playback.
 
 The offline Python conversion matched 473 web bodies, filled both Shift gaps
 and rejected the eight zone cases. It preserves empty overrides and Disable
-for diagnosis. A live editor must check the proposed result before sending it.
+for diagnosis. The restorable Vader backup checks agreed with all 483
+original results and all 483 conversions, including the eight normalized
+profiles that could not be restored byte for byte. The shared Apex 6 and
+6 Pro write path agreed with the 9.0.8.6 Pro loader on all 483 conversions.
 The Apex 6 driver still refuses 1.8 on protocol 110.
 
 ### Onboard inputs and outputs
 
 Both 1.10 loaders accept gamepad outputs 0–13 and reject 14–21. C, Z and
 M1–M6 are **sources** 14–21 (physical mask bits 16–23). The same output
-restriction appeared in turbo targets, macro steps and trigger zones. Raw
-third-party takeover lets a host consume extra inputs independently of the
+restriction appeared in turbo targets, macro steps and both trigger and
+stick zones. The Pro loader accepts 255 in direct bindings, macro steps and
+zones. Vader rejects it in all three. Both reject 255 in turbo actions and
+both accept turbo intervals of 1 and 6553 units of 10 ms while rejecting
+6554 and 65535. Both 1.9 templates in the K6 image accepted an M1
+self-binding and an empty override. Both edits failed after conversion to
+1.10. The shared editor checks the final mapping, including migration from
+an older slot. Clear an extra button’s self-binding explicitly before saving.
+
+For keyboard targets both loaders accepted usage IDs 0–254 with a zero
+modifier mask. ID 255 failed with a zero mask but loaded with a nonzero mask
+in button actions, macros and both zone types. The desktop uses the mask
+to determine when 255 is available. USB keyboard output remains untested.
+
+Raw third-party takeover lets a host consume extra inputs independently of the
 onboard mapping. No takeover or virtual-pad support is implied by these tests.
 
 For a concrete failure, first map M3 to X. Then change M3 to Y and disable
@@ -144,6 +161,59 @@ blocks exactly. **Switching slots with A2 also persisted a pending mapping
 without A7.** Its acknowledgement preceded the actual slot change. Do not
 cycle slots for a read-only export.
 
+## Guarded configuration
+
+Use **Devices → Configure…** or [flydigi-vader5](../reference/vader5-cli.md)
+on DeviceType 130 with main 7.2.2.8, features `0x27` and command 7 formats
+22/110/10. Select the active profile on the controller. The editor never
+sends A2. Both the backup and the automatic recovery copy include any
+pending RAM changes and the global settings shared by all profiles.
+
+- `openflydigi.vader5.backup.v1` contains raw blocks 1, 4, 5 and 6, the
+  full padded UUID, mock flag, slot, device type, firmware tuple, feature mask,
+  format versions and capture timestamp. A SHA-256 over the canonical JSON
+  detects accidental changes. Restore requires matching source fields except
+  the timestamp. A diagnostic snapshot remains useful for an unsupported
+  profile and cannot be used for restore.
+- A mapping edit converts 1.8 or 1.9 to 1.10. Other edits and restore keep
+  the stored layout. The backup reader refuses the known non-restorable
+  older layouts above and unsafe 1.10 bindings. Changes to globals use A0
+  by field. A4 sends lighting before mapping. Motor changes use 0x53 area 0
+  for one trigger at a time, allowing off and the observed `00 40 01` and
+  `00 40 06` bindings. Scene records and changes to other global or motor
+  bytes are refused.
+- Before a write the editor compares the reviewed configuration to fresh
+  RAM, exports a recovery copy to a new file and reads it back. It checks
+  identity, active slot, other slots’ CRCs and all four blocks around each
+  step. The Vader dispatcher accepted A3 reads during staging, so the writer
+  repeats the comparison before A4 commit. The Apex control only exercised
+  the mapping loader. This extra staging check remains specific to Vader.
+- Each step enters the rollback journal before transmission. On failure,
+  rollback requires the exact expected state and the same controller and
+  slot. An uncertain A7 leaves verified RAM in place. Check persistence
+  after reconnect before deciding whether to restore.
+
+The replay exercised the production writer at all five rotary grip levels,
+then turned each trigger off and back on at level 3 while checking the other
+side. A combined edit changed global settings, lighting, a named C → X
+macro, gyro activation on Z and the right trigger. Dropping the last trigger
+reply after its write exercised rollback both before and after the mapping
+task ran. When both transfers finished before the task, the queued results
+were 5 then 0. Both schedules restored all four blocks and stopped the new
+macro. No Save followed the failed edit.
+
+A separate Apply activated the 17 ms macro. Save queued persistence, then
+the storage task ran. A fresh initialization reproduced the edit and macro
+playback. Restoring the original backup, saving and initializing again
+reproduced the four factory blocks byte for byte. On each of slots 2–4,
+the writer applied a Z → Y binding, disabled both triggers and turned off
+lighting. Each slot retained the changes and played Y after initialization.
+Restoring each recovery file reproduced the original slot after a second
+initialization. The harness selected the slots outside the editor.
+
+A separate run through a simulated unnumbered 2401 receiver and the same dispatcher also passed
+Apply, Save, fresh load, C → X and restore.
+
 ## Remaining work for issue 13
 
 1. Confirm receiver and wired report delivery, UID padding and reconnect on
@@ -151,15 +221,11 @@ cycle slots for a read-only export.
    command with checksum at byte 31. Compact web request bytes followed by
    zeros failed direct dispatch. USB or receiver framing before dispatch is
    unresolved. The simulated unnumbered receiver covers the Linux adapter.
-2. Define a model-specific restorable backup and validate before editing.
-   Preserve raw unknown fields, names, trigger parameters, other slots and
-   the source identity. Plan for unsaved edits before any slot switch.
-3. Enforce the onboard restrictions above, verify a working Disable encoding
-   or omit that action, and test Apply, deferred Save, fresh load and rollback.
-   Test rotary grip strength and independent trigger vibration separately.
-4. Verify editor-created playback, whether onboard recording exists, actual
-   settings, lighting, gyro and motor effects after reconnect on a spare slot.
-   Keep the first protocol switch version and additional SKUs open until proven.
+2. On a spare slot, check physical button and macro output, settings, lighting,
+   gyro and vibration after reconnect. Verify recovery from a known backup.
+   Investigate whether a standalone recording gesture exists.
+3. Establish the first protocol switch version and check DeviceTypes 144
+   and 145 before extending support.
 
 ## Reproduce
 
