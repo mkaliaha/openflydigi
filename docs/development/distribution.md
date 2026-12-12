@@ -91,6 +91,13 @@ All three workflows accept stable and numbered beta tags. For example,
 A commit without a matching tag gets a `0~git…` snapshot version with its
 commit count and hash.
 
+To try packaging before a release, open a pull request against `main` that
+changes a package recipe, a packaging workflow or a shared build input listed in
+its trigger. Each affected workflow builds and tests its targets. Open **Checks**
+on the PR, follow the workflow run, and download the target under **Artifacts**
+on the run summary. Each archive contains the binary and corresponding source
+files. PR artifacts are kept for seven days.
+
 Push the desired tag when ready. The **Fedora and openSUSE RPMs**, **Debian and Ubuntu
 packages** and **AppImage** workflows build and test their targets. Each also supports manual
 builds. Download and unpack their artifacts, attach the binary and matching
