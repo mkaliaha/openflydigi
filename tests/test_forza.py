@@ -6,8 +6,8 @@
 
 """Self-test for the Forza telemetry parser and rule engine.
 
-Builds synthetic Data Out packets and checks the shipped Flydigi rules fire the
-effects they should. No controller and no game required.
+Builds synthetic Data Out packets and checks which rules fire. Use --real-data
+to exercise the downloaded Flydigi rules with the same packets.
 
     python3 tests/test_forza.py
 """
@@ -18,8 +18,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from flydigi import forza, games  # noqa: E402
-
-CONFIG = games.data_path("configs/forza.json")
+from tests import game_data
 
 
 def make_packet(length=324, **values):
@@ -46,14 +45,13 @@ class Recorder:
         return []
 
 
-def run_case(name, packets, expect=None, forbid=None):
+def run_case(cfg, name, packets, expect=None, forbid=None):
     """Check that (side, mode) `expect` fires, and/or that `forbid` does not.
 
     Other rules may legitimately fire alongside -- e.g. the regain-traction rule
     matches whenever slip is near zero -- so cases assert on a specific effect
     rather than on the absence of all output.
     """
-    cfg = forza.load_config(CONFIG)
     rec = Recorder()
     engine = forza.Engine(cfg, rec)
     for raw in packets:
@@ -73,9 +71,9 @@ def run_case(name, packets, expect=None, forbid=None):
 
 
 def main():
-    if not os.path.exists(CONFIG):
-        print("  SKIP  configs/forza.json missing -- run tools/fetch-configs")
-        return 0
+    path = (games.data_path("configs/forza.json") if game_data.use_real_data()
+            else game_data.FIXTURES / "synthetic-forza.json")
+    cfg = forza.load_config(path)
 
     results = []
 
@@ -99,21 +97,21 @@ def main():
 
     # Gear shift -> right trigger, mode 2. Needs Gear changed AND Accelerator > 0.
     results.append(run_case(
-        "gear shift fires on right trigger",
+        cfg, "gear shift fires on right trigger",
         [make_packet(Gear=2, Accelerator=180), make_packet(Gear=3, Accelerator=180)],
         (2, 2),
     ))
 
     # Same gear change but throttle closed -> the gear-shift effect must not fire.
     results.append(run_case(
-        "gear shift suppressed with throttle closed",
+        cfg, "gear shift suppressed with throttle closed",
         [make_packet(Gear=2, Accelerator=0), make_packet(Gear=3, Accelerator=0)],
         forbid=(2, 2),
     ))
 
     # High-speed braking -> left trigger, mode 2 (Speed > 25 and Brake changed).
     results.append(run_case(
-        "high-speed braking fires on left trigger",
+        cfg, "high-speed braking fires on left trigger",
         [make_packet(Speed=40.0, Brake=0, Gear=3),
          make_packet(Speed=40.0, Brake=120, Gear=3)],
         (1, 2),
@@ -121,13 +119,12 @@ def main():
 
     # Loss of traction -> right trigger, mode 2, via the 'or' fold across slip fields.
     results.append(run_case(
-        "loss of traction fires on right trigger",
+        cfg, "loss of traction fires on right trigger",
         [make_packet(Gear=3, TireSlipRatioRearRight=0.9)],
         (2, 2),
     ))
 
     # Effects persist, so an unchanged effect must not be resent.
-    cfg = forza.load_config(CONFIG)
     rec = Recorder()
     engine = forza.Engine(cfg, rec)
     for _ in range(10):

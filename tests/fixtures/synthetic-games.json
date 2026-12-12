@@ -1,0 +1,10 @@
+{
+  "data": [
+    {"id": 1, "enGameName": "Thief fixture", "processGameName": "u4", "processGameNames": ["u4", "tll"], "isVibration": true, "vibParams": "2,4,6,8"},
+    {"id": 2, "enGameName": "Lost Legacy fixture", "processGameName": "tll", "processGameNames": ["u4", "tll"], "modName": "XGameMonitor.exe", "modDownLoadUrl": "https://example.invalid/monitor"},
+    {"id": 3, "enGameName": "OVERWATCH fixture", "processGameName": "overwatch", "processGameNames": ["horizonforbiddenwest", "riftapart"], "isPS5": true},
+    {"id": 4, "enGameName": "Horizon fixture", "processGameName": "HorizonForbiddenWest.exe"},
+    {"id": 5, "enGameName": "Ratchet fixture", "processGameName": "RiftApart", "modName": "Example.exe", "modDownLoadUrl": "https://example.invalid/mod", "isVibration": true},
+    {"id": 6, "enGameName": "Apex fixture", "processGameName": "r5apex", "processGameNames": ["r5apex_dx12"]}
+  ]
+}
