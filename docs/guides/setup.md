@@ -1,8 +1,120 @@
 # Installation and device selection
 
-Start with the [quick start](../../README.md#quick-start). Run all commands from the checkout root.
+Start with the [quick start](../../README.md#quick-start). Source examples use paths relative to the checkout root.
 
-[Desktop application](#desktop-application) · [Device selectors](#select-a-device) · [Host helper](#host-helper)
+[Run from source](from-source.md) · [Desktop application](#desktop-application) · [Device selectors](#select-a-device) · [Host helper](#host-helper)
+
+## Fedora RPM
+
+Use the binary RPM for your Fedora release and architecture. From its download
+directory, run `sudo dnf install ./openflydigi-*.fc45.x86_64.rpm` with one version
+present. On a later release, run the same command with the newer file. Check the
+installed version with `rpm -q openflydigi`. Remove it with `sudo dnf remove openflydigi`.
+Controller profiles and downloaded game data live in your home directory.
+
+## openSUSE RPM
+
+Download the x86_64 binary RPM for Leap 16.1 (`.lp161`) or Tumbleweed (`.tw`).
+With one version in the download directory, run the command for your system.
+
+~~~bash
+# Leap 16.1
+sudo zypper install ./openflydigi-*.lp161.x86_64.rpm
+# Tumbleweed
+sudo zypper install ./openflydigi-*.tw.x86_64.rpm
+~~~
+
+Zypper obtains dependencies from the standard distribution repositories. The local
+RPM is unsigned, so Zypper may ask you to accept it for this transaction.
+Install the newer RPM the same way to upgrade. Use `rpm -q openflydigi` to check
+the version and `sudo zypper remove openflydigi` to uninstall.
+
+## Debian and Ubuntu
+
+The amd64 builds target **Debian 13 (trixie)** and **Ubuntu 26.04 LTS (resolute)**.
+Use the package for your release. In the download directory, run the matching command
+with one version of that file present:
+
+~~~bash
+# Debian 13
+sudo apt install ./openflydigi_*+deb13_amd64.deb
+# Ubuntu 26.04 LTS
+sudo apt install ./openflydigi_*+ubuntu26.04_amd64.deb
+~~~
+
+APT resolves the dependencies from your distro (Ubuntu uses Universe). Install
+the newer file to upgrade. Use `dpkg-query -W openflydigi` to see the installed
+version and `sudo apt remove openflydigi` to uninstall.
+
+## AppImage
+
+Use the x86_64 AppImage on a glibc-based Linux desktop. The build targets
+Debian 13’s glibc 2.41 and newer and uses the host’s graphics drivers. Arch
+Linux is the cross-distro test target. An immutable desktop can keep the file
+in the home directory. The image bundles Python, PySide6, Qt, Kirigami,
+Pillow and the voice-enabled renderer.
+
+1. Save the file in a permanent location, for example
+   `~/Applications/OpenFlydigi.AppImage`. In file properties, allow execution
+   and open it. From a terminal, `chmod +x ~/Applications/OpenFlydigi.AppImage`
+   enables execution. If FUSE mounting is unavailable, launch
+   `~/Applications/OpenFlydigi.AppImage --appimage-extract-and-run`.
+2. In **Devices**, check for the controller. If **Setup → Device access**
+   requests rules, choose **Install (asks for your password)**, reconnect
+   the device, and choose **Check again**. This uses the host’s Polkit agent,
+   Python 3 and udev. On systems with managed device permissions, the same
+   rules can be installed by the administrator.
+3. In **Setup → Desktop → Menu entry**, choose **Add**. Moving or renaming
+   the AppImage later requires adding the entry again from its new location.
+4. For background features, use **Setup → Host helper → Install**.
+   The helper uses the desktop’s systemd user session, D-Bus, `busctl`
+   and host Python 3.9+ with PyGObject/Gio (`python-gobject` on Arch).
+   The helper, game detector and renderer then run from
+   `~/.local/lib/openflydigi/current` after the AppImage exits.
+   **Game detection** and **Detect games at login** are separate switches.
+   Live xHaptics capture uses the host’s `pw-dump` and `pw-record`.
+   DualSense emulation uses the host kernel’s `vhci-hcd`.
+
+For CLI commands, put the AppImage path in front of the command name.
+For example, `~/Applications/OpenFlydigi.AppImage flydigi-devices list`.
+Run it with `--help` for the bundled commands.
+
+**Update.** Open **Setup → Desktop → Releases and changelog**. Close the app,
+replace the file at the same path and allow execution again. Open the new
+image and use **Host helper → Reinstall** if you previously installed the
+per-user helper. The launcher continues to use the same path.
+
+**Remove.** In Setup, remove the AppImage’s menu entry and optional per-user
+helper, then delete the AppImage. Profiles and downloads stay in your home
+directory. Device rules under `/etc/udev/rules.d/` are shared with other
+installations.
+
+## Using a packaged installation
+
+Launch **OpenFlydigi** from the menu or run `openflydigi`. Reconnect devices
+after installation to apply the udev rules. The package supplies the host helper
+on demand and includes the xHaptics renderer with voice filtering. To enable
+game detection now, turn on **Game detection** under **Setup → Host helper**.
+Use **Detect games at login** for future sessions.
+For Apex 6, fetch the shared presets in **xHaptics → Downloads**.
+
+For the CLI examples in these guides, omit `tools/` from installed commands.
+Use `openflydigi-fetch-configs` for `tools/fetch-configs` and `xhaptics-render`
+for `bin/xhaptics-render`. The package stores optional mod archives in
+`$XDG_DATA_HOME/openflydigi/mods` (normally `~/.local/share/openflydigi/mods`).
+
+**Moving from a checkout.** Stop any active relay. In the source app’s **Setup**
+page, remove any helper or launcher you installed using **Host helper → Remove
+helper** and **Desktop → Menu entry → Remove**. Close the app, then install
+the package. Per-user files take precedence over packaged files. Removing the
+source helper also turns off game detection at login.
+Re-enable it in Setup if desired. If Setup reports stale device rules, compare
+the copy in `/etc/udev/rules.d/` with the package copy in `/usr/lib/udev/rules.d/`.
+Keep any intentional local customizations.
+
+**Updates.** Open **Setup → Desktop → Releases and changelog** to see published releases.
+GitHub users can subscribe to release notifications using **Watch → Custom →
+Releases** on the repository. Download a new package from the release page for each update. [OpenFlydigi releases](https://github.com/mkaliaha/openflydigi/releases)
 
 ## Requirements
 
@@ -22,15 +134,12 @@ Start with the [quick start](../../README.md#quick-start). Run all commands from
 
 If you can already read and write the vendor hidraw node, ordinary configuration
 needs no additional rule. DualSense emulation uses separate virtual devices.
-Screen uploads need access to the bootloader’s `/dev/ttyACM*` port. To install
-the rules, run
-
-~~~bash
-tools/apex5-setup install-rules
-~~~
-
-The command escalates through `pkexec` only for the system rules. The rule file
-must sort before systemd's `73-seat-late.rules` so that `TAG+="uaccess"` is
+Screen uploads need access to the bootloader’s `/dev/ttyACM*` port. In the
+source app, open **Setup → Device access**. If a check calls for udev rules,
+choose **Install (asks for your password)**. Reconnect the controller or dock
+and choose **Check again**. From the CLI, use `tools/apex5-setup install-rules`
+on the host. Both paths use `pkexec` for administrator access when needed.
+The rule file must sort before systemd's `73-seat-late.rules` so that `TAG+="uaccess"` is
 acted on. The setup command also removes the obsolete
 `99-flydigi-apex5.rules` and reloads udev.
 
@@ -52,42 +161,28 @@ acted on. The setup command also removes the obsolete
 
 Disable Steam Input for games that should use the virtual DualSense directly.
 
-The current desktop runs from a checkout, either on the host or inside Distrobox.
-
 ## Desktop application
 
-Install PySide6 and Kirigami from the same distribution. Do not combine a PyPI
-PySide6 wheel, which bundles its own Qt, with distribution Kirigami libraries.
-
-Install the [desktop dependencies](#feature-specific-requirements) in
-the environment where you want to run the GUI. From the checkout root,
-run `python3 -m gui`. The same command works inside a Distrobox.
-See [GUI setup](../../gui/README.md#runtime) for both workflows.
-
-For example, on a Fedora KDE host or in a Fedora container, the desktop
-packages are installed with
-
-~~~bash
-sudo dnf install python3-pyside6 kf6-kirigami kf6-kirigami-addons \
-                 kf6-qqc2-desktop-style
-~~~
+To run from a checkout, use the [native GUI dependency commands](from-source.md#native-desktop-dependencies)
+or [create a Fedora Distrobox](from-source.md#immutable-desktops-and-distrobox).
+The launch command in either environment is `python3 -m gui` from the checkout root.
 
 For Apex 5, the application provides device selection, profiles, remapping, macros, sticks,
 gyro, vibration, triggers, lighting, display, game routes, DualSense mode, dock
 configuration, and system setup. Pages that require adaptive triggers or a
 display are hidden on models without that capability.
 
-To add the desktop app to your application menu, run
-`tools/apex5-setup install-desktop`.
-
-Run this command where you run the GUI. It creates a menu entry pointing to
-the checkout. Reinstall it if you move the checkout or switch between a
-native and a container launch. The [host helper](#host-helper) has a separate
+In the source app, go to **Setup → Desktop → Menu entry** and choose **Add**.
+**Runs** shows which checkout and, when applicable, which Distrobox the launcher
+opens. After moving the checkout or switching environments, launch the app
+there and add the entry again. The CLI equivalent in the same environment is
+`tools/apex5-setup install-desktop`. The [host helper](#host-helper) has a separate
 installation step.
 
 ## Select a device
 
-List the bus, then inspect one device in full:
+In the desktop app, open **Devices** and select your controller or dock. Use
+**Look again** to rescan. From the CLI, list the bus, then inspect one device in full.
 
 ~~~bash
 tools/flydigi-devices list
@@ -135,6 +230,8 @@ Use [a JSON mock bus with `hide_real`](../../AGENTS.md#mock-desktop) to hide
 physical devices from enumeration. The CLI, daemon and app share this option.
 
 ## Apex 6 xHaptics
+
+The native packages include the renderer and its runtime dependencies. The build steps below apply to source installs.
 
 For live playback on Fedora KDE, install the [desktop packages](#desktop-application)
 and the following tools on the host. Skip `golang` if you already have Go 1.24

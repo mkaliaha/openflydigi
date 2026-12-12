@@ -41,44 +41,86 @@ without checking the model. See [validation results and known limits](PROGRESS.m
 
 ## Quick start
 
-You need Linux with hidraw support and Python 3.9 or newer. The core CLI uses
-only the Python standard library. For a tagged version, download **Source code
-(tar.gz)** for that tag from [GitHub Releases](https://github.com/mkaliaha/openflydigi/releases),
-extract it and open a terminal in the extracted directory. For the development
-version, clone the repository.
+Choose your native package below, use the [AppImage](#appimage) on a recent
+x86_64 desktop, or [start from source](#from-source) to test an exact commit.
+
+### Fedora 45 KDE
+
+With the Fedora 45 binary RPM downloaded, run the following command in its directory.
 
 ~~~bash
-git clone https://github.com/mkaliaha/openflydigi.git
-cd openflydigi
+sudo dnf install ./openflydigi-*.fc45.x86_64.rpm
 ~~~
 
-From the source directory, check your system.
+Open **OpenFlydigi** from the application menu. Reconnect your controller and
+open **Devices** to check that it appears. The package includes the desktop,
+CLI, device rules, host helper and voice-enabled xHaptics renderer. Game data
+downloads and automatic game detection are opt-in. See the [package guide](docs/guides/setup.md#fedora-rpm)
+for upgrades and migration from a checkout. To make a local RPM from this branch,
+run `packaging/fedora/build-rpm dist` with Podman installed.
+
+### openSUSE Leap 16.1 and Tumbleweed
+
+Download the x86_64 RPM for your system. Run the matching command in its directory.
 
 ~~~bash
-tools/apex5-setup
+# Leap 16.1
+sudo zypper install ./openflydigi-*.lp161.x86_64.rpm
+# Tumbleweed
+sudo zypper install ./openflydigi-*.tw.x86_64.rpm
 ~~~
 
-If you need [device permissions](docs/guides/setup.md#base-requirements), run
-`tools/apex5-setup install-rules`. This step asks for administrator access.
-Connect or reconnect your controller, receiver or dock, then run
+Open **OpenFlydigi** from the menu and reconnect the controller.
+[Package setup and upgrades](docs/guides/setup.md#opensuse-rpm)
+
+### Debian 13 and Ubuntu 26.04 LTS
+
+Download the amd64 `.deb` for your release from [GitHub Releases](https://github.com/mkaliaha/openflydigi/releases).
+Choose the file containing `+deb13` for Debian 13 or `+ubuntu26.04` for Ubuntu
+26.04 LTS. In the directory containing the chosen file, run:
 
 ~~~bash
-tools/flydigi-devices list
+sudo apt install ./openflydigi_*_amd64.deb
 ~~~
 
-Look for your device name and any reported firmware and battery level. If you have several
-devices, [select one by its UID](docs/guides/setup.md#select-a-device).
-Apex 5, Vader 5 Pro and CD2 also support nickname selection.
+Open **OpenFlydigi** from the menu and reconnect the controller. To upgrade,
+install the newer file the same way. [Package setup](docs/guides/setup.md#debian-and-ubuntu) ·
+[Build and test locally with Podman](docs/development/distribution.md#debian-and-ubuntu)
 
-- **Desktop app** — Install the [Qt and Kirigami packages](docs/guides/setup.md#desktop-application)
-  from your distribution, then run `python3 -m gui` from the checkout.
-- **Command line** — [Read settings and back up a profile](docs/guides/controllers.md#common-workflows)
-  before editing. On Apex 6 models, applied changes can persist without saving.
-- **Experimental Apex 6 xHaptics** — [Build the renderer and check PipeWire](docs/guides/setup.md#apex-6-xhaptics).
-  Download the shared presets and game list, then [try manual playback](docs/guides/gaming.md#apex-6-xhaptics).
-  For Auto, install or reinstall the host helper after building.
-- **Automatic game detection** — The [background service](docs/guides/gaming.md#optional-game-detection)
-  runs Apex 5 adaptive triggers and Apex 6 xHaptics for games you enable.
+### AppImage
+
+Download the x86_64 AppImage from [GitHub Releases](https://github.com/mkaliaha/openflydigi/releases)
+and save it somewhere permanent, such as
+`~/Applications/OpenFlydigi.AppImage`. In your file manager’s properties,
+allow execution and open the file. Open **Devices** to find your controller.
+**Setup** lets you add the menu entry, install device rules and set up optional
+game detection. The image includes Python, Qt, Kirigami and the xHaptics renderer.
+[Host requirements, updates and removal](docs/guides/setup.md#appimage)
+
+### From source
+
+The core CLI needs Linux with hidraw and Python 3.9 or newer. For a tagged
+version, download **Source code (tar.gz)** from [GitHub Releases](https://github.com/mkaliaha/openflydigi/releases)
+and extract it. For development or an exact commit, clone the repository.
+
+~~~bash
+git clone https://github.com/mkaliaha/openflydigi.git ~/openflydigi
+cd ~/openflydigi
+~~~
+
+For the desktop, install the matching Qt and Kirigami packages and run
+`python3 -m gui` in the checkout. On an immutable desktop, you can run the
+same checkout in a Fedora Distrobox. [Exact commit](docs/guides/from-source.md#get-the-checkout) ·
+[Immutable desktops](docs/guides/from-source.md#immutable-desktops-and-distrobox) ·
+[GUI dependencies by distro](docs/guides/from-source.md#native-desktop-dependencies)
+
+Once the desktop opens, connect your controller and open **Devices**. **Setup**
+lets you check device access, add a menu entry, and enable optional game
+detection. CLI users can list controllers with `tools/flydigi-devices list`.
+[First launch](docs/guides/from-source.md#first-launch) · [Optional features, updates and removal](docs/guides/from-source.md#optional-features-updates-and-removal)
+
+[Read settings and back up a profile](docs/guides/controllers.md#common-workflows)
+before editing. On Apex 6 models, applied changes can persist without saving.
 
 ## Documentation
 

@@ -1,0 +1,154 @@
+# Distributing OpenFlydigi
+
+The native x86_64 packages for Fedora 45, openSUSE Leap 16.1, openSUSE Tumbleweed,
+Debian 13 and Ubuntu 26.04 LTS install the desktop,
+CLI, hardware rules, D-Bus activation, systemd user units and the voice-enabled
+renderer. Each desktop uses its distribution’s Qt and Kirigami packages. The
+helper and desktop use the same installed runtime, so one transaction updates
+both. Game detection remains a per-user choice.
+
+## Fedora and openSUSE
+
+On an x86_64 Linux host with Git and rootless Podman, build and test each target
+from a full checkout. Each target has its own output directory.
+
+~~~bash
+for target in fedora45 leap16.1 tumbleweed; do
+    packaging/rpm/build-rpm "$target" "dist/$target"
+    packaging/rpm/test-rpm "$target" dist/"$target"/*.x86_64.rpm
+done
+~~~
+
+The build exports the current commit, fetches Go modules using the committed
+checksums, and downloads the pinned Silero model with SHA-256 verification.
+It produces a binary RPM and a matching source RPM containing the inputs for
+an offline rebuild with the target's build dependencies installed.
+
+Fedora and Tumbleweed use their distribution's ONNX Runtime. Leap 16.1
+ships a private copy of Microsoft's x86_64 CPU library beside the renderer.
+The spec pins the archive and SHA-256, includes the upstream notices, and
+records the bundled library version in the RPM. The Leap source RPM contains
+the CPU binary archive, the matching ONNX Runtime source tree and the Eigen
+revision used by that binary. The binary
+RPM installs `SOURCES.md` alongside the package documentation with the exact
+procedure for applying both upstream Eigen patches. Attach the matching source
+RPM with each Leap binary. [ONNX Runtime release](https://github.com/microsoft/onnxruntime/releases/tag/v1.32.0)
+
+The test installs the binary in a fresh container using only required
+dependencies. It checks simulated controller discovery, the installed desktop
+and its QML pages, D-Bus helper activation, voice filtering, and removal with
+user settings present. To exercise an upgrade, pass two packages built for the
+same target, older first.
+
+~~~bash
+packaging/rpm/test-rpm leap16.1 path/to/older.x86_64.rpm path/to/newer.x86_64.rpm
+~~~
+
+## Debian and Ubuntu
+
+Build the amd64 packages on an x86_64 host with Git and rootless Podman.
+Each command exports the current commit into a clean build directory.
+
+~~~bash
+packaging/debian/build-deb trixie dist/trixie
+packaging/debian/test-deb trixie dist/trixie/*.deb
+
+packaging/debian/build-deb resolute dist/resolute
+packaging/debian/test-deb resolute dist/resolute/*.deb
+~~~
+
+The outputs are the binary `.deb`, the Debian source control file (`.dsc`) and
+its matching source tarball (`.tar.xz`). Keep the two source files together.
+The source tarball includes the verified Silero model and pinned Go modules.
+In a matching builder with the build dependencies installed, an offline
+rebuild uses `dpkg-source -x path/to/package.dsc source` followed by
+`cd source && dpkg-buildpackage -b -us -uc`.
+
+The two packages use different ONNX Runtime ABIs. The Go wrapper compiles
+against the distro's C headers, and the renderer loads the package providing
+that library. The build runs the voice inference test against the same
+runtime. The stock libraries on Debian 13 and Ubuntu 26.04 print
+duplicate-schema messages when opening the Silero model. Inference and
+resetting the model state passed on both releases with those messages present.
+
+Each transaction test starts a clean container of the target distribution,
+installs with APT recommends disabled, and exercises the installed CLI, D-Bus
+helper, renderer and offscreen desktop, including compilation of every
+settings page. It checks that game detection starts disabled and that removal
+preserves the user's settings. To test upgrading, give the two binaries from
+the same suite in version order:
+
+~~~bash
+packaging/debian/test-deb trixie path/to/older.deb path/to/newer.deb
+~~~
+
+## Release through GitHub
+
+All three workflows accept stable and numbered beta tags. For example,
+`v0.1.0-beta.1` builds version `0.1.0~beta.1`, and `v0.1.0` builds version
+`0.1.0`. RPM and APT upgrade from beta 1 to beta 2 and then to stable.
+A commit without a matching tag gets a `0~git…` snapshot version with its
+commit count and hash.
+
+Push the desired tag when ready. The **Fedora and openSUSE RPMs**, **Debian and Ubuntu
+packages** and **AppImage** workflows build and test their targets. Each also supports manual
+builds. Download and unpack their artifacts, attach the binary and matching
+source files to a GitHub Release for the tag, and use the release body for the
+changelog. Review the draft before publishing. The same files can be built
+locally with the commands above.
+
+Users can open the Releases page from Setup or subscribe to GitHub's release
+notifications. Users install the new binary with DNF, Zypper or APT. This workflow
+requires no hosted package repository. [Release and upgrade instructions](../guides/setup.md#fedora-rpm)
+
+## AppImage
+
+On x86_64 Linux with Git and rootless Podman, build from the selected commit
+and test the resulting file on Arch Linux. Keep one AppImage in the output directory.
+
+~~~bash
+packaging/appimage/build-appimage dist/appimage
+packaging/appimage/test-appimage dist/appimage/*.AppImage
+~~~
+
+Release the executable AppImage with its matching `-source.tar.xz`,
+`-dependencies.tar` and checksum file. The project archive contains the
+application, vendored Go modules and verified Silero model. The dependencies
+archive includes the Debian source packages for the shipped files (including
+Qt and KDE), the private ONNX Runtime and Eigen sources, and the static
+loader’s sources, patches, linkable objects and libraries.
+
+The Debian 13 builder verifies each exact source version and its archives,
+then relinks the loader from the delivered objects and compares it with the
+original build. The image includes the source manifest and rebuild instructions
+under `usr/share/doc/openflydigi/`. Recipients can replace libraries in the
+extracted AppDir and repack it with a modified runtime. The builder resolves
+cross-theme Breeze artwork and checks every shipped icon link. An artifact
+downloaded from Actions may need its executable bit restored. [Source and relinking instructions](../../packaging/appimage/SOURCES.md) · [User installation](../guides/setup.md#appimage)
+
+The test uses Podman to boot a disposable Arch VM in QEMU. KVM is optional.
+The guest receives the image on a read-only disk and has its own home, kernel,
+systemd, D-Bus and a Polkit rule that authorizes the test user inside this VM.
+It exercises normal FUSE launch, extract-and-run,
+a real Qt window on Xvfb, every QML settings page and the Setup actions for
+the menu entry, device rules and host helper. It opens the installed launcher
+after the first window exits, checks D-Bus activation and game detection,
+and runs the voice renderer from the persistent helper installation.
+The guest tests USB/IP attachment without passing through a physical controller.
+Check physical input, audio routing and haptic feedback on a desktop with the
+controller connected.
+
+## Testing another distribution
+
+Reuse `packaging/stage.py` for the installed layout. Build with the target
+distribution's package tools and check its Qt, Kirigami, ONNX Runtime and
+PipeWire package names. Test the actual package in a clean container of that
+release, including an upgrade from the previous package and removal with a
+user profile present. A Distrobox shares home and session resources with the
+host and is convenient for development.
+
+Use a VM with a fresh KDE login to check the application menu, session-bus
+activation through systemd, optional game detection at login, and audio-stream
+discovery. With USB passthrough, check device access as a regular user after
+a reconnect. Validate timing-sensitive haptics on a physical host. These
+checks cover integration a headless container cannot exercise.

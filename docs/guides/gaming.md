@@ -15,28 +15,30 @@ configuration and the DualSense relay work independently of it.
 ## Optional game detection
 
 Check the [host helper requirements](setup.md#feature-specific-requirements).
-For Apex 5, [fetch the game data](#fetch-game-data). For Apex 6, [build the
-renderer and choose a game](#apex-6-xhaptics) before installing the helper.
+For Apex 5, [fetch the game data](#fetch-game-data). For Apex 6, [choose a game](#apex-6-xhaptics).
+Open **Setup → Host helper**. A native package supplies the helper. For a
+source installation, choose **Install** or **Reinstall** when offered. For
+Apex 6 Auto, build the renderer before installing the source helper.
 
-In **Setup → Host helper**, choose **Install** or **Reinstall**, then turn on
-**Game detection**. To do the same from the checkout for this session, run
+Turn on **Game detection** to start watching for games now. Turn it off to
+stop. **Detect games at login** controls whether detection starts at future
+logins. Both switches work once the helper is available.
 
-~~~bash
-tools/apex5-setup install-unit
-tools/apex5-setup start
-~~~
-
-To start detection at future logins too, turn on **Detect games at login**
-or run `tools/apex5-setup enable`. This setting is independent of the current
-session. Use `tools/apex5-setup stop` to stop detection now.
+From the source CLI, `tools/apex5-setup install-unit` installs the helper.
+Use `tools/apex5-setup start` or `tools/apex5-setup stop` for the current
+session and `tools/apex5-setup enable` or `tools/apex5-setup disable` for login.
 
 ## Fetch game data
+
+On Apex 5, use **Games → Update list** to fetch the current game list. On
+Apex 6, open **xHaptics → Downloads** for **Update game list** and
+**Download shared presets (61 MB)**.
 
 The GUI, CLI and detector share the downloaded game list and configs under
 `$XDG_DATA_HOME/openflydigi/` (normally `~/.local/share/openflydigi/`).
 A checkout falls back to its local game list and configs when the shared
 path is missing. `install-unit` copies only missing files into the shared
-directory. Mod archives stay in the checkout under `mods/`. The downloads belong to Flydigi.
+directory. Source installs keep mod archives under `mods/` in the checkout. The native packages use the shared data directory. The downloads belong to Flydigi.
 On a fresh clone, fetch the data before running the full [test suite](../development/testing.md#tests)
 or using the daemon, `flydigi-auto`, `flydigi-run`, the Forza route, or the
 populated Games page. Review the [third-party mod warning](../reference/third-party-mods.md#security-and-compatibility-warning)
@@ -68,7 +70,7 @@ may change whenever the data is refreshed.
 
 ## Apex 6 xHaptics
 
-1. [Build the renderer](setup.md#apex-6-xhaptics). Select the
+1. Install a native package or [build the renderer from source](setup.md#apex-6-xhaptics). Select the
    controller and open **xHaptics → Downloads**. Choose **Download shared presets**
    and **Update game list**.
 2. For **Forza Horizon 4, 5 or 6**, select the game, then

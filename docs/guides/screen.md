@@ -114,12 +114,10 @@ itself failure. On the measured Apex 5 the bootloader tty appeared alongside
 the existing HID interfaces rather than replacing them; appearance of the tty
 is the decisive event.
 
-The tty normally appears as `root:dialout`. Install the project udev rules
-before uploading:
-
-```bash
-tools/apex5-setup install-rules
-```
+The tty normally appears as `root:dialout`. Before uploading, open **Setup**
+and check the screen upload status for your pad. If the source app offers the udev rule fix, use
+**Setup → Device access → Install (asks for your password)**. Reconnect the pad
+and choose **Check again**. The CLI equivalent is `tools/apex5-setup install-rules`.
 
 If permission fails after the pad has already switched, correct the rules and
 retry with `--port` to avoid sending command 31 again.

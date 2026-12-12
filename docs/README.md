@@ -7,6 +7,7 @@
 | What are you trying to do? | Start here |
 |---|---|
 | Install the desktop app or choose among several devices | [Setup and permissions](guides/setup.md) |
+| Run an exact commit, use an immutable desktop or install on another distro | [Run from source](guides/from-source.md) |
 | Inspect, back up or restore an Apex 5 | [Controller workflows](guides/controllers.md#back-up-and-edit-an-apex-5-profile) |
 | Back up a Vader 5 Pro including its macros | [Receiver and backup limits](guides/controllers.md#vader-5-pro) |
 | Edit an Apex 6 or Pro profile | [Desktop editors and profile library](guides/apex6.md) · [CLI recovery](reference/apex6-cli.md#back-up-and-restore) |
@@ -23,6 +24,8 @@
 - [Third-party game mods and compatibility warnings](reference/third-party-mods.md)
 
 ## Development
+
+- [Building, testing and releasing Linux packages](development/distribution.md)
 
 - [Architecture and host helper](development/architecture.md) · [Running the tests](development/testing.md) · [Mock desktop](../AGENTS.md#mock-desktop)
 - [Qt and QML](../gui/README.md) · [Desktop save behavior](development/desktop.md) · [Apex 6 integration](development/apex6.md)

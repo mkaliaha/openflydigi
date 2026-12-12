@@ -10,7 +10,7 @@ SPDX-PackageSupplier = "Mikalai Kaliaha"
 # precedence = "closest" everywhere: a file's own header always wins over these.
 
 [[annotations]]
-path = ["README.md", "PROGRESS.md", "docs/README.md", "docs/guides/**", "docs/reference/**", "docs/development/**"]
+path = ["README.md", "PROGRESS.md", "docs/README.md", "docs/guides/**", "docs/reference/**", "docs/development/**", "packaging/appimage/SOURCES.md", "packaging/onnxruntime/SOURCES.md"]
 precedence = "closest"
 SPDX-FileCopyrightText = "2026 Mikalai Kaliaha"
 SPDX-License-Identifier = "MIT"
@@ -40,7 +40,7 @@ SPDX-FileCopyrightText = "2026 Mikalai Kaliaha"
 SPDX-License-Identifier = "CC0-1.0"
 
 [[annotations]]
-path = [".gitignore", "LICENSE", "NOTICE", "REUSE.toml", "xhaptics/go.sum"]
+path = [".gitignore", "LICENSE", "NOTICE", "REUSE.toml", "xhaptics/go.sum", "packaging/onnxruntime/SHA256SUMS"]
 precedence = "closest"
 SPDX-FileCopyrightText = "2026 Mikalai Kaliaha"
 SPDX-License-Identifier = "CC0-1.0"
@@ -52,3 +52,9 @@ path = "gui/**"
 precedence = "closest"
 SPDX-FileCopyrightText = "2026 Mikalai Kaliaha"
 SPDX-License-Identifier = "GPL-3.0-or-later"
+
+[[annotations]]
+path = ["debian/control", "debian/copyright", "debian/clean", "debian/source/format"]
+precedence = "closest"
+SPDX-FileCopyrightText = "2026 Mikalai Kaliaha"
+SPDX-License-Identifier = "MIT"
