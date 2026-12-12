@@ -44,6 +44,12 @@ downloads Gonum unless it is already cached. No vendor files are needed.
 make -C xhaptics test
 ~~~
 
+For the optional voice filter, run `make -C xhaptics test-voice` with a C
+compiler and ONNX Runtime installed. The target downloads the pinned Silero
+model if needed, verifies its checksum and runs the tests and vet with the
+`silero` build tag. Set `ONNXRUNTIME_LIB` to the shared library's full path
+if it is outside the loader's search path.
+
 With the local 5.0.2.12 engine and presets, the [Windows reference comparisons](../research/xhaptics.md#reproduce-the-comparisons)
 also exercise the complete audio mix, including all 15 HPSS grip and trigger
 combinations. These checks run offline on Fedora.

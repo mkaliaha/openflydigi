@@ -28,11 +28,10 @@ profile module and its generators have a separate license from most backend code
   document wire formats and firmware gates. The [Apex 6 CLI guide](docs/reference/apex6-cli.md)
   covers backup, recovery and slot numbering. Use `tests/fake_pad.py`,
   `flydigi/mock/` and `tests/fixtures/` for hardware-free development.
-- [xHaptics](docs/development/xhaptics.md) describes the Go renderer in
-  `xhaptics/`, including optional PipeWire capture. The [Apex 6 Pro pulse test](docs/research/xhaptics.md#apex-6-pro-fusion-playback)
-  covers live rumble with silent audio, normal exit and Ctrl+C recovery.
-  [Forza Horizon 6](docs/research/xhaptics.md#forza-horizon-6-grip-playback)
-  passed two 60-second grip tests with live audio and rumble.
+- [xHaptics](docs/development/xhaptics.md) describes the Go audio renderer,
+  Horizon UDP engine and desktop playback. The [Apex 6 Pro results](PROGRESS.md#apex-6-game-audio-synthesis)
+  cover audio, rumble, Auto and recovery. The [Horizon effect audit](docs/research/horizon-effects.md)
+  records the stock preset comparisons and replay instructions.
 
 ## Documentation
 

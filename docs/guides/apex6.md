@@ -13,7 +13,7 @@ the cleanup routine checks the motor map. [Hardware results and limits](../../PR
 **Back up the active profile before editing.** On the tested Pro, an applied
 mapping survived a slot change and a restart without an explicit save.
 [Back up and restore](../reference/apex6-cli.md#back-up-and-restore) ·
-[CLI commands](#apex-6-command-line) · [Screen uploads](#apex-6-screen-uploads)
+[CLI commands](#apex-6-command-line) · [Game haptics](#game-haptics) · [Screen uploads](#apex-6-screen-uploads)
 
 ## Desktop profiles and settings
 
@@ -122,24 +122,26 @@ See the [Apex 6 CLI reference](../reference/apex6-cli.md) for
 [trigger scenes](../reference/apex6-cli.md#vibration-and-trigger-scenes) and
 [grip playback](../reference/apex6-cli.md#grip-audio).
 
-## Apex 6 haptics preview
+## Game haptics
 
-The Go renderer converts a [recording](../development/xhaptics.md#render-a-recording)
-or a [live PipeWire game stream](../development/xhaptics.md#preview-a-live-game)
-into 1 kHz samples for the left and right grips. You can preview how holding
-either trigger reduces grip intensity. The mixer and output routing matched
-xHaptics 5.0.2.12 across 3,053 motor ticks, including changes in pressure and
-controller activity. The preview writes samples to stdout. The separate
-[experimental Fusion player](../development/xhaptics.md#play-live-fusion)
-uses haptic triggers and any linear grips by default. Use `--no-triggers`
-for grip-only playback on the Pro. The base model’s rotary grips receive
-no waveform commands. Trigger Fusion still needs a physical test on the base model.
-On the Pro, [manual desktop playback](../development/xhaptics.md#desktop-handoff)
-produced grip and trigger feedback in Onimusha. The
-[Fusion pulse test](../research/xhaptics.md#apex-6-pro-fusion-playback)
-worked with silent audio and ordinary rumble returned after playback.
-[Forza Horizon 6](../research/xhaptics.md#forza-horizon-6-grip-playback)
-passed two 60-second grip tests with live audio and rumble.
+Open **xHaptics** to combine a game's PipeWire audio and rumble. For Forza
+Horizon 4, 5 and 6 you can also select **Balanced (UDP)** or **Enhanced (UDP)**
+to drive haptics from the game's Data Out telemetry. Both models support
+trigger waveforms in software. The Pro also supports linear grip waveforms.
+For manual playback and per-game Auto, follow the [xHaptics setup and playback
+guide](gaming.md#apex-6-xhaptics).
+
+On the Pro, Onimusha audio and Horizon 6 UDP produced feedback in both Manual
+and Auto. The base model's trigger playback and ordinary rotary grip rumble
+still need hardware tests. For titles with native DualSense feedback, use
+[USB DualSense emulation](gaming.md#apex-6-and-apex-6-pro-virtual-dualsense).
+
+### Apex 6 haptics preview
+
+To inspect the generated samples, render a [recording](../development/xhaptics.md#render-a-recording)
+or [preview a live stream](../development/xhaptics.md#preview-a-live-game).
+See the [hardware results](../../PROGRESS.md#apex-6-game-audio-synthesis) for
+trigger response, grip attenuation and recovery after playback.
 
 ## Apex 6 screen uploads
 

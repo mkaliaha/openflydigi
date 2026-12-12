@@ -26,9 +26,9 @@ channels through its linear grip motors.
 | Device | Linux support | What to expect |
 |---|---|---|
 | [Flydigi Apex 5](docs/guides/controllers.md#inspect-an-apex-5) | Hardware-tested | Profiles, lighting, vibration, adaptive triggers, [game integration](docs/guides/gaming.md#apex-5-per-game-routes) and [DualSense emulation](docs/guides/gaming.md#apex-5-virtual-dualsense). [Screen uploads](docs/guides/controllers.md#apex-5-display) require a USB cable. |
-| [Flydigi Apex 6 Pro](docs/guides/apex6.md) | Experimental, tested over USB and receiver | Profile editing, macros, response curves, gyro, lighting, vibration, wired screen uploads and [USB DualSense emulation](docs/guides/gaming.md#apex-6-and-apex-6-pro-virtual-dualsense). Some settings and motor behavior still need testing. |
-| [Flydigi Apex 6](docs/guides/apex6.md) | Experimental | Shares the Pro's configuration tools. Grip playback on the base model still needs hardware testing. |
-| [Flydigi Vader 5 Pro](docs/guides/controllers.md#vader-5-pro) | Experimental on the 2.4 GHz receiver (`37d7:2401`) | Profiles, remapping, sticks, gyro, vibration, lighting, settings and macros. A contributor verified reads on one receiver. Writes still need hardware testing. |
+| [Flydigi Apex 6 Pro](docs/guides/apex6.md) | Experimental, tested over USB and receiver | Profile editing, macros, response curves, gyro, lighting, vibration, wired screen uploads and [USB DualSense emulation](docs/guides/gaming.md#apex-6-and-apex-6-pro-virtual-dualsense). [xHaptics](docs/guides/gaming.md#apex-6-xhaptics) played game audio and rumble in Onimusha and Horizon 6 UDP telemetry through the triggers and linear grips. |
+| [Flydigi Apex 6](docs/guides/apex6.md) | Experimental, software-tested | Shares the Pro's configuration tools. xHaptics sends waveforms to the triggers. The base model's triggers and ordinary rotary grip rumble still need [physical testing](PROGRESS.md#apex-6-game-audio-synthesis). |
+| [Flydigi Vader 5 Pro](docs/guides/controllers.md#vader-5-pro) | Experimental on the 2.4 GHz receiver (`37d7:2401`) | A contributor verified reads on one receiver. Profile and settings writes still need hardware testing. Use the desktop app for backups that include v3.2 macros. |
 | [Flydigi CD2 charging dock](docs/guides/controllers.md#cd2-charging-dock) | Hardware-tested | Configure dock settings and eight lighting effects, or sample images and GIFs onto 162 LEDs. Nickname writes are unverified. |
 
 Other Flydigi devices may appear in the device list. Standard configuration
@@ -37,13 +37,20 @@ without checking the model. See [validation results and known limits](PROGRESS.m
 
 ## Quick start
 
-You need Linux with hidraw support, Git and Python 3.9 or newer.
-The core CLI uses only the Python standard library. Run these commands
-from a terminal to download OpenFlydigi and check your system.
+You need Linux with hidraw support and Python 3.9 or newer. The core CLI uses
+only the Python standard library. For a tagged version, download **Source code
+(tar.gz)** for that tag from [GitHub Releases](https://github.com/mkaliaha/openflydigi/releases),
+extract it and open a terminal in the extracted directory. For the development
+version, clone the repository.
 
 ~~~bash
 git clone https://github.com/mkaliaha/openflydigi.git
 cd openflydigi
+~~~
+
+From the source directory, check your system.
+
+~~~bash
 tools/apex5-setup
 ~~~
 
@@ -77,7 +84,7 @@ Start with the [documentation index](docs/README.md) or go directly to a task.
 |---|---|
 | Run the desktop app or select a specific controller | [Installation and device selection](docs/guides/setup.md) |
 | Save or restore a profile | [Apex 5](docs/guides/controllers.md#back-up-and-edit-an-apex-5-profile) · [Vader 5 Pro](docs/guides/controllers.md#vader-5-pro) · [Apex 6 and Pro](docs/reference/apex6-cli.md#back-up-and-restore) |
-| Set up a game | [DualSense and game detection](docs/guides/gaming.md) |
+| Set up a game | [Apex 5 game routes](docs/guides/gaming.md#apex-5-per-game-routes) · [Apex 6 xHaptics and Horizon UDP](docs/guides/gaming.md#apex-6-xhaptics) · [DualSense](docs/guides/gaming.md#masking-the-physical-pad-for-games) |
 | Check what works on my firmware | [Hardware validation and limitations](PROGRESS.md) |
 | Implement a controller client | [Protocol families and packet layouts](PROTOCOL.md) |
 | Contribute | [Architecture](docs/development/architecture.md) · [Tests](docs/development/testing.md) · [Working on OpenFlydigi](AGENTS.md) |
@@ -107,8 +114,8 @@ to their respective owners.
 The protocol was determined by reverse engineering for interoperability. Laws
 vary by jurisdiction; check what applies where you are.
 
-`tools/fetch-configs` contacts Flydigi only when a user runs it and
-stores the result locally.
+To download game catalogs, presets or configs from Flydigi, use the desktop
+download controls or `tools/fetch-configs`. Downloads are stored locally.
 
 The software is provided as-is, without warranty. Writing configuration or
 factory data to a controller carries the ordinary risk of writing device flash.

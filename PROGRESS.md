@@ -4,6 +4,7 @@ See [setup](docs/guides/setup.md) and the [command directory](docs/reference/com
 physical results from simulated coverage and lists the remaining work.
 
 [Hardware](#hardware-support) · [Apex 6 validation](#apex-6-validation) ·
+[Horizon UDP](#apex-6-horizon-udp-playback) · [Game audio and rumble](#apex-6-game-audio-synthesis) ·
 [Feature matrix](#feature-status) · [Game routes](#adaptive-trigger-routes) ·
 [Known limitations](#known-limitations) · [Roadmap](#roadmap)
 
@@ -277,7 +278,6 @@ playback on the base model remains unverified. [Game results by model](docs/deve
 | Memory monitor | The monitor needs permission to read the game process. | [Probe on the host](docs/development/game-detection.md#monitor-bring-up) to check access and offsets. |
 | Game configs | Monitor pointer chains are build-specific | Run `--probe` after game updates. |
 | Flatpak | Host process and relay management are incomplete | No supported Flatpak package exists yet. |
-| PySide project metadata | The manifest lists the GUI Python and QML files. Packaging and clean-build support remain separate work. | Update `pyproject.toml` when adding or moving files. See [static checks](gui/README.md#static-checking). |
 | Multiple virtual DualSense devices | Each emulated pad has its own gamepad and USB audio device. A game controls which audio sinks receive haptics. | Enable each pad before launching the game. |
 | Third-party control | Buttons/Macros editing controls are disabled selectively, not as a whole-page invariant | Buttons Reset All and shared profile footer behavior still need alignment if full lockout is required. |
 
@@ -293,7 +293,17 @@ See the [GUI guide](gui/README.md#tests) for individual scripts and
 [QML static checks](gui/README.md#static-checking). Use `reuse lint` for
 license metadata when the REUSE tool is available.
 
+On December 12, 2026, `pyside6-project build` succeeded from a clean source
+archive on Fedora 45 with PySide6 6.11.2. The manifest covered all 77 tracked
+GUI Python and QML files. The build generated the Apex5 QML module and its
+type descriptions.
+
 ## Roadmap
+
+For xHaptics, the [feature checklist](docs/development/xhaptics.md#xhaptics-feature-checklist)
+tracks remaining hardware tests, PipeWire capture and desktop work. The
+[Horizon effect audit](docs/research/horizon-effects.md#coverage-and-reproduction)
+records which branches the telemetry replays exercised in the reference engine.
 
 | Priority | Work | Completion criterion |
 |---|---|---|
@@ -304,7 +314,6 @@ license metadata when the REUSE tool is available.
 | P1 | Generalize and validate Vader DualSense mode | Real evdev discovery, model-specific ignore ID, udev access, input, gyro, rumble, and haptic audio pass end to end |
 | P1 | Add the Vader trigger-motor page | Editor matches the stored block and has hardware verification, including live-rumble interaction |
 | P1 | Make third-party-control lockout internally consistent | Buttons/Macros actions and shared footer follow the documented policy and QML tests cover it |
-| P1 | Verify the PySide build | Check manifest coverage and confirm that a clean `pyside6-project build` succeeds |
 | P2 | Add Apex 5 and Vader 5 custom stick-curve editing | UI exposes the two interior points and compiles the measured nine-point bank |
 | P2 | Add legacy stick diagnostics and grip-vibration test | Circularity, center offset, and vibration checks are available without bench probes |
 | P2 | Cache profile titles safely | Cache is keyed by device UID, slot, and version tag without changing the active profile |

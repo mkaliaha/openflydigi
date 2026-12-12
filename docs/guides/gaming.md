@@ -5,6 +5,9 @@ Choose the path your game supports. For native DualSense effects, start
 See the [Apex 5](#apex-5-virtual-dualsense) or [Apex 6 and Pro](#apex-6-and-apex-6-pro-virtual-dualsense)
 commands. Vader 5 Pro cannot emulate a DualSense.
 
+On Apex 6 and Apex 6 Pro, [xHaptics](#apex-6-xhaptics) uses game audio
+and rumble, or UDP telemetry from Forza Horizon 4, 5 and 6.
+
 For Apex 5 vibration presets, telemetry or mods, use [per-game routes](#apex-5-per-game-routes).
 Only the automatic detector needs the service below. Ordinary controller
 configuration and the DualSense relay work independently of it.

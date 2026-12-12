@@ -16,13 +16,14 @@ before using multiple pads. For examples see [Apex 5 and Vader](../guides/contro
 | `tools/flydigi-charger` | Read and configure the CD2 dock |
 | `tools/flydigid` / `tools/flydigi-auto` | Per-game detection, route policy, and automatic application |
 | `tools/flydigi-run` | Apex-specific Steam launch wrapper for vibration presets |
-| `tools/flydigi-forza` | Forza Data Out telemetry route |
+| `tools/flydigi-forza` | [Apex 5 Forza Data Out](../guides/gaming.md#apex-5-per-game-routes) for adaptive triggers |
 | `tools/flydigi-dsx` | DSX UDP listener |
 | `tools/flydigi-monitor` | Game-memory route |
 | `tools/flydigi-ds5` | Virtual DualSense over uhid |
 | `tools/flydigi-ds5-usbip` | Virtual USB DualSense with optional haptic audio |
 | `tools/flydigi-haptics` | Apex-specific bridge from a real DualSense audio sink to grip motors |
-| `tools/flydigi-apex6` | Experimental Apex 6 settings, profile editing, backup/restore, local library, snapshots and grip-waveform playback |
+| `tools/flydigi-apex6` | Experimental Apex 6 settings, profile editing, backup/restore, local library, snapshots and waveform playback. Use [`forza-play`](../development/xhaptics.md#preview-and-test-horizon-playback) for Apex 6 Horizon UDP. |
+| `tools/xhaptics-profiles` | [Manage local Apex 6 audio mixes](../development/xhaptics.md#save-and-restore-settings), per-game overrides and named profiles |
 | `tools/flydigi_cmd.py` | Ungated manual vendor-command bench tool; raw node selection only |
 
 Developer generators, simulators, and hardware probes also live under `tools/`.
