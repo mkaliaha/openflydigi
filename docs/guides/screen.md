@@ -60,7 +60,9 @@ subcommand only on hardware that can be safely restarted.
 ## CLI reference
 
 `tools/flydigi-screen` uses Pillow for `show`, `animate`, `convert`, and
-`preview`. `check` is backend-only.
+`preview`. The AppImage includes Pillow. For native packages, see the
+[optional package names](setup.md#optional-packages). The desktop screen
+editor loads images with Qt. The CLI's `check` command uses only the backend.
 
 | Subcommand | Behavior |
 |---|---|
@@ -115,9 +117,10 @@ the existing HID interfaces rather than replacing them; appearance of the tty
 is the decisive event.
 
 The tty normally appears as `root:dialout`. Before uploading, open **Setup**
-and check the screen upload status for your pad. If the source app offers the udev rule fix, use
-**Setup → Device access → Install (asks for your password)**. Reconnect the pad
-and choose **Check again**. The CLI equivalent is `tools/apex5-setup install-rules`.
+and check the screen upload status for your pad. RPM and DEB install the rules.
+With an AppImage or checkout, choose **Setup → Device access → Install (asks for
+your password)** if offered. Reconnect the pad and choose **Check again**.
+The checkout CLI equivalent is `tools/apex5-setup install-rules`.
 
 If permission fails after the pad has already switched, correct the rules and
 retry with `--port` to avoid sending command 31 again.

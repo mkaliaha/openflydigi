@@ -11,7 +11,9 @@ The desktop app uses PySide6, Qt Quick and KDE Kirigami. Start with
 
 ## Runtime
 
-For copy-and-paste package commands or a fresh Distrobox, see [Run from source](../docs/guides/from-source.md).
+The RPM, DEB and AppImage ship a launcher and supply the desktop dependencies.
+Open **OpenFlydigi** from the application menu or launch the AppImage.
+The commands below are for running the desktop from a checkout. [Source installation](../docs/guides/from-source.md)
 
 Install matching distribution packages for PySide6, Kirigami 6, Kirigami
 Addons (FormCard) and the KDE Qt Quick Controls desktop style. Use one

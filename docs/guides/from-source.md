@@ -148,7 +148,8 @@ the [mock desktop example](../../AGENTS.md#mock-desktop).
   the checkout from the terminal.
 - **Automatic game detection.** If you want it, open **Setup → Host helper**
   and choose **Install** when offered. For Apex 6 Auto,
-  [build the renderer](setup.md#apex-6-xhaptics) first. **Game detection** starts or stops detection now. **Detect games at
+  [build the renderer](setup.md#build-the-renderer-from-a-checkout) first.
+  **Game detection** starts or stops detection now. **Detect games at
   login** controls future sessions. [Host helper requirements](setup.md#host-helper)
 
 ## List your controller
@@ -176,7 +177,7 @@ A row named `Desk` with the path `mock:pad0` confirms the checkout works.
 - **Apex 6 xHaptics** uses a separate renderer. Build it with
   `make -C xhaptics` from the checkout. Select the controller, open
   **xHaptics → Downloads** and choose **Download shared presets (61 MB)**. The guide
-  covers voice filtering and live PipeWire capture. [Renderer setup](setup.md#apex-6-xhaptics)
+  covers voice filtering and live PipeWire capture. [Renderer setup](setup.md#build-the-renderer-from-a-checkout)
 - **Game detection** uses a per-user copy of the host helper. For a quick
   commit test, opening the checkout directly keeps the existing helper and
   menu entry in place. To test a helper change, launch that revision and use

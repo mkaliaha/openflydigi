@@ -1,6 +1,10 @@
 # Command reference
 
-Run commands from the checkout root. Check [device selection](../guides/setup.md#select-a-device)
+Examples use checkout paths. With an RPM or DEB, run installed commands by name,
+such as `flydigi-devices list`. With the AppImage, use
+`~/Applications/OpenFlydigi.AppImage flydigi-devices list`. The released name
+of `tools/fetch-configs` is `openflydigi-fetch-configs`. For source installs,
+run examples from the checkout root. Check [device selection](../guides/setup.md#select-a-device)
 before using multiple pads. For examples see [Apex 5 and Vader](../guides/controllers.md),
 [Apex 6 and Pro](apex6-cli.md), [game integration](../guides/gaming.md) and
 [CD2](../guides/controllers.md#cd2-charging-dock).

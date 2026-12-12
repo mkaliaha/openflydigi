@@ -16,9 +16,10 @@ configuration and the DualSense relay work independently of it.
 
 Check the [host helper requirements](setup.md#feature-specific-requirements).
 For Apex 5, [fetch the game data](#fetch-game-data). For Apex 6, [choose a game](#apex-6-xhaptics).
-Open **Setup → Host helper**. A native package supplies the helper. For a
-source installation, choose **Install** or **Reinstall** when offered. For
-Apex 6 Auto, build the renderer before installing the source helper.
+Open **Setup → Host helper**. RPM and DEB installations supply the helper.
+With the AppImage, choose **Install** to install its bundled helper.
+With a source checkout, [build the renderer](setup.md#build-the-renderer-from-a-checkout)
+for Apex 6 Auto before choosing **Install**.
 
 Turn on **Game detection** to start watching for games now. Turn it off to
 stop. **Detect games at login** controls whether detection starts at future
@@ -70,8 +71,9 @@ may change whenever the data is refreshed.
 
 ## Apex 6 xHaptics
 
-1. Install a native package or [build the renderer from source](setup.md#apex-6-xhaptics). Select the
-   controller and open **xHaptics → Downloads**. Choose **Download shared presets**
+1. RPM, DEB and AppImage releases include the renderer. If running from a
+   checkout, [build it first](setup.md#build-the-renderer-from-a-checkout).
+   Select the controller and open **xHaptics → Downloads**. Choose **Download shared presets**
    and **Update game list**.
 2. For **Forza Horizon 4, 5 or 6**, select the game, then
    **Downloads → Download racing presets**. Choose **Balanced (UDP)** or
@@ -84,7 +86,7 @@ may change whenever the data is refreshed.
    Press **Stop** before configuring the controller. [Diagnostics](../development/xhaptics.md#diagnostics)
    shows levels, packet counters and the latest session log.
 4. Stop manual playback. Select a game with an executable and turn on **Auto on
-   this controller**. [Install or reinstall the helper and start detection](#optional-game-detection).
+   this controller**. [Turn on game detection in Setup](#optional-game-detection).
    Launch the game without pressing **Start**. UDP Auto starts listening when
    the game process appears. Audio Auto waits for matching sound.
    Check **Diagnostics** for **Auto**, the game title and the selected source.
