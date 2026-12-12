@@ -1,0 +1,35 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+set -eu
+appdir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+export APPDIR="$appdir"
+root="$appdir/usr/libexec/openflydigi"
+python="$appdir/usr/bin/python3"
+# Select the Qt from the image. External host programs keep their normal
+# dynamic loader and Python environment.
+unset PYTHONHOME QT_PLUGIN_PATH QT_QPA_PLATFORM_PLUGIN_PATH QML_IMPORT_PATH QML2_IMPORT_PATH
+export XDG_DATA_DIRS="$appdir/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+case "${1:-}" in
+    '') exec "$python" -s "$root/desktop.py" ;;
+    --version) cat "$root/version"; exit ;;
+    --help)
+        echo 'Run without arguments for the desktop, or choose a command:'
+        cat "$root/commands"
+        exit ;;
+    flydigi-ds5-usbip)
+        shift
+        case " $* " in
+            *' --help '*|*' -h '*) exec "$python" -s "$root/tools/flydigi-ds5-usbip" "$@" ;;
+        esac
+        exec /usr/bin/python3 -I "$root/host-action.py" relay "$@" ;;
+    xhaptics-render) shift; exec "$root/bin/xhaptics-render" "$@" ;;
+    openflydigi-fetch-configs) shift; exec "$python" -s "$root/tools/fetch-configs" "$@" ;;
+esac
+command=$1
+shift
+if grep -Fxq -- "$command" "$root/commands"; then
+    exec "$python" -s "$root/tools/$command" "$@"
+fi
+echo "Unknown OpenFlydigi command: $command (see --help)" >&2
+exit 2

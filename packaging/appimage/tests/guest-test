@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+finish() {
+    rc=$?
+    if (( rc != 0 )); then journalctl -b -u polkit --no-pager -n 12; fi
+    echo "APPIMAGE_GUEST_RESULT=$rc"
+    systemctl --no-block poweroff
+}
+trap finish EXIT
+size=$(sed -n 's/.*appimage_size=\([0-9]*\).*/\1/p' /proc/cmdline)
+image='/opt/OpenFlydigi test.AppImage'
+udevadm settle
+head -c "${size:?missing AppImage size}" /dev/vdb > "$image"
+chmod 755 "$image"
+systemctl start user@1000.service
+runuser -u tester -- env HOME=/home/tester XDG_RUNTIME_DIR=/run/user/1000 \
+    DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus xvfb-run -a /opt/test/user-test "$image"
+udevadm verify /etc/udev/rules.d/72-flydigi-apex5.rules

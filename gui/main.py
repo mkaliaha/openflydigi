@@ -21,6 +21,7 @@ from PySide6.QtQml import QQmlApplicationEngine, qmlTypeId
 from PySide6.QtQuickControls2 import QQuickStyle
 from PySide6.QtWidgets import QApplication
 
+from flydigi import setup
 from gui import i18n, watchdog
 from .app import App  # noqa: F401  -- registers the Apex5 QML module
 from .tray import DesktopTray
@@ -40,9 +41,10 @@ SYSTEM_QML_PATHS = ("/usr/lib64/qt6/qml", "/usr/lib/qt6/qml", "/usr/lib/qml")
 def build_engine():
     """An engine with the Kirigami import paths set and i18n available."""
     engine = QQmlApplicationEngine()
-    for path in SYSTEM_QML_PATHS:
-        if os.path.isdir(path) and path not in engine.importPathList():
-            engine.addImportPath(path)
+    if not setup.APPIMAGE:
+        for path in SYSTEM_QML_PATHS:
+            if os.path.isdir(path) and path not in engine.importPathList():
+                engine.addImportPath(path)
     # Kirigami's own components call i18n* and there is no KLocalizedContext to
     # be had from PySide6; without this they throw. See gui/i18n.py.
     i18n.install(engine)
@@ -65,6 +67,8 @@ def main():
     qt_app.setApplicationDisplayName("OpenFlydigi")
     qt_app.setOrganizationName("openflydigi")
     qt_app.setDesktopFileName("openflydigi")
+    if setup.APPIMAGE:
+        QIcon.setFallbackThemeName("breeze")
     qt_app.setWindowIcon(QIcon.fromTheme("input-gaming"))
 
     # Before the engine, so that loading the window is watched too. Creates

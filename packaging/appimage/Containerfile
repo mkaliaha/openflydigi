@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+FROM docker.io/library/debian:trixie
+RUN sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/debian.sources \
+    && apt-get update && apt-get install -y --no-install-recommends \
+    autoconf automake gettext libtool meson ninja-build patch pkg-config dpkg-dev python3-debian zlib1g-dev libzstd-dev \
+    ca-certificates curl gcc libc6-dev golang-go make xz-utils patchelf squashfs-tools desktop-file-utils \
+    python3-pil python3-pyside6.qtgui python3-pyside6.qtwidgets python3-pyside6.qtqml \
+    python3-pyside6.qtquick python3-pyside6.qtquickcontrols2 qml6-module-qtquick-controls \
+    qml6-module-qtquick-dialogs qml6-module-qtquick-layouts qml6-module-qtquick-shapes \
+    qml6-module-qtqml-workerscript qml6-module-org-kde-kirigami \
+    qml6-module-org-kde-kirigamiaddons-formcard qml6-module-org-kde-desktop \
+    qt6-wayland qt6-svg-plugins breeze-icon-theme librsvg2-bin
+COPY loader/ /opt/loader/
+RUN cd /opt/loader && ./fetch && ./build
+
+RUN curl -fsSL --retry 3 https://github.com/microsoft/onnxruntime/releases/download/v1.32.0/onnxruntime-linux-x64-1.32.0.tgz -o /tmp/ort.tgz \
+    && echo 'bb169b7e374731730d2ae406fb39de7be4b315f413a9132efe896261c31bb503  /tmp/ort.tgz' | sha256sum -c - \
+    && tar -C /opt -xzf /tmp/ort.tgz && rm /tmp/ort.tgz

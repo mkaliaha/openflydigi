@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+cd "$HOME"
+image=$1
+export QT_QUICK_BACKEND=software FLYDIGI_MOCK_BUS="$HOME/bus.json"
+echo '{"hide_real":true,"devices":[{"kind":"pad","code":"k5","nickname":"ArchTest"}]}' > "$FLYDIGI_MOCK_BUS"
+"$image" --version
+"$image" flydigi-devices list | grep -F ArchTest
+"$image" openflydigi-fetch-configs --help >/dev/null
+"$image" xhaptics-render -check-voice
+"$image" --appimage-extract-and-run flydigi-devices list | grep -F ArchTest
+
+# The first real window uses the same slots as the three Setup buttons.
+export PYTHONPATH=/opt/test APPIMAGE_TEST_RESULT="$HOME/window"
+if ! APPIMAGE_TEST_SETUP=1 timeout 90 "$image"; then
+    # The CLI reports stderr from the same privileged operation as Setup.
+    if [[ ! -f /etc/udev/rules.d/72-flydigi-apex5.rules ]]; then "$image" apex5-setup install-rules; fi
+    exit 1
+fi
+grep -Fx 'mounted desktop and Setup passed' "$APPIMAGE_TEST_RESULT"
+entry="$HOME/.local/share/applications/openflydigi.desktop"
+grep -F "$image" "$entry"
+check_launcher() {
+    rm -f "$APPIMAGE_TEST_RESULT"
+    gio launch "$entry"
+    for ((i=0; i<300; i++)); do
+        [[ ! -f "$APPIMAGE_TEST_RESULT" ]] || break
+        sleep 0.1
+    done
+    grep -Fx "$1 desktop passed" "$APPIMAGE_TEST_RESULT"
+}
+check_launcher mounted
+unset PYTHONPATH
+# The VM has a real vhci-hcd but no USB passthrough. The relay attaches
+# through Polkit, drops back to tester, and reports the absent physical pad.
+if "$image" flydigi-ds5-usbip --dump > relay.log 2>&1; then
+    echo 'Unexpectedly found a physical controller in the offline VM' >&2
+    exit 1
+fi
+cat relay.log
+grep -F 'virtual DualSense attached on vhci port' relay.log
+grep -F 'No supported legacy controller is attached' relay.log
+# Everything below must work between image launches.
+helper="$HOME/.local/lib/openflydigi/current"
+"$helper/bin/xhaptics-render" -check-voice
+systemctl --user stop openflydigi-host
+busctl --user call org.openflydigi.HostHelper /org/openflydigi/HostHelper org.openflydigi.HostHelper GetInfo
+"$image" apex5-setup sessions
+"$image" apex5-setup enable
+"$image" apex5-setup start
+systemctl --user is-active flydigid
+"$image" apex5-setup install-unit
+systemctl --user is-enabled flydigid
+systemctl --user is-active flydigid
+"$image" apex5-setup stop
+"$image" apex5-setup disable
+"$image" apex5-setup remove-unit
+"$image" apex5-setup remove-desktop
+test ! -e "$helper"
+test ! -e "$entry"
+# Remember extract-and-run for a host without FUSE, even in a fresh session.
+"$image" --appimage-extract-and-run apex5-setup install-desktop
+grep -F -- '--appimage-extract-and-run' "$entry"
+export PYTHONPATH=/opt/test APPIMAGE_TEST_EXTRACT=1
+check_launcher extracted
+"$image" apex5-setup remove-desktop

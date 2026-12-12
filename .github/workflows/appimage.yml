@@ -1,0 +1,29 @@
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+name: AppImage
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-beta.[0-9]+'
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: packaging/appimage/build-appimage dist
+      - run: packaging/appimage/test-appimage dist/*.AppImage
+      - uses: actions/upload-artifact@v7
+        with:
+          name: openflydigi-appimage-x86_64
+          path: dist/*
+          compression-level: 0
+          if-no-files-found: error

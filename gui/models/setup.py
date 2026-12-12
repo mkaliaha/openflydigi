@@ -58,6 +58,9 @@ def install_rules():
         raise RuntimeError(
             f"could not run {' '.join(argv)}: {exc}. Install the rules by hand:"
             f" sudo cp {setup.RULES_SOURCE} {setup.RULES_TARGET}")
+    if proc.returncode and proc.returncode not in (126, 127):
+        detail = proc.stderr.strip() or proc.stdout.strip()
+        raise RuntimeError(detail or f"Device rule installation exited with status {proc.returncode}.")
     if proc.returncode != 0:
         raise RuntimeError("the rules were not installed — the authentication "
                            "was cancelled or refused")

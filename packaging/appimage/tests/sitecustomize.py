@@ -1,0 +1,87 @@
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+"""Observe an actual packaged window and exercise its Setup model in the test VM."""
+import builtins
+import os
+from pathlib import Path
+import sys
+import traceback
+
+
+def watch_window():
+    from PySide6.QtCore import QTimer, QUrl
+    from PySide6.QtGui import QFontDatabase, QIcon
+    from PySide6.QtQml import QQmlComponent, qmlEngine
+    from PySide6.QtWidgets import QApplication
+
+    original = QApplication.exec
+
+    def check():
+        try:
+            from gui.main import QML_DIR, app_singleton
+
+            mounted = os.path.ismount(os.environ["APPDIR"])
+            assert mounted == ("APPIMAGE_TEST_EXTRACT" not in os.environ)
+            mode = "mounted" if mounted else "extracted"
+            window = next(w for w in QApplication.topLevelWindows() if w.isVisible() and qmlEngine(w))
+            engine = qmlEngine(window)
+            pages = sorted((Path(QML_DIR) / "pages").glob("*.qml"))
+            assert pages and QFontDatabase.families() and QIcon.hasThemeIcon("list-add")
+            for icon in ("security-high", "input-gaming", "dialog-warning"):
+                assert not QIcon.fromTheme(icon).pixmap(32, 32).isNull(), icon
+            for page in pages:
+                component = QQmlComponent(engine, QUrl.fromLocalFile(str(page)))
+                if not component.isReady():
+                    raise RuntimeError(component.errorString())
+
+            result = Path(os.environ["APPIMAGE_TEST_RESULT"])
+            if "APPIMAGE_TEST_SETUP" not in os.environ:
+                result.write_text(f"{mode} desktop passed\n")
+                QApplication.quit()
+                return
+            setup = app_singleton(engine).setup
+            actions = iter([setup.installDesktop, setup.installRules, setup.installUnit])
+
+            def advance():
+                if setup.busy:
+                    QTimer.singleShot(100, advance)
+                    return
+                action = next(actions, None)
+                if action:
+                    action()
+                    QTimer.singleShot(100, advance)
+                elif setup.desktopInstalled and setup.rulesInstalled and setup.unitInstalled:
+                    result.write_text("mounted desktop and Setup passed\n")
+                    QApplication.quit()
+                else:
+                    print("Setup failed its installation checks", file=sys.stderr)
+                    QApplication.exit(1)
+
+            def failed(message):
+                print(message, file=sys.stderr)
+                QApplication.exit(1)
+
+            setup.failed.connect(failed)
+            advance()
+        except Exception:
+            traceback.print_exc()
+            QApplication.exit(1)
+
+    def start():
+        QTimer.singleShot(100, check)
+        return original()
+
+    QApplication.exec = staticmethod(start)
+
+
+if sys.argv[0].endswith("/desktop.py"):
+    original_import = builtins.__import__
+
+    def observe_entry(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == "gui.main":
+            # The real entry point has now selected its Fontconfig library.
+            builtins.__import__ = original_import
+            watch_window()
+        return original_import(name, globals, locals, fromlist, level)
+
+    builtins.__import__ = observe_entry

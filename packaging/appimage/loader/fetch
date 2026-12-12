@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+mkdir -p sources
+cd sources
+curl -fsSL --retry 3 https://codeload.github.com/AppImage/type2-runtime/tar.gz/dd6cebedcbddde9c82f89b011e8e1d40b6e43868 -o type2-runtime.tar.gz
+curl -fsSL --retry 3 https://github.com/libfuse/libfuse/releases/download/fuse-3.15.0/fuse-3.15.0.tar.xz -o fuse-3.15.0.tar.xz
+curl -fsSL --retry 3 https://github.com/vasi/squashfuse/archive/0.5.2.tar.gz -o squashfuse-0.5.2.tar.gz
+sha256sum -c <<'HASHES'
+f5fec23be76e50e2445ed2d018bac49b367490fc483c62c4637e99ec705d27ba  type2-runtime.tar.gz
+70589cfd5e1cff7ccd6ac91c86c01be340b227285c5e200baa284e401eea2ca0  fuse-3.15.0.tar.xz
+db0238c5981dabbd80ee09ae15387f390091668ca060a7bc38047912491443d3  squashfuse-0.5.2.tar.gz
+HASHES

@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+if [[ $# != 1 || ! -f $1 ]]; then
+    echo 'Usage: packaging/appimage/test-appimage FILE.AppImage' >&2
+    exit 2
+fi
+artifact=$(realpath "$1")
+tests=$(dirname "$(realpath "$0")")/tests
+runner=$(podman build --quiet "$tests")
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+# Give QEMU a read-only sector-aligned copy, preserving the original artifact.
+size=$(stat -c %s "$artifact")
+cp --reflink=auto "$artifact" "$scratch/image.raw"
+truncate -s "$(( (size + 511) / 512 * 512 ))" "$scratch/image.raw"
+devices=()
+accel=(-accel tcg -cpu max)
+if [[ -r /dev/kvm && -w /dev/kvm ]]; then
+    devices+=(--device /dev/kvm --group-add keep-groups)
+    accel=(-accel kvm -cpu host)
+fi
+timeout 15m podman run --rm --network none "${devices[@]}" -v "$scratch:/input:ro,Z" "$runner" \
+    qemu-system-x86_64 "${accel[@]}" -m 2048 -smp 2 -nographic -no-reboot -nic none \
+    -kernel /vm/vmlinuz-test -initrd /vm/initramfs-test.img \
+    -append "root=/dev/vda rw console=ttyS0 systemd.firstboot=no quiet systemd.show_status=no appimage_size=$size" \
+    -drive file=/vm/arch.qcow2,format=qcow2,if=virtio,snapshot=on \
+    -drive file=/input/image.raw,format=raw,if=virtio,readonly=on | tee "$scratch/serial.log"
+tr -d '\r' < "$scratch/serial.log" | grep -Fx 'APPIMAGE_GUEST_RESULT=0'

@@ -29,6 +29,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 PACKAGE_ROOT = Path("/usr/libexec/openflydigi")
 PACKAGED = Path(ROOT) == PACKAGE_ROOT
+# An unrelated AppImage (e.g. the terminal) can also export APPIMAGE.
+_appdir = os.environ.get("APPDIR")
+APPIMAGE = None
+if _appdir and Path(ROOT) == Path(_appdir) / PACKAGE_ROOT.relative_to("/"):
+    APPIMAGE = os.environ.get("APPIMAGE") or str(Path(_appdir) / "AppRun")
 PACKAGE_DESKTOP = "/usr/share/applications/openflydigi.desktop"
 
 
@@ -173,6 +178,9 @@ def escalation_for(program, *args):
     `apex5-setup` would only add a process between the app and the thing it has
     to signal to stop.
     """
+    if APPIMAGE:
+        action = {"apex5-setup": "setup", "flydigi-ds5-usbip": "relay"}[os.path.basename(program)]
+        return [host_python(), "-I", os.path.join(ROOT, "host-action.py"), action, *args]
     cmd = ["pkexec", program, *args]
     if is_flatpak() and shutil.which("flatpak-spawn"):
         return ["flatpak-spawn", "--host", *cmd]
@@ -294,6 +302,18 @@ def _owned_files():
             raise RuntimeError(f"Use the installer or package manager that owns {path}.")
 
 
+def _reload_activation():
+    # A running dbus-broker may have started before the user's services
+    # directory existed. Refresh its activation table after changing the file.
+    address = os.environ.get("DBUS_SESSION_BUS_ADDRESS")
+    bus = f"--address={address}" if address else "--user"
+    proc = subprocess.run(["busctl", bus, "--timeout=5s", "call", "org.freedesktop.DBus",
+                           "/org/freedesktop/DBus", "org.freedesktop.DBus", "ReloadConfig"],
+                          capture_output=True, text=True)
+    if proc.returncode:
+        raise RuntimeError(f"Could not reload D-Bus service registrations: {proc.stderr.strip()}")
+
+
 def install_unit():
     """Install on the host via the shared home and systemd user manager."""
     require_source_install()
@@ -314,6 +334,7 @@ def install_unit():
                 for path, content in files.items():
                     _write(path, content)
                 systemctl("daemon-reload")
+                _reload_activation()
                 systemctl("restart", HELPER_SERVICE)
                 host_client.info()
                 # Restart an active legacy detector without changing enablement.
@@ -325,6 +346,10 @@ def install_unit():
                 else:
                     _write(path, content)
             _systemctl("daemon-reload")
+            try:
+                _reload_activation()
+            except (OSError, RuntimeError):
+                pass
             if before[HELPER_UNIT] is not None:
                 _systemctl("restart", HELPER_SERVICE)
             else:
@@ -346,6 +371,7 @@ def remove_unit():
         for path in (Path(UNIT_PATH), HELPER_UNIT):
             path.unlink(missing_ok=True)
         systemctl("daemon-reload")
+        _reload_activation()
         if previous:
             helper_install.CURRENT.unlink()
             shutil.rmtree(previous)
@@ -393,7 +419,12 @@ def enter_command(box):
 
 def _desktop_command():
     """Quote the checkout for Bash, then encode one desktop Exec argument."""
-    inner = f"cd {shlex.quote(ROOT)} && exec python3 -m gui"
+    if APPIMAGE:
+        inner = f"exec {shlex.quote(APPIMAGE)}"
+        if os.environ.get("APPIMAGE") and not os.path.ismount(_appdir):
+            inner += " --appimage-extract-and-run"
+    else:
+        inner = f"cd {shlex.quote(ROOT)} && exec python3 -m gui"
     # Desktop files decode backslashes before parsing quoted Exec arguments.
     # A literal percent must also survive desktop field-code expansion.
     escaped = "".join("\\" + c if c in '\\"$`' else c for c in inner)
@@ -406,6 +437,8 @@ def desktop_exec():
     """Re-enter a named box before changing directory and launching the GUI."""
     if PACKAGED:
         return "/usr/bin/openflydigi"
+    if APPIMAGE:
+        return _desktop_command()
     box = container_name()
     command = _desktop_command()
     return f"{enter_command(box)} {command}" if box else command
@@ -413,7 +446,7 @@ def desktop_exec():
 
 def desktop_text(command=None):
     """The menu entry, generated so it matches this checkout and this box."""
-    box = None if command else container_name()
+    box = None if command or APPIMAGE else container_name()
     comment = ("Configure a Flydigi controller"
                + (f" (runs in the {box} distrobox)" if box else ""))
     return f"""[Desktop Entry]
@@ -481,7 +514,7 @@ def desktop_installed():
     The host can also recognise a launcher written inside a named box.
     """
     exec_line = desktop_exec_line()
-    if PACKAGED:
+    if PACKAGED or APPIMAGE:
         return exec_line == desktop_exec()
     if not exec_line.endswith(_desktop_command()):
         return False
@@ -500,7 +533,7 @@ def desktop_target_runs_the_app():
 
     This cannot verify the QML plugins or the launcher's login-shell PATH.
     """
-    if container_name():
+    if APPIMAGE or container_name():
         return True
     try:
         subprocess.run((shutil.which("python3") or host_python(),
