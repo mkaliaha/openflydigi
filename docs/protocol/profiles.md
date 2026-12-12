@@ -744,9 +744,11 @@ DeviceType 130 and main version `0x7228`. The dispatcher at `0x0801de70`
 ignored legacy command 1 and answered a 32-byte GPA6 request with the checksum
 in the last byte. Command 7 returned format versions `(22, 110, 10)`.
 The registry had no handlers for legacy save (166) or macro transfers (172–174).
-[Read-only GPA6 snapshots](../research/vader5.md) require DeviceType 130,
+[Vader GPA6 diagnostics and configuration](../research/vader5.md) require DeviceType 130,
 main 7.2.2.8, features `0x27`, a nonzero 13-byte ID padded with three zeros
-and those exact format versions. Commands 1, 4, 7, A1 and A3 suffice.
+and those exact format versions. Commands 1, 4, 7, A1 and A3 suffice for
+an active-slot backup. The [guarded writer](../research/vader5.md#guarded-configuration)
+uses A0, A4, area-0 command 53 and explicit A7. It never uses A2.
 Other combinations stay gated. Physical delivery over the receiver and
 wired USB remains unverified.
 

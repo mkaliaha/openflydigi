@@ -36,6 +36,7 @@ files = [
     "gui/models/apex6_target.py",
     "gui/models/device.py",
     "gui/models/devices.py",
+    "gui/models/vader5.py",
     "gui/models/dock.py",
     "gui/models/dsmode.py",
     "gui/models/xhaptics.py",
@@ -94,6 +95,7 @@ files = [
     "gui/qml/pages/SticksPage.qml",
     "gui/qml/pages/TriggersPage.qml",
     "gui/qml/pages/VibrationPage.qml",
+    "gui/qml/pages/Vader5Page.qml",
     "gui/watchdog.py",
     "gui/worker.py",
 ]

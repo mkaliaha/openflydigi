@@ -366,7 +366,7 @@ class FakeApex6:
 
 
 class FakeVader5(FakeApex6):
-    """Synthetic GPA6 reads only. No assumptions about Vader writes or factory bytes."""
+    """Vader command subset. Use tools/replay-vader5 for activation and persistence."""
 
     main_firmware = 0x7228
     mapping_version = 8
@@ -374,14 +374,18 @@ class FakeVader5(FakeApex6):
     def __init__(self, *, uid="01" * 13 + "000000", path="mock:vader5"):
         super().__init__(device_type=130, features=0x27, uid=uid, versions=(22, 110, 10), path=path)
         self.global_data[9:18] = b"Mock F5\0\0"
+        for motors in self.maps:
+            motors[1:5] = motors[12:16] = bytes((2, 0, 64, 1))
 
     def ram(self, ram_id):
         data = super().ram(ram_id)
         return bytes((1, self.slot)) + data[2:] if ram_id == 1 else data
 
     def send(self, report, wait=0.3, until=None):
-        if report[3] not in (1, 4, 7, 0xa1, 0xa3):
-            raise AssertionError("unexpected configuration command on a snapshot-only Vader")
+        if report[3] not in (1, 4, 7, 0xa0, 0xa1, 0xa3, 0xa4, 0xa7, 0x53):
+            raise AssertionError("unexpected configuration command on Vader")
+        if report[3] == 0x53 and (report[5] != 0 or report[6] > 1 or report[7] not in (0, 2)):
+            raise AssertionError("unexpected motor command on Vader")
         return super().send(report, wait, until)
 
 

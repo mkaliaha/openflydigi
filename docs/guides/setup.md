@@ -228,7 +228,7 @@ The standard registry selector accepts a hidraw path, UID or UID prefix, MAC
 address, or exact nickname. It is supported by the day-to-day multi-device
 commands listed below.
 
-- `flydigi-apex6` and `flydigi-charger`
+- `flydigi-apex6`, `flydigi-vader5` and `flydigi-charger`
 - `flydigi-ds5` and `flydigi-ds5-usbip`
 - `flydigi-dsx`, `flydigi-forza`, and `flydigi-monitor`
 - `flydigi-mapping`, `flydigi-screen`, and `flydigi-settings`

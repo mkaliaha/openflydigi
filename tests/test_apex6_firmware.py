@@ -152,6 +152,35 @@ class CodecTests(unittest.TestCase):
         self.assertEqual(current.macros()[0]["name"], "Tap")
         self.assertEqual(current.macros()[0]["steps"], before[0]["steps"])
 
+    def test_activation_checks_include_nested_outputs_and_turbo_limits(self):
+        modifier = {"type": "btn_keyboard", "key_id": 255, "modifier": 2}
+        for target in ("none", "right", "m2", "c", modifier, dict(modifier, modifier=0)):
+            for kind in ("macro", "trigger", "stick"):
+                with self.subTest(target=target, kind=kind):
+                    c = profile.MappingConfig(vector("base"))
+                    if kind == "macro":
+                        c.set_macro(1, [dict(target=target, delay=1, event=e) for e in (1, 0)])
+                    elif kind == "trigger":
+                        c.set_trigger_zones("left", [dict(start=1, stop=2, target=target)])
+                    else:
+                        c.set_stick_zones("left", [dict(dir="up", start=1, stop=2, target=target)])
+                    if target in ("none", "right", modifier):
+                        self.assertEqual(profile.mapping_for_write(c.blob, 110), c.blob)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "without a modifier|unsupported onboard output"):
+                            profile.mapping_for_write(c.blob, 110)
+        c = profile.MappingConfig(vector("legacy"))
+        c.ensure_layer(1)
+        for key, interval in (("x", 6553), ("x", 6554), ("none", 5), ("m3", 5)):
+            turbo = dict(type="turbo_gamepad", button_id=key, turbo_interval_10ms=interval)
+            c.set_activators("m3", [dict(type="simple", target=turbo)], layer=1)
+            self.assertEqual(profile.mapping_for_write(c.blob, 19), c.blob)
+            if (key, interval) == ("x", 6553):
+                self.assertEqual(profile.mapping_for_write(c.blob, 110), profile.upgrade_to_110(c.blob))
+            else:
+                with self.assertRaisesRegex(ValueError, "Layer 1 m3"):
+                    profile.mapping_for_write(c.blob, 110)
+
     def test_v110_rejects_bad_macro_counts_timestamps_and_zone_targets(self):
         base = bytes.fromhex(VECTORS["base"])
         for macros in ([bytes([0, 0, 0, 0, 0, 0])] * 2,
@@ -198,6 +227,27 @@ class FirmwareTransactionTests(unittest.TestCase):
                 updated = wire.edit_ram(pad, 5, lambda b: profile.timing(b, long_ms=724), save=True)
                 self.assertEqual(wire.mapping_header(updated)["version"], stored)
                 self.assertEqual(wire.mapping_header(pad.stored_configs[0][5])["long_press_ms"], 724)
+
+    def test_protocol_110_blocks_failed_activation_before_transfer_on_both_apex_models(self):
+        for device_type in (149, 150):
+            with self.subTest(device_type=device_type):
+                pad = pad_for(110)
+                pad.device_type = device_type
+                with self.assertRaisesRegex(ValueError, "unsupported onboard output"):
+                    run_cli(pad, "--experimental", "bind", "m1", "--action", "simple", "m6")
+                current = profile.MappingConfig(pad.ram(5))
+                current.set_activators("m2", [])
+                pad.configs[0][5] = bytes(current.blob)
+                for save in (lambda: run_cli(pad, "--experimental", "save"),
+                             lambda: wire.edit_ram(pad, 4, bytes, save=True),
+                             lambda: gpa6_haptics.edit(pad, lambda config: None, save=True)):
+                    with self.assertRaisesRegex(ValueError, "empty override"):
+                        save()
+                self.assertFalse(any(cmd in (0xa4, 0xa7) for cmd, _ in pad.history))
+                # Failed migration must still allow repairing the offending binding.
+                run_cli(pad, "--experimental", "bind", "m2", "--action", "simple", "none", "--save")
+                saved = profile.MappingConfig(pad.stored_configs[0][5])
+                self.assertEqual(saved.activators("m2")[0]["target"]["id"], "none")
 
     def test_new_cli_features_gate_reads_writes_and_opt_in(self):
         for ver in (18, 19, 110):

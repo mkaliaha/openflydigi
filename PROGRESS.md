@@ -28,20 +28,22 @@ for an individual operation. A successful read does not validate writes.
 | Hardware | Status | Scope |
 |---|---|---|
 | Flydigi Apex 5 | Hardware-validated | Reference controller. Profiles, mappings, macros, sticks, gyro-to-stick, vibration, adaptive triggers, lighting, settings, display, game routes, and virtual-DualSense relays are implemented. |
-| Flydigi Vader 5 Pro | Experimental and partial | Legacy 7.1.x.x supports profiles, settings and the v3.2 macro store. GPA6 7.2.2.8 supports [diagnostic snapshots](docs/research/vader5.md) on DeviceType 130. A contributor verified detection and reads on a 2.4 GHz receiver in [PR #3](https://github.com/mkaliaha/openflydigi/pull/3). Writes remain unverified. |
+| Flydigi Vader 5 Pro | Experimental and partial | Legacy 7.1.x.x supports profiles, settings and the v3.2 macro store. GPA6 7.2.2.8 supports [active-slot configuration and restore](docs/research/vader5.md#guarded-configuration) on DeviceType 130 in emulation. A contributor verified legacy detection and reads on a 2.4 GHz receiver in [PR #3](https://github.com/mkaliaha/openflydigi/pull/3). Physical writes remain unverified. |
 | Flydigi Apex 6 / Apex 6 Pro | Experimental | Native profiles, settings, screen uploads and USB DualSense emulation. [Physical results](#apex-6-validation) cover the Pro. The base model still needs hardware testing. |
 | Flydigi CD2 dock | Hardware-validated with one noted gap | Device identity, four settings, generated lighting, and picture/GIF sampling are hardware-validated. Nickname read/write is implemented, but nickname writing is not hardware-verified. |
 | Other Flydigi hardware | Unsupported | It may be discovered by the shared transport. Normal configuration commands refuse unsupported models; explicitly ungated developer bench tools are outside that guarantee. |
 
 ### Vader 5 boundaries
 
-Configuration is enabled only on legacy 7.1.x.x main firmware.
-On [GPA6 7.2.2.8](docs/research/vader5.md), the desktop and CLI can export
-active RAM for diagnostics on DeviceType 130. No physical Vader was available.
-In firmware replay all 483 profiles converted by the web codec read back
-exactly, but only 469 activated. Switching slots can persist a pending edit.
-[Issue #13](https://github.com/mkaliaha/openflydigi/issues/13) still needs
-[backup, editor and hardware work](docs/research/vader5.md#remaining-work-for-issue-13).
+The legacy driver requires 7.1.x.x. On [GPA6 7.2.2.8](docs/research/vader5.md),
+the desktop and [CLI](docs/reference/vader5-cli.md) back up the active slot
+and global settings, stage edits and verify writes against all four RAM blocks.
+A restore requires the original controller and slot. The emulator verified
+rollback, queued Save, reload and playback. No physical Vader was available.
+Of 483 web conversions, all read back exactly but only 469 activated.
+The validator refused all 14 known failures. Switching slots can persist a
+pending edit. [Issue #13](https://github.com/mkaliaha/openflydigi/issues/13)
+still needs [hardware checks](docs/research/vader5.md#remaining-work-for-issue-13).
 The exact firmware transition remains unknown.
 
 The Vader 5 must remain labeled experimental until these paths are verified:
@@ -62,8 +64,8 @@ Known capability differences are enforced:
 - a separate v3.2 macro store on 7.1.x.x and macros inside XMUL on 7.2.2.8.
 
 The Triggers, Screen, and Games pages are hidden when their required capability
-is absent. The trigger-motor configuration backend exists, but no page exposes
-it.
+is absent. The GPA6 editor offers separate left and right trigger vibration.
+The legacy trigger motor block has no editor.
 
 ### Apex 6 validation
 
@@ -109,7 +111,11 @@ and the firmware rejects the subsequent native replay writes.
 
 Independent encoder comparisons cover both legacy XMUL layouts and the
 [firmware tests](tests/test_apex6_firmware.py) exercise protocol 110 and
-migration. The editor comparisons include 54 button bindings, two layer
+migration. In the [firmware comparison](docs/research/vader5.md#mapping-inventory),
+the Apex write checks matched the 9.0.8.6 Pro loader on all 483 converted
+profiles. The Pro accepted 471, including two Disable bindings that the
+Vader loader rejected. The base Apex 6 uses the same protocol 110 checks
+and has mock coverage. The editor comparisons include 54 button bindings, two layer
 creations, 24 response cases, 88 zone cases, 43 macros, 104 gyro cases and
 160 vibration cases, plus 60 scene combinations.
 Package tests include 395 vendor-encoded profiles. Screen tests cover packet
@@ -212,7 +218,7 @@ normal exit and Ctrl+C.
 
 ## Feature status
 
-This table covers Apex 5, Vader 5 and CD2. The preceding section records
+This table covers Apex 5, legacy Vader 5 and CD2. For GPA6 Vader, see [Vader 5 boundaries](#vader-5-boundaries). The preceding section records
 [Apex 6 support and validation](#apex-6-validation).
 
 | Feature | Apex 5 | Vader 5 | CD2 | Notes |
@@ -275,8 +281,8 @@ playback on the base model remains unverified. [Game results by model](docs/deve
 | Vader 5 | Receiver writes need testing | A single-slot restore previously stalled during macro transfer. Retest on hardware before relying on it. |
 | Vader DualSense | The relay excludes Vader 5 Pro | Do not publish the Apex `37d7:2501` ignore option as a confirmed Vader value. |
 | Vader macros | [7.1.5.4 firmware replay](docs/protocol/profiles.md#vader-5-pro-firmware-replay) confirmed an 83-packet transfer and playback after command 166 | Use **Apply and save**. [Physical testing](docs/guides/controllers.md#vader-5-pro) is pending. |
-| Vader CLI backup | Raw profile backup omits the separate macro store | Use the desktop packed backup for complete v3.2 data. |
-| Trigger motors | Stored configuration exists without a UI or live test | Build and validate a Vader-only editor before calling the feature supported. |
+| Legacy Vader CLI backup | Raw profile backup omits the separate macro store | Use the desktop packed backup for complete v3.2 data. |
+| Vader trigger vibration | The 7.2.2.8 editor has firmware replay coverage. Legacy 7.1 has no editor. | Test both triggers independently on hardware. |
 | DualSense enumeration | With an Apex 5 and a Pro masked, SDL2 listed two virtual DualSense pads and rumble reached each selected pad. | [Mask a physical pad before launching the game](docs/guides/gaming.md#masking-the-physical-pad-for-games). |
 | DualSense startup | Games usually open the controller audio stream once | Start DualSense mode before starting the game. |
 | Steam Input | It can present an Xbox controller to the game. | Disable Steam Input for titles using native DualSense feedback. |
@@ -322,7 +328,7 @@ records which branches the telemetry replays exercised in the reference engine.
 | P1 | Extend experimental Apex 6 support | Complete the remaining configuration codecs and validate the ordinary Apex 6 on hardware. |
 | P1 | Validate Vader 5 on hardware | Identity, permissions, profile/settings I/O, macros, factory restore, lighting, motion, rumble, and reconnect paths have recorded results |
 | P1 | Generalize and validate Vader DualSense mode | Real evdev discovery, model-specific ignore ID, udev access, input, gyro, rumble, and haptic audio pass end to end |
-| P1 | Add the Vader trigger-motor page | Editor matches the stored block and has hardware verification, including live-rumble interaction |
+| P1 | Validate the GPA6 trigger controls and add a legacy Vader trigger-motor editor | Editor matches the stored block and has hardware verification, including live-rumble interaction |
 | P1 | Make third-party-control lockout internally consistent | Buttons/Macros actions and shared footer follow the documented policy and QML tests cover it |
 | P2 | Add Apex 5 and Vader 5 custom stick-curve editing | UI exposes the two interior points and compiles the measured nine-point bank |
 | P2 | Add legacy stick diagnostics and grip-vibration test | Circularity, center offset, and vibration checks are available without bench probes |

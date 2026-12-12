@@ -13,6 +13,8 @@ from . import gpa6, gpa6_gyro, gpa6_macros, mapping
 from .gpa6_config import mapping_header, supports_mapping_features, unwrap_blob, wrap_blob
 from .gpa6_actions import ACTIVATORS, BUTTONS, decode_target, encode_target
 
+ONBOARD_OUTPUTS = tuple(name for name, number in BUTTONS.items() if number < 14)
+MAX_TURBO_110 = 6553  # units of 10 ms
 ANGLE_MODES = ("4way", "8way", "4way_overlap")
 DIRECTIONS = ("up", "down", "left", "right", "up_left", "up_right", "down_left", "down_right")
 TILT_AXES = ("acc_x", "acc_y", "acc_z")
@@ -38,7 +40,7 @@ def _check_zone_targets(raw, count, stride, macros):
             raise gpa6.ProtocolError("invalid XMUL 1.10 zone button")
         if kind == 30 and not any(macro_id == value for macro_id, _, _ in macros):
             raise gpa6.ProtocolError("XMUL 1.10 zone references a missing macro")
-        if kind == 10 and not 1 <= (high << 8 | low) <= 6553:
+        if kind == 10 and not 1 <= (high << 8 | low) <= MAX_TURBO_110:
             raise gpa6.ProtocolError("invalid XMUL 1.10 zone turbo interval")
 
 
@@ -193,13 +195,23 @@ def _layers(blob):
     return data, layers
 
 
-def mapping_for_write(blob, protocol_version):
-    """Choose the stored layout from the target pad and preserve opaque bytes."""
+def _writable_layout(blob, protocol_version):
     header = mapping_header(blob, protocol_version=protocol_version)
-    if not supports_mapping_features(protocol_version) or header["version"] == "1.10":
-        _layout(blob)
-        return bytes(blob)
-    return upgrade_to_110(blob)
+    if supports_mapping_features(protocol_version) and header["version"] != "1.10":
+        return upgrade_to_110(blob)
+    return bytes(blob)
+
+
+def mapping_for_write(blob, protocol_version):
+    """Check the final Apex mapping, including edits that migrate a 1.9 slot."""
+    candidate = _writable_layout(blob, protocol_version)
+    if supports_mapping_features(protocol_version):
+        warnings = describe(candidate).get("activation_warnings")
+        if warnings:
+            raise gpa6.ProtocolError("XMUL 1.10 mapping refused: " + ", ".join(warnings))
+    else:
+        _layout(candidate)
+    return candidate
 
 
 def upgrade_to_110(blob):
@@ -241,7 +253,7 @@ def upgrade_to_110(blob):
     return wrap_blob(result)
 
 
-def describe(blob, *, protocol_version=None):
+def describe(blob, *, protocol_version=None, allow_disable=True):
     modules = {}
     data, layers, _ = _layout(blob, modules=modules)
     result = mapping_header(data, protocol_version=protocol_version)
@@ -279,14 +291,76 @@ def describe(blob, *, protocol_version=None):
         result["motion"] = {**config.motion(), "curve": config.motion_curve()}
     except gpa6.ProtocolError as exc:
         result["motion"] = {"decode_error": str(exc)}
+    if result["version"] == "1.10":
+        warnings = _activation_warnings(layers, result["layers"], allow_disable)
+        if warnings:
+            result["activation_warnings"] = warnings
     return result
+
+
+def _activation_warnings(layout, decoded, allow_disable):
+    """Both 1.10 loaders can reject a mapping after successful A4 and A3.
+
+    Keep these cases inspectable. Only Apex accepts gamepad 255, and even
+    there it fails as a turbo target. Extra controls remain valid sources.
+    """
+    warnings = []
+    layers = {number for number, *_ in layout}
+    sources = {value: key for key, value in BUTTONS.items()}
+
+    def check(location, target):
+        if target["type"] in ("btn_gamepad", "turbo_gamepad"):
+            output = target.get("id", target.get("button_id"))
+            if output not in ONBOARD_OUTPUTS and not (
+                    allow_disable and output == "none" and target["type"] == "btn_gamepad"):
+                warnings.append(f"{location} uses unsupported onboard output {output}")
+            if target["type"] == "turbo_gamepad" and not 1 <= target["turbo_interval_10ms"] <= MAX_TURBO_110:
+                warnings.append(f"{location} has an invalid turbo interval")
+        elif target["type"] == "btn_keyboard" and target["key_id"] == 255 and not target["modifier"]:
+            warnings.append(f"{location} uses keyboard usage 255 without a modifier")
+        elif target["type"] == "btn_mouse" and target["mouse_id"] > 7:
+            warnings.append(f"{location} uses unsupported mouse button {target['mouse_id']}")
+        elif target["type"] in ("layer_hold", "layer_toggle") and target["layer_id"] not in layers:
+            warnings.append(f"{location} references a missing layer")
+        elif target["type"] == "macro" and target["macro_id"] not in macro_ids:
+            warnings.append(f"{location} references a missing macro")
+        elif target["type"] == "unknown":
+            warnings.append(f"{location} uses an unknown action target")
+
+    for (number, _, _, entries), layer in zip(layout, decoded):
+        macros = layer["macros"]
+        macro_ids = {macro["macro_id"] for macro in macros} if isinstance(macros, list) else set()
+        for source, _, _, raw in entries:
+            location = f"Layer {number} {sources[source]}"
+            if not raw:
+                warnings.append(f"{location} has an empty override")
+            for action in _decode_activators(raw):
+                if action["type"] not in ACTIVATORS:
+                    warnings.append(f"{location} has an unknown activator")
+                check(location, action["target"])
+        if isinstance(macros, list):
+            for macro in macros:
+                for step in macro["steps"]:
+                    target = gpa6_macros.step_target(step) if type(step["event"]) is int else {"type": "unknown"}
+                    if isinstance(target, str):
+                        target = {"type": "btn_gamepad", "id": target}
+                    check(f"Layer {number} macro {macro['macro_id']}", target)
+        else:
+            warnings.append(f"Layer {number} has unreadable macros")
+        for side, zones in layer["trigger_zones"].items():
+            for zone in zones:
+                check(f"Layer {number} {side} trigger", zone["target"])
+        for side, stick in layer["stick_zones"].items():
+            for zone in stick["zones"] if stick else ():
+                check(f"Layer {number} {side} stick", zone["target"])
+    return list(dict.fromkeys(warnings))
 
 
 def mapping_feature_config(blob, protocol_version, cfg_id=None):
     """Stage an edit using the connected controller's advertised mapping protocol."""
     if not supports_mapping_features(protocol_version):
         raise gpa6.ProtocolError("these mappings require Apex 6 mapping protocol 110")
-    return MappingConfig(mapping_for_write(blob, protocol_version), cfg_id)
+    return MappingConfig(_writable_layout(blob, protocol_version), cfg_id)
 
 
 def remap(blob, source, target, *, layer=0):

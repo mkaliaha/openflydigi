@@ -1,0 +1,178 @@
+# Vader 5 Pro GPA6 command reference
+
+**Experimental, tested in [firmware emulation](../research/vader5.md) only.**
+Use `flydigi-vader5` for DeviceType 130 with controller firmware 7.2.2.8
+and formats 22/110/10. For 7.1.x.x use the
+[legacy Vader tools](../guides/controllers.md#vader-5-pro). Physical USB
+and receiver operation, playback and persistence still need verification.
+
+## Read and back up
+
+From a checkout, use the commands below. With a native package, omit
+`tools/`. Copy the full selector from the device list, including trailing zeros.
+
+~~~sh
+tools/flydigi-devices list
+selector=uid:YOUR_UUID
+tools/flydigi-vader5 --device "$selector" show
+tools/flydigi-vader5 --device "$selector" backup vader-before.json
+~~~
+
+`show` prints decoded JSON and the **active slot, numbered 1–4**. A backup
+includes the raw mapping and its macros, lighting, motors and **global
+settings shared by all slots**. It captures RAM, including pending edits.
+The tool never switches profiles. A slot switch can persist pending changes.
+
+Keep backups private. They contain the full controller ID. Restore requires
+the same controller, firmware, formats and active slot. The tool checks the
+backup digest and validates all four blocks. It refuses to overwrite a file
+or change unsupported global or motor bytes. For an undecodable configuration
+you can still try `tools/flydigi-devices vader5-snapshot diagnostic.json --device "$selector"`.
+That diagnostic file cannot be restored.
+
+## Preview, apply, save and recover
+
+Save this example as `edits.json`. It replaces macro 1 in the base layer,
+binds C to that macro and maps M6 to Y. Check the existing assignments first.
+
+~~~json
+{
+  "macros": [{
+    "macro_id": 1, "name": "Tap X", "macro_type": "press_once",
+    "steps": [
+      {"delay": 0, "event": 1, "key": "x"},
+      {"delay": 17, "event": 0, "key": "x"}
+    ]
+  }],
+  "bindings": [
+    {"source": "c", "activators": [{"type": "simple", "target": {"type": "macro", "macro_id": 1}}]},
+    {"source": "m6", "activators": [{"type": "simple", "target": "y"}]}
+  ]
+}
+~~~
+
+`show --preview` reads the controller and computes the result locally.
+`apply` reads the configuration again and applies the file to that fresh
+state. Use the slot number from `show` in place of 1 in these examples.
+Every write requires `--yes` and verifies the active slot.
+
+~~~sh
+tools/flydigi-vader5 --device "$selector" show --preview edits.json
+tools/flydigi-vader5 --device "$selector" apply edits.json --slot 1 --yes
+tools/flydigi-vader5 --device "$selector" show
+~~~
+
+**Apply can persist even without Save.** The writer verifies RAM after each
+change. Matching bytes alone cannot confirm that the onboard mapping loaded.
+Check actual controls before relying on an edit. To request persistence, run
+the following command or add `--save` to `apply` or `restore`.
+
+~~~sh
+tools/flydigi-vader5 --device "$selector" save --slot 1 --yes
+~~~
+
+A Save acknowledgment means the request was queued. Reconnect and use
+`show` again to check the stored result. To undo the edit, restore the original
+backup. This also restores its global settings.
+
+~~~sh
+tools/flydigi-vader5 --device "$selector" restore vader-before.json --slot 1 --yes --save
+~~~
+
+Every mutation first creates and verifies a fresh recovery backup. Its path
+is printed before writing. The default directory is
+`$XDG_DATA_HOME/openflydigi/vader5/recovery` or
+`~/.local/share/openflydigi/vader5/recovery`. Use `--recovery NEW_FILE` to
+choose another path. A redundant apply or restore without `--save` skips
+both the write and the recovery file. If an edit fails, automatic rollback
+requires an exact match to the expected state on the same controller and slot.
+If Save fails, persistence is uncertain. Check the controller again before
+using a recovery file.
+
+## Edit file
+
+Supply one nonempty JSON object, up to 64 KiB. Choose only the sections
+you need. Duplicate keys and repeated edits to one destination are rejected.
+A mapping edit upgrades older layouts to XMUL 1.10. Restoring a backup keeps
+its original layout. Some older mappings cannot migrate safely, including
+trigger zones combined with a custom trigger response curve.
+
+### Settings, lighting and vibration
+
+~~~json
+{
+  "settings": {"sleep_time": 15, "usb_report_rate_hz": 1000, "local_mapping": true},
+  "lighting": {"mode": 1, "config": {"brightness": 50, "color": {"r": 30, "g": 60, "b": 255}}},
+  "vibration": {"grips": {"level": 3}, "left": {"enabled": false}, "right": {"level": 4}}
+}
+~~~
+
+| Section | Accepted fields |
+|---|---|
+| `settings` | `sleep_time` 0–255, `usb_report_rate_hz` 125/250/500/1000, `stick_resolution` 8–12. Switches take JSON booleans. They are `quick_switch`, `stick_center_auto_adjust`, `local_mapping`, `allow_third_party` and `xinput_home`. |
+| `lighting` | Replace the whole base effect. Mode 0 turns it off and takes no config. Mode 1 takes `brightness` and `color`. Modes 2 and 3 take `brightness`, `speed` and `colors` (1–8 RGB objects). Modes 4 and 5 take `brightness` and `speed`. Brightness and speed range from 0 to 100 and RGB components from 0 to 255. The vibration-sync flag is preserved. |
+| `vibration` | `grips` controls both rotary grips. `left` and `right` control individual triggers. Each accepts `enabled` (boolean), `level` (1–5) or both. Setting a grip level enables the grips unless explicitly disabled. Trigger strength alone preserves the binding. |
+
+### Buttons and macros
+
+- `bindings` replaces each listed source's activators. Choose `a`, `b`, `x`,
+  `y`, `lb`, `rb`, `back`, `start`, `ls`, `rs`, `up`, `down`, `left`, `right`,
+  `c`, `z` or `m1`–`m6`. **C, Z and M1–M6 are inputs only.** Gamepad outputs
+  stop at `right`, including turbo actions, zones and macro steps. Set
+  `"activators": null` to remove the override and restore default or inherited
+  behavior. Empty lists and Disable (`none`) are refused.
+- Each binding takes 1–5 activators with a `type` and a `target`. Types are
+  `simple`, `timing_single`, `timing_long`, `timing_double`, `pulse_press`,
+  `pulse_release` and `toggle`. Use a button name or a
+  [native target object](../protocol/gpa6.md#richer-button-mappings).
+  Turbo intervals are 1–6553 units of 10 ms. Keyboard usage 255 requires
+  a nonzero modifier mask. Host keyboard and mouse output
+  depend on the connection mode and remain unverified.
+- Optional `layer` in a binding, macro or zone defaults to 0. Set
+  `"add_layer": 3` to create Shift 3 and any missing intermediate layers
+  before editing. Layer targets must exist. `timing` accepts `long_ms`
+  and `double_ms` in 1–65535.
+- `macros` updates definitions before bindings. Supply `macro_id` (0–255)
+  plus any of `steps`, `name`, `macro_type` and `interval` (0–10000 ms).
+  Use `press_once`, `press_loop_immediate`, `press_loop_wait` or `press_hold`.
+  Each layer allows ten editor-created macros. Each macro takes up to 32
+  steps, totaling at most 65535 ms. Use an empty name to clear its label.
+  `{"macro_id":1,"delete":true}` deletes a macro and its same-layer bindings.
+- Each step has `delay` in milliseconds before the step, `event` (1 press,
+  0 release) and either `key` or a [macro target](../protocol/gpa6.md#macro-editor).
+  Pair presses with releases. Hold mode takes only presses and excludes stick
+  movement. No standalone recording gesture has been confirmed on 7.2.2.8.
+
+### Analog and motion controls
+
+~~~json
+{
+  "curves": [{"control": "stick", "side": "right", "start": [8, 0]}],
+  "zones": [{"control": "trigger", "side": "left", "zones": [{"start": 80, "stop": 255, "target": "a"}]}],
+  "gyro": {"target": "right stick", "keys": "z", "enable_type": "hold", "invert_y": true}
+}
+~~~
+
+- `curves` patches `stick` or `trigger` on side `left` or `right`. Use
+  `start`, `end` and/or `points` (up to two midpoints). Each point is an
+  `[input, output]` pair in 0–255, ordered by input. An empty list clears
+  midpoints.
+- `zones` replaces the listed control's zones. Each needs `start`, `stop`
+  and `target`. Start must be less than stop, both 0–255. Triggers allow
+  four zones. Sticks allow eight and require `dir`, such as `up`, `left`
+  or `up_right`. Set `angle_mode` on a stick entry to `4way`, `8way` or
+  `4way_overlap`. Use `"zones": []` to clear. Shift actions are refused in
+  zones. Optional `suspend_native_output` accepts true, false or null
+  (firmware default).
+- `gyro` accepts `target` (`off`, `left stick`, `right stick` or `mouse`),
+  `enable_type` (`hold` or `click`), `keys` (a button or a pair), `invert_x`,
+  `invert_y`, `mouse_window_radius` (0–255) and a `curve` object. An explicit
+  target resets axis routing. A changed active target sets a new default
+  curve before any requested curve edits.
+- `tilt_stick` and `stick_mouse` accept an object to enable or edit, or null
+  to remove. Both take a `curve`. Tilt requires gyro off and accepts
+  `axis_x` and `axis_y` (`acc_x`, `acc_y`, `acc_z`), `invert_x`, `invert_y`,
+  `output` (`left_joystick` or `right_joystick`) and `activation_slots`
+  (up to two entries such as `{"activation":"hold","button":"lt"}` or
+  `{"activation":"toggle","button":"m1"}`). Stick mouse accepts `source`
+  (`left_stick` or `right_stick`) and a boolean `suspend_native_output`.

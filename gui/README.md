@@ -165,9 +165,16 @@ formats status messages with `SETTING_LABELS` and `describe_setting` from
 `models/settings.py`. Macro recording uses a per-request stop event so Stop
 also works while capture is queued.
 
-On Vader 5 Pro 7.2.2.8, the Devices page can request a [diagnostic snapshot](../docs/research/vader5.md)
-by UUID. The worker opens a separate handle and rechecks the UUID and firmware.
-A snapshot-only entry cannot become an editor, relay or daemon target.
+On Vader 5 Pro 7.2.2.8, the Devices page offers diagnostics and a separate
+[Vader editor](models/vader5.py) for DeviceType 130. The worker opens a fresh
+handle for each device operation. The [backend](../flydigi/vader5_backup.py)
+checks the firmware, UUID, active slot and reviewed bytes before writing.
+`VaderRequest` carries copies of the baseline and proposed configuration.
+A selection change cancels pending requests and discards late replies.
+The editor shares the native XMUL controls and protocol 110 checks with
+Apex 6. It supplies Vader input labels and omits the unsupported Disable
+action. This controller remains unavailable to the relay and daemon.
+[Configuration limits and replay results](../docs/research/vader5.md#guarded-configuration)
 
 On Apex 5 and legacy Vader 5 Pro, Apply and Save send a frozen `LegacyProfileWrite`.
 The worker returns that same object on success or failure. Only the matching
@@ -322,17 +329,23 @@ A `Repeater` cannot populate this action list. Hidden actions retain their
 indices. `drawerActions` filters the visible entries for navigation and
 tests. Check the order with `test_the_drawer_offers_every_section`.
 
-`sectionVisible()` first checks the device kind. Devices and Setup use
-`kinds: null` and remain available throughout the app. Dock uses
-`["dock"]` and controller pages use `["pad"]`. On legacy pads, Triggers
-and Games require `adaptive_triggers`, and Screen requires `screen`.
-Apex 6 uses the [native page list](#available-pages), including Triggers
-and excluding Games. Update its explicit list when adding a native page.
+`sectionVisible()` keeps Devices and Setup available throughout the app.
+Dock uses `["dock"]` and controller pages use `["pad"]`. For a selected GPA6
+Vader, the drawer contains **Devices**, **Vader 5 Pro** and **Setup**.
+The **Configure…** action selects that pad and opens `Vader5Page.qml`.
+Its **Edit** selector loads the section for the current task. The page
+supplies its own models to the shared XMUL components. Bind those controls
+to the supplied editor so they cannot edit an Apex controller by mistake.
 
-`onDeviceKindChanged` opens Dock or Controller. The bound property avoids
-a qmllint type mismatch with `Connections.target` and the generated list
-model type. Switching pads generally keeps the current page.
-`onNativeProfileChanged` returns to Controller if the page becomes unavailable.
+On legacy pads, Triggers and Games require `adaptive_triggers`, and Screen
+requires `screen`. Apex 6 uses the [native page list](#available-pages),
+including Triggers and excluding Games. Update its explicit list when
+adding a native page. [Compare the desktop controls](../docs/guides/controllers.md#apex-6-and-vader-5-pro-in-the-desktop-app).
+
+`deviceHome()` returns Devices for GPA6 Vader, Dock for a dock and Controller
+for other pads. A change of device kind opens that page. Switching pads
+generally keeps the current page. If it becomes unavailable,
+`leaveHiddenPadPage()` opens the new device's home page.
 
 ### Status and controls
 

@@ -9,6 +9,7 @@
 | Install the desktop app or choose among several devices | [Setup and permissions](guides/setup.md) |
 | Run an exact commit, use an immutable desktop or install on another distro | [Run from source](guides/from-source.md) |
 | Inspect, back up or restore an Apex 5 | [Controller workflows](guides/controllers.md#back-up-and-edit-an-apex-5-profile) |
+| Compare Apex 6, Apex 6 Pro and Vader 5 Pro | [Desktop controls and backup differences](guides/controllers.md#apex-6-and-vader-5-pro-in-the-desktop-app) |
 | Check Vader 5 Pro firmware support or back up macros | [Firmware, receiver and backup limits](guides/controllers.md#vader-5-pro) |
 | Edit an Apex 6 or Pro profile | [Desktop editors and profile library](guides/apex6.md) · [CLI recovery](reference/apex6-cli.md#back-up-and-restore) |
 | Play Apex 6 xHaptics from game audio, rumble or Forza Horizon telemetry | [Set up xHaptics](guides/setup.md#apex-6-xhaptics) · [Play manually or enable Auto](guides/gaming.md#apex-6-xhaptics) |
@@ -18,7 +19,7 @@
 
 ## Reference
 
-- [Command directory](reference/commands.md) and [Apex 6 CLI](reference/apex6-cli.md)
+- [Command directory](reference/commands.md) · [Vader 5 Pro GPA6 CLI](reference/vader5-cli.md) · [Apex 6 CLI](reference/apex6-cli.md)
 - [NewXInput transport and dock commands](../PROTOCOL.md), [profile layout and macros](protocol/profiles.md), [device settings and lighting](protocol/settings.md)
 - [GPA6 configuration, XMUL and LGHT](protocol/gpa6.md) and [screen and motor packets](protocol/waveforms.md)
 - [Third-party game mods and compatibility warnings](reference/third-party-mods.md)

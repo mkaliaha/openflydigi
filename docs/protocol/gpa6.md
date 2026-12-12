@@ -253,8 +253,12 @@ selected layer. Macro definitions have a separate editor described below.
 The shared `gpa6_actions` codec represents the following four-byte targets.
 Wire IDs exceed the set of valid onboard outputs. In [1.10 loader tests](../research/vader5.md#onboard-inputs-and-outputs)
 both Apex 6 Pro 9.0.8.6 and Vader 5 Pro 7.2.2.8 rejected gamepad outputs
-14–21 and explicit zero-action overrides. Only the Pro accepted a simple
-gamepad target of 255. A successful RAM read-back can mask a failed load.
+14–21 and explicit zero-action overrides. Only Apex accepted gamepad
+target 255 in bindings, macros and zones. Both rejected 255 for turbo.
+For 1.10 the shared write checks enforce these limits and turbo intervals
+of 1–6553 units of 10 ms. Keyboard usage 255 requires a nonzero modifier
+mask. These checks also run after migration of older slots.
+A successful RAM read-back can mask a failed load.
 
 | Type | Wire kind | Fields after `type` |
 |---|---:|---|

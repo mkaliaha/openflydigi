@@ -4,7 +4,7 @@
 """Shared native output fields for button actions, analog zones and macro steps."""
 from copy import deepcopy
 
-from flydigi import gpa6_actions as actions
+from flydigi import gpa6_actions as actions, gpa6_profile
 
 BUTTON_LABELS = {
     "a": "A", "b": "B", "x": "X", "y": "Y", "lb": "Left bumper",
@@ -36,8 +36,19 @@ class TargetFields:
     Keep Qt signals/properties on the owning model: inherited notify signals
     in PySide's generated metaobjects are not safe on the supported Qt builds.
     """
-    def __init__(self, editor):
+    def __init__(self, editor, *, zone=False):
         self._editor = editor
+        self._zone = zone
+
+    @property
+    def _v110(self):
+        return self._editor._profile.mappingFeaturesAvailable
+
+    @property
+    def _types(self):
+        if self._zone and self._v110:
+            return [kind for kind in actions.TARGETS if kind not in ("layer_toggle", "layer_hold")]
+        return list(actions.TARGETS)
 
     @property
     def _layer(self):
@@ -70,19 +81,19 @@ class TargetFields:
 
     @property
     def targetNames(self):
-        return TARGET_LABELS
+        return [TARGET_LABELS[list(actions.TARGETS).index(t)] for t in self._types]
 
     @property
     def target(self):
         entry = self._entry()
         name = entry["target"]["type"] if entry else None
-        return list(actions.TARGETS).index(name) if name in actions.TARGETS else -1
+        return self._types.index(name) if name in self._types else -1
 
     @target.setter
     def target(self, value):
-        if value not in range(len(actions.TARGETS)) or value == self.target:
+        if value not in range(len(self._types)) or value == self.target:
             return
-        name = list(actions.TARGETS)[value]
+        name = self._types[value]
         target = dict(type=name)
         for field, low, _ in actions.TARGETS[name][1]:
             target[field] = max(0, low)
@@ -107,6 +118,12 @@ class TargetFields:
         choices = self._choices(name)
         values = [v for v, _ in choices]
         scale = 10 if name == "turbo_interval_10ms" else 1
+        if name == "turbo_interval_10ms" and self._v110:
+            high = gpa6_profile.MAX_TURBO_110
+        elif name == "key_id" and self._v110 and not entry["target"]["modifier"]:
+            high = 254
+        elif name == "modifier" and self._v110 and entry["target"]["key_id"] == 255:
+            low = 1
         return dict(visible=True, label=FIELD_LABELS[name], minimum=low * scale, maximum=high * scale,
                     value=value * scale if type(value) is int else 0, step=scale,
                     choices=[label for _, label in choices], selected=values.index(value) if value in values else -1)
@@ -117,7 +134,10 @@ class TargetFields:
 
     def _choices(self, field):
         if field in ("id", "button_id"):
-            return [(key, BUTTON_LABELS[key]) for key in (*actions.BUTTONS, "none")]
+            outputs = gpa6_profile.ONBOARD_OUTPUTS if self._v110 else tuple(actions.BUTTONS)
+            if self._editor._profile.allowNativeDisable and (not self._v110 or field == "id"):
+                outputs = (*outputs, "none")
+            return [(key, BUTTON_LABELS[key]) for key in outputs]
         if field == "layer_id":
             return [(i, "Base" if i == 0 else f"Shift {i}") for i in self._read()["layers"]]
         if field == "macro_id":

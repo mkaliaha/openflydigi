@@ -15,7 +15,7 @@ QML_IMPORT_NAME = "Apex5"
 QML_IMPORT_MAJOR_VERSION = 1
 
 # The native button table has no Home or LT/RT sources. C/Z are retained by the
-# codec but are not physical Apex buttons. They remain available as targets.
+# codec but are not physical Apex buttons. They remain available as targets in 1.8/1.9.
 SOURCES = [key for key in actions.BUTTONS if key not in ("c", "z")]
 ACTIVATOR_LABELS = ["While held", "Single press", "Long press", "Double press",
                     "On press", "On release", "Toggle"]
@@ -25,9 +25,11 @@ ACTIVATOR_LABELS = ["While held", "Single press", "Long press", "Double press",
 class Apex6ButtonsModel(QObject):
     changed = Signal()
 
-    def __init__(self, profile):
+    def __init__(self, profile, *, sources=None):
         super().__init__(profile)
         self._profile = profile
+        self._sources = list(sources) if sources is not None else SOURCES
+        self._labels = sources if sources is not None else BUTTON_LABELS
         self._targets = TargetFields(self)
         self._layer = 0
         self._source = 0
@@ -53,7 +55,7 @@ class Apex6ButtonsModel(QObject):
                 macros = []  # Opaque macro bodies do not block button editing.
             self._cache = dict(
                 layers=layers,
-                activators=config.activators(SOURCES[self._source], layer=self._layer)
+                activators=config.activators(self._sources[self._source], layer=self._layer)
                     if self._layer in layers else None,
                 macros=macros,
                 timing=gpa6_config.mapping_header(config.blob))
@@ -112,7 +114,7 @@ class Apex6ButtonsModel(QObject):
 
     @Property("QStringList", constant=True)
     def sourceNames(self):
-        return [BUTTON_LABELS[key] for key in SOURCES]
+        return [self._labels[key] for key in self._sources]
 
     @Property(int, notify=changed)
     def source(self):
@@ -120,7 +122,7 @@ class Apex6ButtonsModel(QObject):
 
     @source.setter
     def source(self, value):
-        if value in range(len(SOURCES)):
+        if value in range(len(self._sources)):
             self._source, self._action, self._error = value, 0, ""
             self.changed.emit()
 
@@ -180,7 +182,7 @@ class Apex6ButtonsModel(QObject):
         return entries[self._action] if self._action in range(len(entries)) else None
 
     def _set_entries(self, entries):
-        self._edit(lambda c: c.set_activators(SOURCES[self._source], entries, layer=self._layer))
+        self._edit(lambda c: c.set_activators(self._sources[self._source], entries, layer=self._layer))
 
     @Slot()
     def addAction(self):
@@ -196,7 +198,8 @@ class Apex6ButtonsModel(QObject):
         if self.editable and self._entry() is not None:
             entries = deepcopy(self._read()["activators"])
             del entries[self._action]
-            self._set_entries(entries)
+            # A zero-action override prevents the entire 1.10 profile from loading.
+            self._set_entries(entries if entries or not self._profile.mappingFeaturesAvailable else None)
 
     @Slot()
     def resetButton(self):

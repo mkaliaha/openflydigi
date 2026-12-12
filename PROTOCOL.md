@@ -1,12 +1,13 @@
 # Flydigi device protocol reference
 
-Choose the device first. The SDK calls several generations NewXInput,
-but retail Apex 6 controllers use a different wire format.
+Choose the device and firmware first. The SDK calls several generations
+NewXInput. Retail Apex 6 controllers and Vader 5 Pro 7.2.2.8 use GPA6.
 
 | Device | Start here | Related operations |
 |---|---|---|
 | Apex 5 | [NewXInput framing](#2-packet-framing) and [measured replies](#7-apex-5-behaviour-on-the-wire) | [Triggers](#3-command-families), [screen](#8-the-screen), [profiles](docs/protocol/profiles.md), [settings](docs/protocol/settings.md) |
-| Vader 5 Pro | [Receiver framing](#2-packet-framing) and [legacy transfers](#9-stored-configs--packetised-blob-transfers) | [v3.2 macro store](docs/protocol/profiles.md#protocol-version-differences) and [verification gaps](PROGRESS.md#vader-5-boundaries) |
+| Vader 5 Pro 7.1.x.x | [Receiver framing](#2-packet-framing) and [legacy transfers](#9-stored-configs--packetised-blob-transfers) | [v3.2 macro store](docs/protocol/profiles.md#protocol-version-differences) and [verification gaps](PROGRESS.md#vader-5-boundaries) |
+| Vader 5 Pro 7.2.2.8 | [GPA6 identification and firmware boundary](docs/protocol/profiles.md#vader-5-pro-firmware-boundary) | [Guarded configuration](docs/research/vader5.md#guarded-configuration) and [mapping loader limits](docs/research/vader5.md#onboard-inputs-and-outputs) |
 | Apex 6 and Apex 6 Pro | [GPA6 transport and commands](docs/protocol/gpa6.md#transport-and-configuration-commands) | [XMUL and LGHT](docs/protocol/gpa6.md), [motor streaming](docs/protocol/waveforms.md#recovered-real-time-packet), [screen](docs/protocol/waveforms.md#screen-upload-compatibility-with-apex-5) |
 | CD2 dock | [Dock framing and commands](#10-the-cd2-charging-dock) | [LED frames and measurements](docs/research/devices.md#led-frame-protocol) |
 
@@ -84,10 +85,10 @@ reports. OpenFlydigi replaces the leading `03` with the hidraw placeholder
 Check the HID name, report layout and [main firmware](docs/protocol/profiles.md#vader-5-pro-firmware-boundary)
 before using legacy commands. If legacy identification times out on the
 Vader receiver, OpenFlydigi tries GPA6 command 1. Only a matching DeviceType
-130 on 7.2.2.8 can proceed to [read-only GPA6 diagnostics](docs/research/vader5.md).
+130 on 7.2.2.8 can proceed to [Vader GPA6 configuration](docs/research/vader5.md).
 The handle stays unavailable to both the legacy and Apex 6 editors.
 [Contributor measurements](https://github.com/mkaliaha/openflydigi/pull/3)
-cover detection and reads. Writes still need a hardware retest.
+cover legacy 7.1.4.4 detection and reads. GPA6 transport still needs hardware testing.
 
 ### Space Station 4.2.0.9 builders
 

@@ -185,6 +185,11 @@ def test_everything_that_opens_a_pad_to_write_takes_the_guard():
                     continue
                 if "identity.require" in body or "models.require" in body:
                     continue
+                # GPA6 Vader must refuse the legacy identity.require gate.
+                # Both the initial read and a write re-identify the open
+                # handle, including firmware, capabilities, formats and UUID.
+                if "vader5_backup.read_config(" in body and "vader5_backup.write_config(" in body:
+                    continue
                 offenders.append(rel)
     check("every file that opens a pad either gates it or says why not",
           not offenders, ", ".join(offenders))

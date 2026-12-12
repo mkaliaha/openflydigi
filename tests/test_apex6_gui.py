@@ -27,7 +27,7 @@ except ImportError:
     print("PySide6 not installed -- skipping Apex 6 GUI tests")
     sys.exit(0)
 
-from flydigi import gpa6, gpa6_actions, gpa6_backup, gpa6_config, gpa6_profile, identity
+from flydigi import gpa6, gpa6_actions, gpa6_backup, gpa6_config, gpa6_profile, identity, vader5_backup
 from flydigi import screen_ota, ds5_session, dsmode, host_client, mapping, mock, prefs, registry, settings
 from flydigi.mock.apex6 import FakeApex6
 from gui.app import App
@@ -85,7 +85,7 @@ class MockBusTests(unittest.TestCase):
               and self.app.settings.apex6 == (getattr(pad, "dialect", None) == "gpa6"))
 
 
-class VaderSnapshotTests(MockBusTests):
+class VaderGpa6Tests(MockBusTests):
     def setUp(self):
         super().setUp()
         self.bus.write_text(json.dumps({"hide_real": True, "devices": [
@@ -97,6 +97,129 @@ class VaderSnapshotTests(MockBusTests):
         self.url = QUrl.fromLocalFile(str(self.output))
         self.launch()
         self.picker = self.app.devices
+        self.editor = self.app.vader5
+        data = patch.dict(os.environ, XDG_DATA_HOME=str(self.bus.parent))
+        data.start()
+        self.addCleanup(data.stop)
+
+    def open_editor(self):
+        self.picker.select(1)
+        self.editor.reload(self.editor.revision)
+        until(lambda: not self.editor.busy)
+        self.assertTrue(self.editor.loaded, self.editor.message)
+        self.assertEqual(self.editor.slot, 3)
+
+    def test_backup_apply_save_and_restore_stay_on_the_selected_vader(self):
+        self.open_editor()
+        editor = self.editor
+        self.vader.history = deque()
+        original = editor.nativeConfig.blocks()
+        editor.chooseFile(editor.revision, self.url, False)
+        until(lambda: not editor.busy)
+        self.assertEqual(vader5_backup.load_config(self.output).blocks(), original)
+        editor.setSetting("sleep_time", 23)
+        editor.setLight("mode", 1)
+        editor.setColour(editor.revision, 0, "#445566")
+        self.assertEqual(editor.light["colours"], ["#445566"])
+        editor.setVibration("left", "enabled", False)
+        self.assertTrue(editor.vibration["right"]["enabled"])
+        self.assertFalse(editor.vibration["left"]["enabled"])
+        self.assertEqual(original[5], editor.nativeConfig.blocks()[5])
+        editor.setVibration("grips", "level", 3)
+        buttons, macros = editor.buttons, editor.macros
+        self.assertEqual(buttons.sourceNames[14:], ["C", "Z", "M1", "M2", "M3", "M4", "M5", "M6"])
+        macros.create(7)
+        macros.name = "Dash"
+        editor.write(editor.revision, False)
+        self.assertFalse(editor.busy)  # macro draft
+        self.assertEqual(len(macros.fields[0]["choices"]), 14)
+        macros.commit()
+        buttons.source = buttons.sourceNames.index("C")
+        buttons.addAction()
+        self.assertEqual(len(buttons.fields[0]["choices"]), 14)
+        buttons.removeAction()
+        self.assertIsNone(editor.nativeConfig.mapping.activators("c"))
+        buttons.addAction()
+        buttons.target = buttons.targetNames.index("Macro")
+        self.assertEqual(buttons.fields[0]["choices"], ["Dash"])
+        editor.triggers.addZone()
+        self.assertEqual(len(editor.triggers.fields[0]["choices"]), 14)
+        self.assertNotIn("Hold Shift layer", editor.triggers.targetNames)
+        self.assertTrue(editor.dirty)
+        self.assertFalse({0xa4, 0xa0, 0x53, 0xa7}.intersection(cmd for cmd, _ in self.vader.history))
+        wanted = editor.nativeConfig.blocks()
+        self.assertTrue(all(original[ram] != wanted[ram] for ram in original))
+        editor.write(editor.revision, False)
+        until(lambda: not editor.busy)
+        self.assertFalse(editor.dirty, editor.message)
+        self.assertEqual({ram: self.vader.ram(ram) for ram in original}, wanted)
+        self.assertNotIn(0xa7, [cmd for cmd, _ in self.vader.history])
+        recovery, = (self.bus.parent / "openflydigi/vader5/recovery").glob("*.json")
+        self.assertEqual(vader5_backup.load_config(recovery).blocks(), original)
+        editor.write(editor.revision, True)
+        until(lambda: not editor.busy)
+        self.assertIn("Save queued", editor.message)
+        editor.chooseFile(editor.revision, self.url, True)
+        until(lambda: not editor.busy)
+        self.assertIn(self.vader.uid, editor.restoreInfo)
+        self.assertEqual(editor.nativeConfig.blocks(), wanted)
+        self.assertFalse(editor.editable)
+        editor.restore(editor.revision)
+        until(lambda: not editor.busy)
+        self.assertEqual({ram: self.vader.ram(ram) for ram in original}, original)
+        self.assertEqual(editor.nativeConfig.blocks(), original)
+        self.assertEqual([cmd for cmd, _ in self.vader.history].count(0xa7), 1)
+        self.assertNotIn(0xa2, [cmd for cmd, _ in self.vader.history])
+        self.assertFalse({0xa4, 0xa0, 0x53, 0xa7}.intersection(cmd for cmd, _ in self.apex.history))
+
+    def test_late_replies_and_file_dialogs_cannot_retarget_edits(self):
+        self.open_editor()
+        editor = self.editor
+        editor.setSetting("sleep_time", 18)
+        revision = editor.revision
+        pending = []
+        editor.requested.connect(pending.append)
+        editor.reload(revision)
+        self.picker.select(0)
+        self.assertFalse(editor.loaded)
+        self.assertTrue(pending[0].cancelled.is_set())
+        self.picker.select(1)
+        editor.finished(pending[0], pending[0].baseline, "late read")
+        self.assertFalse(editor.loaded)
+        editor.chooseFile(revision, self.url, False)
+        self.assertFalse(editor.busy)
+        self.assertFalse(self.output.exists())
+        self.assertEqual(editor.message, "")
+
+    def test_incompatible_older_mapping_keeps_the_macro_draft(self):
+        old = gpa6_profile.MappingConfig(self.vader.ram(5))
+        old.set_macro(7, [{"key": "x", "event": 1, "delay": 0}, {"key": "x", "event": 0, "delay": 20}])
+        old.set_activators("m1", [{"type": "simple", "target": "none"}])
+        self.vader.configs[self.vader.slot][5] = bytes(old.blob)
+        self.open_editor()
+        macros = self.editor.macros
+        macros.interval = 23
+        self.assertIn("unsupported onboard output", macros.validation)
+        macros.commit()
+        self.assertTrue(macros.draftDirty)
+        self.assertEqual(macros.interval, 23)
+        self.assertEqual(self.editor.nativeConfig.blocks()[5], old.blob)
+        self.editor.buttons.source = self.editor.buttons.sourceNames.index("M1")
+        self.editor.buttons.resetButton()
+        self.assertTrue(macros.canCommit)
+        macros.commit()
+        self.assertEqual(self.editor.nativeConfig.mapping.macro(7)["interval"], 23)
+
+    def test_slot_change_blocks_an_apply_without_losing_edits(self):
+        self.open_editor()
+        self.editor.setSetting("sleep_time", 27)
+        self.vader.change_profile(1)
+        self.editor.write(self.editor.revision, False)
+        until(lambda: not self.editor.busy)
+        self.assertIn("slot", self.editor.message)
+        self.assertTrue(self.editor.dirty)
+        self.assertEqual(self.editor.settings["sleep_time"], 27)
+        self.assertFalse({0xa4, 0xa0, 0x53, 0xa7}.intersection(cmd for cmd, _ in self.vader.history))
 
     def test_diagnostics_leave_open_apex_editor_and_selection_alone(self):
         until(lambda: self.app.lighting.loaded)
@@ -126,12 +249,12 @@ class VaderSnapshotTests(MockBusTests):
         self.assertFalse(self.picker.snapshotBusy)
         self.assertEqual(requests, [])
 
-    def test_no_editor_or_relay_after_selecting_or_reconnecting(self):
+    def test_no_legacy_editor_or_relay_after_selecting_or_reconnecting(self):
         legacy = mock.instance("mock:pad2")
         self.select(2, legacy)
         self.picker.select(1)
         until(lambda: self.app.thread.worker._ctrl is None and not self.app.profile.loaded)
-        self.assertTrue(self.picker.currentSnapshotOnly)
+        self.assertTrue(self.picker.currentVader5Gpa6)
         self.assertEqual(self.picker.capabilities, {})
         self.assertEqual(self.picker.relay_target(), ("", "", False))
         self.assertEqual(prefs.Prefs().primary_pad(), "uid:" + legacy.uid)
@@ -142,7 +265,7 @@ class VaderSnapshotTests(MockBusTests):
         self.assertFalse(self.picker.snapshotBusy)
         self.assertFalse(self.output.exists())
         self.picker.devicesReceived(list(reversed(devices)))
-        self.assertTrue(self.picker.currentSnapshotOnly)
+        self.assertTrue(self.picker.currentVader5Gpa6)
         self.assertEqual(self.app.thread.worker._selector, "")
         self.assertEqual({cmd for cmd, _ in self.vader.history}, {1, 4, 7})
 
@@ -1207,6 +1330,34 @@ class ButtonModelTests(unittest.TestCase):
                          {"type": "layer_hold", "layer_id": 3})
         self.assertEqual(self.editor.field(0)["choices"], ["Base", "Shift 3"])
         self.assertTrue(self.model.nativeConfig.mapping.activators("a", layer=3))
+
+    def test_protocol_110_options_follow_the_controller_even_with_a_legacy_slot(self):
+        self.load(gpa6_backup.read_config(FakeApex6(versions=(25, 110, 10))))
+        editor = self.editor
+        editor.source = SOURCES.index("m4")
+        editor.addAction()
+        self.assertIn("Disabled", editor.fields[0]["choices"])
+        self.assertNotIn("M4", editor.fields[0]["choices"])
+        editor.target = editor.targetNames.index("Keyboard key")
+        self.assertEqual(editor.fields[0]["maximum"], 254)
+        self.assertEqual(editor.fields[1]["maximum"], 255)
+        editor.setField(1, 2)
+        self.assertEqual(editor.fields[0]["maximum"], 255)
+        editor.setField(0, 255)
+        self.assertEqual(editor.fields[1]["minimum"], 1)
+        editor.target = editor.targetNames.index("Turbo button")
+        self.assertEqual(len(editor.fields[0]["choices"]), 14)
+        self.assertEqual(editor.fields[1]["maximum"], 65530)
+        editor.removeAction()
+        self.assertIsNone(self.model.nativeConfig.mapping.activators("m4"))
+        for analog in (self.model.nativeSticks, self.model.nativeTriggers):
+            self.assertNotIn("Hold Shift layer", analog.targetNames)
+            analog.addZone()
+            self.assertEqual(len(analog.fields[0]["choices"]), 15)
+        self.load(self.package)
+        self.assertIn("Hold Shift layer", self.model.nativeTriggers.targetNames)
+        editor.addAction()
+        self.assertIn("M4", editor.fields[0]["choices"])
 
     def test_five_actions_empty_override_and_reset_are_distinct(self):
         self.editor.source = SOURCES.index("m4")

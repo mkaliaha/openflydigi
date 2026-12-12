@@ -77,8 +77,8 @@ def show(args):
                   else "{}/{}".format(entry["battery"], entry.get("battery_steps", motion.MAX_LEVEL)))
         print(f"  battery     {charge}   over {entry['connect_type']}")
     print(f"  selector    {registry.key(entry)}")
-    if entry.get("snapshot_only"):
-        print("  -- Vader 5 Pro GPA6: use vader5-snapshot for active RAM diagnostics only")
+    if entry.get("vader5_gpa6"):
+        print("  -- Vader 5 Pro GPA6: use flydigi-vader5 for experimental configuration")
     elif entry.get("experimental"):
         grips = entry.get("features", {}).get("haptic_grip", False)
         print("  -- experimental Apex 6: " + ("opt-in grip waveforms available"
@@ -96,7 +96,7 @@ def vader5_snapshot(args):
     if not args.device.strip():
         raise ValueError("Select the Vader 5 Pro with --device")
     entry = registry.find(args.device, registry.KIND_PAD)
-    if not entry.get("snapshot_only"):
+    if not entry.get("vader5_gpa6"):
         raise identity.WrongDevice(entry["error"] or "Select a Vader 5 Pro on GPA6 firmware 7.2.2.8")
     with registry.open_pad(entry["path"]) as ctrl:
         data = vader5.snapshot(ctrl, expected_uid=entry["uid"])

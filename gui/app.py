@@ -28,7 +28,8 @@ from flydigi import games, mapping
 
 from .models import (DeviceModel, DevicesModel, DockModel, DsModeModel,
                      GameFilterModel, GameListModel, LightingModel,
-                     ProfileLibraryModel, ProfileModel, ScreenModel, SettingsModel, SetupModel, XHapticsModel)
+                     ProfileLibraryModel, ProfileModel, ScreenModel, SettingsModel, SetupModel,
+                     Vader5Model, XHapticsModel)
 from .worker import DeviceThread
 from .models.macros import RECORD_SECONDS
 
@@ -103,6 +104,7 @@ class App(QObject):
         self._macro_stop = None
         self._macro_recipient = None
         self._devices = DevicesModel(self)
+        self._vader5 = Vader5Model(self._devices)
         self._dock = DockModel(self)
         self._device = DeviceModel(self)
         self._profile = ProfileModel(self)
@@ -227,6 +229,8 @@ class App(QObject):
         worker.scan_finished.connect(self._scan_finished)
         self._devices.snapshotRequested.connect(worker.export_vader_snapshot)
         worker.vader_snapshot_finished.connect(self._devices.snapshotFinished)
+        self._vader5.requested.connect(worker.vader_config)
+        worker.vader_config_finished.connect(self._vader5.finished)
         self._devices.padSelected.connect(self._pad_requested)
         self._devices.padSelected.connect(worker.select_pad)
         worker.pad_selected.connect(self._pad_selected)
@@ -442,6 +446,10 @@ class App(QObject):
     @Slot()
     def _pad_unavailable(self):
         self._set_pad_ready(False)
+
+    @Property(Vader5Model, constant=True)
+    def vader5(self):
+        return self._vader5
 
     @Property(DevicesModel, constant=True)
     def devices(self):

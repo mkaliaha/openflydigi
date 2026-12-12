@@ -16,9 +16,10 @@ QML_IMPORT_MAJOR_VERSION = 1
 class Apex6MotionMappingModel(QObject):
     changed = Signal()
 
-    def __init__(self, profile, feature):
+    def __init__(self, profile, feature, *, labels=None):
         super().__init__(profile)
         self._profile = profile
+        self._labels = {**KEY_LABELS, **(labels or {})}
         self._feature = feature
         self._settings = {}
         self._error = ""
@@ -78,7 +79,7 @@ class Apex6MotionMappingModel(QObject):
 
     @Property("QStringList", constant=True)
     def keyNames(self):
-        return [KEY_LABELS[key] for key in KEYS]
+        return [self._labels[key] for key in KEYS]
 
     @Property("QVariantList", notify=changed)
     def keys(self):

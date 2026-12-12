@@ -1392,6 +1392,8 @@ class ProfileModel(QObject):
     def nativeConfig(self):
         return self._edited if self.apex6 else None
 
+    allowNativeDisable = True
+
     @property
     def mappingFeaturesAvailable(self):
         package = self.nativeConfig

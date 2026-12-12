@@ -417,7 +417,7 @@ class Protocol:
             if self.slot() != slot:
                 raise ProtocolError("active profile changed during save")
 
-    def write_ram(self, ram_id, data, *, expected):
+    def write_ram(self, ram_id, data, *, expected, before_commit=None):
         """Stage and verify a complete lighting/mapping block, without A7.
 
         The caller supplies the fingerprint it edited. A4 chunks use byte
@@ -457,6 +457,8 @@ class Protocol:
                     length, _ = exchange(bytes([1]) + struct.pack("<HB", offset, len(chunk)) + chunk)
                     if length != offset + len(chunk):
                         raise ProtocolError("A4 chunk offset mismatch")
+                if before_commit is not None:
+                    before_commit()
                 if self.slot() != slot:
                     raise ProtocolError("active profile changed before commit")
                 if exchange(bytes([2]) + struct.pack("<HI", len(data), crc)) != (len(data), crc):

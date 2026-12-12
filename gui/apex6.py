@@ -44,15 +44,18 @@ class LightingConfig:
         colours = values.get("colors", [values.get("color", dict(r=255, g=255, b=255))])
         self.colours = [tuple(c[key] for key in ("r", "g", "b")) for c in colours]
 
-    def encode(self):
+    def base(self):
         colours = [dict(zip(("r", "g", "b"), c)) for c in self.colours]
         values = (None if self.mode == 0 else
                   dict(color=colours[0], brightness=self.brightness) if self.mode == 1 else
                   dict(colors=colours, brightness=self.brightness, speed=self.speed)
                   if self.mode in (2, 3) else
                   dict(brightness=self.brightness, speed=self.speed))
+        return {"mode": self.mode, "config": values}
+
+    def encode(self):
         self.blob = gpa6_config.encode_lighting({
-            "base": {"mode": self.mode, "config": values},
+            "base": self.base(),
             "vibration": bool(self.grip_sync)})
 
 

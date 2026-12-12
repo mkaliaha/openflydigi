@@ -59,8 +59,8 @@ def detail(entry):
     parts.append(entry["path"])
     if entry.get("error"):
         parts.append(entry["error"])
-    elif entry.get("snapshot_only"):
-        parts.append("diagnostic snapshots only")
+    elif entry.get("vader5_gpa6"):
+        parts.append("experimental GPA6 configuration")
     elif entry.get("code") == "k6" and entry.get("dialect") == "gpa6":
         parts.append("experimental configuration")
     elif not entry.get("supported"):
@@ -105,7 +105,7 @@ class DevicesModel(QAbstractListModel):
     ErrorRole = Qt.UserRole + 15
     CodeRole = Qt.UserRole + 16
     BatteryStepsRole = Qt.UserRole + 17
-    SnapshotOnlyRole = Qt.UserRole + 18
+    Vader5Gpa6Role = Qt.UserRole + 18
 
     # Which roles each field of a probe entry feeds, so a poll that found one
     # number different can say which number rather than replacing the row. The
@@ -130,7 +130,7 @@ class DevicesModel(QAbstractListModel):
         "mac": (SelectorRole,),
         "mock": (MockRole, DetailRole),
         "supported": (SupportedRole, DetailRole),
-        "snapshot_only": (SnapshotOnlyRole, DetailRole),
+        "vader5_gpa6": (Vader5Gpa6Role, DetailRole),
         "error": (ErrorRole, DetailRole),
         "battery": (BatteryRole,),
         "battery_steps": (BatteryStepsRole,),
@@ -185,7 +185,7 @@ class DevicesModel(QAbstractListModel):
             self.KindRole: b"kind", self.PathRole: b"path",
             self.SelectorRole: b"selector", self.IconRole: b"iconName",
             self.MockRole: b"mock", self.SupportedRole: b"supported",
-            self.SnapshotOnlyRole: b"snapshotOnly",
+            self.Vader5Gpa6Role: b"vader5Gpa6",
             self.BatteryRole: b"battery", self.ChargingRole: b"charging",
             self.BatteryStepsRole: b"batterySteps",
             self.FirmwareRole: b"firmware", self.NicknameRole: b"nickname",
@@ -206,7 +206,7 @@ class DevicesModel(QAbstractListModel):
             self.SelectorRole: registry.key(entry),
             self.IconRole: ICONS.get(entry["kind"], "network-card"),
             self.MockRole: bool(entry.get("mock")),
-            self.SnapshotOnlyRole: bool(entry.get("snapshot_only")),
+            self.Vader5Gpa6Role: bool(entry.get("vader5_gpa6")),
             self.SupportedRole: bool(entry.get("supported") or
                                      (entry.get("code") == "k6" and entry.get("dialect") == "gpa6")),
             self.BatteryRole: (-1 if entry.get("battery") is None
@@ -303,7 +303,7 @@ class DevicesModel(QAbstractListModel):
     def _current_view(self):
         """The picker properties sharing currentChanged, before a bus update."""
         return (self._current, self.currentKind, self.currentLabel, self.currentCode,
-                self.capabilities, self.currentSnapshotOnly)
+                self.capabilities, self.currentVader5Gpa6)
 
     def _same_devices(self, entries):
         """Whether this is the same devices in the same order as now.
@@ -435,7 +435,7 @@ class DevicesModel(QAbstractListModel):
             if self._pad != selector and (decoded[self.UidRole] or explicit or not self._pad):
                 self._pad = selector
                 self.padChanged.emit()
-            if (decoded[self.UidRole] and not decoded[self.SnapshotOnlyRole]
+            if (decoded[self.UidRole] and not decoded[self.Vader5Gpa6Role]
                     and not self._entries[row].get("relay_only")
                     and self._row_for(selector, registry.KIND_PAD) == row):
                 target = selector
@@ -451,13 +451,21 @@ class DevicesModel(QAbstractListModel):
 
     def relay_target(self):
         row = self._row_for(self._pad, registry.KIND_PAD)
-        if row < 0 or self.currentIsDock or self._rows[row][self.SnapshotOnlyRole]:
+        if row < 0 or self.currentIsDock or self._rows[row][self.Vader5Gpa6Role]:
             return "", "", False
         entry = self._entries[row]
         if not ds5_session.full_selector(registry.key(entry)):
             return "", "", False
         can_start = _supports_dualsense(entry) and not entry.get("relay_only")
         return registry.key(entry), entry.get("code"), can_start
+
+    def vader5_target(self):
+        """Only address the selected, uniquely identified GPA6 Vader."""
+        row = self._row_for(self._pad, registry.KIND_PAD)
+        if (row < 0 or row != self._current or not self.currentVader5Gpa6
+                or self._entries[row].get("relay_only") or self._entries[row].get("error")):
+            return None
+        return self._rows[row][self.PathRole], self._rows[row][self.UidRole]
 
     @Property(str, notify=padChanged)
     def pad(self):
@@ -484,9 +492,9 @@ class DevicesModel(QAbstractListModel):
         return self.currentKind == registry.KIND_DOCK
 
     @Property(bool, notify=currentChanged)
-    def currentSnapshotOnly(self):
+    def currentVader5Gpa6(self):
         return (0 <= self._current < len(self._rows)
-                and self._rows[self._current][self.SnapshotOnlyRole])
+                and self._rows[self._current][self.Vader5Gpa6Role])
 
     @Property(str, notify=currentChanged)
     def currentCode(self):
@@ -521,7 +529,7 @@ class DevicesModel(QAbstractListModel):
         `currentCode` follows the pad.
         """
         row = self._row_for(self._pad, registry.KIND_PAD)
-        if row < 0 or self._rows[row][self.SnapshotOnlyRole]:
+        if row < 0 or self._rows[row][self.Vader5Gpa6Role]:
             return {}
         entry = self._entries[row]
         caps = dict(identity.CAPABILITIES.get(entry.get("code"), {}))
@@ -575,7 +583,7 @@ class DevicesModel(QAbstractListModel):
         if self._snapshot_pending:
             return
         row = self._row_for("uid:" + uid, registry.KIND_PAD)
-        if (len(uid) != 32 or row < 0 or not self._rows[row][self.SnapshotOnlyRole]
+        if (len(uid) != 32 or row < 0 or not self._rows[row][self.Vader5Gpa6Role]
                 or self._entries[row].get("relay_only")):
             self._snapshot_message = "Cannot identify the original Vader 5 Pro. Refresh the device list."
         elif not url.toLocalFile():

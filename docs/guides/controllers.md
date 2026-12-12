@@ -1,6 +1,6 @@
 # Controller profiles, settings and accessories
 
-[Apex 5 backup and recovery](#back-up-and-edit-an-apex-5-profile) · [Vader 5 Pro limits](#vader-5-pro) · [Apex 6 and Pro](apex6.md) · [CD2](#cd2-charging-dock)
+[Apex 5 backup and recovery](#back-up-and-edit-an-apex-5-profile) · [Vader 5 Pro](#vader-5-pro) · [Compare GPA6 desktop controls](#apex-6-and-vader-5-pro-in-the-desktop-app) · [Apex 6 and Pro](apex6.md) · [CD2](#cd2-charging-dock)
 
 ## Common workflows
 
@@ -18,27 +18,72 @@ The [Apex 6 guide](apex6.md) covers native desktop editors, profile restoration
 and the local profile library. See [Apex 6 DualSense setup](gaming.md#apex-6-and-apex-6-pro-virtual-dualsense)
 for the experimental USB relay.
 
+## Apex 6 and Vader 5 Pro in the desktop app
+
+This comparison covers [Apex 6 and Apex 6 Pro](apex6.md) and **Vader 5 Pro
+7.2.2.8, DeviceType 130**. For a Vader on 7.1.x.x, see the
+[legacy instructions](#vader-5-pro).
+
+All three share the button and Shift editors, manual macro editor, stick
+and trigger response curves, action zones and gyro controls. They also
+offer the same eight controller settings, six lighting effects, paired
+grip strength and independent left and right trigger vibration.
+Tilt to stick, stick to mouse and zone output suppression require mapping
+protocol 110. The supported Vader firmware reports 110. On Apex, availability
+depends on the firmware.
+
+| Task | Apex 6 and Apex 6 Pro | Vader 5 Pro on GPA6 |
+|---|---|---|
+| Open an editor | Select the pad and choose a sidebar page such as **Buttons**. | Choose **Devices → Configure… → Read active profile**. Pick a section from **Edit** on the **Vader 5 Pro** page. |
+| Change profiles | Choose one of four slots on **Controller**. | Switch on the pad, then **Reload**. The app only edits the active slot. |
+| Apply edits | **Device** writes settings immediately. Lighting has its own Apply button. Mappings and feedback share the profile controls. | Settings, lighting and profile edits wait for one **Apply** or **Apply and save**. **Save** alone queues persistence of the current RAM. |
+| Back up and restore | The local library stores named profiles without global settings. Compatible profiles can be reused in another slot. A restore that changes data creates a recovery entry. | JSON backups include global settings. Restore requires the original controller, firmware and slot. Every write first creates and verifies a recovery file. |
+| Map extra buttons | **Buttons** offers M1–M4, LM and RM. On protocol 110, **Disabled** is available for ordinary gamepad actions. | **Buttons** offers C, Z and M1–M6. **Reset this button** restores default or inherited behavior. Disable is unavailable. |
+| Create a macro | Enter steps or use **Record a macro** to capture input from the selected pad. | Enter steps manually. The app has no recorder for this firmware. |
+| Configure feedback | Trigger scenes, travel and frequency controls, plus a ten-second vibration test. The base model uses rotary grips and the Pro uses linear grips. | Rotary grips and trigger vibration. The editor omits scenes and the live vibration test. |
+| Customize lighting and display | **Vibration light effect** and wired **Screen** uploads on pads with a display. | The editor preserves the light sync flag without offering a switch. The controller has no display. |
+| Use a virtual DualSense | [USB DualSense mode](gaming.md#apex-6-and-apex-6-pro-virtual-dualsense) is available. | The relay is unavailable. **Allow third-party control** only changes a permission on the pad. |
+
+**Apply can persist without Save.** Back up before experimenting. Switching
+slots can save pending edits on Vader. The [firmware replay](../research/vader5.md#guarded-configuration)
+verified recovery on all four slots. Physical Vader testing is still pending.
+See [Apex hardware coverage](../../PROGRESS.md#apex-6-validation) for results by model.
+
 ## Vader 5 Pro
 
 **Check the controller firmware in Devices or with `tools/flydigi-devices list`.**
-OpenFlydigi enables configuration only when the controller reports legacy
-7.1.x.x firmware. The receiver’s own version does not determine support.
-Unknown firmware and device combinations stop at identification.
+The main chip version determines which driver to use. Unknown firmware
+and device combinations stop at identification.
 
-**On 7.2.2.8 (GPA6), DeviceType 130**, choose **Devices → Save diagnostics…**
-or use the selector printed by `list` with a new filename.
+**On 7.2.2.8 (GPA6), DeviceType 130**, support is experimental. We tested
+the [firmware in emulation](../research/vader5.md) without a physical Vader.
+Use a spare profile. Finish any pending changes before switching profiles
+on the pad, since switching can save them. OpenFlydigi never switches
+profiles in this editor.
 
-```sh
-tools/flydigi-devices vader5-snapshot vader-active.json --device "$selector"
-```
+1. Choose **Devices → Configure…** on the Vader. Use **Back up from pad…**
+   with a new filename. This captures the active profile, including macros,
+   lighting and motor data, plus controller-wide settings. It includes unsaved
+   changes and the full controller ID. Keep the file private.
+2. Choose **Read active profile**. Check the slot and use **Edit** to choose
+   settings, buttons, macros, sticks, triggers, gyro, vibration or lighting.
+   C, Z and M1–M6 can trigger actions. They cannot be gamepad outputs.
+   Removing a button's final action restores its default or inherited behavior.
+3. **Apply** writes and verifies RAM. **Apply and save** also queues a save
+   of the whole active profile and global settings. Use **Save** for changes
+   already applied. **Apply can persist without Save.** Each write first
+   creates a verified [recovery backup](../reference/vader5-cli.md#preview-apply-save-and-recover).
+4. Confirm actual playback, then reconnect and reload. A matching read alone
+   cannot show that the firmware activated a mapping. To undo, reload and
+   select **Restore…** on the same controller, firmware and original slot.
+   Review the source and confirm. Restore also replaces global settings.
+   Use **Save** to request persistence and verify again after reconnect.
 
-The JSON contains the controller ID, global settings, active lighting,
-mapping with macros and motor data. Keep it private. This read leaves the
-slot unchanged. The file may contain unsaved edits and **cannot be restored**.
-Slot switching, configuration writes and the Apex 6 editor remain disabled.
-The [firmware replay](../research/vader5.md) used simulated hardware.
-[Issue #13](https://github.com/mkaliaha/openflydigi/issues/13) tracks the
-remaining work.
+The [Vader GPA6 CLI](../reference/vader5-cli.md) uses the same backup files
+and numbers slots 1–4. **Devices → Save diagnostics…** remains available
+even for some unsupported data. Its diagnostic snapshot cannot be restored.
+[Issue #13](https://github.com/mkaliaha/openflydigi/issues/13) tracks
+receiver, wired USB, physical playback and reconnect testing.
 
 **On 7.1.x.x**, select the receiver in **Devices**. A profile read can
 change the active slot. Lighting follows the open profile in the desktop
@@ -81,7 +126,7 @@ Physical verification is still pending. Use a spare profile for this check.
    and an unrelated binding. Keep the original backup for recovery.
 
 The Vader 5 Pro has trigger motors instead of force triggers and has no display.
-OpenFlydigi does not offer a trigger-motor editor or DualSense relay for this model.
+Only the GPA6 editor offers trigger vibration settings. Neither driver offers a DualSense relay.
 [@zetlaska’s receiver measurements](https://github.com/mkaliaha/openflydigi/pull/3)
 used controller firmware 7.1.4.4 and receiver firmware 0.4.6.7. A single-profile
 restore previously stalled during macro transfer and needs a separate hardware retest.
@@ -161,11 +206,15 @@ tools/flydigi-mapping gyro 0 right --key m1 --sensitivity 60 --save
 `--save` commits the change to flash. Without it, the change is working memory
 and is lost when the pad sleeps, changes profile, or powers off.
 
-For Vader 5 Pro, [check the backup limits](#vader-5-pro) before using the CLI.
-`tools/flydigi-mapping apply SLOT` switches profiles on both models. It skips
-stored force-trigger engagement on Vader 5 Pro.
+For a Vader 5 Pro on 7.1.x.x, [check the backup limits](#vader-5-pro)
+before using this CLI. `tools/flydigi-mapping apply SLOT` switches profiles
+on both legacy models. It skips stored force-trigger engagement on Vader 5 Pro.
 
 ## Factory reset
+
+These reset commands apply to Apex 5 and legacy Vader 5 Pro 7.1.x.x.
+On GPA6 controllers use a [profile backup](#apex-6-and-vader-5-pro-in-the-desktop-app)
+for recovery.
 
 Restoring a backup writes your saved configuration. A factory reset replaces
 it with defaults. Both reset commands ask for confirmation unless explicitly

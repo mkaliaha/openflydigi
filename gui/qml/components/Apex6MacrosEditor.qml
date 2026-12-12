@@ -12,7 +12,7 @@ import Apex5
 
 ColumnLayout {
     id: root
-    readonly property Apex6MacrosModel editor: App.profile.nativeMacros
+    property Apex6MacrosModel editor: App.profile.nativeMacros
     property int newId: editor.nextId
     spacing: Kirigami.Units.largeSpacing
 

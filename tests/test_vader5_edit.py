@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+
+"""Vader 5 Pro GPA6 edit files and command-line recovery on an isolated bus."""
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+import json
+import os
+from pathlib import Path
+import runpy
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from flydigi import gpa6_config, mock, registry, vader5_edit
+from flydigi import vader5_backup as backup
+from flydigi.mock.apex6 import FakeVader5
+
+
+def binding(source, target, layer=0):
+    return {"layer": layer, "source": source, "activators": [{"type": "simple", "target": target}]}
+
+
+def macro(key):
+    return {"macro_id": 1, "name": "Tap " + key, "macro_type": "press_once",
+            "steps": [{"key": key, "event": 1, "delay": 0}, {"key": key, "event": 0, "delay": 17}]}
+
+
+class EditTests(unittest.TestCase):
+    def setUp(self):
+        self.pad = FakeVader5()
+        self.current = backup.read_config(self.pad, expected_uid=self.pad.uid)
+        self.original = self.current.blocks()
+        self.pad.history.clear()
+
+    def tearDown(self):
+        self.assertEqual(self.original, self.current.blocks())
+        self.assertFalse(self.pad.history)
+
+    def test_scoped_macro_edits_and_shift_preserve_unrelated_names_and_bindings(self):
+        target = {"type": "macro", "macro_id": 1}
+        first = vader5_edit.edited(self.current, {
+            "add_layer": 3, "macros": [macro("x"), {**macro("b"), "layer": 3}],
+            "bindings": [binding("c", target), binding("z", target, 3),
+                         binding("m6", {"type": "layer_hold", "layer_id": 3})],
+        })
+        self.assertEqual(first.mapping.layer_ids(), [0, 1, 2, 3])
+        self.assertEqual(first.mapping.macro(1)["steps"], macro("x")["steps"])
+        self.assertEqual(first.mapping.activators("c")[0]["target"], target)
+        second = vader5_edit.edited(first, {"macros": [{"macro_id": 1, "delete": True}]})
+        self.assertIsNone(second.mapping.activators("c"))
+        self.assertEqual(second.mapping.macro(1, layer=3)["name"], "Tap b")
+        self.assertEqual(second.mapping.activators("z", layer=3)[0]["target"], target)
+        self.assertEqual(second.mapping.activators("m6"), first.mapping.activators("m6"))
+        for ram in (1, 4, 6):
+            self.assertEqual(second.blocks()[ram], self.original[ram])
+
+    def test_only_real_mapping_changes_upgrade_xmul(self):
+        self.current.lighting = gpa6_config.encode_lighting({"base": {"mode": 0}, "vibration": True})
+        self.original = self.current.blocks()
+        candidate = vader5_edit.edited(self.current, {
+            "bindings": [{"source": "m2", "activators": None}],
+            "settings": {"sleep_time": 14, "local_mapping": True},
+            "lighting": {"mode": 5, "config": {"brightness": 30, "speed": 42}},
+            "vibration": {"left": {"enabled": False}, "grips": {"enabled": True}},
+        })
+        self.assertEqual(candidate.blocks()[5], self.original[5])
+        self.assertTrue(candidate.settings()["local_mapping"])
+        self.assertEqual(candidate.settings()["sleep_time"], 14)
+        self.assertTrue(gpa6_config.lighting_config(candidate.lighting)["vibration"])
+        self.assertFalse(candidate.vibration("left")["enabled"])
+        self.assertEqual(candidate.blocks()[6][12:], self.original[6][12:])
+
+    def test_motion_switch_and_native_output_override(self):
+        tilt = vader5_edit.edited(self.current, {
+            "tilt_stick": {"axis_x": "acc_z", "activation_slots": [{"activation": "toggle", "button": "z"}]},
+            "stick_mouse": {"source": "left_stick"},
+            "zones": [{"control": "stick", "side": "left", "suspend_native_output": True}],
+        })
+        features = tilt.mapping.mapping_features()
+        self.assertEqual(features["tilt_stick"]["axis_x"], "acc_z")
+        self.assertEqual(features["stick_mouse"]["source"], "left_stick")
+        self.assertEqual(features["zone_suspend"], {0: {"stick_left": True}})
+        with self.assertRaises(ValueError):
+            vader5_edit.edited(tilt, {"gyro": {"target": "mouse"}})
+        gyro = vader5_edit.edited(tilt, {
+            "tilt_stick": None, "stick_mouse": None, "gyro": {"target": "mouse"},
+            "zones": [{"control": "stick", "side": "left", "suspend_native_output": None}],
+        })
+        self.assertEqual(gyro.mapping.mapping_features(), {})
+        self.assertEqual(gyro.mapping.motion()["target"], 3)
+
+    def test_curves_zones_and_gyro(self):
+        candidate = vader5_edit.edited(self.current, {
+            "timing": {"long_ms": 700},
+            "gyro": {"target": "right stick", "keys": "z", "enable_type": "hold", "invert_y": True,
+                     "curve": {"points": [[89, 192]]}},
+            "curves": [{"control": "stick", "side": "right", "start": [8, 0]}],
+            "zones": [{"control": "trigger", "side": "left", "zones": [{"start": 80, "stop": 255, "target": "a"}]},
+                      {"control": "stick", "side": "right", "angle_mode": "8way",
+                       "zones": [{"dir": "up_right", "start": 170, "stop": 255, "target": "x"}]}],
+        })
+        profile = candidate.mapping
+        header = gpa6_config.mapping_header(profile.blob)
+        self.assertEqual((header["version"], header["long_press_ms"]), ("1.10", 700))
+        self.assertEqual(profile.motion()["keys"], ("z", None))
+        self.assertTrue(profile.motion()["invert_y"])
+        self.assertEqual(profile.motion_curve()["points"], [(89, 192)])
+        self.assertEqual(profile.response_curve("stick", "right")["start"], (8, 0))
+        self.assertEqual(profile.trigger_zones("left")[0]["target"]["id"], "a")
+        self.assertEqual(profile.stick_zones("right")["angle_mode"], "8way")
+
+    def test_invalid_or_unloadable_edits_fail_as_a_whole(self):
+        for changes in (
+            {}, [], {"slot": 3}, {"settings": {"sleep_time": True}}, {"settings": {"display_name": "Test"}},
+            {"bindings": [binding("c", "none")]}, {"bindings": [binding("c", "m1")]},
+            {"bindings": [{"source": "c", "activators": []}]},
+            {"bindings": [binding("m1", {"type": "btn_keyboard", "key_id": 255})]},
+            {"bindings": [binding("m6", "b"), binding("m6", "x")]},
+            {"bindings": [binding("z", {"type": "turbo_gamepad", "button_id": "c", "turbo_interval_10ms": 5})]},
+            {"macros": [macro("m2")]}, {"macros": [{**macro("b"), "delete": True}]},
+            {"zones": [{"control": "trigger", "side": "left", "zones": [{"start": 2, "stop": 2, "target": "x"}]}]},
+            {"lighting": {"mode": 0, "vibration": True}}, {"lighting": {"mode": 1, "config": {}}},
+            {"vibration": {"right": {"scene": "custom"}}}, {"vibration": {"left": {"level": None}}},
+            {"settings": {"sleep_time": 8}, "macros": [macro("x")], "timing": {"long_ms": 0}},
+        ):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                vader5_edit.edited(self.current, changes)
+
+
+class CliTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        bus = self.root / "bus.json"
+        bus.write_text(json.dumps({"hide_real": True, "devices": [
+            {"code": "k5"}, {"code": "f5"}, {"code": "k6"}, {"code": "f5", "dialect": "gpa6"},
+            {"code": "f5", "dialect": "gpa6", "firmware": "7.2.2.9"}]}))
+        env = patch.dict(os.environ, {"FLYDIGI_MOCK_BUS": str(bus), "XDG_DATA_HOME": directory.name})
+        env.start()
+        self.addCleanup(env.stop)
+        mock.reset()
+        self.addCleanup(mock.reset)
+        self.pad = registry.open_pad("mock:pad3")
+        self.addCleanup(self.pad.close)
+        self.selector = ["--device", "uid:" + self.pad.uid]
+        self.file = self.root / "edits.json"
+        self.file.write_text(json.dumps({"bindings": [binding("m6", "x")], "settings": {"sleep_time": 31}}))
+        self.recovery = self.root / "recovery.json"
+
+    def cli(self, *args, error=False):
+        tool = str(ROOT / "tools/flydigi-vader5")
+        out, err = StringIO(), StringIO()
+        with patch.object(sys, "argv", [tool, *map(str, args)]), patch.object(sys, "path", sys.path.copy()), \
+                redirect_stdout(out), redirect_stderr(err):
+            try:
+                runpy.run_path(tool, run_name="__main__")
+            except SystemExit as exc:
+                self.assertTrue(error and exc.code != 0, err.getvalue())
+                return err.getvalue()
+        self.assertFalse(error, args)
+        return out.getvalue()
+
+    def test_mixed_bus_selection_slot_confirmation_and_json_guards(self):
+        write = ["apply", self.file, "--slot", "1", "--yes"]
+        for selector in (" ", "uid:0000", "mock:pad0", "mock:pad1", "mock:pad2", "mock:pad4"):
+            with self.subTest(selector=selector):
+                self.cli("--device", selector, *write, error=True)
+        for args in (write, [*self.selector, *write[:-1]], [*self.selector, "save", "--yes"],
+                     [*self.selector, "apply", self.file, "--slot", "2", "--yes"]):
+            self.cli(*args, error=True)
+        self.file.write_text('{"settings":{"sleep_time":8,"sleep_time":3}}')
+        self.assertIn("duplicate", self.cli(*self.selector, *write, error=True))
+        self.file.write_text(" " * 65537)
+        self.assertIn("too large", self.cli(*self.selector, *write, error=True))
+        self.assertFalse(any(cmd in (0xa0, 0xa2, 0xa4, 0xa7, 0x53) for cmd, _ in self.pad.history))
+
+    def test_preview_backup_apply_save_and_restore(self):
+        original = self.root / "base.json"
+        self.cli(*self.selector, "backup", original)
+        self.cli(*self.selector, "backup", original, error=True)
+        preview = json.loads(self.cli(*self.selector, "show", "--preview", self.file))
+        self.assertEqual(preview["mapping"]["layers"][0]["overrides"], {"m6": "x"})
+        self.assertTrue(preview["preview"])
+        self.assertNotEqual(json.loads(self.cli(*self.selector, "show"))["settings"]["sleep_time"], 31)
+        guard = ["--slot", "1", "--yes"]
+        self.cli(*self.selector, "apply", self.file, *guard, "--recovery", original, error=True)
+        self.cli(*self.selector, "apply", self.file, *guard, "--recovery", self.recovery)
+        self.assertEqual(backup.load_config(original).blocks(), backup.load_config(self.recovery).blocks())
+        self.assertEqual(self.pad.ram(1)[5], 31)
+        self.assertNotIn(0xa7, [cmd for cmd, _ in self.pad.history])
+        self.cli(*self.selector, "apply", self.file, *guard)
+        self.assertFalse((self.root / "openflydigi").exists())
+        self.cli(*self.selector, "save", *guard)
+        files = list((self.root / "openflydigi/vader5/recovery").glob("*.json"))
+        self.assertEqual(len(files), 1)
+        self.assertEqual(backup.load_config(files[0]).settings()["sleep_time"], 31)
+        self.assertIn(0xa7, [cmd for cmd, _ in self.pad.history])
+        self.pad.history.clear()
+        self.cli(*self.selector, "restore", original, *guard, "--save")
+        self.assertIn(0xa7, [cmd for cmd, _ in self.pad.history])
+        self.assertEqual(backup.load_config(original).blocks(), {ram: self.pad.ram(ram) for ram in (1, 4, 5, 6)})
+
+
+if __name__ == "__main__":
+    unittest.main()

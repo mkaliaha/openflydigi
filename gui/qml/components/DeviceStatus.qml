@@ -66,7 +66,7 @@ ColumnLayout {
                 implicitWidth: Kirigami.Units.iconSizes.medium
                 implicitHeight: Kirigami.Units.iconSizes.medium
                 opacity: (root.showingDock ? App.dock.present
-                                           : App.padReady) ? 1 : 0.5
+                                           : App.padReady || App.vader5.available) ? 1 : 0.5
             }
 
             ColumnLayout {
@@ -98,6 +98,8 @@ ColumnLayout {
                         if (root.showingDock)
                             return App.dock.present ? App.dock.dockedState
                                                     : "reading the dock…";
+                        if (App.vader5.available)
+                            return App.vader5.loaded ? "GPA6 · Profile " + App.vader5.slot : "GPA6 · Experimental";
                         if (!App.padReady)
                             return App.devices.currentIndex < 0 ? "press a button to wake it"
                                                                 : "waiting for the controller…";
@@ -169,6 +171,7 @@ ColumnLayout {
         objectName: "reloadButton"
         enabled: root.showingDock || !discard.busy
         Layout.fillWidth: true
+        visible: !App.devices.currentVader5Gpa6
         icon.name: "view-refresh"
         text: root.showingDock ? "Reload from dock" : "Reload from pad"
         onClicked: {

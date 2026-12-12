@@ -54,7 +54,7 @@ with open(_BUS, "w") as _fh:
 os.environ["FLYDIGI_MOCK_BUS"] = _BUS
 
 try:
-    from PySide6.QtCore import QObject, QThread, QUrl
+    from PySide6.QtCore import QMetaObject, QObject, QThread, QUrl
     from PySide6.QtWidgets import QApplication, QSystemTrayIcon
     from PySide6.QtQuickControls2 import QQuickStyle
 except ImportError:
@@ -81,10 +81,10 @@ STARTED = []
 # and the drawer offers the ones belonging to whichever device is selected.
 ALL_SECTIONS = ["Devices", "Controller", "Device", "Buttons", "Macros",
                 "Sticks", "Gyro", "Vibration", "Triggers", "Lighting",
-                "Screen", "Games", "xHaptics", "DualSense", "Dock", "Setup"]
+                "Screen", "Games", "xHaptics", "DualSense", "Dock", "Vader 5 Pro", "Setup"]
 
 # What the sidebar offers with a pad selected, which is how the window starts.
-SECTIONS = [name for name in ALL_SECTIONS if name not in ("Dock", "xHaptics")]
+SECTIONS = [name for name in ALL_SECTIONS if name not in ("Dock", "xHaptics", "Vader 5 Pro")]
 
 # And with a dock selected. Three, because a pad's pages have nothing to say
 # about a dock -- offering Buttons and Macros there would be offering to edit
@@ -940,13 +940,34 @@ def test_apex6_pages_and_switching_back_to_apex5(qt_app):
         window.openSection(ALL_SECTIONS.index("Buttons"))
         app.devices.select(3)
         pump(qt_app)
-        check("GPA6 Vader selection leaves editors for the Devices page",
+        check("GPA6 Vader selection leaves the shared profile pages",
               window.property("openPageTitle") == "Devices"
-              and window.property("drawerSections").toVariant() == ["Devices", "Setup"])
+              and window.property("drawerSections").toVariant() == ["Devices", "Vader 5 Pro", "Setup"])
         cards = window.findChild(QObject, "deviceCards")
-        offers = [card.property("uid") for card in cards.childItems()
+        rows = cards.childItems()
+        offers = [card.property("uid") for card in rows
                   if (button := card.findChild(QObject, "exportVaderSnapshot")) and button.isVisible()]
         check("only the GPA6 Vader offers a diagnostic export", offers == [mock.instance("mock:pad3").uid])
+        configure = next(button for card in rows
+                         if (button := card.findChild(QObject, "configureVader5")) and button.isVisible())
+        QMetaObject.invokeMethod(configure, "click")
+        pump(qt_app, rounds=10)
+        check("Configure opens a dedicated Vader page", window.property("openPageTitle") == "Vader 5 Pro")
+        QMetaObject.invokeMethod(window.findChild(QObject, "vaderRead"), "click")
+        pump(qt_app, rounds=10)
+        check("the Vader page loads the active slot", app.vader5.slot == 1, app.vader5.message)
+        QMetaObject.invokeMethod(window.findChild(QObject, "vaderLocalMapping"), "click")
+        check("changing a Vader setting stages an edit", app.vader5.dirty and app.vader5.settings["local_mapping"])
+        section = window.findChild(QObject, "vaderSection")
+        for index in range(1, 8):
+            section.setProperty("currentIndex", index)
+            pump(qt_app, rounds=3)
+            if index == 2:
+                QMetaObject.invokeMethod(window.findChild(QObject, "nativeMacroCreate"), "click")
+                check("the Vader macro editor has its own draft", app.vader5.macros.macroId == 0
+                      and not app.profile.loaded)
+        check("opening native editors and staging changes is read-only",
+              all(command in (1, 4, 7, 0xa1, 0xa3) for command, _ in mock.instance("mock:pad3").history))
         app.devices.select(1)
         pump(qt_app)
         check("returning to Apex 5 restores the editor",

@@ -1,18 +1,24 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: MIT
 
-"""Read-only GPA6 diagnostics for the Vader 5 Pro 7.2.2.8 firmware image.
+"""GPA6 identification, diagnostics and mapping checks for the Vader 5 Pro 7.2.2.8 firmware image.
 
 This is separate from the legacy 7.1 driver and from the Apex 6 editors.
 Command 7 advertises mapping protocol 110 even with factory XMUL 1.8 in RAM.
 """
-from . import device, gpa6, gpa6_actions, gpa6_config, gpa6_haptics, gpa6_profile, identity
+from . import device, gpa6, gpa6_config, gpa6_haptics, gpa6_profile, identity
+
+
+VERSIONS = (22, 110, 10)
+DEVICE_TYPE = 130
+MAIN_FIRMWARE = 0x7228
+FEATURES = 0x27
 
 
 def matches(found):
     info = found["info"]
-    return (found["native"] and info["device_type"] == 130
-            and info["firmware"][0] == 0x7228 and info["features_raw"] == 0x27)
+    return (found["native"] and info["device_type"] == DEVICE_TYPE
+            and info["firmware"][0] == MAIN_FIRMWARE and info["features_raw"] == FEATURES)
 
 
 class _ReadOnly:
@@ -37,6 +43,11 @@ class _ReadOnly:
         return self._send(report, wait=wait, until=until)
 
 
+def valid_uid(uid):
+    return (isinstance(uid, str) and len(uid) == 32 and uid.endswith("000000")
+            and all(c in "0123456789abcdef" for c in uid) and int(uid, 16) != 0)
+
+
 def reader(ctrl, found):
     """Check command 1 before asking for the native UUID and format versions."""
     if not matches(found):
@@ -45,55 +56,17 @@ def reader(ctrl, found):
     uid = protocol.uid()
     # Keep the entire wire UUID for selection, including the three padding
     # bytes. A legacy selector for the same physical controller is shorter.
-    if len(uid) != 32 or not uid.endswith("000000") or not int(uid, 16):
+    if not valid_uid(uid):
         raise identity.WrongDevice("unexpected Vader 5 Pro GPA6 UUID")
     versions = protocol.versions()
-    if versions != (22, 110, 10):
+    if versions != VERSIONS:
         raise gpa6.ProtocolError(f"unsupported Vader 5 Pro GPA6 formats {versions}")
     return protocol, uid, versions
 
 
 def inspect_mapping(data):
-    """Flag known loader failures even if the A3 bytes and CRC are valid.
-
-    These warnings apply only to the 7.2.2.8 onboard XMUL 1.10 loader.
-    Raw inputs during third-party takeover are independent of this mapping.
-    """
-    result = gpa6_profile.describe(data)
-    if result["version"] != "1.10":
-        return result
-    config = gpa6_profile.MappingConfig(data)
-    warnings = []
-    extra = {name for name, number in gpa6_actions.BUTTONS.items() if number >= 14}
-
-    def check(location, target):
-        if target["type"] in ("btn_gamepad", "turbo_gamepad"):
-            output = target.get("id", target.get("button_id"))
-            if output == "none" or output in extra:
-                warnings.append(f"{location} uses unsupported onboard output {output}")
-
-    for layer in result["layers"]:
-        number = layer["id"]
-        for source in layer["overrides"]:
-            actions = config.activators(source, layer=number)
-            if not actions:
-                warnings.append(f"Layer {number} {source} has an empty override")
-            for action in actions:
-                check(f"Layer {number} {source}", action["target"])
-        if isinstance(layer["macros"], list):
-            for macro in layer["macros"]:
-                for step in macro["steps"]:
-                    target = step.get("target", {"type": "btn_gamepad", "id": step.get("key")})
-                    check(f"Layer {number} macro {macro['macro_id']}", target)
-        for side, zones in layer["trigger_zones"].items():
-            for zone in zones:
-                check(f"Layer {number} {side} trigger", zone["target"])
-        for side, stick in layer["stick_zones"].items():
-            for zone in stick["zones"] if stick else ():
-                check(f"Layer {number} {side} stick", zone["target"])
-    if warnings:
-        result["activation_warnings"] = list(dict.fromkeys(warnings))
-    return result
+    """The Vader 1.10 loader rejects even a single disabled gamepad target."""
+    return gpa6_profile.describe(data, allow_disable=False)
 
 
 def _decode(ram_id, data, versions):

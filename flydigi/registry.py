@@ -145,7 +145,7 @@ def probe_pad(ctrl, entry, deep=False):
         if vader5.matches(found):
             try:
                 _, uid, versions = vader5.reader(ctrl, found)
-                entry.update(uid=uid, format_versions=versions, snapshot_only=True)
+                entry.update(uid=uid, format_versions=versions, vader5_gpa6=True)
             except (identity.WrongDevice, gpa6.ProtocolError) as exc:
                 entry["error"] = str(exc)
             return entry
@@ -296,8 +296,8 @@ def describe(entry):
     parts = [entry["path"], label(entry)]
     if entry.get("mock"):
         parts.append("MOCK")
-    if entry.get("snapshot_only"):
-        parts.append("GPA6 active RAM snapshot only")
+    if entry.get("vader5_gpa6"):
+        parts.append("experimental Vader GPA6 configuration")
     if entry.get("experimental"):
         parts.append("experimental grip haptics and configuration"
                      if entry.get("features", {}).get("haptic_grip")
