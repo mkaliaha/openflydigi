@@ -23,19 +23,39 @@ for the experimental USB relay.
 Select the receiver in **Devices**. A profile read can change the active slot.
 Use the desktop app for both backup and restore to include the v3.2 macro
 store. Its [packed backup](../protocol/profiles.md#reading-editing-and-backups)
-contains the 840-byte profile and 1,620 bytes of macro data.
+contains the 840-byte profile and, on firmware 7.1.5.4, a 1,660-byte
+macro transfer. The app also accepts older 2,460-byte packed backups.
 
 **Applying a raw CLI backup in the desktop app can clear the slot’s macros.**
 The CLI saves only the 840-byte profile. CLI restore leaves the existing
 macro store in place. The desktop app accepts that same file and prepares
 an empty macro store for Apply. [Check receiver support](../../PROGRESS.md#vader-5-boundaries)
-before making changes. Writes remain unverified.
+before making changes.
+
+**Use Apply and save for macro playback.** On [emulated firmware 7.1.5.4](../protocol/profiles.md#vader-5-pro-firmware-replay),
+Apply alone stages the bytes in memory. Keep the edited profile active
+until the save finishes. **Back up before re-recording a button on the
+controller.** In an offline test, replacing the first of three recordings
+on the controller made the third one unavailable. Replacing it in the
+editor preserved both other recordings.
+
+Physical verification is still pending. Use a spare profile for this check.
+
+1. Note the controller and receiver firmware, connection and active slot.
+   Save a desktop backup before changing anything.
+2. Use [Turbo button shortcuts](#turbo-button-shortcuts-on-apex-5-and-vader-5-pro)
+   to record a short sequence on an unused paddle. Reload the slot and
+   check the trigger in **Buttons** and the steps in **Macros**.
+3. Build a different sequence on another free button. Use **Apply and save**,
+   check both sequences in a gamepad tester and reload from the controller.
+4. Switch away and back, then reconnect. Check both sequences, their timing
+   and an unrelated binding. Keep the original backup for recovery.
 
 The Vader 5 Pro has trigger motors instead of force triggers and has no display.
 OpenFlydigi does not offer a trigger-motor editor or DualSense relay for this model.
 [@zetlaska’s receiver measurements](https://github.com/mkaliaha/openflydigi/pull/3)
-used controller firmware 7.1.4.4 and receiver firmware 0.4.6.7. A single-profile restore previously stalled during macro
-transfer and still needs a hardware retest.
+used controller firmware 7.1.4.4 and receiver firmware 0.4.6.7. A single-profile
+restore previously stalled during macro transfer and needs a separate hardware retest.
 
 ## Turbo button shortcuts on Apex 5 and Vader 5 Pro
 

@@ -51,7 +51,7 @@ def replies(ctrl, buf, wait, until=None):
     return [r[1:] for r in ctrl.send(buf, wait=wait, until=until) if len(r) > 7]
 
 
-def answers(cmd_id):
+def answers(cmd_id, index=None):
     """`send`'s `until` for a command the pad answers in one packet.
 
     The command byte is at `reply[3]` with the report id still on, which is the
@@ -63,11 +63,22 @@ def answers(cmd_id):
     """
     def check(replies):
         reply = replies[-1]
-        return len(reply) > 7 and reply[3] == cmd_id
+        return (len(reply) > 7 and reply[3] == cmd_id
+                and (index is None or reply[6] == index))
     return check
 
 
-def _whole_blob(cmd_id):
+def _blob_header(body, cmd_id, pkg_size, valid_slots):
+    """Return a complete packet's header, with the report ID already stripped."""
+    if len(body) < 6 + pkg_size or body[2] != cmd_id:
+        return None
+    total, index, slot = body[3:6]
+    if index >= total or (valid_slots is not None and slot not in valid_slots):
+        return None
+    return total, index, slot
+
+
+def _whole_blob(cmd_id, pkg_size, valid_slots):
     """`send`'s `until` for a packetised read: stop once the run is complete.
 
     How many packets to expect is not known in advance -- the pad states it in
@@ -75,32 +86,33 @@ def _whole_blob(cmd_id):
     than waiting for a number fixed up front. Stateful, so a caller that retries
     must build a fresh one per attempt.
     """
-    seen = set()
-    total = None
+    seen = {}
 
     def check(replies):
-        nonlocal total
-        reply = replies[-1]
-        if len(reply) > 7 and reply[3] == cmd_id:
-            total, index = reply[4], reply[5]
-            seen.add(index)
-        return total is not None and len(seen) >= total
+        header = _blob_header(replies[-1][1:], cmd_id, pkg_size, valid_slots)
+        if header is None:
+            return False
+        total, index, slot = header
+        indices = seen.setdefault((total, slot), set())
+        indices.add(index)
+        return len(indices) == total
     return check
 
 
-def acked(ctrl, cmd_id, payload, wait):
+def acked(ctrl, cmd_id, payload, wait, index=None):
     """Send one packet and stop as soon as its own answer arrives.
 
     The early exit is what a write costs or saves. `write_blob` acks every
     packet one for one, so without it a config write pays the full `wait` per
     packet -- a mapping profile is 42 of them.
     """
-    return any(body[2] == cmd_id
+    return any(body[2] == cmd_id and (index is None or body[5] == index)
                for body in replies(ctrl, build(cmd_id, payload), wait,
-                                   answers(cmd_id)))
+                                   answers(cmd_id, index)))
 
 
-def read_blob(ctrl, cmd_id, cfg_id, what, pkg_size=PKG_SIZE, wait=1.5, retries=3):
+def read_blob(ctrl, cmd_id, cfg_id, what, pkg_size=PKG_SIZE, wait=1.5, retries=3,
+              *, valid_slots=None):
     """Read one stored config as a flat byte string.
 
     The pad streams the packets back to back, each carrying (total, index,
@@ -113,22 +125,22 @@ def read_blob(ctrl, cmd_id, cfg_id, what, pkg_size=PKG_SIZE, wait=1.5, retries=3
     # process re-reads into the same half-full `chunks` problem it is retrying.
     with ctrl.claim():
         for _ in range(retries):
-            chunks = {}
-            total = None
+            runs = {}
             # Fresh per attempt: the predicate counts the packets it has seen,
             # and a retry starts that count again.
             for body in replies(ctrl, build(cmd_id, bytes([cfg_id, pkg_size])),
-                                wait, _whole_blob(cmd_id)):
-                if body[2] != cmd_id:
+                                wait, _whole_blob(cmd_id, pkg_size, valid_slots)):
+                header = _blob_header(body, cmd_id, pkg_size, valid_slots)
+                if header is None:
                     continue
-                total, index = body[3], body[4]
+                total, index, slot = header
+                # Never splice together packets from two slots or sizes.
+                chunks = runs.setdefault((total, slot), {})
                 chunks[index] = bytes(body[6 : 6 + pkg_size])
-            if total and len(chunks) == total:
-                blob = bytearray(total * pkg_size)
-                for index, chunk in chunks.items():
-                    blob[index * pkg_size : (index + 1) * pkg_size] = chunk
-                return blob
-            if total:
+                if len(chunks) == total:
+                    return bytearray().join(chunks[i] for i in range(total))
+            if runs:
+                (total, _slot), chunks = max(runs.items(), key=lambda run: len(run[1]))
                 missing = sorted(set(range(total)) - set(chunks))
                 last_error = f"got {len(chunks)}/{total} packets, missing {missing}"
             else:
@@ -141,7 +153,7 @@ def split(blob, pkg_size=PKG_SIZE):
 
 
 def write_blob(ctrl, start_cmd, pack_cmd, cfg_id, blob, old=None,
-               pkg_size=PKG_SIZE, wait=0.5):
+               pkg_size=PKG_SIZE, wait=0.5, *, check_index=False):
     """Write a config, sending only the packets that differ from `old`.
 
     Flydigi transfers contiguous runs of changed packets rather than the whole
@@ -177,7 +189,8 @@ def write_blob(ctrl, start_cmd, pack_cmd, cfg_id, blob, old=None,
             if not acked(ctrl, start_cmd, header, wait):
                 raise ProtocolError(f"pad rejected the write header at packet {start}")
             for offset, packet in enumerate(packets):
-                if not acked(ctrl, pack_cmd, bytes([offset]) + packet, wait):
+                if not acked(ctrl, pack_cmd, bytes([offset]) + packet, wait,
+                             offset if check_index else None):
                     raise ProtocolError(f"pad rejected packet {start + offset}")
                 sent += 1
     return sent

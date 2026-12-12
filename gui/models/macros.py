@@ -304,7 +304,7 @@ class MacroModel(QAbstractListModel):
         self._shown = []
         # And which limits it is showing them under. Starts at v3.1's, which is
         # what `_limits` answers with no profile open.
-        self._limits_shown = mapping.MACRO_LIMITS_V31
+        self._limits_shown = (mapping.MACRO_LIMITS_V31, mapping.MACRO_LIMITS_V31.steps)
 
     def modelChanged(self):
         """The pad on screen is a different model.
@@ -412,7 +412,7 @@ class MacroModel(QAbstractListModel):
 
     def _refresh_limits(self):
         """Notify if the open profile's macro limits have moved. See `refresh`."""
-        limits = self._limits()
+        limits = (self._limits(), self.stepsPerMacro)
         if limits != self._limits_shown:
             self._limits_shown = limits
             self.limitsChanged.emit()
@@ -437,23 +437,16 @@ class MacroModel(QAbstractListModel):
     def stepBudget(self):
         return self._limits().steps
 
+    @Property(int, notify=limitsChanged)
+    def stepsPerMacro(self):
+        config = self._profile.config
+        if config is not None and config.macro_store is not None and config.macro_store.firmware_layout:
+            return mapping.MACRO_RECORD_STEPS
+        return self.stepBudget
+
     @Property(bool, notify=limitsChanged)
     def experimental(self):
-        """Whether this profile's macros go somewhere nothing has tested.
-
-        True on protocol 3.2, where the macros are not in the profile blob but
-        in their own store behind commands 172/173/174. That path is a
-        transcription of a decompiled parser and **has never been near the pad
-        it is for** -- no Vader 5 exists to test it on here, and the rest of the
-        f5 support is in the same position but has the excuse of sharing a code
-        path with hardware that has been measured. This one does not: the whole
-        store is new bytes down a new command, and every other macro measurement
-        in this project was made against the v3.1 page.
-
-        So the page says so, rather than presenting ten slots with the same
-        confidence as five. Not disabled -- a Vader 5 owner has nothing else,
-        and an editor that refuses to try is worth less than one that warns.
-        """
+        """The separate v3.2 store still needs physical playback tests."""
         config = self._profile.config
         return config is not None and not config.macros_in_blob
 
@@ -479,13 +472,7 @@ class MacroModel(QAbstractListModel):
 
     @Property(int, notify=limitsChanged)
     def durationMax(self):
-        """The longest macro the stored clock can time.
-
-        The cumulative tick is 16 bits and the backend saturates rather than
-        refusing, so a macro past this writes back with its last gaps silently
-        shortened. 655 s on an Apex 5, which nobody will reach; 65 s at v3.2,
-        which is the number Flydigi's own editor refuses at.
-        """
+        """Maximum cumulative time. Repeating v3.2 macros also need room for the gap."""
         return 0xFFFF * self._limits().tick_ms
 
     @Property(bool, notify=limitsChanged)
@@ -653,8 +640,9 @@ class MacroModel(QAbstractListModel):
         macros = self._editable_macros()
         if not 0 <= row < len(macros):
             return
-        macros[row]["interval"] = max(0, min(mapping.MACRO_INTERVAL_MAX,
-                                             int(milliseconds)))
+        tick = self.tickMs
+        value = max(0, min(self.intervalMax, int(milliseconds)))
+        macros[row]["interval"] = ((value + tick // 2) // tick) * tick
         self._write(macros)
 
     @Slot(int, str)

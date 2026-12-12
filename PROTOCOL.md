@@ -906,7 +906,8 @@ For the current lighting-save sequence and the separately observed command-171 t
     resent, which is what `startIdx`/`nPkts` are for.
   * **A bad checksum is answered with silence**, not with an error. Time out; do not wait for a NAK.
 
-The v3.2 macro store below uses the same framing but is **1620 bytes = 81 packets**.
+The v3.2 macro store below uses the same framing. Vader 5 Pro firmware
+7.1.5.4 returns **83 packets**.
 
 **For lighting, the frames *are* the effect.** The pad has no animation generator: it plays the
 stored frames, cycling `loop_start`..`loop_end` every `cycle_time`. The `mode` byte only records
@@ -917,7 +918,7 @@ One wire-ordering trap goes with that: LED-blob byte 2 latches the ring on the f
 ([docs/protocol/settings.md](docs/protocol/settings.md)), and `write_config` sends packet 0 first, so
 setting byte 2 in the same write freezes the pad before its own frames arrive.
 
-**For macros, 162 is not optional.** On protocol 3.1 they ride inside the mapping profile — the page
+**Apex 5 requires 162 for macro playback.** On protocol 3.1 macros ride inside the mapping profile — the page
 at offset 230, laid out in [docs/protocol/profiles.md](docs/protocol/profiles.md) — and
 there is no macro command in that protocol version at all. A macro written with 164/165 is
 **stored and not played** until the profile is applied with 162: the firmware parses the page into
@@ -931,38 +932,41 @@ survive a sleep, not whether they run.
 Protocol v3.2 moves macros into a separate store addressed by the same
 `cfgId`. The measured Apex 5 reports **769 (v3.1)** and stores macros at
 offset 230. The reference Vader 5 profile uses **770 (v3.2)**. The separate
-store is implemented and tested on simulated hardware. Physical Vader 5
-transfers remain unverified here. `MappingConfigParser` tests `data[0] >= 2`
+store was tested against [emulated Vader 5 Pro firmware 7.1.5.4](docs/protocol/profiles.md#vader-5-pro-firmware-replay).
+Physical transfers remain unverified here. `MappingConfigParser` tests `data[0] >= 2`
 for the layout and `ProtoVersion >= 770` for the limits.
 
 | Command | Payload | Reply |
 |---|---|---|
 | 172 `ReadMacroConfig` | `[cfgId, pkgSize]` | N packets `(total, index, cfgId, data)` |
-| 173 `WriteMarcoConfig` start | `[cfgId, startIdx, nPkts, pkgSize]` | ack |
-| 174 `WriteMarcoConfig` pack | `[pktNum, data…]` | ack per packet |
+| 173 `WriteMarcoConfig` start | `[cfgId, startIdx, nPkts, pkgSize]` | `5a a5 ad 01 00 00` |
+| 174 `WriteMarcoConfig` pack | `[pktNum, data…]` | `5a a5 ae 01 00 pktNum` |
 
-The store is **81 packets = 1620 bytes**, against a profile's 42 and 840. `MacroConfigParserV10` is
-the only parser for it and declares 81 whatever version it is handed.
+The reply prefixes above omit the report ID. `pktNum` starts at zero
+for each run. Its echo identifies the acknowledged packet. Firmware
+7.1.5.4 stores **1,656 bytes** and transfers **83 × 20 bytes** including
+four padding bytes. The 4.x SDK's `MacroConfigParserV10` declares **81**
+packets for writes. Keep the actual read length when editing or backing up.
 
 ```
 0..2      version, little endian — the store's own, not the profile's
 2..4      how many macros, little endian; 1..10, anything else means none
 4..24     ten offsets into the bodies, 16-bit, in 4-byte words from 24;
-          0xFFFF for a slot with nothing in it
+          only the first count offsets are active
 24..      the bodies, each  [0]      trigger key id
                             [1..3]   step count, little endian
                             [3]      type, MacroEnableType
                             [4..6]   repeat interval, little endian, milliseconds
-                            [6..12]  0xFF padding
-                            [12..32] a name, UTF-8, 0xFF filled
+                            [6..12]  padding (recorder 0x00, SDK 0xFF)
+                            [12..32] a name, UTF-8 with the same padding
                             [32..]   4 bytes per step: cumulative time (16-bit),
                                      key id, event
 ```
 
 The v3.2 store differs from the v3.1 profile page in three relevant ways:
 
-  * **A step's time is in milliseconds, not 10 ms ticks.** `GetMinMacroInterval` is the multiplier
-    and it is 1 from 770 on. Writing ticks here plays every macro ten times too slow.
+  * **A step's time is in milliseconds.** `GetMinMacroInterval` is the multiplier
+    and it is 1 from 770 on. Writing 10 ms tick counts would shorten each delay tenfold.
   * **The repeat interval belongs to the macro, not to the slot** — a field of the body, where v3.1
     keeps five bytes at blob offset 820. It is **milliseconds in both**: `MappingConfigParserV31`
     scales that byte by ten going into the bean and by ten coming out, while this store reads and
@@ -981,9 +985,10 @@ The capability limits move with the same version test:
 `WriteMappingConfigPartial`, then `WriteMacroConfigPartial` from its completion handler, gated on
 `ProtoVersion >= 770`, then `SaveConfig`.
 
-**This section is not hardware-validated.** The layout is transcribed from `MacroConfigParser` and
-`WriteMarcoConfigCommandFactory`; no v3.2-capable pad was available for testing. No firmware
-behavior is claimed, and the desktop app marks the page experimental.
+On 7.1.5.4 each macro can play at most **64 steps**. Command 174 stages
+the bytes in RAM. Selecting the same slot with 162 leaves the playback
+table alone. **Apply and save** sends 166 to persist the active profile
+and rebuild that table. The desktop keeps this path experimental.
 
 ---
 

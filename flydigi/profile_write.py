@@ -40,8 +40,12 @@ def write_profile(ctrl, cfg_id, new, old, *, code, save, expected_active, expect
         if expected_uid is not None and identity.read_uid(ctrl) != expected_uid:
             raise ProfileWriteRefused("Controller changed. Reload before applying the profile.")
         _require_active(ctrl, expected_active)
-        if save and target != expected_active:
-            raise ProfileWriteRefused("Switch to the edited profile before saving.")
+        if target != expected_active:
+            if save:
+                raise ProfileWriteRefused("Switch to the edited profile before saving.")
+            if not new.macros_in_blob:
+                # Vader 5 Pro write headers can load the addressed slot.
+                raise ProfileWriteRefused("Switch to the edited profile before applying.")
 
         packets = mapping.write_config(ctrl, cfg_id, new, old=old)
         if target != expected_active:
@@ -50,8 +54,9 @@ def write_profile(ctrl, cfg_id, new, old, *, code, save, expected_active, expect
         # The pad's own profile buttons can change slots even under our claim.
         _require_active(ctrl, expected_active)
         reapplied = False
-        if packets and (old is None or new.macro_page != old.macro_page):
-            # The firmware starts using changed macros when it pages the slot in.
+        if packets and new.macros_in_blob and (old is None or new.macro_page != old.macro_page):
+            # Apex 5 reparses on 162. Vader 5 Pro ignores a same-slot
+            # selection and rebuilds its playback table on 166 below.
             reapplied = mapping.apply_config(ctrl, cfg_id)
             _require_active(ctrl, expected_active)
 

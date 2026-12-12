@@ -39,7 +39,7 @@ The Vader 5 must remain labeled experimental until these paths are verified:
 
 - access with the receiver udev rule on a restricted system;
 - profile and settings writes on hardware;
-- v3.2 commands 172/173/174 and the separate macro store;
+- physical v3.2 macro transfers, playback and persistence after reconnect;
 - the derived factory profile and per-slot restore;
 - the physical evdev input-node name and product identifier;
 - the trigger-motor configuration block.
@@ -265,7 +265,7 @@ playback on the base model remains unverified. [Game results by model](docs/deve
 | Device selector | Some commands choose by node order | `flydigi-haptics` and `flydigi-run` use the first available Apex 5. Both passed a Vader-first mock bus test. With two compatible pads, neither command offers an explicit selector. `flydigi_cmd.py` accepts only a raw path. [Selector guide](docs/guides/setup.md#select-a-device) |
 | Vader 5 | Receiver writes need testing | A single-slot restore previously stalled during macro transfer. Retest on hardware before relying on it. |
 | Vader DualSense | The relay excludes Vader 5 Pro | Do not publish the Apex `37d7:2501` ignore option as a confirmed Vader value. |
-| Vader macros | Commands and layout are transcribed but unverified | The app displays an experimental warning on v3.2 profiles. |
+| Vader macros | [7.1.5.4 firmware replay](docs/protocol/profiles.md#vader-5-pro-firmware-replay) confirmed an 83-packet transfer and playback after command 166 | Use **Apply and save**. [Physical testing](docs/guides/controllers.md#vader-5-pro) is pending. |
 | Vader CLI backup | Raw profile backup omits the separate macro store | Use the desktop packed backup for complete v3.2 data. |
 | Trigger motors | Stored configuration exists without a UI or live test | Build and validate a Vader-only editor before calling the feature supported. |
 | DualSense enumeration | With an Apex 5 and a Pro masked, SDL2 listed two virtual DualSense pads and rumble reached each selected pad. | [Mask a physical pad before launching the game](docs/guides/gaming.md#masking-the-physical-pad-for-games). |

@@ -1479,7 +1479,7 @@ def test_factory_lighting_follows_the_vader_edition_and_slot():
     for sku in (130, 144, 145):
         pad = FakePad(device_type=sku)
         for slot in range(4):
-            pad.macro_blobs[slot][-1] = 0  # force one changed macro packet
+            pad.macro_blobs[slot][mapping.MACRO_STORE_DATA_BYTES - 1] = 0
             before = [bytes(lighting.read_config(pad, i).blob) for i in range(4)]
             with patch.object(pad, "send", wraps=pad.send) as send:
                 _, saved = mapping.reset_config(pad, slot)
@@ -1510,7 +1510,7 @@ def test_factory_lighting_follows_the_vader_edition_and_slot():
 
 def test_an_interrupted_factory_rgb_write_never_commits():
     pad = FakePad(device_type=130)
-    pad.macro_blobs[1][-1] = 0
+    pad.macro_blobs[1][mapping.MACRO_STORE_DATA_BYTES - 1] = 0
     with patch.object(pad, "_write_pack_led", return_value=[]), patch.object(pad, "send", wraps=pad.send) as send:
         try:
             mapping.reset_config(pad, 1)
@@ -2081,7 +2081,7 @@ def test_a_profile_and_its_store_travel_as_one_value():
 
 
 def test_the_apply_decision_can_see_a_v32_macro_change():
-    """`macro_page` is what the app compares to know it owes command 162."""
+    """A v3.2 macro edit can leave the entire mapping profile unchanged."""
     pad = FakePad(device_type=130)
     config = mapping.read_config(pad, 0)
     before = config.macro_page

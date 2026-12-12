@@ -18,7 +18,7 @@ stored trigger effects on capable pads. Backend callers can use
 | Interface | v3.1 backup | v3.2 backup |
 |---|---|---|
 | CLI `backup` and `restore` | 840-byte profile | 840-byte profile only. Restore leaves the existing macro store in place. |
-| Desktop `mapping.pack_config` | 840-byte profile | 2,460 bytes including the 1,620-byte macro store. Applying a bare v3.2 profile writes an empty macro store. |
+| Desktop `mapping.pack_config` | 840-byte profile | 2,500 bytes on Vader 5 Pro 7.1.5.4, including the 1,660-byte macro transfer. Older 2,460-byte files are accepted. Applying a bare v3.2 profile writes an empty macro store. |
 
 Use `tools/flydigi-mapping --help` for command syntax. The global
 `--profiles N` defaults to four. Commands cover inspection (`list`, `show`),
@@ -647,7 +647,8 @@ In both sequences the last two events for the final button were stored as
 This followed the last button from B to A even with a one-second pause
 before finishing. The editor preserves the stored events and flags the
 missing release. The bytes alone cannot identify how a macro was recorded.
-Vader 5 Pro uses the separate v3.2 store and needs its own playback check.
+Vader 5 Pro uses the separate v3.2 store. [Offline playback](#vader-5-pro-firmware-replay)
+still needs confirmation on a physical controller.
 
 ### Host recording
 
@@ -721,14 +722,100 @@ the Macros page does not hard-code the v3.1 values. The desktop app carries a pr
 through `mapping.pack_config`, including in app-created backup files. The CLI's `backup` command is
 the documented exception: it still writes only the bare profile blob.
 
-The desktop splits packed profiles by length. The 1,620-byte macro store
-is larger than the 840-byte profile, so a packed pair has an unambiguous
-boundary. Byte 2 is unreliable for sizing. The reference parser allocates
-84 ten-byte units while NewXInput transfers 42 twenty-byte packets.
+### Vader 5 Pro firmware replay
 
-**Writes remain unverified.** A Vader 5 restore stalled during macro transfer. Unlike the other f5
-paths, it uses new command bytes rather than only a shared v3.1 route measured on the Apex 5. The
-Macros page displays this warning for a v3.2 profile.
+The [original report](https://github.com/mkaliaha/openflydigi/issues/10)
+lists controller 7.1.5.4 over the included dongle. The
+[macro follow-up](https://github.com/mkaliaha/openflydigi/issues/10#issuecomment-7660230726)
+doesn't reconfirm the version. For [#12](https://github.com/mkaliaha/openflydigi/issues/12)
+the Space Station 4.2.3.1 catalogue returned the following **controller**
+image for `device_code=f5`, `device_id=130`, `main_chip=7.1.4.1`.
+
+| Field | Value |
+|---|---|
+| Main chip | [7.1.5.4, F5_Gamepad_MH2113_V7154_DFU_20260612.bin](https://api-web.cdn.flydigi.com/devicefirmwares/2026/08/13/F5_Gamepad_MH2113_V7154_DFU_20260612.bin) |
+| Size | 114,188 bytes |
+| SHA-256 | `3b81a4ad188da14afd97384dae24f5bbd1e1434468a850ec5555eaf1fa3c637d` |
+
+These are **offline results**. The Thumb image ran in Unicorn at
+`0x08005000` with synthetic button samples and profile data. The harness
+called the recorder, command handlers and playback routines directly,
+substituted an in-memory store for flash and stubbed transport scheduling
+and notifications. Addresses below are relative to `0x08000000`. The
+binary is excluded from Git. Receiver delivery, physical playback, flash
+retention and the separate 7.2.2.8 firmware remain unverified.
+
+#### Why the two pages disagreed
+
+Command 163 returned 840 profile bytes. Command 172 returned **1,660**
+bytes. The old desktop unpacker took the last 1,620 bytes as the store,
+following the 81-packet count in the 4.x SDK's `MacroConfigParserV10`.
+That made the profile 880 bytes long and cut the header and first 16 body
+bytes off the store. A binding at profile offset 67 was still visible,
+but two recorded macros decoded as zero after the desktop round trip.
+Editing that empty list could overwrite both recordings. Split at byte
+840 and retain the transfer length, including the four padding bytes.
+An 81-packet backup also splits at 840.
+
+| Path | Observed behavior in 7.1.5.4 |
+|---|---|
+| 163 (`0xbe38`), 172 (`0xc164`) | The slot selector at `0xa004` maps logical slots 0–3 to the current bank, including Switch 4–7. A different slot is loaded before transfer. The streamer at `0xa7c4` sends the 1,656 bytes at `0x20007d28` as indices 0–82 with 16 useful bytes in the last packet. |
+| 173 (`0xc1c8`), 174 (`0xc212`) | The header can also select a different profile. Send the mapping first, then each changed macro run. The data destination is `(startIdx + pktNum) × 20`, clipped at the store boundary by `0xa8d2`. Each 174 acknowledgement echoes the zero-based index within that run. |
+| 162 (`0xbe06`) | Selecting the active slot acknowledges the command and skips loading. Readback can show new bytes while the playback table still points to the old bodies. |
+| 166 (`0xbf58`) | `0x5d44` saves the active configuration including the store. `0x1141c` calls `0x10a00` to rebuild playback pointers. The parser sets version `0x0100`, accepts at most ten entries and checks that a 288-byte record fits at each word offset. |
+
+#### Onboard recording and playback
+
+Recorder state 6 at `0x108dc` converts 12-byte samples into events via
+`0x1016c`. A short single-key input can become a remap (`0x10370`).
+For a sequence, `0x105fc` appends a record and `0xa0ec` saves and reparses
+the slot. The header has a 16-bit version, count and ten little-endian
+word offsets relative to byte 24. The first two recorder offsets were
+0 and 72, placing their bodies at bytes 24 and 312.
+
+In logical slot 2, M1 playing A then B produced `Macro18` with type 1,
+a 100 ms gap and the following cumulative milliseconds, key IDs and events.
+
+```text
+00 00 04 01   4f 00 04 00   79 00 05 01   ad 00 05 01
+```
+
+The last event copies the previous press with a new time (`0x10316`).
+The one-shot output still released A at 79 ms, pressed B at 121 ms and
+cleared B at 173 ms. Preserve those bytes. The key entry at offset 67
+was `ff 00 00`. Playback looks up the physical trigger ID in body byte 0
+before the ordinary mapping (`0x938e` → `0x10f0c`). The editor also writes
+target `0x20` to suppress the button's ordinary output. Remapping a trigger
+must remove its body as well.
+
+Playback (`0x10d7c`) supports once (1), while held (2) and toggle (3).
+It processes up to 64 events per macro (`0x10a78`, `0x10bfc`). The elapsed
+clock advances in milliseconds (`0x113a0`). A repeating sequence and
+its gap must fit in 65,535 ms (`0x10cd0`). Adding M2 with X down at 0 ms,
+up at 7 ms and a 13 ms gap left both recordings intact. The new trigger
+was absent from playback after Apply. After 166 it held X on ticks 0–6
+and 21–27, with the repeat resetting at tick 20. All three macros
+survived reloading the slot from simulated storage.
+
+**Back up before replacing a recording on the controller.** In a separate
+replay, recording M1, M2 and M3, then re-recording M1, changed the offset
+table from `0, 72, 144` to `0, 0, 72`. The onboard delete routine
+(`0x10418`) moved the bodies and subtracted 72 words from later offsets
+without shifting the entries down. Two pointers then referenced M2 and
+M3 was unreachable. Replacing M1 through OpenFlydigi kept all three
+offsets and both other bodies intact. After save and reload, M1 played
+the new 17 ms X tap and M2 and M3 each played the original A/B sequence.
+
+The editor uses the recorder's 288-byte stride for up to five records.
+For six through ten it packs by actual length like the SDK, with a
+256-step total budget. A ten-trigger replay rebuilt all ten pointers
+and played 32 taps from the first record and four from the last.
+The onboard delete routine assumes fixed strides even on packed data.
+Avoid replacing packed sequences with the controller's recorder.
+
+Run `python3 tests/test_vader5.py` and `ci/run-suite models` for the
+synthetic protocol and desktop regressions. The [hardware checklist](../guides/controllers.md#vader-5-pro)
+covers the remaining tests, including the previously stalled slot restore.
 
 ## Factory-profile protobuf translation
 
