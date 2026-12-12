@@ -25,11 +25,11 @@ import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from flydigi import games  # noqa: E402
+from flydigi import games, setup  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONFIG_DIR = games.DATA_DIR / "configs"
-MOD_DIR = os.path.join(ROOT, "mods")
+MOD_DIR = os.path.join(games.DATA_DIR if setup.PACKAGED else ROOT, "mods")
 
 
 def log(msg):
@@ -99,7 +99,7 @@ def fetch_all_mods(data):
             urllib.request.urlretrieve(entry["modDownLoadUrl"], dest)
         except Exception as exc:  # noqa: BLE001
             log(f"  {name}: {exc}")
-    log(f"mods: {len(os.listdir(MOD_DIR))} archives -> mods/")
+    log(f"mods: {len(os.listdir(MOD_DIR))} archives -> {MOD_DIR}")
 
 
 def main():

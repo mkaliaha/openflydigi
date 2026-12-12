@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+checks=$(dirname "$(realpath "$0")")/SHA256SUMS
+mkdir -p "$1"
+cd "$1"
+ort=fab30a46491a40f5e4c968b80e8a59acbbb91b53
+eigen=bc3b39870ecb690a623a3f49149a358b95c5781d
+curl -fsSL --retry 3 "https://codeload.github.com/microsoft/onnxruntime/tar.gz/$ort" -o "onnxruntime-$ort.tar.gz"
+curl -fsSL --retry 3 "https://github.com/eigen-mirror/eigen/archive/$eigen/eigen-$eigen.zip" -o "eigen-$eigen.zip"
+sha256sum -c "$checks"
+# Also verify Eigen against the dependency pin recorded by this ONNX release.
+pin=$(tar xOzf "onnxruntime-$ort.tar.gz" "onnxruntime-$ort/cmake/deps.txt" |
+    awk -F';' '$1 == "eigen" {print $3}')
+printf '%s  %s\n' "$pin" "eigen-$eigen.zip" | sha1sum -c -

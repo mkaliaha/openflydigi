@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+
+version_script=$(dirname "$(realpath "$0")")/git-version
+repo=$(mktemp -d)
+trap 'rm -rf "$repo"' EXIT
+cd "$repo"
+unset GITHUB_REF
+git init -q
+git -c user.name='Version test' -c user.email='test@example.invalid' \
+    -c commit.gpgsign=false commit -q --allow-empty -m 'Test revision'
+
+expect() {
+    local expected=$1 actual
+    shift
+    actual=$("$version_script" "$@")
+    if [[ $actual != "$expected" ]]; then
+        echo "Expected $expected, got $actual" >&2
+        exit 1
+    fi
+}
+
+snapshot="0~git1.g$(git rev-parse --short=12 HEAD)"
+expect "$snapshot"
+git tag v0.1.0-beta
+git tag v0.1.0-beta.1extra
+expect "$snapshot"
+git tag v0.1.0-beta.1
+expect '0.1.0~beta.1'
+git tag v0.1.0-beta.2
+git tag v0.1.0-beta.10
+expect '0.1.0~beta.10'
+git -c user.name='Version test' -c user.email='test@example.invalid' \
+    tag --no-sign -a v0.1.0 -m 'Promote the last beta to stable'
+expect '0.1.0'
+expect '0.1.0~beta.2' refs/tags/v0.1.0-beta.2
+GITHUB_REF=refs/tags/v0.1.0-beta.1 expect '0.1.0~beta.1' "$(git rev-parse HEAD)"
+GITHUB_REF=refs/tags/v0.1.0 expect '0.1.0'

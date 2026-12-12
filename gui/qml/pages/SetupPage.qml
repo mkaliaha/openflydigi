@@ -161,6 +161,12 @@ Kirigami.ScrollablePage {
                 Kirigami.FormData.label: "Desktop"
             }
 
+            Controls.Button {
+                text: "Releases and changelog"
+                icon.name: "internet-services"
+                onClicked: Qt.openUrlExternally("https://github.com/mkaliaha/openflydigi/releases")
+            }
+
             Controls.Switch {
                 objectName: "keepInTraySwitch"
                 text: "Keep OpenFlydigi in the system tray"
@@ -169,6 +175,7 @@ Kirigami.ScrollablePage {
             }
 
             RowLayout {
+                visible: !App.setup.packaged
                 Kirigami.FormData.label: "Menu entry:"
                 spacing: Kirigami.Units.smallSpacing
 

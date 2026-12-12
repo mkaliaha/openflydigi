@@ -1,0 +1,8 @@
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+case "$1" in
+    fedora45)   base=registry.fedoraproject.org/fedora:45; recipe=fedora ;;
+    leap16.1)   base=registry.opensuse.org/opensuse/leap:16.1; recipe=opensuse ;;
+    tumbleweed) base=registry.opensuse.org/opensuse/tumbleweed:latest; recipe=opensuse ;;
+    *) echo "Choose fedora45, leap16.1 or tumbleweed." >&2; exit 2 ;;
+esac

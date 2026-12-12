@@ -224,6 +224,10 @@ class SetupModel(QObject):
     def startAtLogin(self):
         return self._checks.state("enabled") == setup.OK
 
+    @Property(bool, constant=True)
+    def packaged(self):
+        return setup.PACKAGED
+
     @Property(bool, notify=changed)
     def desktopInstalled(self):
         return self._checks.state("desktop") == setup.OK

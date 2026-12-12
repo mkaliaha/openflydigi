@@ -1,0 +1,34 @@
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+name: Fedora and openSUSE RPMs
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-beta.[0-9]+'
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [fedora45, leap16.1, tumbleweed]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: packaging/rpm/build-rpm ${{ matrix.target }} dist
+      - run: packaging/rpm/test-rpm ${{ matrix.target }} dist/*.x86_64.rpm
+      - uses: actions/upload-artifact@v7
+        with:
+          name: openflydigi-${{ matrix.target }}
+          path: dist/*.rpm
+          compression-level: 0
+          if-no-files-found: error
