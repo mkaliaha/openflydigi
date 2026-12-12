@@ -13,7 +13,7 @@ echo '{"hide_real":true,"devices":[{"kind":"pad","code":"k5","nickname":"ArchTes
 "$image" --appimage-extract-and-run flydigi-devices list | grep -F ArchTest
 
 # The first real window uses the same slots as the three Setup buttons.
-export PYTHONPATH=/opt/test APPIMAGE_TEST_RESULT="$HOME/window"
+export PYTHONFAULTHANDLER=1 PYTHONPATH=/opt/test APPIMAGE_TEST_RESULT="$HOME/window"
 if ! APPIMAGE_TEST_SETUP=1 timeout 90 "$image"; then
     # The CLI reports stderr from the same privileged operation as Setup.
     if [[ ! -f /etc/udev/rules.d/72-flydigi-apex5.rules ]]; then "$image" apex5-setup install-rules; fi
@@ -25,7 +25,8 @@ grep -F "$image" "$entry"
 check_launcher() {
     rm -f "$APPIMAGE_TEST_RESULT"
     gio launch "$entry"
-    for ((i=0; i<300; i++)); do
+    # Allow the same 90 seconds as the first window, including extraction under TCG.
+    for ((i=0; i<900; i++)); do
         [[ ! -f "$APPIMAGE_TEST_RESULT" ]] || break
         sleep 0.1
     done

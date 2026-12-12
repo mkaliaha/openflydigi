@@ -16,7 +16,9 @@ size=$(stat -c %s "$artifact")
 cp --reflink=auto "$artifact" "$scratch/image.raw"
 truncate -s "$(( (size + 511) / 512 * 512 ))" "$scratch/image.raw"
 devices=()
-accel=(-accel tcg -cpu max)
+# Under TCG, Qt's AVX2 masked load faults with QEMU's max CPU. Use an
+# x86-64 CPU without AVX2 for software emulation. KVM uses the host CPU.
+accel=(-accel tcg -cpu Nehalem)
 if [[ -r /dev/kvm && -w /dev/kvm ]]; then
     devices+=(--device /dev/kvm --group-add keep-groups)
     accel=(-accel kvm -cpu host)
