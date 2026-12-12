@@ -1,6 +1,7 @@
-This project includes material from third-party open source software, and one
-block of device data that is not software at all. The second is first, because
-it is the one that needs explaining.
+This file records the provenance of the factory profiles and the notices for
+third-party material used by OpenFlydigi. The CC0 annotation on this file
+covers OpenFlydigi's own explanatory text. Each component retains its
+respective terms.
 
 --------------------------------------------------------------------------------
 Flydigi factory profiles
@@ -23,17 +24,13 @@ The two blobs have different provenance and it is worth stating which is which.
     Configs/Controller/f5/default/default_mapping_130.dat, translated into wire
     form by tools/mapping_bean.py. No Vader 5 was available to read.
 
-The project's rule is that nothing Flydigi-owned is committed, and everything
-gitignored is reproducible with tools/fetch-configs. This is the one deliberate
-exception, made because the alternative was a feature that could not work: the
-protocol is fully documented here, the derived form is 840 bytes of device
-configuration rather than any part of their program, and there is no way to
-obtain a Vader 5's factory profile without either the file or the hardware. The
-translator is committed alongside it, so the derivation can be re-run and
-checked rather than taken on trust -- tools/gen-factory-config --check holds it
-against the Apex 5 blob read from hardware.
-
-Neither blob is claimed as this project's work.
+OpenFlydigi makes no claim of authorship over either factory profile.
+The repository includes both profiles and the translator.
+tools/gen-factory-config --check compares the translation of the Apex 5
+factory mapping with the profile measured on hardware. The source archive
+excludes Flydigi's installer, game configurations, renderer presets and
+racing waveform samples. Users can retrieve those game and renderer data
+with tools/fetch-configs.
 
 --------------------------------------------------------------------------------
 inputtino
@@ -47,9 +44,8 @@ placeholders. They are substituted for the real controller's by
 tools/gen_ds5_usb.py, unconditionally, so no hardware identity is committed --
 inputtino's are already public in their repository.
 
-The descriptors and feature-report blobs in that file are otherwise read from a
-real controller, not derived from inputtino. flydigi/ps5_data.py, which was, has
-been removed.
+The other descriptors and feature-report blobs in that file were read from a
+real controller.
 
     MIT License
 
@@ -75,6 +71,68 @@ been removed.
     SOFTWARE.
 --------------------------------------------------------------------------------
 
+xHaptics renderer (all builds)
+
+Go runtime and standard library
+https://go.dev/LICENSE
+
+    Copyright 2009 The Go Authors.
+
+    Redistribution and use in source and binary forms, with or without
+    modification, are permitted provided that the following conditions are
+    met:
+
+       * Redistributions of source code must retain the above copyright
+    notice, this list of conditions and the following disclaimer.
+       * Redistributions in binary form must reproduce the above
+    copyright notice, this list of conditions and the following disclaimer
+    in the documentation and/or other materials provided with the
+    distribution.
+       * Neither the name of Google LLC nor the names of its
+    contributors may be used to endorse or promote products derived from
+    this software without specific prior written permission.
+
+    THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+    "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+    LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+    A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+    OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+    SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+    LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+    DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+    THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+    (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+    OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+Gonum v0.17.0 (Fourier transforms)
+https://github.com/gonum/gonum/tree/v0.17.0
+
+    Copyright ©2013 The Gonum Authors. All rights reserved.
+
+    Redistribution and use in source and binary forms, with or without
+    modification, are permitted provided that the following conditions are met:
+        * Redistributions of source code must retain the above copyright
+          notice, this list of conditions and the following disclaimer.
+        * Redistributions in binary form must reproduce the above copyright
+          notice, this list of conditions and the following disclaimer in the
+          documentation and/or other materials provided with the distribution.
+        * Neither the name of the Gonum project nor the names of its authors and
+          contributors may be used to endorse or promote products derived from this
+          software without specific prior written permission.
+
+    THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+    ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+    WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+    DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+    FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+    DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+    SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+    CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+    OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+    OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+--------------------------------------------------------------------------------
+
 Optional xHaptics voice build
 
 Silero VAD v6.2.3
@@ -85,7 +143,12 @@ onnxruntime_go v1.22.0
 https://github.com/yalue/onnxruntime_go/tree/v1.22.0
 Copyright (c) 2023 Nathan Otterness
 
-The following MIT license applies to both components.
+ONNX Runtime C API header used by onnxruntime_go
+Copyright (c) Microsoft Corporation. All rights reserved.
+
+The following MIT license applies to these components. A distribution that
+also includes the ONNX Runtime shared library should supply the LICENSE and
+ThirdPartyNotices.txt from that runtime release alongside the library.
 
     Permission is hereby granted, free of charge, to any person obtaining a copy
     of this software and associated documentation files (the "Software"), to deal

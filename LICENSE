@@ -20,10 +20,11 @@ MIT. The GUI imports the backend and the backend stays independent of Qt.
 The factory profile module imported by flydigi/mapping.py has its own
 GPL-3.0-or-later header. Check the files included when reusing code.
 
-A binary release that bundles the GUI is conveyed as a whole under GPL-3.0
-terms.
+A binary release that bundles the GUI is conveyed as a whole under
+GPL-3.0-or-later.
 
-flydigi/ps5_data.py is generated from inputtino and is additionally copyright
-Games on Whales under the MIT License; see NOTICE.
+See NOTICE for inputtino's MIT attribution, the provenance of the factory
+profiles and the notices for dependencies included in xhaptics-render binaries.
+Include those notices when distributing the renderer.
 
-Run `reuse lint` to verify any of this.
+Run `reuse lint` to check the source tree's copyright and license metadata.
