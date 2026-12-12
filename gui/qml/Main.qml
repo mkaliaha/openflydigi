@@ -277,6 +277,7 @@ Kirigami.ApplicationWindow {
     }
 
     globalDrawer: Kirigami.GlobalDrawer {
+        id: navigationDrawer
         objectName: "globalDrawer"
         isMenu: false
         modal: false
@@ -301,11 +302,6 @@ Kirigami.ApplicationWindow {
         // and the test now asserts something true by construction rather than
         // by vigilance. It is kept because it also asserts the *order*, which
         // is still a choice this file makes.
-        //
-        // Built in `Component.onCompleted` rather than by a Repeater because
-        // `actions` is a list property of Action objects, and a Repeater fills
-        // a visual parent instead. The Action is not an Item, so the drawer is
-        // a perfectly good owner for it.
         Component {
             id: sectionAction
 
@@ -322,11 +318,13 @@ Kirigami.ApplicationWindow {
             }
         }
 
-        Component.onCompleted: {
+        // Assigning actions in onCompleted triggers a binding loop in
+        // Kirigami 6.13's drawer menu button during startup.
+        actions: {
             const built = []
             for (let i = 0; i < root.sections.length; ++i)
-                built.push(sectionAction.createObject(this, {section: i}))
-            actions = built
+                built.push(sectionAction.createObject(navigationDrawer, {section: i}))
+            return built
         }
 
     }
