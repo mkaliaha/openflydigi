@@ -193,10 +193,9 @@ four-channel audio sink. It looks for a USB DualSense by default. Use
 `--gain 3.0` and `--crossover 150` Hz. Other options include `--gate`,
 `--curve`, `--dump`, `--watch` and `--quiet`.
 
-The bridge has no `--device` selector. Unless you request `--dump`, it opens
-the first Flydigi pad and checks `adaptive_triggers`. If that check fails it
-falls back to dumping levels even if another attached pad is compatible.
-Leave only the intended pad attached for motor tests.
+The bridge drives the first available Apex 5 in node order, skipping
+incompatible controllers. With no available Apex 5 it reports audio levels
+only. Use `--dump` to skip controller discovery entirely.
 
 Use `tools/ds5-channel-probe` to test actuator channels 2 and 3.
 `tools/haptics-simulate` targets the literal sink `dualsense_haptics`

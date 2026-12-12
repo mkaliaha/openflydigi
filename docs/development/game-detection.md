@@ -199,11 +199,10 @@ process detection for vibration-tier games. It applies that game's command-82
 preset, launches the command, and clears the triggers on exit. Other routes are
 launched without a trigger configuration. DualSense mode is per pad.
 
-The wrapper has no `--device` option. It opens the first pad and checks
-`adaptive_triggers` afterward. If that check fails, the game starts without
-the preset even if a compatible pad is attached. Cleanup opens the first
-pad again, so a change in enumeration can redirect the reset. Leave only
-the intended pad attached when its identity matters.
+The wrapper chooses the first available Apex 5 in node order and keeps its
+handle through game exit. A controller that appears during play cannot
+receive the original pad’s reset. With no compatible pad available, the
+game launches without the preset.
 
 ### Helper restart policy
 

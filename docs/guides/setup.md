@@ -110,11 +110,10 @@ commands listed below.
 - `flydigi-mapping`, `flydigi-screen`, and `flydigi-settings`
 - `flydigid`
 
-Some Apex-specific tools do not yet select by compatible model:
+`flydigi-haptics` and `flydigi-run` automatically choose the first available
+Apex 5, including when a Vader sorts first. When several Apex 5 pads are
+attached, these two commands use node order and have no `--device` option.
 
-- `flydigi-haptics` and `flydigi-run` open the first new-protocol controller
-  node and apply their Apex capability gate only afterwards. If a Vader sorts
-  first, it is refused and a later Apex is not tried. They do not support Vader.
 - `flydigi_cmd.py --device` accepts a raw hidraw path only.
 - `hid_probe.py` accepts optional positional hidraw paths.
 - Bench probes vary and some are ungated; use each tool's `--help` before

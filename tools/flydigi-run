@@ -16,57 +16,49 @@ import os
 import signal
 import subprocess
 import sys
+from contextlib import ExitStack
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from flydigi import effects, games, identity  # noqa: E402
-from flydigi.device import Controller, DeviceNotFound  # noqa: E402
+from flydigi import effects, games, registry  # noqa: E402
 
 
 def log(msg):
     print(f"[flydigi-run] {msg}", file=sys.stderr, flush=True)
 
 
-def apply_config(name):
-    """Returns True if a config was applied."""
+def apply_config(name, session):
+    """Keep the selected handle for cleanup, including after a partial bind."""
     try:
         game = games.find(name)
     except (KeyError, OSError) as exc:
         log(f"no config: {exc}")
-        return False
+        return
 
     tier = games.tier(game)
     log(f"{game.get('enGameName')} (id={game.get('id')}, tier={tier})")
     if tier != "vibration":
         log(f"tier '{tier}' not implemented yet; launching without trigger config")
-        return False
+        return
 
     try:
-        with Controller() as ctrl:
-            # A bare Controller() is whichever Flydigi pad answered first, and
-            # every pad of this generation answers the same way. This writes a
-            # vibration bind (command 82), so it takes the identify read that
-            # tells them apart before it does.
-            identity.require_capability(ctrl, "adaptive_triggers")
-            for side, ok in effects.apply_game(ctrl, game):
-                log(f"  {side}: {'ok' if ok else 'no ack' if ok is False else 'skipped'}")
-        return True
-    except identity.WrongDevice as exc:
+        ctrl = session.enter_context(registry.open_capable_pad(None, "adaptive_triggers"))
+        session.callback(reset, ctrl)
+        for side, ok in effects.apply_game(ctrl, game):
+            log(f"  {side}: {'ok' if ok else 'no ack' if ok is False else 'skipped'}")
+    except registry.DeviceNotFound as exc:
         log(f"{exc}; launching without trigger config")
-    except DeviceNotFound:
-        log("controller not connected; launching anyway")
-    except OSError as exc:
+    except (OSError, registry.DeviceBusy) as exc:
         log(f"controller error: {exc}; launching anyway")
-    return False
 
 
-def reset():
+def reset(ctrl):
     try:
-        with Controller() as ctrl:
-            identity.require_capability(ctrl, "adaptive_triggers")
-            effects.clear_all(ctrl)
-        log("triggers reset")
-    except (DeviceNotFound, OSError, identity.WrongDevice) as exc:
+        if effects.clear_all(ctrl):
+            log(f"triggers reset on {ctrl.path}")
+        else:
+            log(f"trigger reset unacknowledged on {ctrl.path}")
+    except (OSError, registry.DeviceBusy) as exc:
         log(f"reset skipped: {exc}")
 
 
@@ -80,21 +72,16 @@ def main():
     if not name or not command:
         sys.exit('usage: flydigi-run "<game name>" -- %command%')
 
-    applied = apply_config(name)
+    with ExitStack() as session:
+        apply_config(name, session)
+        proc = subprocess.Popen(command)
 
-    proc = subprocess.Popen(command)
+        def forward(signum, _frame):
+            proc.send_signal(signum)
 
-    def forward(signum, _frame):
-        proc.send_signal(signum)
-
-    for sig in (signal.SIGTERM, signal.SIGINT):
-        signal.signal(sig, forward)
-
-    try:
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            signal.signal(sig, forward)
         rc = proc.wait()
-    finally:
-        if applied:
-            reset()
     sys.exit(rc)
 
 

@@ -261,7 +261,7 @@ playback on the base model remains unverified. [Game results by model](docs/deve
 | Area | Limitation | Current behavior or mitigation |
 |---|---|---|
 | Fresh clone | Game data is not tracked | Run `tools/fetch-configs` before the daemon, auto policy, Steam wrapper, Forza route, or a populated Games page. |
-| Device selector | The registry selector is not universal | Multi-device runtime tools in the [selector guide](docs/guides/setup.md#select-a-device) support it. Apex-specific `flydigi-haptics` and `flydigi-run` currently open the first controller-family node and only then apply an Apex capability gate. A Vader sorting first can therefore block a later Apex. `flydigi_cmd.py` accepts only a raw path; probes vary. |
+| Device selector | Some commands choose by node order | `flydigi-haptics` and `flydigi-run` use the first available Apex 5. Both passed a Vader-first mock bus test. With two compatible pads, neither command offers an explicit selector. `flydigi_cmd.py` accepts only a raw path. [Selector guide](docs/guides/setup.md#select-a-device) |
 | Vader 5 | Receiver writes need testing | A single-slot restore previously stalled during macro transfer. Retest on hardware before relying on it. |
 | Vader DualSense | The relay excludes Vader 5 Pro | Do not publish the Apex `37d7:2501` ignore option as a confirmed Vader value. |
 | Vader macros | Commands and layout are transcribed but unverified | The app displays an experimental warning on v3.2 profiles. |
@@ -308,7 +308,7 @@ records which branches the telemetry replays exercised in the reference engine.
 | Priority | Work | Completion criterion |
 |---|---|---|
 | P0 | Complete CLI v3.2 backup/restore | `flydigi-mapping backup` uses packed profile + macro-store data and remains compatible with legacy raw files |
-| P0 | Resolve selector gaps in Apex-specific tools | `flydigi-haptics` and `flydigi-run` find the first compatible Apex rather than failing when a Vader sorts first; probes either select explicitly or document their exact gate |
+| P0 | Resolve selector gaps in Apex-specific probes | Each probe accepts an explicit selection or documents its device checks. |
 | P1 | Extend experimental Apex 6 support | Complete the remaining configuration codecs and validate the ordinary Apex 6 on hardware. |
 | P1 | Validate Vader 5 on hardware | Identity, permissions, profile/settings I/O, macros, factory restore, lighting, motion, rumble, and reconnect paths have recorded results |
 | P1 | Generalize and validate Vader DualSense mode | Real evdev discovery, model-specific ignore ID, udev access, input, gyro, rumble, and haptic audio pass end to end |

@@ -299,13 +299,10 @@ Managed tools use `registry.add_device_argument`. Run
 enumeration and opening use `list_docks` and `open_dock`.
 
 **Selector limitations.** `tools/flydigi_cmd.py --device` takes a literal hidraw path.
-Several Apex-exclusive utilities, including `flydigi-haptics`, `flydigi-run`, and bench probes, have
-no shared selector and open a bare `Controller()` before applying any model/capability gate. That
-does not mean "first compatible Apex": it selects the first new-protocol Flydigi node. If a Vader
-enumerates first, the later capability check can refuse it without trying a connected Apex; with
-multiple Apex pads, the intended one cannot be selected. Probes that do not gate are limited more
-strictly still. These are selection limitations in Apex-specific utilities, not evidence that their
-commands support every model.
+`flydigi-haptics` and `flydigi-run` open the first available pad that passes
+the adaptive-trigger check. With multiple Apex 5 pads, node order decides
+which one they use. Bench probes that open a bare `Controller()` still
+receive the first controller-family node. Their model checks vary by probe.
 
 **Game routes.** The Apex 5 auto engine sends command 82 to every eligible
 pad. Each controller then drives its own triggers from its own rumble.

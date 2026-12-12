@@ -56,9 +56,9 @@ Steam and SDL can write during these operations because the lock is
 advisory. The vendor interface remains usable with Steam Input on.
 See [feature availability](#feature-availability-with-third-party-control).
 
-`flydigi-haptics`, `flydigi-run` and several probes share the lock but
-lack a device selector. They open the first pad before checking its
-capabilities. An earlier Vader can block a compatible Apex.
+`flydigi-haptics` and `flydigi-run` share the lock and choose the first
+available Apex 5. The wrapper keeps its handle while the game runs and
+claims the lock only for controller exchanges.
 
 Hardware timings with Steam and steamwebhelper holding the node open
 show the wait added by a competing claim.
