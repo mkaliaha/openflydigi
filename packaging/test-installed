@@ -5,12 +5,24 @@ set -euo pipefail
 
 export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software
 scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+if [[ ${1:-} == --optional ]]; then
+    xhaptics-render -check-voice
+    for cmd in pw-dump pw-record pactl parec; do "$cmd" --version >/dev/null; done
+    printf 'P3\n1 1\n255\n255 0 0\n' > "$scratch/red.ppm"
+    flydigi-screen convert "$scratch/red.ppm" "$scratch/red.bin"
+    flydigi-screen preview "$scratch/red.bin" "$scratch/preview.png"
+    test -s "$scratch/preview.png"
+    exit 0
+fi
 export FLYDIGI_MOCK_BUS="$scratch/bus.json"
 echo '{"hide_real":true,"devices":[{"kind":"pad","code":"k5","nickname":"PackageTest"}]}' > "$FLYDIGI_MOCK_BUS"
 flydigi-devices list | grep -F PackageTest
 openflydigi-fetch-configs --help >/dev/null
 flydigid --help >/dev/null
-xhaptics-render -check-voice
+if ! status=$(xhaptics-render -check-voice 2>&1); then
+    grep -F 'Install the optional ONNX Runtime package' <<< "$status"
+fi
 busctl --user call org.openflydigi.HostHelper /org/openflydigi/HostHelper org.openflydigi.HostHelper GetInfo | grep -F 'latest OpenFlydigi package'
 python3 - <<'PY'
 import sys

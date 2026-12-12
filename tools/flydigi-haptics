@@ -98,8 +98,6 @@ def recorder(sink):
     misaligns a raw reader. The channel map is declared explicitly because
     without it PipeWire remixes and the channel indices stop meaning anything.
     """
-    if not shutil.which("parec"):
-        sys.exit("need parec (pulseaudio-utils)")
     cmd = ["parec", "-d", f"{sink}.monitor", "--raw", "--format=float32le",
            f"--rate={haptics.RATE}", f"--channels={haptics.CHANNELS}",
            f"--channel-map={CHANNEL_MAP}",
@@ -148,6 +146,13 @@ def main():
                     help="report applications connecting to the sink")
     ap.add_argument("--quiet", action="store_true")
     args = ap.parse_args()
+
+    required = ["parec"]
+    if not args.sink or args.watch:
+        required.append("pactl")
+    for tool in required:
+        if not shutil.which(tool):
+            sys.exit(f"Audio capture needs {tool}. Install pulseaudio-utils.")
 
     sink = args.sink or find_dualsense_sink()
     if not sink:

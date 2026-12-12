@@ -41,25 +41,25 @@ Source3:        eigen-bc3b39870ecb690a623a3f49149a358b95c5781d.zip
 Provides:       bundled(onnxruntime) = %{leap_ort}
 %else
 BuildRequires:  libonnxruntime1 >= 1.22
-Requires:       libonnxruntime1 >= 1.22
+Recommends:     libonnxruntime1 >= 1.22
 %endif
 Requires:       kf6-kirigami-imports
 Requires:       kirigami-addons6
 Requires:       qt6-declarative-imports
 Requires:       python3-gobject
-Requires:       python3-Pillow
+Suggests:       python3-Pillow
 Requires:       typelib-1_0-Gio-2_0
 Requires:       udev
-Requires:       pipewire-tools
+Recommends:     pipewire-tools
 %else
 BuildRequires:  golang >= 1.24
 Requires:       kf6-kirigami
 Requires:       kf6-kirigami-addons
 Requires:       python3-gobject-base
-Requires:       python3-pillow
+Suggests:       python3-pillow
 Requires:       systemd-udev
-Requires:       pipewire-utils
-Requires:       onnxruntime%{?_isa} >= 1.22
+Recommends:     pipewire-utils
+Recommends:     onnxruntime%{?_isa} >= 1.22
 %endif
 BuildRequires:  gcc
 BuildRequires:  python3
@@ -69,7 +69,7 @@ Requires:       python3-pyside6
 Requires:       kf6-qqc2-desktop-style
 Requires:       systemd
 Requires:       polkit
-Requires:       pulseaudio-utils
+Suggests:       pulseaudio-utils
 
 %description
 Desktop application, command-line tools and game detection for Flydigi
@@ -89,7 +89,8 @@ checks="$PWD/packaging/onnxruntime/SHA256SUMS"
 cd xhaptics
 export GOPROXY=off GOTOOLCHAIN=local
 mkdir -p ../bin
-go build -mod=vendor -trimpath -buildvcs=false -tags silero -o ../bin/xhaptics-render ./cmd/xhaptics-render
+go build -mod=vendor -trimpath -buildvcs=false -tags silero \
+    -ldflags="-X github.com/mkaliaha/openflydigi/xhaptics/models.systemLibrary=%{_libdir}/libonnxruntime.so.1" -o ../bin/xhaptics-render ./cmd/xhaptics-render
 
 %install
 python3 packaging/stage.py %{buildroot}

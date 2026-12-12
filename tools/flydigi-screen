@@ -82,8 +82,8 @@ def need_pillow(what):
     try:
         from PIL import Image, ImageOps, ImageSequence     # noqa: F401
     except ImportError:
-        sys.exit(f"error: {what} needs Pillow -- pip install pillow, or use "
-                 "`check`, which does not")
+        sys.exit(f"error: {what} needs Pillow. Install python3-pil (Debian/Ubuntu), "
+                 "python3-pillow (Fedora) or python3-Pillow (openSUSE).")
     return Image, ImageOps, ImageSequence
 
 

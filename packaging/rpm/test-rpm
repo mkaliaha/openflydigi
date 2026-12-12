@@ -42,6 +42,9 @@ fi
 rpm -V openflydigi
 test "$(systemctl --global is-enabled flydigid.service)" = disabled
 runuser -u tester -- dbus-run-session -- bash < /rpms/test-installed
+mapfile -t extras < <(rpm -q --recommends openflydigi; rpm -q --suggests openflydigi)
+install_rpm "${extras[@]}"
+runuser -u tester -- bash -s -- --optional < /rpms/test-installed
 if [[ $1 == opensuse ]]; then
     zypper -n remove openflydigi
 else

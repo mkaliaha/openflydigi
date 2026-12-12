@@ -19,6 +19,9 @@ import (
 
 const Available = true
 
+// Native packages set the path of their distribution's versioned SONAME at link time.
+var systemLibrary = "libonnxruntime.so.1"
+
 //go:embed silero_vad.onnx
 var model []byte
 
@@ -28,19 +31,37 @@ type detector struct {
 	rate                      *ort.Scalar[int64]
 }
 
-// Open initializes the process-wide runtime and binds reusable CPU tensors.
-func Open() (xhaptics.VoiceDetector, error) {
-	lib := os.Getenv("ONNXRUNTIME_LIB")
-	if lib == "" {
-		lib = "libonnxruntime.so.1"
-		// Desktop launchers and systemd services need not inherit shell exports.
-		if executable, err := os.Executable(); err == nil {
-			local := filepath.Join(filepath.Dir(executable), lib)
-			if info, err := os.Stat(local); err == nil && info.Mode().IsRegular() {
-				lib = local
-			}
+func libraryPath() string {
+	if lib := os.Getenv("ONNXRUNTIME_LIB"); lib != "" {
+		return lib
+	}
+	if executable, err := os.Executable(); err == nil {
+		local := filepath.Join(filepath.Dir(executable), "libonnxruntime.so.1")
+		if info, err := os.Stat(local); err == nil && info.Mode().IsRegular() {
+			return local
 		}
 	}
+	return systemLibrary
+}
+
+// UnavailableReason recognizes an absent optional package before reading voice presets.
+// A present but incompatible library still reports its initialization error.
+func UnavailableReason() string {
+	lib := libraryPath()
+	if filepath.IsAbs(lib) {
+		if _, err := os.Stat(lib); os.IsNotExist(err) {
+			return fmt.Sprintf("ONNX Runtime is missing at %s. Install the optional ONNX Runtime package or set ONNXRUNTIME_LIB.", lib)
+		}
+	}
+	return ""
+}
+
+// Open initializes the process-wide runtime and binds reusable CPU tensors.
+func Open() (xhaptics.VoiceDetector, error) {
+	if reason := UnavailableReason(); reason != "" {
+		return nil, errors.New(reason)
+	}
+	lib := libraryPath()
 	ort.SetSharedLibraryPath(lib)
 	if err := ort.InitializeEnvironment(); err != nil {
 		return nil, fmt.Errorf("load ONNX Runtime from %q (override with ONNXRUNTIME_LIB): %w", lib, err)

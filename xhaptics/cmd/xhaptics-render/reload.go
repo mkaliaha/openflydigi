@@ -53,9 +53,9 @@ func (l *gameLoader) load() (*gameSettings, error) {
 		err = game.files.preset(l.voicePath, &s.voice)
 	} else if l.noVoice || !game.VoiceVad.Enabled {
 		return s, nil
-	} else if !models.Available {
+	} else if reason := models.UnavailableReason(); reason != "" {
 		if !l.warned {
-			fmt.Fprintln(l.log, "Voice filtering unavailable in this build. Continuing without it. Build with make -C xhaptics voice to enable it.")
+			fmt.Fprintln(l.log, reason, "Continuing without voice filtering.")
 			l.warned = true
 		}
 		return s, nil

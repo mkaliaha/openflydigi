@@ -36,8 +36,9 @@ RPM with each Leap binary. [ONNX Runtime release](https://github.com/microsoft/o
 
 The test installs the binary in a fresh container using only required
 dependencies. It checks simulated controller discovery, the installed desktop
-and its QML pages, D-Bus helper activation, voice filtering, and removal with
-user settings present. To exercise an upgrade, pass two packages built for the
+and its QML pages, D-Bus helper activation, and removal with
+user settings present. A second phase installs the package’s recommendations and
+suggestions, then checks speech filtering, image conversion and audio tool availability. To exercise an upgrade, pass two packages built for the
 same target, older first.
 
 ~~~bash
@@ -72,9 +73,9 @@ duplicate-schema messages when opening the Silero model. Inference and
 resetting the model state passed on both releases with those messages present.
 
 Each transaction test starts a clean container of the target distribution,
-installs with APT recommends disabled, and exercises the installed CLI, D-Bus
-helper, renderer and offscreen desktop, including compilation of every
-settings page. It checks that game detection starts disabled and that removal
+installs with APT recommendations disabled and exercises the CLI, D-Bus
+helper and offscreen desktop, including compilation of every settings page.
+It then installs the optional packages and checks the same features as the RPM tests. It checks that game detection starts disabled and that removal
 preserves the user's settings. To test upgrading, give the two binaries from
 the same suite in version order:
 

@@ -13,7 +13,11 @@ export DEB_BUILD_MAINT_OPTIONS = hardening=+all
 
 override_dh_auto_build:
 	mkdir -p bin
-	cd xhaptics && go build -tags silero -o ../bin/xhaptics-render ./cmd/xhaptics-render
+	set -eu; library=$$(realpath "$$(gcc -print-file-name=libonnxruntime.so)"); \
+	  soname=$$(objdump -p "$$library" | awk '$$1 == "SONAME" {print $$2}'); \
+	  runtime="$$(dirname "$$library")/$$soname"; test -f "$$runtime"; \
+	  cd xhaptics && go build -tags silero -o ../bin/xhaptics-render \
+	    -ldflags="-X github.com/mkaliaha/openflydigi/xhaptics/models.systemLibrary=$$runtime" ./cmd/xhaptics-render
 
 override_dh_auto_test:
 	cd xhaptics && ONNXRUNTIME_LIB="$$(gcc -print-file-name=libonnxruntime.so)" go test -tags silero ./...
@@ -21,10 +25,7 @@ override_dh_auto_test:
 override_dh_auto_install:
 	python3 packaging/stage.py debian/openflydigi
 	set -eu; library=$$(realpath "$$(gcc -print-file-name=libonnxruntime.so)"); \
-	  soname=$$(objdump -p "$$library" | awk '$$1 == "SONAME" {print $$2}'); \
-	  test -f "$$(dirname "$$library")/$$soname"; \
-	  ln -s "$$(dirname "$$library")/$$soname" debian/openflydigi/usr/libexec/openflydigi/bin/libonnxruntime.so.1; \
-	  dpkg-query -S "$$library" | cut -d: -f1 | sed 's/^/onnx:Depends=/' >> debian/openflydigi.substvars
+	  dpkg-query -S "$$library" | cut -d: -f1 | sed 's/^/onnx:Recommends=/' >> debian/openflydigi.substvars
 	desktop-file-validate debian/openflydigi/usr/share/applications/openflydigi.desktop
 
 override_dh_python3:

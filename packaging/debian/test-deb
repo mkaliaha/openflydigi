@@ -35,6 +35,9 @@ dpkg --verify openflydigi | tee /tmp/verify-openflydigi
 test ! -s /tmp/verify-openflydigi
 test "$(systemctl --global is-enabled flydigid.service)" = disabled
 runuser -u tester -- dbus-run-session -- bash < /packages/test-installed
+extras=$(dpkg-query -W -f='${Recommends}, ${Suggests}' openflydigi)
+apt-get satisfy -y --no-install-recommends "$extras"
+runuser -u tester -- bash -s -- --optional < /packages/test-installed
 apt-get remove -y openflydigi
 test -f /home/tester/.config/openflydigi/keep
 test ! -e /usr/libexec/openflydigi

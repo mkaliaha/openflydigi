@@ -13,6 +13,10 @@ import (
 
 const Available = false
 
+func UnavailableReason() string {
+	return "Voice filtering requires a renderer built with make -C xhaptics voice."
+}
+
 func Open() (xhaptics.VoiceDetector, error) {
-	return nil, errors.New("voice filtering requires a renderer built with make -C xhaptics voice")
+	return nil, errors.New(UnavailableReason())
 }
