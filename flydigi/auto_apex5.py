@@ -140,8 +140,11 @@ class Scanner:
         return game, (pid if confidence >= 2 else None)
 
     def is_running(self, game):
-        """Keep the session active while a game process remains."""
-        return any(found is game and confidence > 0 for found, confidence in self.matches.values())
+        """A reloaded catalog supplies new objects for the same game IDs."""
+        game_id = game.get("id")
+        return any(confidence > 0 and
+                   (found is game or (game_id is not None and found.get("id") == game_id))
+                   for found, confidence in self.matches.values())
 
     def reset(self):
         """Re-examine every process on the next refresh.
@@ -230,10 +233,8 @@ def driver_argv(game, route, pad=None):
     These are the same drivers `tools/` already ships and that were each
     validated by hand; the daemon only starts and stops them.
 
-    `pad` is the primary pad's selector, passed straight through as `--device`.
-    Every driver holds one pad for the length of a session and rewrites its
-    trigger effects continuously, so on a two-pad desk the question "which one"
-    has an answer that is not "whichever node sorted first".
+    Pass an explicit or saved selector straight through as `--device`.
+    Without one, the helper opens the first pad with adaptive triggers.
     """
     where = ["--device", pad] if pad else []
     if route == "monitor":
@@ -466,7 +467,19 @@ def clear_triggers():
         log("triggers reset on " + ", ".join(cleared))
 
 
+def _catalog_stamp(path):
+    """Detect atomic replacements and in-place edits without parsing every poll."""
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    return stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns
+
+
 def watch(args, stopped):
+    shared_catalog = games.DATA_DIR / "gamelist.json"
+    catalog_path = games.data_path("gamelist.json")
+    catalog_stamp = _catalog_stamp(catalog_path)
     try:
         index = games.process_index()
     except FileNotFoundError as exc:
@@ -503,6 +516,27 @@ def watch(args, stopped):
 
     try:
         while not stopped.is_set():
+            # A checkout can start with bundled data before the first download.
+            # Once the shared file appears, keep its last usable index across
+            # a failed replacement or a temporary disappearance.
+            stamp = _catalog_stamp(shared_catalog)
+            if stamp is not None:
+                catalog_path = shared_catalog
+            elif catalog_path != shared_catalog:
+                stamp = _catalog_stamp(catalog_path)
+            if stamp != catalog_stamp:
+                catalog_stamp = stamp
+                try:
+                    index = games.process_index(games.load(catalog_path))
+                except (OSError, ValueError) as exc:
+                    log(f"keeping previous game list: {exc}")
+                else:
+                    scanner = Scanner(index)
+                    ignored.clear()
+                    unsupported.clear()
+                    waiting.clear()
+                    log(f"game list reloaded: watching for {len(index)} process names")
+
             # The app edits this file while we run, so a toggle takes effect on the
             # next poll rather than on the next login.
             if settings.mtime() != settings_mtime:

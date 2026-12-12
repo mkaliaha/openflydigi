@@ -53,7 +53,10 @@ def load(path=None):
     source = data_path("gamelist.json") if path is None else path
     try:
         with open(source) as fh:
-            return json.load(fh)["data"]
+            payload = json.load(fh)
+        if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
+            raise ValueError(f"{source}: expected a game list in 'data'")
+        return payload["data"]
     except FileNotFoundError as exc:
         if path is not None:
             raise
@@ -103,6 +106,8 @@ def ds5_aware(game):
 
 def _claim(index, name, game):
     """Record a process name for a game, without displacing an earlier claim."""
+    if name is not None and not isinstance(name, str):
+        raise ValueError("expected an executable name to be a string")
     name = (name or "").strip().lower()
     if not name:
         return
@@ -122,8 +127,13 @@ def process_index(games=None):
     games = games if games is not None else load()
     index = {}
     for g in games:
+        if not isinstance(g, dict):
+            raise ValueError("expected a game list entry to be an object")
         _claim(index, g.get("processGameName"), g)
     for g in games:
-        for p in (g.get("processGameNames") or []):
+        aliases = g.get("processGameNames") or []
+        if not isinstance(aliases, (list, tuple)):
+            raise ValueError("expected processGameNames to be a list of executable names")
+        for p in aliases:
             _claim(index, p, g)
     return index

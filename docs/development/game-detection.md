@@ -126,11 +126,13 @@ The following options belong to the Apex 5 engine.
 |---|---:|---|
 | `--interval` | `1.0` | Process-scan interval in seconds. |
 | `--reassert` | `0` | Periodically reapply a vibration preset while the pad is present. Zero disables it. |
-| `--device` | saved primary pad, then first matching pad | Pad used by single-pad monitor, telemetry, and bespoke routes. A selector may be a node path, UID or UID prefix, MAC address, or nickname. |
+| `--device` | saved primary pad, then first compatible Apex 5 | Pad used by single-pad monitor, telemetry, and bespoke routes. A selector may be a node path, UID or UID prefix, MAC address, or nickname. |
 
 The explicit selector overrides `primary_pad` in the [preferences file](#automatic-mode-policy).
-Monitor, telemetry and bespoke helpers check `adaptive_triggers` on the
-selected pad. The vibration route ignores `--device` and applies command 82
+When neither selector is set, the helper tries pads in node order until one
+passes the `adaptive_triggers` check on its open handle. An explicit or saved
+selector pins the helper to that pad. An unavailable or incompatible selection
+makes the helper exit. The vibration route ignores `--device` and applies command 82
 independently to every compatible pad. Each controller then drives its
 triggers from its own rumble signal.
 
@@ -222,6 +224,14 @@ cannot displace another title's authoritative executable name. This ordering
 gives deterministic ownership to the overlapping Uncharted aliases and rejects
 the unrelated aliases in OVERWATCH's plural list.
 
+The Apex 5 engine checks the catalog file on each poll. A successful update
+from **Games → Update list** or `tools/fetch-configs` rebuilds the index and
+rescans processes, including PIDs seen before the update. A running process
+that still matches the active game ID keeps its preset or helper. Removing
+its last matching executable name ends the session. If the updated file is
+unreadable or the index cannot be built, detection continues with the last
+usable catalog.
+
 Apex 5 Auto starts a preset or helper once a game process reaches confidence 1
 or 2. The monitor helper requires confidence 2 to start. When the last game
 process exits, Auto clears the active session on the next poll, even if a
@@ -235,8 +245,9 @@ Steam or Proton launcher is still running.
 
 The scanner rechecks matches below confidence 2 on each poll. This lets a
 Wine process qualify when it adopts the game's name or maps its executable.
-The [daemon integration test](../../tests/test_auto_mode.py) checks preset
-application, reset and relaunch with a mock pad while a wrapper stays alive.
+The [daemon integration tests](../../tests/test_auto_mode.py) cover preset
+application, reset and relaunch while a wrapper stays alive, catalog updates
+during detection, and all three helpers opening an Apex 5 on a mixed mock bus.
 
 ## Reconnection and reassertion
 

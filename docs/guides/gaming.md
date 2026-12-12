@@ -56,9 +56,12 @@ without refreshing the game list or downloading mods. The default works
 with unlisted games too. Use [`tools/fetch-configs --xhaptics-list`](../development/xhaptics.md#check-for-game-specific-tuning)
 for the optional Apex 6 catalog.
 
-The desktop Games page can fetch the current game list with **Update list**.
-Counts in the upstream list are not project constants and may change whenever
-the data is refreshed.
+Use **Games → Update list** or `tools/fetch-configs` to refresh the Apex 5
+catalog. On its next poll the running detector checks existing processes
+against the new executable names and aliases. An active game that still
+matches its catalog ID keeps its session. If the detector cannot read the
+update, it keeps using its last usable list. Counts in the upstream list
+may change whenever the data is refreshed.
 
 ## Apex 6 xHaptics
 
@@ -112,6 +115,12 @@ tools/flydigi-auto on "DEATH STRANDING 2 : ON THE BEACH"
 
 The running detector picks up the change. To run it manually with the
 service stopped, start `tools/flydigid` in a separate terminal.
+
+Monitor, Forza telemetry and DSX each drive one pad. The detector uses
+`--device` first, then the saved primary pad. With neither set, the helper
+uses the first available Apex 5 even when a Vader appears first. If you
+select a missing or incompatible pad, the helper reports the problem.
+Vibration presets apply to every attached compatible pad.
 
 Alternatively, set this Steam launch option for the vibration preset,
 substituting the absolute path to the wrapper.

@@ -513,6 +513,27 @@ def open_pad(selector=None):
     return open_device(selector, KIND_PAD)
 
 
+def open_capable_pad(selector, capability):
+    """Open the selected pad, or the first available pad with this capability."""
+    def checked(candidate):
+        ctrl = open_pad(candidate)
+        try:
+            identity.require_capability(ctrl, capability)
+            return ctrl
+        except BaseException:
+            ctrl.close()
+            raise
+
+    if selector:
+        return checked(selector)
+    for path in nodes(KIND_PAD):
+        try:
+            return checked(path)
+        except (identity.WrongDevice, DeviceNotFound, DeviceBusy, OSError, ValueError):
+            continue
+    raise DeviceNotFound(f"no available controller with {capability.replace('_', ' ')}")
+
+
 def open_verified_pad(selector, *codes, expected_uid, skip_busy=False):
     """Open a pad and check its model, dialect and selected UID on that handle.
 

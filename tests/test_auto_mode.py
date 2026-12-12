@@ -22,7 +22,7 @@ DAEMON = ROOT / "tools/flydigid"
 THIS = Path(__file__).resolve()
 sys.path.insert(0, str(ROOT))
 
-from flydigi import auto_engines, auto_mode
+from flydigi import auto_engines, auto_mode, games, prefs
 
 
 def with_second_engine():
@@ -50,6 +50,22 @@ def second_engine():
         print(f"second ready: {setting}", flush=True)
         stopped.wait()
     print("second released", flush=True)
+
+
+def apex5_with_private_ports():
+    """Run the regular engine and helpers without claiming a game's UDP port."""
+    from flydigi import auto_apex5
+    driver_argv = auto_apex5.driver_argv
+
+    def private_port(game, route, pad=None):
+        argv = driver_argv(game, route, pad)
+        if route in ("telemetry", "bespoke"):
+            argv += ["--port", "0"]
+        return argv
+
+    auto_apex5.driver_argv = private_port
+    sys.argv.pop(1)
+    auto_apex5.main()
 
 
 class AutoModeTests(unittest.TestCase):
@@ -86,30 +102,144 @@ class AutoModeTests(unittest.TestCase):
             self.assertLess(time.monotonic(), deadline, self.log.read_text())
             time.sleep(.025)
 
+    def write_catalog(self, entries):
+        games.write_download(self.catalog, json.dumps({"data": entries}).encode())
+
+    def start_game(self, name, mapped=False):
+        exe = self.directory / name
+        if mapped:
+            # A real mapping with the catalog basename lets the monitor find
+            # this benign process through the same /proc lookup used for Wine.
+            shutil.copy2(shutil.which("sleep"), exe)
+        elif not exe.exists():
+            exe.symlink_to(shutil.which("sleep"))
+        proc = subprocess.Popen([exe, "60"])
+        self.addCleanup(self.stop, proc)
+        return proc
+
+    def use_mixed_bus(self):
+        Path(self.env["FLYDIGI_MOCK_BUS"]).write_text(json.dumps({"hide_real": True, "devices": [
+            {"kind": "pad", "code": "f5", "nickname": "Vader"},
+            {"kind": "pad", "code": "k5", "nickname": "Desk"},
+            {"kind": "pad", "code": "k5", "nickname": "Couch"}]}))
+
+    def test_single_pad_helper_selection(self):
+        self.use_mixed_bus()
+        name = f"pad-{self.directory.name}.exe"
+        self.start_game(name, mapped=True)
+        configs = self.catalog.parent / "configs"
+        (configs / "monitor").mkdir(parents=True)
+        (configs / "monitor" / (Path(name).stem + ".json")).write_text(
+            json.dumps({"process_name": name}))
+        (configs / "forza.json").write_text('{"actions":[]}')
+        settings = prefs.Prefs(str(self.directory / "flydigi/games.json"))
+        game = {"id": 1, "enGameName": "Test game", "processGameName": name,
+                "modDownLoadUrl": "test"}
+        settings.set_auto(game, True)
+        for mod, primary, override, expected in (
+                ("XGameMonitor.exe", None, None, "[monitor] controller: mock:pad1"),
+                ("XGameMonitor.exe", "Vader", "Couch", "[monitor] controller: mock:pad2"),
+                ("ForzaDualSense.exe", None, None, "[forza] controller: mock:pad1"),
+                ("DSX", None, None, "[dsx] controller: mock:pad1"),
+                ("DSX", "Couch", None, "[dsx] controller: mock:pad2"),
+                ("DSX", "Vader", "Desk", "[dsx] controller: mock:pad1"),
+                ("DSX", "Vader", None, "has no adaptive triggers"),
+                ("DSX", "Desk", "Vader", "has no adaptive triggers"),
+                ("DSX", "absent", None, "no controller matches 'absent'")):
+            with self.subTest(mod=mod, primary=primary, override=override):
+                settings.set_primary_pad(primary)
+                settings.save()
+                self.write_catalog([dict(game, modName=mod)])
+                command = ((DAEMON, "--engine", "apex5") if mod == "XGameMonitor.exe"
+                           else (THIS, "private-ports"))
+                self.launch(*command, "--interval", "0.05",
+                            *(["--device", override] if override else []))
+                try:
+                    self.await_log(expected)
+                finally:
+                    self.stop(self.daemon)
+                if "controller: " not in expected:
+                    self.assertNotIn("[dsx] controller:", self.log.read_text())
+
+    def test_running_engine_reloads_shared_catalog(self):
+        unique = self.directory.name
+        old_name, new_name, alias = (f"{stem}-{unique}.exe" for stem in ("old", "new", "alias"))
+        first = {"id": 1, "enGameName": "Original", "processGameName": old_name,
+                 "isVibration": True, "vibParams": "10,20,30,40"}
+        added = dict(first, id=2, enGameName="Added", processGameName=new_name,
+                     processGameNames=[alias])
+        old_process = self.start_game(old_name)
+        self.start_game(alias)
+        renamed = dict(first, processGameName="renamed-" + old_name)
+        renamed_process = self.start_game(renamed["processGameName"])
+        self.write_catalog([first])
+        self.launch(DAEMON, "--engine", "apex5", "--interval", "0.05")
+        self.await_log("applied for Original")
+
+        self.write_catalog([first, added])
+        self.await_log("game list reloaded")
+        invalid_updates = (b'{', b'{"data":{}}', b'{"data":[{"processGameNames":"bad"}]}')
+        for count, invalid in enumerate(invalid_updates, 1):
+            games.write_download(self.catalog, invalid)
+            self.await_log("keeping previous game list", count=count)
+        self.catalog.unlink()
+        self.await_log("keeping previous game list", count=len(invalid_updates) + 1)
+        self.assertNotIn("Original exited", self.log.read_text())
+
+        # With the file missing, the last good index must still recognize
+        # the alias and use the newly saved preference.
+        settings = prefs.Prefs(str(self.directory / "flydigi/games.json"))
+        settings.set_auto(added, False)
+        settings.save()
+        self.await_log("preferences reloaded")
+        self.stop(old_process)
+        self.await_log("Original exited")
+        self.await_log("Added: auto mode off")
+        self.assertEqual(self.log.read_text().count("applied for Original"), 1)
+        settings.set_auto(added, True)
+        settings.save()
+        self.await_log("applied for Added")
+
+        self.write_catalog([renamed, dict(added, processGameNames=[])])
+        self.await_log("Added exited")
+        self.await_log("applied for Original", count=2)
+        self.start_game(old_name)
+        self.stop(renamed_process)
+        self.await_log("Original exited", count=2)
+        self.start_game(new_name)
+        self.await_log("applied for Added", count=2)
+        self.write_catalog([])
+        self.await_log("Added exited", count=2)
+        self.stop(self.daemon)
+        output = self.log.read_text()
+        self.assertEqual(output.count("applied for Original"), 2)
+        self.assertEqual(output.count("started apex5"), 1)
+
     def test_existing_cli_applies_and_releases_an_apex5_bind(self):
+        self.use_mixed_bus()
         process_name = f"openflydigi-{self.directory.name}.exe"
-        self.catalog.write_text(json.dumps({"data": [{
+        self.write_catalog([{
             "id": 1, "enGameName": "Test game", "processGameName": process_name,
-            "isVibration": True, "vibParams": "10,20,30,40"}]}))
+            "isVibration": True, "vibParams": "10,20,30,40"}])
         executable = self.directory / process_name
-        executable.symlink_to(shutil.which("sleep"))
         wrapper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", str(executable)])
         self.addCleanup(self.stop, wrapper)
-        game = subprocess.Popen([executable, "60"])
-        self.addCleanup(self.stop, game)
-        self.launch(DAEMON, "--interval", "0.05", "--reassert", "0", "--device", "ignored")
-        self.await_log("left=ok, right=ok")
+        game = self.start_game(process_name)
+        self.launch(DAEMON, "--interval", "0.05", "--reassert", "0", "--device", "Vader")
+        self.await_log("left=ok, right=ok", count=2)
         self.stop(game)
         self.await_log("triggers reset on")
         self.assertIsNone(wrapper.poll())
 
-        game = subprocess.Popen([executable, "60"])
-        self.addCleanup(self.stop, game)
-        self.await_log("left=ok, right=ok", count=2)
+        self.start_game(process_name)
+        self.await_log("left=ok, right=ok", count=4)
         self.daemon.send_signal(signal.SIGINT)
         self.assertEqual(self.daemon.wait(timeout=8), 0)
-        self.assertEqual(self.log.read_text().count("triggers reset on"), 2)
-        self.assertEqual(self.log.read_text().count("applied for Test game"), 2)
+        output = self.log.read_text()
+        self.assertEqual(output.count("triggers reset on"), 2)
+        for pad in ("mock:pad1", "mock:pad2"):
+            self.assertEqual(output.count(f"({pad}): left=ok, right=ok"), 2)
+        self.assertNotIn("(mock:pad0)", output)
 
     def test_failed_catalog_restarts_independently(self):
         self.catalog.write_text("invalid Apex 5 catalog")
@@ -158,5 +288,7 @@ if __name__ == "__main__":
         with_second_engine()
     elif sys.argv[1:2] == ["second"]:
         second_engine()
+    elif sys.argv[1:2] == ["private-ports"]:
+        apex5_with_private_ports()
     else:
         unittest.main()

@@ -198,15 +198,14 @@ class Prefs:
     def primary_pad(self):
         """The selector for the pad single-pad routes act on, or None.
 
-        None means "whichever the bus offers first", which is what every
-        installation with one pad wants and what this did before it could
-        answer anything else.
+        With no saved or explicit selector, the helper opens the first
+        available pad with adaptive triggers.
         """
         value = self.data.get("primary_pad")
         return str(value) if value else None
 
     def set_primary_pad(self, selector):
-        """Remember which pad to act on. `None` goes back to the first one.
+        """Remember which pad to act on. `None` clears the preference.
 
         Stored as a selector string rather than a node path -- see
         `flydigi/registry.py:key` -- because node numbers move on every

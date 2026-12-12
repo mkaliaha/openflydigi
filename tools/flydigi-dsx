@@ -57,14 +57,8 @@ def main():
         log("dry run: no HID writes")
     else:
         try:
-            ctrl = registry.open_pad(args.device)
-        except DeviceNotFound:
-            sys.exit("controller not found -- is it connected?")
-        # See tools/flydigi-monitor: selection is not permission, and this
-        # session rewrites trigger effects for as long as the mod is sending.
-        try:
-            identity.require_capability(ctrl, "adaptive_triggers")
-        except identity.WrongDevice as exc:
+            ctrl = registry.open_capable_pad(args.device, "adaptive_triggers")
+        except (DeviceNotFound, registry.DeviceBusy, identity.WrongDevice, OSError) as exc:
             sys.exit(str(exc))
         log(f"controller: {ctrl.path}")
 

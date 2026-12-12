@@ -84,17 +84,8 @@ def main():
         ctrl = DryRunController()
     else:
         try:
-            ctrl = registry.open_pad(args.device)
-        except DeviceNotFound:
-            sys.exit("controller not found")
-        # `open_pad` answers "which device", never "may this be written to".
-        # This session rewrites trigger effects continuously, and --device can
-        # name any pad on the bus -- including one this project does not drive,
-        # which the app's picker will happily write into the preferences file
-        # this daemon reads.
-        try:
-            identity.require_capability(ctrl, "adaptive_triggers")
-        except identity.WrongDevice as exc:
+            ctrl = registry.open_capable_pad(args.device, "adaptive_triggers")
+        except (DeviceNotFound, registry.DeviceBusy, identity.WrongDevice, OSError) as exc:
             sys.exit(str(exc))
         log(f"controller: {ctrl.path}")
 
