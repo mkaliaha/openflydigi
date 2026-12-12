@@ -28,6 +28,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from flydigi import auto_apex5 as engine
 from flydigi import games, identity, mock, prefs, registry   # noqa: E402
+from tests import game_data
 
 PASSED = []
 FAILED = []
@@ -54,14 +55,15 @@ def check(name, condition, detail=""):
         print(f"  FAIL {name} {detail}")
 
 
-def vibration_game():
-    for game in games.load():
+def vibration_game(real_data):
+    for game in game_data.game_list(real_data):
         if game.get("isVibration"):
             return game
     raise SystemExit("no vibration game in the gamelist -- run tools/fetch-configs")
 
 
 def main():
+    game = vibration_game(game_data.use_real_data())
     handle, path = tempfile.mkstemp(suffix=".json")
     with os.fdopen(handle, "w") as fh:
         json.dump(SPEC, fh)
@@ -69,7 +71,7 @@ def main():
     mock.reset()
     try:
         with patch.object(engine, "log"):
-            run()
+            run(game)
     finally:
         os.environ.pop(mock.ENV, None)
         mock.reset()
@@ -116,9 +118,8 @@ def check_game_detection():
               not scanner.is_running(game) and scanner.candidate() == (None, None))
 
 
-def run():
+def run(game):
     check_game_detection()
-    game = vibration_game()
 
     check("the pad is present when any pad is", engine.pad_present())
 

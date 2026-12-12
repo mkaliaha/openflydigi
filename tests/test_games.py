@@ -4,7 +4,7 @@
 #
 # SPDX-License-Identifier: MIT
 
-"""Self-test for game detection against the real gamelist.
+"""Self-test for game detection with synthetic or downloaded entries.
 
 Guards the process index, where two entries can claim the same executable and
 a single pass resolved the clash by position in the file.
@@ -21,6 +21,7 @@ from unittest.mock import patch
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from flydigi import games  # noqa: E402
+from tests import game_data
 
 
 def check(name, ok, detail=""):
@@ -52,7 +53,7 @@ def main():
             results.append(check("explicit path overrides shared data",
                                  games.load(root / "gamelist.json") == ["checkout"]))
 
-    all_games = games.load()
+    all_games = game_data.game_list(game_data.use_real_data())
     # Built from this same list, so entries can be compared by identity.
     index = games.process_index(all_games)
 

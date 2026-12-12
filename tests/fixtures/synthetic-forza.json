@@ -1,0 +1,17 @@
+{
+  "actions": [
+    {
+      "filters": [{"key": "Gear", "changed": true}, {"key": "Accelerator", "op": ">", "value": 20}],
+      "trigger": {"side": "right", "mode": 2, "params": [1, 2]}
+    },
+    {
+      "filters": [{"key": "Speed", "op": ">", "value": 30}, {"key": "Brake", "changed": true}],
+      "trigger": {"side": "left", "mode": 2, "params": [3, 4]}
+    },
+    {
+      "condition": "or",
+      "filters": [{"key": "TireSlipRatioRearLeft", "op": ">", "value": 0.6}, {"key": "TireSlipRatioRearRight", "op": ">", "value": 0.6}],
+      "trigger": {"side": "right", "mode": 2, "params": [5, 6]}
+    }
+  ]
+}

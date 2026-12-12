@@ -6,8 +6,8 @@
 
 """Self-test for per-game auto-mode preferences and the setup checklist.
 
-Runs against the real gamelist, since the route defaults are only meaningful
-against real entries, but writes preferences to a temporary file.
+Tests route defaults against a small catalog and writes temporary preferences.
+Use --real-data to check the downloaded catalog and its expected counts.
 
     python3 tests/test_prefs.py
 """
@@ -22,6 +22,7 @@ from unittest.mock import patch
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from flydigi import games, prefs, setup  # noqa: E402
+from tests import game_data
 
 
 def check(name, ok, detail=""):
@@ -43,7 +44,8 @@ def _pyside_here():
 
 def main():
     results = []
-    all_games = games.load()
+    real_data = game_data.use_real_data()
+    all_games = game_data.game_list(real_data)
     multi = [g for g in all_games if prefs.has_choice(g)]
 
     # Single-route samples deliberately: the first vibration-tier game in the
@@ -70,7 +72,7 @@ def main():
     # game reads a DualSense directly, it is just not a per-game decision.
     aware = [g for g in all_games if games.ds5_aware(g)]
     results.append(check("the DualSense flag is still readable",
-                         len(aware) == 23, f"{len(aware)} games"))
+                         len(aware) == (23 if real_data else 1), f"{len(aware)} games"))
     results.append(check("a DualSense-only game has no route to take",
                          all(games.tier(g) == "unknown" for g in aware
                              if not g.get("isVibration") and not g.get("modDownLoadUrl"))))
