@@ -70,15 +70,15 @@ Kirigami.ScrollablePage {
                 objectName: "mappingSwitchToggle"
                 visible: App.settings.mappingSwitchUsable
                 text: App.settings.apex6 ? "Local mapping and Turbo" : "Turbo button shortcuts"
-                description: App.settings.apex6
-                             ? "Press Turbo with a button to toggle rapid fire. "
-                             + "On Apex 6 Pro, hold M1, add Turbo and the desired button, "
-                             + "then hold all three for 1.5 seconds to remap M1. "
-                             + "Hold M1 and Turbo alone to clear it. Record sequences on the Macros page."
-                             : "Press Turbo with a button to toggle rapid fire. "
-                             + "On supported firmware, hold Turbo with an extra button like M1 for "
-                             + "1.5 seconds, then release both. Tap a button to remap or enter a sequence "
-                             + "for a macro. Press Turbo to finish. Finish without input to clear the binding."
+                description: "Press Turbo with a button to toggle rapid fire. "
+                             + (App.settings.apex6
+                                ? "On Apex 6 Pro, hold M1, add Turbo and the desired button, "
+                                + "then hold all three for 1.5 seconds to remap M1. "
+                                + "Hold M1 and Turbo alone to clear it. Record sequences on the Macros page."
+                                : "On supported firmware, hold Turbo with an extra button like M1 for "
+                                + "1.5 seconds, then release both. Tap a button to remap or enter a sequence "
+                                + "for a macro. Press Turbo to finish. Finish without input to clear the binding.")
+                             + "\nTo see profile changes, use Controller → Reload from pad."
                 value: App.settings.mappingSwitch
                 onMoved: (wanted) => App.settings.mappingSwitch = wanted
             }
