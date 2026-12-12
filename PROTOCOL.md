@@ -78,10 +78,12 @@ On the measured Apex 5, write 32 bytes starting with `03 5A A5`. Replies
 start with `04 5A A5`. See [wire observations](#7-apex-5-behaviour-on-the-wire)
 for lengths, exceptions and acknowledgements.
 
-The Vader 5 Pro receiver uses the same legacy commands on **unnumbered**
+On 7.1.x.x, the Vader 5 Pro receiver uses the same legacy commands on **unnumbered**
 reports. OpenFlydigi replaces the leading `03` with the hidraw placeholder
 `00` and expects no report ID on input. Product ID `2401` is shared.
-Check the HID name and report layout before selecting the dialect.
+Check the HID name, report layout and [main firmware](docs/protocol/profiles.md#vader-5-pro-firmware-boundary)
+before using legacy commands. If legacy identification times out on the
+Vader receiver, OpenFlydigi tries GPA6 command 1 for identification only.
 [Contributor measurements](https://github.com/mkaliaha/openflydigi/pull/3)
 cover detection and reads. Writes still need a hardware retest.
 

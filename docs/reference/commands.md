@@ -9,6 +9,10 @@ before using multiple pads. For examples see [Apex 5 and Vader](../guides/contro
 [Apex 6 and Pro](apex6-cli.md), [game integration](../guides/gaming.md) and
 [CD2](../guides/controllers.md#cd2-charging-dock).
 
+For [Vader 5 Pro](../guides/controllers.md#vader-5-pro), check the main
+firmware with `tools/flydigi-devices list`. Configuration commands require
+legacy 7.1.x.x. The Apex 6 CLI does not support Vader 5 Pro firmware 7.2.2.8.
+
 | Command | Purpose |
 |---|---|
 | `tools/apex5-setup` | Check and manage udev rules, user service, autostart, and desktop entry |

@@ -9,7 +9,7 @@
 | Install the desktop app or choose among several devices | [Setup and permissions](guides/setup.md) |
 | Run an exact commit, use an immutable desktop or install on another distro | [Run from source](guides/from-source.md) |
 | Inspect, back up or restore an Apex 5 | [Controller workflows](guides/controllers.md#back-up-and-edit-an-apex-5-profile) |
-| Back up a Vader 5 Pro including its macros | [Receiver and backup limits](guides/controllers.md#vader-5-pro) |
+| Check Vader 5 Pro firmware support or back up macros | [Firmware, receiver and backup limits](guides/controllers.md#vader-5-pro) |
 | Edit an Apex 6 or Pro profile | [Desktop editors and profile library](guides/apex6.md) · [CLI recovery](reference/apex6-cli.md#back-up-and-restore) |
 | Play Apex 6 xHaptics from game audio, rumble or Forza Horizon telemetry | [Set up xHaptics](guides/setup.md#apex-6-xhaptics) · [Play manually or enable Auto](guides/gaming.md#apex-6-xhaptics) |
 | Set up adaptive triggers or a virtual DualSense | [Gaming](guides/gaming.md) · [Duplicate controllers](guides/gaming.md#masking-the-physical-pad-for-games) · [Missing feedback](development/dualsense.md#reconnection-behavior-and-status-counters) |

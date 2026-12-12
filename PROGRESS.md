@@ -35,6 +35,12 @@ for an individual operation. A successful read does not validate writes.
 
 ### Vader 5 boundaries
 
+Configuration is enabled only on legacy 7.1.x.x main firmware.
+[Offline replay of 7.2.2.8](docs/protocol/profiles.md#vader-5-pro-firmware-boundary)
+confirmed GPA6. The app and CLI identify that firmware and refuse configuration.
+[Issue #13](https://github.com/mkaliaha/openflydigi/issues/13) tracks Vader 5
+GPA6 support. The exact transition version has not been established.
+
 The Vader 5 must remain labeled experimental until these paths are verified:
 
 - access with the receiver udev rule on a restricted system;

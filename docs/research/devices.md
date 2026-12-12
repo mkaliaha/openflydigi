@@ -7,7 +7,7 @@ Space Station 4.2.0.9. See [project status](../../PROGRESS.md) for tested featur
 | Device | OpenFlydigi support |
 |---|---|
 | Apex 5 (`k5`) | Legacy configuration and adaptive triggers, tested on hardware |
-| Vader 5 Pro (`f5`) | Experimental. A contributor verified receiver detection and reads. [Write and restore limits](../../PROGRESS.md#vader-5-boundaries). |
+| Vader 5 Pro (`f5`) | Experimental on legacy 7.1.x.x. A contributor verified receiver detection and reads. [Firmware, write and restore limits](../../PROGRESS.md#vader-5-boundaries). |
 | Apex 6 family (`k6`) | [GPA6](../protocol/gpa6.md), including runtime motor capabilities, screen and lighting. The older SDK table omits features of retail controllers. |
 | [CD2](#the-cd2-charging-dock) | Separate dock protocol for identity, settings and frame-based lighting |
 
@@ -73,7 +73,9 @@ tracks release order, not dialect.
 
 The SDK groups Apex 5, Vader 5 and Apex 6 under NewXInput. Linux selects a
 separate GPA6 transport for the Apex 6 family, including SKU 152 (Apex 6 Pro
-Phantom Blade Zero), which is absent from the table above.
+Phantom Blade Zero), which is absent from the table above. Vader 5 Pro
+[firmware 7.2.2.8](../protocol/profiles.md#vader-5-pro-firmware-boundary)
+also speaks GPA6. Only identification is implemented for that firmware.
 
 ## New-protocol model capabilities
 
