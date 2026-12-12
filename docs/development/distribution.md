@@ -85,25 +85,20 @@ packaging/debian/test-deb trixie path/to/older.deb path/to/newer.deb
 
 ## Release through GitHub
 
-All three workflows accept stable and numbered beta tags. For example,
+All three package workflows run only when you push a stable or numbered beta tag.
 `v0.1.0-beta.1` builds version `0.1.0~beta.1`, and `v0.1.0` builds version
 `0.1.0`. RPM and APT upgrade from beta 1 to beta 2 and then to stable.
 A commit without a matching tag gets a `0~git…` snapshot version with its
 commit count and hash.
 
-To try packaging before a release, open a pull request against `main` that
-changes a package recipe, a packaging workflow or a shared build input listed in
-its trigger. Each affected workflow builds and tests its targets. Open **Checks**
-on the PR, follow the workflow run, and download the target under **Artifacts**
-on the run summary. Each archive contains the binary and corresponding source
-files. PR artifacts are kept for seven days.
+To test a commit before tagging it, use the local Podman build and test commands
+in this guide.
 
-Push the desired tag when ready. The **Fedora and openSUSE RPMs**, **Debian and Ubuntu
-packages** and **AppImage** workflows build and test their targets. Each also supports manual
-builds. Download and unpack their artifacts, attach the binary and matching
-source files to a GitHub Release for the tag, and use the release body for the
-changelog. Review the draft before publishing. The same files can be built
-locally with the commands above.
+After pushing the tag, open the **Fedora and openSUSE RPMs**, **Debian and Ubuntu
+packages** and **AppImage** runs in GitHub Actions. Download and unpack each
+target under **Artifacts** on its run summary. Attach the binaries and matching
+source files to a draft GitHub Release for the tag, add the changelog to the
+release body, and review the draft before publishing.
 
 Users can open the Releases page from Setup or subscribe to GitHub's release
 notifications. Users install the new binary with DNF, Zypper or APT. This workflow

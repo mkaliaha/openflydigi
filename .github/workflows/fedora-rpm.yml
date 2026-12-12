@@ -2,18 +2,6 @@
 # SPDX-License-Identifier: MIT
 name: Fedora and openSUSE RPMs
 on:
-  workflow_dispatch:
-  pull_request:
-    branches: [main]
-    paths:
-      - '.github/workflows/fedora-rpm.yml'
-      - 'packaging/rpm/**'
-      - 'packaging/fedora/**'
-      - 'packaging/opensuse/**'
-      - 'packaging/onnxruntime/**'
-      - 'packaging/test-installed'
-      - 'packaging/stage.py'
-      - 'packaging/git-version'
   push:
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+'
@@ -42,5 +30,4 @@ jobs:
           name: openflydigi-${{ matrix.target }}
           path: dist/*.rpm
           compression-level: 0
-          retention-days: ${{ github.event_name == 'pull_request' && 7 || 0 }}
           if-no-files-found: error
