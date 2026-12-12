@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+python3 packaging/stage.py "$stage"
+
+runtime=/usr/libexec/openflydigi
+tree=$stage$runtime
+commands=$stage/usr/bin
+test -x "$commands/openflydigi"
+grep -Fx "cd $runtime || exit 1" "$commands/openflydigi"
+grep -Fx 'exec /usr/bin/python3 -m gui "$@"' "$commands/openflydigi"
+test -s "$tree/gui/qml/Main.qml"
+for name in flydigi-devices flydigid openflydigi-fetch-configs; do
+    target=${name#openflydigi-}
+    test -x "$commands/$name"
+    grep -Fx "exec /usr/bin/python3 $runtime/tools/$target \"\$@\"" "$commands/$name"
+    test -x "$tree/tools/$target"
+done
+export FLYDIGI_MOCK_BUS="$stage/mock.json"
+echo '{"hide_real":true,"devices":[{"kind":"pad","code":"k5","nickname":"StagePad"}]}' > "$FLYDIGI_MOCK_BUS"
+"$tree/tools/flydigi-devices" list | grep -F StagePad
+
+test "$commands/xhaptics-render" -ef "$tree/bin/xhaptics-render"
+"$commands/xhaptics-render" -h > /dev/null 2>&1
+desktop="$stage/usr/share/applications/openflydigi.desktop"
+desktop-file-validate "$desktop"
+grep -Fx 'Exec=/usr/bin/openflydigi' "$desktop"
+rule=72-flydigi-apex5.rules
+test "$tree/udev/$rule" -ef "$stage/usr/lib/udev/rules.d/$rule"
+cmp "udev/$rule" "$tree/udev/$rule"
+
+units="$stage/usr/lib/systemd/user"
+helper="$runtime/tools/openflydigi-host"
+test -x "$stage$helper"
+grep -Fx "ExecStart=\"/usr/bin/python3\" \"$helper\"" "$units/openflydigi-host.service"
+grep -Fx 'BusName=org.openflydigi.HostHelper' "$units/openflydigi-host.service"
+grep -Fx "ExecStart=\"/usr/bin/python3\" \"$runtime/tools/flydigid\"" "$units/flydigid.service"
+activation="$stage/usr/share/dbus-1/services/org.openflydigi.HostHelper.service"
+grep -Fx 'Name=org.openflydigi.HostHelper' "$activation"
+grep -Fx "Exec=/usr/bin/python3 $helper" "$activation"
+grep -Fx 'SystemdService=openflydigi-host.service' "$activation"
