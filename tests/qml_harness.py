@@ -18,7 +18,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from PySide6.QtCore import Property, QObject, QUrl, Signal, Slot
+from PySide6.QtCore import Property, QLibrary, QObject, QUrl, Signal, Slot
 from PySide6.QtQml import QQmlComponent, QQmlEngine, qmlTypeId
 
 from flydigi import device as flydigi_device
@@ -592,6 +592,13 @@ class Setup(QObject):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._apps = []
+
+    @Slot()
+    def applicationAvailable(self):
+        # KI18n 6.33 creates its application event filter when the library
+        # loads. Load it on the GUI thread before QtQuickTest imports FormCard
+        # on the QML loader thread. Older FormCard versions work without it.
+        QLibrary("KF6I18nQml", 6, self).load()
 
     @Slot()
     def cleanupTestCase(self):
