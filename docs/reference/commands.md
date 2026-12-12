@@ -11,13 +11,16 @@ before using multiple pads. For examples see [Apex 5 and Vader](../guides/contro
 
 For [Vader 5 Pro](../guides/controllers.md#vader-5-pro), check the main
 firmware with `tools/flydigi-devices list`. Configuration commands require
-legacy 7.1.x.x. The Apex 6 CLI does not support Vader 5 Pro firmware 7.2.2.8.
+legacy 7.1.x.x. On GPA6 7.2.2.8, DeviceType 130, use
+`tools/flydigi-devices vader5-snapshot FILE --device SELECTOR` to save a
+private, read-only snapshot of the active slot. Choose a new file.
+The Apex 6 CLI and backup format do not support Vader 5 Pro.
 
 | Command | Purpose |
 |---|---|
 | `tools/apex5-setup` | Check and manage udev rules, user service, autostart, and desktop entry |
 | `tools/fetch-configs` | Fetch the current upstream game list and optional configs/mods |
-| `tools/flydigi-devices` | List and inspect devices. Set nicknames on Apex 5, Vader 5 Pro and CD2. |
+| `tools/flydigi-devices` | List and inspect devices. Export active Vader GPA6 diagnostics. Set nicknames on Apex 5, legacy Vader 5 Pro and CD2. |
 | `tools/flydigi-mapping` | Profiles, backup/restore, remapping, macros, gyro mapping, single-slot reset, all-slot reset, and Switch-bank copy |
 | `tools/flydigi-settings` | Read and write device settings |
 | `tools/flydigi-screen` | Inspect the Apex 5 screen, convert and preview images, and upload content to a wired Apex 5 or an explicitly selected Apex 6 |

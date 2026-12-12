@@ -83,7 +83,9 @@ reports. OpenFlydigi replaces the leading `03` with the hidraw placeholder
 `00` and expects no report ID on input. Product ID `2401` is shared.
 Check the HID name, report layout and [main firmware](docs/protocol/profiles.md#vader-5-pro-firmware-boundary)
 before using legacy commands. If legacy identification times out on the
-Vader receiver, OpenFlydigi tries GPA6 command 1 for identification only.
+Vader receiver, OpenFlydigi tries GPA6 command 1. Only a matching DeviceType
+130 on 7.2.2.8 can proceed to [read-only GPA6 diagnostics](docs/research/vader5.md).
+The handle stays unavailable to both the legacy and Apex 6 editors.
 [Contributor measurements](https://github.com/mkaliaha/openflydigi/pull/3)
 cover detection and reads. Writes still need a hardware retest.
 

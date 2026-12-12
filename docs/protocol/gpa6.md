@@ -1,6 +1,8 @@
 # GPA6 configuration protocol
 
-Apex 6, Apex 6 Pro and Pro Phantom Blade Zero use GPA6. Start with
+Apex 6, Apex 6 Pro and Pro Phantom Blade Zero use GPA6. For Vader 5 Pro
+7.2.2.8 see the [separate compatibility results](../research/vader5.md).
+Start with
 [transport](#transport-and-configuration-commands), then check the format versions
 before decoding [global settings](#global-settings-ram-1-formats-22-and-25),
 [XMUL mappings](#mapping-profiles-ram-5-xmul-versions) or [LGHT lighting](#lighting-ram-4-lght-v2).
@@ -248,7 +250,11 @@ absent. Existing layers and extension order remain intact. New layer references
 must resolve in this profile; macro references must resolve uniquely in the
 selected layer. Macro definitions have a separate editor described below.
 
-The shared `gpa6_actions` codec uses these four-byte targets:
+The shared `gpa6_actions` codec represents the following four-byte targets.
+Wire IDs exceed the set of valid onboard outputs. In [1.10 loader tests](../research/vader5.md#onboard-inputs-and-outputs)
+both Apex 6 Pro 9.0.8.6 and Vader 5 Pro 7.2.2.8 rejected gamepad outputs
+14–21 and explicit zero-action overrides. Only the Pro accepted a simple
+gamepad target of 255. A successful RAM read-back can mask a failed load.
 
 | Type | Wire kind | Fields after `type` |
 |---|---:|---|

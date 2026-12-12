@@ -371,35 +371,40 @@ def snapshot(ctrl, *, expected_uid=None):
         if expected_uid is not None and uid != expected_uid:
             raise identity.WrongDevice("selected Apex 6 UUID changed before snapshot")
         info = protocol.info()
-        info["firmware"] = list(info["firmware"])
-        versions = protocol.versions()
-        state = protocol.config_state()
-        fingerprints = {ram_id: protocol.ram_info(ram_id) for ram_id in RAM_BLOCKS}
-        if any(fp[0] != state[0] for fp in fingerprints.values()):
-            raise gpa6.ProtocolError("active slot changed before snapshot")
-        blocks = {}
-        for ram_id, name in RAM_BLOCKS.items():
-            data = protocol.read_ram(ram_id, expected=fingerprints[ram_id])
-            block = {"ram_id": ram_id, "length": len(data),
-                     "crc32": f"{fingerprints[ram_id][2]:08x}", "data_hex": data.hex()}
-            try:
-                block["decoded"] = inspect_block(ram_id, data, versions)
-            except gpa6.ProtocolError as exc:
-                block["decode_error"] = str(exc)
-            blocks[name] = block
-        for ram_id, fingerprint in fingerprints.items():
-            if protocol.ram_info(ram_id) != fingerprint:
-                raise gpa6.ProtocolError("configuration changed during snapshot")
-        if protocol.config_state() != state or protocol.versions() != versions:
-            raise gpa6.ProtocolError("configuration state/versions changed during snapshot")
-        if protocol.uid() != uid:
-            raise identity.WrongDevice("selected Apex 6 UUID changed during snapshot")
-        return {"schema": "openflydigi.apex6.snapshot.v1", "experimental": True,
-                "captured_at": datetime.now(timezone.utc).isoformat(),
-                "scope": "active RAM; may contain unsaved changes; no restore support",
-                "uid": uid, "info": info, "format_versions": list(versions),
-                "active_slot": state[0], "slot_crc16": list(state[1:5]),
-                "global_crc16": state[5], "blocks": blocks}
+        return _read_snapshot(protocol, uid, info, protocol.versions(),
+                              schema="openflydigi.apex6.snapshot.v1", decode=inspect_block)
+
+
+def _read_snapshot(protocol, uid, info, versions, *, schema, decode):
+    """Read shared GPA6 RAM under the caller's claim after its model and UID checks."""
+    info = {**info, "firmware": list(info["firmware"])}
+    state = protocol.config_state()
+    fingerprints = {ram_id: protocol.ram_info(ram_id) for ram_id in RAM_BLOCKS}
+    if any(fp[0] != state[0] for fp in fingerprints.values()):
+        raise gpa6.ProtocolError("active slot changed before snapshot")
+    blocks = {}
+    for ram_id, name in RAM_BLOCKS.items():
+        data = protocol.read_ram(ram_id, expected=fingerprints[ram_id])
+        block = {"ram_id": ram_id, "length": len(data),
+                 "crc32": f"{fingerprints[ram_id][2]:08x}", "data_hex": data.hex()}
+        try:
+            block["decoded"] = decode(ram_id, data, versions)
+        except gpa6.ProtocolError as exc:
+            block["decode_error"] = str(exc)
+        blocks[name] = block
+    for ram_id, fingerprint in fingerprints.items():
+        if protocol.ram_info(ram_id) != fingerprint:
+            raise gpa6.ProtocolError("configuration changed during snapshot")
+    if protocol.config_state() != state or protocol.versions() != versions:
+        raise gpa6.ProtocolError("configuration state/versions changed during snapshot")
+    if protocol.uid() != uid:
+        raise identity.WrongDevice("selected controller UUID changed during snapshot")
+    return {"schema": schema, "experimental": True,
+            "captured_at": datetime.now(timezone.utc).isoformat(),
+            "scope": "active RAM; may contain unsaved changes; no restore support",
+            "uid": uid, "info": info, "format_versions": list(versions),
+            "active_slot": state[0], "slot_crc16": list(state[1:5]),
+            "global_crc16": state[5], "blocks": blocks}
 
 
 def write_snapshot(path, data):
@@ -409,7 +414,7 @@ def write_snapshot(path, data):
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
-                                         prefix=".apex6-snapshot-", delete=False) as out:
+                                         prefix=".flydigi-snapshot-", delete=False) as out:
             temporary = out.name
             out.write(content)
             out.flush()

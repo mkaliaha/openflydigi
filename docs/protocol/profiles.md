@@ -733,9 +733,8 @@ The legacy driver accepts only 7.1.x.x **main** firmware on Vader 5 Pro
 The [receiver capture](https://github.com/mkaliaha/openflydigi/pull/3)
 reports 7.1.4.4, and the [7.1.5.4 replay](#vader-5-pro-firmware-replay)
 below uses legacy commands. The first release that switched to GPA6 is unknown.
-Discovery and each new connection check the command-1 reply. A missing version,
-another firmware series or a native GPA6 reply leaves the controller available
-for identification only.
+Discovery and each new connection check the command-1 reply. The legacy
+path rejects missing versions, other series and native GPA6 replies.
 
 Space Station 5.0.0.0 listed [7.2.2.8 for DeviceType 130](https://api-web.cdn.flydigi.com/devicefirmwares/2026/12/02/OTA_F5_MH2113_Refactor_V7228_1130.bin)
 (218,504 bytes, SHA-256 `16f5c6e953fa14758bc337e9f61c5ecad75dd7a01918b7a72a66763d82a542db`).
@@ -745,9 +744,11 @@ DeviceType 130 and main version `0x7228`. The dispatcher at `0x0801de70`
 ignored legacy command 1 and answered a 32-byte GPA6 request with the checksum
 in the last byte. Command 7 returned format versions `(22, 110, 10)`.
 The registry had no handlers for legacy save (166) or macro transfers (172–174).
-Both a native interface and a simulated unnumbered receiver reached the
-firmware refusal without a profile read or write. Physical receiver delivery
-on this version remains unverified.
+[Read-only GPA6 snapshots](../research/vader5.md) require DeviceType 130,
+main 7.2.2.8, features `0x27`, a nonzero 13-byte ID padded with three zeros
+and those exact format versions. Commands 1, 4, 7, A1 and A3 suffice.
+Other combinations stay gated. Physical delivery over the receiver and
+wired USB remains unverified.
 
 ### Vader 5 Pro firmware replay
 

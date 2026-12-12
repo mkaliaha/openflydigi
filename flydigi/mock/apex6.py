@@ -26,6 +26,8 @@ from ..gpa6 import ReportLayout
 class FakeApex6:
     dialect = "gpa6"
     fd = None
+    main_firmware = 0x7010
+    mapping_version = 9
 
     def __init__(self, device_type=150, *, features=0xf7, uid=None,
                  layout=None, versions=(22, 19, 10), path="mock:apex6"):
@@ -53,7 +55,7 @@ class FakeApex6:
         self.global_data[43:46] = struct.pack("<HB", 1000, 12)
         self.configs = []
         for _ in range(4):
-            mapping = (b"XMUL" + struct.pack("<I", 9) + b"\x01\0\0\0"
+            mapping = (b"XMUL" + struct.pack("<I", self.mapping_version) + b"\x01\0\0\0"
                        + struct.pack("<HHI", 500, 250, 0)
                        + bytes((0, 0, 0, 0, 1, 0, 0, 0)) + bytes(12) + b"\xff\0")
             header = b"LGHT" + struct.pack("<HI", 2, 2)
@@ -184,7 +186,7 @@ class FakeApex6:
                 info = bytearray(25)
                 info[0:2] = bytes((self.device_type, 1))
                 info[6] = 5
-                info[10:24] = struct.pack(">7H", 0x7010, 0, 0, 0x1010, 0, 0, 0)
+                info[10:24] = struct.pack(">7H", self.main_firmware, 0, 0, 0x1010, 0, 0, 0)
                 info[24] = self.features
                 reply = self._reply(command, info)
             elif command == 4:
@@ -363,7 +365,39 @@ class FakeApex6:
             return replies
 
 
+class FakeVader5(FakeApex6):
+    """Synthetic GPA6 reads only. No assumptions about Vader writes or factory bytes."""
+
+    main_firmware = 0x7228
+    mapping_version = 8
+
+    def __init__(self, *, uid="01" * 13 + "000000", path="mock:vader5"):
+        super().__init__(device_type=130, features=0x27, uid=uid, versions=(22, 110, 10), path=path)
+        self.global_data[9:18] = b"Mock F5\0\0"
+
+    def ram(self, ram_id):
+        data = super().ram(ram_id)
+        return bytes((1, self.slot)) + data[2:] if ram_id == 1 else data
+
+    def send(self, report, wait=0.3, until=None):
+        if report[3] not in (1, 4, 7, 0xa1, 0xa3):
+            raise AssertionError("unexpected configuration command on a snapshot-only Vader")
+        return super().send(report, wait, until)
+
+
 def build_pad(path, index, entry):
+    if entry.get("code") == "f5":
+        pad = FakeVader5(uid=entry.get("uid", f"{index + 1:026x}000000"), path=path)
+        pad.device_type = int(entry.get("device_type", pad.device_type))
+        pad.features = int(entry.get("features", pad.features))
+        pad.versions = tuple(entry.get("versions", pad.versions))
+        if "firmware" in entry:
+            parts = (entry["firmware"] or "0.0.0.0").split(".")
+            if len(parts) != 4 or any(len(part) != 1 for part in parts):
+                raise ValueError("expected four firmware nibbles")
+            pad.main_firmware = int("".join(parts), 16)
+        pad._bus = True
+        return pad
     pad = FakeApex6(device_type=int(entry.get("device_type", 149)),
                    features=int(entry.get("features", 0xf7)),
                    uid=entry.get("uid", f"{index + 1:032x}"), path=path)

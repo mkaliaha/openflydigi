@@ -116,8 +116,9 @@ def isolated_pad_bus(*codes):
     with tempfile.TemporaryDirectory() as directory:
         bus = os.path.join(directory, "bus.json")
         with open(bus, "w") as fh:
-            json.dump({"hide_real": True, "devices": [dict(kind="pad", code=code)
-                                                      for code in codes]}, fh)
+            devices = [code if isinstance(code, dict) else dict(kind="pad", code=code)
+                       for code in codes]
+            json.dump({"hide_real": True, "devices": devices}, fh)
         # Prefs' default file is captured when the module is imported.
         local_prefs = partial(prefs.Prefs, path=os.path.join(directory, "games.json"))
         with patch.dict(os.environ, {mock.ENV: bus}), patch.object(prefs, "Prefs", local_prefs):
@@ -897,7 +898,7 @@ def test_leaving_a_section_destroys_its_page(qt_app):
 
 
 def test_apex6_pages_and_switching_back_to_apex5(qt_app):
-    with isolated_pad_bus("k6", "k5", "f5"):
+    with isolated_pad_bus("k6", "k5", "f5", {"kind": "pad", "code": "f5", "dialect": "gpa6"}):
         native = mock.instance("mock:pad0")
         legacy = mock.instance("mock:pad1")
         native.features |= 1 << gpa6.FEATURES.index("screen")
@@ -936,6 +937,20 @@ def test_apex6_pages_and_switching_back_to_apex5(qt_app):
               and not app.devices.relay_target()[2])
         check("Vader offers the vendor's factory lighting slots",
               app.devices.capabilities["factory_lighting_slots"] == [0, 1, 3])
+        window.openSection(ALL_SECTIONS.index("Buttons"))
+        app.devices.select(3)
+        pump(qt_app)
+        check("GPA6 Vader selection leaves editors for the Devices page",
+              window.property("openPageTitle") == "Devices"
+              and window.property("drawerSections").toVariant() == ["Devices", "Setup"])
+        cards = window.findChild(QObject, "deviceCards")
+        offers = [card.property("uid") for card in cards.childItems()
+                  if (button := card.findChild(QObject, "exportVaderSnapshot")) and button.isVisible()]
+        check("only the GPA6 Vader offers a diagnostic export", offers == [mock.instance("mock:pad3").uid])
+        app.devices.select(1)
+        pump(qt_app)
+        check("returning to Apex 5 restores the editor",
+              window.property("drawerSections").toVariant() == SECTIONS and app.profile.loaded)
         app.shutdown()
 
 

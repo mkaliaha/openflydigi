@@ -165,7 +165,11 @@ formats status messages with `SETTING_LABELS` and `describe_setting` from
 `models/settings.py`. Macro recording uses a per-request stop event so Stop
 also works while capture is queued.
 
-On Apex 5 and Vader 5 Pro, Apply and Save send a frozen `LegacyProfileWrite`.
+On Vader 5 Pro 7.2.2.8, the Devices page can request a [diagnostic snapshot](../docs/research/vader5.md)
+by UUID. The worker opens a separate handle and rechecks the UUID and firmware.
+A snapshot-only entry cannot become an editor, relay or daemon target.
+
+On Apex 5 and legacy Vader 5 Pro, Apply and Save send a frozen `LegacyProfileWrite`.
 The worker returns that same object on success or failure. Only the matching
 reply can finish the pending write. After verification the submitted bytes
 and the acknowledged version tag become the baseline. Edits made while

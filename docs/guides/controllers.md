@@ -22,13 +22,23 @@ for the experimental USB relay.
 
 **Check the controller firmware in Devices or with `tools/flydigi-devices list`.**
 OpenFlydigi enables configuration only when the controller reports legacy
-7.1.x.x firmware. If the version is missing or outside that series, the
-app and CLI stop after identification. The receiver’s own version does
-not determine support.
+7.1.x.x firmware. The receiver’s own version does not determine support.
+Unknown firmware and device combinations stop at identification.
 
-[Firmware 7.2.2.8 uses GPA6](../protocol/profiles.md#vader-5-pro-firmware-boundary).
-Follow [issue #13](https://github.com/mkaliaha/openflydigi/issues/13) for
-configuration support on that firmware.
+**On 7.2.2.8 (GPA6), DeviceType 130**, choose **Devices → Save diagnostics…**
+or use the selector printed by `list` with a new filename.
+
+```sh
+tools/flydigi-devices vader5-snapshot vader-active.json --device "$selector"
+```
+
+The JSON contains the controller ID, global settings, active lighting,
+mapping with macros and motor data. Keep it private. This read leaves the
+slot unchanged. The file may contain unsaved edits and **cannot be restored**.
+Slot switching, configuration writes and the Apex 6 editor remain disabled.
+The [firmware replay](../research/vader5.md) used simulated hardware.
+[Issue #13](https://github.com/mkaliaha/openflydigi/issues/13) tracks the
+remaining work.
 
 **On 7.1.x.x**, select the receiver in **Devices**. A profile read can
 change the active slot. Lighting follows the open profile in the desktop
@@ -78,6 +88,7 @@ restore previously stalled during macro transfer and needs a separate hardware r
 
 ## Turbo button shortcuts on Apex 5 and Vader 5 Pro
 
+For Vader, these instructions apply to legacy 7.1.x.x only.
 Finish pending profile edits first. Turn on **Device → Turbo button shortcuts**
 (called **Mapping switch** in beta 1, or `mapping-switch` in the CLI).
 For rapid fire, press **Turbo + B** to repeat B while held. Press the same

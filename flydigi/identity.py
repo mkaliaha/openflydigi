@@ -133,8 +133,8 @@ def firmware_error(found):
         return None
     version = firmware or "unknown"
     dialect = " (GPA6)" if native else ""
-    return (f"Vader 5 Pro firmware {version}{dialect} is unsupported. "
-            "Only legacy 7.1.x.x firmware is enabled.")
+    return (f"Vader 5 Pro firmware {version}{dialect} cannot use the legacy driver. "
+            "Configuration requires 7.1.x.x firmware.")
 
 
 # What each model can do, keyed by DeviceCode. **Driving a pad and being able
@@ -244,7 +244,8 @@ def identify(ctrl, wait=0.6):
             info = motion.read_info(ctrl, wait=wait)
             if info is None and getattr(ctrl, "unnumbered_legacy", False):
                 # A 2401 receiver can keep its name across the GPA6 change.
-                # Only identify a native Vader. Never switch config drivers.
+                # Keep the handle in its legacy dialect. Only vader5.snapshot
+                # and its discovery probe can opt in to further native reads.
                 info = ctrl.probe_native_info(wait)
                 if info and code_for(info["device_type"]) != "f5":
                     raise WrongDevice("Unexpected native device on the Vader receiver")
