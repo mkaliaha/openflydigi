@@ -246,9 +246,9 @@ wireless controller to sleep: the user observed its disappearance from the
 system while the receiver remained plugged in, and USB inventory showed no
 Flydigi device at that point. Waking it restored the same UUID; the original
 15-minute timer and every active configuration block were then restored.
-Local mapping and center auto-adjust have only been verified by
-write/read-back/restoration, accepted for settings support without further
-physical checks. See [third-party takeover](#third-party-takeover-permission),
+Center auto-adjust was checked by write, read-back and restoration.
+[Local mapping](#turbo-button-shortcuts-on-pro-firmware-9086) was later
+tested physically on 9.0.8.6. See [third-party takeover](#third-party-takeover-permission),
 [stick and trigger response](../protocol/gpa6.md#stick-and-trigger-response-editor) and
 [native feedback](../development/apex6.md#native-vibration-and-trigger-scenes) for separate checks.
 Diagnostic snapshots cannot be imported. Use [profile packages](../development/apex6.md#restorable-profile-packages-and-library)
@@ -583,6 +583,42 @@ angular boundaries, arbitrary overlaps and all layer combinations remain outside
 this round. Raw logs, snapshots and computed checks are under
 `work/apex6-zones-20261107/physical/`, `physical-shift-followup/` and
 `physical-combined-followup/`; the combined result is `physical-results.json`.
+
+## Turbo button shortcuts on Pro firmware 9.0.8.6
+
+The [Pro manual, page 7](https://device.report/m/9af0916447f54754447a2d679c3cc96052ce52c50e51d398bcb6a2aaf696d3b6.pdf#page=7)
+lists rapid fire. [Web Space Station](https://space_station.flydigi.com/)
+also describes assigning one button or stick direction to an extra button.
+We checked B and M1 over the receiver with an XMUL 1.9 profile, no overrides
+and no macros. The pad advertised mapping protocol 110.
+
+With local mapping off, Turbo + B left all four RAM blocks unchanged.
+Enabling A0 field 23 changed only byte 42 of global RAM. Each shortcut below
+produced a single `simple` action on the affected button in the base layer.
+
+| Shortcut | Stored target | Physical result |
+|---|---|---|
+| Turbo + B | `turbo_gamepad`, B, interval 5 | 32 presses during the hold, median 50 ms down and 50 ms up, 9.99 Hz |
+| Turbo + B again | `btn_gamepad`, B | One press lasting 2051 ms |
+| Hold M1 first, add Turbo then A and hold all three | `btn_gamepad`, A | Holding M1 sent one A press lasting 1950 ms |
+| Hold M1 + Turbo alone | `btn_gamepad`, M1 | Cleared the A assignment on read-back |
+
+An earlier three-button attempt after other shortcuts produced a
+`turbo_gamepad` target for A instead. Both M1 taps sent two A pulses each.
+The clean-profile test began with M1 held first. The effect of press order
+versus the previous mapping remains unresolved.
+
+Two A–B attempts left M1 mapped to itself and the macro count at zero.
+One kept M1 and Turbo down through the inputs. The other started from the
+original profile, released both buttons after the vibration, tapped A then B
+and pressed Turbo to finish. Only the manual A and B events reached evdev.
+The final mapping matched the M1 clear operation byte for byte.
+Use the [app recorder](../guides/apex6.md#macros) for sequences.
+
+All observed actions remained editable after reload. Each restoration
+matched the original slot, global settings, mapping, lighting, motors and
+checksums. Evidence is under ignored `work/issue10-apex6pro-20261212/`.
+The base Apex 6 and stick direction shortcuts remain untested.
 
 ## Macro playback
 

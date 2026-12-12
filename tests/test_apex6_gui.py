@@ -844,6 +844,26 @@ class ButtonModelTests(unittest.TestCase):
         self.assertFalse(set(SOURCES) & {"lt", "rt", "home", "c", "z"})
         self.assertIn("Select", self.editor.sourceNames)
 
+    def test_onboard_turbo_and_remap_survive_reload_as_editable_actions(self):
+        # The Pro retains explicit self-bindings after disabling or clearing.
+        config = self.package.mapping
+        turbo = dict(type="turbo_gamepad", button_id="b", turbo_interval_10ms=5)
+        for source, target in (("b", turbo), ("b", "b"), ("m1", "a"), ("m1", "m1")):
+            config.set_activators(source, [dict(type="simple", target=target)])
+            self.load(self.package)
+            self.editor.source = SOURCES.index(source)
+            self.assertTrue(self.editor.editable)
+            self.assertEqual(len(self.editor.actionNames), 1)
+            button = self.editor.field(0)
+            expected = "B" if target == turbo else target.upper()
+            self.assertEqual(button["choices"][button["selected"]], expected)
+            self.assertEqual(self.editor.field(1)["visible"], target == turbo)
+            if target == turbo:
+                self.assertEqual(self.editor.field(1)["value"], 50)
+            self.assertFalse(self.model.nativeMacros.macroNames)
+            self.assertFalse(self.model.dirty)
+            self.assertEqual(self.model.nativeConfig.blocks(), self.package.blocks())
+
     def test_layer_create_and_shift_binding(self):
         self.editor.layer = 3
         self.assertFalse(self.editor.layerExists)
