@@ -333,6 +333,7 @@ def read_info(ctrl, wait=0.6):
                            until=lambda seen: parse_info(seen[-1]) is not None):
         info = parse_info(reply)
         if info:
+            info["main_firmware"] = (parse_versions(reply) or {}).get("main")
             return info
     return None
 

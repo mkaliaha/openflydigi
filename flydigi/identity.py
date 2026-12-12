@@ -30,20 +30,19 @@ it does nothing at all about two pads. That is this module's job and it always
 was. See `flydigi/device.py` for the split and `flydigi/charger.py:require` for
 the dock's own version of the gate below.
 
-The only thing that distinguishes them is a **command-1 read**: `DeviceType` is a
+A **command-1 read** gives the model and main firmware. `DeviceType` is a
 number per SKU, and Flydigi's own `FlydigiControllerFactory` dispatches on it.
-That is one exchange, and it is the price of not writing an 840-byte blob into
-the wrong controller.
+Vader 5 Pro also needs a firmware check because the same model can speak
+two different protocols.
 
 `require` is the gate. Call it once per connection before anything writes:
 
     with device.Controller() as ctrl:
-        models.require(ctrl, "k5")          # raises WrongDevice otherwise
+        identity.require(ctrl, "k5")        # raises WrongDevice otherwise
         mapping.write_config(ctrl, ...)
 
-Reads are deliberately not gated. Asking an unknown pad what it is, or dumping a
-blob to look at it, is how this project learns anything -- and it cannot damage a
-device. Writes are.
+Inventory can identify unsupported pads. Check the guard before reading
+configuration too, since a profile read can change the active slot.
 
 **Refusing the wrong pad and choosing the right one are different jobs**, and
 this module now does both. `require` is the first: it takes whatever
@@ -117,27 +116,31 @@ PRODUCT_NAMES = {
     "fp4": "Direwolf 4",
 }
 
-# What this project actually drives. Everything else is recognised so the error
-# can name it, which is the difference between "wrong device" and "no idea".
-#
-# **`f5` is here unvalidated, and that is a decision rather than an oversight.**
-# No Vader 5 has been on this desk. What it rests on is that the protocol is
-# shared -- `IsOldProtocol()` is `VendorId != 0x37D7` and the f5 carries that id,
-# so the frame, the command numbers and the 840-byte blob are the ones measured
-# here -- plus a capability table below saying what it does *not* have. The
-# blob layout is the half of the decompile this project has found reliable;
-# declared capabilities are the half that has repeatedly been wrong, which is
-# why every one of them is stated rather than inferred, and why the pages a
-# Vader cannot use are hidden rather than merely expected to fail politely.
-#
-# Anyone who reaches this line after a bug report on a Vader 5: the first thing
-# to doubt is CAPABILITIES, not the transport.
+# Legacy models. Vader 5 Pro kept its DeviceType across a protocol change,
+# so both discovery and the guard on a newly opened handle check firmware.
 SUPPORTED = ("k5", "f5")
+
+
+def firmware_error(found):
+    """Return a refusal for unsupported Vader firmware, including missing versions."""
+    if found["code"] != "f5":
+        return None
+    firmware = found["firmware"]
+    native = found["native"]
+    # Command 1 yields four dotted nibbles. 7.1.4.4 and 7.1.5.4 speak
+    # legacy, 7.2.2.8 speaks GPA6. The exact transition is unknown.
+    if not native and firmware and firmware.startswith("7.1."):
+        return None
+    version = firmware or "unknown"
+    dialect = " (GPA6)" if native else ""
+    return (f"Vader 5 Pro firmware {version}{dialect} is unsupported. "
+            "Only legacy 7.1.x.x firmware is enabled.")
+
 
 # What each model can do, keyed by DeviceCode. **Driving a pad and being able
 # to ask it for a particular thing are different questions**, and conflating
 # them is a trap with a specific shape: `registry.drivable_pads` filters on
-# SUPPORTED alone, and the daemon fans the tier-1 vibration bind out to every
+# model and firmware, and the daemon fans the tier-1 vibration bind out to every
 # pad it returns. Add a model to SUPPORTED that has no adaptive triggers and
 # the daemon starts sending it command 82 at every game launch -- a command
 # Flydigi's own software never sends to that pad. So the capability is asked
@@ -191,10 +194,7 @@ def require_capability(ctrl, capability, wait=0.6):
     would otherwise open a Vader 5 quite happily and write to something that is
     not there. Costs the same one exchange, and is the same shape of refusal.
     """
-    found = identify(ctrl, wait=wait)
-    if found["code"] not in SUPPORTED:
-        raise WrongDevice(
-            f"this is {found['name']}, and this project does not drive it.")
+    found = require(ctrl, wait=wait)
     if not can(found["code"], capability):
         raise WrongDevice(
             f"this is {found['name']}, which has no {capability.replace('_', ' ')}. "
@@ -234,30 +234,40 @@ def name_for(device_type):
 
 
 def identify(ctrl, wait=0.6):
-    """Ask the connected device what it is. One command-1 exchange.
-
-    Returns `{"device_type", "code", "name"}`. Raises `WrongDevice` when the pad
-    does not answer at all, because a caller about to write needs the difference
-    between "it is not an Apex 5" and "it did not say" to be loud either way --
-    a sleeping pad and an unknown model must not both read as "carry on".
-    """
-    if getattr(ctrl, "dialect", None) == "gpa6":
-        from .gpa6 import Protocol, ProtocolError
-        try:
-            info = Protocol(ctrl).info()
-        except ProtocolError as exc:
-            raise WrongDevice(str(exc)) from exc
-    else:
-        info = motion.read_info(ctrl, wait=wait)
+    """Use the same command-1 reply for inventory and firmware checks."""
+    from . import gpa6
+    native = getattr(ctrl, "dialect", None) == "gpa6"
+    try:
+        if native:
+            info = gpa6.Protocol(ctrl).info()
+        else:
+            info = motion.read_info(ctrl, wait=wait)
+            if info is None and getattr(ctrl, "unnumbered_legacy", False):
+                # A 2401 receiver can keep its name across the GPA6 change.
+                # Only identify a native Vader. Never switch config drivers.
+                info = ctrl.probe_native_info(wait)
+                if info and code_for(info["device_type"]) != "f5":
+                    raise WrongDevice("Unexpected native device on the Vader receiver")
+                native = True
+    except gpa6.ProtocolError as exc:
+        raise WrongDevice(str(exc)) from exc
     if not info or "device_type" not in info:
         raise WrongDevice(
             "no reply to the identify read -- press a button to wake the pad, "
             "which leaves the USB bus entirely when it sleeps")
     device_type = info["device_type"]
+    if native:
+        version = info["firmware"][0]
+        firmware = ".".join(str((version >> s) & 15) for s in (12, 8, 4, 0)) if version else None
+    else:
+        firmware = info.get("main_firmware")
     return {
         "device_type": device_type,
         "code": code_for(device_type),
         "name": name_for(device_type),
+        "firmware": firmware,
+        "native": native,
+        "info": info,
     }
 
 
@@ -272,6 +282,9 @@ def require(ctrl, *codes, wait=0.6):
     """
     wanted = codes or SUPPORTED
     identity = identify(ctrl, wait=wait)
+    error = firmware_error(identity)
+    if error:
+        raise WrongDevice(error)
     if identity["code"] not in wanted:
         expected = " or ".join(PRODUCT_NAMES.get(c, c) for c in wanted)
         raise WrongDevice(

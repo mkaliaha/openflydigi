@@ -121,55 +121,37 @@ def blank(path, kind):
 
 def probe_pad(ctrl, entry, deep=False):
     """Fill in a pad's entry. One exchange, or three with `deep`."""
-    if getattr(ctrl, "dialect", None) == "gpa6":
-        from .gpa6 import FEATURES, Protocol, ProtocolError, SKUS
+    from . import gpa6
+    try:
+        found = identity.identify(ctrl)
+    except identity.WrongDevice as exc:
+        entry["error"] = str(exc)
+        return entry
+
+    info = found["info"]
+    device_type = found["device_type"]
+    code = found["code"]
+    native = found["native"]
+    entry.update(info=info, device_type=device_type, code=code,
+                 model=identity.PRODUCT_NAMES.get(code), mac=info["mac"],
+                 battery=info["battery_level"], charging=info["charging"],
+                 connect_type=info["connect_type"], firmware=found["firmware"])
+    if native:
+        entry.update(model=gpa6.SKUS.get(device_type, entry["model"]), battery_steps=10,
+                     dialect="gpa6", experimental=device_type in gpa6.SKUS,
+                     features={k: info[k] for k in gpa6.FEATURES})
+    entry["error"] = identity.firmware_error(found)
+    if entry["error"]:
+        return entry
+    entry["supported"] = not native and code in identity.SUPPORTED
+    if deep and native:
         try:
-            protocol = Protocol(ctrl)
-            info = protocol.info()
-            entry.update(info=info, device_type=info["device_type"],
-                         code=identity.code_for(info["device_type"]),
-                         model=SKUS.get(info["device_type"]), mac=info["mac"],
-                         battery=info["battery_level"], battery_steps=10,
-                         charging=info["charging"],
-                         connect_type=info["connect_type"], dialect="gpa6",
-                         experimental=info["device_type"] in SKUS,
-                         features={k: info[k] for k in FEATURES})
-            version = info["firmware"][0]
-            entry["firmware"] = ".".join(str((version >> s) & 15) for s in (12, 8, 4, 0))
-            if deep:
-                entry["uid"] = protocol.uid()
-                entry["format_versions"] = protocol.versions()
-            # supported remains False: legacy configuration/relays cannot use it.
-        except ProtocolError as exc:
+            protocol = gpa6.Protocol(ctrl)
+            entry["uid"] = protocol.uid()
+            entry["format_versions"] = protocol.versions()
+        except gpa6.ProtocolError as exc:
             entry["error"] = str(exc)
-        return entry
-    # `until`, or every probe costs the full 0.6 s even when the pad answers at
-    # once -- and the bus is probed on a timer. See `Controller.send`.
-    replies = ctrl.send(_info_request(), wait=0.6,
-                        until=lambda seen: motion.parse_info(seen[-1]) is not None)
-    for reply in replies:
-        info = motion.parse_info(reply)
-        if not info:
-            continue
-        entry["info"] = info
-        entry["device_type"] = info["device_type"]
-        entry["code"] = identity.code_for(info["device_type"])
-        entry["model"] = identity.PRODUCT_NAMES.get(entry["code"])
-        entry["mac"] = info["mac"]
-        entry["battery"] = info["battery_level"]
-        entry["charging"] = info["charging"]
-        entry["connect_type"] = info["connect_type"]
-        entry["supported"] = entry["code"] in identity.SUPPORTED
-        # The same reply carries the seven firmware versions, so reading them
-        # is free once it has arrived. `main` is the one a list wants.
-        versions = motion.parse_versions(reply)
-        if versions:
-            entry["firmware"] = versions.get("main")
-        break
-    if entry["info"] is None:
-        entry["error"] = "no reply to the identify read"
-        return entry
-    if deep:
+    elif deep:
         entry["uid"] = identity.read_uid(ctrl)
         entry["nickname"] = identity.read_nickname(ctrl)
     return entry
@@ -195,13 +177,6 @@ def probe_dock(dock, entry, deep=False):
         except charger.ProtocolError:
             pass
     return entry
-
-
-def _info_request():
-    buf = device.build(motion.CMD_GET_INFO)
-    buf[4] = 2
-    buf[5] = device.checksum(buf, 3, 3 + buf[4])
-    return buf
 
 
 def probe(path, kind, deep=False, skip_busy=False):
@@ -256,8 +231,7 @@ def drivable_pads(deep=False, capability=None):
     trigger effects at 20 Hz, a relay presenting one DualSense -- holds a
     single pad and chooses it.
 
-    `supported` is `identity.SUPPORTED`, so a Vader 5 on the same desk is
-    enumerated, named, and left alone rather than written to.
+    `supported` accounts for both the legacy model and its firmware.
 
     **`capability` is the second question, and it is not the same one.** "This
     project drives that pad" does not mean "that pad can do the thing you are

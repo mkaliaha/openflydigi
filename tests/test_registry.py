@@ -161,6 +161,21 @@ def test_every_device_is_listed_with_what_it_is():
           found[2]["model"] == "Vader 5 Pro", str(found[2]))
 
 
+@with_bus({"hide_real": True, "devices": [
+    {"kind": "pad", "code": "f5", "firmware": "7.2.2.8"},
+    {"kind": "pad", "code": "f5", "firmware": "7.1.5.4"},
+    {"kind": "pad", "code": "k5"},
+]})
+def test_vader_firmware_is_checked_per_pad():
+    pads = registry.list_pads(deep=True)
+    check("unsupported firmware remains visible with a reason",
+          "7.2.2.8" in pads[0]["error"] and pads[0]["uid"] is None)
+    check("the daemon can still use the other Vader and the Apex",
+          [e["path"] for e in registry.drivable_pads()] == ["mock:pad1", "mock:pad2"])
+    with registry.open_capable_pad(None, "factory_profile") as pad:
+        check("capability selection skips unsupported firmware", pad.path == "mock:pad1")
+
+
 @with_bus(TWO_PADS_TWO_DOCKS)
 def test_only_the_pads_this_project_drives_are_fanned_out_to():
     """What the daemon writes a tier-1 bind to.
@@ -377,6 +392,7 @@ def main():
                  test_the_short_spec_and_the_file_spec_agree,
                  test_a_spec_with_a_typo_says_so,
                  test_every_device_is_listed_with_what_it_is,
+                 test_vader_firmware_is_checked_per_pad,
                  test_only_the_pads_this_project_drives_are_fanned_out_to,
                  test_a_device_is_found_by_any_of_its_names,
                  test_a_bare_lookup_takes_the_first_rather_than_refusing,

@@ -1930,7 +1930,7 @@ class ProfileModel(QObject):
         # made from a full 7.1.5.4 read has 83 packets, even in beta 1.
         blob_len = len(self._edited.blob)
         accepted = [blob_len]
-        if blob_len == mapping.PROFILE_BYTES:
+        if blob_len == mapping.PROFILE_BYTES and self._edited.macro_store is not None:
             accepted.extend(blob_len + size for size in mapping.MACRO_STORE_SIZES)
         if len(blob) not in accepted:
             self.restoreFailed.emit(
@@ -1938,6 +1938,9 @@ class ProfileModel(QObject):
                 f"{' or '.join(str(n) for n in accepted)}. Refusing to write it.")
             return
         restored = mapping.unpack_config(blob, self._cfg_id)
+        if restored.proto_version != self._edited.proto_version:
+            self.restoreFailed.emit("This backup uses a different profile format from the controller.")
+            return
         if restored.macros_in_blob:
             restored.macro_store = None
         elif self._edited.macro_store is not None:

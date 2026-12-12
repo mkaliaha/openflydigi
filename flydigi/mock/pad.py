@@ -141,6 +141,7 @@ DEFAULT_MAC = "00:00:00:00"
 # Thirteen bytes, in the shape the real one came back in: this is that uid with
 # its first byte replaced per device, so a mock pad reads like a pad.
 DEFAULT_UID = "00206e7a1c00000000dcba3e00"
+_MODEL_DEFAULT = object()
 DEFAULT_FIRMWARE = "7.0.4.5"       # what the pad on this desk reports
 # What command 2 answers on a pad nobody has ever named -- read off this one,
 # and not the zeroes anybody would have guessed. Flydigi's emptiness test is
@@ -167,7 +168,7 @@ class FakePad:
 
     def __init__(self, slots=4, path="/dev/hidraw-fake", device_type=128,
                  mac=DEFAULT_MAC, uid=None, nickname=None, battery=4,
-                 charging=False, wired=True, firmware=DEFAULT_FIRMWARE,
+                 charging=False, wired=True, firmware=_MODEL_DEFAULT,
                  proto=None):
         self.path = path
         # -- what this pad *is*, as opposed to what is stored on it ----------
@@ -183,6 +184,8 @@ class FakePad:
         self.battery = battery
         self.charging = charging
         self.wired = wired
+        if firmware is _MODEL_DEFAULT:
+            firmware = "7.1.5.4" if identity.code_for(device_type) == "f5" else DEFAULT_FIRMWARE
         self.firmware = firmware
         self.nickname_writes = []          # every name this pad was sent
         # The other six components, as an Apex 5 reports them: no dongle while
@@ -927,7 +930,7 @@ def build_pad(path, index, entry):
         battery=int(entry.get("battery", 4)),
         charging=bool(entry.get("charging", False)),
         wired=str(entry.get("connect", "wired")).lower() != "dongle",
-        firmware=entry.get("firmware", DEFAULT_FIRMWARE))
+        firmware=entry.get("firmware", _MODEL_DEFAULT))
     if entry.get("third_party"):
         pad.transport["third_party"] = True
         pad.control_by = str(entry.get("control_by", "SDL"))

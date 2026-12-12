@@ -16,7 +16,63 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from flydigi import blobs, device, gpa6, identity, mapping, profile_write, registry
+from flydigi.mock.apex6 import FakeApex6
 from flydigi.mock.pad import FakePad
+
+
+class FirmwareTests(unittest.TestCase):
+    def probe(self, pad):
+        return registry.probe_pad(pad, registry.blank(pad.path, registry.KIND_PAD), deep=True)
+
+    def test_only_legacy_vaders_on_the_supported_branch_are_drivable(self):
+        for device_type in (130, 144, 145):
+            for version in ("7.1.4.4", "7.1.5.4"):
+                with self.subTest(device_type=device_type, version=version):
+                    pad = FakePad(device_type=device_type, firmware=version)
+                    self.assertTrue(self.probe(pad)["supported"])
+                    self.assertEqual(identity.require(pad)["code"], "f5")
+            for version in (None, "7.0.4.5", "7.2.0.0", "7.2.2.8", "7.10.0.0", "8.0.0.0"):
+                with self.subTest(device_type=device_type, version=version):
+                    pad = FakePad(device_type=device_type, firmware=version)
+                    with patch.object(pad, "send", wraps=pad.send) as send:
+                        entry = self.probe(pad)
+                        self.assertEqual(entry["model"], "Vader 5 Pro")
+                        self.assertFalse(entry["supported"])
+                        self.assertIn(version or "unknown", entry["error"])
+                        self.assertIsNone(entry["uid"])
+                        with self.assertRaisesRegex(identity.WrongDevice, "7.1.x.x"):
+                            identity.require(pad, "f5")
+                        with self.assertRaises(identity.WrongDevice):
+                            mapping.reset_config(pad, 0)
+                        self.assertEqual([call.args[0][3] for call in send.call_args_list], [1, 1, 1])
+
+    def test_native_vader_is_inventory_only_even_with_a_legacy_version(self):
+        pad = FakeApex6(device_type=130)
+        info = gpa6.Protocol(pad).info()
+        info["firmware"] = (0x7154,) + info["firmware"][1:]
+        with patch.object(gpa6.Protocol, "info", return_value=info):
+            pad.history.clear()
+            entry = self.probe(pad)
+            self.assertIn("GPA6", entry["error"])
+            self.assertFalse(entry["supported"])
+            self.assertNotIn("format_versions", entry)
+            with self.assertRaisesRegex(identity.WrongDevice, "GPA6"):
+                identity.require(pad)
+            self.assertFalse(pad.history)
+
+    def test_apex_5_does_not_inherit_vader_firmware_limits(self):
+        for version in (None, "7.0.4.5", "7.2.2.8"):
+            pad = FakePad(device_type=128, firmware=version)
+            self.assertTrue(self.probe(pad)["supported"])
+            self.assertEqual(identity.require(pad)["code"], "k5")
+
+    def test_controller_is_checked_again_when_opened_by_path(self):
+        pad = FakePad(device_type=130, firmware="7.2.2.8")
+        with patch.object(registry, "open_pad", return_value=pad), \
+                patch.object(pad, "send", wraps=pad.send) as send:
+            with self.assertRaisesRegex(identity.WrongDevice, "7.2.2.8"):
+                registry.open_verified_pad(pad.path, "f5", expected_uid=pad.uid)
+            self.assertEqual([call.args[0][3] for call in send.call_args_list], [1])
 
 
 class MacroTests(unittest.TestCase):
@@ -39,6 +95,16 @@ class MacroTests(unittest.TestCase):
     def read(self):
         config = mapping.read_config(self.pad, 2)
         return mapping.unpack_config(mapping.pack_config(config), 2)
+
+    def test_raw_restore_refuses_other_profile_format_before_writing(self):
+        apex = FakePad()
+        old = mapping.read_config(apex, 2)
+        vader = mapping.MappingConfig(self.pad.blobs[2], 2)
+        with patch.object(apex, "send", wraps=apex.send) as send:
+            with self.assertRaisesRegex(profile_write.ProfileWriteRefused, "different format"):
+                profile_write.write_profile(
+                    apex, 2, vader, old, code="k5", save=True, expected_active=2)
+            send.assert_not_called()
 
     def test_onboard_recording_survives_the_desktop_boundary(self):
         profile = self.read()
@@ -236,6 +302,30 @@ class ReceiverTests(unittest.TestCase):
             self.assertTrue(entry["supported"])
         self.assertEqual((entry["nickname"], entry["uid"]), ("Desk", UID.hex()))
         self.assertEqual([frame[3] for frame in self.frames[:4]], [1, 1, 16, 1])
+
+    def test_native_only_receiver_reports_firmware_without_opening_a_profile(self):
+        reply = bytearray(INFO)
+        reply[15:17] = bytes.fromhex("72 28")
+        reply[31] = sum(reply[2:31]) & 255
+
+        def native_only(fd, frame):
+            self.frames.append(frame)
+            if frame == b"\0" + gpa6.frame(1):
+                self.pending.append(bytes(reply))
+            return len(frame)
+
+        with patch.object(device.os, "write", side_effect=native_only):
+            entry = registry.probe(self.path, registry.KIND_PAD, deep=True)
+            self.assertEqual((entry["code"], entry["firmware"]), ("f5", "7.2.2.8"))
+            self.assertIn("GPA6", entry["error"])
+            self.assertFalse(entry["supported"])
+            with device.Controller(self.path) as ctrl:
+                with self.assertRaisesRegex(identity.WrongDevice, "7.2.2.8"):
+                    identity.require(ctrl, wait=0.01)
+                self.assertEqual(ctrl.dialect, "legacy")
+        self.assertEqual([frame for frame in self.frames if len(frame) == 33],
+                         [b"\0" + gpa6.frame(1)] * 2)
+        self.assertTrue(all(frame[3] in (1, 16) for frame in self.frames))
 
     def test_writes_retain_legacy_bytes_and_retry_only_missing_acks(self):
         with device.Controller(self.path) as ctrl:

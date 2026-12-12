@@ -318,8 +318,8 @@ class Controller:
         if ids and ids[0] == VID and ids[1] in gpa6.PRODUCT_IDS:
             with open(f"/sys/class/hidraw/{node}/device/report_descriptor", "rb") as fh:
                 descriptor = fh.read()
-            # 2401 is shared. The Vader uses the same legacy commands as the
-            # Apex 5, with a 32-byte unnumbered report in each direction.
+            # 2401 is shared. Start a named Vader on the legacy path.
+            # Identification can also detect GPA6 on this receiver.
             if ids[1] == 0x2401 and "vader" in hid_name(node).lower():
                 gpa6.report_layout(descriptor, unnumbered_size=PACKET_LEN)
                 self.unnumbered_legacy = True
@@ -463,6 +463,17 @@ class Controller:
                     separator = blobs.build(1 if buf[3] == 16 else 16)
                     self._send_report(b"\0" + separator[1:], 0.25, bool)
         return []
+
+    def probe_native_info(self, wait):
+        """Try only GPA6 command 1 on an unresponsive legacy Vader receiver."""
+        from . import gpa6
+        if not self.unnumbered_legacy:
+            raise ValueError("Expected an unnumbered Vader receiver")
+        replies = self._send_report(b"\0" + gpa6.frame(1), wait, bool)
+        if replies:
+            # _send_report adds the legacy report ID on this interface.
+            return gpa6.parse_info_reply(replies[0][1:])
+        return None
 
     def _send_report(self, buf, wait, until):
         if self.dialect == "gpa6":
