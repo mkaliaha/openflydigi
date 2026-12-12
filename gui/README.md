@@ -163,6 +163,11 @@ formats status messages with `SETTING_LABELS` and `describe_setting` from
 `models/settings.py`. Macro recording uses a per-request stop event so Stop
 also works while capture is queued.
 
+On Apex 5 and Vader 5 Pro, Apply and Save send a frozen `LegacyProfileWrite`.
+The worker returns that same object on success or failure. Only the matching
+reply can finish the pending write. The submitted bytes become the baseline
+on success, so edits made while waiting remain available for the next Apply.
+
 `DeviceThread.stop()` calls `request_stop()` directly to interrupt polling,
 quits the thread and waits up to 10 seconds (`STOP_TIMEOUT_MS`). It calls
 `worker.shutdown()` only after the thread exits. On timeout it leaves the

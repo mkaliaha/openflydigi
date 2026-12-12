@@ -435,6 +435,55 @@ class QueuedProfileTests(MockBusTests):
     def test_apply_after_switch_to_another_native_pad(self):
         self.check_device_switch("k6", "k6")
 
+    def check_turbo_edit_during_write(self, code, save):
+        self.launch_pads(code)
+        profile = self.app.profile
+        before = profile.slots.stored(0)
+        row = profile.keys.rowForKey("b")
+        profile.keys.setTurbo(row, 10)
+        signal, request = self.hold_apply(save)
+        submitted = mapping.pack_config(profile.config)
+        profile.keys.setTurbo(row, 20)
+        profile.title = "Later edit"
+        signal.emit(*request)
+        until(lambda: profile.slots.stored(0) != before)
+
+        self.assertEqual(mapping.MappingConfig(self.first.blobs[0]).mapping("b")[2], 10)
+        self.assertEqual(profile.slots.stored(0), submitted)
+        self.assertEqual(profile.keys.turboAt(row), 20)
+        self.assertEqual(profile.title, "Later edit")
+        self.assertTrue(profile.dirty)
+        self.assertEqual(profile.saveNeeded, not save)
+        self.assertFalse(profile.writing)
+
+        profile.write(True)
+        until(lambda: not profile.dirty)
+        saved = mapping.MappingConfig(self.first.saved[0])
+        self.assertEqual(saved.mapping("b")[2], 20)
+        self.assertEqual(saved.title, "Later edit")
+
+    def test_vader_turbo_edit_during_save(self):
+        self.check_turbo_edit_during_write("f5", True)
+
+    def test_apex5_turbo_edit_during_apply(self):
+        self.check_turbo_edit_during_write("k5", False)
+
+    def test_undo_while_applying_survives_reconnect_refresh(self):
+        self.launch_pads("k5")
+        profile = self.app.profile
+        original = profile.title
+        signal, request = self.hold_apply(save=False)
+        profile.title = original
+        # The undo matches the old baseline until the first write completes.
+        self.assertFalse(profile.dirty)
+        self.app._read_the_rest(keep_edits=True)
+        self.assertTrue(profile.writing)
+        signal.emit(*request)
+        until(lambda: not profile.writing)
+        self.assertEqual(mapping.MappingConfig(self.first.blobs[0]).title, "Edited")
+        self.assertEqual(profile.title, original)
+        self.assertTrue(profile.dirty)
+
     def test_legacy_save_after_hardware_slot_change_preserves_both_slots(self):
         self.launch_pads("k5")
         signal, request = self.hold_apply(save=True)
@@ -443,7 +492,7 @@ class QueuedProfileTests(MockBusTests):
         refusals = []
         self.worker.profile_write_refused.connect(refusals.append)
         signal.emit(*request)
-        until(lambda: refusals)
+        until(lambda: refusals and not self.app.profile.writing)
         self.assertEqual(self.first.blobs, before)
         self.assertFalse(self.first.saved)
         self.assertEqual(self.first.active, 1)

@@ -236,7 +236,7 @@ class App(QObject):
         worker.apex6_current_profile_loaded.connect(self._profile.currentProfileLoaded)
         worker.profile_load_failed.connect(self._profile.loadFailed)
         worker.profiles_reset.connect(self._profile.forget)
-        worker.profile_written.connect(self._written)
+        worker.profile_write_finished.connect(self._profile_write_finished)
         worker.apex6_profile_written.connect(self._apex6_profile_written)
         worker.apex6_profile_write_failed.connect(self._profile.apex6WriteFailed)
         worker.profile_write_refused.connect(self._setup_failed)
@@ -558,7 +558,7 @@ class App(QObject):
         self.requestSettings.emit()
         if not (keep_edits and self._lighting.dirty):
             self.requestLighting.emit()
-        if not (keep_edits and self._profile.dirty):
+        if not (keep_edits and (self._profile.dirty or self._profile.writing)):
             self._profile.forget()
 
     @Property(bool, notify=vibrationTestChanged)
@@ -757,11 +757,13 @@ class App(QObject):
     def _setup_failed(self, message):
         self._device.error = message
 
-    def _written(self, cfg_id, packets, saved):
-        self._profile.confirmWritten(cfg_id, saved)
-        where = "saved to flash" if saved else "in memory only"
+    @Slot(object, object)
+    def _profile_write_finished(self, request, result):
+        if not self._profile.finishWrite(request, result):
+            return
+        where = "saved to flash" if result.saved else "in memory only"
         self._device.status = (
-            f"Profile {cfg_id + 1}: wrote {packets} packet(s), {where}")
+            f"Profile {request.cfg_id + 1}: wrote {result.packets} packet(s), {where}")
 
     def _apex6_profile_written(self, cfg_id, blob, saved):
         if self._profile.apex6Written(cfg_id, blob, saved):

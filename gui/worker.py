@@ -40,7 +40,7 @@ class DeviceWorker(QObject):
     profile_loaded = Signal(int, bytes, str)   # cfg_id, packed config, title
     library_finished = Signal(list, str)
     library_restored = Signal(str, int)
-    profile_written = Signal(int, int, bool)   # cfg_id, packets, saved to flash
+    profile_write_finished = Signal(object, object)  # LegacyProfileWrite, WriteResult or None
     vibration_test_finished = Signal()
     vibration_applied = Signal(str, str)       # game name, sides applied
     transport_changed = Signal(dict)     # third-party flag + who holds the pad
@@ -713,27 +713,28 @@ class DeviceWorker(QObject):
             self.profile_write_refused.emit("Controller changed. Reload before applying the profile.")
             self.apex6_profile_write_failed.emit(cfg_id, blob)
 
-    @Slot(int, bytes, bytes, bool, str, int)
-    def write_profile(self, cfg_id, blob, previous, save, uid, active):
+    @Slot(object)
+    def write_profile(self, request):
         """Apply a legacy draft to the pad and slot it was submitted for."""
-        if not self._profile_target_matches(uid):
+        if not self._profile_target_matches(request.uid):
+            self.profile_write_finished.emit(request, None)
             return
+        cfg_id = request.cfg_id
         self.status.emit(f"Writing profile {cfg_id + 1}…")
 
         def work(ctrl):
-            new = mapping.unpack_config(blob, cfg_id)
-            old = mapping.unpack_config(previous, cfg_id) if previous else None
+            new = mapping.unpack_config(request.blob, cfg_id)
+            old = mapping.unpack_config(request.previous, cfg_id) if request.previous else None
             try:
                 return profile_write.write_profile(
-                    ctrl, cfg_id, new, old, code=self._code, save=save,
-                    expected_active=active, expected_uid=uid)
+                    ctrl, cfg_id, new, old, code=self._code, save=request.save,
+                    expected_active=request.active, expected_uid=request.uid)
             except profile_write.ProfileWriteRefused as exc:
                 self.profile_write_refused.emit(str(exc))
                 return None
 
         result = self._attempt(work, f"writing profile {cfg_id + 1}")
-        if result is not None:
-            self.profile_written.emit(cfg_id, result.packets, result.saved)
+        self.profile_write_finished.emit(request, result)
 
     @Slot(str, object)
     def test_vibration(self, selector, stop):
