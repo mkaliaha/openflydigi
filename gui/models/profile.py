@@ -13,6 +13,8 @@ last gave us. The widget code needed a `_loading` guard because setting a
 widget fired its own change signal straight back into the config; nothing here
 writes back on refresh, so the guard is gone.
 """
+from dataclasses import dataclass
+
 from PySide6.QtCore import (Property, QAbstractListModel, QModelIndex, QObject,
                             Qt, QUrl, Signal, Slot)
 from PySide6.QtQml import QmlElement
@@ -1190,6 +1192,18 @@ class ProfileListModel(QAbstractListModel):
             self._touch(self._dirty_slot)
 
 
+@dataclass(frozen=True)
+class LegacyProfileWrite:
+    """One submission, passed unchanged to the worker and back."""
+
+    cfg_id: int
+    blob: bytes
+    previous: bytes
+    save: bool
+    uid: str
+    active: int
+
+
 @QmlElement
 class ProfileModel(QObject):
     """The open profile, and the edits held against it.
@@ -1206,7 +1220,7 @@ class ProfileModel(QObject):
 
     # These mirror the worker's slot signatures exactly, so wiring is a
     # straight connect with no adapter in between.
-    writeRequested = Signal(int, bytes, bytes, bool, str, int)  # legacy: UID, observed active slot
+    writeRequested = Signal(object)  # LegacyProfileWrite
     apex6WriteRequested = Signal(int, bytes, bytes, bool, str)  # native package and source UUID
     loadRequested = Signal(int)
     loadCurrentRequested = Signal()
@@ -1224,6 +1238,7 @@ class ProfileModel(QObject):
         self._saved = True
         self._generation = 0
         self._dirty = False
+        self._legacy_pending = None
         self._native_pending = None
         self._mapping_before_migration = None
         self._uid = ""
@@ -1300,6 +1315,7 @@ class ProfileModel(QObject):
         self._follow_current = False
         self._uid = uid
         self._replace(None)
+        self._legacy_pending = None
         self._native_pending = None
         self.writingChanged.emit()
         self._native_buttons.clear()
@@ -1421,7 +1437,7 @@ class ProfileModel(QObject):
 
     @Property(bool, notify=writingChanged)
     def writing(self):
-        return self._native_pending is not None
+        return self._native_pending is not None or self._legacy_pending is not None
 
     @Slot(int, bytes)
     def apex6WriteFailed(self, slot, blob):
@@ -1617,6 +1633,8 @@ class ProfileModel(QObject):
                     "Applied changes may persist without saving. Save commits the active profile.")
         if self._edited is None:
             return "Reading this profile from the pad…"
+        if self._legacy_pending is not None:
+            return "Saving profile…" if self._legacy_pending.save else "Applying profile…"
         if self.dirty:
             if not self.canSaveToFlash:
                 return ("Apply updates this slot in memory. To use or save it, "
@@ -1661,6 +1679,7 @@ class ProfileModel(QObject):
                 and self._slots.stored(cfg_id) is not None):
             return
         self._cfg_id = cfg_id
+        self._legacy_pending = None
         self._native_pending = None
         self.writingChanged.emit()
         self._slots.setCurrent(cfg_id)
@@ -1749,7 +1768,7 @@ class ProfileModel(QObject):
 
         Still emits unconditionally rather than only on a change: `saveNeeded`
         and `hint` are notified by the same signal and both move without `dirty`
-        moving -- `confirmWritten` is exactly that case.
+        moving -- `finishWrite` is exactly that case.
         """
         self._slots.setDirtySlot(self._cfg_id if self._recompute_dirty() else -1)
         self.dirtyChanged.emit()
@@ -1766,7 +1785,7 @@ class ProfileModel(QObject):
 
     @Slot(bool)
     def write(self, save):
-        if self._edited is None or self._cfg_id < 0:
+        if self._edited is None or self._cfg_id < 0 or self.writing:
             return
         if self.apex6 and self._native_macros.draftDirty:
             self.saveRefused.emit("Update or discard the draft on the Macros page before applying.")
@@ -1783,8 +1802,6 @@ class ProfileModel(QObject):
             return
         previous = self._slots.stored(self._cfg_id) or b""
         if self.apex6:
-            if self.writing:
-                return
             if not self.canSaveToFlash:
                 self.saveRefused.emit("The active profile changed. Reload before applying edits.")
                 return
@@ -1809,20 +1826,26 @@ class ProfileModel(QObject):
             self.writingChanged.emit()
             self.apex6WriteRequested.emit(slot, blob, previous, bool(save), uid)
         else:
-            self.writeRequested.emit(self._cfg_id, self._pack(), previous, bool(save),
-                                     self._uid, self._slots.active)
+            request = LegacyProfileWrite(self._cfg_id, self._pack(), previous, bool(save),
+                                         self._uid, self._slots.active)
+            self._legacy_pending = request
+            self.writingChanged.emit()
+            self.dirtyChanged.emit()
+            self.writeRequested.emit(request)
 
-    @Slot(int, bool)
-    def confirmWritten(self, cfg_id, saved=False):
-        """The pad accepted the write, so it is now the reference copy.
-
-        `saved` says whether it also reached flash; if it did not, the change
-        is only in the pad's working memory and dies with the next sleep.
-        """
-        if self._edited is not None and cfg_id == self._cfg_id:
-            self._slots.setStored(cfg_id, self._pack(), self.title)
-            self._saved = bool(saved)
-            self.markChanged()
+    def finishWrite(self, request, result):
+        """Only the submitted profile was written. Later edits stay in the draft."""
+        # A reload or a picker change can supersede even a byte-identical write.
+        if request is not self._legacy_pending:
+            return False
+        self._legacy_pending = None
+        if result is not None:
+            submitted = mapping.unpack_config(request.blob, request.cfg_id)
+            self._slots.setStored(request.cfg_id, request.blob, submitted.title)
+            self._saved = result.saved
+        self.markChanged()
+        self.writingChanged.emit()
+        return result is not None
 
     @Slot()
     def resetToFactory(self):

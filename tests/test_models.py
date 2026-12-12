@@ -31,7 +31,7 @@ except ImportError:
 
 from flydigi import lighting as led
 from flydigi import dsmode as ds_backend
-from flydigi import effects, host_client, mapping, prefs
+from flydigi import effects, host_client, mapping, prefs, profile_write
 from flydigi import setup as system_setup
 from gui import models
 from flydigi.mock import pad as mock_pad
@@ -641,18 +641,53 @@ def test_write_carries_the_blob_and_the_previous_copy():
     profile.keys.setTarget(profile.keys.rowForKey("m1"), models.TARGETS.index("b"))
 
     seen = []
-    profile.writeRequested.connect(lambda *args: seen.append(args))
+    profile.writeRequested.connect(seen.append)
     profile.write(False)
-    check("write emits one request", len(seen) == 1, str(len(seen)))
-    cfg_id, blob, previous, save, uid, active = seen[0]
-    check("write carries the observed running slot", active == profile.slots.active)
-    check("write names the open slot", cfg_id == 0, str(cfg_id))
-    check("write sends the edited blob", blob == bytes(profile.config.blob))
-    check("write sends the pad's copy as the diff base", previous == before)
-    check("write does not save unless asked", save is False, str(save))
-
     profile.write(True)
-    check("saving asks for a save", seen[1][3] is True, str(seen[1][3]))
+    check("a pending write blocks a second submission", profile.writing and len(seen) == 1)
+    request = seen[0]
+    check("write carries the observed running slot", request.active == profile.slots.active)
+    check("write names the open slot", request.cfg_id == 0)
+    check("write sends the edited blob", request.blob == bytes(profile.config.blob))
+    check("write sends the pad's copy as the diff base", request.previous == before)
+    check("write does not save unless asked", not request.save)
+    profile.finishWrite(request, profile_write.WriteResult(1))
+    profile.write(True)
+    check("saving asks for a save", seen[1].save)
+
+
+def test_reload_invalidates_even_an_identical_pending_write():
+    profile, _ = make_profile()
+    initial = profile.slots.stored(0)
+    writes = []
+    profile.writeRequested.connect(writes.append)
+    profile.title = "Updated"
+    profile.write(True)
+    profile.forget()
+    check("reload drops the pending write", not profile.writing)
+    profile.profileLoaded(0, initial, "Profile 1")
+    profile.title = "Updated"
+    profile.write(True)
+    first, second = writes
+    check("the new submission has the same contents", first.blob == second.blob)
+    profile.finishWrite(first, profile_write.WriteResult(1, saved=True))
+    check("a stale reply cannot confirm or unlock the new submission",
+          profile.writing and profile.dirty and profile.slots.stored(0) == initial)
+    profile.finishWrite(second, None)
+    check("a failed write keeps the edit available for retry",
+          not profile.writing and profile.dirty and profile.slots.stored(0) == initial)
+    profile.write(True)
+    check("retry uses the original baseline", len(writes) == 3 and writes[2].previous == initial)
+
+
+def write_and_confirm(profile, save):
+    """Deliver the same request object that the worker would return."""
+    writes = []
+    connection = profile.writeRequested.connect(writes.append)
+    profile.write(save)
+    profile.writeRequested.disconnect(connection)
+    request, = writes
+    profile.finishWrite(request, profile_write.WriteResult(1, saved=save))
 
 
 def test_applying_without_saving_still_offers_a_save():
@@ -665,13 +700,13 @@ def test_applying_without_saving_still_offers_a_save():
     check("a freshly read profile needs no save", not profile.saveNeeded)
 
     profile.keys.setTarget(profile.keys.rowForKey("m1"), models.TARGETS.index("a"))
-    profile.confirmWritten(0, False)          # applied, not committed
+    write_and_confirm(profile, False)          # applied, not committed
     check("applying clears dirty", not profile.dirty)
     check("but the change still needs saving", profile.saveNeeded)
     check("and the hint says the pad will forget it",
           "lost when the pad sleeps" in profile.hint, profile.hint)
 
-    profile.confirmWritten(0, True)           # now committed
+    write_and_confirm(profile, True)           # now committed
     check("saving clears the pending save", not profile.saveNeeded)
     check("and the hint says it matches the pad",
           profile.hint == "Matches what is on the pad.", profile.hint)
@@ -692,7 +727,7 @@ def test_saving_a_profile_the_pad_is_not_running_is_refused():
     check("saving the wrong slot is not offered", not profile.canSaveToFlash)
     refusals, writes = [], []
     profile.saveRefused.connect(refusals.append)
-    profile.writeRequested.connect(lambda *a: writes.append(a))
+    profile.writeRequested.connect(writes.append)
 
     profile.write(True)
     check("the save is refused", len(refusals) == 1, str(refusals))
@@ -705,11 +740,12 @@ def test_saving_a_profile_the_pad_is_not_running_is_refused():
     # Applying without saving is still fine: those packets carry the slot id.
     profile.write(False)
     check("applying is still allowed", len(writes) == 1, str(writes))
+    profile.finishWrite(writes[0], profile_write.WriteResult(1))
 
     profile.setActive(0)                       # pad now runs the edited slot
     check("saving is offered once the pad is on it", profile.canSaveToFlash)
     profile.write(True)
-    check("and now it is sent", len(writes) == 2 and writes[1][3] is True,
+    check("and now it is sent", len(writes) == 2 and writes[1].save,
           str(writes))
 
 
@@ -766,7 +802,7 @@ def test_confirming_a_write_clears_dirty():
     profile, _ = make_profile()
     profile.keys.setTarget(profile.keys.rowForKey("m3"), models.TARGETS.index("y"))
     check("edited profile is dirty", profile.dirty)
-    profile.confirmWritten(0, True)
+    write_and_confirm(profile, True)
     check("confirming clears the dirty state", not profile.dirty)
     check("the pad's copy is now the edited one",
           profile.slots.stored(0) == bytes(profile.config.blob))
@@ -1292,7 +1328,7 @@ def test_restore_refuses_a_wrong_sized_file(tmp="/tmp"):
 def test_backup_then_restore_round_trips(tmp="/tmp"):
     profile, _ = make_profile()
     profile.keys.setTarget(profile.keys.rowForKey("m1"), models.TARGETS.index("a"))
-    profile.confirmWritten(0)            # make the edit the reference copy
+    write_and_confirm(profile, False)    # make the edit the reference copy
     path = os.path.join(tmp, "apex5-profile.bin")
     profile.backup(path)
 
@@ -1325,7 +1361,7 @@ def test_dirty_is_reported_on_the_slot_row():
     check("nothing is dirty at rest", not role(profile.slots, 0, b"dirty"))
     profile.keys.setTarget(profile.keys.rowForKey("m1"), models.TARGETS.index("a"))
     check("the edited slot reports dirty", role(profile.slots, 0, b"dirty"))
-    profile.confirmWritten(0, True)
+    write_and_confirm(profile, True)
     check("writing clears it", not role(profile.slots, 0, b"dirty"))
 
 
@@ -4390,6 +4426,7 @@ def main():
                  test_onboard_turbo_stays_editable_after_reload,
                  test_turbo_survives_a_target_change,
                  test_write_carries_the_blob_and_the_previous_copy,
+                 test_reload_invalidates_even_an_identical_pending_write,
                  test_confirming_a_write_clears_dirty,
                  test_applying_without_saving_still_offers_a_save,
                  test_saving_a_profile_the_pad_is_not_running_is_refused,

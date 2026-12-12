@@ -129,6 +129,12 @@ when the mode is off. Reading leaves the stored bytes intact. Host edits
 with `set_mapping` use explicit target ids for Turbo and cap the rate at
 255. A zero rate writes `[target, 0, 0]`, so `--turbo-toggle` alone has no effect.
 
+On Apex 5 firmware 7.0.4.5, applying 10 Hz to B and editing it to 20 Hz
+before the desktop handled the reply left `05 01 0a` on the pad and a
+pending 20 Hz edit. A second Apply produced `05 01 14`. Both RAM reads
+matched the submitted 840 bytes. Restoring the original profile also
+matched byte for byte. This test checked stored rates without saving to flash.
+
 The table takes effect as the packet lands, unlike the macro page beside it. M1–M6 are
 remap *sources* only: they have no XInput id, so `APEX5_KEYS` is what may be remapped and
 `XINPUT_TARGETS` is what a remap may point at.
