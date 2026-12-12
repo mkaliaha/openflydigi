@@ -14,7 +14,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tests import test_shell as shell
 from tests.test_xhaptics_profiles import ProfileFixture
-from PySide6.QtCore import QPointF, Qt
+from PySide6.QtCore import QEvent, QPointF, Qt
 from PySide6.QtTest import QTest
 from flydigi import gpa6, mock, xhaptics_desktop as desktop, xhaptics_profiles as profiles
 
@@ -34,10 +34,17 @@ class PageTests(ProfileFixture):
             self.addCleanup(context.__exit__, None, None, None)
         self.pad = mock.instance("mock:pad0")
         self.app, self.engine, self.window = shell.load_shell(QT)
-        self.addCleanup(self.app.shutdown)
+        self.addCleanup(self.close_shell)
         self.model = self.app.xhaptics
         self.until(lambda: self.app.padReady and self.app.profile.loaded)
         self.open_page()
+
+    def close_shell(self):
+        self.app.shutdown()
+        # Destroy this window and its popups on the GUI thread before the
+        # next test starts processing events with a new QML engine.
+        self.engine.deleteLater()
+        QT.sendPostedEvents(self.engine, QEvent.Type.DeferredDelete)
 
     def until(self, condition):
         deadline = time.monotonic() + 5
