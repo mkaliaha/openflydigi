@@ -57,9 +57,6 @@ Kirigami.ScrollablePage {
                 objectName: "quickSwitchToggle"
                 visible: App.settings.quickSwitchUsable
                 text: "Switch profile from the pad"
-                // The one setting here that gives a Linux user something they
-                // cannot get any other way: four profiles, changed on the pad,
-                // with nothing running on the host.
                 description: App.settings.apex6 ? "Allows the controller's profile shortcuts to select a saved profile."
                              : "FN + A, B, X or Y selects one of the four profiles — "
                              + "no application needed, and it works in any game."
@@ -68,6 +65,21 @@ Kirigami.ScrollablePage {
             }
 
             FormCard.FormDelegateSeparator { visible: App.settings.quickSwitchUsable }
+
+            ModelSwitch {
+                objectName: "mappingSwitchToggle"
+                visible: App.settings.mappingSwitchUsable
+                text: App.settings.apex6 ? "Local mapping and Turbo" : "Turbo button shortcuts"
+                description: App.settings.apex6 ? "Enables the controller's local mapping and Turbo functions."
+                             : "Press Turbo with a button to toggle rapid fire. "
+                             + "On supported firmware, hold Turbo with an extra button like M1 for "
+                             + "1.5 seconds, then release both. Tap a button to remap or enter a sequence "
+                             + "for a macro. Press Turbo to finish. Finish without input to clear the binding."
+                value: App.settings.mappingSwitch
+                onMoved: (wanted) => App.settings.mappingSwitch = wanted
+            }
+
+            FormCard.FormDelegateSeparator { visible: App.settings.mappingSwitchUsable }
 
             FormSpinBox {
                 id: sleepSpin
@@ -224,23 +236,7 @@ Kirigami.ScrollablePage {
                 onActivated: App.settings.reportRate = currentIndex
             }
 
-            FormCard.FormDelegateSeparator { visible: App.settings.mappingSwitchUsable }
-
-            ModelSwitch {
-                objectName: "mappingSwitchToggle"
-                visible: App.settings.mappingSwitchUsable
-                text: App.settings.apex6 ? "Local mapping and Turbo" : "Mapping switch"
-                // Honest about not knowing. The pad reports it supported and
-                // on, and it has no interface string in any of the twelve
-                // locales Space Station ships -- so there is nothing to copy the
-                // wording from, and guessing a label would be worse than this.
-                description: App.settings.apex6 ? "Enables the controller's local mapping and Turbo functions."
-                             : "Undocumented. The pad supports it and Flydigi's own "
-                             + "application never names it, so what it changes is "
-                             + "unknown — it is here because the pad has it."
-                value: App.settings.mappingSwitch
-                onMoved: (wanted) => App.settings.mappingSwitch = wanted
-            }
+            FormCard.FormDelegateSeparator { visible: App.settings.apex6 }
 
             ModelSwitch {
                 objectName: "xboxHomeToggle"

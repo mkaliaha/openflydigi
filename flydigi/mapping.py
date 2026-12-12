@@ -356,13 +356,9 @@ KEY_IDS = {name: key_id for key_id, name in KEY_NAMES.items()}
 # where a click opens the joystick tab rather than a remap. It says what their
 # interface does, and nothing about what the firmware accepts -- see Home.
 #
-# Fn is what the pad is silkscreened with for key id 24, which the SDK calls
-# Menu; it switches profiles. Turbo arms the per-key turbo modes rather than
-# being a mappable input of its own. Neither is listed below, and neither has
-# been tried on hardware: both are probably rebindable in the same way Home
-# turned out to be, but the case for offering it does not carry across. Home
-# takes a press every time a Steam overlay is opened; Fn and Turbo take a few
-# dozen in half a year, so the worn-out-button argument below is theirs alone.
+# Fn (SDK Menu, id 24) switches profiles. Turbo (id 25) toggles rapid fire
+# and starts onboard remap or macro recording with an extra button.
+# Rebinding the shortcut buttons themselves is untested, so we omit both.
 #
 # Home *is* listed, because an inert rectangle in their app is not the firmware
 # refusing anything -- measured on a wired Apex 5, both directions:
@@ -1312,15 +1308,22 @@ class MappingConfig:
     def mapping(self, key):
         """What this physical key currently does.
 
-        Returns (target, turbo_mode, turbo_frequency). `target` is a key name,
-        or "macro" / "keyboard" for the two sentinels. A key that is not
-        remapped reports itself, which is how the pad stores identity.
+        Returns (target, turbo_mode, effective_frequency). A default binding
+        reports the physical key's name, including with onboard Turbo.
+        Macro and keyboard bindings report "macro" and "keyboard".
         """
         offset, key_id = self._entry(key)
         target, mode, frequency = self.blob[offset : offset + KEY_ENTRY]
         if target == TARGET_MACRO:
             return "macro", TURBO_OFF, 0
         if frequency > 0:
+            # Turbo + button on the pad can leave the default target (0xff)
+            # in place. It repeats the physical button, just like its own id.
+            if target == TARGET_IDENTITY:
+                target = key_id
+            # The next press disables Turbo but retains the last rate.
+            if mode == TURBO_OFF:
+                frequency = 0
             return KEY_NAMES.get(target, target), mode, frequency
         if target == TARGET_KEYBOARD:
             return "keyboard", TURBO_OFF, 0
@@ -1372,7 +1375,7 @@ class MappingConfig:
         if target_id == key_id:
             target_id = TARGET_IDENTITY
         if frequency > 0:
-            # Turbo needs a real target; identity has no id to repeat.
+            # Keep writing explicit Turbo targets like Space Station.
             if target_id in (TARGET_IDENTITY, TARGET_KEYBOARD):
                 target_id = key_id
             self.blob[offset : offset + KEY_ENTRY] = bytes(

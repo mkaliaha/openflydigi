@@ -67,6 +67,18 @@ TestCase {
         compare(App.settings.sensitivityNames[App.settings.sensitivity], "Middle");
     }
 
+    function test_turbo_shortcuts_use_the_mapping_switch() {
+        let toggle = findChild(page, "mappingSwitchToggle");
+        verify(toggle.visible && toggle.checked);
+        let seen = Fixture.settingsReads;
+        toggle.toggle();
+        toggle.toggled();
+        tryVerify(() => Fixture.settingsReads > seen, 5000);
+        compare(Pad.settings["mapping_switch"], false);
+        compare(App.settings.mappingSwitch, false);
+        compare(App.settings.quickSwitch, true);
+    }
+
     function test_a_switch_reaches_the_pad() {
         let toggle = findChild(page, "quickSwitchToggle");
         verify(toggle, "no quick-switch toggle");

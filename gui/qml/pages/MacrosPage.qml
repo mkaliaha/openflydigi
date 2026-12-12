@@ -245,12 +245,10 @@ Kirigami.ScrollablePage {
                     FormCard.FormTextDelegate {
                         objectName: "macroHeld_" + macroEntry.index
                         visible: macroEntry.heldKeys.length > 0
-                        text: "Ends with " + macroEntry.heldKeys.join(", ")
-                              + " still pressed"
-                        description: "The pad plays exactly what is stored, so "
-                                     + "it goes on holding that down after the "
-                                     + "macro finishes — with this window "
-                                     + "closed. Open the steps to release it."
+                        text: "No release recorded for " + macroEntry.heldKeys.join(", ")
+                        description: "Check playback before changing the steps. "
+                                     + "The controller may release the last button "
+                                     + "even when an onboard recording ends with a press."
                     }
 
                     FormCard.FormDelegateSeparator {}
@@ -373,7 +371,7 @@ Kirigami.ScrollablePage {
             },
             Kirigami.Action {
                 objectName: "stepBalanceAction"
-                text: "Release what is held"
+                text: "Add missing releases"
                 icon.name: "edit-clear-all"
                 enabled: App.profile.macros.stepEditor.warning !== ""
                 onTriggered: App.profile.macros.balance()

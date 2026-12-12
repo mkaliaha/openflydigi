@@ -71,13 +71,36 @@ def test_turbo():
     check("turbo frequency round-trips", frequency == 12)
     check("turbo counts as remapped", "rb" in config.remapped())
 
-    # Turbo needs a concrete target: identity has no id to repeat.
+    # Host edits still use a concrete target, as Space Station does.
     offset = mapping.OFF_KEY_TABLE + mapping.KEY_IDS["rb"] * mapping.KEY_ENTRY
     check("turbo stores a real key id",
           config.blob[offset] == mapping.KEY_IDS["rb"])
 
     config.set_mapping("rb", None)
     check("clearing removes turbo", config.mapping("rb")[2] == 0)
+
+
+def test_onboard_turbo():
+    config = mapping.MappingConfig(blank_blob())
+    offset = mapping.OFF_KEY_TABLE + mapping.KEY_IDS["b"] * mapping.KEY_ENTRY
+    # Turbo + B on Apex 5 firmware 7.0.4.5 leaves the identity byte in place.
+    config.blob[offset:offset + 3] = b"\xff\x01\x0f"
+    check("onboard turbo repeats the physical button",
+          config.mapping("b") == ("b", mapping.TURBO_WHILE_HELD, 15))
+    check("reading onboard turbo preserves the original bytes",
+          config.blob[offset:offset + 3] == b"\xff\x01\x0f")
+
+    config.blob[offset + 1] = mapping.TURBO_OFF
+    check("the second press disables turbo despite the retained rate",
+          config.mapping("b") == ("b", mapping.TURBO_OFF, 0)
+          and "b" not in config.remapped() and config.blob[offset + 2] == 15)
+
+    config.blob[offset + 1] = mapping.TURBO_WHILE_HELD
+    config.blob[offset] = mapping.KEY_IDS["x"]
+    check("an explicit turbo target still wins",
+          config.mapping("b") == ("x", mapping.TURBO_WHILE_HELD, 15))
+    config.blob[offset] = 200
+    check("unknown turbo targets stay unknown", config.mapping("b")[0] == 200)
 
 
 def test_title():
@@ -2081,6 +2104,7 @@ def test_cycle_time_is_a_duration():
 
 def main():
     for test in (test_packet_framing, test_identity_and_remap, test_turbo,
+                 test_onboard_turbo,
                  test_title, test_read_write_round_trip,
                  test_write_without_baseline_sends_everything,
                  test_unchanged_write_sends_nothing, test_apply_and_save,

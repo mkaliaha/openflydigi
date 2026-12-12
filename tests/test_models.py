@@ -347,13 +347,7 @@ def test_a_step_delay_is_quantised_to_what_the_profile_can_store():
 
 
 def test_a_macro_that_leaves_a_key_held_says_so_and_can_be_fixed():
-    """The pad plays exactly what is stored, with this application closed.
-
-    Warned rather than refused, which is where this parts company with Space
-    Station: theirs declines to apply such a macro at all, and refusing on save
-    would cost the user the macro rather than the mistake -- besides making it
-    impossible to build one a step at a time.
-    """
+    """Warn about unmatched presses while allowing step-by-step editing."""
     profile, _ = make_profile()
     macros = profile.macros
     macros.build(key_index("m1"))
@@ -563,6 +557,64 @@ def test_the_limits_move_when_the_open_profile_does():
     profile.profileLoaded(1, mapping.pack_config(config), "Profile 2")
     check("opening a v3.2 profile moves them", macros.slots == 10, str(macros.slots))
     check("and says so exactly once", moved == [10], str(moved))
+
+
+def test_onboard_recording_replaces_a_remap_and_clears_on_reload():
+    """Apex 5 stores one tap as a remap and multiple taps as a macro."""
+    profile, _ = make_profile()
+    keys, macros = profile.keys, profile.macros
+    row = keys.rowForKey("m1")
+    pad = mapping.MappingConfig(blank_blob())
+    pad.set_mapping("m1", "a")
+    profile.profileLoaded(0, mapping.pack_config(pad), "Profile 1")
+    check("one tap leaves M1 editable in Buttons",
+          role(keys, row, b"isEditable") and role(keys, row, b"target") == "a"
+          and macros.count == 0 and not profile.dirty)
+
+    # Onboard recordings can report the last release as another press.
+    steps = RECORDED + [{"delay": 100, "key": "b", "event": mapping.MACRO_PRESS},
+                        {"delay": 80, "key": "b", "event": mapping.MACRO_PRESS}]
+    pad.set_macro("m1", steps)
+    recorded = mapping.pack_config(pad)
+    profile.profileLoaded(0, recorded, "Profile 1")
+    check("multiple taps move M1 editing to Macros",
+          not role(keys, row, b"isEditable") and role(keys, row, b"special") == "macro"
+          and macros.count == 1 and role(macros, 0, b"label") == "M1")
+    macros.beginEdit(0)
+    check("the editor describes the steps without predicting playback",
+          macros.stepEditor.warning == "No release recorded for B. "
+          "Step 4 repeats the B press without a release in between.",
+          macros.stepEditor.warning)
+    check("opening the recording preserves the final press and all timings",
+          profile.config.macro("m1")["steps"] == steps
+          and mapping.pack_config(profile.config) == recorded and not profile.dirty)
+
+    # An empty recording clears the binding and count but leaves the body.
+    offset = mapping.OFF_KEY_TABLE + mapping.KEY_IDS["m1"] * mapping.KEY_ENTRY
+    pad.blob[offset] = mapping.TARGET_IDENTITY
+    pad.blob[mapping.OFF_MACROS] = 0
+    profile.profileLoaded(0, mapping.pack_config(pad), "Profile 1")
+    check("clearing on the pad closes the editor and ignores inactive steps",
+          macros.count == 0 and macros.editingRow == -1 and role(keys, row, b"isEditable")
+          and not role(keys, row, b"isRemapped") and not profile.dirty)
+
+
+def test_onboard_turbo_stays_editable_after_reload():
+    for code, profile in (("k5", make_profile()[0]), ("f5", _v32_profile())):
+        profile.modelCode = code
+        original = mapping.pack_config(profile.config)
+        blob = bytearray(original)
+        offset = mapping.OFF_KEY_TABLE + mapping.KEY_IDS["b"] * mapping.KEY_ENTRY
+        blob[offset:offset + 3] = b"\xff\x01\x0f"
+        profile.profileLoaded(0, bytes(blob), "Profile 1")
+        keys = profile.keys
+        row = keys.rowForKey("b")
+        check(f"{code}: onboard Turbo is editable after reload",
+              role(keys, row, b"isEditable") and role(keys, row, b"target") == "b"
+              and role(keys, row, b"turbo") == 15 and not profile.dirty)
+        keys.setTurbo(row, 0)
+        check(f"{code}: turning off Turbo restores just that button",
+              profile.dirty and mapping.pack_config(profile.config) == original)
 
 
 def test_turbo_survives_a_target_change():
@@ -4334,6 +4386,8 @@ def main():
                  test_a_v32_profile_is_offered_its_own_limits_and_marked_experimental,
                  test_an_apex_5_profile_is_not_marked_experimental,
                  test_the_limits_move_when_the_open_profile_does,
+                 test_onboard_recording_replaces_a_remap_and_clears_on_reload,
+                 test_onboard_turbo_stays_editable_after_reload,
                  test_turbo_survives_a_target_change,
                  test_write_carries_the_blob_and_the_previous_copy,
                  test_confirming_a_write_clears_dirty,

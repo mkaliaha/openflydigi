@@ -37,6 +37,29 @@ OpenFlydigi does not offer a trigger-motor editor or DualSense relay for this mo
 used controller firmware 7.1.4.4 and receiver firmware 0.4.6.7. A single-profile restore previously stalled during macro
 transfer and still needs a hardware retest.
 
+## Turbo button shortcuts on Apex 5 and Vader 5 Pro
+
+Finish pending profile edits first. Turn on **Device → Turbo button shortcuts**
+(called **Mapping switch** in beta 1, or `mapping-switch` in the CLI).
+For rapid fire, press **Turbo + B** to repeat B while held. Press the same
+combination again to turn it off.
+
+On [supported firmware](../protocol/settings.md#turbo-button-shortcuts),
+hold **Turbo** and an extra button for 1.5 seconds, then release both.
+Use M1–M4, LM or RM on either model, or C or Z on Vader 5 Pro. For example,
+after starting a recording with **Turbo + M1**, choose one of these actions.
+
+| Action | Result |
+|---|---|
+| Tap A, then Turbo | M1 sends A. Edit it under **Buttons**. |
+| Tap A, then B, then Turbo | M1 plays a macro. Edit its steps under **Macros**. |
+| Tap Turbo without entering anything | M1 returns to its default binding. |
+
+Use **Controller → Reload from pad** to see the changes. Reloading discards
+pending app edits. If an Apex 5 recording shows a missing release, check
+playback first. The [last tap can play correctly](../protocol/profiles.md#onboard-recording)
+even when the editor shows two presses.
+
 ## Inspect an Apex 5
 
 **Save pending edits before running `list`.** It activates each slot in turn.

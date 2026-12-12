@@ -74,8 +74,7 @@ RowLayout {
         implicitHeight: Kirigami.Units.iconSizes.small
 
         Controls.ToolTip.visible: hoverHandler.hovered
-        Controls.ToolTip.text: "This key is pressed here and never released, "
-                               + "so the pad holds it after the macro ends."
+        Controls.ToolTip.text: "No later step releases this button."
         HoverHandler { id: hoverHandler }
     }
 
