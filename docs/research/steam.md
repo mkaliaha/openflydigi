@@ -138,7 +138,7 @@ sorts the same string below `7.0.3.0`.
 
 Two similarly named commands use different fields.
 
-  * `EnableMappingSwitchCommandFactory` (19 sub-function 4) has no English UI string in this release.
+  * `EnableMappingSwitchCommandFactory` (19 sub-function 4) controls [Turbo button shortcuts](../protocol/settings.md#turbo-button-shortcuts).
   * `DeviceMaskCommandFactory` reuses id **16** on the *DInput* protocol (`CreateSimpleCommand()`,
     `[2]=maskController [3]=maskMedia [4]=maskGyro`), which is how the pad decides what to expose to
     the host. It is a different packet from the NewXInput command 16 above, which is built with

@@ -114,10 +114,20 @@ target byte carries three sentinels — `TARGET_IDENTITY = 255` (the key does wh
 `TARGET_MACRO = 32` (the key runs a macro), `TARGET_KEYBOARD = 254` (keyboard/mouse, or
 multi-function) — and turbo modes are `TURBO_OFF/WHILE_HELD/TOGGLE = 0/1/2`.
 
-The frequency byte is what turns turbo on. At 0 the entry is written `[target, 0, 0]` and the mode
-byte is dropped, so a mode with no frequency does nothing — `--turbo-toggle` on its own is a no-op.
-A non-zero frequency needs a real target id, so `set_mapping` replaces the identity and keyboard
-sentinels with the key's own id and clamps the frequency to 255.
+**Onboard Turbo can keep the identity target and remember a rate while off.**
+On Apex 5 firmware 7.0.4.5 over the receiver, B (id 5, offsets 28–30)
+started at `ff 00 00`. With [Turbo button shortcuts](settings.md#turbo-button-shortcuts)
+enabled, the first Turbo + B produced `ff 01 0f`. Holding B gave 48 presses
+and 48 releases at 14.92 Hz on evdev. The second Turbo + B produced
+`ff 00 0f` and a hold gave one press and one release. No other profile
+bytes changed. [Issue #10](https://github.com/mkaliaha/openflydigi/issues/10)
+shows the same 15 Hz editor symptom on Vader 5 Pro. Its raw bytes still
+need confirmation.
+
+`mapping()` reports the physical key for `ff` and an effective rate of zero
+when the mode is off. Reading leaves the stored bytes intact. Host edits
+with `set_mapping` use explicit target ids for Turbo and cap the rate at
+255. A zero rate writes `[target, 0, 0]`, so `--turbo-toggle` alone has no effect.
 
 The table takes effect as the packet lands, unlike the macro page beside it. M1–M6 are
 remap *sources* only: they have no XInput id, so `APEX5_KEYS` is what may be remapped and
@@ -613,7 +623,29 @@ accidentally by hand:
 Steps are limited to keys XInput can carry, for the same reason `XINPUT_TARGETS` is: a step that
 presses M1 is a step the host never sees. The trigger key has no such limit, so a paddle runs one.
 
-**Recording is `flydigi/macros.py`**, which turns xpad evdev events into steps. `BUTTONS` and `HATS`
+### Onboard recording
+
+On Apex 5 firmware 7.0.4.5 over the receiver, [Turbo button shortcuts](settings.md#turbo-button-shortcuts)
+were enabled. Holding Turbo + M1 for 1.5 seconds started a recording.
+Pressing Turbo again finished it. Starting with an unused M1 gave these results.
+
+| Inputs | M1 at offset 67 | Macro page | Playback on evdev |
+|---|---|---|---|
+| A | `04 00 00` | Unchanged | One A press and release |
+| A, B | `20 00 00` | One `Once` macro, four steps | A and B released at 150 and 790 ms |
+| A, B, A | `20 00 00` | One `Once` macro, six steps | Releases at 111, 801 and 2210 ms |
+| Empty | `ff 00 00` | Count zero, previous body still at 236–263 | Binding cleared on readback |
+
+In both sequences the last two events for the final button were stored as
+`Press`, `Press`. The second event coincided with a **release** on evdev.
+This followed the last button from B to A even with a one-second pause
+before finishing. The editor preserves the stored events and flags the
+missing release. The bytes alone cannot identify how a macro was recorded.
+Vader 5 Pro uses the separate v3.2 store and needs its own playback check.
+
+### Host recording
+
+`flydigi/macros.py` turns xpad evdev events into steps. `BUTTONS` and `HATS`
 cover only the keys XInput carries; LT and RT are recorded as buttons crossing
 `TRIGGER_THRESHOLD = 0.5`, because a step has no room for travel. Recording needs third-party
 control off, for the same reason the measurements above did.

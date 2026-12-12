@@ -57,7 +57,7 @@ SETTING_LABELS = {
     "quick_switch": "Quick-switch config",
     "xbox_home": "The Xbox home button",
     "motion_debounce": "Motion debounce",
-    "mapping_switch": "The mapping switch",
+    "mapping_switch": "Turbo button shortcuts",
     "stick_debounce": "Stick debounce",
     "auto_calibration": "Stick auto-calibration",
     "stick_rebound": "The rebound filter",

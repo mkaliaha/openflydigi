@@ -44,7 +44,7 @@ SWITCHES = {
     "quick-switch": ("quick_switch", "FN + A/B/X/Y switches profile on the pad"),
     "xbox-home": ("xbox_home", "the Home button (untested -- see --i-know)"),
     "motion-debounce": ("motion_debounce", "unsupported on an Apex 5"),
-    "mapping-switch": ("mapping_switch", "undocumented in every locale Flydigi ships"),
+    "mapping-switch": ("mapping_switch", "Turbo button shortcuts for rapid fire, remaps and macros"),
     "stick-debounce": ("stick_debounce", "off reads subtle movement, and jitters at rest"),
     "auto-calibration": ("auto_calibration", "needs stick debounce on"),
     "stick-rebound": ("stick_rebound", "filters the spike a stick makes on release"),

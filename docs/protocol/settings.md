@@ -16,12 +16,13 @@ reference layouts. Decompiled sources are excluded from the repository.
 Run `python3 tests/test_settings.py` to exercise decoding, command framing,
 read-back and acknowledgements for unsupported subcommands on `FakePad`.
 
-Five write commands are verified on hardware — 19 sub 1 (quick-switch), 19 sub 9 (always-on
-display), 21 (precision), 22 (sensitivity) and 23 (sleep time) — each written and read back through
-command 3. Command 29 (restart) is built and has never been sent; it is the only write with no
-read-back, and any handle open across it has to be reopened (`settings.restart`, and the
-`flydigi-settings restart` command). Report rate is read and shown; the app offers no control for it,
-and `tools/flydigi-settings report-rate` sits behind `--i-know`.
+Six writes are verified on hardware. Command 3 confirmed each change to
+19 sub 1 (quick-switch), 19 sub 4 (Turbo button shortcuts), 19 sub 9 (always-on
+display), 21 (precision), 22 (sensitivity) and 23 (sleep time).
+Command 29 (restart) is untested. It has no read-back and requires reopening
+the device handle (`settings.restart` and `flydigi-settings restart`).
+The app shows the report rate. Changing it with `tools/flydigi-settings report-rate`
+requires `--i-know`.
 
 The CLI has 16 subcommands: `show`, ten on/off switches (`quick-switch`, `xbox-home`,
 `motion-debounce`, `mapping-switch`, `stick-debounce`, `auto-calibration`, `stick-rebound`,
@@ -165,7 +166,7 @@ read layout above and the sub-command map below are one list, `settings.FEATURES
 | 1 | **Quick-switch config** — Flydigi call it "Fast Swap Config"; their string templates the modifier as `{{key}} + A/B/X/Y` and does not name FN. Picks a profile on the pad, nothing running | 6 | joystick auto-calibration |
 | 2 | Xbox home button — reachable on the wire, refused by Flydigi's wrapper; see below | 7 | joystick rebound |
 | 3 | motion debounce | 8 | status bar always on — [screen.md](../guides/screen.md) |
-| 4 | mapping switch (no UI string; *not* the third-party toggle) | 9 | **always-on display** — the SDK's `OffScreen` name is inverted against what the bit does; measured in [PROTOCOL.md](../../PROTOCOL.md) §8c |
+| 4 | [Turbo button shortcuts](#turbo-button-shortcuts) (`mapping_switch`) | 9 | **always-on display** — the SDK's `OffScreen` name is inverted against what the bit does; measured in [PROTOCOL.md](../../PROTOCOL.md) §8c |
 | 5 | joystick debounce | 10 | audio (gated on the `AudioUsable` bit from command 3) |
 
 Standalone, `[4]=3, [5]=value, [6]=crc`: **20** report rate `{1000=1, 500=2, 250=4, 125=8}`,
@@ -231,9 +232,27 @@ sub-ID, such as writing 1 to subcommand 1. `settings.set_feature` checks
 | Command | Written | Read back as |
 |---|---|---|
 | 19 sub 1 | 0, then 1 | quick-switch off, then on |
+| 19 sub 4 | 0, then 1 | Turbo button shortcuts off, then on |
 | 21 | 3 | precision 12-bit (from 10-bit) |
 | 22 | 16 | sensitivity Middle-high (from Middle) |
 | 23 | 30, then 15 | sleep 30 min, then 15 |
+
+### Turbo button shortcuts
+
+Space Station 4.2.0.9 binds `mappingSwitchEnabled` to **Turbo Function**
+(`turbo_mapping_title`) and sends `EnableMappingSwitch`. Its help includes
+onboard macro recording for Vader 5 Pro and for Apex 5 firmware 7.0.2.9 or later.
+[Issue #10](https://github.com/mkaliaha/openflydigi/issues/10) reports that
+enabling this switch unlocked onboard recording on Vader 5 Pro 7.1.5.4
+over the receiver.
+
+On Apex 5 firmware 7.0.4.5 over the receiver, Turbo + B toggled
+[rapid fire](profiles.md#key-table-at-offset-13) with the switch on.
+After `19 / 4 / 0`, the same shortcut left all 840 profile bytes unchanged.
+Command 3 confirmed the switch was off and then back on after `19 / 4 / 1`.
+With it back on, Turbo + M1 also supported [remapping, macro recording
+and clearing](profiles.md#onboard-recording). Only rapid fire was tested
+with the switch off.
 
 ## Commands beyond the settings block
 

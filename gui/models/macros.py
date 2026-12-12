@@ -135,10 +135,9 @@ class MacroStepsModel(QAbstractListModel):
     def _balance(self):
         """Walk the steps, reporting what is wrong with them and where.
 
-        Three faults, all of which the firmware will happily play, because it
-        plays exactly what is stored: a key pressed and never released (the pad
-        goes on holding it after the macro ends, with this window closed), a key
-        pressed while already down, and a release for a key that is not.
+        Check the recorded events, without predicting the final button state.
+        An Apex 5 onboard recording can store two presses for its last tap
+        even though playback sends a press and a release.
 
         Returns (held_row_numbers, held_key_names, complaints).
         """
@@ -150,16 +149,16 @@ class MacroStepsModel(QAbstractListModel):
             if event == mapping.MACRO_PRESS:
                 if key in down:
                     complaints.append(
-                        f"{key_label(key)} is pressed again at step {row + 1} "
-                        "without being released first")
+                        f"Step {row + 1} repeats the {key_label(key)} press "
+                        "without a release in between")
                 down[key] = row
             elif event == mapping.MACRO_RELEASE:
                 if key in down:
                     del down[key]
                 else:
                     complaints.append(
-                        f"step {row + 1} releases {key_label(key)}, which is "
-                        "not being held")
+                        f"Step {row + 1} releases {key_label(key)} "
+                        "without a matching press")
         for key, row in down.items():
             held_rows.add(row)
         return held_rows, list(down), complaints
@@ -179,21 +178,13 @@ class MacroStepsModel(QAbstractListModel):
         _rows, held, complaints = self._balance()
         if held:
             names = ", ".join(key_label(key) for key in held)
-            complaints.insert(
-                0, f"the macro ends with {names} still pressed, so the pad "
-                   "goes on holding it after the macro finishes")
+            complaints.insert(0, f"No release recorded for {names}")
         longest = self._macros.durationMax
         if self.totalMs > longest:
             complaints.append(
-                f"it runs for {self.totalMs} ms and the pad can only time "
+                f"It runs for {self.totalMs} ms and the pad can only time "
                 f"{longest} ms, so the last gaps would be silently shortened")
-        if not complaints:
-            return ""
-        # Not `str.capitalize()`, which lowercases everything after the first
-        # letter and so renames the keys it is complaining about -- "LB" became
-        # "lb" and "A" became "a".
-        line = "; ".join(complaints)
-        return line[0].upper() + line[1:]
+        return " ".join(f"{message}." for message in complaints)
 
     def data(self, index, role=Qt.DisplayRole):
         steps = self._steps()
@@ -597,12 +588,7 @@ class MacroModel(QAbstractListModel):
 
     @staticmethod
     def _held_keys_raw(steps):
-        """Keys pressed and never released, in the order they went down.
-
-        The firmware plays exactly what is stored, so these stay down after the
-        macro ends -- with this application closed, on a machine that has never
-        heard of it.
-        """
+        """Keys without a matching release in the steps, in press order."""
         down = []
         for step in steps:
             key = step.get("key")
@@ -801,18 +787,6 @@ class MacroModel(QAbstractListModel):
         steps.extend({"delay": tick, "key": key, "event": mapping.MACRO_RELEASE}
                      for key in held)
         self._write(macros)
-
-    @staticmethod
-    def _held_keys_raw(steps):
-        down = []
-        for step in steps:
-            key = step.get("key")
-            if step.get("event") == mapping.MACRO_PRESS:
-                if key not in down:
-                    down.append(key)
-            elif step.get("event") == mapping.MACRO_RELEASE and key in down:
-                down.remove(key)
-        return down
 
     @Slot(int)
     def build(self, key_index):
