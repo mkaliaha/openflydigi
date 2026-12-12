@@ -505,6 +505,7 @@ def test_a_v32_profile_is_offered_its_own_limits_and_marked_experimental():
           profile.config.macro_store is not None)
     check("ten slots, not five", macros.slots == 10, str(macros.slots))
     check("256 steps, not 128", macros.stepBudget == 256, str(macros.stepBudget))
+    check("the firmware plays 64 steps per macro", macros.stepsPerMacro == 64)
     check("and the interval ceiling is the 16-bit field's",
           macros.intervalMax == 0xFFFF, str(macros.intervalMax))
     check("the page says the path is untested", macros.experimental)
@@ -517,6 +518,70 @@ def test_a_v32_profile_is_offered_its_own_limits_and_marked_experimental():
     check("in the store, not the blob",
           profile.config.macro_store.macros() and not profile.config.macros_in_blob)
     check("and six are still offered after five", macros.canAdd)
+
+
+def test_vader_recording_edit_and_backup():
+    profile = _v32_profile()
+    profile.modelCode = "f5"
+    pad = FakePad(device_type=130)
+    # Independent of the store encoder, including an identity entry for C.
+    store = bytearray(1660)
+    store[:4] = bytes.fromhex("00 01 01 00")
+    store[24:30] = bytes.fromhex("10 04 00 01 64 00")
+    store[56:72] = bytes.fromhex("00 00 04 01 4f 00 04 00 79 00 05 01 ad 00 05 01")
+    pad.macro_blobs[0] = store
+    initial = bytes(pad.blobs[0]) + bytes(store)
+    profile.profileLoaded(0, initial, "Profile 1")
+    macros = profile.macros
+    check("Vader onboard binding and steps agree across both pages",
+          role(profile.keys, profile.keys.rowForKey("c"), b"special") == "macro"
+          and macros.count == 1 and role(macros, 0, b"key") == "c"
+          and role(macros, 0, b"duration") == 173 and not profile.dirty)
+    macros.build(profile.padKeys.index("m2"))
+    macros.setStepDelay(1, 37)
+    macros.setType(1, 1)
+    macros.setInterval(1, 3003)
+    check("Vader edit prompts for playback activation",
+          profile.dirty and "Apply and save" in profile.hint)
+    writes = []
+    profile.writeRequested.connect(writes.append)
+    profile.setActive(1)
+    profile.write(False)
+    check("an inactive Vader profile cannot switch slots on Apply",
+          not profile.canApply and not writes)
+    profile.setActive(0)
+    profile.write(True)
+    request, = writes
+    result = profile_write.write_profile(
+        pad, 0, mapping.unpack_config(request.blob, 0),
+        mapping.unpack_config(request.previous, 0), code="f5",
+        save=request.save, expected_active=request.active)
+    profile.finishWrite(request, result)
+    saved = mapping.pack_config(mapping.read_config(pad, 0))
+    profile.profileLoaded(0, saved, "Profile 1")
+    check("the new macro survives a fresh read with millisecond steps and gap",
+          result.saved and macros.count == 2 and role(macros, 1, b"key") == "m2"
+          and role(macros, 1, b"duration") == 37 and role(macros, 1, b"interval") == 3003
+          and role(macros, 1, b"typeIndex") == 1 and saved == request.blob)
+    with tempfile.TemporaryDirectory() as folder:
+        path = os.path.join(folder, "vader.bin")
+        profile.backup(path)
+        with open(path, "rb") as fh:
+            check("desktop backup retains both complete transfers", fh.read() == saved)
+        macros.remove(0)
+        profile.restore(path)
+        check("both macros return from the full backup", macros.count == 2 and not profile.dirty)
+        with open(path, "wb") as fh:
+            fh.write(initial[:2460])
+        profile.restore(path)
+        check("an SDK-sized backup restores into the controller's longer store",
+              macros.count == 1 and len(profile.config.macro_page) == 1660
+              and role(macros, 0, b"duration") == 173)
+        with open(path, "wb") as fh:
+            fh.write(initial[:840])
+        profile.restore(path)
+        check("a bare profile clears macros without changing transfer size",
+              macros.count == 0 and len(profile.config.macro_page) == 1660)
 
 
 def test_an_apex_5_profile_is_not_marked_experimental():
@@ -4420,6 +4485,7 @@ def main():
                  test_the_shared_step_budget_moves_when_a_step_is_added,
                  test_remapping_a_macros_key_drops_the_macro_and_tells_the_page,
                  test_a_v32_profile_is_offered_its_own_limits_and_marked_experimental,
+                 test_vader_recording_edit_and_backup,
                  test_an_apex_5_profile_is_not_marked_experimental,
                  test_the_limits_move_when_the_open_profile_does,
                  test_onboard_recording_replaces_a_remap_and_clears_on_reload,

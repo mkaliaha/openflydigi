@@ -15,7 +15,171 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from flydigi import blobs, device, gpa6, identity, mapping, registry
+from flydigi import blobs, device, gpa6, identity, mapping, profile_write, registry
+from flydigi.mock.pad import FakePad
+
+
+class MacroTests(unittest.TestCase):
+    def setUp(self):
+        self.pad = FakePad(device_type=130)
+        # Synthetic 7.1.5.4 recording. The recorder reserves 288 bytes per
+        # body and copies the penultimate event over the final release.
+        store = bytearray(83 * 20)
+        store[:8] = bytes.fromhex("00 01 02 00 00 00 48 00")
+        for start, key in ((24, 18), (312, 16)):
+            store[start:start + 6] = bytes([key, 4, 0, 1, 100, 0])
+            store[start + 12:start + 19] = f"Macro{key}".encode()
+            store[start + 32:start + 48] = bytes.fromhex(
+                "00 00 04 01  4f 00 04 00  79 00 05 01  ad 00 05 01")
+        store[-4:] = b"tail"  # outside the firmware's 1,656-byte buffer
+        self.pad.macro_blobs[2] = store
+        self.pad.blobs[2][67:70] = b"\x20\0\0"  # explicit M1 binding
+        self.pad.blobs[2][73:76] = b"\x07\0\0"  # unrelated M3 -> X
+
+    def read(self):
+        config = mapping.read_config(self.pad, 2)
+        return mapping.unpack_config(mapping.pack_config(config), 2)
+
+    def test_onboard_recording_survives_the_desktop_boundary(self):
+        profile = self.read()
+        self.assertEqual(len(profile.blob), 840)
+        self.assertEqual(profile.macro_page, self.pad.macro_blobs[2])
+        self.assertEqual(profile.mapping("m1")[0], "macro")
+        self.assertEqual(profile.mapping("c")[0], "macro")  # recorder left 0xff
+        self.assertEqual(profile.blob[61], 0xff)
+        self.assertEqual([m["key"] for m in profile.macros()], ["m1", "c"])
+        self.assertEqual(profile.macro("m1"), {
+            "key": "m1", "name": "Macro18", "type": 1, "interval": 100,
+            "steps": [{"delay": 0, "key": "a", "event": 1},
+                      {"delay": 79, "key": "a", "event": 0},
+                      {"delay": 42, "key": "b", "event": 1},
+                      {"delay": 52, "key": "b", "event": 1}]})
+        profile.set_mapping("c", "y")
+        self.assertIsNone(profile.macro("c"))
+        self.assertEqual(profile.mapping("c")[0], "y")
+        self.assertIsNotNone(profile.macro("m1"))
+
+    def test_editor_save_and_fresh_read(self):
+        before = self.read()
+        edited = before.copy()
+        edited.set_macro("m2", [{"delay": 1, "key": "x", "event": 1},
+                                {"delay": 7, "key": "x", "event": 0}],
+                         macro_type=2, interval=3003, name="Test")
+        with patch.object(self.pad, "send", wraps=self.pad.send) as send:
+            result = profile_write.write_profile(
+                self.pad, 2, edited, before, code="f5", save=True, expected_active=2)
+        frames = [c.args[0] for c in send.call_args_list if c.args[0][3] != 161]
+        self.assertTrue(result.saved)
+        self.assertEqual([f[3] for f in frames], [164, 165, 173, 174, 173, 174, 174, 166])
+        self.assertEqual(frames[2][5:9], bytes([2, 0, 1, 20]))
+        self.assertEqual(frames[4][5:9], bytes([2, 30, 2, 20]))
+        self.assertEqual([f[5] for f in frames if f[3] == 174], [0, 0, 1])
+        saved = self.pad.saved_macros[2]
+        self.assertEqual(len(saved), 1660)
+        self.assertEqual(saved[24:600], before.macro_page[24:600])
+        self.assertEqual(saved[-4:], b"tail")
+        self.assertEqual(saved[8:10], b"\x90\0")
+        self.assertEqual(saved[600:606], bytes.fromhex("13 02 00 02 bb 0b"))
+        self.assertEqual(saved[632:640], bytes.fromhex("01 00 07 01 08 00 07 00"))
+        self.assertEqual(self.pad.saved[2][70:73], b"\x20\0\0")
+        self.assertEqual(self.pad.saved[2][73:76], b"\x07\0\0")
+        self.assertEqual(self.pad.saved[2][:70], before.blob[:70])
+        self.assertEqual(self.pad.saved[2][73:], before.blob[73:])
+        self.assertEqual(self.read().macros(), before.macros() + [edited.macro("m2")])
+
+    def test_replacing_first_recording_keeps_three_distinct_offsets(self):
+        # Re-recording the first of three on 7.1.5.4 itself left two
+        # offsets pointing at the same body. Host edits must keep all three.
+        store = self.pad.macro_blobs[2]
+        store[2:10] = bytes.fromhex("03 00 00 00 48 00 90 00")
+        store[600:888] = store[312:600]
+        store[600] = 19
+        store[612:619] = b"Macro19"
+        before = self.read()
+        edited = before.copy()
+        steps = edited.macro("m1")["steps"]
+        steps[1]["delay"] = 83
+        edited.set_macro("m1", steps, macro_type=3, interval=17, name="Edited")
+        result = profile_write.write_profile(
+            self.pad, 2, edited, before, code="f5", save=True, expected_active=2)
+        self.assertTrue(result.saved)
+        after = self.read()
+        self.assertEqual(after.blob, before.blob)
+        self.assertEqual(after.macro_page[312:], before.macro_page[312:])
+        self.assertEqual(after.macro_page[4:10], bytes.fromhex("00 00 48 00 90 00"))
+        self.assertEqual(after.macros(), [edited.macro("m1"), before.macro("c"), before.macro("m2")])
+        self.assertEqual(after.macro_page[56:72], bytes.fromhex(
+            "00 00 04 01  53 00 04 00  7d 00 05 01  b1 00 05 01"))
+
+    def test_sdk_sized_backup_stays_aligned_on_edit(self):
+        self.pad.macro_blobs[2] = self.pad.macro_blobs[2][:1620]
+        profile = self.read()
+        self.assertEqual(len(profile.blob), 840)
+        self.assertEqual(profile.macro("c")["interval"], 100)
+        profile.clear_macro("c")
+        self.assertEqual(len(mapping.pack_config(profile)), 2460)
+        self.assertEqual(profile.macro("m1")["name"], "Macro18")
+
+    def test_apply_stages_without_saving_or_switching(self):
+        before = self.read()
+        edited = before.copy()
+        edited.clear_macro("c")
+        self.pad.active = 1
+        with self.assertRaises(profile_write.ProfileWriteRefused):
+            profile_write.write_profile(
+                self.pad, 2, edited, before, code="f5", save=False, expected_active=1)
+        self.assertEqual(self.pad.packets_received, 0)
+        self.assertEqual(self.pad.active, 1)
+        mapping.read_macro_store(self.pad, 2)
+        self.assertEqual(self.pad.active, 2)
+        result = profile_write.write_profile(
+            self.pad, 2, edited, before, code="f5", save=False, expected_active=2)
+        self.assertFalse(result.saved or result.macro_reapplied or self.pad.saved_macros)
+        self.assertEqual(self.read().macros(), edited.macros())
+
+    def test_wrong_ack_does_not_commit_a_partial_store(self):
+        before = self.read()
+        edited = before.copy()
+        edited.clear_macro("c")
+        with patch.object(self.pad, "_write_macros_pack",
+                          return_value=[self.pad._ack(174, b"\1")]):
+            with self.assertRaisesRegex(blobs.ProtocolError, "packet 0"):
+                profile_write.write_profile(
+                    self.pad, 2, edited, before, code="f5", save=True, expected_active=2)
+        self.assertFalse(self.pad.saved)
+
+    def test_read_refuses_other_slots_and_incomplete_transfers(self):
+        packets = self.pad._read_macros([2, 20])
+        with patch.object(self.pad, "send", return_value=packets):
+            with self.assertRaises(blobs.ProtocolError):
+                mapping.read_macro_store(self.pad, 1, retries=1)
+            # The Switch bank can report slot 6 for logical slot 2, but
+            # mixing fragments from the two banks would corrupt the store.
+            last = packets[-1]
+            packets[-1] = last[:6] + b"\x06" + last[7:]
+            with self.assertRaises(blobs.ProtocolError):
+                mapping.read_macro_store(self.pad, 2, retries=1)
+            packets.pop()
+            with self.assertRaises(blobs.ProtocolError):
+                mapping.read_macro_store(self.pad, 2, retries=1)
+        self.pad.macro_blobs[2] = bytearray(82 * 20)
+        with self.assertRaisesRegex(blobs.ProtocolError, "macro store size"):
+            self.read()
+
+    def test_firmware_playback_bounds_and_opaque_sibling(self):
+        # A stick-direction event cannot be created in the button editor.
+        self.pad.macro_blobs[2][346:348] = b"\xa1\x02"
+        profile = self.read()
+        before = profile.macro_page
+        tap = [{"key": "x", "delay": 1, "event": event} for event in (1, 0)]
+        with self.assertRaisesRegex(ValueError, "64 steps"):
+            profile.set_macro("m2", tap * 33)
+        with self.assertRaisesRegex(ValueError, "repeat gap"):
+            profile.set_macro("m2", tap, macro_type=3, interval=65534)
+        self.assertEqual(profile.macro_page, before)
+        profile.set_macro("m2", tap * 32)
+        self.assertEqual(profile.macro_page[312:600], before[312:600])
+        self.assertEqual(len(profile.macro("m2")["steps"]), 64)
 
 
 DESCRIPTOR = bytes.fromhex("06 a0 ff 09 01 a1 01 75 08 95 20 91 02 81 02 c0")

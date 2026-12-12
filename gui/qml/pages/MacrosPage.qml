@@ -86,24 +86,15 @@ Kirigami.ScrollablePage {
                   + "record or edit a macro."
         }
 
-        // Protocol 3.2 keeps macros somewhere else entirely — their own store,
-        // behind three commands nothing here has ever sent to hardware. Every
-        // macro measurement behind this page was made against the older layout
-        // on an Apex 5, so a Vader 5 owner is the first person to find out
-        // whether this works, and is told so rather than left to wonder why a
-        // macro did nothing.
         Kirigami.InlineMessage {
             objectName: "macrosExperimental"
             Layout.fillWidth: true
             Layout.margins: Kirigami.Units.largeSpacing
             visible: App.profile.loaded && App.profile.macros.experimental
             type: Kirigami.MessageType.Warning
-            text: "Experimental on this pad. Its profiles use protocol 3.2, "
-                  + "which stores macros separately from the profile — a path "
-                  + "built from Flydigi's own software and never tested on the "
-                  + "hardware it is for. Everything here may work exactly as it "
-                  + "reads, or a macro may simply never play. Save a backup of "
-                  + "the profile first."
+            text: "Experimental. Back up the profile before editing. "
+                  + "Use Apply and save to activate new macros, then reload from the pad "
+                  + "to check the stored steps. Playback still needs hardware testing."
         }
 
         Kirigami.PlaceholderMessage {
@@ -181,14 +172,12 @@ Kirigami.ScrollablePage {
                         description: "The gap before it plays again. Only used "
                                      + "by the two repeating modes."
                         from: 0
-                        to: App.profile.macros.intervalMax
+                        to: Math.min(App.profile.macros.intervalMax,
+                                     Math.max(0, App.profile.macros.durationMax - macroEntry.duration))
                         value: macroEntry.interval
-                        // The pad stores this in units of 10 ms, so anything
-                        // finer than that would be a slider position the blob
-                        // cannot hold.
                         enabled: macroEntry.typeIndex > 0
                         onMoved: (newValue) => App.profile.macros.setInterval(
-                                     macroEntry.index, Math.round(newValue / 10) * 10)
+                                     macroEntry.index, newValue)
                     }
 
                     FormCard.FormDelegateSeparator {}
@@ -367,6 +356,7 @@ Kirigami.ScrollablePage {
                 text: "Add a tap"
                 icon.name: "list-add"
                 enabled: App.profile.macros.canAddStep
+                         && App.profile.macros.stepEditor.count + 2 <= App.profile.macros.stepsPerMacro
                 onTriggered: App.profile.macros.addStep(-1)
             },
             Kirigami.Action {
@@ -414,6 +404,8 @@ Kirigami.ScrollablePage {
                 color: Kirigami.Theme.disabledTextColor
                 text: App.profile.macros.stepEditor.count + " step"
                       + (App.profile.macros.stepEditor.count === 1 ? "" : "s")
+                      + (App.profile.macros.stepsPerMacro < App.profile.macros.stepBudget
+                         ? " (limit " + App.profile.macros.stepsPerMacro + ")" : "")
                       + ", " + App.profile.macros.stepEditor.totalMs
                       + " ms per pass — " + App.profile.macros.stepsUsed
                       + " of " + App.profile.macros.stepBudget

@@ -39,12 +39,13 @@ Controls.ToolBar {
             icon.name: "dialog-ok-apply"
             enabled: App.profile.dirty && !App.profile.writing
                      && (!App.profile.apex6 || !App.profile.nativeMacros.draftDirty)
-                     && (!App.profile.apex6 || App.profile.canSaveToFlash)
+                     && App.profile.canApply
             onClicked: App.profile.write(false)
 
             Controls.ToolTip.visible: hovered
             Controls.ToolTip.text: App.profile.apex6
                 ? "Takes effect at once. The controller may retain applied changes without saving."
+                : App.profile.macros.experimental ? "Stages changes in memory. Use Apply and save for macro playback."
                 : !App.profile.canSaveToFlash ? "Updates the edited slot in memory. Switch to it to use it."
                 : "Takes effect at once. Confirmed on hardware: "
                                    + "an applied change is lost when the pad sleeps."

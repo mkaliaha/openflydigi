@@ -31,12 +31,13 @@ The [profile footer](../../gui/qml/components/ProfileFooter.qml) offers two acti
 
 | Action | Commands | Result |
 |---|---|---|
-| **Apply** | 164/165; 173/174 for v3.2 macro-store changes; 162 when changed macros require a profile reload | Updates the addressed slot in memory. Only the running slot takes effect immediately. On Apex 5, sleep or power loss discards unsaved edits. |
-| **Apply and save** | Apply sequence followed by 166 | Commits the controller's current working configuration to flash. `mapping.save_config()` waits up to 2 seconds for the acknowledgement. |
+| **Apply** | 164/165 for profile changes, 173/174 for v3.2 macro changes, 162 for changed Apex 5 macros | Updates working memory. Apex 5 discards unsaved edits on sleep or power loss. Vader 5 Pro can show updated macro bytes before the new triggers work. |
+| **Apply and save** | Apply sequence followed by 166 | Commits the active configuration to flash and rebuilds the Vader 5 Pro playback table on [emulated 7.1.5.4](../protocol/profiles.md#vader-5-pro-firmware-replay). `mapping.save_config()` waits up to 2 seconds for the acknowledgement. |
 
 Both buttons require a ready pad and no profile write in progress.
 
-- **Apply** is enabled while the model is dirty.
+- **Apply** requires a dirty model and `canApply`. On Vader 5 Pro the
+  edited slot must be active because a write header can switch profiles.
 - **Apply and save** is enabled while the model is dirty or `saveNeeded` is
   set. Applying a change clears `dirty` but leaves `saveNeeded`, so saving must
   remain available.

@@ -20,9 +20,9 @@
     tools/flydigi-mapping macro-clear 0 m1 --save
     tools/flydigi-mapping gyro 0 right --key m1 --sensitivity 60 --save
 
-Edits land in the pad's working memory immediately; --save commits them to
-flash so they survive a power cycle. Always back up before writing -- these
-profiles are the only copy, and Space Station is not available to rebuild them.
+Edits land in working memory. Use --save to commit them to flash and
+activate new macros on Vader 5 Pro. Back up before writing. Use the
+desktop app for Vader backups that include the separate macro store.
 """
 import argparse
 import sys
@@ -180,6 +180,8 @@ def commit(ctrl, cfg_id, new, old, save):
         print(f"saved to flash (slot tag now {new.data_version})")
     elif save:
         print("warning: no reply to save -- change may be lost on power cycle")
+    elif new.macro_store is not None and new.macro_page != old.macro_page:
+        print("macro changes are staged in memory. Use --save to refresh playback and keep them.")
     else:
         print("not saved -- pass --save to keep it across a power cycle")
     if identity.can(code, "adaptive_triggers"):

@@ -78,6 +78,7 @@ CMD_RESET = 175
 SLOTS = 4
 SWITCH_BANK = 4
 
+PROFILE_BYTES = 840         # v3.1 and v3.2, independent of byte 2
 OFF_PROTO_VERSION = 0
 OFF_PACKAGE_COUNT = 2
 OFF_KEY_TABLE = 13
@@ -622,13 +623,16 @@ def read_config(ctrl, cfg_id, wait=1.5, retries=3, macros=True):
     such a config reports no macros rather than raising, and refuses to write
     any. Costs nothing on an Apex 5, which never takes this branch.
     """
-    blob = blobs.read_blob(ctrl, CMD_READ, cfg_id, f"config {cfg_id}",
-                           wait=wait, retries=retries)
-    config = MappingConfig(blob, cfg_id)
-    if macros and not config.macros_in_blob:
-        config.macro_store = read_macro_store(ctrl, cfg_id, wait=wait,
-                                              retries=retries)
-    return config
+    with ctrl.claim():
+        blob = blobs.read_blob(ctrl, CMD_READ, cfg_id, f"config {cfg_id}",
+                               wait=wait, retries=retries)
+        config = MappingConfig(blob, cfg_id)
+        if macros and not config.macros_in_blob:
+            if len(blob) != PROFILE_BYTES:
+                raise ProtocolError(f"unexpected v3.2 profile size: {len(blob)} bytes")
+            config.macro_store = read_macro_store(ctrl, cfg_id, wait=wait,
+                                                  retries=retries)
+        return config
 
 
 def read_config_preserving(ctrl, cfg_id, wait=1.5):
@@ -757,8 +761,7 @@ def reset_config(ctrl, cfg_id, wait=0.5):
         rgb = factory_config.lighting_for_slot(found["device_type"], cfg_id)
         current = read_config(ctrl, cfg_id, wait=max(wait, 1.5))
         if current.macro_store is not None:
-            factory.macro_store = MacroStore(cfg_id=cfg_id)
-            factory.macro_store.version = current.macro_store.version
+            factory.macro_store = current.macro_store.empty_copy()
         write_config(ctrl, cfg_id, factory, old=current, wait=wait, rgb=rgb)
         version = next_data_version(current.data_version)
         saved = save_config(ctrl, version)
@@ -874,24 +877,22 @@ def write_config(ctrl, cfg_id, config, old=None, wait=0.5, *, rgb=None):
 #     write start 173  [cfgId, startIdx, nPkts, pkgSize]
 #     write pack  174  [pktNum, data...]                   x N
 #
-# so `blobs.read_blob` and `blobs.write_blob` drive it with nothing added.
-#
-# `MacroConfigParser.MacroConfigParserV10` is the layout. The V10 in the name is
-# the store's own version and not the profile's -- it is the only parser there
-# is, and it answers 81 packets whatever version it is handed, so the store is
-# **1620 bytes** where the profile is 840.
+# The 4.x SDK writes 81 packets. Vader 5 Pro 7.1.5.4 transfers 83,
+# including four bytes beyond the 1,656-byte storage buffer. Keep the
+# transfer size the controller returned throughout the edit and backup.
+# See docs/protocol/profiles.md for the firmware replay and its limits.
 #
 #     [0..2]    version, little endian -- the store's own, echoed back on write
 #     [2..4]    how many macros, little endian; 1..10, anything else means none
 #     [4..24]   ten offsets into the bodies, 16-bit, in 4-byte words from 24.
-#               0xFFFF for a slot with nothing in it
+#               only the first count offsets are active
 #     [24..]    the bodies, each one
 #                   [0]      trigger key id
 #                   [1..3]   step count, little endian
 #                   [3]      type, MacroEnableType
 #                   [4..6]   repeat interval, little endian, milliseconds
-#                   [6..12]  0xFF padding
-#                   [12..32] a name, UTF-8, 0xFF filled
+#                   [6..12]  padding (SDK 0xFF, recorder 0x00)
+#                   [12..32] a name, UTF-8 with the same padding
 #                   [32..]   4 bytes per step: cumulative time (16-bit),
 #                            key id, event
 #
@@ -900,7 +901,7 @@ def write_config(ctrl, cfg_id, config, old=None, wait=0.5, *, rgb=None):
 #
 #   * **A step's time is in milliseconds, not 10 ms ticks.** The multiplier is
 #     `GetMinMacroInterval`, which is 1 from 770 on. Writing 10 ms ticks into
-#     this field would play every macro ten times too slow.
+#     this field would shorten delays tenfold.
 #   * **The repeat interval belongs to the macro, not to the slot.** It is a
 #     field of the body here, where v3.1 keeps five bytes at blob offset 820 --
 #     and it is **milliseconds in both**, which is settled rather than assumed:
@@ -909,26 +910,23 @@ def write_config(ctrl, cfg_id, config, old=None, wait=0.5, *, rgb=None):
 #   * **A macro can be named**, twenty bytes of it, which the v3.1 page has no
 #     room for at all. Flydigi fill it with the name of the local macro file a
 #     slot was loaded from.
-#
-# **None of this has been near a Vader 5**, which is the only pad that speaks
-# it. It is a transcription of a decompiled parser, held to the same standard as
-# the rest of the f5 path: layout from the reference is the half this project
-# has found reliable, and anything about *meaning* is marked where it is a
-# reading rather than a measurement.
 
 CMD_READ_MACROS = 172
 CMD_WRITE_MACROS_START = 173
 CMD_WRITE_MACROS_PACK = 174
 
-MACRO_STORE_PACKETS = 81
+MACRO_STORE_PACKETS = 83
 MACRO_STORE_BYTES = MACRO_STORE_PACKETS * PKG_SIZE
+MACRO_STORE_DATA_BYTES = 1656
+MACRO_STORE_SIZES = (81 * PKG_SIZE, MACRO_STORE_BYTES)
 MACRO_STORE_HEADER = 24
 # Ten offsets whatever the limit, because the header is a fixed 24 bytes: the
 # offset table is the shape of the store, and `MACRO_LIMITS_V32.slots` is how
 # many of them a caller may fill.
 MACRO_STORE_SLOTS = 10
 MACRO_STORE_BODY = 32
-MACRO_STORE_BODY_WORDS = MACRO_STORE_BODY // MACRO_WORD
+MACRO_RECORD_STEPS = 64
+MACRO_RECORD_BYTES = MACRO_STORE_BODY + MACRO_RECORD_STEPS * MACRO_WORD
 MACRO_NAME_BYTES = 20
 MACRO_OFFSET_UNSET = 0xFFFF
 
@@ -936,34 +934,26 @@ MACRO_OFFSET_UNSET = 0xFFFF
 def read_macro_store(ctrl, cfg_id, wait=1.5, retries=3):
     """Read one profile's macro store. Command 172.
 
-    Addressed by `cfg_id` like the profile it belongs to, and read the same way,
-    so a v3.2 pad holds one of these per slot.
+    Like command 163 this can switch the active profile.
     """
     blob = blobs.read_blob(ctrl, CMD_READ_MACROS, cfg_id,
-                           f"macro store {cfg_id}", wait=wait, retries=retries)
+                           f"macro store {cfg_id}", wait=wait, retries=retries,
+                           valid_slots=(logical_slot(cfg_id), logical_slot(cfg_id) + SWITCH_BANK))
+    if len(blob) not in MACRO_STORE_SIZES:
+        raise ProtocolError(f"unexpected macro store size: {len(blob)} bytes")
     return MacroStore(blob, cfg_id)
 
 
 def write_macro_store(ctrl, cfg_id, store, old=None, wait=0.5):
-    """Write a macro store, sending only the packets that changed. 173 + 174.
-
-    Returns the number of packets sent. Like a profile write this needs
-    `save_config` to survive a power cycle, and `apply_config` to be *played* --
-    the firmware parses macros when a profile is loaded, which is measured for
-    the v3.1 page and assumed to hold here for the same reason it does there.
-    """
+    """Stage changed packets with 173/174. Save (166) rebuilds playback on 7.1.5.4."""
     return blobs.write_blob(ctrl, CMD_WRITE_MACROS_START, CMD_WRITE_MACROS_PACK,
                             cfg_id, store.blob,
-                            old.blob if old is not None else None, wait=wait)
+                            old.blob if old is not None else None, wait=wait,
+                            check_index=store.firmware_layout)
 
 
 class MacroStore:
-    """One profile's macros, as a v3.2 pad keeps them. See the block above.
-
-    Wraps the raw 1620 bytes and edits them in place, the same shape as
-    `MappingConfig`, so the two are written by the same machinery and a caller
-    that holds both diffs both.
-    """
+    """One v3.2 profile's separate macro transfer, including packet padding."""
 
     def __init__(self, blob=None, cfg_id=None):
         self.blob = bytearray(blob if blob is not None
@@ -971,20 +961,24 @@ class MacroStore:
         self.cfg_id = cfg_id
 
     def copy(self):
-        return MacroStore(bytearray(self.blob), self.cfg_id)
+        return MacroStore(self.blob, self.cfg_id)
+
+    @property
+    def firmware_layout(self):
+        """The 83-packet layout observed on Vader 5 Pro 7.1.5.4."""
+        return len(self.blob) == MACRO_STORE_BYTES
+
+    def empty_copy(self):
+        """Reset bodies without changing the slot's version or transfer size."""
+        store = self.copy()
+        store.blob[2:4] = b"\0\0"
+        end = min(len(store.blob), MACRO_STORE_DATA_BYTES)
+        store.blob[4:end] = b"\xff" * (end - 4)
+        return store
 
     @property
     def version(self):
-        """The store's own version word, which is not the profile's.
-
-        **0xFFFF is what a store nobody has written reads**, and it is carried
-        straight back out on a write. That is Flydigi's behaviour rather than a
-        considered choice on this side: their writer emits `configBean.Version`,
-        and the only thing that ever sets it is the read. Preserved because a
-        version word invented here would be a guess about firmware nobody has,
-        and because a store that round-trips unchanged is the one property worth
-        having before a Vader 5 is on the desk.
-        """
+        """The store's own version word, 0x0100 after the 7.1.5.4 parser runs."""
         return struct.unpack_from("<H", self.blob, 0)[0]
 
     @version.setter
@@ -992,22 +986,22 @@ class MacroStore:
         struct.pack_into("<H", self.blob, 0, int(value) & 0xFFFF)
 
     def macros(self):
-        """Every macro in the store, in slot order.
+        """Every macro in slot order, preserving unknown keys and events."""
+        return [macro for _, macro in self._records()]
 
-        Permissive in the same places `MappingConfig.macros` is: an unknown key
-        id is reported raw rather than refused, and a body is trusted for the
-        space it occupies rather than for the step count it claims.
-        """
+    def has_trigger(self, key_id):
+        """Check the Buttons page binding without decoding all steps per key."""
+        return any(self.blob[start] == key_id for start, _ in self._bodies())
+
+    def _bodies(self):
+        """Byte ranges bounded by the next record and the end of storage."""
         data = self.blob
         if len(data) < MACRO_STORE_HEADER:
-            return []
+            return
         count = struct.unpack_from("<H", data, 2)[0]
-        # An untouched store is 0xFF throughout, so the count separates "ten
-        # macros" from "never written" exactly as the v3.1 count byte does.
         if not 1 <= count <= MACRO_STORE_SLOTS:
-            return []
+            return
         offsets = struct.unpack_from(f"<{MACRO_STORE_SLOTS}H", data, 4)
-        out = []
         for slot in range(count):
             if offsets[slot] == MACRO_OFFSET_UNSET:
                 continue
@@ -1015,10 +1009,14 @@ class MacroStore:
             end = len(data)
             if slot + 1 < count and offsets[slot + 1] != MACRO_OFFSET_UNSET:
                 end = MACRO_STORE_HEADER + offsets[slot + 1] * MACRO_WORD
-            end = min(end, len(data))
-            body = data[start:end]
-            if len(body) < MACRO_STORE_BODY:
-                continue
+            end = min(end, len(data), MACRO_STORE_DATA_BYTES)
+            if end - start >= MACRO_STORE_BODY:
+                yield start, end
+
+    def _records(self):
+        """Yield body positions alongside decoded records for lossless edits."""
+        for start, end in self._bodies():
+            body = self.blob[start:end]
             claimed = body[1] | (body[2] << 8)
             steps = min(claimed, (len(body) - MACRO_STORE_BODY) // MACRO_WORD)
             actions, previous = [], 0
@@ -1031,14 +1029,13 @@ class MacroStore:
                     "event": body[at + 3],
                 })
                 previous = when
-            out.append({
+            yield start, {
                 "key": KEY_NAMES.get(body[0], body[0]),
                 "type": body[3],
                 "interval": struct.unpack_from("<H", body, 4)[0],
                 "name": _macro_name(body[12 : 12 + MACRO_NAME_BYTES]),
                 "steps": actions,
-            })
-        return out
+            }
 
     def macro(self, key):
         """The macro bound to one key, or None."""
@@ -1062,54 +1059,63 @@ class MacroStore:
                 f"{total} steps across {len(macros)} macro(s); the store holds "
                 f"{limits.steps} in total")
 
-        offsets = [MACRO_OFFSET_UNSET] * MACRO_STORE_SLOTS
-        bodies = bytearray()
-        word = 0
-        for slot, macro in enumerate(macros):
-            offsets[slot] = word
-            steps = list(macro.get("steps", ()))
-            # 0xFF fill, so the six padding bytes and the unused tail of the
-            # name come out as Flydigi's writer emits them.
-            body = bytearray(b"\xff" * MACRO_STORE_BODY)
-            body[0] = _macro_key(macro.get("key"))
-            struct.pack_into("<H", body, 1, len(steps))
-            body[3] = int(macro.get("type", MACRO_ONCE)) & 0xFF
-            # None is 0 here, not "leave it alone": a v3.1 interval lives in a
-            # slot the writer re-emits from the read, and this one lives in a
-            # body that is rebuilt whole, so there is nothing to leave alone.
-            struct.pack_into("<H", body, 4,
-                             max(0, min(0xFFFF, int(macro.get("interval") or 0))))
-            raw = str(macro.get("name") or "").encode("utf-8")
-            if len(raw) > MACRO_NAME_BYTES:
-                raise ValueError(
-                    f"the macro name {macro.get('name')!r} is {len(raw)} bytes "
-                    f"and the field holds {MACRO_NAME_BYTES}")
-            body[12 : 12 + len(raw)] = raw
-            when = 0
-            for step in steps:
-                # Accumulated in milliseconds and divided once, which is what
-                # their v3.2 writer does -- and differs from the v3.1 page,
-                # where each gap is quantised on its own before being summed.
-                # Identical while `tick_ms` is 1, and copied anyway.
-                when += max(0, int(step.get("delay", 0)))
-                stored = min(0xFFFF, when // MACRO_LIMITS_V32.tick_ms)
-                body += bytes([stored & 0xFF, stored >> 8,
-                               _macro_step_key(step.get("key")),
-                               int(step.get("event", MACRO_PRESS)) & 0xFF])
-            bodies += body
-            word += MACRO_STORE_BODY_WORDS + len(steps)
+        # The onboard recorder appends and removes whole 288-byte records.
+        # Keep that stride while it fits. The SDK packs by actual length,
+        # which also allows all ten slots to fit under the 256-step budget.
+        space = min(len(self.blob), MACRO_STORE_DATA_BYTES)
+        fixed = self.firmware_layout and len(macros) * MACRO_RECORD_BYTES <= space - MACRO_STORE_HEADER
+        previous = {m["key"]: (start, m) for start, m in self._records()}
+        blob = self.blob.copy()
+        for start, record in previous.values():
+            end = start + MACRO_STORE_BODY + MACRO_WORD * len(record["steps"])
+            blob[start:end] = b"\xff" * (end - start)
+        struct.pack_into("<H", blob, 2, len(macros))
+        for slot in range(len(macros), len(previous)):
+            struct.pack_into("<H", blob, 4 + 2 * slot, MACRO_OFFSET_UNSET)
 
-        header = bytearray(MACRO_STORE_HEADER)
-        struct.pack_into("<H", header, 0, self.version)
-        struct.pack_into("<H", header, 2, len(macros))
-        struct.pack_into(f"<{MACRO_STORE_SLOTS}H", header, 4, *offsets)
-        if len(header) + len(bodies) > MACRO_STORE_BYTES:
-            raise ValueError(
-                f"{len(header) + len(bodies)} bytes of macros; the store holds "
-                f"{MACRO_STORE_BYTES}")
-        blob = bytearray(b"\xff" * MACRO_STORE_BYTES)
-        blob[: len(header) + len(bodies)] = header + bodies
+        pos = MACRO_STORE_HEADER
+        for slot, macro in enumerate(macros):
+            steps = list(macro.get("steps", ()))
+            if self.firmware_layout and len(steps) > MACRO_RECORD_STEPS:
+                raise ValueError(f"this firmware plays at most {MACRO_RECORD_STEPS} steps per macro")
+            size = MACRO_STORE_BODY + len(steps) * MACRO_WORD
+            old = previous.get(macro.get("key"))
+            if old and macro == old[1]:
+                # An unrelated recording may contain stick events or bytes
+                # in the name/padding that the editor cannot reproduce.
+                body = self.blob[old[0]:old[0] + size]
+            else:
+                body = self._encode(macro, steps)
+            if pos + size > space:
+                raise ValueError("macros exceed the space in this store")
+            struct.pack_into("<H", blob, 4 + 2 * slot, (pos - MACRO_STORE_HEADER) // MACRO_WORD)
+            blob[pos:pos + size] = body
+            pos += MACRO_RECORD_BYTES if fixed else size
         self.blob = blob
+
+    @staticmethod
+    def _encode(macro, steps):
+        body = bytearray(b"\xff" * MACRO_STORE_BODY)
+        kind = int(macro.get("type", MACRO_ONCE)) & 0xFF
+        interval = max(0, min(0xFFFF, int(macro.get("interval") or 0)))
+        struct.pack_into("<BHBH", body, 0, _macro_key(macro.get("key")),
+                         len(steps), kind, interval)
+        raw = str(macro.get("name") or "").encode("utf-8")
+        if len(raw) > MACRO_NAME_BYTES:
+            raise ValueError(
+                f"the macro name {macro.get('name')!r} is {len(raw)} bytes "
+                f"and the field holds {MACRO_NAME_BYTES}")
+        body[12:12 + len(raw)] = raw
+        when = 0
+        for step in steps:
+            when += max(0, int(step.get("delay", 0)))
+            if when > 0xFFFF:
+                raise ValueError("a macro cannot last longer than 65535 ms")
+            body += struct.pack("<HBB", when, _macro_step_key(step.get("key")),
+                                int(step.get("event", MACRO_PRESS)) & 0xFF)
+        if kind in (MACRO_WHILE_HELD, MACRO_TOGGLE) and when + interval > 0xFFFF:
+            raise ValueError("macro duration plus repeat gap cannot exceed 65535 ms")
+        return body
 
     def set_macro(self, key, steps, macro_type=MACRO_ONCE, interval=None,
                   name=None, limits=MACRO_LIMITS_V32):
@@ -1120,12 +1126,18 @@ class MacroStore:
         is what `MappingConfig.set_macro` is for on a v3.2 profile.
         """
         wanted = _macro_key_name(key)
-        macros = [m for m in self.macros() if m["key"] != wanted]
-        if len(macros) >= limits.slots:
+        macros = self.macros()
+        replacement = {"key": wanted, "type": macro_type, "interval": interval,
+                       "name": name, "steps": list(steps)}
+        for index, macro in enumerate(macros):
+            if macro["key"] == wanted:
+                macros[index] = replacement
+                break
+        else:
+            macros.append(replacement)
+        if len(macros) > limits.slots:
             raise ValueError(
                 f"all {limits.slots} macro slots are taken; clear one first")
-        macros.append({"key": wanted, "type": macro_type, "interval": interval,
-                       "name": name, "steps": list(steps)})
         self.set_macros(macros, limits=limits)
 
     def clear_macro(self, key):
@@ -1144,19 +1156,8 @@ def pack_config(config):
     argument through all of that would leave every one of those places able to
     forget it. One value cannot be half-carried.
 
-    The join is unambiguous because the store is a fixed size and the profile is
-    smaller than it: 1620 bytes against 840, so anything longer than a store is
-    a profile with one behind it and anything shorter is a profile alone. A v3.1
-    profile packs to exactly the 840 bytes it always was, which is what keeps
-    every backup file written before this readable -- and written by this, for a
-    pad that has no store.
-
-    **Not split on the package-count byte**, which was the obvious rule and is
-    wrong: the Apex 5 on this desk reports **77** there while its profile is 840
-    bytes, so `blob[2] * 10` is 770 and would cut seventy bytes off the end of
-    every profile. `MappingConfigParser`'s 84 is the packet count of the
-    *transfer*; the byte in the blob is a different number that happens to look
-    like one, and the factory blob committed here is the proof.
+    The v3.2 profile always occupies the first 840 bytes. Its byte 2
+    can be 77, and the trailing transfer can be either 81 or 83 packets.
     """
     if config.macro_store is None:
         return bytes(config.blob)
@@ -1164,18 +1165,13 @@ def pack_config(config):
 
 
 def unpack_config(data, cfg_id=None):
-    """The inverse of `pack_config`. Tolerates a bare blob, which is the point.
-
-    A short read, a truncated file or a backup taken before any of this existed
-    all arrive as a blob with nothing after it, and each is a profile with no
-    macro store rather than an error -- the same profile it was.
-    """
-    data = bytes(data)
-    if len(data) <= MACRO_STORE_BYTES:
-        return MappingConfig(bytearray(data), cfg_id)
-    return MappingConfig(
-        bytearray(data[:-MACRO_STORE_BYTES]), cfg_id,
-        MacroStore(bytearray(data[-MACRO_STORE_BYTES:]), cfg_id))
+    """Split desktop transfers and backups at the end of the profile."""
+    if len(data) <= PROFILE_BYTES:
+        return MappingConfig(data, cfg_id)
+    if len(data) - PROFILE_BYTES not in MACRO_STORE_SIZES:
+        raise ProtocolError(f"unexpected packed profile size: {len(data)} bytes")
+    return MappingConfig(data[:PROFILE_BYTES], cfg_id,
+                         MacroStore(data[PROFILE_BYTES:], cfg_id))
 
 
 def _macro_name(raw):
@@ -1314,7 +1310,11 @@ class MappingConfig:
         """
         offset, key_id = self._entry(key)
         target, mode, frequency = self.blob[offset : offset + KEY_ENTRY]
-        if target == TARGET_MACRO:
+        # The onboard recorder can leave the table at identity. Playback
+        # finds the trigger by key ID in the store before consulting the table.
+        if target == TARGET_MACRO or (target == TARGET_IDENTITY
+                                      and self.macro_store is not None
+                                      and self.macro_store.has_trigger(key_id)):
             return "macro", TURBO_OFF, 0
         if frequency > 0:
             # Turbo + button on the pad can leave the default target (0xff)
@@ -1357,8 +1357,9 @@ class MappingConfig:
         # on 770, not the removal. The test here is therefore "are the macros
         # reachable", not "are they in the blob": a v3.2 profile read without
         # its store cannot tidy up after itself and must not pretend to.
-        if (target != "macro" and self.blob[offset] == TARGET_MACRO
-                and (self.macros_in_blob or self.macro_store is not None)):
+        if target not in ("macro", TARGET_MACRO) and (
+                (self.macros_in_blob and self.blob[offset] == TARGET_MACRO)
+                or (self.macro_store is not None and self.macro_store.has_trigger(key_id))):
             name = KEY_NAMES.get(key_id)
             self.set_macros([m for m in self.macros() if m["key"] != name])
         if target is None:
@@ -1426,20 +1427,8 @@ class MappingConfig:
     def macro_page(self):
         """The stored macro bytes, for asking whether they have changed.
 
-        **Why a caller needs this.** A key-table write takes effect the moment
-        the packet lands, but a macro does not: the firmware parses the page
-        into its own structs when a profile is *loaded*, so a macro written and
-        not applied is stored and never played. Measured on hardware -- the
-        same macros produced nothing until command 162 went out, and played to
-        the millisecond afterwards. So anything writing a profile compares this
-        and applies when it differs, rather than applying every time and making
-        the pad re-seat its trigger motors over a remap that did not need it.
-
-        **From v3.2 this is the store's bytes and not the blob's**, which is the
-        whole reason it is a property rather than a slice at the call site: the
-        one caller that owns the apply decision (`gui/worker.py`) compares this
-        and would otherwise compare 538 bytes of a region a v3.2 pad does not
-        read, find them identical every time, and never apply a macro at all.
+        Apex 5 needs 162 after a change. Vader 5 Pro 7.1.5.4 rebuilds
+        playback on save (166), even if the key table stayed unchanged.
         """
         if not self.macros_in_blob:
             return b"" if self.macro_store is None else bytes(self.macro_store.blob)
@@ -1617,12 +1606,8 @@ class MappingConfig:
                   name=None):
         """Bind a macro to one key, replacing any macro already on it.
 
-        Writes the key table as well: a body with no `TARGET_MACRO` beside it
-        is a macro the pad will never run, and a key set to `TARGET_MACRO` with
-        no body is a key that does nothing. The two are one edit -- and they
-        stay one edit at v3.2, where the body goes to the store and the key
-        table stays in the blob, which is exactly the split that would
-        otherwise leave a caller to remember both.
+        Set the explicit macro target as well as the body. The target
+        suppresses the button's ordinary output on Vader 5 Pro.
 
         `name` is a v3.2 field and is dropped on a v3.1 profile, whose page has
         no room for one. Silently, because a name is a label on a macro and not
@@ -1631,6 +1616,10 @@ class MappingConfig:
         """
         wanted = _macro_key_name(key)
         limits = self.macro_limits
+        if not self.macros_in_blob and self.macro_store is not None:
+            self.macro_store.set_macro(wanted, steps, macro_type, interval, name, limits)
+            self.set_mapping(wanted, "macro")
+            return
         macros = [m for m in self.macros() if m["key"] != wanted]
         if len(macros) >= limits.slots:
             raise ValueError(

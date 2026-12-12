@@ -1590,6 +1590,12 @@ class ProfileModel(QObject):
         """
         return self._cfg_id >= 0 and self._cfg_id == self._slots.active
 
+    @Property(bool, notify=cfgIdChanged)
+    def canApply(self):
+        """Only legacy in-profile writes can target an inactive slot."""
+        return self.canSaveToFlash or (not self.apex6 and self._edited is not None
+                                       and self._edited.macros_in_blob)
+
     @Property(bool, notify=dirtyChanged)
     def saveNeeded(self):
         """Applied to the pad's memory, but not committed to flash.
@@ -1635,6 +1641,11 @@ class ProfileModel(QObject):
             return "Reading this profile from the pad…"
         if self._legacy_pending is not None:
             return "Saving profile…" if self._legacy_pending.save else "Applying profile…"
+        if not self._edited.macros_in_blob and (self.dirty or self.saveNeeded):
+            if not self.canSaveToFlash:
+                return "Switch to the edited profile before applying or saving."
+            return ("Apply stages changes in memory. Use Apply and save for macro playback."
+                    if self.dirty else "In memory only. Use Apply and save for macro playback.")
         if self.dirty:
             if not self.canSaveToFlash:
                 return ("Apply updates this slot in memory. To use or save it, "
@@ -1781,6 +1792,7 @@ class ProfileModel(QObject):
         for key in self.padKeys:
             config.set_mapping(key, None)
         self._keys.refresh()
+        self._macros.refresh()
         self.markChanged()
 
     @Slot(bool)
@@ -1800,11 +1812,11 @@ class ProfileModel(QObject):
                 "would save the wrong one. Switch the pad to this profile "
                 "first, then save.")
             return
+        if not self.canApply:
+            self.saveRefused.emit("The active profile changed. Reload before applying edits.")
+            return
         previous = self._slots.stored(self._cfg_id) or b""
         if self.apex6:
-            if not self.canSaveToFlash:
-                self.saveRefused.emit("The active profile changed. Reload before applying edits.")
-                return
             slot, uid = self._cfg_id, self._edited.source["uid"]
             try:
                 # Track the exact candidate the worker will write, including
@@ -1914,15 +1926,12 @@ class ProfileModel(QObject):
         except OSError as exc:
             self.restoreFailed.emit(str(exc))
             return
-        # Two sizes are acceptable and neither is "whatever this pad happens to
-        # hold": the profile alone, and the profile with its macro store behind
-        # it. A backup taken from a v3.1 pad is the first and restores onto a
-        # v3.2 one as a profile with no macros -- which is what it is -- while
-        # the reverse would carry macros into a pad that keeps them at offset
-        # 230 and never reads them, so the store is dropped rather than written
-        # somewhere it does not belong.
+        # Older packed backups used the SDK's 81-packet store. A backup
+        # made from a full 7.1.5.4 read has 83 packets, even in beta 1.
         blob_len = len(self._edited.blob)
-        accepted = (blob_len, blob_len + mapping.MACRO_STORE_BYTES)
+        accepted = [blob_len]
+        if blob_len == mapping.PROFILE_BYTES:
+            accepted.extend(blob_len + size for size in mapping.MACRO_STORE_SIZES)
         if len(blob) not in accepted:
             self.restoreFailed.emit(
                 f"That file is {len(blob)} bytes; this pad's profiles are "
@@ -1931,13 +1940,16 @@ class ProfileModel(QObject):
         restored = mapping.unpack_config(blob, self._cfg_id)
         if restored.macros_in_blob:
             restored.macro_store = None
-        elif restored.macro_store is None and self._edited.macro_store is not None:
-            # A v3.1 backup onto a v3.2 pad. The store has to stay attached or
-            # the write would leave whatever macros are on the pad in place,
-            # which is not what restoring a profile means -- so it is attached
-            # and emptied.
-            restored.macro_store = mapping.MacroStore(cfg_id=self._cfg_id)
-            restored.macro_store.version = self._edited.macro_store.version
+        elif self._edited.macro_store is not None:
+            target = self._edited.macro_store.empty_copy()
+            if restored.macro_store is not None:
+                source = restored.macro_store.blob
+                if len(source) > len(target.blob):
+                    self.restoreFailed.emit("This backup has a larger macro store than the controller.")
+                    return
+                end = min(len(source), mapping.MACRO_STORE_DATA_BYTES)
+                target.blob[:end] = source[:end]
+            restored.macro_store = target
         self._replace(restored)
         self.titleChanged.emit()
         self._keys.refresh()

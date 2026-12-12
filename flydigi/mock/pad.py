@@ -204,16 +204,8 @@ class FakePad:
                       if proto is None else proto)
         self.blobs = {i: blank_blob(f"Profile {i + 1}", self.proto)
                       for i in range(slots)}
-        # The v3.2 macro store, one per slot and 1620 bytes each -- 81 packets
-        # of 20 where a profile is 42. 0xFF throughout is a store nobody has
-        # written, which is the state a factory pad is in, and it decodes as no
-        # macros by way of a count word of 0xFFFF. Present on a v3.1 pad too,
-        # and never read there: what makes the branch real is that command 172
-        # is answered either way, exactly as an Apex 5's firmware would if it
-        # knew the command. Nothing asks it, because `read_config` branches on
-        # the profile's version and not on the pad's model.
-        self.macro_blobs = {i: bytearray(b"\xff" * mapping.MACRO_STORE_BYTES)
-                            for i in range(slots)}
+        # 7.1.5.4 sets version 1.0 and zero count when loading an empty store.
+        self.macro_blobs = {i: self._empty_macros() for i in range(slots)}
         self._pending_macro_write = None
         # Lighting is a separate config with the same transfer shape.
         leds = 10 if identity.code_for(device_type) == "f5" else 12
@@ -687,7 +679,7 @@ class FakePad:
             self.blobs[cfg_id] = blank_blob(f"Profile {cfg_id + 1}", self.proto)
             self.saved[cfg_id] = bytes(self.blobs[cfg_id])
             # A factory pad has no macros, wherever it keeps them.
-            self.macro_blobs[cfg_id] = bytearray(b"\xff" * mapping.MACRO_STORE_BYTES)
+            self.macro_blobs[cfg_id] = self._empty_macros()
             self.saved_macros[cfg_id] = bytes(self.macro_blobs[cfg_id])
         return [self._ack(mapping.CMD_RESET)]
 
@@ -721,17 +713,17 @@ class FakePad:
 
     # -- the v3.2 macro store ----------------------------------------------
     #
-    # Commands 172/173/174, the same three shapes as 163/164/165 against a
-    # different store. Deliberately **not** wired to `self.active`: reading a
-    # macro store is not documented as switching the pad the way reading a
-    # profile is, and inventing a side effect would be modelling a guess. If a
-    # Vader 5 turns out to switch on 172 as well, this is where it goes.
+
+    @staticmethod
+    def _empty_macros():
+        return bytearray(b"\0\x01\0\0".ljust(mapping.MACRO_STORE_BYTES, b"\xff"))
 
     def _read_macros(self, payload):
         cfg_id, pkg_size = payload[0], payload[1]
         blob = self.macro_blobs.get(cfg_id)
         if blob is None:
             return []
+        self.active = cfg_id
         self.reads_answered += 1
         if self.fail_reads:
             return []
@@ -740,18 +732,23 @@ class FakePad:
     def _write_macros_start(self, payload):
         cfg_id, start, count, _size = payload[0], payload[1], payload[2], payload[3]
         self._pending_macro_write = (cfg_id, start, count)
-        return [self._ack(mapping.CMD_WRITE_MACROS_START)]
+        self.active = cfg_id
+        return [self._ack(mapping.CMD_WRITE_MACROS_START, b"\0")]
 
     def _write_macros_pack(self, payload):
         if self._pending_macro_write is None:
             return []
-        cfg_id, start, _count = self._pending_macro_write
+        cfg_id, start, count = self._pending_macro_write
         offset, chunk = payload[0], payload[1:]
+        if offset >= count or len(chunk) != mapping.PKG_SIZE:
+            return []
         index = start + offset
         blob = self.macro_blobs[cfg_id]
+        if len(blob) == mapping.MACRO_STORE_BYTES:
+            chunk = chunk[:max(0, mapping.MACRO_STORE_DATA_BYTES - index * mapping.PKG_SIZE)]
         blob[index * mapping.PKG_SIZE : index * mapping.PKG_SIZE + len(chunk)] = chunk
         self.packets_received += 1
-        return [self._ack(mapping.CMD_WRITE_MACROS_PACK)]
+        return [self._ack(mapping.CMD_WRITE_MACROS_PACK, bytes([offset]))]
 
     # -- screen ------------------------------------------------------------
 
