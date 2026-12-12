@@ -21,7 +21,7 @@ TARGET_LABELS = ["Gamepad button", "Keyboard key", "Mouse button", "Consumer key
 FIELD_LABELS = {
     "id": "Button", "button_id": "Button", "key_id": "Keyboard usage ID",
     "modifier": "Modifier mask", "mouse_id": "Mouse button ID",
-    "consumer_id": "Consumer key ID", "turbo_interval_10ms": "Repeat interval (ms)",
+    "consumer_id": "Consumer key ID", "turbo_interval_10ms": "Turbo interval (ms)",
     "layer_id": "Layer", "macro_id": "Macro", "delta_x": "Horizontal movement",
     "delta_y": "Vertical movement", "delta_wheel": "Wheel movement",
     "axis_x": "Horizontal position", "axis_y": "Vertical position",

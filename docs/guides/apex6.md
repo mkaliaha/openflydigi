@@ -28,6 +28,21 @@ long-press and double-press timing for the profile. Hold and toggle actions
 can target existing Shift layers. Macro actions require a definition in the
 same layer. Resetting a button clears any unrecognized actions on it.
 
+### Turbo button shortcuts on Apex 6 Pro
+
+Enable **Device → Local mapping and Turbo**. These shortcuts were
+[tested on Pro firmware 9.0.8.6](../research/apex6.md#turbo-button-shortcuts-on-pro-firmware-9086).
+
+- Press **Turbo + B** to toggle rapid fire. Holding B produced 10 presses
+  per second. The displayed 50 ms interval applied to each press and each gap.
+- To map **M1 → A**, hold M1 first, add Turbo and immediately add A.
+  Hold all three together for 1.5 seconds, then release them.
+- To clear M1, hold **M1 + Turbo** alone for 1.5 seconds and release.
+
+Reload the profile to inspect the result in **Buttons**. For a sequence,
+use **[Macros → Record a macro](#macros)**. Trying the Apex 5 recording
+shortcut on this Pro cleared M1 without recording a sequence.
+
 ## Sticks, triggers and feedback
 
 Sticks and Triggers edit either side's exact 0–255 input/output endpoints and
