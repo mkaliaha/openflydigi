@@ -29,7 +29,7 @@ from flydigi import games, setup  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONFIG_DIR = games.DATA_DIR / "configs"
-MOD_DIR = os.path.join(games.DATA_DIR if setup.PACKAGED else ROOT, "mods")
+MOD_DIR = os.path.join(games.DATA_DIR if setup.PACKAGED or setup.APPIMAGE else ROOT, "mods")
 
 
 def log(msg):

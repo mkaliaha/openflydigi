@@ -1,0 +1,28 @@
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+FROM docker.io/library/archlinux:base AS guest
+RUN pacman -Syu --noconfirm --needed linux mkinitcpio dbus-broker-units polkit python-gobject fuse3 \
+    libglvnd mesa ttf-dejavu xorg-server-xvfb xorg-xauth && pacman -Scc --noconfirm \
+    && useradd --create-home tester \
+    && printf '%s\n' 'MODULES=(virtio_pci virtio_blk ext4)' 'HOOKS=(base udev autodetect block filesystems)' \
+        > /etc/mkinitcpio-test.conf \
+    && mkinitcpio -k "$(ls /usr/lib/modules)" -c /etc/mkinitcpio-test.conf -g /boot/initramfs-test.img \
+    && cp /usr/lib/modules/*/vmlinuz /boot/vmlinuz-test
+# Only this offline, disposable guest grants noninteractive test authorization.
+RUN printf '%s\n' 'polkit.addRule(function(action, subject) { if (subject.user == "tester" && action.id == "org.freedesktop.policykit.exec" && (/^\/usr\/bin\/python3(\.[0-9]+)?$/).test(action.lookup("program"))) return polkit.Result.YES; });' \
+    > /etc/polkit-1/rules.d/49-openflydigi-test.rules
+COPY guest-test user-test sitecustomize.py /opt/test/
+RUN chmod +x /opt/test/guest-test /opt/test/user-test && mkdir -p /etc/systemd/system/multi-user.target.wants \
+    && printf '%s\n' '[Unit]' 'After=systemd-user-sessions.service' '[Service]' 'Type=oneshot' \
+      'ExecStart=/opt/test/guest-test' 'StandardOutput=tty' 'StandardError=tty' 'TTYPath=/dev/ttyS0' \
+      > /etc/systemd/system/appimage-test.service \
+    && ln -s ../appimage-test.service /etc/systemd/system/multi-user.target.wants/ \
+    && systemctl mask serial-getty@ttyS0.service
+
+FROM docker.io/library/debian:trixie
+RUN apt-get update && apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils e2fsprogs \
+    && rm -rf /var/lib/apt/lists/*
+RUN --mount=from=guest,target=/guest \
+    mkdir /vm && cp /guest/boot/vmlinuz-test /guest/boot/initramfs-test.img /vm/ \
+    && truncate -s 4G /tmp/arch.ext4 && mkfs.ext4 -q -F -d /guest /tmp/arch.ext4 \
+    && qemu-img convert -c -f raw -O qcow2 /tmp/arch.ext4 /vm/arch.qcow2 && rm /tmp/arch.ext4

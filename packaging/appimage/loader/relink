@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+# Relink with the supplied objects. Replace libfuse3.a to use a modified FUSE.
+set -euo pipefail
+out=$(realpath -m "${1:?Usage: relink OUTPUT_RUNTIME}")
+cd "$(dirname "$(realpath "$0")")/objects"
+cc -nostdlib -static-pie -Wl,--gc-sections,-T,data_sections.ld \
+    rcrt1.o crti.o crtbeginS.o runtime.o -Wl,--start-group \
+    libsquashfuse_ll.a libsquashfuse.a libfuse3.a libzstd.a libz.a \
+    libgcc.a libgcc_eh.a libc.a -Wl,--end-group crtendS.o crtn.o -o "$out"
+strip --strip-unneeded "$out"
+printf 'AI\002' | dd of="$out" bs=1 count=3 seek=8 conv=notrunc status=none

@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+# Run in the writable loader kit directory. All sources are local.
+set -euo pipefail
+kit=$PWD
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+cd "$work"
+tar xf "$kit/sources/type2-runtime.tar.gz"
+tar xf "$kit/sources/fuse-3.15.0.tar.xz"
+tar xf "$kit/sources/squashfuse-0.5.2.tar.gz"
+runtime=$work/type2-runtime-dd6cebedcbddde9c82f89b011e8e1d40b6e43868
+prefix=$work/install
+export CFLAGS='-Os -fPIC -ffunction-sections -fdata-sections'
+cd fuse-3.15.0
+patch -p1 < "$runtime/patches/libfuse/mount.c.diff"
+meson setup build --prefix="$prefix" --libdir=lib --default-library=static \
+    -Dexamples=false -Dtests=false -Dutils=false -Dudevrulesdir="$prefix/rules"
+meson install -C build
+cd "$work/squashfuse-0.5.2"
+export PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
+./autogen.sh
+./configure --prefix="$prefix" --disable-shared --enable-static --without-lz4 --without-lzo --without-xz
+make -j4
+make install
+# runtime.c also uses squashfuse's private header files.
+mkdir -p "$prefix/include/squashfuse"
+cp ./*.h "$prefix/include/squashfuse/"
+mkdir -p "$kit/licenses"
+cp "$runtime/LICENSE" "$kit/licenses/type2-runtime"
+cp "$work/fuse-3.15.0/LICENSE" "$kit/licenses/libfuse-NOTICE"
+cp "$work/fuse-3.15.0/LGPL2.txt" "$kit/licenses/libfuse"
+cp "$work/squashfuse-0.5.2/LICENSE" "$kit/licenses/squashfuse"
+cd "$runtime/src/runtime"
+# The upstream Alpine binary uses musl. This build links Debian's glibc.
+sed -i 's|musl libc,|GNU libc,|;s|https://git.musl-libc.org/cgit/musl/tree/COPYRIGHT|https://www.gnu.org/software/libc/manual/html_node/Copying.html|' runtime.c
+mkdir -p "$kit/objects"
+cc $CFLAGS -std=gnu99 -D_FILE_OFFSET_BITS=64 -DGIT_COMMIT='"dd6cebed (OpenFlydigi Debian build)"' \
+    -I"$prefix/include" -I"$prefix/include/squashfuse" -I"$prefix/include/fuse3" \
+    -c runtime.c -o "$kit/objects/runtime.o"
+cp data_sections.ld "$prefix/lib/"{libfuse3,libsquashfuse,libsquashfuse_ll}.a "$kit/objects/"
+for input in rcrt1.o crti.o crtbeginS.o libc.a libgcc.a libgcc_eh.a crtendS.o crtn.o libz.a libzstd.a; do
+    source=$(realpath -e "$(cc -print-file-name="$input")")
+    cp "$source" "$kit/objects/"
+    printf '%s\n' "$source"
+done > "$kit/debian-inputs"
+"$kit/relink" "$kit/runtime"

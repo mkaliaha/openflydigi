@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+if [[ $# != 1 || $(uname -m) != x86_64 ]]; then
+    echo "Usage (x86_64): packaging/appimage/build-appimage OUTPUT_DIRECTORY" >&2
+    exit 2
+fi
+output=$(realpath -m "$1")
+cd "$(git rev-parse --show-toplevel)"
+revision=$(git rev-parse HEAD)
+build=$(mktemp -d)
+trap 'rm -rf "$build"' EXIT
+git archive --prefix=source/ "$revision" | tar -xf - -C "$build"
+version=$("$build/source/packaging/git-version" "$revision")
+builder=$(podman build --quiet "$build/source/packaging/appimage")
+podman run --rm -v "$build:/build:Z" -w /build/source "$builder" bash -ec '
+    cd xhaptics
+    export GOTOOLCHAIN=local
+    go mod vendor
+    make model
+    mkdir -p ../bin
+    tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$2" -C /build -cJf "/build/OpenFlydigi-$1-source.tar.xz" source
+    go build -mod=vendor -trimpath -buildvcs=false -ldflags="-s -w" -tags silero -o ../bin/xhaptics-render ./cmd/xhaptics-render
+    cd ..
+    deps=/build/dependencies
+    python3 packaging/appimage/bundle.py /build/AppDir "$1" "$deps"
+    packaging/onnxruntime/fetch-source "$deps/onnxruntime"
+    ort=/opt/onnxruntime-linux-x64-1.32.0
+    test -f "$deps/onnxruntime/onnxruntime-$(cat "$ort/GIT_COMMIT_ID").tar.gz"
+    cp packaging/onnxruntime/{SOURCES.md,SHA256SUMS} "$ort/GIT_COMMIT_ID" "$deps/onnxruntime/"
+    cp -a /opt/loader "$deps/"
+    cp packaging/appimage/{repack,SOURCES.md} "$deps/"
+    # Exercise exactly the objects and scripts delivered with this image.
+    "$deps/loader/relink" /build/relinked-runtime
+    cmp /opt/loader/runtime /build/relinked-runtime
+    "$deps/repack" /build/relinked-runtime /build/AppDir "/build/OpenFlydigi-$1-x86_64.AppImage"
+    tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$2" \
+        -C /build -cf "/build/OpenFlydigi-$1-dependencies.tar" dependencies
+' bash "$version" "$(git show -s --format=%ct "$revision")"
+mkdir -p "$output"
+cp -p "$build"/OpenFlydigi-*.AppImage "$build"/OpenFlydigi-*-source.tar.xz "$build"/OpenFlydigi-*-dependencies.tar "$output/"
+(cd "$output" && sha256sum "OpenFlydigi-$version-x86_64.AppImage" "OpenFlydigi-$version-source.tar.xz" "OpenFlydigi-$version-dependencies.tar" > "OpenFlydigi-$version.sha256")

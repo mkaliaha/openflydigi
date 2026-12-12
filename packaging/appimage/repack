@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+if (( $# != 3 )); then echo 'Usage: repack RUNTIME APPDIR OUTPUT.AppImage' >&2; exit 2; fi
+runtime=$(realpath "$1")
+appdir=$(realpath "$2")
+output=$(realpath -m "$3")
+temp=$(mktemp "$(dirname "$output")/.openflydigi-repack.XXXXXXXX")
+trap 'rm -f "$temp"' EXIT
+mksquashfs "$appdir" "$temp" -offset "$(stat -c %s "$runtime")" -noappend -all-root -comp zstd -no-progress -processors 4
+dd if="$runtime" of="$temp" conv=notrunc status=none
+chmod 755 "$temp"
+mv -f "$temp" "$output"
