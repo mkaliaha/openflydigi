@@ -126,6 +126,8 @@ TestCase {
     function test_actual_keyboard_input_and_wheel_scroll() {
         let page = createTemporaryObject(gyro, suite);
         verify(page);
+        // Keep this wheel test scrollable across font metrics and desktop themes.
+        page.anchors.bottomMargin = 200;
         waitForRendering(page);
         App.profile.nativeGyro.target = 2;
         let input = findChild(page, "nativeGyroCurveY1");
@@ -138,8 +140,10 @@ TestCase {
         keyClick(Qt.Key_Return);
         compare(App.profile.nativeGyro.nodes[1].y, 200);
         let flickable = page.flickable;
-        flickable.contentY = Math.max(0, flickable.contentHeight - flickable.height);
-        wait(50);
+        const inputY = () => input.mapToItem(flickable.contentItem, input.width / 2, input.height / 2).y;
+        tryVerify(() => flickable.contentHeight > flickable.height && inputY() > flickable.height / 2);
+        flickable.contentY = Math.min(inputY() - flickable.height / 2,
+                                      flickable.originY + flickable.contentHeight - flickable.height);
         const before = flickable.contentY;
         verify(before > 0);
         const where = input.mapToItem(flickable, input.width / 2, input.height / 2);
