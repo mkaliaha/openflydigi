@@ -4,10 +4,14 @@ OpenFlydigi is an unofficial Linux alternative to Flydigi Space Station.
 Use the desktop app or command-line tools to remap buttons, record macros,
 adjust stick response and gyro controls, and back up controller profiles.
 
-- **Apex 6 and Apex 6 Pro** (experimental) — Set up three Shift layers,
-  assign different actions as you pull a trigger, and fine-tune stick and
-  trigger response curves. On compatible firmware, you can also steer by
-  tilting the controller or use a stick as a mouse.
+- **Apex 6 and Apex 6 Pro** (experimental) — **xHaptics** turns game audio
+  and rumble into trigger vibration. On the Pro it also drives the linear
+  grip motors. Forza Horizon 4, 5 and 6 can drive xHaptics from race telemetry.
+  [Set up xHaptics](docs/guides/gaming.md#apex-6-xhaptics)
+
+  Set up three Shift layers, assign different actions as you pull a trigger,
+  and fine-tune stick and trigger response curves. On compatible firmware,
+  you can also steer by tilting the controller or use a stick as a mouse.
 - **Apex 5** — Tune ForceAdapt adaptive triggers and switch effects
   automatically when a game starts.
 
