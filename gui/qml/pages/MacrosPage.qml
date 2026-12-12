@@ -172,8 +172,7 @@ Kirigami.ScrollablePage {
                         description: "The gap before it plays again. Only used "
                                      + "by the two repeating modes."
                         from: 0
-                        to: Math.min(App.profile.macros.intervalMax,
-                                     Math.max(0, App.profile.macros.durationMax - macroEntry.duration))
+                        to: App.profile.macros.maxIntervalForDuration(macroEntry.duration)
                         value: macroEntry.interval
                         enabled: macroEntry.typeIndex > 0
                         onMoved: (newValue) => App.profile.macros.setInterval(

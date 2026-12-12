@@ -148,6 +148,23 @@ def _payload(body, command, size, v21=False):
     raise ProtocolError(f"malformed GPA6 reply to 0x{command:02x}")
 
 
+def _decode_info(p):
+    return {"device_type": p[0], "connection_mode": p[1],
+            # GPA6's mode byte is not the legacy Apex 5 ConnectType enum.
+            # Confirmed by testing direct USB and receiver separately.
+            "connect_type": {0: "wired", 1: "dongle"}.get(p[1], "unknown"),
+            "mac": ":".join(f"{b:02X}" for b in reversed(p[2:6])) if any(p[2:6]) else None,
+            "battery_level": p[6] & 15, "charging": bool(p[6] >> 4),
+            "firmware": tuple(struct.unpack(">7H", p[10:24])),
+            "features_raw": p[24],
+            **{key: bool(p[24] & (1 << bit)) for bit, key in enumerate(FEATURES)}}
+
+
+def parse_info_reply(body):
+    payload = _payload(body, 1, 25)
+    return _decode_info(payload) if payload is not None else None
+
+
 def parse_uid_reply(body):
     payload = _payload(body, 0x04, 16)
     return payload.hex() if payload is not None else None
@@ -191,16 +208,7 @@ class Protocol:
         raise ReplyTimeout(f"no GPA6 reply to 0x{command:02x}")
 
     def info(self):
-        p = self.ask(1, 25)
-        return {"device_type": p[0], "connection_mode": p[1],
-                # GPA6's mode byte is not the legacy Apex 5 ConnectType enum.
-                # Confirmed by testing direct USB and receiver separately.
-                "connect_type": {0: "wired", 1: "dongle"}.get(p[1], "unknown"),
-                "mac": ":".join(f"{b:02X}" for b in reversed(p[2:6])) if any(p[2:6]) else None,
-                "battery_level": p[6] & 15, "charging": bool(p[6] >> 4),
-                "firmware": tuple(struct.unpack(">7H", p[10:24])),
-                "features_raw": p[24],
-                **{key: bool(p[24] & (1 << bit)) for bit, key in enumerate(FEATURES)}}
+        return _decode_info(self.ask(1, 25))
 
     def uid(self):
         return self.ask(4, 16).hex()

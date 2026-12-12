@@ -35,6 +35,8 @@ def write_profile(ctrl, cfg_id, new, old, *, code, save, expected_active, expect
     are valid in that case. The caller keeps its verified handle or, when a
     queued edit can outlive the handle, supplies the submitting controller UID.
     """
+    if old is not None and new.proto_version != old.proto_version:
+        raise ProfileWriteRefused("This profile uses a different format from the controller.")
     target = mapping.logical_slot(cfg_id)
     with ctrl.claim():
         if expected_uid is not None and identity.read_uid(ctrl) != expected_uid:

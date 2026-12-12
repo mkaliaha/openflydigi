@@ -530,6 +530,15 @@ class MacroModel(QAbstractListModel):
     def intervalMax(self):
         return self._limits().interval_max
 
+    @Slot(int, result=int)
+    def maxIntervalForDuration(self, duration):
+        # v3.1 stores the repeat gap independently. Only v3.2 needs room
+        # for it on the same 16-bit timeline as the last event.
+        config = self._profile.config
+        if config is not None and not config.macros_in_blob:
+            return min(self.intervalMax, max(0, self.durationMax - duration))
+        return self.intervalMax
+
     @Property(bool, notify=recordingChanged)
     def recording(self):
         return self._recording

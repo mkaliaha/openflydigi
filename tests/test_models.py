@@ -584,6 +584,30 @@ def test_vader_recording_edit_and_backup():
               macros.count == 0 and len(profile.config.macro_page) == 1660)
 
 
+def test_legacy_profile_formats_stay_separate():
+    apex, _ = make_profile()
+    vader = _v32_profile()
+    check("a full Apex 5 timeline still allows the full repeat gap",
+          apex.macros.maxIntervalForDuration(655350) == mapping.MACRO_INTERVAL_MAX)
+    check("Vader 5 repeat gap shares the event timeline",
+          vader.macros.maxIntervalForDuration(65530) == 5)
+    with tempfile.TemporaryDirectory() as folder:
+        path = os.path.join(folder, "profile.bin")
+        for target, source, sizes in ((apex, vader, (840, 2460, 2500)), (vader, apex, (840,))):
+            before = mapping.pack_config(target.config)
+            errors = []
+            target.restoreFailed.connect(errors.append)
+            for size in sizes:
+                data = mapping.pack_config(source.config)[:size]
+                with open(path, "wb") as fh:
+                    fh.write(data)
+                errors.clear()
+                target.restore(path)
+                check(f"refuse a {size}-byte backup from a different profile format",
+                      len(data) == size and errors and not target.dirty
+                      and mapping.pack_config(target.config) == before)
+
+
 def test_an_apex_5_profile_is_not_marked_experimental():
     """The other half of the flag: a measured path must not carry the warning."""
     profile, _ = make_profile()
@@ -4486,6 +4510,7 @@ def main():
                  test_remapping_a_macros_key_drops_the_macro_and_tells_the_page,
                  test_a_v32_profile_is_offered_its_own_limits_and_marked_experimental,
                  test_vader_recording_edit_and_backup,
+                 test_legacy_profile_formats_stay_separate,
                  test_an_apex_5_profile_is_not_marked_experimental,
                  test_the_limits_move_when_the_open_profile_does,
                  test_onboard_recording_replaces_a_remap_and_clears_on_reload,
