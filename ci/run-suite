@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+export XDG_RUNTIME_DIR="$scratch" XDG_CONFIG_HOME="$scratch/config" XDG_CACHE_HOME="$scratch/cache"
+export XDG_DATA_HOME="$scratch/data" XDG_STATE_HOME="$scratch/state"
+export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QSG_RENDER_LOOP=basic
+
+case "$1" in
+    backend)
+        for script in tests/test_*.py; do
+            case "$script" in
+                tests/test_models.py|tests/test_apex6*_gui.py|tests/test_shell.py|tests/test_qml.py) continue ;;
+            esac
+            echo "Running $script"
+            python3 "$script"
+        done
+        ;;
+    models|shell|qml)
+        export QT_QPA_PLATFORMTHEME=kde XDG_CURRENT_DESKTOP=KDE KDE_SESSION_VERSION=6
+        python3 ci/check-qt.py
+        if [[ $1 == models ]]; then
+            for script in tests/test_models.py tests/test_apex6*_gui.py; do
+                echo "Running $script"
+                python3 "$script"
+            done
+        else
+            python3 "tests/test_$1.py"
+        fi
+        ;;
+    audio) make -C xhaptics test ;;
+    voice) make -C xhaptics test-voice ;;
+    stage)
+        make -C xhaptics build
+        packaging/test-stage
+        ;;
+    *) echo "Unknown suite: $1" >&2; exit 2 ;;
+esac

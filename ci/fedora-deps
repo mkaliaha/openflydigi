@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+
+install_rpms() {
+    dnf install -y --setopt=install_weak_deps=False "$@"
+}
+
+case "$1" in
+    lint)
+        install_rpms git-core reuse ShellCheck tar
+        version=1.7.12
+        archive=$(mktemp)
+        trap 'rm -f "$archive"' EXIT
+        curl -fsSL --retry 3 "https://github.com/rhysd/actionlint/releases/download/v$version/actionlint_${version}_linux_amd64.tar.gz" -o "$archive"
+        echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $archive" | sha256sum -c -
+        tar -xzf "$archive" -C /usr/local/bin actionlint
+        ;;
+    backend)
+        install_rpms python3 python3-pillow python3-gobject-base dbus-daemon systemd
+        ;;
+    models|shell|qml)
+        install_rpms python3-pyside6 kf6-kirigami kf6-kirigami-addons kf6-qqc2-desktop-style \
+            google-noto-sans-fonts breeze-icon-theme plasma-integration python3-pillow
+        ;;
+    audio) install_rpms golang make ;;
+    stage) install_rpms golang make python3 desktop-file-utils diffutils ;;
+    voice) install_rpms golang make gcc onnxruntime ;;
+    *) echo "Unknown check: $1" >&2; exit 2 ;;
+esac

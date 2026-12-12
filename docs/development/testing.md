@@ -7,35 +7,73 @@ D-Bus session must be allowed. The host helper tests need PyGObject
 (Gio and GLib), `dbus-daemon`, `busctl` and `systemd-analyze`. Run the
 [Qt tests](../../gui/README.md#tests) where the desktop dependencies are installed.
 
-On a fresh checkout, [fetch the game data](../guides/gaming.md#fetch-game-data) first.
+## Pull request checks
+
+Every pull request to `main` gets a **PR checks** status. The baseline checks
+whitespace in the PR's three-dot diff, runs REUSE and actionlint on the checkout,
+and exercises stable, numbered beta and snapshot version selection. Markdown-only
+PRs finish after the baseline. For other changes the workflow runs these Fedora 45
+suites in parallel on GitHub's test merge commit.
+
+| Suite | Coverage |
+| --- | --- |
+| `backend` | Each backend `tests/test_*.py` script, including mock controllers and the private D-Bus host helper |
+| `models` | Headless model tests and each Apex 6 GUI script |
+| `shell` | Offscreen Kirigami window, navigation and worker integration |
+| `qml` | QtQuickTest interaction tests |
+| `audio`, `voice` | Go tests and vet, including Silero inference through Fedora's ONNX Runtime in the voice build |
+| `stage` | Temporary native installation tree, launchers, renderer, desktop entry, udev rules, D-Bus activation and systemd user units |
+
+Staging runs for packaging, shipped runtime or launcher changes, udev rules,
+license files, project metadata and CI changes. It builds `bin/xhaptics-render`
+in the checkout and installs the tree under a temporary directory. The RPM, DEB
+and AppImage builds, Arch VM tests and artifact uploads run on release tags
+such as `v1.2.3` and `v1.2.3-beta.1`.
+
+Run the same checks from a fresh clone with an up-to-date `origin/main`.
+The selector takes two revisions. It includes deleted paths and old names
+when deciding whether a change needs staging.
+
+~~~bash
+ci/pr-suites origin/main HEAD
+ci/run-lint origin/main HEAD
+ci/run-suite backend
+ci/run-suite models
+ci/run-suite shell
+ci/run-suite qml
+ci/run-suite audio
+ci/run-suite voice
+ci/run-suite stage
+~~~
+
+`ci/fedora-deps NAME` installs the dependencies for `lint` or the named suite
+inside a disposable x86_64 Fedora 45 container. For example, from a fresh clone
+on a Fedora host with rootless Podman, run one suite with its CI dependencies.
+
+~~~bash
+podman run --rm -v "$PWD:/src:Z" -w /src registry.fedoraproject.org/fedora:45 \
+    bash -ec 'ci/fedora-deps qml && ci/run-suite qml'
+~~~
+
+The Python suites get private XDG directories. Each Qt suite first loads the
+required PySide6 bindings, QtTest, Kirigami, FormCard and KDE desktop style.
+The backend runner invokes the scripts directly so their custom assertions run.
+Two additional monitor cases need local research extracts in `work/monitor/`.
+
+## Downloaded game data
+
+The required tests use a small synthetic catalog and Forza rules in
+`tests/fixtures/`. To exercise the same cases against Flydigi's data, run
+the following from the checkout root with the same `XDG_DATA_HOME` throughout.
 
 ~~~bash
 tools/fetch-configs
-~~~
-
-`test_daemon.py`, `test_games.py` and `test_prefs.py` require Flydigi's real
-game list. The same command fetches rules for `test_forza.py`. If you set
-`XDG_DATA_HOME`, use the same value for the download and the tests.
-
-Run the backend scripts from the checkout root. The loop continues after
-failures and returns a nonzero status if any script fails.
-
-~~~bash
-status=0
-for t in tests/test_*.py; do
-    case "$t" in
-        tests/test_models.py|tests/test_qml.py|tests/test_shell.py|tests/test_apex6*_gui.py) continue ;;
-    esac
-    python3 "$t" || status=1
+for test in daemon games prefs forza; do
+    python3 "tests/test_$test.py" --real-data || exit 1
 done
-test "$status" -eq 0
 ~~~
 
-Run the [Qt scripts](../../gui/README.md#tests) separately if they use a different
-environment. If all dependencies are available together, omit the `case`
-block to run every Python script. Check for skips. Qt scripts can exit
-successfully when PySide6 is missing. Some monitor checks skip without
-local research extracts in `work/monitor/`.
+## Audio and hardware
 
 Run the offline audio tests separately with Go 1.24 or newer. The first run
 downloads Gonum unless it is already cached. No vendor files are needed.

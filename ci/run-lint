@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+set -eu
+
+status=0
+git diff --check "${1:?expected a base revision}...${2:-HEAD}" || status=1
+reuse lint || status=1
+actionlint || status=1
+packaging/test-git-version || status=1
+exit "$status"

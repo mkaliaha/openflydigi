@@ -175,13 +175,15 @@ license. The complete texts are in [LICENSES](LICENSES). See the
 | Paths | License |
 |---|---|
 | `xhaptics/` source and most Python backend, tool and test files | MIT |
+| `.github/workflows/`, `debian/`, CI runners and dependency setup under `ci/`, and most of `packaging/` (including `packaging/test-stage`) | MIT |
 | `flydigi/factory_config.py`, `tools/gen-factory-config` and `tools/mapping_bean.py` | GPL-3.0-or-later |
-| `gui/`, Qt-dependent tools/tests, QML tests, and `pyproject.toml` | GPL-3.0-or-later |
+| `gui/`, `pyproject.toml`, `tools/generate-qmltypes`, Qt test scripts under `tests/` and QML test sources | GPL-3.0-or-later |
+| `ci/check-qt.py` and `packaging/appimage/desktop.py` | GPL-3.0-or-later |
 | `README.md`, `AGENTS.md`, `PROGRESS.md`, docs index, guides, CLI reference and development docs | MIT |
 | `PROTOCOL.md`, `docs/protocol/` and `docs/research/` | CC0-1.0 |
 | `udev/` and `pipewire/` | CC0-1.0 |
-| `tests/qml/four-frames.gif` and protocol fixtures listed in `REUSE.toml` | CC0-1.0 |
-| Repository metadata listed in `REUSE.toml` | CC0-1.0 |
+| `tests/qml/four-frames.gif` and the protocol, synthetic game catalog and Forza fixtures listed in `REUSE.toml` | CC0-1.0 |
+| Repository metadata listed in `REUSE.toml`, including `packaging/onnxruntime/SHA256SUMS` | CC0-1.0 |
 
 The GUI imports the backend. The backend stays independent of Qt.
 `flydigi/mapping.py` imports the GPL-licensed factory profiles. See [LICENSE](LICENSE) for the

@@ -4,6 +4,9 @@ REUSE.toml for annotations. The complete texts are in LICENSES/.
     MIT                 Most of flydigi/, tools/ and tests/, xhaptics/ source,
                         README.md, AGENTS.md, PROGRESS.md, docs/README.md,
                         docs/guides/, docs/reference/ and docs/development/
+    MIT                 .github/workflows/, CI runners and dependency setup,
+                        debian/ and most of packaging/, including packaging/test-stage
+    GPL-3.0-or-later    ci/check-qt.py and packaging/appimage/desktop.py
     GPL-3.0-or-later    gui/, pyproject.toml, tools/generate-qmltypes,
                         tests/test_models.py, tests/test_qml.py,
                         tests/test_shell.py, tests/test_apex6*_gui.py,
@@ -11,8 +14,8 @@ REUSE.toml for annotations. The complete texts are in LICENSES/.
     GPL-3.0-or-later    flydigi/factory_config.py, tools/gen-factory-config
                         and tools/mapping_bean.py
     CC0-1.0             PROTOCOL.md, docs/protocol/, docs/research/, udev/,
-                        pipewire/, the QML test GIF,
-                        fixtures and metadata listed in REUSE.toml
+                        pipewire/, the QML test GIF, and the protocol fixtures,
+                        synthetic game data and metadata listed in REUSE.toml
 
 The protocol references, research and system configuration files use CC0 so their
 contents can be copied without attribution. Most Python protocol code is

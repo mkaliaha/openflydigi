@@ -1,0 +1,23 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+
+"""Print the test matrix for the PR diff, including both sides of renames."""
+import json
+import subprocess
+import sys
+
+base, head = sys.argv[1:]
+paths = subprocess.check_output(
+    ["git", "diff", "--no-renames", "--name-only", "-z", f"{base}...{head}", "--"]
+).split(b"\0")
+changed = [path for path in paths if path and not path.endswith(b".md")]
+suites = []
+if changed:
+    suites = ["backend", "models", "shell", "qml", "audio", "voice"]
+    stage_dirs = (b"packaging/", b"debian/", b"udev/", b"tools/", b"flydigi/",
+                  b"gui/", b"xhaptics/", b".github/workflows/", b"ci/", b"LICENSES/")
+    if any(path.startswith(stage_dirs) or path in (b"pyproject.toml", b"LICENSE", b"NOTICE")
+           for path in changed):
+        suites.append("stage")
+print(json.dumps(suites))
