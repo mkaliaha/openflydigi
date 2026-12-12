@@ -70,7 +70,10 @@ jobs:
         with:
           persist-credentials: false
       - run: ci/fedora-deps "$SUITE"
-      - run: ci/run-suite "$SUITE"
+      - name: Run suite
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          ci/run-suite "$SUITE"
 
   result:
     name: PR checks
