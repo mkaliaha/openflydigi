@@ -11,6 +11,8 @@ The desktop app uses PySide6, Qt Quick and KDE Kirigami. Start with
 
 ## Runtime
 
+For copy-and-paste package commands or a fresh Distrobox, see [Run from source](../docs/guides/from-source.md).
+
 Install matching distribution packages for PySide6, Kirigami 6, Kirigami
 Addons (FormCard) and the KDE Qt Quick Controls desktop style. Use one
 environment for all four, either the host or a Distrobox. A box keeps
@@ -32,8 +34,9 @@ host. To try the app with real devices hidden, use the
 
 ### Menu entry
 
-Run `tools/apex5-setup install-desktop` where the app works. Native setup
-probes whether `python3` can import PySide6. Check QML plugin availability
+From the running source app, choose **Setup → Desktop → Menu entry → Add**.
+The CLI equivalent is `tools/apex5-setup install-desktop` in the same environment.
+Native setup probes whether `python3` can import PySide6. Check QML plugin availability
 by launching the app separately. When setup finds a box name in
 `/run/.containerenv`, it skips the probe and generates a command that
 re-enters the box. The launcher changes into the checkout and runs
