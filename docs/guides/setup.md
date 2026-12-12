@@ -159,6 +159,12 @@ with your usual software manager.
 | CLI image conversion and preview | `python3-pillow` | `python3-Pillow` | `python3-pil` |
 | Standalone `flydigi-haptics` audio bridge | `pulseaudio-utils` | `pulseaudio-utils` | `pulseaudio-utils` |
 
+Pillow and PulseAudio tools are suggested for their respective CLI features.
+The desktop's screen and dock image editors use Qt. If ONNX Runtime is missing,
+the xHaptics page reports that speech filtering is unavailable and game profiles
+continue without the filter. Without PipeWire tools, the audio stream picker
+cannot list game audio. Horizon UDP uses the game's Data Out setting.
+
 The AppImage includes Pillow and ONNX Runtime. Live audio and the standalone
 bridge use the tools from the host running those features. For a checkout or
 Distrobox, install each dependency where the corresponding command runs.
@@ -167,7 +173,7 @@ Distrobox, install each dependency where the corresponding command runs.
 
 | Feature | Additional requirements |
 |---|---|
-| Desktop application | Distribution PySide6, Kirigami, Kirigami Addons, and the desktop Qt Quick Controls style |
+| Desktop application | RPM and DEB install the Qt dependencies. The AppImage bundles them. For a checkout, see [desktop dependencies](from-source.md#native-desktop-dependencies). |
 | Host helper | A systemd user manager, session D-Bus, host Python with PyGObject (Gio and GLib), and `busctl` in the frontend environment |
 | CLI image/GIF conversion and preview | Pillow |
 | Macro recording and DualSense input | Read access to the selected controller’s physical gamepad event node (`/dev/input/event*`) |
@@ -175,13 +181,16 @@ Distrobox, install each dependency where the corresponding command runs.
 | Apex 5 legacy DualSense via `tools/flydigi-ds5` (CLI only) | Read and write access to `/dev/uhid` |
 | Virtual DualSense with USB audio/haptics | The `vhci-hcd` kernel module and one authentication to attach the virtual USB device |
 | Hide a physical pad during DualSense emulation | OpenFlydigi's bundled helper, started by the relay with desktop authentication or `sudo`. Works without InputPlumber. |
-| [Optional xHaptics voice filtering](../development/xhaptics.md#voice-filtering) | Build with `make -C xhaptics voice` using a C compiler, curl and sha256sum. Filtering loads ONNX Runtime 1.22 or newer. |
+| [Optional xHaptics voice filtering](../development/xhaptics.md#voice-filtering) | Release builds include the voice-enabled renderer. See [optional packages](#optional-packages) for the runtime or [source build instructions](#build-the-renderer-from-a-checkout). |
 | Standalone haptic-audio bridge | `parec` and `pactl` from pulseaudio-utils |
-| [Experimental xHaptics renderer](../development/xhaptics.md#build-the-renderer) | Make and Go 1.24 or newer to build with `make -C xhaptics`. [Fetch the presets](../development/xhaptics.md#fetch-renderer-presets) with `tools/fetch-configs --xhaptics`. Live game capture also uses `pw-dump` and `pw-record`. |
+| [Apex 6 xHaptics renderer](#apex-6-xhaptics) | The RPM, DEB and AppImage include the renderer. Download shared presets in **xHaptics → Downloads**. Live game capture uses `pw-dump` and `pw-record`. |
 
 Disable Steam Input for games that should use the virtual DualSense directly.
 
 ## Desktop application
+
+With an RPM or DEB, launch **OpenFlydigi** from the application menu. With
+an AppImage, open the executable image or its menu entry.
 
 To run from a checkout, use the [native GUI dependency commands](from-source.md#native-desktop-dependencies)
 or [create a Fedora Distrobox](from-source.md#immutable-desktops-and-distrobox).
@@ -251,7 +260,16 @@ physical devices from enumeration. The CLI, daemon and app share this option.
 
 ## Apex 6 xHaptics
 
-The native packages include the renderer and its runtime dependencies. The build steps below apply to source installs.
+**RPM, DEB and AppImage.** Open **OpenFlydigi**, select the Apex 6 or Pro,
+and choose **xHaptics → Downloads → Download shared presets**. The renderer
+is included. To choose a game or enable Auto, see [playback setup](gaming.md#apex-6-xhaptics).
+For audio capture and speech filtering, see [optional packages](#optional-packages).
+
+To check speech filtering from a terminal, run `xhaptics-render -check-voice`
+with a native package, or `~/Applications/OpenFlydigi.AppImage xhaptics-render -check-voice`
+with an AppImage saved at that path.
+
+### Build the renderer from a checkout
 
 For live playback on Fedora KDE, install the [desktop packages](#desktop-application)
 and the following tools on the host. Skip `golang` if you already have Go 1.24
@@ -271,8 +289,8 @@ For audio playback, start some audio and check that
 `bin/xhaptics-render -list` shows its PipeWire stream. Horizon UDP uses
 the game's Data Out setting and the shared racing samples.
 
-For [speech filtering](../development/xhaptics.md#voice-filtering), use
-`make -C xhaptics voice` in place of the first command. Both builds write
+For a source build with [speech filtering](../development/xhaptics.md#voice-filtering),
+use `make -C xhaptics voice` in place of `make -C xhaptics`. Both builds write
 the same file. If you use a local ONNX Runtime, link its shared library as
 `bin/libonnxruntime.so.1` and run `bin/xhaptics-render -check-voice`.
 
@@ -282,33 +300,29 @@ Manual playback uses the checkout. Auto runs the copy installed by the
 
 ## Host helper
 
+For automatic game detection, open **Setup → Host helper**.
+
+- **RPM or DEB.** The package installs the helper, renderer and user services
+  together. Turn on **Game detection** to start watching now.
+- **AppImage.** Choose **Install** to copy the bundled helper and renderer to
+  your home directory. After replacing the image, choose **Reinstall** to update
+  that copy. Then turn on **Game detection**.
+- **Source or Distrobox checkout.** For Apex 6 Auto, [build the renderer in the
+  checkout](#build-the-renderer-from-a-checkout) first. Choose **Install**, or
+  **Reinstall** after a renderer, local speech library or daemon change. The
+  checkout CLI equivalent is `tools/apex5-setup install-unit`.
+
+**Detect games at login** controls future sessions. [Game detection and per-game settings](gaming.md#optional-game-detection)
+
+For AppImage and source installs, the helper's
+renderer is `~/.local/lib/openflydigi/current/bin/xhaptics-render`. Run that copy
+with `-list` while audio is playing or `-check-voice` to check speech filtering.
+With a native package, run the installed `xhaptics-render` with the same options.
+
 The desktop can start DualSense emulation directly from a checkout. When
 D-Bus reports that the helper is missing, native and Distrobox sessions
 can list and stop relays using local session records. This fallback needs
 `busctl` and the session bus. Flatpak requires the helper for these actions.
-
-To manage the game detection service, install the helper from
-**Setup → Host helper → Install** or run this command from the checkout root.
-
-~~~bash
-tools/apex5-setup install-unit
-~~~
-
-This copies the helper, detector and driver tools to `~/.local/lib/openflydigi/`
-and registers the user services and D-Bus activation on the host.
-For Apex 6 Auto, [build the renderer](../development/xhaptics.md#build-the-renderer)
-before installing. The installer copies `bin/xhaptics-render` and an adjacent
-`bin/libonnxruntime.so.1` when present. Use **Reinstall** after changing the
-renderer, local speech library or daemon code. To verify the installed copy,
-play some audio and run
-
-~~~bash
-~/.local/lib/openflydigi/current/bin/xhaptics-render -list
-# Voice build only
-~/.local/lib/openflydigi/current/bin/xhaptics-render -check-voice
-~~~
-
-Then [start game detection](gaming.md#optional-game-detection).
 
 The GUI and CLI share one helper per user. D-Bus activates
 `openflydigi-host.service` on demand. The separate `flydigid.service` watches

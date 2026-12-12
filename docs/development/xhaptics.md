@@ -19,9 +19,16 @@ Two synthetic audio tests verified [trigger pressure and grip attenuation](../re
 
 See the [reference build and signal path](../research/xhaptics.md) for the source of the presets and measurements.
 
+The RPM, DEB and AppImage include the voice-enabled renderer.
+For the desktop, start at [Manual playback](#manual-playback). The command-line
+examples below use checkout paths. On a native package run `xhaptics-render`
+for `bin/xhaptics-render` and `openflydigi-fetch-configs` for `tools/fetch-configs`.
+An AppImage accepts the same command names after its filename. For example,
+`~/Applications/OpenFlydigi.AppImage xhaptics-render -list` lists audio streams.
+
 ## Build the renderer
 
-Install Make and Go 1.24 or newer. From the checkout root, run
+For a source checkout, install Make and Go 1.24 or newer. From its root, run
 
 ```sh
 make -C xhaptics
@@ -48,8 +55,9 @@ make -C xhaptics
 
 ## Fetch renderer presets
 
-Run this once from the checkout root. Keep the two shell variables for
-the recording and live playback examples below.
+In the desktop app, select the controller and choose **xHaptics → Downloads →
+Download shared presets**. The first command below does the same from a source
+checkout. Set `config` and `dsp` for the recording and live playback examples.
 
 ```sh
 tools/fetch-configs --xhaptics
@@ -115,8 +123,8 @@ No voice libraries, audio presets, PipeWire stream or controller are required.
 
 ### Preview and test Horizon playback
 
-Build the renderer and [fetch the shared presets](#fetch-renderer-presets)
-for the racing samples. Then download the game package. For Horizon 6, run
+[Fetch the shared presets](#fetch-renderer-presets) for the racing samples,
+then download the game package. For Horizon 6, run
 
 ```sh
 tools/fetch-configs --xhaptics-game 3230
@@ -156,7 +164,7 @@ compares Balanced and Enhanced against Flydigi's motor reports.
 
 ## Load a game profile
 
-After building the renderer and fetching presets, use `bin/xhaptics-render -list`
+After fetching presets, use the renderer's `-list` command
 to find a playback serial. Set `serial` to that number. For a live test,
 review the [playback and cleanup notes](#play-live-fusion) first.
 
@@ -199,9 +207,9 @@ uses the downloaded DSP presets for standalone files. Profiles inside
 the renderer directly, use `-dsp-dir "$dsp"` for a standalone file.
 The explicit per-module commands below remain available.
 
-The regular build warns and continues without voice filtering when the
-profile requests it. The [voice build](#voice-filtering) loads the requested
-filter automatically and needs ONNX Runtime. Use `--no-voice` on the launcher
+The [voice-enabled renderer](#voice-filtering) loads a profile's speech filter
+automatically. Native packages with the optional runtime missing, and source
+builds compiled without speech support, warn and continue without filtering. Use `--no-voice` on the launcher
 or `-no-voice` on the renderer to skip it.
 
 ### Save and restore settings
@@ -286,7 +294,13 @@ When running the renderer directly, use `-watch` with `-game-profile` and
 
 ## Voice filtering
 
-Run `make -C xhaptics voice` **instead of the regular build** to write
+For an RPM or DEB, run `xhaptics-render -check-voice`. With an AppImage, run
+`~/Applications/OpenFlydigi.AppImage xhaptics-render -check-voice`. In the
+desktop app, **xHaptics → Audio** shows the speech filtering status. Leap and
+the AppImage include ONNX Runtime. For other native packages, see the
+[distribution-specific runtime names](../guides/setup.md#optional-packages).
+
+For a source checkout, run `make -C xhaptics voice` to write
 `bin/xhaptics-render` with Silero VAD. Both builds use the same output
 path. The voice build requires a C compiler for cgo, curl and sha256sum.
 It fetches the [pinned public model](../research/xhaptics.md#voice-activity-detection),
@@ -294,7 +308,7 @@ verifies it and embeds it. A verified copy under `xhaptics/models/`
 can be reused offline. Include the [third-party notices](../../NOTICE)
 when redistributing the binary.
 
-Install the Linux CPU shared library from [ONNX Runtime](https://github.com/microsoft/onnxruntime/releases)
+For this source build, install the Linux CPU shared library from [ONNX Runtime](https://github.com/microsoft/onnxruntime/releases)
 1.22 or newer. The renderer loads `libonnxruntime.so.1` when a game profile or
 `-voice` requests filtering. If it is outside the loader search path, set `ONNXRUNTIME_LIB`
 to the absolute path of the library. Alternatively, place or link the library
@@ -330,8 +344,7 @@ reports submitted windows, missed deadlines and attenuated hops per path.
 
 ## Render a recording
 
-[Build the renderer](#build-the-renderer) and [fetch the presets](#fetch-renderer-presets)
-first. The recording examples also need FFmpeg.
+[Fetch the presets](#fetch-renderer-presets) first. The recording examples also need FFmpeg.
 
 From the repository root, render a recording with the extracted balanced grip
 preset. FFmpeg decodes the recording into interleaved stereo signed 16-bit
@@ -453,7 +466,7 @@ runs this synthesis offline with `--trigger`. For live output see [trigger playb
 
 ## Preview live Fusion
 
-Build the renderer first. The Python launcher claims the selected pad,
+The Python launcher claims the selected pad,
 checks its UUID and waveform capabilities, opens a second read-only hidraw
 descriptor and verifies the reporting status replies. It passes that
 descriptor to the worker with `-rumble-fd`. On exit it checks the UUID
@@ -496,8 +509,8 @@ used live requests on an Apex 6 Pro.
 
 ## Play live Fusion
 
-Use the build and preset paths from [Preview live Fusion](#preview-live-fusion).
-Rebuild the renderer and stop any active relay. All `fusion-play` modes need
+Use the renderer and preset paths from [Preview live Fusion](#preview-live-fusion).
+Stop any active relay before starting playback. All `fusion-play` modes need
 read access to the selected pad’s gamepad input node. The player enables
 the waveform actuators the controller reports. Both models support trigger playback. Only pads with
 linear grips receive grip waveforms. The [native motor selection checks](../research/xhaptics.md#motor-selection-on-the-base-apex-6)
@@ -676,7 +689,8 @@ The Apex 5 Games page keeps its own IDs, preferences and routes.
 
 ### Manual playback
 
-1. [Build the renderer](#build-the-renderer). In **xHaptics → Downloads**,
+1. With an RPM, DEB or AppImage, open **xHaptics → Downloads**. If running
+   from a checkout, [build the renderer](#build-the-renderer) first. In Downloads,
    choose **Download shared presets** (61 MB) and **Update game list**.
    For a selected audio game, **Check for game tuning** verifies its package
    and installs any differences from the shared mix. User edits stay separate.
@@ -737,8 +751,10 @@ can opt in with `fusion-play --diagnostics Manual`.
 catalog ID or custom name under the full pad UUID in
 `$XDG_CONFIG_HOME/flydigi/xhaptics/auto.json`. Enable game detection in
 **Setup** to run [the Apex 6 engine](game-detection.md#automatic-daemon).
-Build the renderer before installing or reinstalling the host helper so the
-service receives the same binary. Reinstall after changing the build.
+A native package supplies the helper and renderer together. With an AppImage,
+choose **Setup → Host helper → Install** on first use and **Reinstall** after
+replacing the image. From a checkout, build the renderer before installing the
+helper and reinstall the helper after rebuilding. [Host helper setup](../guides/setup.md#host-helper)
 Installed-game discovery is deferred.
 
 The Horizon playback choice is stored per controller UUID and game in
@@ -776,10 +792,10 @@ Use an Apex 6 Pro and Onimusha for comparison with the manual test. Run on
 the host. Record the initial game detection and per-game Auto settings so
 they can be restored afterwards.
 
-1. Stop manual playback. Verify the [renderer build](#build-the-renderer) and
-   [reinstall the host helper](../guides/setup.md#host-helper) from the current
-   checkout. For a voice build, check the installed copy with
-   `~/.local/lib/openflydigi/current/bin/xhaptics-render -check-voice`.
+1. Stop manual playback. Check the [host helper for the installation under test](../guides/setup.md#host-helper).
+   For a native package, run `xhaptics-render -check-voice` to check speech filtering.
+   For an AppImage or a voice-enabled checkout, check the helper's installed copy
+   with `~/.local/lib/openflydigi/current/bin/xhaptics-render -check-voice`.
 2. Enable **Auto on this controller** for Onimusha and **Setup → Game detection**.
    Leave the login preference unchanged. Play unrelated audio before starting
    the game and check that the controller remains available.

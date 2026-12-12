@@ -11,7 +11,7 @@
 | Inspect, back up or restore an Apex 5 | [Controller workflows](guides/controllers.md#back-up-and-edit-an-apex-5-profile) |
 | Back up a Vader 5 Pro including its macros | [Receiver and backup limits](guides/controllers.md#vader-5-pro) |
 | Edit an Apex 6 or Pro profile | [Desktop editors and profile library](guides/apex6.md) · [CLI recovery](reference/apex6-cli.md#back-up-and-restore) |
-| Play Apex 6 xHaptics from game audio, rumble or Forza Horizon telemetry | [Build the renderer](guides/setup.md#apex-6-xhaptics) · [Play manually or enable Auto](guides/gaming.md#apex-6-xhaptics) |
+| Play Apex 6 xHaptics from game audio, rumble or Forza Horizon telemetry | [Set up xHaptics](guides/setup.md#apex-6-xhaptics) · [Play manually or enable Auto](guides/gaming.md#apex-6-xhaptics) |
 | Set up adaptive triggers or a virtual DualSense | [Gaming](guides/gaming.md) · [Duplicate controllers](guides/gaming.md#masking-the-physical-pad-for-games) · [Missing feedback](development/dualsense.md#reconnection-behavior-and-status-counters) |
 | Upload a screen image or recover an interrupted upload | [Apex 5](guides/screen.md) · [Apex 6 and Pro](guides/apex6.md#apex-6-screen-uploads) |
 | Configure the CD2 dock | [Lighting and settings](guides/controllers.md#cd2-charging-dock) |

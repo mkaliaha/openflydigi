@@ -1,6 +1,8 @@
 # Apex 6 and Apex 6 Pro command reference
 
-Run these commands from the checkout root. Replace `uid:YOUR_UUID` with the
+These examples use checkout paths. With an RPM or DEB, run `flydigi-apex6`
+by name. With an AppImage, use `~/Applications/OpenFlydigi.AppImage flydigi-apex6`.
+For a source install, run the commands from the checkout root. Replace `uid:YOUR_UUID` with the
 selector from `tools/flydigi-devices list`. Use [the desktop app](../guides/apex6.md)
 for the same profile controls. For screen images or game haptics, see
 [USB screen uploads](../guides/apex6.md#apex-6-screen-uploads) or
@@ -422,8 +424,12 @@ preserves stereo, filters before resampling to 1 kHz, and sends eight samples
 per packet. The queue holds at most 40 ms; scheduler stalls discard stale
 samples and underruns emit neutral samples. The filter adds 8 ms of delay.
 
-For live game rumble and audio, [build the renderer and fetch presets](../development/xhaptics.md#build-the-renderer).
-Find the game's PipeWire serial with `bin/xhaptics-render -list`, then run
+For live game rumble and audio, choose **xHaptics → Downloads → Download shared
+presets**. The RPM, DEB and AppImage include the renderer. For a source checkout,
+[build it first](../guides/setup.md#build-the-renderer-from-a-checkout).
+Find the game's PipeWire serial with `xhaptics-render -list` (native package),
+`~/Applications/OpenFlydigi.AppImage xhaptics-render -list` (AppImage), or
+`bin/xhaptics-render -list` (checkout). Set `serial` to that number, then run
 
 ~~~bash
 tools/flydigi-apex6 --device uid:YOUR_UUID --experimental fusion-play \
