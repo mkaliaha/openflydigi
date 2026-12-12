@@ -1,0 +1,458 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+
+"""Exercise GPA6 configuration against a local Vader 5 Pro firmware image.
+
+Offline only. Requires Unicorn. Optionally compare the pinned web codec with
+Node.js. See docs/research/vader5.md for inputs and emulation boundaries.
+"""
+import argparse
+from collections import Counter
+import contextlib
+import hashlib
+import json
+from pathlib import Path
+import struct
+import subprocess
+import sys
+
+from unicorn import Uc, UC_ARCH_ARM, UC_HOOK_CODE, UC_MODE_MCLASS, UC_MODE_THUMB
+from unicorn import arm_const as arm
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from flydigi import gpa6, gpa6_actions, gpa6_config, gpa6_haptics, gpa6_profile, vader5
+
+DIGEST = "16f5c6e953fa14758bc337e9f61c5ecad75dd7a01918b7a72a66763d82a542db"
+FLASH, SRAM = 0x08000000, 0x20000000
+TX, RX, INPUT = SRAM + 0x10000, SRAM + 0x10100, SRAM + 0x11000
+
+
+class Machine:
+    def __init__(self, path, digest, offset, length):
+        image = path.read_bytes()
+        if hashlib.sha256(image).hexdigest() != digest:
+            raise SystemExit(f"Unexpected image at {path}, expected SHA-256 {digest}")
+        self.data = image[offset:offset + length]
+        self.cpu = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
+        self.cpu.mem_map(FLASH, 0x40000)
+        self.cpu.mem_write(FLASH + 0x5000, image)
+        self.cpu.mem_map(SRAM, 0x20000)
+
+    def reset(self):
+        self.cpu.mem_write(SRAM, bytes(0x20000))
+        self.cpu.mem_write(SRAM, self.data)
+        self.cpu.reg_write(arm.UC_ARM_REG_C1_C0_2, 0xf00000)
+
+    def call(self, pc, a=0, b=0, c=0, d=0):
+        cpu = self.cpu
+        cpu.reg_write(arm.UC_ARM_REG_SP, SRAM + 0x1f000)
+        cpu.reg_write(arm.UC_ARM_REG_LR, FLASH + 0x401)
+        for i, value in enumerate((a, b, c, d)):
+            cpu.reg_write(arm.UC_ARM_REG_R0 + i, value)
+        cpu.emu_start(FLASH + pc + 1, FLASH + 0x400, count=500000)
+        if cpu.reg_read(arm.UC_ARM_REG_PC) != FLASH + 0x400:
+            raise RuntimeError(f"firmware routine {pc:#x} did not return")
+        return cpu.reg_read(arm.UC_ARM_REG_R0)
+
+
+class ApexLoader(Machine):
+    """9.0.8.6 loader-only comparison. Both inputs use the same XMUL body."""
+
+    def __init__(self, path):
+        super().__init__(path, "df4bd2c0f9968f6368ee043b67dd974449d1b76a2be04ec108bb9b73e07d050c",
+                         0x2f1c8, 0x4738)
+
+    def load(self, blob):
+        self.reset()
+        body = gpa6_config.unwrap_blob(bytes(blob), b"XMUL")
+        assert self.call(0x24720) == 0
+        self.cpu.mem_write(TX, body)
+        return self.call(0x248d0, TX, len(body))
+
+    def step(self, buttons):
+        self.cpu.mem_write(INPUT, struct.pack("<IB", buttons, 1).ljust(84, b"\0"))
+        assert self.call(0x24904, INPUT, 1) == 0
+        return int.from_bytes(self.cpu.mem_read(INPUT + 0x26, 2), "little")
+
+
+class Firmware(Machine):
+    """A synthetic report interface to the actual Thumb command dispatcher."""
+
+    dialect = "gpa6"
+    path = "mock:vader5-7228"
+    report_layout = gpa6.ReportLayout(0, 32)
+
+    def __init__(self, path):
+        super().__init__(path, DIGEST, 0x311e0, 0x43a8)
+        self.store = {}
+        self.loads = []
+        # Diagnostics, board services, serial number and key/value storage.
+        for pc in (0x2ee14, 0x2eee4, 0x20b40, 0x12434, 0x124c4, 0x122bc,
+                   0x212bc, 0x20b74, 0x124a8, 0x159bc, 0x15a5c):
+            self.cpu.hook_add(UC_HOOK_CODE, self.service, begin=FLASH + pc, end=FLASH + pc)
+        # Observe the real return code after the queued mapping load. The
+        # "ready" bit alone can be left set by the previous successful load.
+        self.cpu.hook_add(UC_HOOK_CODE, self.loaded, begin=FLASH + 0x1866e, end=FLASH + 0x1866e)
+
+    def loaded(self, cpu, pc, size, user):
+        self.loads.append(cpu.reg_read(arm.UC_ARM_REG_R0))
+
+    def service(self, cpu, pc, size, user):
+        arg = cpu.reg_read(arm.UC_ARM_REG_R0)
+        result = 0
+        if pc == FLASH + 0x124a8:
+            cpu.mem_write(arg, bytes(range(1, 13)))
+        elif pc in (FLASH + 0x159bc, FLASH + 0x15a5c):
+            key = bytes(cpu.mem_read(arg, 40)).split(b"\0")[0]
+            buf = cpu.reg_read(arm.UC_ARM_REG_R1)
+            length = cpu.reg_read(arm.UC_ARM_REG_R2)
+            if pc == FLASH + 0x159bc:
+                value = self.store.get(key, b"")
+                out_size = cpu.reg_read(arm.UC_ARM_REG_R3)
+                if out_size:
+                    cpu.mem_write(out_size, struct.pack("<I", len(value)))
+                result = min(len(value), length)
+                if result and buf:
+                    cpu.mem_write(buf, value[:result])
+            else:
+                self.store[key] = bytes(cpu.mem_read(buf, length))
+        cpu.reg_write(arm.UC_ARM_REG_R0, result)
+        cpu.reg_write(arm.UC_ARM_REG_PC, cpu.reg_read(arm.UC_ARM_REG_LR))
+
+    def boot(self, *, reload=False):
+        if not reload:
+            self.store.clear()
+        self.reset()
+        self.loads.clear()
+        # Registration, mapping, shortcuts, identity, configuration, event pump.
+        for pc in (0x1dd64, 0x18614, 0x18d5c, 0x21b48, 0x21854, 0x22108):
+            self.call(pc)
+        assert self.activate() == [0]
+        return gpa6.Protocol(self)
+
+    def activate(self):
+        self.call(0x18748)
+        loads, self.loads = self.loads, []
+        return loads
+
+    def claim(self, timeout=None):
+        return contextlib.nullcontext()
+
+    def send(self, buf, wait=0, until=None):
+        assert len(buf) == 33 and buf[0] == 0
+        self.cpu.mem_write(TX, bytes(buf[1:]))
+        self.cpu.mem_write(RX, bytes(32))
+        size = self.call(0x1de70, TX, RX)
+        assert size in (0, 32)
+        return [bytes(self.cpu.mem_read(RX, size))] if size else []
+
+    def step(self, buttons):
+        self.cpu.mem_write(INPUT, struct.pack("<IB", buttons, 1).ljust(70, b"\0"))
+        assert self.call(0x187f0, INPUT, 1) == 0
+        return int.from_bytes(self.cpu.mem_read(INPUT + 0x24, 2), "little")
+
+
+def fixture(name):
+    return json.loads((ROOT / "tests/fixtures" / f"apex6-{name}.json").read_text())
+
+
+def mappings():
+    for suite in ("activators", "macros", "gyro", "zones", "haptics"):
+        for case in fixture(suite)["cases"]:
+            yield suite, bytes.fromhex(case["after"]["hex"] if suite == "haptics" else case["after_hex"])
+    for suite in ("mapping", "mappingEdits", "responseCurves"):
+        for case in fixture("config")[suite]:
+            yield suite, bytes.fromhex(case.get("after", case)["hex"])
+    for name, value in fixture("mapping-110").items():
+        if name != "source":
+            yield "mapping-110", bytes.fromhex(value)
+
+
+def apply_mapping(p, blob):
+    p.write_ram(5, blob, expected=p.ram_info(5))
+    return p.ctrl.activate()
+
+
+def replay(fw, suite, raw):
+    p = fw.boot()
+    original = p.read_ram(5)
+    wanted = gpa6_config.wrap_blob(raw)
+    try:
+        loads = apply_mapping(p, wanted)
+    except gpa6.ProtocolError as exc:
+        after = p.read_ram(5)
+        if str(exc).startswith("A4 status, RAM or slot mismatch: 020405"):
+            assert suite == "activators" and after == original and fw.activate() == []
+            assert gpa6_profile.MappingConfig(wanted).layer_ids() == [0, 1, 3]
+            return "commit refused"
+        if str(exc) != "RAM fingerprint changed before read":
+            raise
+        assert suite == "gyro" and fw.activate() == [0] and len(after) == len(wanted) - 6
+        assert "tilt_stick" in gpa6_profile.MappingConfig(after).mapping_features()
+        return "normalized"
+    assert loads in ([0], [5]), loads
+    return "exact" if loads == [0] else "read back but failed to load"
+
+
+def inventory(fw, factory, web, apex):
+    cases = list(mappings())
+    results = Counter((suite, replay(fw, suite, raw)) for suite, raw in cases)
+    print("Original XMUL", dict(results))
+    assert sum(results.values()) == 483
+    assert {k: v for k, v in results.items() if k[1] != "exact"} == {
+        ("activators", "commit refused"): 2, ("gyro", "normalized"): 8}
+    if not web:
+        return
+    inputs = [raw.hex() for _, raw in cases] + [factory[4:].hex()]
+    result = json.loads(subprocess.check_output(
+        ["node", ROOT / "tools/vader5-web.cjs", web], input=json.dumps(inputs), text=True))
+    assert bytes.fromhex(result["factory"]) == factory
+    converted = [bytes.fromhex(value) for value in result["mappings"]]
+    assert gpa6_config.wrap_blob(converted.pop()) == gpa6_profile.upgrade_to_110(factory)
+    results, diagnostics, python = Counter(), Counter(), Counter()
+    assert len(cases) == len(converted)
+    for (suite, original), raw in zip(cases, converted):
+        status = replay(fw, suite, raw)
+        results[suite, status] += 1
+        try:
+            decoded = vader5.inspect_mapping(gpa6_config.wrap_blob(raw))
+        except gpa6.ProtocolError:
+            flag = "decode error"
+        else:
+            flag = "warning" if decoded.get("activation_warnings") else "clear"
+        assert (flag == "clear") == (status == "exact"), (suite, status, flag)
+        diagnostics[flag] += 1
+        # Compare our offline conversion. Keep the Apex live-write gate intact.
+        try:
+            upgraded = original if original[4] == 10 else gpa6_profile.upgrade_to_110(original)[4:]
+        except gpa6.ProtocolError:
+            assert suite == "zones" and status != "exact"
+            python["refused zones"] += 1
+        else:
+            if upgraded == raw:
+                python["identical"] += 1
+            else:
+                assert suite == "activators" and status != "exact"
+                assert replay(fw, suite, upgraded) == "exact"
+                python["filled Shift gaps"] += 1
+    assert python == {"identical": 473, "refused zones": 8, "filled Shift gaps": 2}
+    print("Offline Python conversion", dict(python))
+    print("Vader snapshot diagnostics", dict(diagnostics))
+    if apex:
+        rejected = Counter(suite for (suite, _), raw in zip(cases, converted) if apex.load(raw))
+        assert rejected == {"activators": 4, "zones": 8}, rejected
+        print("Apex 6 Pro rejected", dict(rejected))
+    print("Web XMUL 1.10", dict(results))
+    assert {k: v for k, v in results.items() if k[1] != "exact"} == {
+        ("activators", "read back but failed to load"): 6,
+        ("zones", "read back but failed to load"): 8}
+
+
+def settings(fw):
+    counts = Counter()
+    for case in fixture("config")["lighting"]:
+        p = fw.boot()
+        p.write_ram(4, bytes.fromhex(case["wrapped_hex"]), expected=p.ram_info(4))
+        counts["lighting"] += 1
+    for field, offset, values in gpa6_config.GLOBAL_FIELDS.values():
+        for value in values:
+            p = fw.boot()
+            expected = bytearray(p.read_ram(1))
+            data = int(value).to_bytes(2 if field == 33 else 1, "little")
+            expected[offset + 2:offset + 2 + len(data)] = data
+            p.set_global(field, data)
+            assert p.read_ram(1) == expected
+            counts["global"] += 1
+    modes = [(0, b""), (2, bytes.fromhex("00 40 06"))]
+    modes.extend((1, bytes.fromhex(case["params_hex"])) for case in fixture("haptics")["scenes"])
+    for index, side in enumerate(("left", "right")):
+        for mode, params in modes:
+            p = fw.boot()
+            expected = gpa6_haptics.MotorConfig(p.read_ram(6))
+            expected.set_trigger(side, mode, params)
+            p.configure_trigger(index, mode, params)
+            assert p.read_ram(6) == expected.blob
+            counts["motor"] += 1
+    print("Verified RAM edits", dict(counts))
+    assert counts == {"lighting": 12, "global": 275, "motor": 124}
+
+
+def bind(cfg, source, mode, target="x"):
+    if mode == "direct":
+        action = {"type": "btn_gamepad", "id": target}
+    else:
+        steps = [{"key": target, "delay": 0, "event": 1}]
+        if mode != "press_hold":
+            steps.append({"key": target, "delay": 17, "event": 0})
+        playback = "press_loop_immediate" if mode == "toggle" else mode
+        cfg.set_macro(1, steps, macro_type=playback, interval=12)
+        action = {"type": "macro", "macro_id": 1}
+    cfg.set_activators(source, [{"type": "toggle" if mode == "toggle" else "simple", "target": action}])
+
+
+def check_output(fw, bit, mode):
+    spans = {
+        "direct": [(10, 75)],
+        "press_once": [(10, 27)],
+        "press_loop_immediate": [(10, 27), (39, 56), (68, 75)],
+        "press_loop_wait": [(10, 27), (39, 56), (68, 85)],
+        "press_hold": [(10, 75)],
+        "toggle": [(10, 27), (39, 56), (68, 75)],
+    }
+    for tick in range(100):
+        held = 10 <= tick < 75
+        if mode == "toggle":
+            held = 10 <= tick < 20 or 75 <= tick < 85
+        expected = 4 if any(start <= tick < end for start, end in spans[mode]) else 0
+        assert fw.step((1 << bit) if held else 0) == expected, (bit, mode, tick)
+
+
+def playback(fw, base):
+    for bit, source in enumerate(("c", "z", "m1", "m2", "m3", "m4", "m5", "m6"), 16):
+        for mode in ("direct", "press_once", "press_loop_immediate", "press_loop_wait", "press_hold", "toggle"):
+            p = fw.boot()
+            assert fw.call(0x19040, bit) == gpa6_actions.BUTTONS[source]
+            cfg = gpa6_profile.MappingConfig(base)
+            bind(cfg, source, mode)
+            assert apply_mapping(p, cfg.blob) == [0]
+            check_output(fw, bit, mode)
+    print("C, Z, M1–M6: direct, four playback modes and toggle passed")
+
+    # The pending RAM can describe a new profile while the old one still runs.
+    p = fw.boot()
+    cfg = gpa6_profile.MappingConfig(base)
+    bind(cfg, "m3", "direct", "x")
+    assert apply_mapping(p, cfg.blob) == [0]
+    bind(cfg, "m3", "direct", "y")
+    bind(cfg, "m1", "direct", "none")
+    assert apply_mapping(p, cfg.blob) == [5]
+    assert p.read_ram(5) == cfg.blob and fw.step(1 << 20) == 4
+    cfg.set_activators("m1", None)
+    assert apply_mapping(p, cfg.blob) == [0]
+    assert fw.step(0) == 0 and fw.step(1 << 20) == 8
+    print("M1 disable prevented M3 edit from activating. Removing the override let M3 change.")
+
+
+def shortcuts(fw):
+    turbo, m1, a, y = 1 << 25, 1 << 18, 1 << 4, 1 << 8
+
+    def record(sequence):
+        p = fw.boot()
+        p.set_global(23, b"\1")
+        for keys, duration in [(0, 1), *sequence, (0, 25)]:
+            fw.cpu.mem_write(INPUT + 0x4c, struct.pack("<IB13xB", keys, 1, 1))
+            for t in range(0, duration, 10):
+                fw.call(0x18da8, min(10, duration - t), INPUT)
+        fw.call(0x22108)
+        fw.activate()
+        return gpa6_profile.describe(p.read_ram(5))["layers"][0]
+
+    for bit, source in enumerate(("c", "z", "m1", "m2", "m3", "m4", "m5", "m6"), 16):
+        layer = record([(turbo | (1 << bit) | a, 1600)])
+        assert layer["overrides"].get(source) == "a", (source, layer)
+    layer = record([(m1 | turbo, 1700), (0, 400), (a, 120), (0, 570),
+                    (y, 155), (0, 500), (turbo, 100), (0, 2000), (m1, 100)])
+    assert layer["overrides"].get("m1") == "m1" and not layer["macros"]
+    print("Local remaps passed. The legacy recording gesture produced no XMUL macro.")
+
+
+def snapshot(p):
+    data = vader5.snapshot(p.ctrl, expected_uid=p.uid())
+    assert data["active_slot"] == p.slot()
+    return {entry["ram_id"]: bytes.fromhex(entry["data_hex"]) for entry in data["blocks"].values()}
+
+
+def persistence(fw, base):
+    p = fw.boot()
+    original = snapshot(p)
+    cfg = gpa6_profile.MappingConfig(base)
+    bind(cfg, "c", "press_once")
+    assert apply_mapping(p, cfg.blob) == [0]
+    p.set_global(32, b"\x08")
+    p.configure_trigger(1, 2, bytes.fromhex("00 40 06"))
+    lights = gpa6_config.encode_lighting({"base": {"mode": 0, "config": None}, "vibration": False})
+    p.write_ram(4, lights, expected=p.ram_info(4))
+    changed = snapshot(p)
+    assert all(changed[k] != original[k] for k in original)
+    p.save_slot(0)
+    assert not fw.store
+    fw.call(0x22e34)  # consume the pending A7
+    assert fw.store == {b"sys.gcfg": changed[1][2:], b"dev_aud_0": changed[6][:32],
+                        b"dev_lit_0": lights, b"dev_map_0": bytes(cfg.blob)}
+    p = fw.boot(reload=True)
+    assert snapshot(p) == changed
+    check_output(fw, 16, "press_once")
+
+    def select(slot):
+        previous = p.slot()
+        assert p.ask(0xa2, 11, bytes([slot]))[0] == slot and p.slot() == previous
+        fw.call(0x22108)
+        assert fw.activate() == [0] and p.slot() == slot
+
+    for slot in (1, 2, 3):
+        select(slot)
+        blocks = snapshot(p)
+        assert blocks[1][1] == slot and blocks[1][2:] == changed[1][2:]
+        assert all(blocks[k] == original[k] for k in (4, 5, 6))
+    select(0)
+    assert snapshot(p) == changed
+    p.set_global(32, original[1][5:6])
+    motor = gpa6_haptics.MotorConfig(original[6]).trigger("right")
+    p.configure_trigger(1, motor["mode"], motor["params"])
+    p.write_ram(4, original[4], expected=p.ram_info(4))
+    assert apply_mapping(p, original[5]) == [0]
+    p.save_slot(0)
+    fw.call(0x22e34)
+    p = fw.boot(reload=True)
+    assert snapshot(p) == original
+    assert not any(key.startswith(b"dev_") and not key.endswith(b"_0") for key in fw.store)
+
+    # A2 is not a read-only backup mechanism. Even with no A7, changing
+    # profiles flushes an outstanding edit to the previous slot.
+    assert apply_mapping(p, cfg.blob) == [0]
+    assert fw.store[b"dev_map_0"] == original[5]
+    select(1)
+    assert fw.store[b"dev_map_0"] == cfg.blob
+    print("Apply, queued Save, reload, playback, slot isolation and byte-exact restore passed")
+    print("A2 also persisted the previous slot's pending mapping without A7")
+
+
+def output_ids(fw, base, apex):
+    for target in (*range(22), 255):
+        cfg = gpa6_profile.MappingConfig(base)
+        bind(cfg, "m1", "direct", target)
+        assert apply_mapping(fw.boot(), cfg.blob) == ([0] if target < 14 else [5])
+        if apex:
+            assert apex.load(cfg.blob) == (0 if target < 14 or target == 255 else 5)
+            if target < 14 or target == 255:
+                assert apex.step(1 << 18) == (1 << target if target < 14 else 0)
+    print("Vader onboard targets: 0–13 accepted, 14–21 and 255 refused")
+    if apex:
+        print("Apex 6 Pro loader control: 0–13 and 255 accepted, 14–21 refused")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("image", type=Path, help="Vader 5 Pro 7.2.2.8 main firmware")
+    parser.add_argument("--web", type=Path, help="directory with the pinned Space Station 5.0.3.10 modules")
+    parser.add_argument("--apex-pro", type=Path, help="optional Apex 6 Pro 9.0.8.6 loader comparison")
+    args = parser.parse_args()
+    if not __debug__:
+        parser.error("replay requires Python assertions")
+    fw = Firmware(args.image)
+    apex = ApexLoader(args.apex_pro) if args.apex_pro else None
+    factory = snapshot(fw.boot())[5]
+    assert gpa6_config.mapping_header(factory)["version"] == "1.8"
+    base = gpa6_profile.upgrade_to_110(factory)
+    inventory(fw, factory, args.web, apex)
+    settings(fw)
+    output_ids(fw, base, apex)
+    playback(fw, base)
+    shortcuts(fw)
+    persistence(fw, base)
+
+
+if __name__ == "__main__":
+    main()

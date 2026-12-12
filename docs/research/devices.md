@@ -75,7 +75,8 @@ The SDK groups Apex 5, Vader 5 and Apex 6 under NewXInput. Linux selects a
 separate GPA6 transport for the Apex 6 family, including SKU 152 (Apex 6 Pro
 Phantom Blade Zero), which is absent from the table above. Vader 5 Pro
 [firmware 7.2.2.8](../protocol/profiles.md#vader-5-pro-firmware-boundary)
-also speaks GPA6. Only identification is implemented for that firmware.
+also speaks GPA6. DeviceType 130 supports [read-only active RAM diagnostics](vader5.md)
+on that firmware. The other Vader SKUs remain gated.
 
 ## New-protocol model capabilities
 

@@ -34,6 +34,7 @@
 ## Research
 
 - [Apex 6 firmware and physical measurements](research/apex6.md)
+- [Vader 5 Pro GPA6 firmware replay and web Space Station comparison](research/vader5.md)
 - [Device identification, capabilities and CD2 measurements](research/devices.md)
 - [Steam, SDL and controller handover](research/steam.md)
 - [xHaptics reference builds and signal processing](research/xhaptics.md)

@@ -9,7 +9,10 @@
 // two pads that both call themselves Apex 5 are told apart here by their uid,
 // their node and whatever they have been nicknamed.
 
+pragma ComponentBehavior: Bound
+
 import QtQuick
+import QtQuick.Dialogs as Dialogs
 import QtQuick.Layouts
 import QtQuick.Controls as Controls
 import org.kde.kirigami as Kirigami
@@ -21,6 +24,16 @@ Kirigami.ScrollablePage {
     title: "Devices"
 
     ProfileLibraryDialog { id: library }
+
+    Dialogs.FileDialog {
+        id: snapshotFile
+        property string uid
+        title: "Save Vader 5 Pro diagnostics to a new file"
+        fileMode: Dialogs.FileDialog.SaveFile
+        nameFilters: ["JSON files (*.json)"]
+        defaultSuffix: "json"
+        onAccepted: App.devices.exportSnapshot(uid, selectedFile)
+    }
 
     actions: [
         Kirigami.Action {
@@ -38,6 +51,7 @@ Kirigami.ScrollablePage {
     ]
 
     ColumnLayout {
+        objectName: "deviceCards"
         spacing: Kirigami.Units.largeSpacing
 
         Kirigami.InlineMessage {
@@ -48,6 +62,14 @@ Kirigami.ScrollablePage {
             text: "Some of these are not real. FLYDIGI_MOCK_BUS is set, so the "
                 + "devices marked “mock” are served from inside this process — "
                 + "see flydigi/mock/."
+        }
+
+        Controls.Label {
+            Layout.fillWidth: true
+            text: App.devices.snapshotMessage
+            textFormat: Text.PlainText
+            visible: text !== ""
+            wrapMode: Text.Wrap
         }
 
         Kirigami.PlaceholderMessage {
@@ -75,6 +97,7 @@ Kirigami.ScrollablePage {
                 required property string iconName
                 required property bool mock
                 required property bool supported
+                required property bool snapshotOnly
                 required property int battery
                 required property int batterySteps
                 required property bool charging
@@ -159,10 +182,29 @@ Kirigami.ScrollablePage {
                             wrapMode: Text.WordWrap
                             font: Kirigami.Theme.smallFont
                             color: Kirigami.Theme.negativeTextColor
-                            visible: card.error !== "" || !card.supported
+                            visible: card.error !== "" || (!card.supported && !card.snapshotOnly)
                             text: card.error !== ""
                                 ? card.error
                                 : "This app does not drive it — writes are refused."
+                        }
+
+                        Controls.Label {
+                            Layout.fillWidth: true
+                            visible: card.snapshotOnly
+                            wrapMode: Text.Wrap
+                            text: "Read-only. Diagnostics include the controller ID, settings "
+                                + "and active profile with macros. Restore is unavailable."
+                        }
+
+                        Controls.Button {
+                            objectName: "exportVaderSnapshot"
+                            visible: card.snapshotOnly
+                            enabled: card.uid !== "" && !App.devices.snapshotBusy
+                            text: "Save diagnostics…"
+                            onClicked: {
+                                snapshotFile.uid = card.uid
+                                snapshotFile.open()
+                            }
                         }
                     }
 
@@ -194,7 +236,7 @@ Kirigami.ScrollablePage {
             // Said here because it is the one consequence of choosing a pad
             // that happens somewhere else entirely, and a person who has just
             // picked one should not have to find that out from a log.
-            text: "Choosing an Apex 5 or Vader 5 Pro also sets the daemon’s "
+            text: "Choosing an Apex 5 or a Vader 5 Pro on 7.1 firmware also sets the daemon’s "
                 + "preferred pad for single-controller game routes. Choosing "
                 + "an Apex 6 changes only the pad shown in this window. Game "
                 + "vibration presets go to every compatible attached pad."

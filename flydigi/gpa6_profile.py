@@ -199,6 +199,17 @@ def mapping_for_write(blob, protocol_version):
     if not supports_mapping_features(protocol_version) or header["version"] == "1.10":
         _layout(blob)
         return bytes(blob)
+    return upgrade_to_110(blob)
+
+
+def upgrade_to_110(blob):
+    """Convert an older XMUL layout offline. Device writes must use mapping_for_write.
+
+    The Vader 5 factory profile can be 1.8 on protocol 110. Keep the Apex
+    version checks separate from the byte conversion used for firmware replay.
+    """
+    if mapping_header(blob)["version"] == "1.10":
+        raise gpa6.ProtocolError("expected an older XMUL mapping for conversion")
     config = MappingConfig(blob)
     # Flydigi refuses migration when trigger-zone thresholds would be
     # reinterpreted through a non-identity response curve.
@@ -223,7 +234,7 @@ def mapping_for_write(blob, protocol_version):
     if not extensions:
         result.extend(b"\xff\0")
     if any(kind in (33, 34, 35) for kind, _, _ in extensions):
-        raise gpa6.ProtocolError("XMUL 1.9 contains extensions newly assigned in 1.10")
+        raise gpa6.ProtocolError("older XMUL contains extensions newly assigned in 1.10")
     if not any(kind == 32 for kind, _, _ in extensions):
         result[-2:-2] = b"\x20\x02\x00\x00"  # empty profile title and macro-name list
     _layout(result)

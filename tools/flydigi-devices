@@ -10,6 +10,7 @@
     tools/flydigi-devices show                       # the first device, in full
     tools/flydigi-devices show --device Couch        # a particular one
     tools/flydigi-devices name "Sofa" --device Couch # rename it
+    tools/flydigi-devices vader5-snapshot FILE --device SELECTOR
 
 Use `show` for the node, UID, reported address and nickname. Commands that
 use the registry accept these selectors, including an unambiguous UID prefix.
@@ -76,7 +77,9 @@ def show(args):
                   else "{}/{}".format(entry["battery"], entry.get("battery_steps", motion.MAX_LEVEL)))
         print(f"  battery     {charge}   over {entry['connect_type']}")
     print(f"  selector    {registry.key(entry)}")
-    if entry.get("experimental"):
+    if entry.get("snapshot_only"):
+        print("  -- Vader 5 Pro GPA6: use vader5-snapshot for active RAM diagnostics only")
+    elif entry.get("experimental"):
         grips = entry.get("features", {}).get("haptic_grip", False)
         print("  -- experimental Apex 6: " + ("opt-in grip waveforms available"
                                               if grips else "no linear grips reported"))
@@ -85,6 +88,24 @@ def show(args):
         print("  -- this project does not drive it; writes are refused")
     if entry["error"]:
         print(f"  -- {entry['error']}")
+    return 0
+
+
+def vader5_snapshot(args):
+    from flydigi import gpa6_config, vader5
+    if not args.device.strip():
+        raise ValueError("Select the Vader 5 Pro with --device")
+    entry = registry.find(args.device, registry.KIND_PAD)
+    if not entry.get("snapshot_only"):
+        raise identity.WrongDevice(entry["error"] or "Select a Vader 5 Pro on GPA6 firmware 7.2.2.8")
+    with registry.open_pad(entry["path"]) as ctrl:
+        data = vader5.snapshot(ctrl, expected_uid=entry["uid"])
+    try:
+        gpa6_config.write_snapshot(args.file, data)
+    except FileExistsError:
+        raise ValueError(f"{args.file} already exists. Choose a new file.") from None
+    print(f"Captured active RAM for slot {data['active_slot'] + 1} in {args.file}. "
+          "Diagnostic snapshot only. Restore is unavailable.")
     return 0
 
 
@@ -135,6 +156,11 @@ def main():
     sub.add_parser("show", parents=[common],
                    help="everything one device will say")
 
+    snapshot = sub.add_parser("vader5-snapshot",
+                              help="capture active RAM on Vader 5 Pro GPA6 7.2.2.8 without changing profiles")
+    snapshot.add_argument("file", metavar="FILE", help="new diagnostic JSON file")
+    snapshot.add_argument("--device", metavar="SELECTOR", required=True, help=registry.DEVICE_HELP)
+
     rename = sub.add_parser("name", parents=[common],
                             help="give a device a nickname")
     rename.add_argument("nickname")
@@ -154,10 +180,12 @@ def main():
             return listing(args)
         if args.cmd == "show":
             return show(args)
+        if args.cmd == "vader5-snapshot":
+            return vader5_snapshot(args)
         return name(args)
     except (device.DeviceNotFound, device.DeviceBusy, identity.WrongDevice,
             identity.NicknameRefused, charger.ProtocolError,
-            charger.WrongDock, ValueError) as exc:
+            charger.WrongDock, ValueError, OSError) as exc:
         print(exc, file=sys.stderr)
         return 1
     except KeyboardInterrupt:

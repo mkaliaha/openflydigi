@@ -85,6 +85,78 @@ class MockBusTests(unittest.TestCase):
               and self.app.settings.apex6 == (getattr(pad, "dialect", None) == "gpa6"))
 
 
+class VaderSnapshotTests(MockBusTests):
+    def setUp(self):
+        super().setUp()
+        self.bus.write_text(json.dumps({"hide_real": True, "devices": [
+            {"code": "k6"}, {"code": "f5", "dialect": "gpa6"}, {"code": "f5"}]}))
+        self.apex = mock.instance("mock:pad0")
+        self.vader = mock.instance("mock:pad1")
+        self.vader.change_profile(2)
+        self.output = self.bus.with_name("diagnostics.json")
+        self.url = QUrl.fromLocalFile(str(self.output))
+        self.launch()
+        self.picker = self.app.devices
+
+    def test_diagnostics_leave_open_apex_editor_and_selection_alone(self):
+        until(lambda: self.app.lighting.loaded)
+        self.app.lighting.effect = 2
+        self.assertTrue(self.app.lighting.dirty)
+        self.picker.exportSnapshot(self.vader.uid, self.url)
+        self.picker.snapshotFinished(self.apex.uid, "late reply")
+        self.assertTrue(self.picker.snapshotBusy)
+        until(lambda: not self.picker.snapshotBusy)
+        self.assertIn(self.vader.uid, self.picker.snapshotMessage)
+        data = json.loads(self.output.read_text())
+        self.assertEqual(data["schema"], "openflydigi.vader5.snapshot.v1")
+        self.assertEqual((data["uid"], data["active_slot"]), (self.vader.uid, 2))
+        self.assertEqual(self.picker.pad, "uid:" + self.apex.uid)
+        self.assertIs(self.app.thread.worker._ctrl, self.apex)
+        self.assertTrue(self.app.lighting.dirty)
+        self.assertTrue(self.app.padReady)
+
+    def test_dialog_requires_a_unique_snapshot_capable_uuid(self):
+        original = self.picker.entry(1)
+        requests = []
+        self.picker.snapshotRequested.connect(lambda *args: requests.append(args))
+        self.picker.exportSnapshot(self.apex.uid, self.url)
+        self.picker.exportSnapshot(self.vader.uid[:26], self.url)
+        self.picker.devicesReceived([original, dict(original, path="mock:duplicate")])
+        self.picker.exportSnapshot(self.vader.uid, self.url)
+        self.assertFalse(self.picker.snapshotBusy)
+        self.assertEqual(requests, [])
+
+    def test_no_editor_or_relay_after_selecting_or_reconnecting(self):
+        legacy = mock.instance("mock:pad2")
+        self.select(2, legacy)
+        self.picker.select(1)
+        until(lambda: self.app.thread.worker._ctrl is None and not self.app.profile.loaded)
+        self.assertTrue(self.picker.currentSnapshotOnly)
+        self.assertEqual(self.picker.capabilities, {})
+        self.assertEqual(self.picker.relay_target(), ("", "", False))
+        self.assertEqual(prefs.Prefs().primary_pad(), "uid:" + legacy.uid)
+        self.assertFalse(self.app.padReady)
+        devices = [self.picker.entry(i) for i in range(3)]
+        self.picker.devicesReceived([devices[0], devices[2]])
+        self.picker.exportSnapshot(self.vader.uid, self.url)
+        self.assertFalse(self.picker.snapshotBusy)
+        self.assertFalse(self.output.exists())
+        self.picker.devicesReceived(list(reversed(devices)))
+        self.assertTrue(self.picker.currentSnapshotOnly)
+        self.assertEqual(self.app.thread.worker._selector, "")
+        self.assertEqual({cmd for cmd, _ in self.vader.history}, {1, 4, 7})
+
+    def test_dialog_cannot_follow_a_reused_node(self):
+        original = self.vader.uid
+        self.vader.uid = "ee" * 13 + "000000"
+        self.picker.exportSnapshot(original, self.url)
+        until(lambda: not self.picker.snapshotBusy)
+        self.assertIn("UUID changed", self.picker.snapshotMessage)
+        self.assertFalse(self.output.exists())
+        self.assertNotIn(0xa3, [cmd for cmd, _ in self.vader.history])
+        self.assertTrue(self.app.padReady)
+
+
 class PickerStartupTests(MockBusTests):
     def wait_for_queued_write(self):
         # Wait for a worker round trip after an edit that should be ignored.

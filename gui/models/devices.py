@@ -30,7 +30,7 @@ only. Tier-1 vibration presets apply to every compatible attached pad.
 Nothing here opens a device. Enumerating costs an exchange per device and
 blocks; `gui/worker.py` does it on its thread and hands the result here.
 """
-from PySide6.QtCore import (Property, QAbstractListModel, QModelIndex, Qt,
+from PySide6.QtCore import (Property, QAbstractListModel, QModelIndex, Qt, QUrl,
                             Signal, Slot)
 from PySide6.QtQml import QmlElement
 
@@ -59,6 +59,8 @@ def detail(entry):
     parts.append(entry["path"])
     if entry.get("error"):
         parts.append(entry["error"])
+    elif entry.get("snapshot_only"):
+        parts.append("diagnostic snapshots only")
     elif entry.get("code") == "k6" and entry.get("dialect") == "gpa6":
         parts.append("experimental configuration")
     elif not entry.get("supported"):
@@ -103,6 +105,7 @@ class DevicesModel(QAbstractListModel):
     ErrorRole = Qt.UserRole + 15
     CodeRole = Qt.UserRole + 16
     BatteryStepsRole = Qt.UserRole + 17
+    SnapshotOnlyRole = Qt.UserRole + 18
 
     # Which roles each field of a probe entry feeds, so a poll that found one
     # number different can say which number rather than replacing the row. The
@@ -127,6 +130,7 @@ class DevicesModel(QAbstractListModel):
         "mac": (SelectorRole,),
         "mock": (MockRole, DetailRole),
         "supported": (SupportedRole, DetailRole),
+        "snapshot_only": (SnapshotOnlyRole, DetailRole),
         "error": (ErrorRole, DetailRole),
         "battery": (BatteryRole,),
         "battery_steps": (BatteryStepsRole,),
@@ -146,6 +150,8 @@ class DevicesModel(QAbstractListModel):
     dockChanged = Signal()
     # Asking the worker to look at the bus, since enumerating blocks.
     refreshRequested = Signal()
+    snapshotRequested = Signal(str, str, str)  # node, full UUID, destination
+    snapshotChanged = Signal()
     # A device was selected: the worker drops whatever handle it held.
     padSelected = Signal(str)
     dockSelected = Signal(str)
@@ -163,6 +169,8 @@ class DevicesModel(QAbstractListModel):
         # The worker may drive only a present pad with a unique UUID. Keep its
         # target separate from the wanted pad, which survives an unplug.
         self._available_pad = ""
+        self._snapshot_pending = ""
+        self._snapshot_message = ""
         self._dock = ""
         # The preferences file, shared with the daemon and with the Games page.
         # Injectable so a test can point it somewhere that is not the user's.
@@ -177,6 +185,7 @@ class DevicesModel(QAbstractListModel):
             self.KindRole: b"kind", self.PathRole: b"path",
             self.SelectorRole: b"selector", self.IconRole: b"iconName",
             self.MockRole: b"mock", self.SupportedRole: b"supported",
+            self.SnapshotOnlyRole: b"snapshotOnly",
             self.BatteryRole: b"battery", self.ChargingRole: b"charging",
             self.BatteryStepsRole: b"batterySteps",
             self.FirmwareRole: b"firmware", self.NicknameRole: b"nickname",
@@ -197,6 +206,7 @@ class DevicesModel(QAbstractListModel):
             self.SelectorRole: registry.key(entry),
             self.IconRole: ICONS.get(entry["kind"], "network-card"),
             self.MockRole: bool(entry.get("mock")),
+            self.SnapshotOnlyRole: bool(entry.get("snapshot_only")),
             self.SupportedRole: bool(entry.get("supported") or
                                      (entry.get("code") == "k6" and entry.get("dialect") == "gpa6")),
             self.BatteryRole: (-1 if entry.get("battery") is None
@@ -292,7 +302,8 @@ class DevicesModel(QAbstractListModel):
 
     def _current_view(self):
         """The picker properties sharing currentChanged, before a bus update."""
-        return self._current, self.currentKind, self.currentLabel, self.currentCode, self.capabilities
+        return (self._current, self.currentKind, self.currentLabel, self.currentCode,
+                self.capabilities, self.currentSnapshotOnly)
 
     def _same_devices(self, entries):
         """Whether this is the same devices in the same order as now.
@@ -424,7 +435,8 @@ class DevicesModel(QAbstractListModel):
             if self._pad != selector and (decoded[self.UidRole] or explicit or not self._pad):
                 self._pad = selector
                 self.padChanged.emit()
-            if (decoded[self.UidRole] and not self._entries[row].get("relay_only")
+            if (decoded[self.UidRole] and not decoded[self.SnapshotOnlyRole]
+                    and not self._entries[row].get("relay_only")
                     and self._row_for(selector, registry.KIND_PAD) == row):
                 target = selector
             # Only explicit selections of legacy-supported pads set the
@@ -439,7 +451,7 @@ class DevicesModel(QAbstractListModel):
 
     def relay_target(self):
         row = self._row_for(self._pad, registry.KIND_PAD)
-        if row < 0 or self.currentIsDock:
+        if row < 0 or self.currentIsDock or self._rows[row][self.SnapshotOnlyRole]:
             return "", "", False
         entry = self._entries[row]
         if not ds5_session.full_selector(registry.key(entry)):
@@ -470,6 +482,11 @@ class DevicesModel(QAbstractListModel):
     @Property(bool, notify=currentChanged)
     def currentIsDock(self):
         return self.currentKind == registry.KIND_DOCK
+
+    @Property(bool, notify=currentChanged)
+    def currentSnapshotOnly(self):
+        return (0 <= self._current < len(self._rows)
+                and self._rows[self._current][self.SnapshotOnlyRole])
 
     @Property(str, notify=currentChanged)
     def currentCode(self):
@@ -504,7 +521,7 @@ class DevicesModel(QAbstractListModel):
         `currentCode` follows the pad.
         """
         row = self._row_for(self._pad, registry.KIND_PAD)
-        if row < 0:
+        if row < 0 or self._rows[row][self.SnapshotOnlyRole]:
             return {}
         entry = self._entries[row]
         caps = dict(identity.CAPABILITIES.get(entry.get("code"), {}))
@@ -543,6 +560,38 @@ class DevicesModel(QAbstractListModel):
     @Slot()
     def refresh(self):
         self.refreshRequested.emit()
+
+    @Property(bool, notify=snapshotChanged)
+    def snapshotBusy(self):
+        return bool(self._snapshot_pending)
+
+    @Property(str, notify=snapshotChanged)
+    def snapshotMessage(self):
+        return self._snapshot_message
+
+    @Slot(str, QUrl)
+    def exportSnapshot(self, uid, url):
+        """Resolve the card's original UUID again after the file dialog closes."""
+        if self._snapshot_pending:
+            return
+        row = self._row_for("uid:" + uid, registry.KIND_PAD)
+        if (len(uid) != 32 or row < 0 or not self._rows[row][self.SnapshotOnlyRole]
+                or self._entries[row].get("relay_only")):
+            self._snapshot_message = "Cannot identify the original Vader 5 Pro. Refresh the device list."
+        elif not url.toLocalFile():
+            self._snapshot_message = "Choose a local file for the snapshot."
+        else:
+            self._snapshot_pending = uid
+            self._snapshot_message = f"Reading the active profile from Vader 5 Pro {uid}…"
+            self.snapshotRequested.emit(self._rows[row][self.PathRole], uid, url.toLocalFile())
+        self.snapshotChanged.emit()
+
+    @Slot(str, str)
+    def snapshotFinished(self, uid, message):
+        if uid and uid == self._snapshot_pending:
+            self._snapshot_pending = ""
+            self._snapshot_message = f"Vader 5 Pro {uid} · {message}"
+            self.snapshotChanged.emit()
 
     @Slot(int)
     def select(self, row):

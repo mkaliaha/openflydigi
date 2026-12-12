@@ -225,6 +225,8 @@ class App(QObject):
         )
         self.requestDevices.connect(worker.refresh_devices)
         worker.scan_finished.connect(self._scan_finished)
+        self._devices.snapshotRequested.connect(worker.export_vader_snapshot)
+        worker.vader_snapshot_finished.connect(self._devices.snapshotFinished)
         self._devices.padSelected.connect(self._pad_requested)
         self._devices.padSelected.connect(worker.select_pad)
         worker.pad_selected.connect(self._pad_selected)

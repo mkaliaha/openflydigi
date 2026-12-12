@@ -28,7 +28,7 @@ for an individual operation. A successful read does not validate writes.
 | Hardware | Status | Scope |
 |---|---|---|
 | Flydigi Apex 5 | Hardware-validated | Reference controller. Profiles, mappings, macros, sticks, gyro-to-stick, vibration, adaptive triggers, lighting, settings, display, game routes, and virtual-DualSense relays are implemented. |
-| Flydigi Vader 5 Pro | Experimental and partial | Identity, capability gating, profiles, mappings, sticks, gyro, vibration, lighting, settings, v3.2 macro-store handling, and a derived factory profile are implemented. A contributor verified detection and reads on a 2.4 GHz receiver in [PR #3](https://github.com/mkaliaha/openflydigi/pull/3). Writes remain unverified. |
+| Flydigi Vader 5 Pro | Experimental and partial | Legacy 7.1.x.x supports profiles, settings and the v3.2 macro store. GPA6 7.2.2.8 supports [diagnostic snapshots](docs/research/vader5.md) on DeviceType 130. A contributor verified detection and reads on a 2.4 GHz receiver in [PR #3](https://github.com/mkaliaha/openflydigi/pull/3). Writes remain unverified. |
 | Flydigi Apex 6 / Apex 6 Pro | Experimental | Native profiles, settings, screen uploads and USB DualSense emulation. [Physical results](#apex-6-validation) cover the Pro. The base model still needs hardware testing. |
 | Flydigi CD2 dock | Hardware-validated with one noted gap | Device identity, four settings, generated lighting, and picture/GIF sampling are hardware-validated. Nickname read/write is implemented, but nickname writing is not hardware-verified. |
 | Other Flydigi hardware | Unsupported | It may be discovered by the shared transport. Normal configuration commands refuse unsupported models; explicitly ungated developer bench tools are outside that guarantee. |
@@ -36,10 +36,13 @@ for an individual operation. A successful read does not validate writes.
 ### Vader 5 boundaries
 
 Configuration is enabled only on legacy 7.1.x.x main firmware.
-[Offline replay of 7.2.2.8](docs/protocol/profiles.md#vader-5-pro-firmware-boundary)
-confirmed GPA6. The app and CLI identify that firmware and refuse configuration.
-[Issue #13](https://github.com/mkaliaha/openflydigi/issues/13) tracks Vader 5
-GPA6 support. The exact transition version has not been established.
+On [GPA6 7.2.2.8](docs/research/vader5.md), the desktop and CLI can export
+active RAM for diagnostics on DeviceType 130. No physical Vader was available.
+In firmware replay all 483 profiles converted by the web codec read back
+exactly, but only 469 activated. Switching slots can persist a pending edit.
+[Issue #13](https://github.com/mkaliaha/openflydigi/issues/13) still needs
+[backup, editor and hardware work](docs/research/vader5.md#remaining-work-for-issue-13).
+The exact firmware transition remains unknown.
 
 The Vader 5 must remain labeled experimental until these paths are verified:
 
@@ -56,7 +59,7 @@ Known capability differences are enforced:
 - no 160×80 display;
 - a vibration motor in each trigger instead of force resistance;
 - C and Z input buttons;
-- protocol v3.2 macros in a separate store.
+- a separate v3.2 macro store on 7.1.x.x and macros inside XMUL on 7.2.2.8.
 
 The Triggers, Screen, and Games pages are hidden when their required capability
 is absent. The trigger-motor configuration backend exists, but no page exposes

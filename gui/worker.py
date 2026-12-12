@@ -18,9 +18,9 @@ from PySide6.QtCore import QObject, QThread, Signal, Slot
 
 import time
 
-from flydigi import (blobs, charger, device, ds5_session, effects, gpa6_backup, gpa6_haptics,
+from flydigi import (blobs, charger, device, ds5_session, effects, gpa6_backup, gpa6_config, gpa6_haptics,
                      gpa6_screen, host_client, identity, lighting, macros, mapping, motion,
-                     profile_write, registry, screen, screen_ota, settings)
+                     profile_write, registry, screen, screen_ota, settings, vader5)
 
 # The one piece of user-facing text this file needs. It lives with the model
 # because a label that only existed in a QML page would leave the status line
@@ -60,6 +60,7 @@ class DeviceWorker(QObject):
     profiles_reset = Signal()            # all four slots are factory again
     devices_changed = Signal(list)       # every device attached, probed
     scan_finished = Signal()             # also unblock discovery after a failed scan
+    vader_snapshot_finished = Signal(str, str)  # original UUID, result
     pad_selected = Signal(str)           # earlier requests have finished
     pad_unavailable = Signal()           # the selected handle needs a fresh info read
     backend_changed = Signal(str, str)   # open controller's device code and UID
@@ -271,6 +272,20 @@ class DeviceWorker(QObject):
             self.devices_changed.emit(entries)
         finally:
             self.scan_finished.emit()
+
+    @Slot(str, str, str)
+    def export_vader_snapshot(self, path, uid, destination):
+        """Use a separate, verified handle without changing the open editor."""
+        try:
+            with registry.open_pad(path) as ctrl:
+                data = vader5.snapshot(ctrl, expected_uid=uid)
+            gpa6_config.write_snapshot(destination, data)
+            message = f"Saved profile {data['active_slot'] + 1} diagnostics to {destination}."
+        except FileExistsError:
+            message = "That file already exists. Choose a new name."
+        except Exception as exc:
+            message = f"Could not save the diagnostic snapshot. {exc}"
+        self.vader_snapshot_finished.emit(uid, message)
 
     @Slot(str)
     def select_pad(self, selector):

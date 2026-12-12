@@ -2,7 +2,9 @@
 
 Check the model before applying an edit. Apex 5 uses a working copy that
 can be saved to flash. An Apex 6 can retain an edit as soon as you apply it.
-Vader 5 Pro follows the Apex 5 code path and has simulated coverage here.
+Vader 5 Pro on 7.1.x.x follows the Apex 5 code path. On 7.2.2.8,
+[diagnostic export](../research/vader5.md) runs separately on the device worker
+without opening an editor or switching slots.
 See [support by model](../../PROGRESS.md) and [GUI development](../../gui/README.md).
 
 ## Apex 6 and Apex 6 Pro

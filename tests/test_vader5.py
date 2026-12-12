@@ -2,11 +2,14 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: MIT
 
-"""Space Station legacy frames over the Vader 5 Pro receiver."""
+"""Vader 5 Pro legacy profiles, receiver framing and GPA6 diagnostics."""
 from collections import deque
 from contextlib import ExitStack
 from io import BytesIO
+import json
+import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import time
@@ -15,8 +18,9 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from flydigi import blobs, device, gpa6, identity, mapping, profile_write, registry
-from flydigi.mock.apex6 import FakeApex6
+from flydigi import (blobs, device, gpa6, gpa6_backup, gpa6_config, gpa6_profile,
+                     identity, mapping, profile_write, registry, vader5)
+from flydigi.mock.apex6 import FakeApex6, FakeVader5
 from flydigi.mock.pad import FakePad
 
 
@@ -73,6 +77,156 @@ class FirmwareTests(unittest.TestCase):
             with self.assertRaisesRegex(identity.WrongDevice, "7.2.2.8"):
                 registry.open_verified_pad(pad.path, "f5", expected_uid=pad.uid)
             self.assertEqual([call.args[0][3] for call in send.call_args_list], [1])
+
+
+class SnapshotTests(unittest.TestCase):
+    def setUp(self):
+        self.pad = FakeVader5()
+
+    def probe(self):
+        return registry.probe_pad(self.pad, registry.blank(self.pad.path, registry.KIND_PAD), deep=True)
+
+    def test_native_discovery_does_not_authorize_an_editor(self):
+        entry = self.probe()
+        self.assertTrue(entry["snapshot_only"])
+        self.assertFalse(entry["supported"] or entry["experimental"] or entry["error"])
+        self.assertEqual(entry["format_versions"], (22, 110, 10))
+        self.assertEqual(registry.key(entry), f"uid:{self.pad.uid}")
+        self.assertEqual([cmd for cmd, _ in self.pad.history], [1, 4, 7])
+        for operation in (lambda: identity.require(self.pad, "f5"),
+                          lambda: gpa6_config.snapshot(self.pad),
+                          lambda: identity.require_apex6_info(self.pad)):
+            with self.assertRaises(identity.WrongDevice):
+                operation()
+        self.assertNotIn(0xa3, [cmd for cmd, _ in self.pad.history])
+
+    def test_unknown_identity_formats_or_uid_never_open_ram(self):
+        for field, value in (("device_type", 144), ("device_type", 145),
+                             ("main_firmware", 0x7229), ("features", 0x37),
+                             ("versions", (22, 19, 10)), ("versions", (25, 110, 10)),
+                             ("versions", (22, 110, 11)), ("uid", "0" * 32), ("uid", "1" * 32)):
+            with self.subTest(field=field, value=value), patch.object(self.pad, field, value):
+                entry = self.probe()
+                self.assertTrue(entry["error"])
+                self.assertFalse(entry.get("snapshot_only") or entry["uid"])
+                with self.assertRaises((identity.WrongDevice, gpa6.ProtocolError)):
+                    vader5.snapshot(self.pad, expected_uid=self.pad.uid)
+        self.assertTrue(all(cmd in (1, 4, 7) for cmd, _ in self.pad.history))
+
+    def test_active_slot_mapping_macros_and_motor_bytes_are_read_only(self):
+        self.pad.change_profile(2)
+        profile = gpa6_profile.MappingConfig(self.pad.ram(5))
+        steps = [{"key": "x", "event": 1, "delay": 0}, {"key": "x", "event": 0, "delay": 17}]
+        profile.set_macro(1, steps)
+        profile.set_activators("c", [{"type": "simple", "target": {"type": "macro", "macro_id": 1}}])
+        profile.set_activators("z", [{"type": "simple", "target": "x"}])
+        self.pad.configs[2][5] = bytes(profile.blob)
+        self.pad.maps[2][12:16] = b"\x02\0\x40\x01"
+        data = vader5.snapshot(self.pad, expected_uid=self.pad.uid)
+        self.assertEqual(data["schema"], "openflydigi.vader5.snapshot.v1")
+        self.assertEqual(data["active_slot"], 2)
+        self.assertEqual(set(data["blocks"]), {"global", "lighting", "mapping", "motors"})
+        for block in data["blocks"].values():
+            self.assertEqual(bytes.fromhex(block["data_hex"]), self.pad.ram(block["ram_id"]))
+        decoded = data["blocks"]["mapping"]["decoded"]
+        self.assertEqual(decoded["version"], "1.8")
+        layer = decoded["layers"][0]
+        self.assertEqual(layer["overrides"]["c"]["activators"][0]["target"]["macro_id"], 1)
+        self.assertEqual(layer["overrides"]["z"], "x")
+        self.assertEqual(layer["macros"][0]["steps"], steps)
+        self.assertEqual(data["blocks"]["motors"]["decoded"]["triggers"]["right"],
+                         {"mode": 2, "params_hex": "004001"})
+        self.assertTrue(all(cmd in (1, 4, 7, 0xa1, 0xa3) for cmd, _ in self.pad.history))
+        with self.assertRaises(ValueError):
+            gpa6_backup.unpack_config(json.dumps(data))
+        with self.assertRaises(gpa6.ProtocolError):
+            gpa6_config.mapping_header(profile.blob, protocol_version=110)
+
+    def test_changed_device_or_configuration_discards_snapshot(self):
+        with self.assertRaises(identity.WrongDevice):
+            vader5.snapshot(self.pad, expected_uid=self.pad.uid[:26])
+        self.assertNotIn(0xa3, [cmd for cmd, _ in self.pad.history])
+        for field, value, error in (("uid", "02" * 13 + "000000", identity.WrongDevice),
+                                    ("main_firmware", 0x7229, identity.WrongDevice),
+                                    ("features", 0, identity.WrongDevice),
+                                    ("slot", 1, gpa6.ProtocolError),
+                                    ("versions", (22, 19, 10), gpa6.ProtocolError)):
+            pad = FakeVader5()
+            ram = pad.ram
+            def replace(ram_id):
+                setattr(pad, field, value)
+                return ram(ram_id)
+            with self.subTest(field=field), patch.object(pad, "ram", side_effect=replace):
+                with self.assertRaises(error):
+                    vader5.snapshot(pad, expected_uid=pad.uid)
+
+    def test_opaque_mapping_preserved_but_empty_block_rejected(self):
+        self.pad.configs[0][5] = b"unexpected mapping"
+        data = vader5.snapshot(self.pad, expected_uid=self.pad.uid)
+        block = data["blocks"]["mapping"]
+        self.assertIn("decode_error", block)
+        self.assertEqual(bytes.fromhex(block["data_hex"]), self.pad.ram(5))
+        self.pad.configs[0][5] = b""
+        with self.assertRaisesRegex(gpa6.ProtocolError, "empty"):
+            vader5.snapshot(self.pad, expected_uid=self.pad.uid)
+
+    def test_offline_migration_keeps_shift_ids_without_relaxing_apex_gate(self):
+        config = gpa6_profile.MappingConfig(self.pad.ram(5))
+        config.ensure_layer(3)
+        config.set_activators("c", [{"type": "simple", "target": "x"}], layer=3)
+        before = bytes(config.blob)
+        with self.assertRaises(gpa6.ProtocolError):
+            gpa6_profile.mapping_for_write(before, 110)
+        upgraded = gpa6_profile.MappingConfig(gpa6_profile.upgrade_to_110(config.blob))
+        self.assertEqual(bytes(config.blob), before)
+        self.assertEqual(upgraded.layer_ids(), [0, 1, 2, 3])
+        self.assertEqual(upgraded.activators("c", layer=3), config.activators("c", layer=3))
+        self.assertNotIn("activation_warnings", vader5.inspect_mapping(upgraded.blob))
+
+    def test_110_diagnostics_distinguish_sources_from_unloadable_outputs(self):
+        config = gpa6_profile.MappingConfig(self.pad.ram(5))
+        config.set_activators("m1", [{"type": "simple", "target": "none"}])
+        self.assertNotIn("activation_warnings", vader5.inspect_mapping(config.blob))
+        config = gpa6_profile.MappingConfig(gpa6_profile.upgrade_to_110(config.blob))
+        config.set_activators("c", [])
+        config.set_activators("z", [{"type": "simple", "target": "m2"}])
+        config.set_macro(1, [{"key": "z", "event": 1, "delay": 0},
+                             {"key": "z", "event": 0, "delay": 17}])
+        config.set_trigger_zones("left", [{"start": 10, "stop": 80,
+                                          "target": {"type": "btn_gamepad", "id": "c"}}])
+        self.pad.configs[0][5] = bytes(config.blob)
+        block = vader5.snapshot(self.pad, expected_uid=self.pad.uid)["blocks"]["mapping"]
+        self.assertEqual(block["data_hex"], config.blob.hex())
+        self.assertCountEqual(block["decoded"]["activation_warnings"], [
+            "Layer 0 m1 uses unsupported onboard output none",
+            "Layer 0 c has an empty override",
+            "Layer 0 z uses unsupported onboard output m2",
+            "Layer 0 macro 1 uses unsupported onboard output z",
+            "Layer 0 left trigger uses unsupported onboard output c",
+        ])
+
+    def test_cli_mixed_bus_requires_explicit_selection_and_never_replaces(self):
+        with tempfile.TemporaryDirectory() as directory:
+            bus = Path(directory) / "bus.json"
+            bus.write_text(json.dumps({"hide_real": True, "devices": [
+                {"code": "k5"}, {"code": "f5"}, {"code": "k6"}, {"code": "f5", "dialect": "gpa6"}]}))
+            target = Path(directory) / "snapshot.json"
+            def capture(*args):
+                return subprocess.run([sys.executable, Path(__file__).resolve().parents[1] / "tools/flydigi-devices",
+                                       "vader5-snapshot", target, *args], text=True, capture_output=True,
+                                      env={**os.environ, "FLYDIGI_MOCK_BUS": str(bus)})
+            self.assertNotEqual(capture().returncode, 0)
+            for path in ("mock:pad0", "mock:pad1", "mock:pad2", "uid:0000"):
+                self.assertNotEqual(capture("--device", path).returncode, 0)
+                self.assertFalse(target.exists())
+            uid = f"{4:026x}000000"
+            result = capture("--device", f"uid:{uid}")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            data = json.loads(target.read_text())
+            self.assertEqual(data["uid"], uid)
+            self.assertTrue(data["mock"])
+            self.assertNotEqual(capture("--device", "mock:pad3").returncode, 0)
+            self.assertEqual(json.loads(target.read_text()), data)
 
 
 class MacroTests(unittest.TestCase):
@@ -412,6 +566,22 @@ class ReceiverTests(unittest.TestCase):
         self.assertEqual([frame for frame in self.frames if len(frame) == 33],
                          [b"\0" + gpa6.frame(1)] * 2)
         self.assertTrue(all(frame[3] in (1, 16) for frame in self.frames))
+
+    def test_native_reads_use_full_unnumbered_frames_without_changing_legacy_dialect(self):
+        pad = FakeVader5()
+
+        def native_only(fd, frame):
+            self.frames.append(frame)
+            if len(frame) == 33:
+                self.pending.extend(pad.send(frame))
+            return len(frame)
+
+        with patch.object(device.os, "write", side_effect=native_only), device.Controller(self.path) as ctrl:
+            data = vader5.snapshot(ctrl, expected_uid=pad.uid)
+            self.assertEqual(ctrl.dialect, "legacy")
+        self.assertEqual(data["blocks"]["mapping"]["data_hex"], pad.ram(5).hex())
+        self.assertEqual({cmd for cmd, _ in pad.history}, {1, 4, 7, 0xa1, 0xa3})
+        self.assertTrue(all(f[3] in (1, 16) for f in self.frames if len(f) == 32))
 
     def test_writes_retain_legacy_bytes_and_retry_only_missing_acks(self):
         with device.Controller(self.path) as ctrl:

@@ -118,7 +118,7 @@ Kirigami.ApplicationWindow {
     function sectionVisible(index) {
         const section = sections[index]
         const kinds = section.kinds
-        if (kinds && kinds.indexOf(App.devices.currentKind) < 0)
+        if (kinds && (snapshotOnly || kinds.indexOf(App.devices.currentKind) < 0))
             return false
         if (section.name === "xHaptics")
             return selectedCode === "k6" && (App.devices.capabilities.trigger_haptic === true
@@ -150,22 +150,27 @@ Kirigami.ApplicationWindow {
     // a QAbstractListModel is one -- the generated qmltypes names the prototype
     // and stops there, so it reads as assigning the wrong type.
     readonly property string deviceKind: App.devices.currentKind
+    readonly property bool snapshotOnly: App.devices.currentSnapshotOnly
     readonly property bool nativeProfile: App.profile.apex6
     readonly property string selectedCode: App.devices.currentCode
     readonly property bool supportsDualSense: App.devices.capabilities.dualsense_relay === true
     onSupportsDualSenseChanged: leaveHiddenPadPage()
     onSelectedCodeChanged: leaveHiddenPadPage()
     onNativeProfileChanged: leaveHiddenPadPage()
+    onSnapshotOnlyChanged: leaveHiddenPadPage()
+    function deviceHome() {
+        return indexOfSection(snapshotOnly ? "Devices" : deviceKind === "dock" ? "Dock" : "Controller")
+    }
     function leaveHiddenPadPage() {
         if (currentSection >= 0 && !sectionVisible(currentSection))
-            openSection(indexOfSection("Controller"))
+            openSection(deviceHome())
     }
 
     onDeviceKindChanged: {
         if (deviceKind === shownKind)
             return
         shownKind = deviceKind
-        openSection(indexOfSection(deviceKind === "dock" ? "Dock" : "Controller"))
+        openSection(deviceHome())
     }
 
     // The window's own view of what it is showing. `pageStack` is a Kirigami
@@ -391,7 +396,7 @@ Kirigami.ApplicationWindow {
         // because it answers "what is attached", but the pad is what the app is
         // for, and a desk with one of everything should not have to click past
         // an inventory of it on every launch.
-        openSection(indexOfSection("Controller"))
+        openSection(deviceHome())
         // Opening the device is deliberately not something App's constructor
         // does -- see gui/app.py. This is a no-op if a test already started it.
         //
