@@ -221,7 +221,7 @@ equivalence also requires comparing the state each direction leaves behind.
 ### Replaying the audit
 
 The [audit runner](../../tools/audit-horizon-effects) takes the pinned local
-engine, a stock racing archive and an output directory. It uses Python 3,
+engine, a stock racing archive and an output directory. It uses Python 3.10 or newer,
 `pefile`, Unicorn 2.1, GNU `objdump` with PE support and a C99 compiler. From
 the checkout root, this example regenerates the curated and directed FH6
 cases and compares both stock presets with the current Go mixer. Supply an

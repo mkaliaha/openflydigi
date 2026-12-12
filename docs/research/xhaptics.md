@@ -1032,9 +1032,11 @@ regardless of the selector. See [selector behavior](../protocol/waveforms.md).
 A shift can interrupt wheel lock. The engine saves the phase and envelope
 until the next lock request, even across a quiet interval. Grip synthesis
 includes combustion engine idle, acceleration, shift transients, tire slip,
-ABS, wheel lock and changing road texture. During a shift, the engine
-updates its amplitude while the carrier phase pauses. Switching between
-engine and road or braking effects can blend over 32 samples.
+ABS, wheel lock and changing road texture. During the primary part of a grip
+shift, the engine updates its amplitude and holds the carrier phase. In the
+Balanced tail the carrier advances again, even when the engine bed is quiet.
+Enhanced has only the primary phase. Switching between engine and road or
+braking effects can blend over 32 samples. [Grip shift playback](horizon-grip-playback.md)
 
 The six source waveforms total 800 bytes, including the 96-byte impact
 waveform at RVA `316810`. The downloader verifies the installer, skips

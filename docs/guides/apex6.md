@@ -146,12 +146,14 @@ passed two 60-second grip tests with live audio and rumble.
 Select a wired controller and open **Screen**. Choose a picture or animation, adjust
 its crop and timing, then choose **Send to the pad**. To restore a supplied stock
 resource, choose **Choose stock file…**, preview it, then choose **Restore stock image**.
-The CLI accepts the same inputs.
+Both models use the same [Flydigi stock animation](https://space_station.flydigi.com/assets/default_screen_image_149-CKZaevgU.bin).
+The [screen protocol reference](../protocol/waveforms.md#screen-upload-compatibility-with-apex-5)
+records its checksum. The CLI examples below assume the files are in the current directory.
 
 ~~~bash
 tools/flydigi-screen show picture.png --experimental-apex6 --device uid:YOUR_UUID
 tools/flydigi-screen animate animation.gif --interval 100 --experimental-apex6 --device uid:YOUR_UUID
-tools/flydigi-screen send default_screen_image_150.bin --restore-default --experimental-apex6 --device uid:YOUR_UUID
+tools/flydigi-screen send default_screen_image_149-CKZaevgU.bin --restore-default --experimental-apex6 --device uid:YOUR_UUID
 ~~~
 
 Connect by USB cable. This replaces the stored screen material; the current

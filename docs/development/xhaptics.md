@@ -166,10 +166,11 @@ tools/flydigi-apex6 --device uid:YOUR_UUID --experimental fusion-play \
 ```
 
 With `--stream`, the launcher defaults to `--profile default` and
-`bin/xhaptics-render`. Use `--no-grips` or `--no-triggers` to skip a pair.
-Use `fusion-preview` with the same options to write stereo grip samples to
-stdout without streaming to the motors. Both commands use the pad for rumble
-reports. For an offline check without a controller, run
+`bin/xhaptics-render`. For single-pair playback, pass `--no-grips` or
+`--no-triggers` to `fusion-play`. To preview stereo grip samples on stdout,
+use `fusion-preview` with the same `--profile`, `--stream` and `--duration`.
+Both commands read rumble reports from the pad. For an offline check without
+a controller, run
 
 ```sh
 ffmpeg -v error -i game.wav -ac 2 -ar 48000 -f s16le - |
@@ -228,10 +229,10 @@ Multiple changes in one command are validated and saved together.
 Playback starts with the published game configuration or the shared default.
 Your global changes apply next, then the selected game's changes. Each scope
 stores only values that differ from what it inherits when saved. A catalog
-game uses its numeric ID even when selected by title. A custom game needs
-no catalog entry. Its optional process name is recorded for future detection.
-Select it manually with `--profile "My Game"`. An explicit JSON path skips
-these user settings.
+game uses its numeric ID even when selected by title. For a custom game,
+supply its executable name to match its audio streams and enable per-game
+Auto in the desktop app. Select it manually with `--profile "My Game"`.
+An explicit JSON path skips these user settings.
 
 ```sh
 tools/xhaptics-profiles reset "My Game" grip.mix.grip.gain
@@ -659,8 +660,9 @@ Use **Go for the game-audio DSP worker and Python for profiles, supervision
 and the existing HID session**. Go's real and complex number types keep the
 signal path readable, and the measured stereo grip path fits the hop budget.
 Run one long-lived Go process per active audio session. Pass a configuration
-on session start or change. Grip-only playback uses stereo samples.
-Trigger playback uses [eight-tick records](#play-live-triggers) with channel enables.
+on session start or change. Every `fusion-play` configuration uses the same
+101-byte [eight-tick records](#play-live-triggers). The channel mask identifies
+the active outputs. `fusion-preview` writes raw stereo grip samples to stdout.
 The Python owner paces reports independently. This gives the desktop and
 daemon their existing Python entry points with a single optional Go binary.
 Monitor capture latency and missed voice windows during sustained playback.
@@ -678,31 +680,31 @@ The Apex 5 Games page keeps its own IDs, preferences and routes.
    choose **Download shared presets** (61 MB) and **Update game list**.
    For a selected audio game, **Check for game tuning** verifies its package
    and installs any differences from the shared mix. User edits stay separate.
-2. **Global defaults** lists all playback streams. Selecting a game limits
-   the list to its executable, including Proton processes. The open page
-   checks every two seconds while stopped. Start audio in the game and
-   the first matching stream appears automatically. Choose a different
-   matching stream if needed. **Refresh** also reloads local settings.
-3. **Add game** works without a catalog. Supply the executable name for
-   stream matching and Auto. Without one the page tries the custom name
-   for manual matching.
-   For Horizon 4, 5 or 6, use **Downloads → Download racing presets**,
-   enable [Data Out](#check-forza-horizon-data-out), and choose **Balanced (UDP)**
-   or **Enhanced (UDP)**. **Start** listens on port 5300 until you press **Stop**.
-   Choose **Audio and rumble** for the game audio mixer. For either source,
-   the base Apex 6 plays the haptic waveform on its triggers. The Pro can
-   also play independent left and right grip waveforms.
-4. Choose the available outputs and press **Start**. Stop before changing
-   the game, stream or outputs, or configuring the controller. Mix editing
-   stays available during playback.
-   [The app model](../../gui/models/xhaptics.py) owns the launcher across page
-   navigation. Changing devices or quitting stops manual playback. The launcher
-   and DualSense share an exclusive per-controller session lock.
-5. Tune **Audio**, **Grips**, **Triggers** and **Routing** while playing.
-   [Watch mode](#reload-settings-during-playback) applies valid edits at packet
-   boundaries. The page shows inherited settings and individual reset controls.
-   **Saved mixes** stores named snapshots of the effective settings. Restoring
-   or resetting a mix leaves Auto unchanged. See [profile storage](#save-and-restore-settings).
+2. Select a game, or choose **Add game** for a custom title. Supply its
+   executable name for stream matching and Auto. Without one, the page tries
+   the custom name for manual stream matching.
+3. Choose how to play.
+
+   - **Horizon UDP (4, 5 or 6).** Choose **Downloads → Download racing presets**,
+     enable [Data Out](#check-forza-horizon-data-out), and select **Balanced (UDP)**
+     or **Enhanced (UDP)**. Press **Start** and drive. The listener uses port
+     5300 and selects the haptic triggers on both models and the linear grips
+     on the Pro. Press **Stop** before switching presets.
+   - **Audio and rumble.** Start audio in the game. With a game selected, the
+     page checks for matching streams every two seconds while stopped, including
+     Proton streams. **Global defaults** lists all streams. Choose the stream
+     and outputs, then press **Start**. Tune **Audio**, **Grips**, **Triggers**
+     and **Routing** during playback. [Watch mode](#reload-settings-during-playback)
+     applies valid edits at packet boundaries. **Refresh** reloads local settings.
+     Each setting shows its inherited value and has a reset control.
+     **Saved mixes** stores named snapshots of the effective settings.
+     Restoring or resetting a mix preserves the game's Auto preference.
+     [Profile storage](#save-and-restore-settings)
+
+Manual playback continues when you visit another page. Stop it before changing
+the game, stream or outputs, or configuring the controller. Changing devices or
+quitting stops playback. The launcher and DualSense share an exclusive
+per-controller session lock. [Desktop model](../../gui/models/xhaptics.py)
 
 ### Diagnostics
 

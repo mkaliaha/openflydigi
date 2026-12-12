@@ -113,6 +113,17 @@ Lighting can still save the active slot without the draft. Unsupported records a
 where possible. See [desktop controls](docs/guides/apex6.md#desktop-profiles-and-settings)
 for layer limits, curve previews, selected-pad recording and scene conflicts.
 
+### Apex 6 Horizon UDP playback
+
+Forza Horizon 4, 5 and 6 can drive Apex 6 haptics from UDP Data Out.
+The stock Balanced and Enhanced presets matched Flydigi's output in all
+7,728 replay comparisons across 923,680 motor ticks. On the Apex 6 Pro,
+FH6 also produced feedback in desktop Manual and Auto with Balanced.
+Auto resumed after the pause menu and released the controller and UDP port
+on game exit. Physical playback on the base Apex 6 is still unverified.
+[Horizon effect audit](docs/research/horizon-effects.md#mixer-verification-after-the-fixes) ·
+[FH6 desktop tests](docs/research/xhaptics.md#fh6-desktop-manual-and-auto-on-the-apex-6-pro)
+
 ### Apex 6 game-audio synthesis
 
 **[Apex 6 xHaptics](docs/development/xhaptics.md#desktop-handoff)** now has
@@ -212,8 +223,8 @@ This table covers Apex 5, Vader 5 and CD2. The preceding section records
 | Vader trigger motors | Not present | Partial | Not applicable | Stored block parsing/writing exists; editor and live-behavior verification do not. |
 | Lighting | Hardware-validated | Experimental | Hardware-validated | Controller and dock lighting use uploaded/generated frames. |
 | Apex display | Hardware-validated | Not present | Not applicable | Serial bootloader upload works when wired; about 25 seconds per frame. |
-| Device settings | Hardware-validated except restart | Experimental | Hardware-validated | Restart command exists but has not been sent to hardware. |
-| Per-game daemon | Game-validated for Apex routes | Unsupported for adaptive-trigger routes | Not applicable | Tier-1 vibration bind can fan out to compatible pads; other routes use the selected pad. |
+| Device settings | Hardware-tested with exceptions | Experimental | Hardware-validated | On Apex 5, the effect of report-rate writes and Xbox Home behavior still need measurement. Restart remains untested. [Settings guide](docs/guides/controllers.md#apex-5-device-settings) |
+| Per-game daemon | Launch and exit tested with mock hardware | Unsupported for adaptive-trigger routes | Not applicable | Individual [Apex 5 routes](#adaptive-trigger-routes) have game results. An end-to-end Proton test with Steam left running is [still open](#roadmap). |
 | Virtual DualSense over uhid | Game-validated | Unsupported | Not applicable | No haptic-audio endpoint. |
 | Virtual DualSense over USB/IP | Game-validated | Unsupported | Not applicable | Supports haptic audio through `vhci-hcd`. |
 | Sleep/reconnect during DualSense mode | Game-validated | Not applicable | Not applicable | On Apex 5, the virtual pad and game audio stream survive physical-pad sleep and reconnect. |

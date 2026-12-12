@@ -386,6 +386,7 @@ python3 tests/test_apex6_firmware_gui.py # firmware compatibility and migration
 python3 tests/test_apex6_analog_gui.py  # response/zone fixtures and profile lifecycle
 python3 tests/test_apex6_macros_gui.py  # macro fixtures, drafts, bindings and transactions
 python3 tests/test_apex6_haptics_gui.py # feedback fixtures, transitions and motor transactions
+python3 tests/test_apex6_xhaptics_gui.py # xHaptics editor, playback and Auto settings
 python3 tests/test_apex6_gyro_gui.py    # gyro fixtures, activation/curve controls and transactions
 python3 tests/test_shell.py            # window smoke test, the way main.py loads it
 python3 tests/test_qml.py              # QtQuickTest: real clicks on real delegates
