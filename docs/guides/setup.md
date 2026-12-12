@@ -244,8 +244,10 @@ attached, these two commands use node order and have no `--device` option.
   attaching multiple pads.
 
 The desktop application selects pads and docks independently. Explicitly
-choosing an Apex 5 or Vader 5 Pro also sets the daemon's preferred pad for
-single-pad routes. Choosing an Apex 6 changes only the desktop selection.
+choosing an Apex 5 or a [Vader 5 Pro on legacy 7.1.x.x firmware](controllers.md#vader-5-pro)
+also sets the daemon's preferred pad for single-pad routes. A Vader 5 Pro
+with unsupported firmware stays visible in **Devices** and cannot become
+the preferred pad. Choosing an Apex 6 changes only the desktop selection.
 The daemon applies game vibration presets to every compatible pad.
 
 To exercise multi-device paths without hardware:

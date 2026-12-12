@@ -20,11 +20,24 @@ for the experimental USB relay.
 
 ## Vader 5 Pro
 
-Select the receiver in **Devices**. A profile read can change the active slot.
+**Check the controller firmware in Devices or with `tools/flydigi-devices list`.**
+OpenFlydigi enables configuration only when the controller reports legacy
+7.1.x.x firmware. If the version is missing or outside that series, the
+app and CLI stop after identification. The receiver’s own version does
+not determine support.
+
+[Firmware 7.2.2.8 uses GPA6](../protocol/profiles.md#vader-5-pro-firmware-boundary).
+Follow [issue #13](https://github.com/mkaliaha/openflydigi/issues/13) for
+configuration support on that firmware.
+
+**On 7.1.x.x**, select the receiver in **Devices**. A profile read can
+change the active slot.
 Use the desktop app for both backup and restore to include the v3.2 macro
 store. Its [packed backup](../protocol/profiles.md#reading-editing-and-backups)
 contains the 840-byte profile and, on firmware 7.1.5.4, a 1,660-byte
 macro transfer. The app also accepts older 2,460-byte packed backups.
+Apex 5 and Vader 5 Pro backups use different profile formats, even when
+both files are 840 bytes long. Restore a backup to a matching profile format.
 
 **Applying a raw CLI backup in the desktop app can clear the slot’s macros.**
 The CLI saves only the 840-byte profile. CLI restore leaves the existing

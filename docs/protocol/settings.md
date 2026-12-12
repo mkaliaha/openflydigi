@@ -1,7 +1,8 @@
 # Device settings
 
 This guide covers the legacy settings protocol used by Apex 5 (`k5`) and
-Vader 5 Pro (`f5`). For Apex 6, use the [GPA6 configuration reference](gpa6.md#configuration-format-reference).
+Vader 5 Pro (`f5`) on [7.1.x.x firmware](profiles.md#vader-5-pro-firmware-boundary).
+For Apex 6, use the [GPA6 configuration reference](gpa6.md#configuration-format-reference).
 See [project status](../../PROGRESS.md) for hardware coverage.
 
 | Task | Implementation |

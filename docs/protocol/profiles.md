@@ -1,6 +1,7 @@
 # The 840-byte profile blob
 
-This reference covers Apex 5 and Vader 5 Pro mapping profiles. For Apex 6,
+This reference covers Apex 5 and [legacy Vader 5 Pro](#vader-5-pro-firmware-boundary)
+mapping profiles. For Apex 6,
 see [XMUL](gpa6.md#configuration-format-reference). Offsets come
 from Space Station 4.2.0.9's `MappingConfigParser` and struct names from
 `data.model.config/`. The decompiled sources are excluded from the repository.
@@ -19,6 +20,9 @@ stored trigger effects on capable pads. Backend callers can use
 |---|---|---|
 | CLI `backup` and `restore` | 840-byte profile | 840-byte profile only. Restore leaves the existing macro store in place. |
 | Desktop `mapping.pack_config` | 840-byte profile | 2,500 bytes on Vader 5 Pro 7.1.5.4, including the 1,660-byte macro transfer. Older 2,460-byte files are accepted. Applying a bare v3.2 profile writes an empty macro store. |
+
+Both interfaces reject a restore when the backup's protocol version differs
+from the target slot. The 840-byte length alone cannot distinguish v3.1 from v3.2.
 
 Use `tools/flydigi-mapping --help` for command syntax. The global
 `--profiles N` defaults to four. Commands cover inspection (`list`, `show`),
@@ -722,6 +726,29 @@ the Macros page does not hard-code the v3.1 values. The desktop app carries a pr
 through `mapping.pack_config`, including in app-created backup files. The CLI's `backup` command is
 the documented exception: it still writes only the bare profile blob.
 
+### Vader 5 Pro firmware boundary
+
+The legacy driver accepts only 7.1.x.x **main** firmware on Vader 5 Pro
+(`f5`, DeviceTypes 130, 144 and 145). This is a conservative limit.
+The [receiver capture](https://github.com/mkaliaha/openflydigi/pull/3)
+reports 7.1.4.4, and the [7.1.5.4 replay](#vader-5-pro-firmware-replay)
+below uses legacy commands. The first release that switched to GPA6 is unknown.
+Discovery and each new connection check the command-1 reply. A missing version,
+another firmware series or a native GPA6 reply leaves the controller available
+for identification only.
+
+Space Station 5.0.0.0 listed [7.2.2.8 for DeviceType 130](https://api-web.cdn.flydigi.com/devicefirmwares/2026/12/02/OTA_F5_MH2113_Refactor_V7228_1130.bin)
+(218,504 bytes, SHA-256 `16f5c6e953fa14758bc337e9f61c5ecad75dd7a01918b7a72a66763d82a542db`).
+In Unicorn, the image loaded at `0x08005000`. With hardware and persistent
+settings reads stubbed, the identity initializer at `0x08021b48` selected
+DeviceType 130 and main version `0x7228`. The dispatcher at `0x0801de70`
+ignored legacy command 1 and answered a 32-byte GPA6 request with the checksum
+in the last byte. Command 7 returned format versions `(22, 110, 10)`.
+The registry had no handlers for legacy save (166) or macro transfers (172–174).
+Both a native interface and a simulated unnumbered receiver reached the
+firmware refusal without a profile read or write. Physical receiver delivery
+on this version remains unverified.
+
 ### Vader 5 Pro firmware replay
 
 The [original report](https://github.com/mkaliaha/openflydigi/issues/10)
@@ -742,8 +769,8 @@ These are **offline results**. The Thumb image ran in Unicorn at
 called the recorder, command handlers and playback routines directly,
 substituted an in-memory store for flash and stubbed transport scheduling
 and notifications. Addresses below are relative to `0x08000000`. The
-binary is excluded from Git. Receiver delivery, physical playback, flash
-retention and the separate 7.2.2.8 firmware remain unverified.
+binary is excluded from Git. Receiver delivery, physical playback and flash
+retention on hardware remain unverified.
 
 #### Why the two pages disagreed
 
