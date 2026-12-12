@@ -143,6 +143,26 @@ The rule file must sort before systemd's `73-seat-late.rules` so that `TAG+="uac
 acted on. The setup command also removes the obsolete
 `99-flydigi-apex5.rules` and reloads udev.
 
+### Optional packages
+
+The native packages recommend the PipeWire capture tools and, where the distro
+supplies it, ONNX Runtime. A normal install with recommendations enabled gives
+you live xHaptics audio and speech filtering. A minimal install still runs the
+desktop, CLI and host helper. Game profiles play without their speech filter
+when the runtime is missing. To add a feature later, install the package below
+with your usual software manager.
+
+| Feature | Fedora 45 | openSUSE Leap 16.1 / Tumbleweed | Debian 13 / Ubuntu 26.04 |
+|---|---|---|---|
+| Live xHaptics audio capture | `pipewire-utils` | `pipewire-tools` | `pipewire-bin` |
+| Speech filtering | `onnxruntime` | Included on Leap / `libonnxruntime1` on Tumbleweed | `libonnxruntime1.21` on Debian / `libonnxruntime1.23` on Ubuntu |
+| CLI image conversion and preview | `python3-pillow` | `python3-Pillow` | `python3-pil` |
+| Standalone `flydigi-haptics` audio bridge | `pulseaudio-utils` | `pulseaudio-utils` | `pulseaudio-utils` |
+
+The AppImage includes Pillow and ONNX Runtime. Live audio and the standalone
+bridge use the tools from the host running those features. For a checkout or
+Distrobox, install each dependency where the corresponding command runs.
+
 ### Feature-specific requirements
 
 | Feature | Additional requirements |

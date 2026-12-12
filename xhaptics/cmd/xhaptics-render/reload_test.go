@@ -22,6 +22,27 @@ func testLoader(t *testing.T) gameLoader {
 		channels: gripChannels | triggerChannels, triggerPath: "auto", noVoice: true, live: true, log: io.Discard}
 }
 
+func TestMissingVoiceRuntime(t *testing.T) {
+	t.Setenv("ONNXRUNTIME_LIB", filepath.Join(t.TempDir(), "missing.so"))
+	loader := testLoader(t)
+	loader.noVoice = false
+	var log bytes.Buffer
+	loader.log = &log
+	settings, err := loader.load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settings.filter != nil || settings.mix == nil || !bytes.Contains(log.Bytes(), []byte("Continuing without voice filtering.")) {
+		t.Fatalf("expected unfiltered motor mix and a warning, got %q", log.String())
+	}
+	loader.voicePath = filepath.Join(t.TempDir(), "voice.json")
+	writeGameFile(t, loader.voicePath, xhaptics.VoiceProfile{Enabled: true,
+		Grip: xhaptics.VoicePath{Enabled: true, ConfirmWindows: 1, PVoiceFull: 1}})
+	if _, err := loader.load(); err == nil {
+		t.Fatal("explicit voice filter succeeded with no runtime")
+	}
+}
+
 func TestWatchProfileAndDependencies(t *testing.T) {
 	loader := testLoader(t)
 	var log bytes.Buffer
