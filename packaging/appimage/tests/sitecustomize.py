@@ -48,6 +48,7 @@ def watch_window():
                     return
                 action = next(actions, None)
                 if action:
+                    print(f'Testing Setup action: {action.__name__}', flush=True)
                     action()
                     QTimer.singleShot(100, advance)
                 elif setup.desktopInstalled and setup.rulesInstalled and setup.unitInstalled:
