@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+exec "$(dirname "$0")/../rpm/build-rpm" fedora45 "$@"

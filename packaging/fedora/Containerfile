@@ -1,0 +1,7 @@
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+ARG BASE=registry.fedoraproject.org/fedora:45
+FROM ${BASE}
+RUN dnf install -y --setopt=install_weak_deps=False \
+    desktop-file-utils gcc golang make python3 redhat-rpm-config rpm-build systemd-rpm-macros \
+    && dnf clean all

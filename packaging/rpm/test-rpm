@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+
+if (( $# < 2 || $# > 3 )); then
+    echo "Usage: packaging/rpm/test-rpm TARGET FIRST_BINARY_RPM [NEWER_BINARY_RPM]" >&2
+    exit 2
+fi
+source "$(dirname "$0")/target"
+shift
+inputs=$(mktemp -d)
+trap 'rm -rf "$inputs"' EXIT
+cp "$(dirname "$0")/../test-installed" "$inputs/"
+cp "$1" "$inputs/first.rpm"
+if (( $# == 2 )); then
+    cp "$2" "$inputs/upgrade.rpm"
+fi
+podman run --rm -i -v "$inputs:/rpms:ro,Z" "$base" bash -s -- "$recipe" <<'TEST'
+set -euo pipefail
+cd /tmp
+# Install the actual package before adding isolated-session test utilities.
+if [[ $1 == opensuse ]]; then
+    zypper -n --gpg-auto-import-keys refresh
+    install_rpm() { zypper -n install --no-recommends --allow-unsigned-rpm "$@"; }
+    install_rpm /rpms/first.rpm
+    zypper -n install --no-recommends dbus-1-daemon util-linux shadow
+else
+    install_rpm() { dnf -y --setopt=install_weak_deps=False install "$@"; }
+    install_rpm /rpms/first.rpm
+    install_rpm dbus-daemon util-linux
+fi
+# Exercise normal user paths without a controller, checkout or host session.
+useradd -m tester
+runuser -u tester -- bash -c 'mkdir -p ~/.config/openflydigi; touch ~/.config/openflydigi/keep'
+if test -f /rpms/upgrade.rpm; then
+    old=$(rpm -q openflydigi)
+    install_rpm /rpms/upgrade.rpm
+    test "$old" != "$(rpm -q openflydigi)"
+    test "$(rpm -q openflydigi)" = "$(rpm -qp /rpms/upgrade.rpm)"
+fi
+rpm -V openflydigi
+test "$(systemctl --global is-enabled flydigid.service)" = disabled
+runuser -u tester -- dbus-run-session -- bash < /rpms/test-installed
+if [[ $1 == opensuse ]]; then
+    zypper -n remove openflydigi
+else
+    dnf -y remove --no-autoremove openflydigi
+fi
+test -f /home/tester/.config/openflydigi/keep
+test ! -e /usr/libexec/openflydigi
+test ! -e /usr/share/applications/openflydigi.desktop
+test ! -e /usr/lib/systemd/user/flydigid.service
+test ! -e /usr/lib/systemd/user/openflydigi-host.service
+test ! -e /usr/share/dbus-1/services/org.openflydigi.HostHelper.service
+test ! -e /usr/lib/udev/rules.d/72-flydigi-apex5.rules
+TEST

@@ -43,7 +43,7 @@ func Open() (xhaptics.VoiceDetector, error) {
 	}
 	ort.SetSharedLibraryPath(lib)
 	if err := ort.InitializeEnvironment(); err != nil {
-		return nil, fmt.Errorf("load ONNX Runtime 1.22+ (set ONNXRUNTIME_LIB to its library path): %w", err)
+		return nil, fmt.Errorf("load ONNX Runtime from %q (override with ONNXRUNTIME_LIB): %w", lib, err)
 	}
 	d := new(detector)
 	if err := d.init(); err != nil {

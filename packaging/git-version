@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+
+revision=${1:-HEAD}
+# A stable release can promote the same commit as its last beta. Prefer the
+# requested tag, otherwise use the highest matching version on the commit.
+tags=$(git -c versionsort.suffix=-beta. tag --list 'v[0-9]*' \
+    --points-at "${revision}^{commit}" --sort=version:refname)
+version=
+while IFS= read -r tag; do
+    [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$ ]] || continue
+    version=${tag#v}
+    version=${version/-/\~}
+    if [[ refs/tags/$tag == "${GITHUB_REF:-}" || $tag == "${revision#refs/tags/}" ]]; then
+        break
+    fi
+done <<< "$tags"
+if [[ -z $version ]]; then
+    version="0~git$(git rev-list --count "$revision").g$(git rev-parse --short=12 "$revision")"
+fi
+printf '%s\n' "$version"

@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+
+export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software
+scratch=$(mktemp -d)
+export FLYDIGI_MOCK_BUS="$scratch/bus.json"
+echo '{"hide_real":true,"devices":[{"kind":"pad","code":"k5","nickname":"PackageTest"}]}' > "$FLYDIGI_MOCK_BUS"
+flydigi-devices list | grep -F PackageTest
+openflydigi-fetch-configs --help >/dev/null
+flydigid --help >/dev/null
+xhaptics-render -check-voice
+busctl --user call org.openflydigi.HostHelper /org/openflydigi/HostHelper org.openflydigi.HostHelper GetInfo | grep -F 'latest OpenFlydigi package'
+python3 - <<'PY'
+import sys
+sys.path.insert(0, "/usr/libexec/openflydigi")
+from flydigi import setup
+assert setup.PACKAGED and setup.rules_installed() and setup.desktop_installed()
+PY
+# Quit the actual launcher once its QML window has been created.
+cat > "$scratch/sitecustomize.py" <<'PY'
+from pathlib import Path
+import sys
+from PySide6.QtCore import QTimer, QUrl
+from PySide6.QtQml import QQmlComponent, qmlEngine
+from PySide6.QtWidgets import QApplication
+_original = QApplication.exec
+
+def check_window():
+    def check_pages():
+        # Several settings pages are loaded only after selecting a controller.
+        try:
+            window = next(w for w in QApplication.topLevelWindows() if qmlEngine(w))
+            engine = qmlEngine(window)
+            pages = sorted(Path("/usr/libexec/openflydigi/gui/qml/pages").glob("*.qml"))
+            assert pages, "no installed QML pages"
+            for page in pages:
+                component = QQmlComponent(engine, QUrl.fromLocalFile(str(page)))
+                if not component.isReady():
+                    raise RuntimeError(f"{page.name}: {component.errorString()}")
+        except Exception as exc:
+            print(f"Installed QML check failed: {exc!r}", file=sys.stderr)
+            QApplication.exit(1)
+        else:
+            QApplication.exit(0)
+    QTimer.singleShot(0, check_pages)
+    return _original()
+
+QApplication.exec = staticmethod(check_window)
+PY
+PYTHONPATH="$scratch" timeout 30 openflydigi

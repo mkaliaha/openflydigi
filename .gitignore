@@ -38,3 +38,6 @@ venv/
 .idea/
 *.swp
 .DS_Store
+
+# Local release builds
+/dist/

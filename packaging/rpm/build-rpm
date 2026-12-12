@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+
+# Export the selected revision, including its spec. Never package the worktree.
+if [[ $# != 2 ]]; then
+    echo "Usage: packaging/rpm/build-rpm TARGET OUTPUT_DIRECTORY" >&2
+    exit 2
+fi
+output=$(realpath -m "$2")
+cd "$(git rev-parse --show-toplevel)"
+revision=$(git rev-parse HEAD)
+version=$(packaging/git-version "$revision")
+build=$(mktemp -d)
+trap 'rm -rf "$build"' EXIT
+name=openflydigi-$version
+git archive --prefix="$name/" "$revision" | tar -xf - -C "$build"
+epoch=$(git show -s --format=%ct "$revision")
+source "$build/$name/packaging/rpm/target"
+image=$(podman build --quiet --build-arg "BASE=$base" "$build/$name/packaging/$recipe")
+podman run --rm -i -v "$build:/build:Z" -w "/build/$name" "$image" \
+    bash -s -- "$version" "$epoch" <<'BUILD'
+set -euo pipefail
+version=$1
+epoch=$2
+name=openflydigi-$version
+(
+    cd xhaptics
+    export GOTOOLCHAIN=local
+    go mod vendor
+    make model
+)
+rpmroot=/tmp/rpmbuild
+mkdir -p "$rpmroot/SOURCES"
+spec=packaging/rpm/openflydigi.spec
+sed -i "s/^Version: .*/Version:        $version/" "$spec"
+tar --sort=name --mtime="@$epoch" --owner=0 --group=0 --numeric-owner \
+    -C /build -czf "$rpmroot/SOURCES/$name.tar.gz" "$name"
+# Leap needs an upstream CPU runtime. The spec verifies Source1 in %prep.
+runtime_url=$(rpmspec -P "$spec" | sed -n 's/^Source1:[[:space:]]*//p')
+if [[ -n $runtime_url ]]; then
+    packaging/onnxruntime/fetch-source "$rpmroot/SOURCES"
+    curl -fsSL --retry 3 "$runtime_url" -o "$rpmroot/SOURCES/${runtime_url##*/}"
+fi
+rpmbuild -ba --define "_topdir $rpmroot" "$spec"
+mkdir /build/output
+cp "$rpmroot"/RPMS/*/openflydigi-"$version"-*.rpm "$rpmroot"/SRPMS/*.src.rpm /build/output/
+BUILD
+mkdir -p "$output"
+cp "$build"/output/*.rpm "$output/"

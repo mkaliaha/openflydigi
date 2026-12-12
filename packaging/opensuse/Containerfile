@@ -1,0 +1,11 @@
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+ARG BASE
+FROM ${BASE}
+RUN zypper -n --gpg-auto-import-keys refresh \
+    && zypper -n install --no-recommends ca-certificates-mozilla curl desktop-file-utils \
+        gcc glibc-devel go gzip make patch python3 rpm-build systemd-rpm-macros tar \
+    && if grep -q '^ID="opensuse-tumbleweed"' /etc/os-release; then \
+        zypper -n install --no-recommends libonnxruntime1; \
+    fi \
+    && zypper clean -a

@@ -49,6 +49,7 @@ def show():
 
 def install_rules():
     """Copy the rules into /etc, escalating first if we are not root."""
+    setup.require_source_install()
     if os.geteuid() != 0:
         argv = setup.escalation("install-rules")
         print("escalating: " + " ".join(argv))
