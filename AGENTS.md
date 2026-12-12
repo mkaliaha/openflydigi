@@ -52,11 +52,10 @@ Run game detection and host integration checks on the host. A container's
 view of devices, permissions and services can differ from the host's.
 Routine tests use mock devices and a private D-Bus session.
 
-- On a fresh clone, run `tools/fetch-configs` to [download Flydigi's game
-  list and Forza rules](docs/guides/gaming.md#fetch-game-data). Keep the data directory
-  accessible to the environment running the tests.
-- Run the [test scripts](docs/development/testing.md#tests) from the checkout root. Some have
-  custom entry points. Check for skips, especially when PySide6 is missing.
+- Run the [PR checks](docs/development/testing.md#pull-request-checks) from the
+  checkout root. The required suites use synthetic game data and run scripts
+  with their custom entry points. Use `tools/fetch-configs` for the separate
+  [downloaded-data integration checks](docs/development/testing.md#downloaded-game-data).
 - For UI changes, see [Qt tests](gui/README.md#tests) and [static
   checks](gui/README.md#static-checking). For audio changes, run the Go
   tests and vet in `xhaptics/`. Reference comparisons also need local

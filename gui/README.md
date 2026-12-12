@@ -398,7 +398,9 @@ python3 tests/test_qml.py              # QtQuickTest: real clicks on real delega
 python3 tests/test_qml.py -functions   # list the cases
 ```
 
-Run these scripts in the GUI environment. They skip with exit code 0 when
+The [PR suite runners](../docs/development/testing.md#pull-request-checks)
+check the Qt and KDE dependencies before launching these tests.
+Run the individual scripts in the GUI environment. They skip with exit code 0 when
 PySide6 is missing. The window and QML suites also need Kirigami,
 Kirigami Addons and the KDE desktop style. QtQuickTest needs the QtTest QML
 module. Neither a physical display nor a controller is required.

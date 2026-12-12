@@ -1,0 +1,93 @@
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+name: Pull request validation
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  paths:
+    name: Select suites
+    runs-on: ubuntu-latest
+    outputs:
+      suites: ${{ steps.paths.outputs.suites }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: paths
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          suites=$(ci/pr-suites "$BASE" "$HEAD_SHA")
+          echo "suites=$suites" >> "$GITHUB_OUTPUT"
+
+  baseline:
+    name: Diff, licenses, workflows and package version
+    runs-on: ubuntu-latest
+    container: registry.fedoraproject.org/fedora:45
+    timeout-minutes: 15
+    steps:
+      - run: dnf install -y git-core
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: ci/fedora-deps lint
+      - name: Run baseline checks
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          ci/run-lint "$BASE" "$HEAD_SHA"
+
+  tests:
+    name: ${{ matrix.suite }}
+    needs: paths
+    if: needs.paths.outputs.suites != '[]'
+    runs-on: ubuntu-latest
+    container: registry.fedoraproject.org/fedora:45
+    timeout-minutes: 30
+    env:
+      SUITE: ${{ matrix.suite }}
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: ${{ fromJSON(needs.paths.outputs.suites) }}
+    steps:
+      - run: dnf install -y git-core
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: ci/fedora-deps "$SUITE"
+      - run: ci/run-suite "$SUITE"
+
+  result:
+    name: PR checks
+    if: always()
+    needs: [paths, baseline, tests]
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          PATHS: ${{ needs.paths.result }}
+          BASELINE: ${{ needs.baseline.result }}
+          SUITES: ${{ needs.paths.outputs.suites }}
+          TESTS: ${{ needs.tests.result }}
+        run: |
+          echo "Selection $PATHS, baseline $BASELINE, suites $SUITES, tests $TESTS"
+          [[ $PATHS == success && $BASELINE == success ]] || exit 1
+          if [[ $SUITES == '[]' ]]; then
+            [[ $TESTS == skipped ]]
+          else
+            [[ -n $SUITES && $TESTS == success ]]
+          fi
