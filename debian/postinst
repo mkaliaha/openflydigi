@@ -1,0 +1,16 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+set -e
+#DEBHELPER#
+if [ "$1" = configure ] && [ -z "${DPKG_ROOT:-}" ]; then
+    if [ -S /run/udev/control ]; then
+        udevadm control --reload || true
+    fi
+    if [ -d /run/systemd/system ]; then
+        deb-systemd-invoke --user daemon-reload >/dev/null || true
+        if [ -n "${2:-}" ]; then
+            deb-systemd-invoke --user restart openflydigi-host.service flydigid.service >/dev/null || true
+        fi
+    fi
+fi

@@ -1,0 +1,42 @@
+#!/usr/bin/make -f
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+
+export GOPROXY = off
+export GOTOOLCHAIN = local
+export GOFLAGS = -mod=vendor -trimpath -buildvcs=false
+export CGO_CPPFLAGS = -I/usr/include/onnxruntime
+export DEB_BUILD_MAINT_OPTIONS = hardening=+all
+
+%:
+	dh $@ --with python3 --buildsystem=none
+
+override_dh_auto_build:
+	mkdir -p bin
+	cd xhaptics && go build -tags silero -o ../bin/xhaptics-render ./cmd/xhaptics-render
+
+override_dh_auto_test:
+	cd xhaptics && ONNXRUNTIME_LIB="$$(gcc -print-file-name=libonnxruntime.so)" go test -tags silero ./...
+
+override_dh_auto_install:
+	python3 packaging/stage.py debian/openflydigi
+	set -eu; library=$$(realpath "$$(gcc -print-file-name=libonnxruntime.so)"); \
+	  soname=$$(objdump -p "$$library" | awk '$$1 == "SONAME" {print $$2}'); \
+	  test -f "$$(dirname "$$library")/$$soname"; \
+	  ln -s "$$(dirname "$$library")/$$soname" debian/openflydigi/usr/libexec/openflydigi/bin/libonnxruntime.so.1; \
+	  dpkg-query -S "$$library" | cut -d: -f1 | sed 's/^/onnx:Depends=/' >> debian/openflydigi.substvars
+	desktop-file-validate debian/openflydigi/usr/share/applications/openflydigi.desktop
+
+override_dh_python3:
+	dh_python3 /usr/libexec/openflydigi
+
+override_dh_installsystemduser:
+	dh_installsystemduser --no-enable
+
+# Go emits compressed DWARF. dh_strip still extracts the debug symbols.
+override_dh_dwz:
+
+override_dh_installdocs:
+	dh_installdocs
+	cat debian/copyright LICENSE NOTICE LICENSES/*.txt xhaptics/vendor/gonum.org/v1/gonum/LICENSE \
+	    > debian/openflydigi/usr/share/doc/openflydigi/copyright

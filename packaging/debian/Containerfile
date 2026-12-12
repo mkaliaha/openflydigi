@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+ARG BASE
+FROM ${BASE}
+COPY debian/control /tmp/openflydigi-control
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    build-essential dpkg-dev ca-certificates curl xz-utils \
+    && DEBIAN_FRONTEND=noninteractive apt-get satisfy -y --no-install-recommends \
+    "$(sed -n 's/^Build-Depends: //p' /tmp/openflydigi-control)" \
+    && rm -rf /var/lib/apt/lists/*

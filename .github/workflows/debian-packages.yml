@@ -1,0 +1,35 @@
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+name: Debian and Ubuntu packages
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-beta.[0-9]+'
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        suite: [trixie, resolute]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: packaging/debian/build-deb "${{ matrix.suite }}" dist
+      - run: packaging/debian/test-deb "${{ matrix.suite }}" dist/*.deb
+      - uses: actions/upload-artifact@v7
+        with:
+          name: openflydigi-${{ matrix.suite }}-amd64
+          path: |
+            dist/*.deb
+            dist/*.dsc
+            dist/*.tar.xz
+          compression-level: 0
+          if-no-files-found: error

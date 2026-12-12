@@ -1,0 +1,8 @@
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+# Sourced by the build and transaction tests.
+case "$1" in
+    trixie)   image=docker.io/library/debian:trixie; suffix=deb13 ;;
+    resolute) image=docker.io/library/ubuntu:26.04; suffix=ubuntu26.04 ;;
+    *) echo "Choose trixie (Debian 13) or resolute (Ubuntu 26.04 LTS)." >&2; exit 2 ;;
+esac
