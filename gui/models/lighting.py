@@ -12,7 +12,7 @@ from PySide6.QtCore import (Property, QAbstractListModel, QModelIndex, QObject,
                             Qt, Signal, Slot)
 from PySide6.QtQml import QmlElement
 
-from flydigi import lighting
+from flydigi import lighting, mapping
 from ..apex6 import LightingConfig as Apex6LightingConfig, LIGHT_EFFECTS
 
 # See gui/models/device.py for what these two names do.
@@ -199,14 +199,21 @@ class LightingModel(QObject):
         self._uid = ""
         self._slot = -1
         self._active = -1
+        self._pending = None
 
     @Property(bool, notify=backendChanged)
     def apex6(self):
         return self._apex6
 
     @Property(bool, notify=backendChanged)
+    def writing(self):
+        return self._pending is not None
+
+    @Property(bool, notify=backendChanged)
     def canWrite(self):
-        return self.loaded and (self._slot < 0 or self._slot == self._active)
+        # A Vader reply carries the raw bank ID. The picker shows 0–3.
+        return (self.loaded and not self.writing
+                and (self._slot < 0 or mapping.logical_slot(self._slot) == self._active))
 
     @Property(bool, notify=effectChanged)
     def hasBrightness(self):
@@ -225,11 +232,16 @@ class LightingModel(QObject):
             self._saved = True
             self._mark(encode=False)
 
-    def clear(self, apex6=False):
+    def clear(self, apex6=False, *, reloading=False):
+        # A same-slot read returns working memory, even before a flash save.
+        # Retain only the last applied bytes for comparison during reload.
+        if not reloading or apex6 or self._apex6 or self._saved:
+            self._uid, self._slot = "", -1
+            self._stored = None
+            self._saved = True
         self._apex6 = apex6
-        self._uid, self._slot = "", -1
-        self._stored = self._edited = None
-        self._saved = True
+        self._edited = None
+        self._pending = None
         self._info = ""
         self.backendChanged.emit()
         self.loadedChanged.emit()
@@ -384,12 +396,13 @@ class LightingModel(QObject):
 
     @Slot(bytes, str, int)
     def configLoaded(self, blob, uid="", slot=-1):
+        self._saved = (self._saved or self._apex6
+                       or (uid, slot, blob) != (self._uid, self._slot, self._stored))
+        self._pending = None
         self._apex6 = False
         self._uid, self._slot = uid, slot
         self._stored = bytes(blob)
         self._edited = lighting.LedConfig(bytearray(blob), max(slot, 0))
-        # Freshly read, so nothing is waiting to reach flash.
-        self._saved = True
         self._effect_index = 0
         # Seed from a lit LED, since frame 0 of a breath is black.
         self._colours.setColours([self._first_lit() or lighting.DEFAULT_COLOUR])
@@ -407,8 +420,9 @@ class LightingModel(QObject):
     @Slot(bytes, str, int)
     def apex6ConfigLoaded(self, blob, uid, slot):
         # A reconnect must not replace an edit; explicit Reload clears first.
-        if self._apex6 and self.dirty and (uid, slot) == (self._uid, self._slot):
+        if self._apex6 and (self.dirty or self.writing) and (uid, slot) == (self._uid, self._slot):
             return
+        self._pending = None
         self._apex6 = True
         self._uid, self._slot = uid, slot
         self._stored = bytes(blob)
@@ -422,16 +436,6 @@ class LightingModel(QObject):
                        self.brightnessChanged, self.cycleTimeChanged,
                        self.gripSyncChanged, self.infoChanged):
             signal.emit()
-        self._mark(encode=False)
-
-    @Slot(bytes, bool, str, int)
-    def apex6Written(self, blob, saved, uid, slot):
-        if not self._apex6 or (uid, slot) != (self._uid, self._slot):
-            return
-        # Confirm precisely the submitted bytes, never edits made while the
-        # worker was busy. Those remain dirty and can be applied next.
-        self._stored = bytes(blob)
-        self._saved = bool(saved)
         self._mark(encode=False)
 
     def _first_lit(self):
@@ -466,17 +470,7 @@ class LightingModel(QObject):
     def _mark(self, encode=True):
         """Recompute the derived dirty state, then announce it.
 
-        **This is what guarantees `_dirty` cannot go stale, and it holds
-        because there is nowhere else to move either blob.** `_edited` is
-        assigned only in `configLoaded`, `_stored` only there and in
-        `confirmWritten`, and the bytes inside `_edited` only in the three
-        setters and `_regenerate` -- every one of which already ended here,
-        because every one of them had to notify. So a path that changes the
-        answer and skips this is a path that was already failing to tell QML.
-
-        Still recomputed and emitted unconditionally rather than only on a
-        change: `saveNeeded` rides the same signal and moves without `dirty`
-        moving, which is exactly what `confirmWritten(False)` does.
+        Notify even when only saveNeeded changes, as on a flash save.
         """
         if encode and self._apex6 and self._edited is not None:
             self._edited.encode()
@@ -488,21 +482,26 @@ class LightingModel(QObject):
     def write(self, save):
         if not self.canWrite:
             return
-        if self._apex6:
-            self.apex6WriteRequested.emit(bytes(self._edited.blob), self._stored,
-                                         bool(save), self._uid, self._slot)
-            return
-        self.writeRequested.emit(
-            bytes(self._edited.blob), self._stored or b"", bool(save), self._uid, self._slot)
+        # A second diff against the same baseline could omit bytes reverted
+        # while this request is in flight. Editing remains available.
+        self._pending = bytes(self._edited.blob)
+        self.backendChanged.emit()
+        signal = self.apex6WriteRequested if self._apex6 else self.writeRequested
+        signal.emit(self._pending, self._stored, bool(save), self._uid, self._slot)
 
-    def confirmWritten(self, saved=False, blob=None, uid="", slot=-1):
-        """The pad accepted it, so it is now the reference copy.
+    @Slot(bytes, str, int)
+    def writeFailed(self, blob, uid, slot):
+        if (blob, uid, slot) == (self._pending, self._uid, self._slot):
+            self._pending = None
+            self.backendChanged.emit()
 
-        `saved` says whether it also reached flash.
-        """
-        if self._apex6 or self._edited is None or (uid, slot) != (self._uid, self._slot):
+    @Slot(bytes, bool, str, int)
+    def confirmWritten(self, blob, saved, uid, slot):
+        """Only confirm the submitted bytes. Later edits remain dirty."""
+        if (blob, uid, slot) != (self._pending, self._uid, self._slot):
             return False
-        self._stored = bytes(self._edited.blob) if blob is None else bytes(blob)
+        self._stored, self._pending = self._pending, None
         self._saved = bool(saved)
-        self._mark()
+        self._mark(encode=False)
+        self.backendChanged.emit()
         return True

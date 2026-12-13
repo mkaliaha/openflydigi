@@ -53,6 +53,11 @@ controller.** In an offline test, replacing the first of three recordings
 on the controller made the third one unavailable. Replacing it in the
 editor preserved both other recordings.
 
+If the Macros page warns that recordings are read-only, save a desktop
+backup before doing anything else. Some firmware-generated tables have
+duplicate pointers. The app shows each readable recording once and blocks
+edits that would rebuild the table and risk losing another recording.
+
 Physical verification is still pending. Use a spare profile for this check.
 
 1. Note the controller and receiver firmware, connection and active slot.
@@ -90,7 +95,13 @@ after starting a recording with **Turbo + M1**, choose one of these actions.
 | Tap Turbo without entering anything | M1 returns to its default binding. |
 
 Use **Controller → Reload from pad** to see the changes. Reloading discards
-pending app edits. If an Apex 5 recording shows a missing release, check
+unapplied edits. If the controller changed since the profile was opened,
+the app stops the write and keeps the draft. Note the edits you want to
+repeat before reloading. Keep the edited slot active for both **Apply**
+and **Apply and save**. Reloading the same staged changes still lets you
+save them.
+
+If an Apex 5 recording shows a missing release, check
 playback first. The [last tap can play correctly](../protocol/profiles.md#onboard-recording)
 even when the editor shows two presses.
 

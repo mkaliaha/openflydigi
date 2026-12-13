@@ -1011,7 +1011,12 @@ class KeyMapModel(QAbstractListModel):
         turbo_mode = current_mode if turbo_mode is None else turbo_mode
 
         target = None if target_index == 0 else TARGETS[target_index]
-        config.set_mapping(key, target, TURBO_MODES[turbo_mode][1], turbo)
+        try:
+            config.set_mapping(key, target, TURBO_MODES[turbo_mode][1], turbo)
+        except ValueError as exc:
+            self._profile.saveRefused.emit(str(exc))
+            self.dataChanged.emit(self.index(row, 0), self.index(row, 0))
+            return
         top_left = self.index(row, 0)
         self.dataChanged.emit(top_left, top_left)
         # Pointing a key away from its macro *deletes* the macro, in the backend
@@ -1080,7 +1085,6 @@ class ProfileListModel(QAbstractListModel):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._slots = []          # [{title, blob}]
-        self._pending = set()     # reads asked for, not yet arrived
         self._active = -1
         self._current = -1
         self._dirty_slot = -1
@@ -1124,7 +1128,6 @@ class ProfileListModel(QAbstractListModel):
     def setCount(self, count):
         self.beginResetModel()
         self._slots = [{"title": "", "blob": None} for _ in range(count)]
-        self._pending.clear()
         self.endResetModel()
         self.countChanged.emit()
 
@@ -1144,7 +1147,6 @@ class ProfileListModel(QAbstractListModel):
         self._slots[cfg_id]["blob"] = bytes(blob)
         if title is not None:
             self._slots[cfg_id]["title"] = title
-        self._pending.discard(cfg_id)
         self._touch(cfg_id)
 
     def setTitle(self, cfg_id, title):
@@ -1157,14 +1159,7 @@ class ProfileListModel(QAbstractListModel):
         self.beginResetModel()
         for entry in self._slots:
             entry["blob"] = None
-        self._pending.clear()
         self.endResetModel()
-
-    def isPending(self, cfg_id):
-        return cfg_id in self._pending
-
-    def markPending(self, cfg_id):
-        self._pending.add(cfg_id)
 
     @Property(int, notify=activeChanged)
     def active(self):
@@ -1235,6 +1230,8 @@ class ProfileModel(QObject):
         self._edited = None
         self._cfg_id = -1
         self._follow_current = False
+        self._reading_slot = None
+        self._staged = {}
         self._saved = True
         self._generation = 0
         self._dirty = False
@@ -1313,6 +1310,8 @@ class ProfileModel(QObject):
     def clear(self, uid=""):
         """A new controller has its own active slot, cache and pending reads."""
         self._follow_current = False
+        self._reading_slot = None
+        self._staged = {}
         self._uid = uid
         self._replace(None)
         self._legacy_pending = None
@@ -1342,7 +1341,25 @@ class ProfileModel(QObject):
 
     @Slot(int)
     def loadFailed(self, cfg_id):
-        self._slots._pending.discard(cfg_id)
+        self._finish_read(cfg_id)
+
+    def _finish_read(self, cfg_id):
+        if self._reading_slot != cfg_id:
+            return
+        self._reading_slot = None
+        if not self._follow_current and self._cfg_id != cfg_id:
+            self._request_slot()
+
+    def cancelSelection(self):
+        """Do not enqueue a follow-up read on a disconnected handle."""
+        self._reading_slot = None
+
+    def _request_slot(self):
+        # Reading is also the switch. Coalesce clicks while one is in
+        # flight, then issue only the final choice if it is still needed.
+        if self._reading_slot is None:
+            self._reading_slot = self._cfg_id
+            self.loadRequested.emit(self._cfg_id)
 
     def reloadActive(self, cfg_id):
         """Read the native active slot without switching back to a cached one."""
@@ -1592,9 +1609,12 @@ class ProfileModel(QObject):
 
     @Property(bool, notify=cfgIdChanged)
     def canApply(self):
-        """Only legacy in-profile writes can target an inactive slot."""
-        return self.canSaveToFlash or (not self.apex6 and self._edited is not None
-                                       and self._edited.macros_in_blob)
+        """Reading back an inactive profile would switch the controller."""
+        return self.canSaveToFlash
+
+    @Property(str, notify=dirtyChanged)
+    def macroWarning(self):
+        return self.config.macro_warning if self.config is not None else ""
 
     @Property(bool, notify=dirtyChanged)
     def saveNeeded(self):
@@ -1641,23 +1661,16 @@ class ProfileModel(QObject):
             return "Reading this profile from the pad…"
         if self._legacy_pending is not None:
             return "Saving profile…" if self._legacy_pending.save else "Applying profile…"
-        if not self._edited.macros_in_blob and (self.dirty or self.saveNeeded):
-            if not self.canSaveToFlash:
-                return "Switch to the edited profile before applying or saving."
+        if not self.canSaveToFlash:
+            return ("Switch to the edited profile before applying or saving. "
+                    "The pad commits whichever profile it is running.")
+        if self.modelCode == "f5" and (self.dirty or self.saveNeeded):
             return ("Apply stages changes in memory. Use Apply and save for macro playback."
                     if self.dirty else "In memory only. Use Apply and save for macro playback.")
         if self.dirty:
-            if not self.canSaveToFlash:
-                return ("Apply updates this slot in memory. To use or save it, "
-                        "switch the pad to this profile first. The pad "
-                        "commits whichever profile it is running.")
             return ("Unsaved changes. Apply takes effect now; "
                     "saving also keeps it across a power cycle.")
         if self.saveNeeded:
-            if not self.canSaveToFlash:
-                return ("Applied, but only to the pad's memory. Switch the pad "
-                        "to this profile to save it — the pad commits whichever "
-                        "profile it is running.")
             return ("Applied, but only to the pad's memory — it will be lost "
                     "when the pad sleeps. Save to keep it.")
         return "Matches what is on the pad."
@@ -1707,16 +1720,17 @@ class ProfileModel(QObject):
         self.dirtyChanged.emit()
         if current:
             self.loadCurrentRequested.emit()
-        elif not self._slots.isPending(cfg_id):
-            self._slots.markPending(cfg_id)
-            self.loadRequested.emit(cfg_id)
+        else:
+            self._request_slot()
 
     def _open(self, blob):
         self._replace(gpa6_backup.unpack_config(blob, self._cfg_id) if self.apex6
                       else mapping.unpack_config(blob, self._cfg_id))
-        # Freshly read from the pad, so there is nothing waiting to be
-        # committed to flash.
-        self._saved = True
+        # A read sees RAM, not flash. Retain the pending Save across
+        # Reload only for this controller, slot and exact staged contents.
+        self._saved = self.apex6 or self._staged.get(self._cfg_id) != mapping.profile_contents(self.config)
+        if self._saved:
+            self._staged.pop(self._cfg_id, None)
         self.loadedChanged.emit()
         self.titleChanged.emit()
         self._keys.refresh()
@@ -1745,6 +1759,7 @@ class ProfileModel(QObject):
     @Slot(int, bytes, str)
     def profileLoaded(self, cfg_id, blob, title):
         self._slots.setStored(cfg_id, blob, title)
+        self._finish_read(cfg_id)
         if cfg_id == self._cfg_id:
             self._open(blob)
 
@@ -1788,6 +1803,9 @@ class ProfileModel(QObject):
     def resetAll(self):
         config = self.edited()
         if config is None:
+            return
+        if config.macro_warning:
+            self.saveRefused.emit(config.macro_warning)
             return
         for key in self.padKeys:
             config.set_mapping(key, None)
@@ -1853,8 +1871,17 @@ class ProfileModel(QObject):
         self._legacy_pending = None
         if result is not None:
             submitted = mapping.unpack_config(request.blob, request.cfg_id)
-            self._slots.setStored(request.cfg_id, request.blob, submitted.title)
+            # 166 changes the version in the live profile. Advance the
+            # baseline and the draft tag without replacing newer edits.
+            if result.data_version is not None:
+                submitted.data_version = result.data_version
+                self.edited().data_version = result.data_version
+            self._slots.setStored(request.cfg_id, mapping.pack_config(submitted), submitted.title)
             self._saved = result.saved
+            if result.saved:
+                self._staged.pop(request.cfg_id, None)
+            else:
+                self._staged[request.cfg_id] = mapping.profile_contents(submitted)
         self.markChanged()
         self.writingChanged.emit()
         return result is not None
@@ -1892,7 +1919,10 @@ class ProfileModel(QObject):
         constraint behind it: 171 commits whatever the pad is *running*, so a
         slot id that was not the open one would copy the wrong profile.
         """
-        if self.apex6 or self._cfg_id < 0 or self._edited is None:
+        if self.apex6 or self._cfg_id < 0 or self._edited is None or self.writing:
+            return
+        if self.dirty:
+            self.saveRefused.emit("Apply your edits before copying the running profile.")
             return
         self.switchCopyRequested.emit(self._cfg_id)
 
@@ -1941,6 +1971,11 @@ class ProfileModel(QObject):
         if restored.proto_version != self._edited.proto_version:
             self.restoreFailed.emit("This backup uses a different profile format from the controller.")
             return
+        try:
+            restored.validate_macros()
+        except ValueError as exc:
+            self.restoreFailed.emit(str(exc))
+            return
         if restored.macros_in_blob:
             restored.macro_store = None
         elif self._edited.macro_store is not None:
@@ -1951,8 +1986,17 @@ class ProfileModel(QObject):
                     self.restoreFailed.emit("This backup has a larger macro store than the controller.")
                     return
                 end = min(len(source), mapping.MACRO_STORE_DATA_BYTES)
-                target.blob[:end] = source[:end]
+                # The leading version belongs to the target firmware.
+                # 7.1.5.4 sets it back to 0x0100 during command 166.
+                target.blob[2:end] = source[2:end]
             restored.macro_store = target
+            # An SDK-sized source can exceed 7.1.5.4's playback limits.
+            try:
+                restored.validate_macros()
+            except ValueError as exc:
+                self.restoreFailed.emit(str(exc))
+                return
+        restored.data_version = self._edited.data_version
         self._replace(restored)
         self.titleChanged.emit()
         self._keys.refresh()

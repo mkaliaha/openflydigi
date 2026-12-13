@@ -231,7 +231,8 @@ class FakePad:
         self.led_slots = {}
         if identity.code_for(device_type) == "f5":
             self.led_slots = {i: self.led_blob.copy() for i in range(1, slots)}
-        self.active = 0
+        self._active = 0
+        self._before_stage = None
         self.saved = {}
         self.saved_macros = {}
         # The version tag the last save carried. Recorded because command 166
@@ -557,6 +558,28 @@ class FakePad:
 
     # -- commands ----------------------------------------------------------
 
+    @property
+    def active(self):
+        return self._active
+
+    @active.setter
+    def active(self, slot):
+        if self._active != slot and self._before_stage is not None:
+            # 7.1.5.4 pages in the selected slot from flash. An unsaved
+            # mapping, recording or LED edit disappears on the way out.
+            old = self._active
+            led = self.led_slots.get(old, self.led_blob)
+            self.blobs[old][:], self.macro_blobs[old][:], led[:] = self._before_stage
+            self._before_stage = None
+        self._active = slot
+
+    def _stage(self, slot):
+        if self.led_slots:  # Vader 5 Pro
+            self.active = slot
+            if self._before_stage is None:
+                self._before_stage = (bytes(self.blobs[slot]), bytes(self.macro_blobs[slot]),
+                                      bytes(self.led_slots.get(slot, self.led_blob)))
+
     def _read(self, payload):
         cfg_id, pkg_size = payload[0], payload[1]
         blob = self.blobs.get(cfg_id)
@@ -613,8 +636,8 @@ class FakePad:
         body[3] = mapping.CMD_STATUS
         body[4] = 1
         body[6] = self.active
-        for slot in self.blobs:
-            body[7 + 2 * slot] = slot + 1
+        for slot, blob in self.blobs.items():
+            body[7 + 2 * slot:9 + 2 * slot] = blob[mapping.OFF_DATA_VERSION:mapping.OFF_DATA_VERSION + 2]
         return [bytes(body)]
 
     def _stream(self, cmd, blob, cfg_id, pkg_size):
@@ -640,8 +663,7 @@ class FakePad:
         return self._stream(lighting.CMD_READ, blob, payload[0], payload[1])
 
     def _write_start_led(self, payload):
-        if self.led_slots:
-            self.active = payload[0]
+        self._stage(payload[0])
         self._pending_led = (payload[0], payload[1])
         return [self._ack(lighting.CMD_WRITE_START)]
 
@@ -659,13 +681,13 @@ class FakePad:
         return [self._ack(mapping.CMD_APPLY)]
 
     def _save(self, payload):
-        self.saved = {k: bytes(v) for k, v in self.blobs.items()}
-        # The macro store is committed by the same command, which is Space
-        # Station's own ordering read backwards: they write the profile, then
-        # the store, and only then call `SaveConfig`. So a macro written and not
-        # saved is lost to a sleep exactly as a remap is.
-        self.saved_macros = {k: bytes(v) for k, v in self.macro_blobs.items()}
+        # 166 commits only the running slot and updates the tag in RAM.
         self.saved_version = payload[0] | (payload[1] << 8) if len(payload) > 1 else 0
+        blob = self.blobs[self.active]
+        blob[mapping.OFF_DATA_VERSION:mapping.OFF_DATA_VERSION + 2] = self.saved_version.to_bytes(2, "little")
+        self._before_stage = None
+        self.saved[self.active] = bytes(blob)
+        self.saved_macros[self.active] = bytes(self.macro_blobs[self.active])
         return [self._ack(mapping.CMD_SAVE)]
 
     def _reset(self, payload):
@@ -681,6 +703,7 @@ class FakePad:
         that reset the slot it was told to would let a per-slot reset ship, and
         the first person to press it would lose the other three profiles.
         """
+        self._before_stage = None
         self.reset_slots.append(payload[0] if payload else None)
         for cfg_id in self.blobs:
             self.blobs[cfg_id] = blank_blob(f"Profile {cfg_id + 1}", self.proto)
@@ -704,6 +727,7 @@ class FakePad:
 
     def _write_start(self, payload):
         cfg_id, start, count, _size = payload[0], payload[1], payload[2], payload[3]
+        self._stage(cfg_id)
         self._pending_write = (cfg_id, start, count)
         return [self._ack(mapping.CMD_WRITE_START)]
 
@@ -738,8 +762,8 @@ class FakePad:
 
     def _write_macros_start(self, payload):
         cfg_id, start, count, _size = payload[0], payload[1], payload[2], payload[3]
+        self._stage(cfg_id)
         self._pending_macro_write = (cfg_id, start, count)
-        self.active = cfg_id
         return [self._ack(mapping.CMD_WRITE_MACROS_START, b"\0")]
 
     def _write_macros_pack(self, payload):

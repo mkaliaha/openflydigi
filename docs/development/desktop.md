@@ -36,11 +36,14 @@ The [profile footer](../../gui/qml/components/ProfileFooter.qml) offers two acti
 
 Both buttons require a ready pad and no profile write in progress.
 
-- **Apply** requires a dirty model and `canApply`. On Vader 5 Pro the
-  edited slot must be active because a write header can switch profiles.
+- **Apply** requires a dirty model and an active slot on both models.
+  Checking the bytes of an inactive profile would switch the controller.
+  A Vader 5 Pro write header can also switch profiles.
 - **Apply and save** is enabled while the model is dirty or `saveNeeded` is
   set. Applying a change clears `dirty` but leaves `saveNeeded`, so saving must
-  remain available.
+  remain available. Reloading matching working memory on the same controller
+  and slot keeps that option. Switching profiles prompts before losing
+  unapplied or memory-only changes.
 - A profile can be saved only when the edited slot is also the slot currently
   running on the pad (`canSaveToFlash`).
 
@@ -54,20 +57,25 @@ Command 171 copies the running profile to its matching Switch-bank slot
 (4–7). Writes to XInput destinations 0–3 remain unmeasured. Use command
 166 to save the active XInput profile.
 
-The desktop worker and `flydigi-mapping` share one profile-write function. It
-holds the controller claim across the packet writes, macro reactivation, Save
-and trigger-effect replay. It rechecks the active slot after the packet writes
-because the pad's own buttons can switch profiles while the claim is held.
-A switch at that point can leave the edit staged in its addressed slot. The
-operation reports the switch and skips Save and live effects.
-[Shared profile writer](../../flydigi/profile_write.py)
+The desktop and `flydigi-mapping` use the [same writer](../../flydigi/profile_write.py).
+It compares the live mapping and macro bytes with the original snapshot under
+the controller claim, including for a save with no changed packets. An onboard
+recording can leave the version tag unchanged. A mismatch stops the write
+and preserves the desktop draft. The writer verifies the staged bytes before
+Save and checks the result after acknowledgement. Readback verifies working
+memory. Persistence across a power cycle still needs a hardware test.
 
-Legacy lighting uses a separate, device-wide blob. The [Lighting page](../../gui/qml/pages/LightingPage.qml)
-requires a loaded configuration and a ready pad. Apply requires changes.
-Apply and save accepts either changes or an outstanding save. The
-[worker](../../gui/worker.py) uses command 166, so saving lighting can also
-commit the running profile. It reuses that profile's version from command 161
-or sends zero if status is unavailable. Lighting persistence needs a hardware test.
+A hardware switch can occur while the claim is held. The writer checks the
+active bank and slot between transfers and before committing. A switch may
+leave a partial edit in memory. The worker does not retry interrupted writes.
+
+Apex 5 lighting is global. Vader 5 Pro lighting belongs to the selected
+profile. The [Lighting page](../../gui/qml/pages/LightingPage.qml) serializes
+submissions, and changes made during a write stay in the draft. The worker
+checks the live lighting before writing and verifies the result. Command
+166 can also commit the running profile. For lighting saves the worker
+preserves the current mapping tag, using the mapping itself in the Vader
+Switch bank where command 161 can report the wrong tag.
 
 ### Hardware safety
 

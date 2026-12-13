@@ -118,7 +118,8 @@ class MacroTests(unittest.TestCase):
         self.assertIsNotNone(restored.macro_store)
         self.assertEqual(self.pad.saved_macros[2], restored.macro_store.blob)
         self.assertEqual(self.pad.saved_macros[2][-4:], b"tail")
-        self.assertEqual(self.pad.saved_macros[1], other)
+        self.assertNotIn(1, self.pad.saved_macros)
+        self.assertEqual(self.pad.macro_blobs[1], other)
         self.assertEqual(self.read().macros(), [])
 
     def test_factory_reset_aborts_before_writing_if_the_separate_read_fails(self):
@@ -157,7 +158,9 @@ class MacroTests(unittest.TestCase):
         with patch.object(self.pad, "send", wraps=self.pad.send) as send:
             result = profile_write.write_profile(
                 self.pad, 2, edited, before, code="f5", save=True, expected_active=2)
-        frames = [c.args[0] for c in send.call_args_list if c.args[0][3] != 161]
+        commands = [c.args[0][3] for c in send.call_args_list]
+        self.assertEqual([cmd for cmd in commands if cmd in (163, 172)], [163, 172] * 3)
+        frames = [c.args[0] for c in send.call_args_list if c.args[0][3] not in (161, 163, 172)]
         self.assertTrue(result.saved)
         self.assertEqual([f[3] for f in frames], [164, 165, 173, 174, 173, 174, 174, 166])
         self.assertEqual(frames[2][5:9], bytes([2, 0, 1, 20]))
@@ -173,6 +176,8 @@ class MacroTests(unittest.TestCase):
         self.assertEqual(self.pad.saved[2][70:73], b"\x20\0\0")
         self.assertEqual(self.pad.saved[2][73:76], b"\x07\0\0")
         self.assertEqual(self.pad.saved[2][:70], before.blob[:70])
+        self.assertNotEqual(before.data_version, result.data_version)
+        before.data_version = result.data_version
         self.assertEqual(self.pad.saved[2][73:], before.blob[73:])
         self.assertEqual(self.read().macros(), before.macros() + [edited.macro("m2")])
 
@@ -193,6 +198,7 @@ class MacroTests(unittest.TestCase):
             self.pad, 2, edited, before, code="f5", save=True, expected_active=2)
         self.assertTrue(result.saved)
         after = self.read()
+        before.data_version = result.data_version
         self.assertEqual(after.blob, before.blob)
         self.assertEqual(after.macro_page[312:], before.macro_page[312:])
         self.assertEqual(after.macro_page[4:10], bytes.fromhex("00 00 48 00 90 00"))
@@ -225,6 +231,63 @@ class MacroTests(unittest.TestCase):
             self.pad, 2, edited, before, code="f5", save=False, expected_active=2)
         self.assertFalse(result.saved or result.macro_reapplied or self.pad.saved_macros)
         self.assertEqual(self.read().macros(), edited.macros())
+
+    def test_external_recording_with_unchanged_tag_blocks_save(self):
+        before = self.read()
+        edited = before.copy()
+        edited.title = "Edited"
+        self.pad.macro_blobs[2][56] = 9
+        with self.assertRaisesRegex(profile_write.ProfileWriteRefused, "changed on the pad"):
+            profile_write.write_profile(
+                self.pad, 2, edited, before, code="f5", save=True, expected_active=2)
+        self.assertEqual(self.pad.packets_received, 0)
+        self.assertFalse(self.pad.saved)
+        self.assertEqual(self.pad.macro_blobs[2][56], 9)
+
+    def test_tail_change_is_not_a_recording_or_a_write(self):
+        before = self.read()
+        self.pad.macro_blobs[2][-4:] = b"next"
+        result = profile_write.write_profile(
+            self.pad, 2, before.copy(), before, code="f5", save=True, expected_active=2)
+        self.assertEqual(result.packets, 0)
+        self.assertEqual(self.pad.saved_macros[2][-4:], b"next")
+
+    def test_save_after_switch_away_and_back_detects_lost_apply(self):
+        before = self.read()
+        edited = before.copy()
+        edited.clear_macro("c")
+        profile_write.write_profile(
+            self.pad, 2, edited, before, code="f5", save=False, expected_active=2)
+        mapping.apply_config(self.pad, 3)
+        mapping.apply_config(self.pad, 2)
+        with self.assertRaisesRegex(profile_write.ProfileWriteRefused, "changed on the pad"):
+            profile_write.write_profile(
+                self.pad, 2, edited.copy(), edited, code="f5", save=True, expected_active=2)
+        self.assertFalse(self.pad.saved)
+        self.assertEqual(self.read().macro_page, before.macro_page)
+
+    def test_ack_without_the_requested_bytes_never_reaches_save(self):
+        before = self.read()
+        edited = before.copy()
+        edited.title = "Edited"
+        with patch.object(self.pad, "_write_pack", return_value=[self.pad._ack(165)]):
+            with self.assertRaisesRegex(profile_write.ProfileWriteRefused, "readback"):
+                profile_write.write_profile(
+                    self.pad, 2, edited, before, code="f5", save=True, expected_active=2)
+        self.assertFalse(self.pad.saved)
+
+    def test_wrong_bank_and_inactive_inline_profile_are_refused(self):
+        self.pad.blobs[2][:2] = b"\x01\x03"
+        before = self.read()
+        edited = before.copy()
+        edited.title = "Edited"
+        for slot, active in ((6, 2), (2, 1)):
+            self.pad.active = active
+            with self.assertRaises(profile_write.ProfileWriteRefused):
+                profile_write.write_profile(
+                    self.pad, slot, edited, before, code="f5", save=False, expected_active=active)
+            self.assertEqual(self.pad.active, active)
+            self.assertEqual(self.pad.packets_received, 0)
 
     def test_wrong_ack_does_not_commit_a_partial_store(self):
         before = self.read()

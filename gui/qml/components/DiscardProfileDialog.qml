@@ -11,17 +11,23 @@ Kirigami.PromptDialog {
     property int nextSlot
     property int originalSlot
     property string selector
-    title: nextSlot < 0 ? "Discard edits and reload?" : "Discard edits and switch profiles?"
-    subtitle: "This clears unapplied profile edits and any macro draft."
-              + (App.lighting.dirty ? " Unapplied lighting edits will also be cleared." : "")
+    readonly property bool busy: App.profile.writing || App.lighting.writing
+    readonly property bool affectsLighting: nextSlot < 0 || App.profile.apex6 || App.profile.modelCode === "f5"
+    readonly property bool staged: nextSlot >= 0 && !App.profile.apex6
+                                   && (App.profile.saveNeeded || (affectsLighting && App.lighting.saveNeeded))
+    title: nextSlot < 0 ? "Discard edits and reload?" : "Switch profiles with unsaved changes?"
+    subtitle: [
+        App.profile.dirty ? "This clears unapplied profile edits and any macro draft." : "",
+        affectsLighting && App.lighting.dirty ? "Unapplied lighting edits will be cleared." : "",
+        staged ? "Changes applied only in memory may be lost. Save before switching to keep them." : ""
+    ].filter(line => line.length > 0).join(" ")
     standardButtons: Kirigami.Dialog.Cancel
 
     function request(slot) {
-        if (slot >= 0 && slot === App.profile.cfgId && App.profile.loaded)
+        if (busy || (slot >= 0 && slot === App.profile.cfgId && App.profile.loaded))
             return
         nextSlot = slot
-        if (App.padReady && ((App.profile.apex6 && (App.profile.dirty || App.lighting.dirty))
-                || (App.profile.modelCode === "f5" && App.lighting.dirty))) {
+        if (App.padReady && (App.profile.dirty || staged || (affectsLighting && App.lighting.dirty))) {
             originalSlot = App.profile.cfgId
             selector = App.devices.pad
             open()
@@ -35,7 +41,7 @@ Kirigami.PromptDialog {
     }
     customFooterActions: Kirigami.Action {
         text: prompt.nextSlot < 0 ? "Discard and reload" : "Discard and switch"
-        enabled: App.padReady && App.devices.pad === prompt.selector && App.profile.cfgId === prompt.originalSlot
+        enabled: !prompt.busy && App.padReady && App.devices.pad === prompt.selector && App.profile.cfgId === prompt.originalSlot
         onTriggered: { prompt.proceed(); prompt.close() }
     }
 }

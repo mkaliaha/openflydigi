@@ -148,7 +148,9 @@ automatically.
    while searching. Without a selected pad it requests discovery. Screen
    uploads pause both timers. Hiding the window in the tray or minimizing it
    also pauses both timers. Showing the window refreshes discovery and the
-   selected pad. Running relays and game detection continue independently.
+   selected pad. The timers share one outstanding scan. A manual refresh
+   during discovery queues one follow-up scan. Running relays and game
+   detection continue independently.
 3. On connection, `_connection_changed()` calls `_read_the_rest(keep_edits=True)`
    for status, transport, settings and profile/lighting refresh. Startup and
    reconnection share this path. Reconnection preserves unsaved edits.
@@ -165,8 +167,10 @@ also works while capture is queued.
 
 On Apex 5 and Vader 5 Pro, Apply and Save send a frozen `LegacyProfileWrite`.
 The worker returns that same object on success or failure. Only the matching
-reply can finish the pending write. The submitted bytes become the baseline
-on success, so edits made while waiting remain available for the next Apply.
+reply can finish the pending write. After verification the submitted bytes
+and the acknowledged version tag become the baseline. Edits made while
+waiting remain available for the next Apply. Profile selection coalesces
+rapid clicks behind one outstanding read because each read selects a slot.
 
 `DeviceThread.stop()` calls `request_stop()` directly to interrupt polling,
 quits the thread and waits up to 10 seconds (`STOP_TIMEOUT_MS`). It calls
@@ -383,9 +387,9 @@ module with a `@QmlElement` must define `QML_IMPORT_NAME = "Apex5"` and
   stored slot and includes any pending native macro draft. The `dirty`
   getter returns this cached result. `saveNeeded` tracks whether a loaded
   profile still lacks an explicit save acknowledgement.
-- `canSaveToFlash` requires the open slot to match the active slot. Legacy
-  command 166 commits the running profile without a slot ID. Native writes
-  check the active slot for both Apply and Save.
+- `canApply` and `canSaveToFlash` require the open slot to match the
+  active slot. A legacy verification read would select an inactive slot,
+  and command 166 commits the running profile without a slot ID.
 
 ## Tests
 
