@@ -2,6 +2,11 @@
 # SPDX-License-Identifier: MIT
 name: AppImage
 on:
+  workflow_call:
+    inputs:
+      pr_sha:
+        required: true
+        type: string
   push:
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+'
@@ -16,12 +21,27 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ inputs.pr_sha }}
           fetch-depth: 0
           persist-credentials: false
+      - name: Prepare PR snapshot
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          PR_SHA: ${{ inputs.pr_sha }}
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$PR_SHA"
+          # Ignore release tags on this commit in the runner's disposable checkout.
+          git tag --points-at HEAD --list 'v[0-9]*' | xargs -r git tag --delete --
       - run: packaging/appimage/build-appimage dist
-      - name: Verify release checksums using the tag filename
-        working-directory: dist
-        run: sha256sum --strict -c "OpenFlydigi-${GITHUB_REF_NAME#v}.sha256"
+      - name: Verify AppImage checksums
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          if [[ $GITHUB_EVENT_NAME == workflow_dispatch ]]; then
+              version=$(packaging/git-version)
+          fi
+          cd dist
+          sha256sum --strict -c "OpenFlydigi-$version.sha256"
       - run: packaging/appimage/test-appimage dist/*.AppImage
       - uses: actions/upload-artifact@v7
         with:

@@ -97,9 +97,28 @@ the same suite in version order:
 packaging/debian/test-deb trixie path/to/older.deb path/to/newer.deb
 ~~~
 
+## Build PR packages
+
+In **Actions → Build PR packages → Run workflow**, leave the workflow branch
+on `main`, enter an open PR number and choose **All**, **AppImage**, **RPMs**
+or **Debian/Ubuntu**. The GitHub CLI equivalent for just the AppImage is
+
+~~~bash
+gh workflow run build-pr.yml --ref main -f pr=14 -f target=AppImage
+~~~
+
+The run summary shows the PR head commit used by every selected job. This
+works for forks and branches that predate the workflow. The build runs the
+PR's own packaging scripts, so review them before starting a run. Use a new
+run to build a later commit.
+
+Download the tested packages from **Artifacts** on the run summary. These
+are snapshots (`0~git…`) and sort below release versions. The manual run
+uses read-only permissions and creates no release or tag.
+
 ## Release through GitHub
 
-All three package workflows run only when you push a stable or numbered beta tag.
+All three package workflows run automatically when you push a stable or numbered beta tag.
 `v0.1.0-beta.1` builds version `0.1.0~beta.1`, and `v0.1.0` builds version
 `0.1.0`. RPM and APT upgrade from beta 1 to beta 2 and then to stable.
 A commit without a matching tag gets a `0~git…` snapshot version with its

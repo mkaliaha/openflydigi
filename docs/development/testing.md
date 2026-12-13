@@ -28,7 +28,9 @@ Staging runs for packaging, shipped runtime or launcher changes, udev rules,
 license files, project metadata and CI changes. It builds `bin/xhaptics-render`
 in the checkout and installs the tree under a temporary directory. The RPM, DEB
 and AppImage builds, Arch VM tests and artifact uploads run on release tags
-such as `v1.2.3` and `v1.2.3-beta.1`.
+such as `v1.2.3` and `v1.2.3-beta.1`. To test packages for an open pull
+request on demand, use [Build PR packages](distribution.md#build-pr-packages).
+This manual run is independent of **PR checks**.
 
 Run the same checks from a fresh clone with an up-to-date `origin/main`.
 The selector takes two revisions. It includes deleted paths and old names
