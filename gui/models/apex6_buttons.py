@@ -204,8 +204,9 @@ class Apex6ButtonsModel(QObject):
         if not self.editable or len(entries) >= 5:
             return
         entries.append({"type": "simple", "target": {"type": "btn_gamepad", "id": "a"}})
-        self._action = len(entries) - 1
         self._set_entries(entries)
+        # Select only a row that survived the whole-profile validation.
+        self.action = len(entries) - 1
 
     @Slot()
     def removeAction(self):

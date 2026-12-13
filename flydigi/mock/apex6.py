@@ -6,7 +6,8 @@
 
 The wire decoder is independent of the production encoder. Area 1 is assumed
 volatile; area-0 trigger writes update RAM 6 and clear unused record bytes,
-as measured on Pro 9.0.6.8. Profile selection resets live motor modes.
+as measured on Pro 9.0.6.8. Pro 9.0.8.6 retains active overrides across
+profile switches. Other models reload the selected profile's motor modes.
 Grip and trigger waveform channels require their respective runtime setup.
 Known Pro versions reproduce observed runtime refusals. Only Pro 9.0.8.6
 models Mode 0 reloading the saved motor records. No claim is made about
@@ -24,15 +25,20 @@ from ..gpa6 import ReportLayout
 
 
 class FakeApex6:
+    """Set auto_advance=False on Pro 9.0.8.6 to inspect A2/A7 before run_tasks()."""
+
     dialect = "gpa6"
     fd = None
     main_firmware = 0x7010
+    _other_firmware = (0, 0, 0x1010, 0, 0, 0)
+    _info_status = bytes((5, 0, 0, 0))
     mapping_version = 9
+    _mapping_extensions = b""
     _press_times = (500, 250)
     _light_payload = bytes((0, 0))
 
     def __init__(self, device_type=150, *, features=0xf7, uid=None,
-                 layout=None, versions=(22, 19, 10), path="mock:apex6"):
+                 layout=None, versions=(22, 19, 10), path="mock:apex6", auto_advance=True):
         self.path = path
         self.device_type, self.features = device_type, features
         self.uid = uid or "000102030405060708090a0b0c0d0e0f"
@@ -45,7 +51,7 @@ class FakeApex6:
         self.maps = []
         for _ in range(4):
             mapping = bytearray(64)
-            mapping[0] = 2
+            mapping[0] = mapping[32] = 2  # Both halves use motor layout 2.
             mapping[23:27] = bytes((1, 75, 1, 60))
             self.maps.append(mapping)
         # Synthetic configuration data, not factory/vendor assets. Encoding
@@ -59,7 +65,8 @@ class FakeApex6:
         for _ in range(4):
             mapping = (b"XMUL" + struct.pack("<I", self.mapping_version) + b"\x01\0\0\0"
                        + struct.pack("<HHI", *self._press_times, 0)
-                       + bytes((0, 0, 0, 0, 1, 0, 0, 0)) + bytes(12) + b"\xff\0")
+                       + bytes((0, 0, 0, 0, 1, 0, 0, 0)) + bytes(12)
+                       + self._mapping_extensions + b"\xff\0")
             payload = self._light_payload
             header = b"LGHT" + struct.pack("<HI", 2, len(payload))
             lighting = header + struct.pack("<H", sum(header)) + payload + struct.pack("<H", sum(payload))
@@ -67,9 +74,14 @@ class FakeApex6:
                 return struct.pack("<HH", len(data) + 4, binascii.crc_hqx(data, 0xffff)) + data
             self.configs.append({4: wrap(lighting), 5: wrap(mapping)})
         self.stored_configs = [dict(config) for config in self.configs]
+        self.auto_advance = auto_advance
+        self._pending_slots = deque()
+        self._pending_save = False
+        self._stored_slot = self.slot
+        self._overrides = {}
+        self._init_profile_state()
         self.transfer = None
-        self.runtime = {0x10: (1, b"\x4b"), 0x11: (1, b"\x3c")}
-        self.trigger_runtime = {0: (0, b""), 1: (0, b"")}
+        self._a3_snapshot = (None, b"")
         self.history = deque(maxlen=256)
         self.frames = deque(maxlen=256)
         self.frame_count = 0
@@ -105,44 +117,125 @@ class FakeApex6:
         size = widths[mode] if mode < len(widths) else 0
         return mode, bytes(mapping[offset + 1:offset + 1 + size])
 
-    def change_profile(self, slot):
+    @property
+    def _pro9086(self):
+        return (self.device_type, self.main_firmware) == (150, 0x9086)
+
+    @property
+    def _queued_profiles(self):
+        return self._pro9086
+
+    def _init_profile_state(self):
+        self._stored_globals = bytes(self.global_data[2:])
+        self._stored_maps = [bytes(motors[:32]) for motors in self.maps]
+        self._load_slot(self.slot)
+
+    def _load_slot(self, slot):
         self.slot = slot
-        self.runtime = {target: self._saved_motor(target) for target in (16, 17)}
-        self.trigger_runtime = {target: self._saved_motor(target) for target in (0, 1)}
+        self.runtime = {t: self._overrides.get(t, self._saved_motor(t)) for t in (16, 17)}
+        self.trigger_runtime = {t: self._overrides.get(t, self._saved_motor(t)) for t in (0, 1)}
+
+    def change_profile(self, slot):
+        # A switch flushes the outgoing profile, including its index.
+        # The new active index waits for the next save or switch.
+        if self._queued_profiles and slot != self.slot:
+            self._flush()
+        self._load_slot(slot)
+
+    def _flush(self):
+        slot = self.slot
+        self.stored_configs[slot] = dict(self.configs[slot])
+        self._stored_globals = bytes(self.global_data[2:])
+        self._stored_maps[slot] = bytes(self.maps[slot][:32])
+        self._stored_slot = slot
+
+    def run_tasks(self):
+        """Process acknowledged switches, then save whichever slot is active."""
+        with self.claim():
+            while self._pending_slots:
+                # Selection was checked against the active slot at dispatch.
+                self._flush()
+                self._load_slot(self._pending_slots.popleft())
+            if self._pending_save:
+                self._flush()
+                self._pending_save = False
 
     def power_cycle(self):
-        """Restart from saved blocks; tested Pro edits persist without A7 too.
-
-        The emulator persists A4 commits immediately as a conservative model.
-        Hardware tests establish persistence, not the exact flash-write timing.
-        """
+        """Restart from saved blocks, dropping queued work and volatile overrides."""
+        self._pending_slots.clear()
+        self._pending_save = False
+        self._overrides.clear()
+        if self._queued_profiles:
+            self.slot = self._stored_slot
+            self.global_data[2:] = self._stored_globals
+            for motors, stored in zip(self.maps, self._stored_maps):
+                motors[:32] = stored
+                motors[32:] = bytes([2]) + bytes(31)
         self.configs = [dict(config) for config in self.stored_configs]
         self.transfer = None
+        self._a3_snapshot = (None, b"")
         self.takeover_active = False
         self.raw_motion = False
-        self.change_profile(self.slot)
+        self._load_slot(self.slot)
 
     def _select_slot(self, slot):
+        if self._queued_profiles:
+            if slot != self.slot:
+                self._pending_slots.append(slot)
+            return bytes([slot]) + self.config_state()[1:]
         self.change_profile(slot)
         return self.config_state()
 
-    def _save_slot(self):
+    def _save_slot(self, slot):
+        if self._queued_profiles:
+            self._pending_save = True
+            return
+        if slot != self.slot:
+            raise ValueError("invalid profile save")
         self.stored_configs[self.slot] = dict(self.configs[self.slot])
+
+    def _transfer_slot(self, slot):
+        if self._queued_profiles:
+            # A4 staging survives a switch. Each ACK and commit uses
+            # the slot active at dispatch, even if begin saw another.
+            return self.slot
+        if self.slot != slot:
+            raise ValueError("profile changed during RAM write")
+        return slot
 
     def _commit_ram(self, ram_id, data):
         self.configs[self.slot][ram_id] = data
-        # A4 edits survived a full Pro 9.0.6.8 power cycle without A7.
-        self.stored_configs[self.slot][ram_id] = data
+        # Keep the conservative persistence default. Manual Pro 9.0.8.6
+        # tests stay before deferred storage until a switch or Save runs.
+        if not self._pro9086 or self.auto_advance:
+            self.stored_configs[self.slot][ram_id] = data
 
     def ram(self, ram_id):
         if ram_id == 1:
             return bytes((1, self.slot)) + self.global_data[2:]
         if ram_id == 6:
-            return bytes(self.maps[self.slot])
+            # A3 exposes the saved records followed by the live overrides.
+            motors = bytearray(self.maps[self.slot])
+            for target, (mode, params) in self._overrides.items():
+                offset = 32 + (1 + 11 * target if target < 2 else 23 + 2 * (target - 16))
+                data = bytes([mode]) + (params if target < 2 else params[:1])
+                motors[offset:offset + len(data)] = data
+            return bytes(motors)
         return bytes(self.configs[self.slot][ram_id])
 
     def _slot_mapping(self, slot):
         return self.configs[slot][5]
+
+    def _a3_data(self, ram_id, *, refresh):
+        # These dispatchers cache one block across chunks. A switch changes
+        # the slot in the reply header while the cached bytes stay intact.
+        if not self._pro9086 and (self.device_type, self.main_firmware) != (130, 0x7228):
+            return self.ram(ram_id)
+        cached_id, data = self._a3_snapshot
+        if refresh or cached_id != ram_id:
+            data = self.ram(ram_id)
+            self._a3_snapshot = (ram_id, data)
+        return data
 
     def config_state(self):
         # A1 exposes the XMUL envelope CRCs, independent of lighting and
@@ -175,7 +268,7 @@ class FakeApex6:
         area, target, mode = payload[:3]
         params = payload[3:]
         model = self.device_type, self.main_firmware
-        pro9086 = model == (150, 0x9086)
+        pro9086 = self._pro9086
         trigger = target <= 2
         # The 9.0.8.6 runtime handler rejects these saved modes before
         # touching the overrides, including requests addressing both sides.
@@ -208,12 +301,15 @@ class FakeApex6:
             if area == 0:
                 offset = 1 + side * 11
                 self.maps[self.slot][offset:offset + 11] = bytes([mode]) + params.ljust(10, b"\0")
-                if pro9086 and runtime[side][0] in (3, 4):
+                if side in self._overrides:
                     continue  # An active override lasts until the runtime stop.
-            if area == 1 and mode == 0 and pro9086:
-                runtime[side] = self._saved_motor(side)
-            else:
-                runtime[side] = mode, params
+            elif pro9086:
+                if mode == 0:
+                    self._overrides.pop(side, None)
+                    runtime[side] = self._saved_motor(side)
+                    continue
+                self._overrides[side] = mode, params
+            runtime[side] = mode, params
         return self._reply(0x53, b"\0")
 
     def check_connected(self):
@@ -254,8 +350,8 @@ class FakeApex6:
             elif command == 1:
                 info = bytearray(25)
                 info[0:2] = bytes((self.device_type, 1))
-                info[6] = 5
-                info[10:24] = struct.pack(">7H", self.main_firmware, 0, 0, 0x1010, 0, 0, 0)
+                info[6:10] = self._info_status
+                info[10:24] = struct.pack(">7H", self.main_firmware, *self._other_firmware)
                 info[24] = self.features
                 reply = self._reply(command, info)
             elif command == 4:
@@ -303,9 +399,9 @@ class FakeApex6:
                     raise ValueError("invalid profile slot")
                 reply = self._reply(command, self._select_slot(payload[0]))
             elif command == 0xa7:
-                if payload != bytes([1, self.slot]):
+                if len(payload) != 2 or payload[0] != 1 or payload[1] > 3:
                     raise ValueError("invalid profile save")
-                self._save_slot()
+                self._save_slot(payload[1])
                 reply = self._reply(command, b"\0")
             elif command == 0xa4:
                 operation = payload[0]
@@ -323,8 +419,7 @@ class FakeApex6:
                     if self.transfer is None:
                         raise ValueError("RAM write has not begun")
                     ram_id, slot, length, crc, content = self.transfer
-                    if self.slot != slot:
-                        raise ValueError("profile changed during RAM write")
+                    slot = self._transfer_slot(slot)
                     if operation == 1:
                         offset, count = struct.unpack("<HB", payload[1:4])
                         if not 1 <= count <= 16 or len(payload) != count + 4:
@@ -350,13 +445,14 @@ class FakeApex6:
                 if len(payload) < 2 or payload[1] not in (1, 4, 5, 6):
                     raise ValueError("unsupported RAM read")
                 operation, ram_id = payload[:2]
-                data = self.ram(ram_id)
                 if operation == 1 and len(payload) == 2:
+                    data = self._a3_data(ram_id, refresh=True)
                     reply = self._reply(command, struct.pack("<4BHI", 1, 0, ram_id,
                                         self.slot, len(data), zlib.crc32(data)), v21=True)
                 elif operation == 0 and len(payload) == 4 and payload[3] in (16, 20):
                     index = payload[2]
                     width = payload[3]
+                    data = self._a3_data(ram_id, refresh=index == 0)
                     chunk = data[index * width:(index + 1) * width]
                     if not chunk:
                         raise ValueError("invalid RAM chunk index")
@@ -391,18 +487,39 @@ class FakeApex6:
                 return []
             else:
                 raise ValueError(f"legacy/unsupported command 0x{command:02x} refused")
-            if fault == "drop":
-                return []  # mutation happened, ACK lost
-            if fault == "malformed":
-                reply = reply[:-1] + bytes([reply[-1] ^ 0xff])
-            replies = [reply]
-            if command == 0x10 and self.raw_motion:
-                # One checksummed representative of the independently enabled
-                # stream. The motion observer also handles real samples.
-                replies.append(self._reply(0xef, b""))
-            if until:
-                until(replies)
-            return replies
+            try:
+                if fault == "drop":
+                    return []  # mutation happened, ACK lost
+                if fault == "malformed":
+                    reply = reply[:-1] + bytes([reply[-1] ^ 0xff])
+                replies = [reply]
+                if command == 0x10 and self.raw_motion:
+                    # One checksummed representative of the independently enabled
+                    # stream. The motion observer also handles real samples.
+                    replies.append(self._reply(0xef, b""))
+                if until:
+                    until(replies)
+                return replies
+            finally:
+                # A dropped or malformed reply cannot undo a queued command.
+                if self.auto_advance and (self._pending_slots or self._pending_save):
+                    self.run_tasks()
+
+
+def _vader5_extensions():
+    """Construct the 7.2.2.8 default XMUL records from their field values."""
+    stick = bytes((13, 0, 255, 255)) + bytes(8)
+    linear = bytes((0, 0, 255, 255)) + bytes(7)
+    # Identity curve, disabled gyro, LB activation, X/Y axes and mouse radius.
+    gyro = linear + bytes((0, 0, 0, 4, 0, 255, 0, 255, 0, 255, 1, 2, 32))
+    trigger_vibration = bytes((0,)) + linear
+
+    def grip(start, end, first, second):
+        return bytes((1, 0, start, 255, end, 2, *first, *second, 0, 0))
+
+    records = (stick, stick, linear, linear, gyro, trigger_vibration, trigger_vibration,
+               grip(76, 153, (55, 98), (132, 126)), grip(97, 194, (85, 142), (175, 172)))
+    return b"".join(bytes((key, len(data))) + data for key, data in enumerate(records, 1))
 
 
 class FakeVader5(FakeApex6):
@@ -410,86 +527,49 @@ class FakeVader5(FakeApex6):
 
     The desktop advances queued tasks after dispatch. Set auto_advance=False
     and call run_tasks() to exercise the gap between ACK and execution.
+    Set sparse=True for an XMUL profile without the default extensions.
     Use tools/replay-vader5 for mapping activation and playback.
     """
 
     main_firmware = 0x7228
+    _other_firmware = (0,) * 6
+    _info_status = bytes((5, 69, 1, 0))
     mapping_version = 8
     _press_times = (300, 400)
     _light_payload = bytes((5, 80, 50, 0))
+    _queued_profiles = True
 
-    def __init__(self, *, uid="01" * 13 + "000000", path="mock:vader5", auto_advance=True):
-        super().__init__(device_type=130, features=0x27, uid=uid, versions=(22, 110, 10), path=path)
+    def __init__(self, *, uid="01" * 13 + "000000", path="mock:vader5", auto_advance=True, sparse=False):
+        if not sparse:
+            self._mapping_extensions = _vader5_extensions()
+        super().__init__(device_type=130, features=0x27, uid=uid, versions=(22, 110, 10), path=path,
+                         auto_advance=auto_advance)
         self.global_data[5:7] = bytes((15, 0))
-        self.global_data[9:18] = b"Mock F5\0\0"
+        self.global_data[9:41] = bytes(32)
         self.global_data[41] = self.global_data[54] = 1
         self.global_data[45] = 10
+        self.global_data[50:54] = bytes((2,)) * 4
         for motors in self.maps:
             motors[1:5] = motors[12:16] = bytes((2, 0, 64, 1))
             motors[24] = motors[26] = 64
-            motors[32] = 2
-        super().change_profile(self.slot)
-        self.auto_advance = auto_advance
-        # A missing stored mapping reloads this synthetic factory profile.
-        self.mock_factory_mapping = self.configs[0][5]
-        self._pending_slots = deque()
-        self._pending_save = False
         self._mapping_dirty = False
         self._stored_mappings = set()
-        self._stored_slot = self.slot
-        self._stored_globals = bytes(self.global_data[2:])
-        self._stored_maps = [bytes(motors[:32]) for motors in self.maps]
+        self._init_profile_state()
 
     def _commit_ram(self, ram_id, data):
         if ram_id == 5 and self.configs[self.slot][5] != data:
             self._mapping_dirty = True
         self.configs[self.slot][ram_id] = data
 
-    def _select_slot(self, slot):
-        # A2 echoes the destination alongside the outgoing CRCs.
-        if slot != self.slot:
-            self._pending_slots.append(slot)
-        return bytes([slot]) + self.config_state()[1:]
-
-    def _save_slot(self):
-        self._pending_save = True
-
     def _flush(self):
         slot = self.slot
         if self._mapping_dirty or self.configs[slot][5] != self.stored_configs[slot][5]:
             self._stored_mappings.add(slot)
         self._mapping_dirty = False
-        self.stored_configs[slot] = dict(self.configs[slot])
-        self._stored_globals = bytes(self.global_data[2:])
-        self._stored_maps[slot] = bytes(self.maps[slot][:32])
-        self._stored_slot = slot
-
-    def change_profile(self, slot):
-        # A switch flushes the outgoing profile, including its index.
-        # The new active index waits for the next save or switch.
-        if slot != self.slot:
-            self._flush()
-        super().change_profile(slot)
-
-    def run_tasks(self):
-        with self.claim():
-            while self._pending_slots:
-                # The dispatcher already checked each request against
-                # the active slot at the time it queued the switch.
-                self._flush()
-                super().change_profile(self._pending_slots.popleft())
-            if self._pending_save:
-                self._flush()
-                self._pending_save = False
+        super()._flush()
 
     def power_cycle(self):
-        self._pending_slots.clear()
-        self._pending_save = self._mapping_dirty = False
-        self.slot = self._stored_slot
-        self.global_data[2:] = self._stored_globals
-        for motors, stored in zip(self.maps, self._stored_maps):
-            motors[:32] = stored
-            motors[32:] = bytes([2]) + bytes(31)
+        self._mapping_dirty = False
         super().power_cycle()
 
     def _slot_mapping(self, slot):
@@ -503,13 +583,7 @@ class FakeVader5(FakeApex6):
             raise AssertionError("unexpected configuration command on Vader")
         if report[3] == 0x53 and (report[5] != 0 or report[6] > 1 or report[7] not in (0, 2)):
             raise AssertionError("unexpected motor command on Vader")
-        with self.claim():
-            try:
-                return super().send(report, wait, until)
-            finally:
-                # A dropped or malformed reply cannot undo a queued command.
-                if self.auto_advance and (self._pending_slots or self._pending_save):
-                    self.run_tasks()
+        return super().send(report, wait, until)
 
 
 def build_pad(path, index, entry):
@@ -533,8 +607,7 @@ def build_pad(path, index, entry):
             for motors in pad.maps:
                 motors[1:5] = motors[12:16] = bytes((2, 0, 64, 6))
                 motors[24] = motors[26] = 64
-                motors[32] = 2
-            pad.change_profile(pad.slot)
+            pad._init_profile_state()
     pad.features = int(entry.get("features", pad.features))
     pad.versions = tuple(entry.get("versions", pad.versions))
     pad._bus = True

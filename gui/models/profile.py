@@ -1219,7 +1219,7 @@ class ProfileModel(QObject):
     writeRequested = Signal(object)  # LegacyProfileWrite
     apex6WriteRequested = Signal(int, bytes, bytes, bool, str)  # native package and source UUID
     loadRequested = Signal(int)
-    loadCurrentRequested = Signal()
+    loadCurrentRequested = Signal(object)
     resetRequested = Signal(int)         # cfg_id -- write the factory blob
     resetAllRequested = Signal()         # command 175, which hits all four
     switchCopyRequested = Signal(int)    # cfg_id -- command 171
@@ -1230,7 +1230,7 @@ class ProfileModel(QObject):
         super().__init__(parent)
         self._edited = None
         self._cfg_id = -1
-        self._follow_current = False
+        self._current_read = None
         self._reload_required = False
         self._reading_slot = None
         self._staged = {}
@@ -1311,7 +1311,7 @@ class ProfileModel(QObject):
 
     def clear(self, uid=""):
         """A new controller has its own active slot, cache and pending reads."""
-        self._follow_current = False
+        self._current_read = None
         self._reload_required = False
         self._reading_slot = None
         self._staged = {}
@@ -1350,11 +1350,12 @@ class ProfileModel(QObject):
         if self._reading_slot != cfg_id:
             return
         self._reading_slot = None
-        if not self.reloadRequired and not self._follow_current and self._cfg_id != cfg_id:
+        if not self.reloadRequired and self._current_read is None and self._cfg_id != cfg_id:
             self._request_slot()
 
     def cancelSelection(self):
         """Do not enqueue a follow-up read on a disconnected handle."""
+        self._current_read = None
         self._reading_slot = None
 
     def _request_slot(self):
@@ -1380,17 +1381,17 @@ class ProfileModel(QObject):
 
     def reloadActive(self, cfg_id):
         """Read the native active slot without switching back to a cached one."""
+        if self._current_read is not None or self._reading_slot is not None:
+            return  # The outstanding read already includes the whole profile.
         if self.reloadRequired:
             # A second failure must not cost the user their local drafts.
-            self._follow_current = True
-            self.loadCurrentRequested.emit()
+            self._request_current()
             return
         self._slots.forget()
         self._slots.setActive(cfg_id)
         self._load(cfg_id, current=True)
 
-    @Slot(bytes, bool, str, int)
-    def apex6LightingWritten(self, blob, saved, uid, slot):
+    def apex6LightingWritten(self, blob, saved, uid, slot, profile=None):
         if (self.apex6 and self._edited is not None and self._cfg_id == slot
                 and self._edited.source["uid"] == uid):
             self._edited.lighting = bytes(blob)
@@ -1398,12 +1399,27 @@ class ProfileModel(QObject):
             if stored is not None:
                 baseline = gpa6_backup.unpack_config(stored, slot)
                 baseline.lighting = bytes(blob)
-                version = baseline.source["format_versions"][1]
-                if saved and gpa6_profile.supports_mapping_features(version):
-                    old_mapping = bytes(baseline.mapping.blob)
-                    baseline.mapping.blob[:] = gpa6_profile.mapping_for_write(old_mapping, version)
-                    if self._edited.mapping.blob == old_mapping and baseline.mapping.blob != old_mapping:
-                        self._edited.mapping.blob[:] = baseline.mapping.blob
+                if profile is not None:
+                    # The slot may have been remapped on the pad since it
+                    # was opened. Never infer what was saved from that cache.
+                    before, after = profile
+                    refresh = False
+                    for ram, original, draft in (
+                            (5, baseline.mapping.blob, self._edited.mapping.blob),
+                            (6, baseline.motors.blob, self._edited.motors.blob)):
+                        if after[ram] == original:
+                            continue
+                        if draft == original:
+                            draft[:] = after[ram]
+                            if ram == 5:
+                                self._discard_motion_drafts()
+                            refresh = True
+                        elif before[ram] != original and draft != after[ram]:
+                            # Our draft and the controller both changed this
+                            # domain. Applying the old draft would lose an edit.
+                            self.requireReload(slot)
+                        original[:] = after[ram]
+                    if refresh:
                         self._generation += 1
                         self._refresh_native()
                 self._slots.setStored(slot, gpa6_backup.pack_config(baseline), self.title)
@@ -1431,6 +1447,9 @@ class ProfileModel(QObject):
 
     def setNativeMapping(self, config):
         if self.nativeConfig is not None and not self.reloadRequired:
+            stored = self._slots.stored(self._cfg_id)
+            if stored is not None:
+                config.restore_draft_layout(gpa6_backup.unpack_config(stored).mapping)
             self._edited.mapping = config
             self._generation += 1
             self._refresh_native()
@@ -1480,6 +1499,10 @@ class ProfileModel(QObject):
                        self._native_gyro, self._native_tilt, self._native_mouse):
             editor.refresh()
 
+    def _discard_motion_drafts(self):
+        self._native_tilt.discardDraft()
+        self._native_mouse.discardDraft()
+
     @Property(bool, notify=writingChanged)
     def writing(self):
         return self._native_pending is not None or self._legacy_pending is not None
@@ -1504,6 +1527,8 @@ class ProfileModel(QObject):
             self._edited.mapping = submitted.mapping
             self._generation += 1
             self._refresh_native()
+        if self._edited.mapping.blob == submitted.mapping.blob:
+            self._discard_motion_drafts()
         self._slots.setStored(slot, blob, self.title)
         self._saved = bool(saved)
         self.markChanged()
@@ -1558,8 +1583,9 @@ class ProfileModel(QObject):
         """
         self._edited = config
         self._generation += 1
-        # Explicit reload/profile/controller switches discard macro drafts;
+        # Explicit reload/profile/controller switches discard drafts;
         # reconnect with dirty edits never calls _replace.
+        self._discard_motion_drafts()
         self._native_macros.clear()
 
     @Property(ProfileListModel, constant=True)
@@ -1721,7 +1747,8 @@ class ProfileModel(QObject):
         cfg_id = int(cfg_id)
         if not 0 <= cfg_id < self._slots.count:
             return
-        self._follow_current = current
+        if not current:
+            self._current_read = None
         # Re-selecting the open profile would rebuild it from the cached blob
         # and throw away every unsaved edit -- silently, with no device traffic
         # to hint at it. A radio delegate emits clicked() even for the row that
@@ -1751,9 +1778,15 @@ class ProfileModel(QObject):
         self.titleChanged.emit()
         self.dirtyChanged.emit()
         if current:
-            self.loadCurrentRequested.emit()
+            self._request_current()
         else:
             self._request_slot()
+
+    def _request_current(self):
+        # A slot number alone cannot distinguish reads across a reconnect
+        # or a round trip through another controller.
+        self._current_read = object()
+        self.loadCurrentRequested.emit(self._current_read)
 
     def _open(self, blob):
         self._replace(gpa6_backup.unpack_config(blob, self._cfg_id) if self.apex6
@@ -1799,16 +1832,19 @@ class ProfileModel(QObject):
         if cfg_id == self._cfg_id:
             self._open(blob)
 
-    @Slot(int, bytes, str)
-    def currentProfileLoaded(self, cfg_id, blob, title):
-        # A newer picker click takes precedence over a queued automatic read.
-        if not self._follow_current or not self.apex6:
-            return
+    def currentProfileLoaded(self, request, config):
+        if request is not self._current_read:
+            return False
+        self._current_read = None
+        if config is None or not self.apex6 or config.source["uid"] != self._uid:
+            return False
+        cfg_id = config.cfg_id
         if self._cfg_id != cfg_id:
             self._cfg_id = cfg_id
             self._slots.setCurrent(cfg_id)
             self.cfgIdChanged.emit()
-        self.profileLoaded(cfg_id, blob, title)
+        self.profileLoaded(cfg_id, gpa6_backup.pack_config(config), config.name)
+        return True
 
     @Slot(int)
     def setActive(self, cfg_id):
@@ -1876,8 +1912,8 @@ class ProfileModel(QObject):
             try:
                 # Track the exact candidate the worker will write, including
                 # its on-device version, for the next optimistic comparison.
-                converted = gpa6_profile.mapping_for_write(
-                    self._edited.mapping.blob, self._edited.source["format_versions"][1])
+                converted = gpa6_backup.mapping_for_profile(
+                    self._edited, gpa6_backup.unpack_config(previous, slot))
                 self._mapping_before_migration = None
                 if converted != self._edited.mapping.blob:
                     self._mapping_before_migration = bytes(self._edited.mapping.blob)

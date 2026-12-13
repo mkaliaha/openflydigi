@@ -125,18 +125,14 @@ class Backend:
                 if previous == slot or (isinstance(exc, gpa6.CommandRejected) and exc.command == 0xa2):
                     raise
                 raise gpa6.ReloadRequired(f"Profile switch unconfirmed. Reload the active profile. {exc}") from exc
-        self._profile_read(config, self.worker.profile_loaded)
-
-    def load_current_profile(self):
-        config = gpa6_backup.read_config(self.ctrl, expected_uid=self.uid)
-        self._profile_read(config, self.worker.apex6_current_profile_loaded)
-
-    def _profile_read(self, config, signal):
-        slot = config.cfg_id
-        signal.emit(slot, gpa6_backup.pack_config(config), config.name)
+        self.worker.profile_loaded.emit(slot, gpa6_backup.pack_config(config), config.name)
         self.worker.active_changed.emit(slot)
         self.worker.apex6_lighting_loaded.emit(config.lighting, self.uid, slot)
         self.worker.status.emit(f"Profile {slot + 1} read")
+
+    def load_current_profile(self, request):
+        config = gpa6_backup.read_config(self.ctrl, expected_uid=self.uid)
+        self.worker.apex6_current_profile_loaded.emit(request, config)
 
     def write_profile(self, slot, blob, previous, save, uid):
         old = gpa6_backup.unpack_config(previous, slot)
@@ -160,6 +156,12 @@ class Backend:
         self.worker.apex6_lighting_loaded.emit(data, self.uid, fingerprint[0])
 
     def write_lighting(self, blob, previous, save, uid, slot):
+        profile = None
+
+        def saved(before, after):
+            nonlocal profile
+            profile = (before.blocks(), after.blocks())
+
         with self.ctrl.claim(timeout=0):
             self._check(uid, slot)
             def edit(current):
@@ -167,7 +169,7 @@ class Backend:
                 if current != previous:
                     raise gpa6.ProtocolError("Lighting changed on the pad; reload before writing")
                 return blob
-            result = gpa6_config.edit_ram(self.ctrl, 4, edit, save=save, expected_uid=uid)
-        self.worker.apex6_lighting_written.emit(result, save, uid, slot)
-        self.worker.status.emit("Lighting verified" + (" and profile saved" if save else
+            result = gpa6_config.edit_ram(self.ctrl, 4, edit, save=save, expected_uid=uid, profile_saved=saved)
+        self.worker.apex6_lighting_written.emit(result, save, uid, slot, profile)
+        self.worker.status.emit("Lighting verified" + (" and profile save acknowledged" if save else
                                 "; the controller may retain applied changes without saving"))

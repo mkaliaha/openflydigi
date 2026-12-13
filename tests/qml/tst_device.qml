@@ -133,6 +133,7 @@ TestCase {
         verify(spin, "no sleep control");
         let seen = Fixture.settingsReads;
         spin.value = 45;
+        spin.valueModified();
         tryVerify(() => Fixture.settingsReads > seen, 5000, "the write was never answered");
         compare(Pad.sleepMinutes, 45, "the pad kept the old sleep time");
         compare(App.settings.sleepText, "45 min");
@@ -142,6 +143,7 @@ TestCase {
         let spin = findChild(page, "sleepMinutes");
         let seen = Fixture.settingsReads;
         spin.value = 0;
+        spin.valueModified();
         tryVerify(() => Fixture.settingsReads > seen, 5000, "the write was never answered");
         compare(Pad.sleepMinutes, 0);
         compare(findChild(page, "sleepExplanation").text,

@@ -21,8 +21,8 @@ import zlib
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from flydigi import device, gpa6, gpa6_config as config, identity, waveform
-from flydigi.mock.apex6 import FakeApex6
+from flydigi import device, gpa6, gpa6_config as config, gpa6_profile, identity, waveform
+from flydigi.mock.apex6 import FakeApex6, FakeVader5
 
 FIXTURES = json.loads((ROOT / "tests/fixtures/apex6-config.json").read_text())
 
@@ -47,6 +47,19 @@ class TransferTests(unittest.TestCase):
         for size in (0, 1, 15, 16, 17, 255, 4095, 4096):
             self.pad.configs[0][4] = bytes(i % 256 for i in range(size))
             self.assertEqual(self.protocol.read_ram(4), self.pad.ram(4))
+
+    def test_slot_switch_during_staging_aborts_before_commit(self):
+        original = self.pad.send
+        lighting = config.encode_lighting({"base": {"mode": 0}})
+
+        def switch(report, **kwargs):
+            if report[3] == 0xa1 and self.pad.transfer:
+                self.pad.change_profile(1)
+            return original(report, **kwargs)
+
+        with patch.object(self.pad, "send", switch), self.assertRaisesRegex(gpa6.ReloadRequired, "before commit"):
+            self.protocol.write_ram(4, lighting, expected=self.protocol.ram_info(4))
+        self.assertEqual([data[0] for cmd, data in self.pad.history if cmd == 0xa4 and data[0] != 1], [0, 3])
 
     def test_full_size_padded_final_chunk(self):
         self.pad.configs[0][4] = b"payload"
@@ -123,6 +136,55 @@ class TransferTests(unittest.TestCase):
         with self.mutate_reply(switched):
             with self.assertRaisesRegex(gpa6.ReloadRequired, "slot"):
                 self.protocol.read_ram(6)
+
+    def test_a3_caches_one_block_but_reports_the_live_slot(self):
+        apex = FakeApex6()
+        apex.main_firmware = 0x9086
+        for pad in (apex, FakeVader5()):
+            protocol = gpa6.Protocol(pad)
+            original = pad.ram(5)
+            changed = gpa6_profile.timing(original, double_ms=480)
+            pad.configs[0][5] = changed
+
+            def chunk(index, ram=5):
+                return protocol.ask(0xa3, 24, bytes((0, ram, index, 16)), v21=True)
+
+            for refresh in ("none", "query", "chunk zero", "other block", "restart"):
+                with self.subTest(model=pad.device_type, refresh=refresh):
+                    pad.change_profile(0)
+                    chunk(0)
+                    pad.change_profile(1)
+                    if refresh == "query":
+                        protocol.ram_info(5)
+                    elif refresh == "chunk zero":
+                        chunk(0)
+                    elif refresh == "other block":
+                        chunk(1, 6)
+                    elif refresh == "restart":
+                        protocol.save_slot(1)
+                        pad.power_cycle()
+                    result = chunk(1)
+                    self.assertEqual(result[3], 1)
+                    self.assertEqual(result[8:], (changed if refresh == "none" else original)[16:32])
+
+    def test_a3_switch_to_shorter_mapping_during_last_chunk_requires_reload(self):
+        apex = FakeApex6()
+        apex.main_firmware = 0x9086
+        for pad in (apex, FakeVader5()):
+            profile = gpa6_profile.MappingConfig(gpa6_profile.upgrade_to_110(pad.ram(5)))
+            profile.ensure_layer(2)
+            pad.configs[0][5] = bytes(profile.blob)
+            last = (len(profile.blob) - 1) // 16
+            send = pad.send
+
+            def switch(report, **kwargs):
+                if report[3] == 0xa3 and report[5:8] == bytes((0, 5, last)):
+                    pad.change_profile(1)
+                return send(report, **kwargs)
+
+            with self.subTest(model=pad.device_type), patch.object(pad, "send", switch):
+                with self.assertRaisesRegex(gpa6.ReloadRequired, "slot or length changed"):
+                    gpa6.Protocol(pad).read_ram(5)
 
     def test_lost_and_malformed_replies_release_claim(self):
         for fault, error in (("drop", gpa6.ReplyTimeout), ("malformed", gpa6.ProtocolError),

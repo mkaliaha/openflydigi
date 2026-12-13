@@ -10,12 +10,13 @@ from pathlib import Path
 import runpy
 import struct
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from flydigi import gpa6_backup, gpa6_config as wire, gpa6_haptics, gpa6_profile as profile, mapping
+from flydigi import gpa6, gpa6_backup, gpa6_config as wire, gpa6_haptics, gpa6_profile as profile, mapping
 from flydigi.mock.apex6 import FakeApex6
 
 VECTORS = json.loads((ROOT / "tests/fixtures/apex6-mapping-110.json").read_text())
@@ -214,6 +215,127 @@ class CodecTests(unittest.TestCase):
 
 
 class FirmwareTransactionTests(unittest.TestCase):
+    def test_local_remap_during_staging_is_neither_committed_over_nor_rolled_back(self):
+        for package in (False, True):
+            for same in (False, True):
+                with self.subTest(package=package, same=same):
+                    pad = pad_for(110)
+                    pad.main_firmware = 0x9086
+                    pad.global_data[42] = 1
+                    pad.configs[0][5] = vector("base")
+                    pad.maps[0][1:5] = pad.maps[0][12:16] = b"\x02\x00\x40\x06"
+                    current = gpa6_backup.read_config(pad)
+                    shortcut = profile.remap(pad.ram(5), "m1", "a")
+                    wanted = current.copy()
+                    wanted.mapping.blob[:] = shortcut if same else profile.remap(pad.ram(5), "m2", "x")
+                    send = pad.send
+
+                    def remap(report, **kwargs):
+                        replies = send(report, **kwargs)
+                        if report[3] == 0xa4 and report[5:8] == b"\x01\x00\x00":
+                            pad.configs[0][5] = shortcut
+                        return replies
+
+                    with patch.object(pad, "send", remap), self.assertRaisesRegex(gpa6.ReloadRequired, "mapping changed"):
+                        if package:
+                            gpa6_backup.write_config(pad, wanted, expected_config=current, save=True)
+                        else:
+                            wire.edit_ram(pad, 5, lambda _: wanted.mapping.blob, save=True)
+                    self.assertEqual(pad.ram(5), shortcut)
+                    self.assertEqual(pad.ram(6), current.motors.blob)
+                    self.assertFalse(any(c in (0x53, 0xa7) or c == 0xa4 and d[0] == 2 for c, d in pad.history))
+                    self.assertIsNone(pad.transfer)
+
+    def test_mapping_queries_with_save_preserve_pro_profiles_without_editing(self):
+        pad = pad_for(110)
+        pad.main_firmware = 0x9086
+        for original in (pad.ram(5), profile.remap(pad.ram(5), "m1", "m1")):
+            pad.configs[0][5] = original
+            for command in ("bind m1", "gyro", "macro 0", "tilt-stick", "stick-mouse",
+                            "stick left", "trigger right", "trigger-zones left",
+                            "stick-zones right", "zone-output trigger left"):
+                with self.subTest(command=command, local_clear=original != vector("legacy")):
+                    expected = run_cli(pad, *command.split())
+                    pad.history.clear()
+                    result = run_cli(pad, "--experimental", *command.split(), "--save")
+                    self.assertEqual(result, expected)
+                    self.assertEqual([cmd for cmd, _ in pad.history if cmd in (0xa4, 0xa7)], [0xa7])
+                    self.assertEqual(pad.ram(5), original)
+                    self.assertEqual(pad.stored_configs[0][5], original)
+        with self.assertRaises(SystemExit):
+            run_cli(pad, "bind", "m1", "--save")
+        # A real mapping edit must still migrate the repaired profile.
+        run_cli(pad, "--experimental", "bind", "m1", "--clear", "--save")
+        self.assertEqual(wire.mapping_header(pad.stored_configs[0][5])["version"], "1.10")
+
+    def test_missing_layer_never_commits_or_saves(self):
+        for original in (vector("legacy"), vector("base")):
+            pad = pad_for(110)
+            pad.main_firmware = 0x9086
+            pad.configs[0][5] = pad.stored_configs[0][5] = original
+            for command in ("bind m1", "zone-output trigger left", "macro 1", "stick-zones right"):
+                with self.subTest(command=command), self.assertRaisesRegex(ValueError, "layer does not exist"):
+                    run_cli(pad, "--experimental", *command.split(), "--layer", "3", "--save")
+                self.assertFalse(any(cmd in (0xa4, 0xa7) for cmd, _ in pad.history))
+                self.assertEqual(pad.ram(5), original)
+                self.assertEqual(pad.stored_configs[0][5], original)
+
+    def test_light_validates_explicit_fields_and_inherits_first_colour_for_solid(self):
+        pad = pad_for(110)
+        run_cli(pad, "--experimental", "light", "--mode", "streaming")
+        original = pad.ram(4)
+        pad.history.clear()
+        for options in ("--color 0030ff", "--mode solid --color 0000ff 00ff00",
+                        "--mode solid --speed 5", "--mode off --brightness 50"):
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                run_cli(pad, "--experimental", "light", *options.split(), "--save")
+            self.assertFalse(any(cmd in (0xa4, 0xa7) for cmd, _ in pad.history))
+            self.assertEqual(pad.ram(4), original)
+        run_cli(pad, "--experimental", "light", "--mode", "gradient", "--color", "0000ff", "00ff00",
+                "--brightness", "25", "--vibration", "on")
+        solid = run_cli(pad, "--experimental", "light", "--mode", "solid")
+        self.assertEqual(solid["base"]["config"], dict(color=dict(r=0, g=0, b=255), brightness=25))
+        self.assertTrue(solid["vibration"])
+        self.assertEqual(wire.lighting_config(pad.ram(4)), solid)
+
+    def test_pro_save_and_recovery_keep_local_clear_on_its_working_layout(self):
+        pad = pad_for(110)
+        pad.main_firmware = 0x9086
+        # Holding M1 + Turbo leaves this valid XMUL 1.9 self-binding.
+        original = profile.remap(pad.ram(5), "m1", "m1")
+        pad.configs[0][5] = original
+        self.assertIn("save acknowledged", run_cli(pad, "--experimental", "save"))
+        light = wire.encode_lighting({"base": {"mode": 4, "config": {"brightness": 42, "speed": 50}}})
+        wire.edit_ram(pad, 4, lambda _: light, save=True)
+        gpa6_haptics.edit(pad, lambda cfg: cfg.set_vibration("left", enabled=True), save=True)
+        self.assertEqual(pad.stored_configs[0][5], original)
+        self.assertEqual(pad.ram(4), light)
+        self.assertEqual(pad.ram(6)[1], 2)
+
+        before = gpa6_backup.read_config(pad)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "other.json"
+            target = before.copy()
+            target.mapping.blob[:] = vector("base")
+            gpa6_backup.export_config(path, target)
+            args = ("--slot", "0", "--directory", directory, "--save")
+            result = run_cli(pad, "--experimental", "restore", str(path), *args)
+            self.assertEqual(pad.ram(5), vector("base"))
+            recovery = Path(directory) / (result["recovery_ids"][0] + ".json")
+            run_cli(pad, "--experimental", "restore", str(recovery), *args)
+        self.assertEqual(gpa6_backup.read_config(pad).blocks(), before.blocks())
+        self.assertEqual(pad.stored_configs[0][5], original)
+        # New mapping edits and 1.10 imports still require valid activation.
+        with self.assertRaisesRegex(ValueError, "unsupported onboard output"):
+            wire.edit_ram(pad, 5, lambda b: profile.remap(b, "m2", "x"))
+        other_slot = before.copy()
+        other_slot.source["slot"] = 1
+        with self.assertRaisesRegex(ValueError, "unsupported onboard output"):
+            gpa6_backup.write_config(pad, other_slot, restore=True)
+        target.mapping.blob[:] = profile.upgrade_to_110(original)
+        with self.assertRaisesRegex(ValueError, "unsupported onboard output"):
+            gpa6_backup.write_config(pad, target, restore=True)
+
     def test_edit_curve_after_migrating_compatible_pro_zones(self):
         pad = pad_for(110)
         pad.main_firmware = 0x9086

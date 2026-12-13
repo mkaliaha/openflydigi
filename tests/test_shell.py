@@ -24,6 +24,7 @@ import json
 import os
 import sys
 import tempfile
+from threading import Event
 import time
 from unittest.mock import patch
 
@@ -55,7 +56,7 @@ with open(_BUS, "w") as _fh:
 os.environ["FLYDIGI_MOCK_BUS"] = _BUS
 
 try:
-    from PySide6.QtCore import QMetaObject, QObject, QSettings, Qt, QThread, QUrl
+    from PySide6.QtCore import QMetaObject, QObject, QPointF, QSettings, Qt, QThread, QUrl
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QSystemTrayIcon
     from PySide6.QtQuickControls2 import QQuickStyle
@@ -63,7 +64,7 @@ except ImportError:
     print("PySide6 not installed -- skipping shell tests")
     sys.exit(0)
 
-from flydigi import gpa6, gpa6_profile, host_client, mock, prefs, setup
+from flydigi import gpa6, gpa6_config, gpa6_profile, host_client, mock, prefs, setup
 from gui import app as gui_app
 from gui import main as gui_main
 from tests.qml_harness import TestPad
@@ -1064,6 +1065,128 @@ def type_number(window, field, value):
         QTest.keyClick(window, getattr(Qt.Key, "Key_" + digit))
 
 
+def scene_point(item, x=0.5, y=0.5):
+    return item.mapToScene(QPointF(item.width() * x, item.height() * y)).toPoint()
+
+
+def cancel_prompt(qt_app, window, prompt):
+    QTest.keyClick(window, Qt.Key.Key_Escape)
+    deadline = time.monotonic() + 3
+    while prompt.property("visible") and time.monotonic() < deadline:
+        pump(qt_app, 1)
+
+
+def test_sleep_input_follows_selected_apex(qt_app):
+    with isolated_pad_bus(dict(code="k6", device_type=150, firmware="9.0.8.6"),
+                          dict(code="k6", device_type=152, firmware="9.0.4.1")):
+        app, engine, window = load_shell(qt_app)
+        window.show()
+        pump(qt_app, 18)
+        window.openSection(ALL_SECTIONS.index("Device"))
+        pump(qt_app, 6)
+        spin = window.findChild(QObject, "sleepMinutes")
+        requested = []
+        app.settings.apex6WriteRequested.connect(lambda name, value, uid: requested.append((value, uid)))
+        first, second = (mock.instance("mock:pad" + str(i)) for i in (0, 1))
+        type_number(window, spin, 4)
+        pump(qt_app, 33)
+        check("pausing on a valid sleep prefix sends nothing", not requested)
+        QTest.keyClick(window, Qt.Key.Key_2)
+        QTest.keyClick(window, Qt.Key.Key_Return)
+        pump(qt_app, 40)
+        check("typed sleep time submitted once", requested == [(42, first.uid)] and first.ram(1)[5] == 42)
+        app.selectDevice(1, False)
+        pump(qt_app, 24)
+        check("the new pad owns the displayed minutes", spin.property("value") == second.ram(1)[5] == 10)
+        precision = window.findChild(QObject, "precisionCombo")
+        check("switching between two 12-bit pads keeps the selected resolution",
+              precision.property("currentIndex") == app.settings.precision == 4)
+        spin.forceActiveFocus()
+        QTest.keyClick(window, Qt.Key.Key_Up)
+        pump(qt_app, 40)
+        check("step uses only the new pad's minutes",
+              requested == [(42, first.uid), (11, second.uid)] and second.ram(1)[5] == 11)
+        type_number(window, spin, 1000)
+        QTest.keyClick(window, Qt.Key.Key_Return)
+        pump(qt_app, 36)
+        check("an invalid sleep time cannot commit its prefix", len(requested) == 2)
+        type_number(window, spin, 32)
+        QTest.keyClick(window, Qt.Key.Key_Return)
+        app.selectDevice(0, False)
+        pump(qt_app, 40)
+        check("a pending sleep timer cannot follow selection",
+              len(requested) == 2 and spin.property("value") == first.ram(1)[5] == 42)
+        # A click can both submit the number by focus loss and trigger an
+        # unrelated settings read-back before the sleep timer fires.
+        toggle = window.findChild(QObject, "quickSwitchToggle")
+        type_number(window, spin, 53)
+        QTest.mouseClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, scene_point(toggle))
+        pump(qt_app, 40)
+        check("a toggle cannot cancel the submitted sleep interval",
+              requested[2:] == [(0, first.uid), (53, first.uid)]
+              and spin.property("value") == first.ram(1)[5] == 53)
+        app.shutdown()
+
+
+def test_native_colour_dialog_belongs_to_the_loaded_profile(qt_app):
+    from gui import apex6
+
+    with isolated_pad_bus(dict(code="k6", device_type=150, firmware="9.0.8.6")):
+        pad = mock.instance("mock:pad0")
+        colours = [dict(r=i, g=128, b=55) for i in range(8)]
+        pad.configs[0][4] = gpa6_config.encode_lighting({
+            "base": dict(mode=3, config=dict(colors=colours, brightness=50, speed=40))})
+        pad.configs[1][4] = gpa6_config.encode_lighting({
+            "base": dict(mode=1, config=dict(color=colours[-1], brightness=20))})
+        app, engine, window = load_shell(qt_app)
+        window.resize(540, 432)
+        window.show()
+        pump(qt_app, 18)
+        window.openSection(ALL_SECTIONS.index("Lighting"))
+        pump(qt_app, 10)
+        row = window.findChild(QObject, "colourRow")
+        swatches = [item for item in row.property("contentItem").childItems()
+                    if item.objectName().startswith("colourSwatch")]
+        check("all eight swatches fit at minimum width",
+              len(swatches) == 8 and all(scene_point(item, 1).x() <= window.width() for item in swatches))
+        dialog = window.findChild(QObject, "colourDialog")
+        QMetaObject.invokeMethod(swatches[0], "click")
+        pump(qt_app, 4)
+        check("the selected swatch opens a dialog", dialog.property("visible"))
+        app.thread.worker.devices_changed.disconnect(app.devices.devicesReceived)
+        original = app.devices.entry(0)
+        app.devices.devicesReceived([])
+        pump(qt_app, 5)
+        # Status still names profile 1 when the user switches on the pad.
+        # The previous lighting must stay read-only until the full read lands.
+        entered, resume = Event(), Event()
+        read = apex6.Backend.load_current_profile
+
+        def delayed(backend, request):
+            entered.set()
+            resume.wait(4)
+            read(backend, request)
+
+        with patch.object(apex6.Backend, "load_current_profile", delayed):
+            try:
+                app.devices.devicesReceived([original])
+                deadline = time.monotonic() + 3
+                while not entered.is_set() and time.monotonic() < deadline:
+                    pump(qt_app, 1)
+                pad.change_profile(1)
+                toggle = window.findChild(QObject, "gripSync")
+                check("the old slot cannot accept lighting edits during a current-profile read",
+                      entered.is_set() and not toggle.isEnabled() and not dialog.property("visible"))
+            finally:
+                resume.set()
+        pump(qt_app, 30)
+        check("the old swatch cannot change the profile loaded on reconnect",
+              app.profile.cfgId == 1 and not dialog.property("visible")
+              and toggle.isEnabled() and not app.lighting.dirty
+              and app.lighting.colours.colours() == [(7, 128, 55)])
+        app.shutdown()
+
+
 def test_vader5_sleep_input(qt_app):
     from threading import Event
     from flydigi import vader5_backup
@@ -1111,6 +1234,22 @@ def test_vader5_sleep_input(qt_app):
         QTest.keyClick(window, Qt.Key.Key_Return)
         check("Escape and out-of-range minutes leave the last confirmed value intact",
               requested == [42, 255, 42] and field.property("displayText") == "42")
+        for value, key in ((73, Qt.Key.Key_Down), (42, Qt.Key.Key_Up)):
+            type_number(window, field, value)
+            QTest.keyClick(window, key)
+            wait_for_vader(qt_app, vader)
+        check("arrows step the typed interval once without writing the prefix",
+              requested[3:] == [72, 43] and vader.settings["sleep_time"] == 43)
+        type_number(window, field, 1000)
+        QTest.keyClick(window, Qt.Key.Key_Down)
+        check("an arrow cannot submit the previous value for invalid minutes",
+              field.property("invalid") and not vader.busy and requested[-1] == 43)
+        type_number(window, field, 78)
+        QTest.mouseClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                         scene_point(field, 0.85, 0.3))
+        wait_for_vader(qt_app, vader)
+        check("the spin indicator also steps the typed minutes once",
+              requested[3:] == [72, 43, 79] and vader.settings["sleep_time"] == 79)
         app.thread.worker.devices_changed.disconnect(app.devices.devicesReceived)
         original = app.devices.entry(0)
         type_number(window, field, 77)
@@ -1119,7 +1258,312 @@ def test_vader5_sleep_input(qt_app):
         wait_for_vader(qt_app, vader)
         QTest.keyClick(window, Qt.Key.Key_Return)
         check("an unfinished sleep edit cannot cross a disconnect",
-              requested == [42, 255, 42] and vader.settings["sleep_time"] == 42)
+              requested == [42, 255, 42, 72, 43, 79] and vader.settings["sleep_time"] == 79)
+        vader.buttons.addAction()
+        type_number(window, field, 77)
+        QTest.mouseClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                         scene_point(window.findChild(QObject, "reloadButton")))
+        pump(qt_app, 6)
+        prompt = window.findChild(QObject, "discardVaderDialog")
+        check("sidebar reload asks about the draft without submitting a pending sleep time",
+              prompt.property("visible") and window.findChild(QObject, "vaderDiscardConfirm").property("enabled")
+              and requested[-1] == 79 and field.property("displayText") == "79" and not vader.busy)
+        cancel_prompt(qt_app, window, prompt)
+        type_number(window, field, 77)
+        window.close()
+        pump(qt_app, 4)
+        check("the quit dialog cannot submit pending immediate settings",
+              window.findChild(QObject, "confirmQuitDiscard").property("enabled")
+              and requested[-1] == 79 and not vader.busy)
+        app.shutdown()
+
+
+def test_vader5_numeric_actions(qt_app):
+    with isolated_pad_bus({"kind": "pad", "code": "f5", "dialect": "gpa6"}):
+        pad = mock.instance("mock:pad0")
+        app, engine, window = load_shell(qt_app)
+        vader = app.vader5
+        wait_for_vader(qt_app, vader)
+        window.show()
+        window.openSection(ALL_SECTIONS.index("Buttons"))
+        pump(qt_app, 8)
+
+        def click(control):
+            QTest.mouseClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                             scene_point(control))
+            pump(qt_app, 2)
+
+        buttons = vader.buttons
+        buttons.source = buttons.sourceNames.index("M1")
+        buttons.addAction()
+        buttons.target = buttons.targetNames.index("Turbo button")
+        interval = window.findChild(QObject, "nativeFieldValue1")
+        page = window.findChild(QObject, "vaderButtonsPage")
+        apply = page.findChild(QObject, "vaderApply")
+        confirm = page.findChild(QObject, "vaderConfirmWrite")
+        type_number(window, interval, 155)
+        click(apply)
+        check("invalid Turbo input cannot open Apply for the previous interval",
+              interval.property("invalid") and not confirm.property("enabled"))
+        type_number(window, interval, 150)
+        click(apply)
+        QMetaObject.invokeMethod(confirm, "trigger")
+        wait_for_vader(qt_app, vader)
+        actions = gpa6_profile.MappingConfig(pad.ram(5)).activators("m1")
+        check("corrected Turbo input reaches the controller on Apply",
+              actions and actions[0]["target"]["turbo_interval_10ms"] == 15 and not vader.dirty)
+
+        window.openSection(ALL_SECTIONS.index("Macros"))
+        pump(qt_app, 8)
+        field = window.findChild(QObject, "nativeMacroNewId")
+        create = window.findChild(QObject, "nativeMacroCreate")
+        type_number(window, field, 999)
+        click(create)
+        check("invalid macro ID cannot create a macro at the previous ID", not vader.macros.macroNames)
+        type_number(window, field, 999)
+        with patch("gui.worker.vader5_live.record", return_value=[]) as record:
+            click(window.findChild(QObject, "vaderRecordMacro"))
+            check("invalid macro ID cannot start recording", not record.called and not vader.busy)
+        type_number(window, field, 42)
+        click(create)
+        check("a corrected ID creates the requested macro", vader.macros.macroId == 42)
+        window.resize(1020, 1800)
+        vader.macros.name = "Tap"
+        pump(qt_app, 3)
+        delay = window.findChild(QObject, "nativeMacroDelay")
+        update = window.findChild(QObject, "nativeMacroCommit")
+        type_number(window, delay, 65539)
+        click(update)
+        check("Update macro keeps the draft after an invalid delay", vader.macros.draftDirty)
+        type_number(window, delay, 25)
+        click(update)
+        check("Update macro commits the corrected delay", not vader.macros.draftDirty and vader.macros.delay == 25)
+        app.shutdown()
+
+
+def test_native_macro_number_submission(qt_app):
+    for spec in (dict(code="k6", device_type=150, firmware="9.0.8.6"), dict(code="f5", dialect="gpa6")):
+        with isolated_pad_bus(dict(kind="pad", **spec)):
+            app, engine, window = load_shell(qt_app)
+            code = spec["code"]
+            profile = app.vader5 if code == "f5" else app.profile
+            macros = app.vader5.macros if code == "f5" else app.profile.nativeMacros
+            window.resize(1020, 1800)
+            window.show()
+            pump(qt_app, 18)
+            window.openSection(ALL_SECTIONS.index("Macros"))
+            pump(qt_app, 8)
+
+            def click(name):
+                button = window.findChild(QObject, name)
+                QTest.mouseClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                                 scene_point(button))
+                pump(qt_app, 3)
+
+            click("nativeMacroCreate")
+            delay = window.findChild(QObject, "nativeMacroDelay")
+            name = window.findChild(QObject, "nativeMacroName")
+            text = delay.property("contentItem")
+            check(f"{code} numeric and text fields use the same view colours",
+                  all(text.property(role) == name.property(role)
+                      for role in ("color", "selectionColor", "selectedTextColor")))
+            type_number(window, window.findChild(QObject, "nativeMacroNewId"), 42)
+            check(f"{code} choosing a new ID does not edit the existing macro",
+                  not window.findChild(QObject, "nativeMacroCommit").isEnabled())
+            type_number(window, delay, 80)
+            click("nativeMacroCommit")
+            check(f"{code} Update macro submits a typed-only delay",
+                  not macros.draftDirty and profile.nativeConfig.mapping.macro(0)["steps"][0]["delay"] == 80)
+            # The second step already adds 50 ms. Reject an excessive total,
+            # then accept its correction directly from the same field.
+            type_number(window, delay, 65535)
+            click("nativeMacroCommit")
+            check(f"{code} Update macro validates the whole submitted sequence",
+                  macros.draftDirty and macros.validation and not macros.canCommit)
+            type_number(window, delay, 45)
+            click("nativeMacroCommit")
+            check(f"{code} Update macro submits a typed correction to an invalid draft",
+                  not macros.draftDirty and profile.nativeConfig.mapping.macro(0)["steps"][0]["delay"] == 45)
+            app.shutdown()
+
+
+def test_native_profile_number_submission(qt_app):
+    for spec in (dict(code="k6", device_type=150, firmware="9.0.8.6"), dict(code="f5", dialect="gpa6")):
+        with isolated_pad_bus(dict(kind="pad", **spec)):
+            pad = mock.instance("mock:pad0")
+            app, engine, window = load_shell(qt_app)
+            code = spec["code"]
+            vader = code == "f5"
+            profile = app.vader5 if vader else app.profile
+            window.resize(1150, 1700)
+            window.show()
+            pump(qt_app, 18)
+            window.openSection(ALL_SECTIONS.index("Triggers"))
+            pump(qt_app, 8)
+            triggers = profile.triggers if vader else profile.nativeTriggers
+            triggers.setCoordinate(1, 1, 128)
+            triggers.addZone()
+            page = window.findChild(QObject, "vaderTriggersPage" if vader else "triggersPage")
+            field = page.findChild(QObject, "nativeZoneStart")
+            apply = page.findChild(QObject, "vaderApply" if vader else "applyButton")
+            save = page.findChild(QObject, "vaderSave" if vader else "saveButton")
+            confirm = page.findChild(QObject, "vaderConfirmWrite")
+
+            def click(button):
+                QTest.mouseClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                                 scene_point(button))
+                pump(qt_app, 2)
+
+            pad.history.clear()
+            for value in (150, 1000):  # unreachable zone, then out of range
+                for button in (apply, save):
+                    type_number(window, field, value)
+                    click(button)
+                    check(f"{code} {button.objectName()} rejects {value} without applying the old start",
+                          profile.dirty and not profile.writing and (not vader or not confirm.property("enabled"))
+                          and not any(cmd in (0xa4, 0xa7) for cmd, _ in pad.history))
+            for button, value in ((save, 85), (apply, 90)):
+                pad.history.clear()
+                type_number(window, field, value)
+                click(button)
+                if vader:
+                    check(f"{code} confirms {value}", confirm.property("enabled"))
+                    QMetaObject.invokeMethod(confirm, "trigger")
+                pump(qt_app, 12)
+                zones = gpa6_profile.MappingConfig(pad.ram(5)).trigger_zones("left")
+                check(f"{code} {button.objectName()} writes the complete value {value}",
+                      not profile.dirty and zones and zones[0]["start"] == value
+                      and sum(cmd == 0xa7 for cmd, _ in pad.history) == (button is save))
+
+            status = window.findChild(QObject, "deviceStatus")
+            prompt = status.findChild(QObject, "discardVaderDialog" if vader else "discardProfileDialog")
+            accept = status.findChild(QObject, "vaderDiscardConfirm" if vader else "confirmProfileDiscard")
+            type_number(window, field, 93)
+            click(status.findChild(QObject, "reloadButton"))
+            check(f"{code} sidebar reload resolves the typed edit before checking for drafts",
+                  prompt.property("visible") and accept.property("enabled") and profile.dirty)
+            cancel_prompt(qt_app, window, prompt)
+            check(f"{code} cancelling reload keeps the submitted edit",
+                  not prompt.property("visible") and triggers.start == 93)
+            type_number(window, field, 90)
+            QTest.keyClick(window, Qt.Key.Key_Return)
+            check(f"{code} reverting to the applied value clears the draft", not profile.dirty)
+            type_number(window, field, 95)
+            window.close()
+            pump(qt_app, 4)
+            check(f"{code} resolves a typed-only edit before the first quit confirmation",
+                  window.isVisible() and profile.dirty and triggers.start == 95
+                  and window.findChild(QObject, "confirmQuitDiscard").property("enabled"))
+            app.shutdown()
+
+
+def test_apex6_apply_keeps_the_next_typed_value(qt_app):
+    with isolated_pad_bus(dict(code="k6", device_type=150, firmware="9.0.8.6")):
+        app, engine, window = load_shell(qt_app)
+        window.show()
+        window.openSection(ALL_SECTIONS.index("Buttons"))
+        pump(qt_app, 8)
+        buttons = app.profile.nativeButtons
+        buttons.source = buttons.sourceNames.index("M1")
+        buttons.addAction()
+        buttons.activator = buttons.activatorNames.index("Double press")
+        page = window.findChild(QObject, "buttonsPage")
+        field = page.findChild(QObject, "nativeDoublePress")
+        backend = app.thread.worker._apex6_backend
+        write = backend.write_profile
+        resume = Event()
+
+        def delayed(*args):
+            resume.wait(5)
+            return write(*args)
+
+        with patch.object(backend, "write_profile", delayed):
+            try:
+                app.profile.write(False)
+                type_number(window, field, 37)
+                check("the next timing edit starts during Apply", app.profile.writing and field.property("pending"))
+            finally:
+                resume.set()
+            pump(qt_app, 12)
+        check("Apply leaves the next typed digits alone",
+              not app.profile.writing and field.property("contentItem").property("text") == "37")
+        QTest.keyClick(window, Qt.Key.Key_5)
+        QMetaObject.invokeMethod(page.findChild(QObject, "applyButton"), "click")
+        pump(qt_app, 12)
+        stored = gpa6_profile.mapping_header(mock.instance("mock:pad0").ram(5))
+        check("the complete number reaches the controller", stored["double_press_ms"] == 375)
+        app.shutdown()
+
+
+def test_vader5_profile_change_cancels_gestures(qt_app):
+    with isolated_pad_bus({"kind": "pad", "code": "f5", "dialect": "gpa6"}):
+        pad = mock.instance("mock:pad0")
+        for slot, source, target in ((0, "m1", "x"), (1, "a", "b")):
+            profile = gpa6_profile.MappingConfig(pad.ram(5))
+            profile.set_activators(source, [dict(type="simple", target=target)])
+            pad.configs[slot][5] = bytes(profile.blob)
+        app, engine, window = load_shell(qt_app)
+        vader = app.vader5
+        wait_for_vader(qt_app, vader)
+        window.show()
+        window.openSection(ALL_SECTIONS.index("Buttons"))
+        pump(qt_app, 8)
+
+        def change_profile(slot):
+            pad.change_profile(slot)
+            app._poll_pad()
+            deadline = time.monotonic() + 5
+            while vader.slot != slot + 1 and time.monotonic() < deadline:
+                pump(qt_app, 1)
+
+        vader.buttons.source = vader.buttons.sourceNames.index("M1")
+        output = window.findChild(QObject, "nativeFieldChoice0")
+        output.forceActiveFocus()
+        QTest.keyClick(window, Qt.Key.Key_Space)
+        QTest.keyClick(window, Qt.Key.Key_Down)
+        check("a different output is highlighted without accepting it",
+              output.property("down") and output.property("highlightedIndex") == 3 and not vader.dirty)
+        change_profile(1)
+        QTest.keyClick(window, Qt.Key.Key_Return)
+        pump(qt_app, 8)
+        check("Enter from the old picker cannot remap a different profile",
+              vader.slot == 2 and not output.property("down") and output.property("currentText") == "B"
+              and not vader.dirty)
+
+        field = window.findChild(QObject, "nativeDoublePress")
+        type_number(window, field, 245)
+        change_profile(0)
+        check("a profile change cancels pending button timing without editing the next slot",
+              not vader.dirty and vader.buttons.doublePress != 245 and not field.property("pending"))
+        window.openSection(ALL_SECTIONS.index("Device"))
+        pump(qt_app, 8)
+        sleep = window.findChild(QObject, "vaderSleep")
+        writes = []
+        vader.requested.connect(lambda req: writes.append(req.action) if req.mutates else None)
+        type_number(window, sleep, 75)
+        change_profile(1)
+        pump(qt_app, 4)
+        check("a profile change never submits a pending sleep interval against the old slot",
+              not writes and vader.slot == 2 and vader.editable and not sleep.property("pending")
+              and sleep.property("value") == vader.settings["sleep_time"] != 75)
+
+        window.openSection(ALL_SECTIONS.index("Vibration"))
+        pump(qt_app, 8)
+        rows = window.findChild(QObject, "vaderVibrationRows")
+        grip = next(row for row in rows.parentItem().childItems() if row.property("modelData") == "grips")
+        slider = grip.findChild(QObject, "vaderLevel0Slider")
+        QTest.mousePress(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                         scene_point(slider, 0.5))
+        check("the grip slider is held without moving", slider.property("pressed") and not vader.dirty)
+        change_profile(2)
+        QTest.mouseMove(window, scene_point(slider, 0.35))
+        QTest.mouseRelease(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                           scene_point(slider, 0.2))
+        check("a drag cannot move the next profile's grip strength",
+              vader.slot == 3 and not vader.dirty and vader.vibration["grips"]["level"] == 3)
+        QTest.mouseClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                         scene_point(slider, 0.35))
+        check("the replacement profile accepts a new gesture", vader.dirty and vader.vibration["grips"]["level"] < 3)
         app.shutdown()
 
 
@@ -1278,6 +1722,13 @@ def test_vader5_stepped_trigger(qt_app):
         QTest.keyClick(window, Qt.Key.Key_Return)
         check("an unsafe start restores the last accepted value with a warning",
               "held" in triggers.error and start.property("value") == 75)
+        page = window.findChild(QObject, "vaderTriggersPage")
+        apply = page.findChild(QObject, "vaderApply")
+        type_number(window, start, 58)
+        QTest.mouseClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                         scene_point(apply))
+        check("a rejected trigger start cannot confirm the previous setting",
+              "held" in triggers.error and not page.findChild(QObject, "vaderConfirmWrite").property("enabled"))
         type_number(window, start, 250)
         QTest.keyClick(window, Qt.Key.Key_Return)
         check("the maximum start is accepted", triggers.start == 250)
@@ -1357,6 +1808,28 @@ def test_vader5_zone_playback_controls(qt_app):
         check("a dormant diagonal remains selected", direction.property("currentIndex") == 4)
         sticks.angle = 1
         check("enabling diagonals preserves the stored selection", direction.property("currentIndex") == 4)
+        app.shutdown()
+
+
+def test_vader5_mouse_error_on_sticks(qt_app):
+    with isolated_pad_bus({"kind": "pad", "code": "f5", "dialect": "gpa6"}):
+        pad = mock.instance("mock:pad0")
+        original = gpa6_profile.MappingConfig(pad.ram(5))
+        original.set_trigger_zones("left", [dict(start=64, stop=180, target="x")])
+        original.set_response_curve("trigger", "left", start=(10, 0))
+        pad.configs[pad.slot][5] = bytes(original.blob)
+        app, engine, window = load_shell(qt_app)
+        wait_for_vader(qt_app, app.vader5)
+        window.openSection(ALL_SECTIONS.index("Sticks"))
+        pump(qt_app, 8)
+        page = window.findChild(QObject, "vaderSticksPage")
+        QMetaObject.invokeMethod(page.findChild(QObject, "nativeMouseEnabled"), "click")
+        error = app.vader5.mouse.error
+        check("Sticks reports the refused mouse mapping in its footer",
+              error and page.findChild(QObject, "vaderFooterMessage").property("text") == error)
+        window.openSection(ALL_SECTIONS.index("Gyro"))
+        pump(qt_app, 8)
+        check("Gyro has no stale mouse error", not window.findChild(QObject, "vaderGyroPage").property("editError"))
         app.shutdown()
 
 
@@ -1793,10 +2266,13 @@ def test_vader5_node_change_checks_the_active_slot_without_an_offline_scan(qt_ap
         check("an unchanged Vader profile keeps its draft editable on another node",
               editor.slot == 4 and editor.lightingDirty and editor.light["mode"] == 1 and editor.editable)
         reconnect(1, 1)
-        check("a different active slot keeps the draft but requires a confirmed reload",
+        check("a different active slot keeps the draft locked for verification",
               editor.slot == 0 and editor.lightingDirty and editor.light["mode"] == 1
-              and not editor.editable and editor.reloadRequired and editor.canReload
-              and "Reload required" in window.findChild(QObject, "batteryLabel").property("text"))
+              and not editor.editable and editor.verifyRequired and editor.canReload
+              and "Check controller" in window.findChild(QObject, "batteryLabel").property("text"))
+        reconnect(0, 3)
+        check("returning on the same UUID unlocks a matching profile",
+              editor.editable and editor.slot == 4 and editor.lightingDirty and editor.light["mode"] == 1)
         app.shutdown()
 
 
@@ -1861,6 +2337,16 @@ def test_vader5_same_receiver_refresh(qt_app):
         finish()
         check("drift revokes the stale confirmation while retaining the edit",
               editor.dirty and editor.reloadRequired and not editor.slot and not apply.property("enabled"))
+        pad.change_profile(0)
+        app.devices.refresh()
+        finish()
+        check("returning to the original profile unlocks the draft without reviving old consent",
+              editor.editable and editor.dirty and editor.slot == 1 and not apply.property("enabled"))
+        pad.change_profile(1)
+        app._poll_pad()
+        finish()
+        check("a changed profile still offers a deliberate discard",
+              window.findChild(QObject, "vaderDiscardAndReload").isVisible())
         editor.reload(editor.revision)
         finish()
         pad.change_profile(2)
@@ -2184,6 +2670,9 @@ def test_dirty_tray_quit(qt_app):
         try:
             app.setup.keepInTray = True
             app.vader5.buttons.addAction()
+            root.openSection(ALL_SECTIONS.index("Buttons"))
+            pump(qt_app, 8)
+            type_number(root, root.findChild(QObject, "nativeDoublePress"), 377)
             prompt = root.findChild(QObject, "quitDiscardDialog")
             confirm = root.findChild(QObject, "confirmQuitDiscard")
             root.close()
@@ -2193,7 +2682,7 @@ def test_dirty_tray_quit(qt_app):
             pump(qt_app, 5)
             check("tray quit shows the draft warning before touching services",
                   root.isVisible() and prompt.property("visible") and confirm.property("enabled")
-                  and not stop.called and not quits)
+                  and app.vader5.buttons.doublePress == 377 and not stop.called and not quits)
             QMetaObject.invokeMethod(prompt, "close")
             pump(qt_app, 5)
             check("cancelling a tray quit leaves both edits and services alone",
@@ -2338,12 +2827,17 @@ def main():
                      test_apex6_pages_and_switching_back_to_apex5,
                      test_desktop_and_daemon_selections_survive_relaunch,
                      test_vader5_mapping_repair,
-                     test_vader5_sleep_input,
+                     test_vader5_sleep_input, test_sleep_input_follows_selected_apex,
+                     test_native_colour_dialog_belongs_to_the_loaded_profile,
+                     test_vader5_numeric_actions, test_native_macro_number_submission,
+                     test_native_profile_number_submission,
+                     test_apex6_apply_keeps_the_next_typed_value,
+                     test_vader5_profile_change_cancels_gestures,
                      test_vader5_controls_follow_confirmed_values,
                      test_vader5_target_edits,
                      test_vader5_stepped_trigger,
                      test_vader5_target_controls, test_vader5_zone_playback_controls,
-                     test_vader5_refused_vibration_level,
+                     test_vader5_mouse_error_on_sticks, test_vader5_refused_vibration_level,
                      test_native_picker_selection, test_vader5_library_buttons,
                      test_apex6_library_playback_preview,
                      test_apex6_uncertain_save_disables_both_editors,

@@ -20,7 +20,7 @@ FormCard.FormCard {
                             : (root.running ? "Stop vibration test" : "Test vibration for 10 seconds")
         description: root.preparing ? "Preparing the selected gamepad. Wait for Stop recording before pressing buttons."
             : root.recorder
-            ? "Record gamepad buttons, D-pad and trigger presses for up to 30 seconds using the new macro ID. "
+            ? "Record gamepad buttons, D-pad and trigger presses using the new macro ID. Recording stops at 32 steps or after 30 seconds. "
               + "Review the draft, choose Update macro, then bind it in this layer."
             : "Uses the settings on the pad. Hold either trigger past 20% to feel rumble. Release both to stop."
         icon.name: root.running ? "media-playback-stop" : root.recorder ? "media-record" : "media-playback-start"

@@ -184,7 +184,7 @@ def read_config(ctrl, *, name=None, expected_uid=None):
 
 
 def _plan(before, wanted, trigger_haptic):
-    """Preflight every transition; quiesce triggers before replacing mappings."""
+    """Preflight every transition and quiesce changed trigger modes first."""
     old, new = before.blocks(), wanted.blocks()
     if old[6][:1] != new[6][:1] or old[6][23:] != new[6][23:]:
         raise gpa6.ProtocolError("backup differs in motor bytes without a supported persistent write path")
@@ -201,10 +201,11 @@ def _plan(before, wanted, trigger_haptic):
                 raise gpa6.ProtocolError("controller does not report trigger haptics")
             steps.append((6, previous, after, side))
 
-    # Even a mapping-only restore must avoid running an old scene/binding
-    # against a new mapping between the independent firmware transactions.
+    # An unchanged mode is already correct on both sides of the mapping
+    # commit. Turning it off can strand it there if an on-pad remap then
+    # interrupts staging and makes automatic rollback unsafe.
     for side in gpa6_haptics.SIDES:
-        if old[5] != new[5] or motors.trigger(side)["record"] != destination.trigger(side)["record"]:
+        if motors.trigger(side)["record"] != destination.trigger(side)["record"]:
             motor(side, 0)
     for ram in (5, 4):
         if old[ram] != new[ram]:
@@ -219,12 +220,26 @@ def _plan(before, wanted, trigger_haptic):
     return steps
 
 
+def mapping_for_profile(wanted, current, *, restore=False):
+    """Keep a known working 1.9 mapping for recovery or an unrelated edit."""
+    version = current.source["format_versions"][1]
+    blob = wanted.mapping.blob
+    same_origin = all(wanted.source[key] == current.source[key]
+                      for key in ("uid", "slot", "firmware", "format_versions"))
+    if (same_origin and (restore or blob == current.mapping.blob)
+            and gpa6_config.can_retain_mapping(current.source, version, blob)):
+        return bytes(blob)
+    return gpa6_profile.mapping_for_write(blob, version)
+
+
 def write_config(ctrl, config, *, save=False, expected_uid=None, expected_slot=None,
-                 expected_config=None, before_write=None):
+                 expected_config=None, before_write=None, restore=False):
     """Restore to the active slot with full preflight and exact-state rollback.
 
     before_write receives a fresh recovery ProfileConfig before any mutation;
     the CLI persists it in the library. The callback must succeed before writes.
+    Pass restore=True for a captured package, never for a new mapping edit.
+    This permits a byte-exact 1.9 recovery on its original Pro slot.
     An explicit save failure reports uncertainty without rolling RAM back.
     The device does not offer an atomic transaction across these domains.
     """
@@ -232,7 +247,7 @@ def write_config(ctrl, config, *, save=False, expected_uid=None, expected_slot=N
     if expected_slot is not None and not _integer(expected_slot, 0, 3):
         raise ValueError("expected slot must be an integer in 0..3")
     with ctrl.claim(timeout=0):
-        protocol, uid = _read_retry(gpa6_config._editor, ctrl, expected_uid)
+        protocol, uid, verify_mapping_crc = _read_retry(gpa6_config._editor, ctrl, expected_uid)
         snapshot = _read_retry(gpa6_config.snapshot, ctrl, expected_uid=uid)
         before = _from_snapshot(snapshot)
         slot = before.cfg_id
@@ -251,7 +266,7 @@ def write_config(ctrl, config, *, save=False, expected_uid=None, expected_slot=N
             raise gpa6.ProtocolError("backup capabilities are incompatible with the selected controller")
         if expected_config is not None and before.blocks() != expected_config.blocks():
             raise gpa6.ProtocolError("profile changed before restore")
-        wanted.mapping.blob[:] = gpa6_profile.mapping_for_write(wanted.mapping.blob, target_formats[1])
+        wanted.mapping.blob[:] = mapping_for_profile(wanted, before, restore=restore)
         if upgrade:
             wanted.source = before.source.copy()
         steps = _plan(before, wanted, snapshot["info"]["trigger_haptic"])
@@ -260,8 +275,10 @@ def write_config(ctrl, config, *, save=False, expected_uid=None, expected_slot=N
         def check_identity():
             if _read_retry(protocol.uid) != uid:
                 raise identity.WrongDevice("UUID changed during profile restore")
-            if _read_retry(protocol.slot) != slot or list(_read_retry(protocol.versions)) != before.source["format_versions"]:
+            state = _read_retry(protocol.config_state)
+            if state[0] != slot or list(_read_retry(protocol.versions)) != before.source["format_versions"]:
                 raise gpa6.ProtocolError("slot/format changed during profile restore")
+            return state
 
         def read_ram(ram):
             return _read_retry(protocol.read_ram, ram)
@@ -269,7 +286,7 @@ def write_config(ctrl, config, *, save=False, expected_uid=None, expected_slot=N
         if steps and before_write is not None:
             before_write(before.copy())
         gpa6_config.write_profile_steps(protocol, slot, expected, steps,
-            check_identity=check_identity, read_ram=read_ram, save=save)
+            check_identity=check_identity, read_ram=read_ram, save=save, verify_mapping_crc=verify_mapping_crc)
         wanted.cfg_id = wanted.mapping.cfg_id = slot
         return wanted
 

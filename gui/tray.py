@@ -205,6 +205,7 @@ class DesktopTray(QObject):
     def _request_quit(self):
         if self._busy:
             return
+        self.window.finishNumberEdit()
         if self.app.screen.busy:
             self._show_window()
             self.app.device.error = "Wait for the screen upload to finish before quitting."

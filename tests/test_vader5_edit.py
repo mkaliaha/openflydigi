@@ -77,6 +77,60 @@ class EditTests(unittest.TestCase):
         self.assertFalse(candidate.vibration("left")["enabled"])
         self.assertEqual(candidate.blocks()[6][12:], self.original[6][12:])
 
+    def test_undoing_factory_curve_midpoints_leaves_only_the_motor_edit(self):
+        for control in ("stick", "trigger"):
+            draft = self.current.copy()
+            draft.upgrade_mapping()
+            draft.mapping.set_response_curve(control, "left", points=[(128, 128)])
+            vader5_edit.keep_original_layout(draft, self.current)
+            self.assertNotEqual(draft.mapping.blob, self.original[5])
+            draft.mapping.set_response_curve(control, "left", points=[])
+            draft.set_vibration("left", enabled=False)
+            vader5_edit.keep_original_layout(draft, self.current)
+            self.assertEqual(draft.mapping.blob, self.original[5])
+            self.assertEqual([ram for ram, *_ in backup._plan(self.current, draft)], [6])
+
+    def test_undo_restores_nonzero_slots_after_unrelated_edits_move_sections(self):
+        first = dict(start=64, stop=180, dir="up", target="x")
+        second = dict(start=80, stop=230, dir="left", target="y")
+        before = self.current.copy()
+        before.upgrade_mapping()
+        before.mapping.ensure_layer(1)
+        # A previous edit left nonzero bytes in the inactive second slots.
+        before.mapping.set_stick_zones("left", [first, second], layer=1)
+        before.mapping.set_stick_zones("left", [first], layer=1)
+        before.mapping.set_response_curve("stick", "right", points=[(64, 80), (150, 100)])
+        before.mapping.set_response_curve("stick", "right", points=[(64, 80)])
+        expected = vader5_edit.edited(before, {
+            "bindings": [binding("m1", "x")],
+            "curves": [dict(control="trigger", side="left", points=[[120, 80]])],
+        })
+        draft = expected.copy()
+        draft.mapping.set_stick_zones("left", [first, dict(second, target="a")], layer=1)
+        draft.mapping.set_stick_zones("left", [first], layer=1)
+        draft.mapping.set_response_curve("stick", "right", points=[(64, 80), (200, 190)])
+        draft.mapping.set_response_curve("stick", "right", points=[(64, 80)])
+        self.assertNotEqual(draft.mapping.blob, expected.mapping.blob)
+        vader5_edit.keep_original_layout(draft, before)
+        self.assertEqual(draft.blocks(), expected.blocks())
+
+    def test_undo_motion_midpoints_keeps_other_motion_edits(self):
+        before = vader5_edit.edited(self.current, {"tilt_stick": {"invert_y": True},
+                                                   "stick_mouse": {"source": "left_stick"}})
+        expected = vader5_edit.edited(before, {"tilt_stick": {"invert_x": True}})
+        draft = expected.copy()
+        for feature in ("tilt_stick", "stick_mouse"):
+            draft.mapping.set_motion_mapping(feature, {"curve": {"points": [(70, 90)]}})
+            draft.mapping.set_motion_mapping(feature, {"curve": {"points": []}})
+        vader5_edit.keep_original_layout(draft, before)
+        self.assertEqual(draft.blocks(), expected.blocks())
+        before = vader5_edit.edited(self.current, {"gyro": {"target": "right stick"}})
+        draft = before.copy()
+        draft.mapping.set_motion_curve(points=[(64, 120)])
+        draft.mapping.set_motion_curve(points=[])
+        vader5_edit.keep_original_layout(draft, before)
+        self.assertEqual(draft.blocks(), before.blocks())
+
     def test_clear_explicit_conflicting_zones_before_upgrade(self):
         old = self.current.mapping.copy()
         old.ensure_layer(1)
@@ -98,6 +152,26 @@ class EditTests(unittest.TestCase):
             self.assertEqual(repaired.mapping.response_curve("trigger", side), old.response_curve("trigger", side))
             for layer in (0, 1):
                 self.assertEqual(repaired.mapping.trigger_zones(side, layer=layer), [])
+
+    def test_reset_legacy_trigger_curve_keeps_base_and_shift_zones(self):
+        old = self.current.mapping.copy()
+        old.ensure_layer(1)
+        old.set_response_curve("trigger", "left", start=(10, 0), end=(235, 255), points=[(120, 80)])
+        for layer in (0, 1):
+            old.set_trigger_zones("left", [dict(start=30, stop=192, target="x")], layer=layer)
+        before = backup.Config({**self.original, 5: bytes(old.blob)}, self.current.source)
+        reset = dict(control="trigger", side="left", start=[0, 0], end=[255, 255], points=[])
+        for partial in (dict(reset, side="right"), dict(reset, points=[[120, 80]])):
+            with self.assertRaisesRegex(ValueError, "cannot migrate"):
+                vader5_edit.edited(before, {"curves": [partial]})
+        repaired = vader5_edit.edited(before, {"curves": [reset]})
+        self.assertEqual(before.mapping.blob, old.blob)
+        self.assertEqual(gpa6_config.mapping_header(repaired.mapping.blob)["version"], "1.10")
+        self.assertEqual(repaired.mapping.response_curve("trigger", "left"),
+                         dict(start=(0, 0), end=(255, 255), points=[]))
+        for layer in (0, 1):
+            self.assertEqual(repaired.mapping.trigger_zones("left", layer=layer),
+                             old.trigger_zones("left", layer=layer))
 
     def test_motion_switch_and_native_output_override(self):
         tilt = vader5_edit.edited(self.current, {
@@ -195,6 +269,55 @@ class EditTests(unittest.TestCase):
         self.assertEqual(change(start=[0, 0]).mapping.trigger_zones("right", layer=2),
                          before.mapping.trigger_zones("right", layer=2))
 
+    def test_collapsed_response_uses_native_travel_without_rewriting_coordinates(self):
+        def edit(start, end, zone, last=127):
+            return vader5_edit.edited(self.current, {
+                "curves": [dict(control="trigger", side="left", start=[127, start], end=[last, end])],
+                "zones": [dict(control="trigger", side="left", zones=[dict(zone, target="x")])]})
+
+        low = dict(start=0, stop=180)
+        with self.assertRaisesRegex(ValueError, "held after release"):
+            edit(255, 80, low)
+        edit(255, 80, low, last=128)
+        mid = dict(start=64, stop=180)
+        result = edit(0, 255, mid)
+        curve = result.mapping.response_curve("trigger", "left")
+        self.assertEqual((curve["start"], curve["end"]), ((127, 0), (127, 255)))
+        with self.assertRaisesRegex(ValueError, "skips its range"):
+            edit(0, 255, mid, last=128)
+
+    def test_inverted_trigger_advice_checks_the_inactive_zone_floor_and_initial_entry(self):
+        # A neighboring active zone or a different input history can change
+        # the result. Single-zone sweep advice must not prevent the edit.
+        for end, start, stop, missed in ((255, 0, 11, True), (255, 6, 11, True), (255, 6, 12, False),
+                                         (135, 249, 250, True), (135, 248, 250, False)):
+            changed = vader5_edit.edited(self.current, {
+                "curves": [dict(control="trigger", side="left", start=[0, 255], end=[end, 0])],
+                "zones": [dict(control="trigger", side="left", zones=[dict(start=start, stop=stop, target="x")])]})
+            warnings = vader5.inspect_mapping(changed.mapping.blob).get("playback_warnings", [])
+            self.assertEqual(any("gradual squeeze" in w for w in warnings), missed)
+
+    def test_inverted_trigger_zone_releases_above_its_upper_edge(self):
+        def change(rest, stop, end=0, start=64, **extra):
+            return vader5_edit.edited(self.current, {
+                "curves": [dict(control="trigger", side="left", start=[0, rest], end=[255, end], **extra)],
+                "zones": [dict(control="trigger", side="left", zones=[dict(start=start, stop=stop, target="x")])]})
+
+        for rest, stop in ((255, 180), (186, 180), (255, 250)):
+            result = change(rest, stop)
+            self.assertNotIn("playback_warnings", vader5.inspect_mapping(result.mapping.blob))
+        for rest, stop in ((185, 180), (255, 251)):
+            with self.assertRaisesRegex(ValueError, "held after release"):
+                change(rest, stop)
+        change(255, 180, start=0)
+        with self.assertRaisesRegex(ValueError, "held after release"):
+            change(185, 180, start=0)
+        change(255, 180, end=175)
+        with self.assertRaisesRegex(ValueError, "skips its range"):
+            change(255, 180, end=176)
+        with self.assertRaisesRegex(ValueError, "skips its range"):
+            change(255, 180, points=[[126, 255], [126, 0]])
+
     def test_trigger_step_must_reach_a_zone_on_press_or_release(self):
         zone = dict(control="trigger", side="left", zones=[dict(start=64, stop=180, target="x")])
         before = vader5_edit.edited(self.current, {"zones": [zone]})
@@ -205,9 +328,10 @@ class EditTests(unittest.TestCase):
         for x, y in ((64, 255), (64, 186), (65, 255)):
             with self.assertRaisesRegex(ValueError, "skips its range"):
                 vader5_edit.edited(before, {"curves": [curve(x, y)]})
-        for x, y in ((64, 180), (64, 185), (66, 255)):
+        for x, y in ((64, 175), (64, 180), (64, 185), (66, 255)):
             changed = vader5_edit.edited(before, {"curves": [curve(x, y)]})
-            self.assertNotIn("playback_warnings", vader5.inspect_mapping(changed.mapping.blob))
+            warnings = vader5.inspect_mapping(changed.mapping.blob).get("playback_warnings", [])
+            self.assertEqual(any("after a full pull" in w for w in warnings), y in (180, 185))
         # A narrow zone entered only on the way down still works.
         zone["zones"][0]["stop"] = 65
         vader5_edit.edited(before, {"curves": [curve(66, 120)], "zones": [zone]})

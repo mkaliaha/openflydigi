@@ -58,6 +58,38 @@ class PlaybackTests(unittest.TestCase):
         valid = self.bind([dict(type="simple", target=SHIFT)])
         self.assertNotIn("playback_warnings", vader5.inspect_mapping(valid.mapping.blob))
 
+    def test_immediate_shift_on_a_shared_button_is_advisory_in_either_order(self):
+        for target in (SHIFT, TOGGLE_SHIFT):
+            for when in ("simple", "pulse_press", "toggle"):
+                actions = [dict(type=when, target=target), dict(type="timing_single", target="x")]
+                for order in (actions, actions[::-1]):
+                    cfg = self.bind(order).mapping
+                    warnings = vader5.inspect_mapping(cfg.blob)["playback_warnings"]
+                    self.assertTrue(any("M1" in w and "Long press" in w for w in warnings))
+                    self.assertNotIn("playback_warnings", profile.describe(cfg.blob))
+        shared = [dict(type="simple", target=TOGGLE_SHIFT), dict(type="toggle", target="x")]
+        self.assertIn("after two presses", profile.button_playback_warnings(shared)[0])
+        self.assertFalse(profile.button_playback_warnings([shared[0], dict(type="simple", target="none")]))
+        cfg = self.bind([dict(type="timing_long", target=SHIFT), dict(type="timing_single", target="x")]).mapping
+        cfg.set_activators("m2", [shared[0]])
+        self.assertNotIn("playback_warnings", vader5.inspect_mapping(cfg.blob))
+
+    def test_pro_cli_copy_preserves_stored_release_with_overrides(self):
+        pad = pad_for(110)
+        pad.main_firmware = 0x9086
+        cfg = profile.MappingConfig(profile.mapping_for_write(pad.ram(5), 110))
+        steps = [dict(event=e, delay=d, target=dict(type="simulate_joystick_left", axis_x=x, axis_y=0))
+                 for e, d, x in ((1, 0, 127), (0, 20, 127), (1, 20, 0))]
+        cfg.set_macro(5, steps, name="Original")
+        pad.configs[0][5] = pad.stored_configs[0][5] = bytes(cfg.blob)
+        args = ("--experimental", "macro", "6", "--copy-from", "5")
+        copied = run_cli(pad, *args, "--name", "Copy", "--mode", "press_loop_wait", "--interval", "37", "--bind", "m2")
+        self.assertEqual(copied, dict(macro_id=6, name="Copy", type="press_loop_wait", interval=37, steps=steps))
+        self.assertEqual(run_cli(pad, "macro", "5"), cfg.macro(5))
+        self.assertEqual(run_cli(pad, "bind", "m2")["activators"][0]["target"]["macro_id"], 6)
+        with self.assertRaisesRegex(ValueError, "already exists"):
+            run_cli(pad, *args)
+
     def test_stick_release_ignores_coordinates_and_old_macros_remain_repairable(self):
         for side in ("left", "right"):
             for axis in ("axis_x", "axis_y"):
@@ -69,10 +101,15 @@ class PlaybackTests(unittest.TestCase):
                 for bad in ([release, last], [first, release, last]):
                     with self.assertRaisesRegex(ValueError, "Release centres"):
                         vader5_edit.edited(self.current, dict(macros=[dict(macro_id=7, steps=bad)]))
-                    self.current.mapping.set_macro(7, bad)
-                    copy = vader5_backup.unpack_config(vader5_backup.pack_config(self.current))
+                    stored = self.current.copy()
+                    stored.mapping.set_macro(7, bad)
+                    copy = vader5_backup.unpack_config(vader5_backup.pack_config(stored))
                     self.assertEqual(copy.mapping.macro(7)["steps"], bad)
                     self.assertIn("Release centres", vader5.inspect_mapping(copy.mapping.blob)["playback_warnings"][0])
+                    with self.assertRaisesRegex(ValueError, "Release centres"):
+                        copy.mapping.set_macro(7, bad + bad, press_limits=True)
+                with self.assertRaisesRegex(ValueError, "Release centres"):
+                    copy.mapping.set_macro(7, [dict(first, event=0), release, last], press_limits=True)
                 for event in (0, 1):
                     repaired = dict(macro_id=7, steps=[first, dict(last, event=event)])
                     self.current = vader5_edit.edited(copy, dict(macros=[repaired]))
@@ -106,6 +143,22 @@ class PlaybackTests(unittest.TestCase):
                       "press_loop_immediate", layer=1)
         cfg.set_activators("c", [dict(type="pulse_press", target=ref)], layer=1)
         self.assertNotIn("playback_warnings", vader5.inspect_mapping(cfg.blob))
+
+    def test_hold_release_and_remaining_output_under_a_pulse(self):
+        steps = [dict(key="x", delay=0, event=1), dict(key="x", delay=10, event=0)]
+        cfg = self.current.mapping
+        cfg.set_macro(1, steps, "press_hold")
+        for kind in ("pulse_press", "pulse_release", "timing_single"):
+            cfg.set_activators("m1", [dict(type=kind, target=dict(type="macro", macro_id=1))])
+            for delay, clipped in ((10, False), (19, False), (20, True)):
+                cfg.set_macro(1, [steps[0], dict(steps[1], delay=delay)])
+                self.assertEqual(bool(profile.macro_binding_warnings(cfg, cfg.macro(1), layer=0)), clipped)
+            cfg.set_macro(1, [*steps, dict(key="b", delay=5, event=1)])
+            self.assertIn("19 ms", vader5.inspect_mapping(cfg.blob)["playback_warnings"][0])
+            restored = vader5_backup.unpack_config(vader5_backup.pack_config(self.current))
+            self.assertEqual(restored.mapping.blob, cfg.blob)
+            restored.mapping.set_macro(2, copy_of=1, press_limits=True)
+            self.assertEqual(restored.mapping.macro(2)["steps"], cfg.macro(1)["steps"])
 
     def test_key_chords_across_pulses_and_macro_timestamps(self):
         for targets, label in (([dict(type="btn_keyboard", key_id=i) for i in range(4, 8)], "keyboard"),
@@ -148,8 +201,7 @@ class PlaybackTests(unittest.TestCase):
 
     def test_refuse_new_stuck_actions_but_preserve_controls_and_allow_repairs(self):
         for target, kinds in ((TURBO, ("pulse_press", "pulse_release", "timing_single")),
-                              (SHIFT, ("pulse_release", "timing_single")),
-                              (TOGGLE_SHIFT, ("pulse_release", "timing_single"))):
+                              (SHIFT, ()), (TOGGLE_SHIFT, ("pulse_release",))):
             for kind in profile.ACTIVATORS:
                 action = dict(type=kind, target=target)
                 if kind in kinds:
@@ -185,6 +237,18 @@ class PlaybackTests(unittest.TestCase):
             self.assertNotIn("playback_warnings", vader5.inspect_mapping(self.current.mapping.blob))
         edited = self.bind([dict(type="toggle", target=TOGGLE_SHIFT)])
         self.assertIn("skip a press", vader5.inspect_mapping(edited.mapping.blob)["playback_warnings"][0])
+
+    def test_shift_on_release_can_alternate_or_leave_on_a_long_press(self):
+        pad = pad_for(110)
+        pad.main_firmware = 0x9086
+        run_cli(pad, "--experimental", "layer-add", "1")
+        for kind in ("pulse_release", "timing_single"):
+            result = run_cli(pad, "--experimental", "bind", "m1", "--action", kind, "layer-hold:1")
+            self.assertIn("alternates", result["playback_warnings"][0])
+        result = run_cli(pad, "--experimental", "bind", "m1",
+                         "--action", "timing_single", "layer-toggle:1", "--action", "timing_long", "x")
+        self.assertIn("re-enter", result["playback_warnings"][0])
+        self.assertEqual(len(result["activators"]), 2)
 
     def test_pro_cli_blocks_before_transport_and_respects_firmware_gate(self):
         pad = pad_for(110)
@@ -286,6 +350,40 @@ class PlaybackTests(unittest.TestCase):
                     warnings = profile.button_playback_warnings(mixed, macros=cfg.macros())
                     self.assertEqual(any(label in w for w in warnings), kind == "simple" or delay < 19)
 
+    def test_release_macro_advisory_depends_on_when_a_playback_slot_opens(self):
+        cfg = self.current.mapping
+        for i, key in enumerate(("a", "b", "x", "y", "lb")):
+            cfg.set_macro(i, [dict(key=key, event=1, delay=0), dict(key=key, event=0, delay=500)])
+        for onset in ("simple", "pulse_press"):
+            for release in ("pulse_release", "timing_single"):
+                actions = [dict(type=onset if i < 4 else release, target=dict(type="macro", macro_id=i))
+                           for i in range(5)]
+                edited = self.bind(actions)
+                self.assertEqual(edited.mapping.activators("m1"), actions)
+                warnings = vader5.inspect_mapping(edited.mapping.blob)["playback_warnings"]
+                self.assertEqual(len(warnings), 1)
+                self.assertIn("500 ms or less", warnings[0])
+                self.assertIn("4 macros", warnings[0])
+                draft = cfg.macro(0)
+                draft["steps"][1]["delay"] = 20
+                self.assertIn("20 ms or less", profile.macro_binding_warnings(edited.mapping, draft, layer=0)[0])
+                self.assertFalse(profile.button_playback_warnings(actions[1:], macros=cfg.macros()))
+                self.assertFalse(profile.button_playback_warnings(actions))
+        actions = [dict(type="pulse_press" if i < 4 else "pulse_release", target=dict(type="macro", macro_id=i))
+                   for i in range(5)]
+        steps = cfg.macro(0)["steps"]
+        cfg.set_macro(0, steps, "press_loop_wait")
+        self.assertIn("500 ms or less", profile.button_playback_warnings(actions, macros=cfg.macros())[0])
+        for mode in ("press_loop_immediate", "press_hold"):
+            cfg.set_macro(0, steps[:1] if mode == "press_hold" else steps, mode)
+            actions[0]["type"] = "pulse_press"
+            self.assertTrue(any("18 ms or less" in warning for warning in
+                                profile.button_playback_warnings(actions, macros=cfg.macros())))
+            actions[0]["type"] = "simple"
+            self.assertFalse(profile.button_playback_warnings(actions, macros=cfg.macros()))
+        cfg.set_macro(0, [])
+        self.assertFalse(profile.button_playback_warnings(actions, macros=cfg.macros()))
+
     def test_trigger_macro_pressure_and_release_are_advisory(self):
         for side in ("left", "right"):
             for press, release in ((0, 0), (0, 255), (127, 255), (255, 0)):
@@ -297,6 +395,31 @@ class PlaybackTests(unittest.TestCase):
                 issues = vader5.inspect_mapping(copy.mapping.blob).get("playback_warnings", [])
                 self.assertEqual(any("zero trigger press" in w for w in issues), press == 0)
                 self.assertEqual(any("Release ignores" in w for w in issues), release != 0)
+
+    def test_pro_dead_zone_includes_every_node_at_the_first_input(self):
+        zone = dict(start=64, stop=180)
+        for start, points, missed in (((64, 0), [(64, 185)], True), ((64, 185), [], True),
+                                      ((64, 0), [(65, 185)], False)):
+            curve = dict(start=start, points=points, end=(100, 255))
+            warning = profile.zone_playback_warning("trigger", zone, curve=curve, advice=False)
+            self.assertEqual("skips its range" in warning, missed)
+
+    def test_trigger_bypass_and_second_pull_advice(self):
+        zone = dict(start=64, stop=180)
+        for vader in (True, False):
+            bypass = dict(start=(125, 70), end=(125, 90), points=[(125, 40)])
+            self.assertEqual(profile.trigger_zone_limits(bypass, vader=vader), (6, 250, -1))
+            self.assertFalse(profile.zone_playback_warning("trigger", zone, curve=bypass, vader=vader))
+            self.assertFalse(profile.zone_playback_warning("stick", dict(zone, dir="up"), curve=bypass))
+        for vader, curve, low, limit in (
+                (False, dict(start=(0, 176), end=(255, 255), points=[]), 64, 181),
+                (True, dict(start=(59, 0), end=(64, 255), points=[]), 22, 56)):
+            for stop in (limit - 1, limit):
+                interval = dict(start=low, stop=stop)
+                self.assertFalse(profile.zone_playback_warning("trigger", interval, curve=curve,
+                                                               vader=vader, advice=False))
+                warning = profile.zone_playback_warning("trigger", interval, curve=curve, vader=vader)
+                self.assertEqual("after a full pull" in warning, stop < limit)
 
     def test_jump_only_trigger_entry_warns_without_blocking_a_reachable_zone(self):
         for end, stop in ((146, 149), (146, 151), (140, 149)):
@@ -310,6 +433,35 @@ class PlaybackTests(unittest.TestCase):
                     changed.mapping, previous=self.current.mapping, vader=vader))
                 reported = profile.zone_playback_warnings(changed.mapping, vader=vader)
                 self.assertEqual(any("gradual squeeze" in w for w in reported), (end, stop) == (146, 149))
+
+    def test_inverted_trigger_jump_can_reenter_after_a_low_sample_above_five(self):
+        config = self.current.mapping
+        config.set_trigger_zones("left", [dict(start=64, stop=180, target="x")])
+        for bottom in (5, 6):
+            config.set_response_curve("trigger", "left", start=(0, 255), end=(255, bottom),
+                                      points=[(1, 255), (254, 185)])
+            self.assertEqual(bool(profile.zone_playback_warnings(config, vader=True)), bottom == 5)
+
+    def test_trigger_entry_uses_stored_fixed_point_slopes_and_native_sample_spacing(self):
+        for points, start, stop, active in (([(120, 120), (132, 197)], 132, 134, True),
+                                            ([(124, 121), (130, 189)], 150, 155, False),
+                                            ([(124, 121), (130, 189)], 149, 155, True),
+                                            ([(124, 121), (130, 189)], 150, 160, True)):
+            curve = dict(control="trigger", side="left", start=(0, 0), end=(255, 255), points=points)
+            zones = dict(control="trigger", side="left", zones=[dict(start=start, stop=stop, target="x")])
+            candidate = self.current.copy()
+            candidate.mapping.set_response_curve(**curve)
+            candidate.mapping.set_trigger_zones("left", zones["zones"])
+            self.assertFalse(profile.zone_playback_warnings(candidate.mapping))  # Pro has 1,024 samples.
+            self.assertEqual(bool(profile.zone_playback_warnings(candidate.mapping, vader=True)), not active)
+            edits = dict(curves=[curve], zones=[zones])
+            if active:
+                self.assertEqual(vader5_edit.edited(self.current, edits).blocks(), candidate.blocks())
+            else:
+                with self.assertRaisesRegex(ValueError, "never activates"):
+                    vader5_edit.edited(self.current, edits)
+            self.assertEqual(vader5_backup.unpack_config(vader5_backup.pack_config(candidate)).blocks(),
+                             candidate.blocks())
 
     def test_repeated_tap_needs_an_intervening_release_frame(self):
         for key in ("x", "lt", "rt"):

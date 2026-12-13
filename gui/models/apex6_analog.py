@@ -90,7 +90,6 @@ class Apex6AnalogModel(QObject):
                 if warnings:
                     raise ValueError(warnings[0])
         except (ValueError, KeyError, gpa6.ProtocolError) as exc:
-            self._zone = min(self._zone, max(0, len(self._read()["zones"]) - 1))
             self._error = str(exc)
             self.changed.emit()
             return
@@ -121,6 +120,13 @@ class Apex6AnalogModel(QObject):
         response = self._read()["response"]
         return response["curve"] if response else None
 
+    @Property(int, notify=changed)
+    def minimumStart(self):
+        if self.isStick or not self.playbackLimits:
+            return 0
+        _, _, highest_stop = gpa6_profile.trigger_zone_limits(self._curve(), vader=self._vader())
+        return 0 if self.stop <= highest_stop else 6
+
     @Property(str, notify=changed)
     def zoneWarning(self):
         zone = self._entry()
@@ -130,31 +136,60 @@ class Apex6AnalogModel(QObject):
                     or gpa6_profile.target_playback_warning(zone["target"]))
         return ""
 
-    @Property(int, notify=changed)
-    def repairStart(self):
-        """A short or skipped range may have no legal first single-endpoint edit."""
+    def _trigger_range(self, repair=None):
+        """Find a reachable range above or below rest, preserving the output."""
+        curve, vader = self._curve(), self._vader()
+        minimum, maximum, stop = gpa6_profile.trigger_zone_limits(curve, vader=vader)
+
+        def reachable(start, end, *, recommend=False):
+            # Prefer repeatable full pulls for a suggested range. A partial
+            # pull can still be intentional when the user sets the endpoints.
+            return start < end and not gpa6_profile.zone_playback_warning(
+                "trigger", dict(start=start, stop=end), curve=curve, vader=vader, advice=recommend)
+
+        above = minimum, maximum, 255
+        below = 6, stop - 1, stop
+        ranges = (above, below)
+        if repair and reachable(repair["start"], repair["stop"]):
+            # A zone cannot straddle the resting output. Offer a single
+            # move to the opposite side when both sides are reachable.
+            ranges = (above,) if repair["stop"] <= stop else (below,)
+
+        # Try the usual starting point first for Add. A step can miss that
+        # range but reach a wider one. Repair only needs a shortcut when
+        # neither endpoint can be corrected on its own.
+        for low, high, end in ranges:
+            if low > high:
+                continue
+            start = low if repair else max(low, min(64, high))
+            if not reachable(start, end, recommend=True):
+                if start == low or not reachable(low, end, recommend=True):
+                    continue
+                start = low
+            if repair and (reachable(start, repair["stop"]) or reachable(repair["start"], end)):
+                return 0, 0
+            return start, end
+        return 0, 0
+
+    def _repair_range(self):
         zone = self._entry()
         if self.isStick or not self.playbackLimits or not zone:
-            return 0
-        curve, vader = self._curve(), self._vader()
-        minimum, maximum = gpa6_profile.trigger_zone_limits(curve, vader=vader)
-        if minimum > maximum or minimum <= zone["start"] <= maximum:
-            return 0  # No usable range, or widening the end alone can suffice.
+            return 0, 0
+        return self._trigger_range(repair=zone)
 
-        def reachable(stop):
-            candidate = dict(zone, start=minimum, stop=stop)
-            return minimum < stop and not gpa6_profile.zone_playback_warning(
-                "trigger", candidate, curve=curve, vader=vader, advice=False)
+    @Property(int, notify=changed)
+    def repairStart(self):
+        return self._repair_range()[0]
 
-        if not reachable(zone["stop"]) and reachable(255):
-            return minimum
-        return 0
+    @Property(int, notify=changed)
+    def repairStop(self):
+        return self._repair_range()[1]
 
     @Slot()
     def repairRange(self):
-        start = self.repairStart
+        start, stop = self._repair_range()
         if start:
-            self._change_entry(start=start, stop=255)
+            self._change_entry(start=start, stop=stop)
 
     @Property(bool, notify=changed)
     def zoneOutputAvailable(self):
@@ -362,12 +397,12 @@ class Apex6AnalogModel(QObject):
             if self.isStick:
                 entry["dir"] = "up"
             elif self.playbackLimits:
-                minimum, maximum = gpa6_profile.trigger_zone_limits(self._curve(), vader=self._vader())
-                if minimum <= maximum:
-                    entry["start"] = max(minimum, min(64, maximum))
+                start, stop = self._trigger_range()
+                if start:
+                    entry.update(start=start, stop=stop)
             zones.append(entry)
-            self._zone = len(zones) - 1
             self._set_zones(zones)
+            self.zone = len(zones) - 1
 
     @Slot()
     def removeZone(self):

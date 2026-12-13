@@ -32,6 +32,16 @@ def supports_mapping_features(protocol_version):
     return 10 in MAPPING_LAYOUTS.get(protocol_version, ())
 
 
+def can_retain_mapping(info, protocol_version, blob):
+    """Pro 9.0.8.6 can save and replay its original 1.9 bytes on protocol 110.
+
+    A local Turbo clear can leave an extra button bound to itself. That
+    binding loads on 1.9 and fails activation if converted to 1.10.
+    """
+    return (info["device_type"] == 150 and info["firmware"][0] == 0x9086
+            and protocol_version == 110 and mapping_header(blob)["version"] == "1.9")
+
+
 def wrap_blob(data):
     if len(data) + 4 > gpa6.MAX_RAM_SIZE:
         raise ValueError("configuration exceeds supported RAM size")
@@ -149,12 +159,14 @@ def global_field(name):
 
 
 def _editor(ctrl, expected_uid=None):
-    identity.require(ctrl, "k6")
+    info = identity.require(ctrl, "k6")["info"]
     protocol = gpa6.Protocol(ctrl)
     uid = protocol.uid()
     if expected_uid is not None and uid != expected_uid:
         raise identity.WrongDevice("selected Apex 6 UUID changed before editing")
-    return protocol, uid
+    # These Pro builds expose the live XMUL envelope checksum in A1.
+    verify_mapping_crc = info["device_type"] == 150 and info["firmware"][0] in (0x9068, 0x9086)
+    return protocol, uid, verify_mapping_crc
 
 
 def set_setting(ctrl, name, value, *, expected_uid=None):
@@ -167,7 +179,7 @@ def set_setting(ctrl, name, value, *, expected_uid=None):
     if type(value) is not (bool if boolean else int) or value not in allowed:
         raise ValueError(f"invalid value for {name}")
     with ctrl.claim(timeout=0):
-        protocol, uid = _editor(ctrl, expected_uid)
+        protocol, uid, _ = _editor(ctrl, expected_uid)
         version = protocol.versions()[0]
         before = protocol.read_ram(1)
         old = global_config(before, version)[name]
@@ -234,23 +246,24 @@ class SaveTimeout(gpa6.ReplyTimeout, gpa6.ReloadRequired):
     """A missing Save reply still counts as a timeout for protocol callers."""
 
 
-def _save_slot(protocol, slot, *, verify=None):
+def _save_slot(protocol, slot, *, verify=None, expected_mapping=None):
     # This stage is outside the rollback journal. Even a refused Save can
     # follow changes that are already active in RAM.
     try:
         if verify is not None:
             verify()
-        protocol.save_slot(slot)
+        protocol.save_slot(slot, expected_mapping=expected_mapping)
     except Exception as exc:
         error = SaveTimeout if isinstance(exc, gpa6.ReplyTimeout) else gpa6.ReloadRequired
         raise error(f"Save unconfirmed. Reload and verify after reconnect. {exc}") from exc
 
 
 def write_profile_steps(protocol, slot, initial, steps, *, check_identity, read_ram, save,
-                        verify_staged=False, before_write=None):
+                        verify_staged=False, before_write=None, verify_mapping_crc=False):
     """Apply ordered global, mapping, lighting and trigger writes under the caller's claim.
 
     The caller supplies its participating blocks and read/identity guards.
+    For verify_mapping_crc, include RAM 5 and return A1 from check_identity.
     Journal each mutation before sending it, since a lost ACK can follow a
     successful write. A guarded transport calls the supplied callback after
     its final check, just before transmission. An aborted staging transfer
@@ -261,7 +274,11 @@ def write_profile_steps(protocol, slot, initial, steps, *, check_identity, read_
     def read_state():
         check_identity()
         state = {ram: read_ram(ram) for ram in initial}
-        check_identity()
+        # A local remap can finish while RAM 6 is being read. Apex guards
+        # return their existing A1 reply so we can detect that change.
+        active = check_identity()
+        if verify_mapping_crc:
+            gpa6.check_mapping_crc(active, state[5], "during profile verification")
         return state
 
     def verify(expected):
@@ -276,7 +293,7 @@ def write_profile_steps(protocol, slot, initial, steps, *, check_identity, read_
             # Arm any transport-level guards for this direction of the step,
             # including a rollback after a lost acknowledgment.
             before_write(prior, None if rollback else record)
-        elif not rollback:
+        elif not rollback and ram in (1, 6):
             record()
         old, new = prior[ram], after[ram]
         if ram == 1:
@@ -288,8 +305,10 @@ def write_profile_steps(protocol, slot, initial, steps, *, check_identity, read_
         else:
             # Vader accepts A3 reads during the staging window. Avoid assuming
             # that property of other firmware with the same command IDs.
-            guards = {"before_commit": lambda: verify(prior)} if verify_staged else {}
-            protocol.write_ram(ram, new, expected=(slot, len(old), zlib.crc32(old)), **guards)
+            protocol.write_ram(ram, new, expected=(slot, len(old), zlib.crc32(old)),
+                               before_commit=(lambda: verify(prior)) if verify_staged else None,
+                               previous_mapping=prior.get(5),
+                               on_commit=record if before_write is None and not rollback else None)
 
     expected = initial
     journal = []
@@ -297,7 +316,11 @@ def write_profile_steps(protocol, slot, initial, steps, *, check_identity, read_
         for ram, old, new, selector in steps:
             if old != expected[ram]:
                 raise gpa6.ProtocolError("inconsistent configuration write sequence")
-            verify(expected)
+            # The guarded Vader transport rechecks all four fingerprints at
+            # dispatch. Reuse the preceding read-back between its steps. Apex
+            # has no equivalent dispatch check, so retain its full preflight.
+            if before_write is None or expected is initial:
+                verify(expected)
             prior = expected
             expected = {**prior, ram: new}
             write(ram, selector, prior, expected)
@@ -321,23 +344,27 @@ def write_profile_steps(protocol, slot, initial, steps, *, check_identity, read_
     if save:
         # Save failure leaves verified RAM in place. Firmware may persist edits
         # even before the explicit save.
-        _save_slot(protocol, slot, verify=lambda: verify(expected))
+        _save_slot(protocol, slot, verify=lambda: verify(expected),
+                   expected_mapping=expected[5] if verify_mapping_crc else None)
 
 
-def edit_ram(ctrl, ram_id, transform, *, save=False, expected_uid=None, require_v110=False, prepare_analog=False):
+def edit_ram(ctrl, ram_id, transform, *, save=False, expected_uid=None, require_v110=False,
+             prepare_analog=False, profile_saved=None):
     """Edit one domain with optimistic checks and rollback of our own write.
 
     Unknown blocks are refused. On an ambiguous failure, rollback only if the
     same device/slot still contains our exact candidate; never overwrite a
     third-party edit. A7 save is an explicit caller choice, but A4 commits can
     already persist on the tested firmware; save=False is not a preview mode.
+    For a whole-profile lighting save, profile_saved receives the live package
+    and the verified result, including any mapping conversion.
     """
     if ram_id not in (4, 5):
         raise ValueError("only lighting and mapping can be edited")
     if (require_v110 or prepare_analog) and ram_id != 5:
         raise ValueError("the XMUL version gate applies to mapping RAM")
     with ctrl.claim(timeout=0):
-        protocol, uid = _editor(ctrl, expected_uid)
+        protocol, uid, verify_mapping_crc = _editor(ctrl, expected_uid)
         versions = protocol.versions()
         fingerprint = protocol.ram_info(ram_id)
         before = protocol.read_ram(ram_id, expected=fingerprint)
@@ -365,30 +392,45 @@ def edit_ram(ctrl, ram_id, transform, *, save=False, expected_uid=None, require_
                     raise gpa6.ProtocolError("active profile changed before save")
                 candidate = current.copy()
                 candidate.lighting = wanted
-                gpa6_backup.write_config(ctrl, candidate, expected_uid=uid, expected_slot=current.cfg_id,
-                                         expected_config=current, save=True)
+                result = gpa6_backup.write_config(ctrl, candidate, expected_uid=uid, expected_slot=current.cfg_id,
+                                                  expected_config=current, save=True)
+                if profile_saved is not None:
+                    profile_saved(current, result)
                 return wanted
+        save_mapping = wanted if ram_id == 5 and verify_mapping_crc else None
         if wanted == before:
             if save:
-                _save_slot(protocol, fingerprint[0])
+                _save_slot(protocol, fingerprint[0], expected_mapping=save_mapping)
             return wanted
+        commit_attempted = False
+
+        def committing():
+            nonlocal commit_attempted
+            commit_attempted = True
+
         try:
-            protocol.write_ram(ram_id, wanted, expected=fingerprint)
+            protocol.write_ram(ram_id, wanted, expected=fingerprint,
+                               previous_mapping=before if ram_id == 5 else None, on_commit=committing)
             if protocol.uid() != uid:
                 raise identity.WrongDevice("UUID changed during configuration write")
         except BaseException as exc:
+            if not commit_attempted:
+                # The shortcut may have produced our exact proposal. Until
+                # A4 commit is sent those bytes cannot belong to this edit.
+                raise
             try:
                 if protocol.uid() == uid and protocol.slot() == fingerprint[0]:
                     current = protocol.ram_info(ram_id)
                     if protocol.read_ram(ram_id, expected=current) == wanted:
-                        protocol.write_ram(ram_id, before, expected=current)
+                        protocol.write_ram(ram_id, before, expected=current,
+                                           previous_mapping=wanted if ram_id == 5 else None)
             except Exception as cleanup:
                 raise gpa6.ReloadRequired(f"{exc}; configuration rollback failed: {cleanup}") from exc
             raise
         if save:
             # If the save acknowledgment is lost, report uncertainty. Rolling
             # RAM back cannot establish which bytes reached flash.
-            _save_slot(protocol, fingerprint[0])
+            _save_slot(protocol, fingerprint[0], expected_mapping=save_mapping)
         return wanted
 
 
@@ -423,9 +465,8 @@ def snapshot(ctrl, *, expected_uid=None):
                               schema="openflydigi.apex6.snapshot.v1", decode=inspect_block)
 
 
-def _read_snapshot(protocol, uid, info, versions, *, schema, decode):
+def _read_snapshot(protocol, uid, info, versions, *, schema, decode, recheck_info=False):
     """Read shared GPA6 RAM under the caller's claim after its model and UID checks."""
-    info = {**info, "firmware": list(info["firmware"])}
     state = protocol.config_state()
     fingerprints = {ram_id: protocol.ram_info(ram_id) for ram_id in RAM_BLOCKS}
     if any(fp[0] != state[0] for fp in fingerprints.values()):
@@ -445,8 +486,15 @@ def _read_snapshot(protocol, uid, info, versions, *, schema, decode):
             raise gpa6.ReloadRequired("configuration changed during snapshot")
     if protocol.config_state() != state or protocol.versions() != versions:
         raise gpa6.ReloadRequired("configuration state/versions changed during snapshot")
+    # Finish with the UUID so a fresh command 1 after the recovery backup
+    # doesn't incur the native transport's 100 ms repeat delay.
+    if recheck_info:
+        final = protocol.info()
+        if any(final[key] != info[key] for key in ("device_type", "firmware", "features_raw")):
+            raise identity.WrongDevice("controller identity or firmware changed during snapshot")
     if protocol.uid() != uid:
         raise identity.WrongDevice("selected controller UUID changed during snapshot")
+    info = {**info, "firmware": list(info["firmware"])}
     return {"schema": schema, "experimental": True,
             "captured_at": datetime.now(timezone.utc).isoformat(),
             "scope": "active RAM; may contain unsaved changes; no restore support",

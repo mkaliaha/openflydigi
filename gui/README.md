@@ -162,8 +162,9 @@ automatically.
 Send requests by signal. Direct Python calls to a slot run on the caller's
 thread and can block the UI on HID traffic. `worker.py` uses QtCore and
 formats status messages with `SETTING_LABELS` and `describe_setting` from
-`models/settings.py`. Macro recording uses a per-request stop event so Stop
-also works while capture is queued.
+`models/settings.py`. A queued recording can be cancelled. The worker signals
+readiness only after it has opened and verified the selected pad's input.
+Late replies from cancelled requests cannot start a new recording.
 
 On Vader 5 Pro 7.2.2.8, the [Vader editor](models/vader5.py) shares the
 native XMUL controls and protocol 110 checks with Apex 6. It supplies
@@ -183,9 +184,9 @@ replies. Opening the dock keeps a write to the same pad in progress and
 accepts its verified result, preserving drafts for other settings. A new node
 for the same UUID triggers an active-slot read even if no offline scan
 occurred. With a draft, the read must match the reviewed bytes and source
-metadata before editing can resume. **Check again** retries a failed read
-without discarding a draft. A verified conflict or an unconfirmed write
-still requires a reload. Both backup paths check the displayed
+metadata before editing can resume. **Check again** repeats a failed read
+or checks whether the original profile has returned after a conflict.
+An unconfirmed write still requires a reload. Both backup paths check the displayed
 slot when a baseline exists. This controller remains unavailable to the
 relay and daemon.
 [Configuration limits and replay results](../docs/research/vader5.md#guarded-configuration)
@@ -221,6 +222,14 @@ native config. Mapping changes refresh the native editors together so layer
 and macro choices stay current. `TargetFields` supplies typed outputs and
 each Qt model provides its own notifications.
 
+The selected UUID owns the editor session. An explicit switch drains the
+old handle's worker replies and clears its editors. A disconnect cancels
+outstanding reads and retains unsent drafts for the same controller.
+`ProfileModel` coalesces current-profile reads and hands the worker an
+identity token. The result carries the slot, mapping and lighting together.
+Only the matching request can install that snapshot. Picking another slot
+or controller retires the request, even on a later return to the same UUID.
+
 ### Buttons and analog controls
 
 `Apex6ButtonsModel` backs the Buttons page. It supports layers,
@@ -251,9 +260,12 @@ the profile footer’s Apply/Save actions until updated or discarded. Lighting
 can still save the active slot without the draft. Selection cannot silently abandon a
 draft. Explicit reload, profile selection and controller changes discard it.
 
-Both macro editors capture from the gamepad input paired with the selected
-controller's USB device. On Apex 6, Stop opens a new unbound draft in the
-selected layer. Changing pads or reloading the profile cancels the recording.
+On Apex 6 and GPA6 Vader, wait for **Stop** or **Stop recording** before
+playing the sequence. Recording ends at 32 steps or 30 seconds, whichever
+comes first. A press and a release count as two steps. The editor keeps
+the first 32 steps in an unbound draft and flags the limit. Check the last
+presses and releases before choosing **Update macro**, especially if you
+ended on a chord. Changing pads or reloading the profile cancels the recording.
 
 ### Vibration and triggers
 
@@ -275,9 +287,14 @@ hold/toggle activation, primary and secondary keys (including LT/RT), inversion,
 mouse radius and exact response coordinates. Settings apply across all layers.
 Opening the editor preserves absent records, both supported layouts, reserved
 bytes and additional activation slots. Mixed activation modes remain explicit.
-Choosing a mode updates every active slot, matching the backend. Target changes
-reset the curve/routing through the existing API. Unknown records or missing
-IMU capability disable editing. Unordered curves disable only curve editing.
+Gyro and Tilt use the same physical sources as Buttons plus both triggers.
+An imported C or Z activation on Apex remains visible as unavailable until
+the user replaces it. Both choices are available on Vader 5 Pro.
+Choosing an activation mode updates every active slot. Off and the current
+target keep the curve and axes. Switching to another enabled target restores
+the default curve and axes, except that the right stick retains horizontal
+Roll. Unknown records or missing IMU capability disable editing. Unordered
+curves disable only curve editing.
 `Apex6CurveEditor.qml` is shared by the analog and gyro views, retaining their
 model bindings and wheel-scroll behavior. Storage tests cover mouse output, radius
 and nonlinear curves. Physical behavior still needs verification.
@@ -296,7 +313,7 @@ writes. See [desktop save behavior](../docs/development/desktop.md).
 The profile editor submits mapping and supported motor changes against
 the last known package. The backend checks the UUID, slot and prior
 state, rejects unsupported motor changes before writing, and stops
-trigger effects before replacing a mapping. It verifies each step.
+only the trigger effects being replaced. It verifies each step.
 Persistent motor commands use GPA6 area 0. Area 1 is for streaming.
 
 On failure, the backend reverses journaled steps only when the current
@@ -309,9 +326,10 @@ edits remain dirty.
 `LightingModel` uses shared colour controls with native effect parameters.
 Lighting has a separate write path. **Save** commits the whole active slot.
 On protocol 110 a lighting save can also migrate the stored XMUL 1.9 mapping
-to 1.10. `ProfileModel.apex6LightingWritten()` updates the lighting baseline
-and accounts for this migration without confirming unsent mapping or motor
-edits.
+to 1.10. Apex 6 Pro 9.0.8.6 retains the unchanged 1.9 layout.
+`ProfileModel.apex6LightingWritten()` uses the worker's verified profile
+to reflect on-pad remaps without confirming unsent mapping or motor edits.
+Simultaneous changes to the same domain keep the draft and require a reload.
 
 ### Available pages
 

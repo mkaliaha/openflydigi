@@ -6,6 +6,7 @@
 import json
 import os
 from pathlib import Path
+import struct
 import sys
 import unittest
 from unittest.mock import patch
@@ -13,7 +14,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from test_apex6_gui import MockBusTests, QUrl, until
-from flydigi import gpa6_config, gpa6_profile, mock, vader5_backup as backup, vader5_library
+from flydigi import gpa6_config, gpa6_macros, gpa6_profile, mock, vader5_backup as backup, vader5_library
 
 
 class VaderButtonTests(MockBusTests):
@@ -36,13 +37,19 @@ class VaderButtonTests(MockBusTests):
         self.buttons = self.editor.buttons
         self.buttons.source = self.buttons.sourceNames.index("C")
 
+    def load_mapping(self, mapping):
+        self.pad.configs[0][5] = bytes(mapping.blob)
+        self.editor.reload(self.editor.revision)
+        until(lambda: not self.editor.busy)
+        self.assertTrue(self.editor.editable, self.editor.message)
+
     def test_stuck_outputs_refused_in_either_edit_order(self):
         b = self.buttons
         b.layer = 1
         b.createLayer()
         b.layer = 0
         for output, activators in (("Turbo button", ("On press", "On release", "Single press")),
-                                   ("Hold Shift layer", ("On release", "Single press"))):
+                                   ("Toggle Shift layer", ("On release",))):
             for when in activators:
                 with self.subTest(output=output, when=when):
                     b.addAction()
@@ -80,6 +87,31 @@ class VaderButtonTests(MockBusTests):
         b.setField(0, 1)
         self.assertEqual(self.editor.nativeConfig.mapping.activators("c")[0]["target"]["layer_id"], 2)
 
+    def test_timed_toggle_shift_advises_without_refusing_the_gesture(self):
+        b = self.buttons
+        b.layer = 1
+        b.createLayer()
+        b.layer = 0
+        b.addAction()
+        for when in ("Long press", "Double press"):
+            b.activator = b.activatorNames.index(when)
+            b.target = b.targetNames.index("Toggle Shift layer")
+            self.assertFalse(b.error)
+            self.assertIn(when, b.playbackWarning)
+            self.assertIn("return to Base", b.playbackWarning)
+            b.target = b.targetNames.index("Hold Shift layer")
+            self.assertFalse(b.playbackWarning)
+        b.activator = b.activatorNames.index("While held")
+        b.target = b.targetNames.index("Toggle Shift layer")
+        self.assertFalse(b.playbackWarning)
+        b.activator = b.activatorNames.index("Single press")
+        self.assertIn("re-enter", b.playbackWarning)
+        b.target = b.targetNames.index("Hold Shift layer")
+        for when in ("On release", "Single press"):
+            b.activator = b.activatorNames.index(when)
+            self.assertFalse(b.error)
+            self.assertIn("alternates", b.playbackWarning)
+
     def test_pulse_warning_tracks_macro_draft_and_commit(self):
         m, b = self.editor.macros, self.buttons
         m.create(7)
@@ -95,6 +127,26 @@ class VaderButtonTests(MockBusTests):
         self.assertIn("19 ms", b.playbackWarning)
         b.activator = b.activatorNames.index("While held")
         self.assertFalse(m.playbackWarning or b.playbackWarning)
+
+    def test_immediate_shift_advice_clears_when_hold_is_delayed(self):
+        b = self.buttons
+        b.layer = 1
+        b.createLayer()
+        b.layer = 0
+        b.addAction()
+        b.activator = b.activatorNames.index("Single press")
+        b.addAction()
+        b.target = b.targetNames.index("Hold Shift layer")
+        self.assertFalse(b.error)
+        self.assertIn("Long press", b.playbackWarning)
+        b.activator = b.activatorNames.index("Long press")
+        self.assertFalse(b.playbackWarning)
+        b.activator = b.activatorNames.index("While held")
+        b.target = b.targetNames.index("Toggle Shift layer")
+        b.action = 0
+        b.activator = b.activatorNames.index("Toggle")
+        self.assertFalse(b.error)
+        self.assertIn("after two presses", b.playbackWarning)
 
     def test_stick_release_at_nonzero_position_stays_a_repairable_draft(self):
         m = self.editor.macros
@@ -112,14 +164,183 @@ class VaderButtonTests(MockBusTests):
         self.assertTrue(m.canCommit)
         self.assertFalse(m.playbackWarning)
 
+    def test_retime_and_copy_preserve_stored_stick_releases(self):
+        original = self.editor.nativeConfig.mapping.copy()
+        stick = dict(type="simulate_joystick_left", axis_x=127, axis_y=0)
+        press = dict(event=1, delay=0, target=stick)
+        release = dict(event=0, delay=20, target=dict(stick, axis_x=-40))
+        centre = dict(release, target=dict(stick, axis_x=0))
+        original.set_macro(1, steps=[press, centre])
+        data, _, [(_, start, end)], _ = original._macro_layout(0)
+        for web in (False, True):
+            with self.subTest(web=web):
+                # The older web convention needs one more centred step.
+                steps = [press, release] + ([centre] if web else [])
+                record = bytearray(gpa6_macros.encode_record(1, steps, "press_once", 0, web_balance=web))
+                record[5], record[17] = 0x79, 0x52  # reserved header and release bytes
+                original.blob[:] = gpa6_config.wrap_blob(data[:start] + record + data[end:])
+                self.load_mapping(original)
+                m = self.editor.macros
+                m.step = 1
+                m.delay = 45
+                self.assertTrue(m.canCommit, m.validation)
+                m.commit()
+                self.assertIn("Release centres", m.playbackWarning)
+                m.duplicate(2)
+                self.assertEqual(m.macroId, 2, m.error)
+                record[18] = 45  # cumulative times
+                if web:
+                    record[25] = 65
+                body, _, records, _ = self.editor.nativeConfig.mapping._macro_layout(0)
+                self.assertEqual([body[a:b] for _, a, b in records], [record, b"\x02" + record[1:]])
+                m.step = 1
+                m.setField(0, 42)
+                self.assertFalse(m.canCommit)
+                self.assertIn("Release centres", m.validation)
+                m.discard()
+                m.step = 0
+                m.event = 1  # converting a Press to Release at unchanged coordinates
+                self.assertIn("Release centres", m.validation)
+
+    def test_removing_an_earlier_tap_keeps_the_stored_stick_release(self):
+        cfg = self.editor.nativeConfig.mapping.copy()
+        tap = [dict(key="a", event=e, delay=20) for e in (1, 0)]
+        stick = [dict(event=e, delay=20, target=dict(type="simulate_joystick_right", axis_x=0, axis_y=y))
+                 for e, y in ((1, -127), (0, -127), (1, 0))]
+        cfg.set_macro(1, tap + stick)
+        data, _, [(_, start, end)], _ = cfg._macro_layout(0)
+        raw = bytearray(data)
+        raw[start + 24:end:7] = b"\x71\x72\x73"  # reserved bytes of all three stick targets
+        cfg.blob[:] = gpa6_config.wrap_blob(raw)
+        self.load_mapping(cfg)
+        m = self.editor.macros
+        m.removeStep()
+        m.removeStep()
+        self.assertTrue(m.canCommit, m.validation)
+        m.commit()
+        self.assertIn("Release centres", m.playbackWarning)
+        result = self.editor.nativeConfig.mapping
+        self.assertEqual(result.macro(1)["steps"], stick)
+        data, _, [(_, start, end)], _ = result._macro_layout(0)
+        self.assertEqual(data[start + 10:end:7], b"\x71\x72\x73")
+
+    def test_space_station_recordings_at_the_step_limit_survive_switch_backup_and_edit(self):
+        # Space Station 5.0.3.10 stops on the 32nd event. Fifteen A taps
+        # followed by A+B lack both releases. Hold records only the presses.
+        mapping = gpa6_profile.MappingConfig(gpa6_profile.upgrade_to_110(self.pad.ram(5)))
+        mapping.set_macro(0, [])
+        mapping.set_activators("m1", [dict(type="simple", target=dict(type="macro", macro_id=0))])
+        data, _, [(_, start, end)], _ = mapping._macro_layout(0)
+        m = self.editor.macros
+        chord = [(i % 2, 0, i * 40) for i in range(31)] + [(0, 1, 1240)]
+        for slot, mode, events, reason in ((2, 0, chord, "without all releases"),
+                                           (3, 3, [(0, 0, 0)] * 32, "repeated presses")):
+            with self.subTest(slot=slot):
+                record = bytes([0, mode, 0, 0, len(events), 0]) + b"".join(
+                    struct.pack("<BBBxxH", event, 0, button, ms) for event, button, ms in events)
+                blob = gpa6_config.wrap_blob(data[:start] + record + data[end:])
+                self.pad.configs[slot - 1][5] = self.pad.stored_configs[slot - 1][5] = blob
+                self.editor.switchSlot(self.editor.revision, slot)
+                until(lambda: not self.editor.busy)
+                self.assertEqual(self.editor.slot, slot, self.editor.message)
+                self.assertTrue(self.editor.editable)
+                saved = backup.unpack_config(backup.pack_config(self.editor.nativeConfig))
+                self.assertEqual(saved.blocks()[5], blob)
+                self.assertIn(reason, m.playbackWarning)
+                self.buttons.doublePress = 350
+                self.editor.writeProfile(self.editor.revision, True)
+                until(lambda: not self.editor.busy)
+                self.assertEqual(self.pad.ram(5), gpa6_profile.timing(blob, double_ms=350))
+                m.duplicate(1)
+                self.assertEqual(m.macroId, 1, m.error)
+                self.assertIn(reason, m.playbackWarning)
+                body, _, records, _ = self.editor.nativeConfig.mapping._macro_layout(0)
+                self.assertEqual([body[a:b] for _, a, b in records], [record, b"\x01" + record[1:]])
+                m.step = 31
+                m.delay += 1
+                self.assertIn(reason, m.playbackWarning)
+                self.assertTrue(m.canCommit, m.validation)
+                m.commit()
+                self.editor.writeProfile(self.editor.revision, True)
+                until(lambda: not self.editor.busy)
+                result = gpa6_profile.MappingConfig(self.pad.ram(5))
+                self.assertEqual(result.macro(0), saved.mapping.macro(0))
+                self.assertEqual(result.macro(1)["steps"][-1]["delay"], 1 + result.macro(0)["steps"][-1]["delay"])
+        # A capped recording remains repairable.
+        self.editor.switchSlot(self.editor.revision, 2)
+        until(lambda: not self.editor.busy)
+        m.step = 31
+        m.removeStep()
+        m.removeStep()
+        self.assertTrue(m.canCommit, m.validation)
+        m.commit()
+        self.assertEqual(len(self.editor.nativeConfig.mapping.macro(0)["steps"]), 30)
+
+    def test_multiple_legacy_macros_can_be_repaired_before_writing(self):
+        mapping = self.editor.nativeConfig.mapping.copy()
+        for i, key in enumerate(("m1", "m2")):
+            mapping.set_macro(i, [dict(key=key, event=e, delay=20) for e in (1, 0)])
+            mapping.set_activators(key, [dict(type="simple", target=dict(type="macro", macro_id=i))])
+        self.load_mapping(mapping)
+        m = self.editor.macros
+        for i in (0, 1):
+            m.current = i
+            for step in (0, 1):
+                m.step = step
+                m.setField(0, 2)  # replace the unsupported output with X
+            self.assertTrue(m.canCommit, m.validation)
+            m.commit()
+            self.assertFalse(m.draftDirty)
+            if i == 0:
+                self.assertTrue(self.editor.mappingIssue)
+                self.editor.writeProfile(self.editor.revision, True)
+                self.assertFalse(self.editor.busy)
+                self.assertEqual(self.pad.ram(5), mapping.blob)
+        self.assertFalse(self.editor.mappingIssue)
+        self.editor.writeProfile(self.editor.revision, True)
+        until(lambda: not self.editor.busy)
+        saved = gpa6_profile.MappingConfig(self.pad.ram(5))
+        for i, key in enumerate(("m1", "m2")):
+            self.assertEqual(saved.activators(key), mapping.activators(key))
+            self.assertEqual([s["key"] for s in saved.macro(i)["steps"]], ["x", "x"])
+
+    def test_refused_additions_leave_the_current_selections_intact(self):
+        mapping = self.editor.nativeConfig.mapping.copy()
+        for i, key in enumerate(("x", "y")):
+            mapping.set_macro(i, [dict(key=key, event=e, delay=20) for e in (1, 0)])
+        mapping.set_activators("m1", [dict(type="simple", target="m1")])
+        mapping.set_activators("c", [dict(type="simple", target=k) for k in "xya"])
+        mapping.set_trigger_zones("left", [dict(start=64, stop=180, target=k) for k in "xya"])
+        self.load_mapping(mapping)
+        m, b, t = self.editor.macros, self.buttons, self.editor.triggers
+        m.current = m.step = 1
+        for add in (m.duplicate, m.create):
+            add(2)
+            self.assertIn("refused", self.editor.message)
+            self.assertEqual((m.current, m.step), (1, 1))
+        b.source = b.sourceNames.index("C")
+        b.action = 1
+        b.addAction()
+        self.assertEqual(b.action, 1)
+        t.zone = 0
+        t.addZone()
+        self.assertEqual(t.zone, 0)
+        self.assertFalse(self.editor.dirty)
+        self.assertEqual(self.editor.nativeConfig.mapping.blob, mapping.blob)
+        b.source = b.sourceNames.index("M1")
+        b.resetButton()
+        b.source = b.sourceNames.index("C")
+        b.addAction()
+        t.addZone()
+        m.duplicate(2)
+        self.assertEqual((b.action, t.zone, m.current, m.step), (3, 3, 2, 0))
+
     def test_exact_legacy_fields_labels_and_repair(self):
         mapping = self.editor.nativeConfig.mapping.copy()
         keyboard = dict(type="btn_keyboard", key_id=255, modifier=0)
         turbo = dict(type="turbo_gamepad", button_id="x", turbo_interval_10ms=6554)
         mapping.set_activators("c", [dict(type="simple", target=t) for t in (keyboard, turbo, "m5", "m6")])
-        self.pad.configs[0][5] = bytes(mapping.blob)
-        self.editor.reload(self.editor.revision)
-        until(lambda: not self.editor.busy)
+        self.load_mapping(mapping)
         b = self.buttons
         b.source = b.sourceNames.index("C")
         self.assertEqual([f["value"] for f in b.fields], [255, 0])
@@ -165,6 +386,90 @@ class VaderButtonTests(MockBusTests):
                 editor.setField(0, 13)
                 self.assertEqual(editor.fields[0]["value"], 100)
 
+    def test_switching_paired_outputs_preserves_shift_and_analog_values_on_save(self):
+        b, sticks, triggers = self.buttons, self.editor.sticks, self.editor.triggers
+        b.layer = 3
+        b.createLayer()
+        b.layer = 0
+        b.addAction()
+        b.target = b.targetNames.index("Hold Shift layer")
+        b.setField(0, b.field(0)["choices"].index("Shift 3"))
+        sticks.addZone()
+        sticks.target = sticks.targetNames.index("Left trigger")
+        sticks.setField(0, 105)
+        triggers.addZone()
+        triggers.target = triggers.targetNames.index("Left stick")
+        triggers.setField(0, 80)
+        triggers.setField(1, -40)
+        for side, mode in (("Right", "Toggle"), ("Left", "Hold")):
+            b.target = b.targetNames.index(f"{mode} Shift layer")
+            sticks.target = sticks.targetNames.index(f"{side} trigger")
+            triggers.target = triggers.targetNames.index(f"{side} stick")
+            self.editor.writeProfile(self.editor.revision, True)
+            until(lambda: not self.editor.busy)
+            saved = gpa6_profile.MappingConfig(self.pad.stored_configs[0][5])
+            self.assertEqual(saved.activators("c")[0]["target"], dict(type=f"layer_{mode.lower()}", layer_id=3))
+            self.assertEqual(saved.stick_zones("left")["zones"][0]["target"],
+                             dict(type=f"simulate_linear_{side.lower()}", linear_value=105))
+            self.assertEqual(saved.trigger_zones("left")[0]["target"],
+                             dict(type=f"simulate_joystick_{side.lower()}", axis_x=80, axis_y=-40))
+
+    def test_trigger_output_defaults_preserve_explicit_zero_and_macro_releases(self):
+        self.buttons.addAction()
+        self.editor.sticks.addZone()
+        self.editor.triggers.addZone()
+        for editor in (self.buttons, self.editor.sticks, self.editor.triggers):
+            editor.target = editor.targetNames.index("Left trigger")
+            self.assertEqual(editor.fields[0]["value"], 255)
+            editor.setField(0, 0)
+            editor.target = editor.targetNames.index("Right trigger")
+            self.assertEqual(editor.fields[0]["value"], 0)
+        m = self.editor.macros
+        m.create(0)
+        for step, value in ((0, 255), (1, 0)):
+            m.step = step
+            m.target = m.targetNames.index("Left trigger")
+            self.assertEqual(m.fields[0]["value"], value)
+            m.target = m.targetNames.index("Right trigger")
+            self.assertEqual(m.fields[0]["value"], value)
+        m.commit()
+        self.editor.writeProfile(self.editor.revision, True)
+        until(lambda: not self.editor.busy)
+        saved = gpa6_profile.MappingConfig(self.pad.stored_configs[0][5])
+        for action in (saved.activators("c")[0], saved.stick_zones("left")["zones"][0],
+                       saved.trigger_zones("left")[0]):
+            self.assertEqual(action["target"], dict(type="simulate_linear_right", linear_value=0))
+        self.assertEqual([s["target"]["linear_value"] for s in saved.macro(0)["steps"]], [255, 0])
+
+    def test_motion_switches_remember_only_the_current_profile_draft(self):
+        tilt, mouse = self.editor.tilt, self.editor.mouse
+        tilt.active = mouse.active = True
+        tilt.setKey(0, tilt.keyNames.index("Left bumper"), False)
+        tilt.setFlag("invert_x", True)
+        mouse.setChoice("source", "left_stick")
+        mouse.setFlag("suspend_native_output", True)
+        self.editor.writeProfile(self.editor.revision, True)
+        until(lambda: not self.editor.busy)
+        saved = self.pad.stored_configs[0][5]
+        tilt.active = mouse.active = False
+        tilt.active = mouse.active = True
+        self.assertEqual(self.editor.nativeConfig.mapping.blob, saved)
+        self.assertFalse(self.editor.dirty)
+        tilt.active = mouse.active = False
+        self.editor.writeProfile(self.editor.revision, True)
+        until(lambda: not self.editor.busy)
+        self.assertEqual(gpa6_profile.MappingConfig(self.pad.stored_configs[0][5]).mapping_features(), {})
+        tilt.active = mouse.active = True
+        self.assertNotIn("activation_slots", tilt.settings)
+        self.assertEqual(mouse.settings["source"], "right_stick")
+        mouse.setChoice("source", "left_stick")
+        mouse.active = False
+        self.editor.switchSlot(self.editor.revision, 2)
+        until(lambda: not self.editor.busy)
+        self.assertEqual(self.editor.slot, 2)
+        mouse.active = True
+        self.assertEqual(mouse.settings["source"], "right_stick")
+
     def test_zero_time_recording_is_warned_and_editable(self):
         macros = self.editor.macros
         steps = [dict(key=key, event=event, delay=0) for event in (1, 0) for key in ("a", "x")]
@@ -207,12 +512,14 @@ class VaderButtonTests(MockBusTests):
     def test_full_and_library_restore_warn_and_allow_incremental_repair(self):
         saved = self.editor.nativeConfig.copy()
         saved.upgrade_mapping()
+        saved.mapping.set_macro(0, [dict(delay=0, event=1, key="a")] * 32, "press_hold")
         saved.mapping.set_activators("c", [{"type": "toggle", "target": key} for key in "abx"])
         path = self.bus.with_name("backup.json")
         backup.export_config(path, saved)
         self.editor.chooseFile(self.editor.revision, QUrl.fromLocalFile(str(path)), True)
         until(lambda: not self.editor.busy)
         self.assertIn("leave an output held", self.editor.restoreInfo)
+        self.assertIn("repeated presses", self.editor.restoreInfo)
         self.editor.cancelRestore()
         entry = vader5_library.Library().add(saved)
         self.editor.library.refresh()
@@ -220,8 +527,10 @@ class VaderButtonTests(MockBusTests):
         self.editor.library.restore("uid:" + self.pad.uid, 0, entry)
         until(lambda: not self.editor.busy)
         self.assertIn("leave an output held", self.editor.restoreInfo)
+        self.assertIn("repeated presses", self.editor.restoreInfo)
         self.editor.restore(self.editor.revision)
         until(lambda: not self.editor.busy)
+        self.assertEqual(self.editor.nativeConfig.mapping.macro(0), saved.mapping.macro(0))
         self.buttons.source = self.buttons.sourceNames.index("C")
         self.assertEqual(len(self.buttons.actionNames), 3)
         before = self.editor.nativeConfig.blocks()

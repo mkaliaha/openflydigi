@@ -24,6 +24,16 @@ from test_apex6_editing import captured_pad
 FIXTURE = json.loads((ROOT / 'tests/fixtures/apex6-gyro.json').read_text())
 
 
+def roll_record():
+    """Right stick with horizontal Roll and M1 held, as in Space Station 5.0.3.10."""
+    raw = bytearray(gpa6_gyro.DEFAULT)
+    raw[2] = 145
+    raw[12] = mapping.MOTION_RIGHT_STICK
+    raw[14] = gpa6_gyro.key_id("m1")
+    raw[21] = 3  # imu_z
+    return bytes(raw)
+
+
 def bare(blob):
     return gpa6_config.unwrap_blob(blob, b'XMUL')
 
@@ -127,6 +137,23 @@ class GyroTests(unittest.TestCase):
         self.assertEqual(c.motion_curve()['end'], (255, 80))
         c.set_motion(target='right stick')
         self.assertEqual(c.motion_curve()['end'], (145, 255))
+
+    def test_right_stick_roll_survives_reselection_and_disable_enable(self):
+        roll = roll_record()
+        for raw in (roll, roll[11:] + roll[:11]):
+            c = replace_record(self.config, raw)
+            c.set_motion(target='right stick')
+            self.assertEqual(c._motion_record()[0], raw)
+            c.set_motion(target='off')
+            self.assertEqual(c.motion()['axis_x'], 'imu_z')
+            self.assertEqual(c.motion_curve()['end'], (145, 255))
+            c.set_motion(target='right stick')
+            self.assertEqual(c._motion_record()[0], raw)
+            c.set_motion(target='right stick', invert_y=True)
+            self.assertTrue(c.motion()['invert_y'])
+            self.assertEqual(c.motion()['axis_x'], 'imu_z')
+            c.set_motion(target='left stick')
+            self.assertEqual(c.motion()['axis_x'], 'imu_x')
 
     def test_prefix_first_layout_is_read_and_edited_in_place(self):
         raw = self.config._motion_record()[0]

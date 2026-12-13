@@ -82,20 +82,31 @@ def is_press(event, target):
 
 
 def validate_stored_record(macro):
-    """Validate an existing timeline without rewriting its coordinates.
+    """Check stored fields without applying the editor's press/release pairing.
+
+    Space Station saves the events already captured when its recorder fills,
+    even mid-chord or after repeated Hold presses. Both loaders accept them.
+    """
+    encode_record(macro["macro_id"], macro["steps"], macro["type"], macro["interval"],
+                  check_balance=False)
+
+
+def encode_stored_record(macro_id, steps, mode, interval, previous=None, *, press_limits=False):
+    """Validate or edit an existing timeline without rewriting its coordinates.
 
     On measured firmware a stick Release centres the stick at any coordinates.
     Older web-balanced records may follow it with a redundant centred step.
     Accept either rule for the entire timeline, never mix rules per step.
     """
-    args = macro["macro_id"], macro["steps"], macro["type"], macro["interval"]
+    args = macro_id, steps, mode, interval, previous
     try:
-        encode_record(*args, web_balance=False)
+        return encode_record(*args, press_limits=press_limits, web_balance=False)
     except ValueError:
-        encode_record(*args)
+        return encode_record(*args, press_limits=press_limits)
 
 
-def encode_record(macro_id, steps, mode, interval, previous=None, *, press_limits=False, web_balance=True):
+def encode_record(macro_id, steps, mode, interval, previous=None, *, press_limits=False,
+                  web_balance=True, check_balance=True):
     integer(macro_id, 255, "macro ID")
     if mode not in MODES:
         raise ValueError("unsupported native macro playback mode")
@@ -104,6 +115,17 @@ def encode_record(macro_id, steps, mode, interval, previous=None, *, press_limit
         raise ValueError(f"a macro supports at most {LIMITS.steps} steps")
     record = bytearray(struct.pack("<BBHBB", macro_id, MODES.index(mode), interval,
                                    len(steps), previous[5] if previous else 0))
+    # Inserting or removing earlier steps moves a stored stick Release.
+    # Match each event, stick and coordinate pair once, retaining its reserved byte.
+    stored = {}
+    if press_limits and previous:
+        for offset in range(6, len(previous), 7):
+            stored.setdefault(bytes(previous[offset:offset + 4]), []).append(previous[offset + 1:offset + 5])
+    # Space Station stops recording at the event limit, even mid-chord.
+    # Its Hold recorder omits releases and may record the same button twice.
+    # Neither exception applies to shorter timelines or keyboard/mouse actions.
+    capped = len(steps) == LIMITS.steps
+    repeated = False
     when, down = 0, set()
     for index, step in enumerate(steps):
         target = step_target(step)
@@ -118,25 +140,36 @@ def encode_record(macro_id, steps, mode, interval, previous=None, *, press_limit
             raise ValueError("target is not supported by the macro editor")
         stick = kind in STICKS
         linear = kind in ("simulate_linear_left", "simulate_linear_right")
+        event = bytes([0 if step["event"] == mapping.MACRO_PRESS else 1])
         pressed = is_press(step["event"], decoded)
-        if nonzero_release(step["event"], decoded):
-            if press_limits:
+        if press_limits and stick:
+            matches = stored.get(event + raw[:3])
+            if matches:
+                raw = matches.pop(0)
+            elif nonzero_release(step["event"], decoded):
                 raise ValueError(f"Step {index + 1}. {STICK_RELEASE_WARNING}")
+        if mode == "press_hold" and stick:
+            raise ValueError("press_hold does not support stick movement")
+        record.extend(event + raw + struct.pack("<H", when))
+        if not check_balance:
+            continue
+        if not (stick or linear or kind == "btn_gamepad") or (mode == "press_hold" and not pressed):
+            capped = False
+        if nonzero_release(step["event"], decoded):
             # The web encoder uses coordinates alone to balance stick steps.
             pressed = web_balance
         identity = kind if stick or linear else tuple(decoded.items())
-        if mode == "press_hold" and (stick or not pressed):
-            raise ValueError("press_hold requires press steps and does not support stick movement")
         if pressed and identity in down and not stick:
-            raise ValueError("macro contains a repeated press without release")
+            repeated = True
         if not pressed and identity not in down:
             raise ValueError("macro contains a release before press")
         if pressed:
             down.add(identity)
         else:
             down.remove(identity)
-        record.extend(bytes([0 if step["event"] == mapping.MACRO_PRESS else 1]) + raw + struct.pack("<H", when))
-    if mode != "press_hold" and down:
+    if repeated and not (capped and mode == "press_hold"):
+        raise ValueError("macro contains a repeated press without release")
+    if mode != "press_hold" and down and not capped:
         raise ValueError("macro is missing a release")
     return bytes(record)
 

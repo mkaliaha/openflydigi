@@ -11,12 +11,14 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test_apex6_gui import QT, until
-from test_apex6_gyro import replace_record
+from test_apex6_firmware import vector
+from test_apex6_gyro import replace_record, roll_record
 from flydigi import gpa6_backup, gpa6_config, gpa6_profile, mapping
 from flydigi.mock.apex6 import FakeApex6
 from gui.app import App
-from gui.models.apex6_gyro import KEYS, ENABLE_TYPES
+from gui.models.apex6_gyro import Apex6GyroModel, KEYS, ENABLE_TYPES
 from gui.models.profile import ProfileModel
+from gui.models.vader5 import SOURCES as VADER_SOURCES
 from tests.qml_harness import TestPad
 
 FIXTURE = json.loads((Path(__file__).parent / "fixtures/apex6-gyro.json").read_text())
@@ -66,8 +68,14 @@ class GyroModelTests(unittest.TestCase):
                     if "keys" in args:
                         primary, secondary = ((args["keys"], None) if isinstance(args["keys"], str)
                                               else args["keys"])
-                        self.editor.key = KEYS.index(primary)
-                        self.editor.secondKey = KEYS.index(secondary)
+                        if primary in ("c", "z"):
+                            # The codec fixture covers all wire IDs. Only Vader
+                            # actually has these two physical activation keys.
+                            vader = Apex6GyroModel(self.profile, sources=VADER_SOURCES)
+                            vader.key = vader.keyNames.index(primary.upper())
+                        else:
+                            self.editor.key = KEYS.index(primary)
+                            self.editor.secondKey = KEYS.index(secondary)
                     if "enable_type" in args:
                         self.editor.enableType = ENABLE_TYPES.index(mapping.MOTION_ENABLE_TYPE_IDS[args["enable_type"]])
                     for field, prop in (("invert_x", "invertX"), ("invert_y", "invertY"),
@@ -86,6 +94,87 @@ class GyroModelTests(unittest.TestCase):
                 self.assertFalse(self.editor.error)
                 actual = gpa6_config.unwrap_blob(self.profile.nativeConfig.mapping.blob, b"XMUL")
                 self.assertEqual(actual.hex(), case["after_hex"])
+
+    def test_apex_import_preserves_unavailable_keys_until_replaced(self):
+        self.package = gpa6_backup.read_config(FakeApex6(versions=(25, 110, 10)))
+        self.package.mapping.set_motion(target="right stick", keys=("c", "z"))
+        self.package.mapping.blob[:] = gpa6_profile.upgrade_to_110(self.package.mapping.blob)
+        self.load()
+        tilt = self.profile.nativeTilt
+        for editor in (self.editor, tilt):
+            self.assertTrue({"C", "Z"}.isdisjoint(editor.keyNames))
+        self.assertEqual(self.editor.storedKeys, ["C", "Z"])
+        self.assertEqual((self.editor.key, self.editor.secondKey), (-1, -1))
+        self.assertFalse(self.profile.dirty)
+        self.editor.invertX = True
+        self.assertEqual(self.profile.nativeConfig.mapping.motion()["keys"], ("c", "z"))
+        self.editor.key = self.editor.keyNames.index("M1")
+        self.assertEqual(self.profile.nativeConfig.mapping.motion()["keys"], ("m1", "z"))
+        self.package.mapping.set_motion(target="off")
+        self.package.mapping.set_motion_mapping("tilt_stick", {
+            "activation_slots": [dict(button="z", activation="hold")]})
+        self.load()
+        self.assertEqual((tilt.keys[0]["index"], tilt.keys[0]["label"]), (-1, "Z"))
+        self.assertFalse(self.profile.dirty)
+        tilt.setKey(0, tilt.keyNames.index("Right trigger"), False)
+        self.assertEqual(tilt.settings["activation_slots"][0]["button"], "rt")
+
+    def test_motion_switches_restore_exact_records_and_keep_other_edits(self):
+        self.package = gpa6_backup.read_config(FakeApex6(versions=(25, 110, 10)))
+        tilt, mouse = self.profile.nativeTilt, self.profile.nativeMouse
+        for name in ("simple", "rich"):
+            self.package.mapping = gpa6_profile.MappingConfig(vector(name))
+            self.load()
+            tilt.active = mouse.active = False
+            self.assertEqual(self.profile.nativeConfig.mapping.mapping_features(), {
+                "zone_suspend": {0: {"trigger_left": True}}})
+            mouse.active = tilt.active = True
+            self.assertEqual(self.profile.nativeConfig.mapping.blob, vector(name))
+            self.assertFalse(self.profile.dirty)
+
+        # Keep the new curve, including its now inactive second midpoint.
+        mouse.setMidpointCount(1)
+        expected = self.profile.nativeConfig.mapping.copy()
+        mouse.active = False
+        tilt.setFlag("invert_y", False)
+        expected.set_motion_mapping("tilt_stick", {"invert_y": False})
+        mouse.active = True
+        self.assertEqual(self.profile.nativeConfig.mapping.blob, expected.blob)
+
+    def test_motion_draft_survives_gyro_conflict_but_not_profile_replacement(self):
+        self.package = gpa6_backup.read_config(FakeApex6(versions=(25, 110, 10)))
+        self.package.mapping = gpa6_profile.MappingConfig(vector("rich"))
+        self.load()
+        tilt = self.profile.nativeTilt
+        before = tilt.settings
+        tilt.active = False
+        self.editor.target = mapping.MOTION_RIGHT_STICK
+        tilt.active = True
+        self.assertFalse(tilt.active)
+        self.assertIn("gyro", tilt.error)
+        self.editor.target = mapping.MOTION_OFF
+        tilt.active = True
+        self.assertEqual(tilt.settings, before)
+        tilt.active = False
+        self.package.mapping = gpa6_profile.MappingConfig(vector("base"))
+        self.load()
+        tilt.active = True
+        self.assertNotIn("activation_slots", tilt.settings)
+        self.assertFalse(tilt.settings["invert_x"])
+
+    def test_reselecting_right_stick_does_not_stage_a_change_to_roll(self):
+        self.package.mapping.set_motion(target="right stick")
+        self.package.mapping = replace_record(self.package.mapping, roll_record())
+        self.load()
+        generation = self.profile.generation
+        self.editor.target = mapping.MOTION_RIGHT_STICK
+        self.assertEqual(self.profile.generation, generation)
+        self.assertFalse(self.profile.dirty)
+        self.editor.target = mapping.MOTION_OFF
+        self.assertTrue(self.profile.dirty)
+        self.editor.target = mapping.MOTION_RIGHT_STICK
+        self.assertEqual(self.editor.axes, "imu_z / imu_y")
+        self.assertFalse(self.profile.dirty)
 
     def test_hidden_slots_mixed_modes_and_unrelated_bytes_survive(self):
         self.package.mapping.set_motion(target="right stick", keys=("m1", "m2"))

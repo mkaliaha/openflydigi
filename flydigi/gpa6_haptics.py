@@ -284,13 +284,13 @@ def _read(protocol, mapping_version):
         raise gpa6.ProtocolError("haptic settings changed during read")
     info = protocol.info()
     return HapticConfig(blobs[5], blobs[6], haptic_grip=info["haptic_grip"],
-                        trigger_haptic=info["trigger_haptic"], cfg_id=fingerprints[5][0])
+                        trigger_haptic=info["trigger_haptic"], cfg_id=fingerprints[5][0]), info
 
 
 def read(ctrl, *, expected_uid=None):
     with ctrl.claim(timeout=0):
-        protocol, uid = gpa6_config._editor(ctrl, expected_uid)
-        config = _read(protocol, protocol.versions()[1])
+        protocol, uid, _ = gpa6_config._editor(ctrl, expected_uid)
+        config, _ = _read(protocol, protocol.versions()[1])
         if protocol.uid() != uid or protocol.slot() != config.cfg_id:
             raise gpa6.ProtocolError("device/profile changed during haptic read")
         return config
@@ -305,9 +305,9 @@ def edit(ctrl, transform, *, save=False, expected_uid=None):
     other configuration editors. Applied edits may persist without --save.
     """
     with ctrl.claim(timeout=0):
-        protocol, uid = gpa6_config._editor(ctrl, expected_uid)
+        protocol, uid, verify_mapping_crc = gpa6_config._editor(ctrl, expected_uid)
         version = protocol.versions()[1]
-        config = _read(protocol, version)
+        config, info = _read(protocol, version)
         expected = {5: bytes(config.mapping.blob), 6: bytes(config.motors.blob)}
         transform(config)
         # A scene may alternate motor and mapping writes. Preserve that order
@@ -319,7 +319,7 @@ def edit(ctrl, transform, *, save=False, expected_uid=None):
                 old, new = mapping, gpa6_profile.mapping_for_write(new, version)
                 mapping = new
             steps.append((ram, old, new, side))
-        if save:
+        if save and not gpa6_config.can_retain_mapping(info, version, mapping):
             final = gpa6_profile.mapping_for_write(mapping, version)
             if final != mapping:
                 steps.append((5, mapping, final, None))
@@ -329,12 +329,15 @@ def edit(ctrl, transform, *, save=False, expected_uid=None):
         def check_identity():
             if protocol.uid() != uid:
                 raise identity.WrongDevice("UUID changed during haptic edit")
-            if protocol.slot() != config.cfg_id:
+            state = protocol.config_state()
+            if state[0] != config.cfg_id:
                 raise gpa6.ProtocolError("profile changed during haptic edit")
+            return state
 
         if steps or save:
             gpa6_config.write_profile_steps(protocol, config.cfg_id, expected, steps,
-                check_identity=check_identity, read_ram=protocol.read_ram, save=save)
+                check_identity=check_identity, read_ram=protocol.read_ram, save=save,
+                verify_mapping_crc=verify_mapping_crc)
         return config
 
 

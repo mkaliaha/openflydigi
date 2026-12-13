@@ -26,6 +26,7 @@ import Apex5
 ColumnLayout {
     id: root
     spacing: Kirigami.Units.smallSpacing
+    signal aboutToReload()
 
     DiscardProfileDialog { id: discard }
 
@@ -197,6 +198,7 @@ ColumnLayout {
     Controls.ItemDelegate {
         objectName: "reloadButton"
         Layout.fillWidth: true
+        focusPolicy: Qt.TabFocus
         enabled: root.showingDock || (App.devices.currentVader5Gpa6
             ? App.vader5.canReload
             : !discard.busy)
@@ -204,6 +206,9 @@ ColumnLayout {
         text: root.showingDock ? "Reload from dock"
             : App.vader5.available && App.vader5.verifyRequired ? "Check again" : "Reload from pad"
         onClicked: {
+            // Resolve the focused editor before checking dirty state or
+            // capturing the revision that the discard prompt will confirm.
+            root.aboutToReload()
             // The bus as well as the device: pressing Reload with a pad that
             // has just been plugged in should find it, and the hotplug poll is
             // ten seconds wide.

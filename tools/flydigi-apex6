@@ -106,7 +106,8 @@ def motion_mapping_options(parser, *, tilt):
         parser.add_argument("--invert-y", choices=("on", "off"))
         keys = parser.add_mutually_exclusive_group()
         keys.add_argument("--activation", nargs=2, action="append", metavar=("MODE", "BUTTON"),
-                          help="replace activation buttons, e.g. --activation hold lt (up to two)")
+                          help="replace activation buttons, e.g. --activation hold lt (up to two). "
+                               "C and Z are stored IDs with no physical Apex buttons")
         keys.add_argument("--clear-activation", action="store_true", help="store an empty activation list")
         keys.add_argument("--default-activation", action="store_true", help="use firmware activation defaults")
     else:
@@ -154,7 +155,8 @@ def main():
     output.add_argument("state", nargs="?", choices=("default", "keep", "suppress"))
     output.add_argument("--layer", type=int, choices=range(4), default=0)
     output.add_argument("--save", action="store_true")
-    gyro = sub.add_parser("gyro", help="read or edit profile-wide gyro configuration")
+    source_note = "C and Z are stored IDs with no physical Apex buttons."
+    gyro = sub.add_parser("gyro", help="read or edit profile-wide gyro configuration", epilog=source_note)
     gyro.add_argument("target", nargs="?", choices=("off", "left", "right", "mouse"),
                       help="target changes select the web's default curve for that target")
     gyro.add_argument("--enable", choices=("hold", "click", "toggle"), help="click/toggle toggles activation")
@@ -184,7 +186,8 @@ def main():
     macro.add_argument("--mode", choices=gpa6_macros.MODES)
     macro.add_argument("--interval", type=int, help="repeat interval in milliseconds, 0..10000")
     macro.add_argument("--name", help="v1.9 macro name; an empty string clears it")
-    macro.add_argument("--bind", choices=tuple(gpa6_profile.BUTTONS), help="replace this button's activators with the macro binding")
+    macro.add_argument("--bind", choices=tuple(gpa6_profile.BUTTONS),
+                       help="replace this button's activators with the macro binding. " + source_note)
     macro.add_argument("--save", action="store_true", help="also explicitly save; edits may already persist")
     vibration = sub.add_parser("vibration", help="read/edit native grip vibration or trigger-bound feedback")
     vibration.add_argument("target", choices=("grips", "left", "right"), nargs="?")
@@ -206,12 +209,12 @@ def main():
     slot = sub.add_parser("slot", help="select a profile; unsaved RAM edits are retained")
     slot.add_argument("number", type=int, choices=range(1, 5))
     sub.add_parser("save", help="save the active profile's current settings")
-    remap = sub.add_parser("map", help="replace one button's activators with a simple button mapping")
+    remap = sub.add_parser("map", help="replace one button's activators with a simple button mapping", epilog=source_note)
     remap.add_argument("source", choices=tuple(gpa6_profile.BUTTONS))
     remap.add_argument("target", choices=(*gpa6_profile.BUTTONS, "default"))
     remap.add_argument("--layer", type=int, choices=range(4), default=0)
     remap.add_argument("--save", action="store_true", help="also send explicit profile save; applied edits may already persist")
-    bind = sub.add_parser("bind", help="read or replace one button's full activator list")
+    bind = sub.add_parser("bind", help="read or replace one button's full activator list", epilog=source_note)
     bind.add_argument("source", choices=tuple(gpa6_profile.BUTTONS))
     bind.add_argument("--layer", type=int, choices=range(4), default=0)
     actions = bind.add_mutually_exclusive_group()
@@ -259,9 +262,9 @@ def main():
             response.add_argument("--end", type=int, help="end of linear travel window, 0..255")
     light = sub.add_parser("light", help="read or edit the active profile's lighting")
     light.add_argument("--mode", choices=("off", "solid", "breathing", "gradient", "streaming", "default"))
-    light.add_argument("--color", nargs="+", help="RRGGBB color(s), up to eight")
-    light.add_argument("--brightness", type=int)
-    light.add_argument("--speed", type=int)
+    light.add_argument("--color", nargs="+", help="one RRGGBB color for solid, up to eight for breathing or gradient")
+    light.add_argument("--brightness", type=int, help="brightness for any mode except off")
+    light.add_argument("--speed", type=int, help="speed for any mode except off or solid")
     light.add_argument("--vibration", choices=("on", "off"))
     light.add_argument("--save", action="store_true")
     snapshot = sub.add_parser("snapshot", help="export active RAM to a new JSON file (no restore support)")
@@ -326,12 +329,12 @@ def main():
     changes = motion_mapping_changes(args) if motion_module else {}
     if motion_module and args.state == "off" and changes:
         parser.error("off cannot be combined with mapping settings")
-    feature_write = feature_command and (args.state is not None or changes or args.save)
+    feature_write = feature_command and (args.state is not None or changes)
     gyro_write = args.command == "gyro" and (any(getattr(args, key) is not None for key in (
         "target", "enable", "key", "key2", "invert_x", "invert_y", "mouse_window_radius",
-        "curve_start", "curve_end", "point")) or args.clear_points or args.save)
+        "curve_start", "curve_end", "point")) or args.clear_points)
     macro_write = args.command == "macro" and (any(getattr(args, key) is not None
-        for key in ("step", "steps_file", "copy_from", "mode", "interval", "name", "bind")) or args.empty or args.clear or args.save)
+        for key in ("step", "steps_file", "copy_from", "mode", "interval", "name", "bind")) or args.empty or args.clear)
     if args.command == "macro" and args.clear and any(getattr(args, key) is not None for key in ("mode", "interval", "name", "bind")):
         parser.error("--clear cannot be combined with macro edits or --bind")
     vibration_write = args.command == "vibration" and (args.enabled is not None or args.level is not None or args.save)
@@ -342,7 +345,7 @@ def main():
     zone_write = False
     if zone_command:
         zone_mode = getattr(args, "mode", None)
-        zone_write = args.zone is not None or args.clear or args.save or zone_mode is not None
+        zone_write = args.zone is not None or args.clear or zone_mode is not None
         if args.clear and zone_mode is not None:
             parser.error("--clear and --mode cannot be combined")
         zone_values = None
@@ -365,7 +368,7 @@ def main():
                     zone_values.append(zone)
             except ValueError as exc:
                 parser.error(str(exc))
-    bind_write = args.command == "bind" and (args.action is not None or args.clear or args.save)
+    bind_write = args.command == "bind" and (args.action is not None or args.clear)
     if args.command == "bind":
         try:
             if args.action and len(args.action) > 5:
@@ -412,11 +415,12 @@ def main():
             parser.error("forza-play requires a port in 1..65535 and does not support --reconnect")
     if fusion_command and args.reconnect:
         parser.error("Fusion sessions do not support --reconnect")
+    save = getattr(args, "save", False)
     if (fusion_command or args.command in ("tone", "play", "set-setting", "map", "timing", "slot", "save",
                                           "layer-add", "vibration-test", "restore")
             or library_restore or feature_write
             or light_write or response_write or bind_write or zone_write or vibration_write or scene_write or macro_write or gyro_write
-            or ((args.command == "light" or response_command) and args.save)) and not args.experimental:
+            or save) and not args.experimental:
         parser.error("configuration writes and grip output require --experimental")
     if args.command == "vibration-test" and (not math.isfinite(args.duration) or not 0 < args.duration <= 3600):
         parser.error("vibration-test duration must be in (0,3600]")
@@ -529,6 +533,33 @@ def main():
                                          trigger_profile=(args.triggers or "auto") if triggers else None,
                                          grips=grips, diagnostics=log)
                 return subprocess.run(command, pass_fds=(fd,)).returncode
+
+        def save_current():
+            # A save-only query must check its selector against the live layout
+            # before any conversion, then follow the same policy as plain save.
+            current = gpa6_backup.read_config(ctrl, expected_uid=uid)
+            if feature_command and not gpa6_config.supports_mapping_features(current.source["format_versions"][1]):
+                raise gpa6.ProtocolError("these mappings require Apex 6 mapping protocol 110")
+            if hasattr(args, "layer") and args.layer not in current.mapping.layer_ids():
+                raise ValueError("selected mapping layer does not exist")
+            return gpa6_backup.write_config(ctrl, current, expected_uid=uid, expected_slot=current.cfg_id,
+                                            expected_config=current, save=True)
+
+        def mapping_config(editing, transform, **options):
+            if editing:
+                data = gpa6_config.edit_ram(ctrl, 5, transform, save=save, expected_uid=uid, **options)
+            elif save:
+                return save_current().mapping
+            else:
+                if feature_command:
+                    version = protocol.versions()[1]
+                    if not gpa6_config.supports_mapping_features(version):
+                        raise gpa6.ProtocolError("these mappings require Apex 6 mapping protocol 110")
+                data = protocol.read_ram(5)
+                if feature_command:
+                    gpa6_config.mapping_header(data, protocol_version=version)
+            return gpa6_profile.MappingConfig(data)
+
         if feature_command:
             feature = args.command.replace("-", "_")
             def edit_feature(data):
@@ -539,16 +570,7 @@ def main():
                     value = {"keep": False, "suppress": True, "default": None}[args.state]
                     config.set_zone_suspend(args.control, args.side, value, layer=args.layer)
                 return config.blob
-            if feature_write:
-                data = gpa6_config.edit_ram(ctrl, 5, edit_feature, save=args.save, expected_uid=uid, require_v110=True)
-                config = gpa6_profile.MappingConfig(data)
-            else:
-                version = protocol.versions()[1]
-                if not gpa6_config.supports_mapping_features(version):
-                    raise gpa6.ProtocolError("these mappings require Apex 6 mapping protocol 110")
-                data = protocol.read_ram(5)
-                gpa6_config.mapping_header(data, protocol_version=version)
-                config = gpa6_profile.MappingConfig(data)
+            config = mapping_config(feature_write, edit_feature, require_v110=True)
             features = config.mapping_features()
             if motion_module:
                 result = features.get(feature)
@@ -577,7 +599,7 @@ def main():
                 recovery.append(entry_id)
                 print(f"Recovery profile: {profile_library.directory / (entry_id + '.json')}", file=sys.stderr, flush=True)
             result = gpa6_backup.write_config(ctrl, profile_to_restore, save=args.save,
-                expected_uid=uid, expected_slot=args.slot, before_write=backup_before)
+                expected_uid=uid, expected_slot=args.slot, before_write=backup_before, restore=True)
             print(json.dumps({"restored_slot": result.cfg_id, "name": result.name,
                               "recovery_ids": recovery, "saved": args.save}, indent=2, ensure_ascii=False))
             return 0
@@ -597,10 +619,8 @@ def main():
                 config.set_motion_curve(start=args.curve_start, end=args.curve_end,
                                         points=[] if args.clear_points else args.point)
                 return config.blob
-            data = (gpa6_config.edit_ram(ctrl, 5, edit_gyro, save=args.save, expected_uid=uid)
-                    if gyro_write else protocol.read_ram(5))
-            config = gpa6_profile.MappingConfig(data)
-            if gyro_write:
+            config = mapping_config(gyro_write, edit_gyro)
+            if gyro_write or save:
                 print("Profile save acknowledged." if args.save else "Applied and verified; this firmware can retain edits without explicit save.", file=sys.stderr)
             print(json.dumps({**config.motion(), "curve": config.motion_curve()}, indent=2))
             return 0
@@ -609,7 +629,7 @@ def main():
 
             def warn_macro(config, macro):
                 if limits and macro is not None:
-                    warnings = gpa6_profile.macro_playback_warnings(macro["steps"])
+                    warnings = gpa6_profile.macro_playback_warnings(macro["steps"], mode=macro["type"])
                     warnings.extend(gpa6_profile.macro_binding_warnings(config, macro, layer=args.layer))
                     for warning in warnings:
                         print(f"Layer {args.layer} macro {macro['macro_id']}. {warning}", file=sys.stderr)
@@ -619,30 +639,18 @@ def main():
                 if args.clear:
                     config.clear_macro(args.id, layer=args.layer)
                 else:
-                    steps, mode, interval, name = macro_steps, args.mode, args.interval, args.name
-                    if args.copy_from is not None:
-                        original = config.macro(args.copy_from, layer=args.layer)
-                        if original is None:
-                            raise ValueError("source macro does not exist")
-                        if config.macro(args.id, layer=args.layer) is not None:
-                            raise ValueError("copy destination macro already exists")
-                        steps = original["steps"]
-                        mode = mode if mode is not None else original["type"]
-                        interval = interval if interval is not None else original["interval"]
-                        name = name if name is not None else original["name"]
-                    if steps is not None or any(value is not None for value in (mode, interval, name)):
-                        config.set_macro(args.id, steps, mode, interval, name, layer=args.layer, press_limits=limits)
+                    if any(v is not None for v in (macro_steps, args.mode, args.interval, args.name, args.copy_from)):
+                        config.set_macro(args.id, macro_steps, args.mode, args.interval, args.name, layer=args.layer,
+                                         press_limits=limits, copy_of=args.copy_from)
                     if args.bind is not None:
                         config.set_activators(args.bind, [{"type": "simple", "target": {"type": "macro", "macro_id": args.id}}], layer=args.layer)
                     warn_macro(config, config.macro(args.id, layer=args.layer))
                 return config.blob
-            data = (gpa6_config.edit_ram(ctrl, 5, edit_macro, save=args.save, expected_uid=uid)
-                    if macro_write else protocol.read_ram(5))
-            config = gpa6_profile.MappingConfig(data)
+            config = mapping_config(macro_write, edit_macro)
             result = config.macros(layer=args.layer) if args.command == "macros" else config.macro(args.id, layer=args.layer)
-            if macro_write:
-                print("Profile save acknowledged." if args.save else "Applied and verified; this firmware can retain edits without explicit save.", file=sys.stderr)
-            else:
+            if macro_write or save:
+                print("Profile save acknowledged." if save else "Applied and verified; this firmware can retain edits without explicit save.", file=sys.stderr)
+            if not macro_write:
                 for macro in result if args.command == "macros" else [result]:
                     warn_macro(config, macro)
             print(json.dumps(result, indent=2, ensure_ascii=False))
@@ -693,10 +701,8 @@ def main():
             print(f"Selected profile {args.number}")
             return 0
         if args.command == "save":
-            config = gpa6_backup.read_config(ctrl, expected_uid=uid)
-            gpa6_backup.write_config(ctrl, config, expected_uid=uid, expected_slot=config.cfg_id,
-                                     expected_config=config, save=True)
-            print(f"Saved profile {config.cfg_id + 1}")
+            config = save_current()
+            print(f"Profile {config.cfg_id + 1} save acknowledged")
             return 0
         if zone_command:
             limits = gpa6_profile.has_press_limits(protocol.info())
@@ -715,12 +721,10 @@ def main():
                     if warnings:
                         raise ValueError(warnings[0])
                 return config.blob
-            data = (gpa6_config.edit_ram(ctrl, 5, edit_zones, save=args.save, expected_uid=uid, prepare_analog=True)
-                    if zone_write else protocol.read_ram(5))
-            config = gpa6_profile.MappingConfig(data)
+            config = mapping_config(zone_write, edit_zones, prepare_analog=True)
             result = (config.trigger_zones(args.side, layer=args.layer) if args.command == "trigger-zones"
                       else config.stick_zones(args.side, layer=args.layer))
-            if zone_write:
+            if zone_write or save:
                 print("Profile save acknowledged." if args.save else "Applied and verified; this firmware can retain edits without explicit save.", file=sys.stderr)
             if limits:
                 for warning in gpa6_profile.zone_playback_warnings(config):
@@ -753,9 +757,7 @@ def main():
                             print(warning, file=sys.stderr)
                 return config.blob
             writing = bind_write or args.command == "layer-add"
-            data = (gpa6_config.edit_ram(ctrl, 5, edit_bindings, save=args.save, expected_uid=uid)
-                    if writing else protocol.read_ram(5))
-            config = gpa6_profile.MappingConfig(data)
+            config = mapping_config(writing, edit_bindings)
             result = ({"source": args.source, "layer": args.layer,
                        "activators": config.activators(args.source, layer=args.layer)}
                       if args.command == "bind" else {"layers": config.layer_ids()})
@@ -763,7 +765,7 @@ def main():
                 warnings = binding_warnings(config, result["activators"])
                 if warnings:
                     result["playback_warnings"] = warnings
-            if writing:
+            if writing or save:
                 print("Profile save acknowledged." if args.save else "Applied and verified; this firmware can retain edits without explicit save.", file=sys.stderr)
             print(json.dumps(result, indent=2))
             return 0
@@ -786,9 +788,7 @@ def main():
                     if warnings:
                         raise ValueError(warnings[0])
                 return config.blob
-            data = (gpa6_config.edit_ram(ctrl, 5, edit_response, save=args.save, expected_uid=uid, prepare_analog=True)
-                    if response_write or args.save else protocol.read_ram(5))
-            config = gpa6_profile.MappingConfig(data)
+            config = mapping_config(response_write, edit_response, prepare_analog=True)
             result = config.stick(args.side) if args.command == "stick" else config.trigger_curve(args.side)
             if limits:
                 for warning in gpa6_profile.zone_playback_warnings(config):
@@ -820,14 +820,20 @@ def main():
                 brightness = args.brightness if args.brightness is not None else values.get("brightness", 50)
                 speed = args.speed if args.speed is not None else values.get("speed", 50)
                 colors = values.get("colors", [values.get("color", {"r": 255, "g": 255, "b": 255})])
+                if args.brightness is not None and mode == 0:
+                    raise ValueError("--brightness requires a lighting mode other than off")
+                if args.speed is not None and mode in (0, 1):
+                    raise ValueError("--speed requires breathing, gradient, streaming or default lighting")
                 if args.color:
+                    if mode not in (1, 2, 3):
+                        raise ValueError("--color requires solid, breathing or gradient lighting")
+                    if mode == 1 and len(args.color) != 1:
+                        raise ValueError("solid lighting requires one color")
                     colors = []
                     for color in args.color:
                         if len(color) != 6 or any(c not in "0123456789abcdefABCDEF" for c in color):
                             raise ValueError("colors must be six hexadecimal digits")
                         colors.append(dict(zip(("r", "g", "b"), bytes.fromhex(color))))
-                if mode == 1 and len(colors) != 1:
-                    raise ValueError("solid lighting requires one color")
                 config = (None if mode == 0 else {"color": colors[0], "brightness": brightness} if mode == 1
                           else {"colors": colors, "brightness": brightness, "speed": speed} if mode in (2, 3)
                           else {"brightness": brightness, "speed": speed})

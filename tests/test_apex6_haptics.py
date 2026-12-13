@@ -177,9 +177,9 @@ class HapticTests(unittest.TestCase):
 
     def test_external_mapping_change_between_check_and_transfer_is_refused(self):
         pad=captured_pad();original=gpa6.Protocol.write_ram
-        def racing(protocol,ram,data,*,expected):
+        def racing(protocol,ram,data,**kwargs):
             pad.configs[0][5] += b'changed'
-            return original(protocol,ram,data,expected=expected)
+            return original(protocol,ram,data,**kwargs)
         with patch.object(gpa6.Protocol,'write_ram',racing), self.assertRaises(gpa6.ProtocolError):
             haptics.edit(pad,lambda c:c.set_vibration('grips',level=1))
         self.assertTrue(pad.ram(5).endswith(b'changed'))

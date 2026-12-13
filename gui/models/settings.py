@@ -292,7 +292,7 @@ class SettingsModel(QObject):
 
     # -- the two stick numbers ---------------------------------------------
 
-    @Property(list, notify=changed)
+    @Property("QStringList", notify=changed)
     def precisionNames(self):
         return [f"{n}-bit" for n in range(8, 13)] if self.apex6 else PRECISION_NAMES
 

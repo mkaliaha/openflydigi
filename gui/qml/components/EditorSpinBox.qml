@@ -4,35 +4,108 @@
 import QtQuick
 import QtQuick.Controls as Controls
 import QtQuick.Templates as Templates
+import org.kde.kirigami as Kirigami
 import Apex5
 
 // The KDE style submits every acceptable prefix from its content item.
-// Leave Return, focus loss and arrow steps to SpinBox itself. An unsubmitted
+// Leave Return and focus loss to SpinBox itself. An unsubmitted
 // number belongs only to the editor and controller where typing started.
 Controls.SpinBox {
     id: root
-    property int revision: App.draftRevision
+    // Apex lets the user keep typing while Apply is in flight. Its ACK
+    // changes draftRevision even when the editor and its value stay put.
+    readonly property int revision: App.vader5.available ? App.vader5.revision : 0
+    property int multiple: 1
+    property bool immediate: false
+    readonly property bool pending: input.activeFocus && input.text !== textFromValue(value, locale)
+    readonly property real typed: parse(input.text, locale)
+    readonly property bool invalid: pending && (!Number.isInteger(typed) || typed < from || typed > to
+                                                || typed % multiple !== 0)
     editable: true
     wheelEnabled: false
 
-    onRevisionChanged: input.cancelEdit()
-    onEnabledChanged: if (!enabled) input.cancelEdit()
+    onRevisionChanged: cancelEdit()
+    onEnabledChanged: if (!enabled) cancelEdit()
+    Connections {
+        target: App.profile
+        enabled: root.pending && !App.vader5.available
+        function onLoadedChanged() { root.cancelEdit() }
+    }
 
     // Validate the whole string. Filtering digits as they arrive can turn
     // an out-of-range 1000 into a perfectly valid 100.
+    function parse(text: string, locale: var): real {
+        try {
+            return Number.fromLocaleString(locale, text)
+        } catch (error) {
+            return NaN
+        }
+    }
+
+    Controls.ToolTip.visible: invalid
+    Controls.ToolTip.text: "Enter a whole number from " + from + " to " + to
+        + (multiple > 1 ? " in multiples of " + multiple : "") + "."
+
     valueFromText: (text, locale) => {
         if (!root.enabled)
             return root.value
-        let n
-        try {
-            n = Number.fromLocaleString(locale, text)
-        } catch (error) {
-            n = NaN
-        }
+        const n = root.parse(text, locale)
         if (Number.isInteger(n) && n >= root.from && n <= root.to)
             return n
-        root.Controls.ToolTip.show("Enter a whole number from " + root.from + " to " + root.to + ".", 3000)
         return root.value
+    }
+
+    function commitEdit(): bool {
+        if (!pending)
+            return true
+        // Focus loss submits the full text. The model may reject even
+        // in-range values, e.g. a zone active at the trigger's rest point.
+        const wanted = typed
+        focus = false
+        return value === wanted
+    }
+
+    function cancelEdit() {
+        input.text = textFromValue(value, locale)
+    }
+
+    function finishBeforeDiscard() {
+        // Opening the discard prompt takes focus. Never let that send a
+        // controller-wide setting, or change the draft after asking.
+        if (immediate)
+            cancelEdit()
+        else
+            commitEdit()
+    }
+
+    // SpinBox normally steps its last committed value. While typing, step
+    // the visible number once instead, including for immediate pad writes.
+    function stepTyped(direction: int) {
+        if (invalid)
+            return
+        const next = Math.max(from, Math.min(to, typed + direction * multiple))
+        if (next !== value) {
+            value = next
+            valueModified()
+        } else {
+            cancelEdit()
+        }
+    }
+
+    MouseArea {
+        enabled: root.pending
+        anchors.fill: parent
+        z: 1
+        onPressed: mouse => {
+            const up = root.up.indicator
+            const down = root.down.indicator
+            if (up.contains(mapToItem(up, mouse.x, mouse.y)))
+                root.stepTyped(1)
+            else if (down.contains(mapToItem(down, mouse.x, mouse.y)))
+                root.stepTyped(-1)
+            else
+                mouse.accepted = false
+        }
     }
 
     contentItem: Templates.TextField {
@@ -40,9 +113,11 @@ Controls.SpinBox {
         z: 2
         Binding on text { value: root.displayText; restoreMode: Binding.RestoreNone }
         font: root.font
-        color: root.palette.text
-        selectionColor: root.palette.highlight
-        selectedTextColor: root.palette.highlightedText
+        // The desktop style paints a Kirigami View background even when
+        // the platform plugin supplies a different application palette.
+        color: Kirigami.Theme.textColor
+        selectionColor: Kirigami.Theme.highlightColor
+        selectedTextColor: Kirigami.Theme.highlightedTextColor
         verticalAlignment: TextInput.AlignVCenter
         selectByMouse: true
         clip: true
@@ -56,9 +131,12 @@ Controls.SpinBox {
         Accessible.name: root.Accessible.name
         Accessible.description: root.Accessible.description
 
-        function cancelEdit() {
-            text = root.textFromValue(root.value, root.locale)
+        Keys.onEscapePressed: root.cancelEdit()
+        Keys.onPressed: event => {
+            if (root.pending && (event.key === Qt.Key_Up || event.key === Qt.Key_Down)) {
+                event.accepted = true
+                root.stepTyped(event.key === Qt.Key_Up ? 1 : -1)
+            }
         }
-        Keys.onEscapePressed: cancelEdit()
     }
 }

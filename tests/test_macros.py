@@ -84,10 +84,10 @@ class FakeClock:
         return value
 
 
-def record(frames, step=0.1):
+def record(frames, step=0.1, *, step_limit=None):
     reader = FakeReader(frames)
     clock = FakeClock(step)
-    recorder = macros.Recorder(reader, clock=clock)
+    recorder = macros.Recorder(reader, clock=clock, step_limit=step_limit)
     try:
         for _ in range(len(frames)):
             recorder.poll(timeout=0.05)
@@ -143,6 +143,15 @@ def test_a_key_still_held_is_released_at_the_end():
           str(events))
 
 
+def test_native_limit_preserves_presses_and_only_adds_releases_that_fit():
+    frames = [{evdev.BTN_X: 1}, {evdev.BTN_X: 0}] * 14 + [
+        {evdev.BTN_SOUTH: 1, evdev.BTN_EAST: 1, evdev.BTN_TL: 1}]
+    unlimited = record(frames)
+    check("legacy finish still releases all held buttons", len(unlimited) == 34)
+    steps = record(frames, step_limit=32)
+    check("bounded finish preserves the first 32 steps", steps == unlimited[:32])
+
+
 def test_a_recording_goes_straight_into_a_profile():
     steps = record([{evdev.BTN_SOUTH: 1}, {evdev.BTN_SOUTH: 0},
                     {evdev.BTN_EAST: 1}, {evdev.BTN_EAST: 0}], step=0.05)
@@ -174,6 +183,7 @@ def main():
                  test_the_dpad_records_as_four_keys,
                  test_a_trigger_is_a_button_at_half_travel,
                  test_a_key_still_held_is_released_at_the_end,
+                 test_native_limit_preserves_presses_and_only_adds_releases_that_fit,
                  test_a_recording_goes_straight_into_a_profile,
                  test_describe_and_duration):
         test()

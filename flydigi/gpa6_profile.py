@@ -220,7 +220,7 @@ def mapping_for_write(blob, protocol_version):
 
 
 def trigger_migration_conflicts(config):
-    """Identify old travel zones that would change meaning on XMUL 1.10."""
+    """Identify old trigger zones the vendor's 1.10 migration refuses."""
     conflicts = set()
     if mapping_header(config.blob)["version"] == "1.10":
         return conflicts
@@ -266,8 +266,7 @@ def upgrade_to_110(blob):
     """
     if mapping_header(blob)["version"] == "1.10":
         raise gpa6.ProtocolError("expected an older XMUL mapping for conversion")
-    # Flydigi refuses migration when trigger-zone thresholds would be
-    # reinterpreted through a non-identity response curve.
+    # Flydigi requires an identity response curve on a trigger with zones.
     conflicts = trigger_migration_conflicts(MappingConfig(blob))
     if conflicts:
         side, layer = min(conflicts)
@@ -350,9 +349,9 @@ def _button_issues(activators, layer, previous=()):
                        "Double press or Toggle.")
         if target["type"] in ("layer_hold", "layer_toggle") and (layer or not target["layer_id"]):
             warning = "Shift actions only work from Base to another layer."
-        elif target["type"] in ("layer_hold", "layer_toggle") and when in ("pulse_release", "timing_single"):
-            warning = ("Shift can stay active after release. Use While held with Hold Shift for a temporary "
-                       "change or While held with Toggle Shift to alternate layers.")
+        elif target["type"] == "layer_toggle" and when == "pulse_release":
+            warning = ("Toggle Shift re-enters Shift after release on every press. "
+                       "Use While held with Toggle Shift to alternate layers.")
         if warning:
             yield f"Action {index}. {warning}"
 
@@ -368,7 +367,11 @@ def _pulse_warning(macro):
         return ""
     if steps[0]["delay"] >= PULSE_MS:
         effect = "ends before the first step can play"
-    elif macro["type"] == "press_hold" or sum(step["delay"] for step in steps) > PULSE_MS:
+    # Hold can include explicit releases. A complete tap inside the pulse
+    # plays at its full length, unless another output is still held.
+    elif (sum(step["delay"] for step in steps) > PULSE_MS
+          or (macro["type"] == "press_hold" and
+              sum(1 if step["event"] == mapping.MACRO_PRESS else -1 for step in steps) > 0)):
         effect = "cuts the output short"
     else:
         return ""
@@ -394,7 +397,7 @@ def macro_binding_warnings(config, macro, *, layer):
             if definitions is None:
                 definitions = {m["macro_id"]: m for m in config.macros(layer=layer)}
                 definitions[macro["macro_id"]] = macro
-            for issue in _chord_warnings(actions, definitions):
+            for issue in _chord_warnings(actions, definitions, layer):
                 bindings.append(f"{names[source]}. {issue}")
     return bindings
 
@@ -452,14 +455,67 @@ def _output_intervals(action, definitions):
         yield pressed, stop, key
 
 
-def _chord_warnings(activators, definitions):
+def _release_macro_warning(actions, definitions):
+    """A button can start five macros, but only four can play at once."""
+    # Each source has at most five actions. For an overlap all five must
+    # refer to distinct, nonempty definitions. Check the first sequence
+    # only, without assuming a particular physical hold duration.
+    starts = {a["target"]["macro_id"]: a["type"] for a in actions if a["target"]["type"] == "macro"}
+    if len(starts) != 5 or not {"pulse_release", "timing_single"}.intersection(starts.values()):
+        return ""
+    deadlines = []
+    for macro_id, when in starts.items():
+        macro = definitions.get(macro_id)
+        if not macro or not macro["steps"]:
+            return ""
+        if when in ("pulse_release", "timing_single"):
+            continue
+        if when not in ("simple", "pulse_press"):
+            return ""
+        if macro["type"] in ("press_once", "press_loop_wait"):
+            # The final step still occupies a playback slot at this tick.
+            deadlines.append(sum(step["delay"] for step in macro["steps"]))
+        elif when == "pulse_press" and macro["type"] in ("press_loop_immediate", "press_hold"):
+            deadlines.append(PULSE_MS - 1)
+        else:
+            return ""  # Hold and immediate loops stop before the release action.
+    last_tick = min(deadlines, default=0)
+    if last_tick <= 0:
+        return ""
+    return (f"Releasing after {last_tick} ms or less can skip a release action. "
+            "Only 4 macros can play at the same time.")
+
+
+def _shift_chord_warning(actions):
+    """Entering Shift immediately interrupts other Base actions on that button."""
+    shifts, outputs = set(), []
+    for action in actions:
+        target = action["target"]
+        if target["type"] in ("layer_hold", "layer_toggle"):
+            if target["layer_id"] and action["type"] in ("simple", "pulse_press", "toggle"):
+                shifts.add(target["type"])
+        elif target.get("id") != "none":
+            outputs.append(action["type"])
+    if not shifts or not outputs:
+        return ""
+    if "layer_toggle" in shifts and "toggle" in outputs:
+        return ("Toggle Shift can leave another Toggle on this button active after two presses. "
+                "Use separate buttons.")
+    return ("Switching to Shift immediately can skip or cut short other actions on this button. "
+            "For tap and hold, pair Single press with Long press → Hold Shift.")
+
+
+def _chord_warnings(activators, definitions, layer):
     """Check one source at output starts. Releases at the same tick take effect first."""
-    actions = [a for a in activators or () if not isinstance(a["target"], str)]
-    if len(actions) < 2:
+    if not activators or len(activators) < 2:
         return []
+    actions = [dict(a, target=dict(type="btn_gamepad", id=a["target"])) if isinstance(a["target"], str) else a
+               for a in activators]
     # Double and Long are alternatives. A latched output can overlap
     # both the initial press and the separate release phase.
     warnings = []
+    if not layer and (warning := _shift_chord_warning(actions)):
+        warnings.append(warning)
     for phase in (("simple", "pulse_press", "timing_double", "toggle"),
                   ("simple", "pulse_press", "timing_long", "toggle"),
                   ("pulse_release", "timing_single", "toggle")):
@@ -472,6 +528,8 @@ def _chord_warnings(activators, definitions):
                                               ("macro", "macro_id", 4, "macros")):
                 if len({t[field] for t in active if t["type"] == kind}) > limit:
                     warnings.append(f"Only {limit} {label} can play at the same time.")
+    if warning := _release_macro_warning(actions, definitions):
+        warnings.append(warning)
     return list(dict.fromkeys(warnings))
 
 
@@ -484,23 +542,34 @@ def button_playback_warnings(activators, *, layer=0, macros=()):
         if isinstance(target, str):
             continue
         when = action["type"]
-        if (when in ("toggle", "pulse_press") and target["type"] == "layer_hold"
-                and not layer and target["layer_id"]):
-            warnings.append("Hold Shift follows the physical hold. Use While held with Toggle Shift to alternate layers.")
-        if when == "toggle" and target["type"] == "layer_toggle" and not layer and target["layer_id"]:
-            warnings.append("Toggle with Toggle Shift can skip a press. Use While held with Toggle Shift "
-                            "to alternate layers on every press.")
+        if target["type"] == "layer_hold" and not layer and target["layer_id"]:
+            if when in ("toggle", "pulse_press"):
+                warnings.append("Hold Shift follows the physical hold. Use While held with Toggle Shift to alternate layers.")
+            elif when in ("pulse_release", "timing_single"):
+                warnings.append("Hold Shift alternates layers after release. Use While held for a temporary change.")
+        if target["type"] == "layer_toggle" and not layer and target["layer_id"]:
+            if when == "toggle":
+                warnings.append("Toggle with Toggle Shift can skip a press. Use While held with Toggle Shift "
+                                "to alternate layers on every press.")
+            elif when == "timing_single":
+                warnings.append("Single press can re-enter Shift after release on every tap. "
+                                "Use While held with Toggle Shift to alternate layers on every press.")
+            elif when in ("timing_long", "timing_double"):
+                gesture = "Long press" if when == "timing_long" else "Double press"
+                warnings.append(f"Repeating {gesture} can re-enter the same Shift layer. Tap once briefly to "
+                                "return to Base or use While held with Toggle Shift to alternate layers.")
         if when in _PULSES and target["type"] == "macro":
             macro = definitions.get(target["macro_id"])
             if macro and (warning := _pulse_warning(macro)):
                 warnings.append(f"Macro {macro['macro_id']}. {warning}")
-    warnings.extend(_chord_warnings(activators, definitions))
+    warnings.extend(_chord_warnings(activators, definitions, layer))
     return list(dict.fromkeys(warnings))
 
 
-def macro_playback_warnings(steps):
+def macro_playback_warnings(steps, *, mode=None):
     """Inspect an existing timeline or a draft, including a new recording."""
     warnings, down, released = [], {}, {}
+    repeated = False
     when = 0
     for index, step in enumerate(steps, 1):
         when += step["delay"]
@@ -527,6 +596,8 @@ def macro_playback_warnings(steps):
         if gpa6_macros.nonzero_release(step["event"], target):
             warnings.append(f"Step {index}. {gpa6_macros.STICK_RELEASE_WARNING}")
         if gpa6_macros.is_press(step["event"], target):
+            if key in down and not stick:
+                repeated = True
             if released.get(key) == when:
                 warnings.append(f"Step {index}. Release and the next press occur at the same time. "
                                 "Add a delay before the next press to play two distinct taps.")
@@ -539,58 +610,121 @@ def macro_playback_warnings(steps):
         # Firmware emits the state after all events at this timestamp.
         if index == len(steps) or steps[index]["delay"]:
             warnings.extend(_key_chord_warnings(t for _, t in down.values()))
+    if len(steps) == gpa6_macros.LIMITS.steps and mode in gpa6_macros.MODES:
+        if mode == "press_hold" and repeated:
+            warnings.append("Hold combines repeated presses into one hold. Add releases between taps.")
+        elif mode != "press_hold" and down:
+            warnings.append("The recording ends without all releases. Presses at the final timestamp can be skipped. "
+                            "Shorten the sequence to make room for releases.")
     return list(dict.fromkeys(warnings))
 
 
+def _collapsed_window(curve):
+    # Both measured engines bypass the entire response in this case.
+    # Equal points within a wider window still produce a step.
+    return curve and curve["start"][0] == curve["end"][0]
+
+
 def trigger_zone_limits(curve, *, vader):
-    """Reserve room either side of the activation threshold on the measured engines."""
-    if not curve:
-        return 6, 250
+    """Return rising start bounds and the highest safe stop below rest."""
+    if not curve or _collapsed_window(curve):
+        return 6, 250, -1
     # At equal x coordinates the last node wins, including at rest.
     # Before a nonzero first x, Vader holds the first output. Pro
     # releases at a physical zero even with a raised response.
     nodes = [curve["start"], *curve["points"], curve["end"]]
     rest = next((y for x, y in reversed(nodes) if x == 0), nodes[0][1]) if vader else 0
-    return rest + 6, max(y for _, y in nodes) - 5
+    # Release needs strictly more than 20 native units beyond the edge.
+    # A rest coordinate of 255 expands to 1023, just past 250 * 4 + 20.
+    return rest + 6, max(y for _, y in nodes) - 5, 250 if rest == 255 else rest - 6
 
 
-def _trigger_zone_warning(curve, zone, *, vader, advice):
-    """Test actual input samples. A step or steep segment can skip both edges."""
+def _trigger_samples(curve, vader):
+    """Sample a noncollapsed response from physical rest to full travel."""
     # Both engines compare 10-bit values. The Vader's 8-bit samples and
     # both images' curve nodes expand 255 to full travel, not 1020.
     def native(value):
         return 1023 if value == 255 else value * 4
 
     nodes = [(native(x), native(y)) for x, y in (curve["start"], *curve["points"], curve["end"])]
-    low, high = zone["start"] * 4, zone["stop"] * 4
-    margin = 5 * 4
-    above = falling = jump_only = False
     index = 0
-    for sample in range(1, 256 if vader else 1024):
+    for sample in range(256 if vader else 1024):
         pos = native(sample) if vader else sample
+        # The Pro tests the dead zone before selecting a segment, even
+        # when several points share the first input coordinate.
+        if not vader and pos <= nodes[0][0]:
+            yield 0
+            continue
         while index + 1 < len(nodes) and pos >= nodes[index + 1][0]:
             index += 1
         x, y = nodes[index]
-        if pos <= x:
-            if not vader and index == 0:
-                continue  # The Pro stays at zero through its initial dead zone.
-        elif index + 1 < len(nodes):
+        if pos > x and index + 1 < len(nodes):
             end, out = nodes[index + 1]
-            y += (pos - x) * (out - y) // (end - x)
-        if low + margin <= y <= high + margin:
-            if not above or not advice:
-                return ""
-            # The response jumped over the rising entry range before
-            # returning to it. A direct pull from rest can still enter.
-            jump_only = True
-        # A jump above the zone can still permit re-entry from above.
-        # Neither engine re-enters at an output of five or below.
-        above = above or y > high + margin
-        falling = falling or (y > margin and low - margin <= y <= high - margin)
-        if above and falling:
-            return ""
-    if jump_only:
-        return ("A gradual squeeze and release may skip this zone even when a quick pull works. "
+            # Firmware stores a signed 16.16 slope truncated towards zero
+            # before applying the input distance (Vader 0x0802d6ac).
+            slope = (abs(out - y) << 16) // (end - x)
+            y += ((pos - x) * (slope if out >= y else -slope)) >> 16
+        yield y
+
+
+def _trigger_pull_warning(samples, low, high):
+    """Advise on two complete sweeps with this zone alone, never block an edit."""
+    # The firmware keeps one filtered position per trigger. An inactive
+    # trigger skips outputs below 24 (Vader 0x0802d066, Pro 0x0802990a).
+    # In particular, resting at zero need not rearm the rising edge.
+    position = 0
+    active = False
+    for pull in range(2):
+        hit = False
+        for direction in (range(1, len(samples)), range(len(samples) - 2, -1, -1)):
+            for i in direction:
+                y = samples[i]
+                if not active and (i == 0 or y < 24):
+                    continue
+                # Hysteresis follows movement outside a 20-unit band
+                # (Vader 0x0802d104, Pro 0x080299a8).
+                if y > position + 20:
+                    position = y - 20
+                elif y < position - 20:
+                    position = y + 20
+                active = low <= position <= high
+                if active:
+                    if pull:
+                        return ""
+                    hit = True
+        if not hit:
+            if pull:
+                return ("This zone may stop triggering after a full pull. "
+                        "Widen the zone or reduce the jump in the curve.")
+            return ("A gradual squeeze and release may skip this zone even when a quick pull works. "
+                    "Widen the zone or reduce the jump in the curve.")
+
+
+def _trigger_zone_warning(curve, zone, *, vader, advice, descending=False):
+    """Separate possible entry from repeatable playback on a full pull."""
+    low, high = zone["start"] * 4, zone["stop"] * 4
+    margin = 5 * 4
+    crossed = reverse_entry = False
+    samples = _trigger_samples(curve, vader)
+    if advice:
+        samples = list(samples)
+    for i, y in enumerate(samples):
+        if not i:
+            continue
+        rising = low + margin <= y <= high + margin
+        falling = y > margin and low - margin <= y <= high - margin
+        if descending:
+            direct, reverse, beyond = falling, rising, margin < y < low - margin
+        else:
+            direct, reverse, beyond = rising, falling, y > high + margin
+        crossed = crossed or beyond
+        reverse_entry = reverse_entry or reverse
+        if direct or (crossed and reverse_entry):
+            return _trigger_pull_warning(samples, low, high) if advice else ""
+    if descending:
+        # A first pull after loading may enter from zero, but subsequent
+        # pulls start above the zone and need a repeatable entry.
+        return ("This zone cannot activate reliably. The trigger curve skips its range. "
                 "Widen the zone or reduce the jump in the curve.")
     return ("This zone never activates. The trigger curve skips its range. "
             "Widen the zone or reduce the jump in the curve.")
@@ -598,20 +732,28 @@ def _trigger_zone_warning(curve, zone, *, vader, advice):
 
 def zone_playback_warning(control, zone, angle_mode=None, *, curve=None, vader=False, advice=True):
     """These zones load successfully but misplay on Vader 7.2.2.8 and Pro 9.0.8.6."""
-    if control == "trigger" and zone["start"] < 6:
-        return "The output can stay held after release. Set the trigger zone start to 6–250."
+    if _collapsed_window(curve):
+        curve = None
     if zone["start"] > 250:
         return "This zone never activates. Set the zone start to 250 or less."
     if control == "stick" and zone["dir"] in DIRECTIONS[4:] and angle_mode != "8way":
         return "Diagonal zones require 8 directions (8way). Change the direction mode first."
-    if control == "trigger" and curve:
-        minimum, maximum = trigger_zone_limits(curve, vader=vader)
-        if minimum > maximum:
+    if control == "trigger":
+        minimum, maximum, stop = trigger_zone_limits(curve, vader=vader)
+        if zone["stop"] <= stop:
+            return _trigger_zone_warning(curve, zone, vader=vader, advice=advice, descending=True)
+        if zone["start"] < 6:
+            return "The output can stay held after release. Set the trigger zone start to 6–250."
+        if not curve:
+            return ""
+        if minimum > maximum and stop <= 6:
             return ("The trigger curve leaves no room to press and release this output. "
                     "Lower the output at rest or raise the peak before setting the range.")
         if zone["start"] < minimum:
+            suggestion = (f"raise the zone start to {minimum} or higher" if minimum <= maximum
+                          else f"end the zone at {stop} or less for a descending response")
             return ("The output can stay held after release. Lower the trigger response at rest "
-                    f"to {zone['start'] - 6} or less, or raise the zone start to {minimum} or higher.")
+                    f"to {zone['start'] - 6} or less, or {suggestion}.")
         if zone["start"] > maximum:
             return ("This zone never activates. Raise the trigger curve output to at least "
                     f"{zone['start'] + 5} or lower the zone start to {maximum} or less.")
@@ -731,7 +873,7 @@ def describe(blob, *, protocol_version=None, allow_disable=True, press_limits=Fa
                     for warning in button_playback_warnings(binding["activators"], layer=layer["id"], macros=macros):
                         warnings.append(f"Layer {layer['id']} {source.upper()}. {warning}")
             for macro in macros:
-                for warning in macro_playback_warnings(macro["steps"]):
+                for warning in macro_playback_warnings(macro["steps"], mode=macro["type"]):
                     warnings.append(f"Layer {layer['id']} macro {macro['macro_id']}. {warning}")
         if warnings:
             result["playback_warnings"] = warnings
@@ -900,6 +1042,32 @@ def _patch_curve(raw, *, start=None, end=None, points=None):
     return result
 
 
+def _inactive_slots(blob):
+    """Index unused slots by section and exact active bytes, even if sections move."""
+    zones, slots = {}, {}
+    data, _, extensions = _layout(blob, zone_sections=zones)
+    v110 = mapping_header(data)["version"] == "1.10"
+    for key, (start, stop) in zones.items():
+        if key[1] == "stick" and data[start]:
+            used = start + 3 + data[start + 2] * 7
+            slots[key, bytes(data[start:used])] = slice(used, stop)
+    for kind, start, stop in extensions:
+        start += 2
+        if kind == 5:
+            try:
+                start += gpa6_gyro.offsets(data[start:stop])[0]
+            except gpa6.ProtocolError:
+                continue  # Apex can retain an unrecognized, read-only gyro record.
+        elif v110 and kind in (33, 34):
+            start += 4 if kind == 33 else 2
+        elif kind not in (1, 2, 3, 4) or stop - start != (12 if kind <= 2 else 11):
+            continue
+        used = start + 5 + data[start + 4] * 2
+        # The two reserved bytes in a full curve are outside its midpoint slots.
+        slots[kind, bytes(data[start:used])] = slice(used, start + 9)
+    return data, slots
+
+
 def _preview_bank(curve):
     """Nine interpolated display samples in the legacy UI's 50..150 scale.
 
@@ -949,6 +1117,37 @@ class MappingConfig:
     def copy(self):
         return MappingConfig(self.blob, self.cfg_id)
 
+    def restore_draft_layout(self, baseline, *, vader=False):
+        """Recover unused slots and undo a migration when the draft returns to baseline."""
+        expected = baseline.blob
+        if self.blob == expected:
+            return
+        if mapping_header(self.blob)["version"] == "1.10" and mapping_header(expected)["version"] != "1.10":
+            try:
+                expected = upgrade_to_110(expected)
+            except gpa6.ProtocolError:
+                # A repaired draft can be writable even though its baseline cannot migrate.
+                return
+        original, old_slots = _inactive_slots(expected)
+        data, slots = _inactive_slots(self.blob)
+        result = bytearray(data)
+        # Low-level setters retain unused bytes. Only the draft can tell
+        # which midpoints or zones were temporarily added and removed.
+        for key, region in slots.items():
+            if key in old_slots:
+                result[region] = original[old_slots[key]]
+        if result != data:
+            self.blob[:] = wrap_blob(result)
+        if vader and len(self.blob) > len(expected):
+            # On Vader, Off then On can materialize a missing full-strength grip.
+            explicit = MappingConfig(expected)
+            for side in mapping.SIDES:
+                if self.vibration_curve("grip", side)["present"]:
+                    explicit._set_vibration_curve("grip", side, explicit=True)
+            expected = explicit.blob
+        if self.blob == expected:
+            self.blob[:] = baseline.blob
+
     def layer_ids(self):
         return [layer[0] for layer in _layers(self.blob)[1]]
 
@@ -981,8 +1180,12 @@ class MappingConfig:
             _layout(result)
             self.blob[:] = wrap_blob(result)
 
-    def set_motion_mapping(self, feature, changes):
-        """Patch a tilt or mouse module. An empty dict enables it, None removes it."""
+    def set_motion_mapping(self, feature, changes, *, restore_from=None):
+        """Patch a tilt or mouse module. An empty dict enables it, None removes it.
+
+        When re-enabling, restore just this module from an earlier draft,
+        including unused curve and activation slots.
+        """
         if feature not in MOTION_MODULES:
             raise ValueError("unknown motion mapping")
         kind = MOTION_MODULES[feature]
@@ -1002,6 +1205,8 @@ class MappingConfig:
         data, start, end = record
         if tilt and start == end and self.motion()["target"] != mapping.MOTION_OFF:
             raise ValueError("Turn off the existing gyro mapping before enabling tilt to stick.")
+        if start == end and restore_from is not None:
+            data, start, end = restore_from._module_record(kind)
         raw = bytearray(data[start + 2:end] if start != end else (_DEFAULT_TILT if tilt else _DEFAULT_MOUSE))
         for name, (offset, choices) in enums.items():
             if name in changes:
@@ -1085,9 +1290,9 @@ class MappingConfig:
         """Edit the web gyro controls atomically; None preserves a field.
 
         Target changes use the web's first-use curve defaults (stick end 145,255;
-        mouse end 255,51). Same target/off keeps the curve. The browser's separate
-        per-target curve cache is not stored on the pad. Any explicit target
-        selection resets axis routing to imu_x/imu_y, as the web does.
+        mouse end 255,51). Same target/off keeps the curve and axes. Switching
+        to the right stick retains horizontal Roll (imu_z) when configured.
+        The browser's separate per-target curve cache is not stored on the pad.
         keys is a primary key or a (primary, optional secondary) pair; slots 3/4
         survive. enable_type applies to every active slot, matching the web.
         """
@@ -1096,14 +1301,14 @@ class MappingConfig:
         curve, flags = gpa6_gyro.offsets(raw)
         if target is not None:
             target = gpa6_gyro.target_id(target)
-            if (target != mapping.MOTION_OFF and target != raw[flags + 1]
-                    and "tilt_stick" in self.mapping_features()):
-                raise ValueError("Turn off tilt to stick before choosing a gyro target.")
             if target != raw[flags + 1] and target != mapping.MOTION_OFF:
+                if "tilt_stick" in self.mapping_features():
+                    raise ValueError("Turn off tilt to stick before choosing a gyro target.")
                 end = (255, 51) if target == mapping.MOTION_MOUSE else (145, 255)
                 result[curve:curve + 11] = _patch_curve(raw[curve:curve + 11], start=(0, 0), end=end, points=[])
+                roll = target == mapping.MOTION_RIGHT_STICK and raw[flags + 10] == 3
+                result[flags + 10:flags + 12] = bytes([3 if roll else 1, 2])
             result[flags + 1] = target
-            result[flags + 10:flags + 12] = b"\x01\x02"
         if keys is not None:
             if isinstance(keys, (str, int)):
                 keys = (keys, None)
@@ -1184,11 +1389,13 @@ class MappingConfig:
         return next((item for item in self.macros(layer=layer) if item["macro_id"] == macro_id), None)
 
     def set_macro(self, macro_id, steps=None, macro_type=None, interval=None, name=None, *, layer=0,
-                  press_limits=False):
+                  press_limits=False, copy_of=None):
         """Create/update one definition atomically; None preserves each field.
 
         New definitions default to press_once, zero interval and no steps.
         Empty steps clear the body; an empty name clears its v1.9 label.
+        copy_of duplicates a timeline in this layer, including reserved bytes.
+        Mode, interval and name can be overridden on the copy.
         Existing bindings and every unselected macro remain byte-exact.
         """
         _integer(macro_id, 255, "macro ID")
@@ -1200,16 +1407,36 @@ class MappingConfig:
             raise ValueError("unsupported native macro playback mode")
         if interval is not None:
             _integer(interval, self.macro_limits.interval_max, "macro interval")
-        raw = data[old[1]:old[2]] if old else None
-        if raw is None or steps is not None or macro_type is not None:
+        source = old
+        if copy_of is not None:
+            _integer(copy_of, 255, "source macro ID")
+            if old:
+                raise ValueError("copy destination macro already exists")
+            if steps is not None:
+                raise ValueError("cannot replace steps while copying a macro")
+            source = next((item for item in records if item[0] == copy_of), None)
+            if source is None:
+                raise ValueError("source macro does not exist in this layer")
+            original = self.macro(copy_of, layer=layer)
+            if name is None:
+                name = original["name"]
+            if macro_type == original["type"]:
+                macro_type = None
+        raw = data[source[1]:source[2]] if source else None
+        if source is None or steps is not None or macro_type is not None:
             previous = gpa6_macros.decode_record(raw) if raw else None
             mode = macro_type if macro_type is not None else previous["type"] if previous else "press_once"
             gap = interval if interval is not None else previous["interval"] if previous else 0
             body = steps if steps is not None else previous["steps"] if previous else []
-            replacement = gpa6_macros.encode_record(macro_id, body, mode, gap, previous=raw,
-                                                    press_limits=press_limits)
+            encode = gpa6_macros.encode_stored_record if press_limits and source else gpa6_macros.encode_record
+            replacement = encode(macro_id, body, mode, gap, previous=raw, press_limits=press_limits)
         else:
             replacement = bytearray(raw)
+            if copy_of is not None:
+                # Space Station can end a recording at the step limit with
+                # unmatched events. A copy keeps that stored timeline intact.
+                gpa6_macros.validate_stored_record(original)
+                replacement[0] = macro_id
             if interval is not None:
                 struct.pack_into("<H", replacement, 2, interval)
         start, end = old[1:] if old else ((records[-1][2] if records else selected[2]),) * 2
@@ -1540,6 +1767,16 @@ class MappingConfig:
         return {"curve": _decode_curve(raw[1:]), "present": bool(matches),
                 **({"enabled": bool(raw[0] & 1)} if control == "grip" else {})}
 
+    def reset_vibration_curve(self, control, side, original):
+        """Undo one strength edit, including an originally absent extension."""
+        kind, _, matches = self._vibration_record(control, side)
+        if matches:
+            _, raw, stored = original._vibration_record(control, side)
+            data = unwrap_blob(self.blob, b"XMUL")
+            start, stop = matches[0]
+            record = bytes([kind, len(raw)]) + raw if stored else b""
+            self.blob[:] = wrap_blob(data[:start] + record + data[stop:])
+
     def _set_vibration_curve(self, control, side, *, enabled=None, explicit=False, **curve):
         kind, raw, matches = self._vibration_record(control, side)
         result = bytearray(raw[:1]) + _patch_curve(raw[1:], **curve)
@@ -1566,7 +1803,8 @@ class MappingConfig:
         """Edit exact endpoints and zero, one or two absolute 0..255 midpoints.
 
         None preserves a field; points=[] explicitly clears active midpoints.
-        Equal input positions represent a step. Output need not be monotonic.
+        Equal inputs within a wider window represent a step. Both measured
+        engines bypass a collapsed window. Output need not be monotonic.
         """
         raw, _ = self._response(control, side)
         if start is not None or end is not None or points is not None:

@@ -105,14 +105,17 @@ class TargetFields:
         if value not in range(len(self._types)) or value == self.target:
             return
         name = self._types[value]
+        entry = self._entry() or {}
         target = dict(type=name)
         for field, low, _ in actions.TARGETS[name][1]:
             target[field] = max(0, low)
         if name == "btn_keyboard" and self.playbackLimits:
             target["key_id"] = 4  # HID usage A, instead of an empty keystroke.
-        if name in ("simulate_linear_left", "simulate_linear_right") and self.playbackLimits:
-            if (self._entry() or {}).get("event") == mapping.MACRO_PRESS:
-                target["linear_value"] = 255  # Match the recorder's trigger press.
+        if name in ("simulate_linear_left", "simulate_linear_right"):
+            # Match the recorder's trigger Press. Zero cancels physical
+            # pressure while a button or zone is active on both tested engines.
+            if entry.get("event") != mapping.MACRO_RELEASE:
+                target["linear_value"] = 255
         if name in ("layer_hold", "layer_toggle"):
             layers = self._read()["layers"]
             if self.playbackLimits and (self._layer or not any(layers)):
@@ -128,6 +131,11 @@ class TargetFields:
                 self.changed.emit()
                 return
             target["macro_id"] = macros[0]["macro_id"]
+        # Only the paired Shift modes, stick sides and trigger sides share
+        # all their fields. Keep their values, including an explicit zero.
+        previous = entry.get("target", {})
+        if previous.keys() == target.keys():
+            target = dict(previous, type=name)
         self._change_entry(target=actions.decode_target(actions.encode_target(target)))
 
     def field(self, index):

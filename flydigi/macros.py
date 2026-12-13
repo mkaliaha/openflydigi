@@ -27,7 +27,7 @@ how far -- `MacroActionEvent` is press, release or hold.
 import select
 import time
 
-from . import evdev, mapping
+from . import evdev, gpa6_macros, mapping
 
 # evdev code -> ControllerKey name, for everything a step may carry.
 BUTTONS = {
@@ -71,13 +71,18 @@ class Recorder:
     sleeping through it.
     """
 
-    def __init__(self, reader, clock=time.monotonic):
+    def __init__(self, reader, clock=time.monotonic, *, step_limit=None):
         self.reader = reader
         self.clock = clock
+        self._step_limit = step_limit
         self.steps = []
         self._down = {}          # key name -> True while held
         self._last = None        # when the previous step happened
         self._last_frame_us = None
+
+    @property
+    def full(self):
+        return self._step_limit is not None and len(self.steps) >= self._step_limit
 
     def _emit(self, key, event, when, frame_us):
         # A read may contain both edges of a tap. Use kernel timestamps
@@ -94,7 +99,9 @@ class Recorder:
         self._last_frame_us = frame_us
 
     def _change(self, key, down, when, frame_us=None):
-        if bool(self._down.get(key)) == bool(down):
+        # A read may contain several frames, and even one frame can fill
+        # the last slot mid-chord. Keep the same prefix as Space Station.
+        if self.full or bool(self._down.get(key)) == bool(down):
             return
         self._down[key] = bool(down)
         self._emit(key, mapping.MACRO_PRESS if down else mapping.MACRO_RELEASE,
@@ -122,13 +129,7 @@ class Recorder:
             self._change(key, reader.axis(code) >= TRIGGER_THRESHOLD, when, frame_us)
 
     def finish(self):
-        """Release anything still held, and return the steps.
-
-        A recording that ends mid-press would store a key the pad presses and
-        never lets go of -- the macro would play once and leave the button
-        stuck down for the game. Everything still held is released at the
-        moment recording stopped, in the order it went down.
-        """
+        """Release held keys in the remaining space without replacing captured events."""
         when = self.clock()
         for key, down in list(self._down.items()):
             if down:
@@ -136,16 +137,16 @@ class Recorder:
         return self.steps
 
 
-def record(seconds, reader, clock=time.monotonic, should_stop=None):
+def record(seconds, reader, clock=time.monotonic, should_stop=None, *, step_limit=None):
     """Capture a timed sequence from an already opened input reader."""
-    recorder = Recorder(reader, clock=clock)
+    recorder = Recorder(reader, clock=clock, step_limit=step_limit)
     deadline = clock() + seconds
-    while clock() < deadline and not (should_stop and should_stop()):
+    while not recorder.full and clock() < deadline and not (should_stop and should_stop()):
         recorder.poll(timeout=0.05)
     return recorder.finish()
 
 
-def record_from_pad(ctrl, seconds, should_stop=None):
+def record_from_pad(ctrl, seconds, should_stop=None, *, ready=None):
     """Pair the selected open controller with its physical gamepad input."""
     root = evdev.usb_device_of_hidraw(ctrl.path)
     if not root:
@@ -158,7 +159,12 @@ def record_from_pad(ctrl, seconds, should_stop=None):
         if not (evdev.input_belongs_to(ctrl.fd, ctrl.path, root)
                 and evdev.input_belongs_to(reader.fileno(), path, root)):
             raise OSError("The selected controller changed while opening its gamepad input.")
-        return record(seconds, reader, should_stop=should_stop)
+        if ready is not None:
+            if should_stop and should_stop():
+                return None
+            ready()
+        limit = gpa6_macros.LIMITS.steps if getattr(ctrl, "dialect", None) == "gpa6" else None
+        return record(seconds, reader, should_stop=should_stop, step_limit=limit)
 
 
 def describe(steps):

@@ -56,6 +56,7 @@ class DeviceWorker(QObject):
     lighting_written = Signal(int, bool, bytes, str, int)
     lighting_write_failed = Signal(bytes, str, int)
     lighting_reset = Signal(str, int)  # UID, logical slot (-1 for all)
+    macro_recording_ready = Signal(object)  # original request, after pairing the input reader
     macro_recorded = Signal(object, object, str)  # request, steps or None, error
     active_changed = Signal(int)
     profiles_reset = Signal()            # all four slots are factory again
@@ -69,8 +70,8 @@ class DeviceWorker(QObject):
     pad_unavailable = Signal()           # the selected handle needs a fresh info read
     backend_changed = Signal(str, str)   # open controller's device code and UID
     apex6_lighting_loaded = Signal(bytes, str, int)
-    apex6_current_profile_loaded = Signal(int, bytes, str)
-    apex6_lighting_written = Signal(bytes, bool, str, int)
+    apex6_current_profile_loaded = Signal(object, object)
+    apex6_lighting_written = Signal(bytes, bool, str, int, object)
     apex6_profile_written = Signal(int, bytes, bool)
     apex6_profile_write_failed = Signal(int, bytes)
     apex6_reload_required = Signal(str, int)  # original UUID and requested slot
@@ -158,6 +159,8 @@ class DeviceWorker(QObject):
             self.failed.emit(f"{operation.replace('_', ' ')}: {exc}")
             if operation == "load_profile":
                 self.profile_load_failed.emit(args[0])
+            elif operation == "load_current_profile":
+                self.apex6_current_profile_loaded.emit(args[0], None)
             elif operation == "write_setting":
                 self.setting_written.emit(args[0], False)
             elif operation == "write_profile":
@@ -332,15 +335,15 @@ class DeviceWorker(QObject):
                            f"from profile {profile.cfg_id + 1} on {profile.source['uid']}.")
                 result = profile.for_destination(request.baseline)
             elif action == "poll":
-                # The discovery row can remain identical across a hardware
-                # slot switch. Only read the large RAM blocks on a change.
+                # A local shortcut can remap the active slot without switching.
+                # Use A1 as a hint and confirm changes with a complete read.
                 message = ""
                 with registry.open_pad(request.path) as ctrl:
                     with ctrl.claim(timeout=0):
                         protocol, uid, _ = vader5.reader(ctrl)
                         if uid != request.uid:
                             raise identity.WrongDevice("Selected Vader 5 Pro UUID changed.")
-                        changed = protocol.slot() != request.slot
+                        changed = not request.baseline.matches_active_state(protocol.config_state())
                     if changed and not request.cancelled.is_set():
                         reload_required = True
                         result = vader5_backup.read_config(ctrl, expected_uid=request.uid)
@@ -378,7 +381,7 @@ class DeviceWorker(QObject):
                     if request.cancelled.is_set():
                         return
                     options = dict(expected_uid=request.uid, expected_config=request.baseline,
-                                   recovery_path=recovery, cancelled=request.cancelled)
+                                   recovery_path=recovery, cancelled=request.cancelled, dispatched=request.dispatched)
                     if action == "switch":
                         result = vader5_backup.switch_slot(ctrl, request.slot, **options)
                         message = f"Selected profile {result.cfg_id + 1}."
@@ -610,10 +613,10 @@ class DeviceWorker(QObject):
             self.load_lighting(cfg_id)
         self.status.emit(f"Profile {cfg_id + 1} read")
 
-    @Slot()
-    def load_current_profile(self):
+    @Slot(object)
+    def load_current_profile(self, request):
         """Read the current native profile without selecting a slot."""
-        self._apex6("load_current_profile")
+        self._apex6("load_current_profile", request)
 
     @Slot(int)
     def reset_profile(self, cfg_id):
@@ -844,7 +847,7 @@ class DeviceWorker(QObject):
                     if request.get("blocks") != config.describe()["blocks"]:
                         raise ValueError("Library entry changed. Review it again before restoring.")
                     gpa6_backup.write_config(ctrl, config, expected_uid=selector[4:],
-                                             expected_slot=slot, before_write=before_write)
+                                             expected_slot=slot, before_write=before_write, restore=True)
                     message = f"Restored {config.name} to Profile {slot + 1}."
                     self.library_restored.emit(selector, slot)
         except Exception as exc:
@@ -1035,7 +1038,8 @@ class DeviceWorker(QObject):
                 raise identity.WrongDevice("The selected controller changed before recording.")
             if not stop.is_set() and not self._stopping:
                 steps = macros.record_from_pad(self._controller(), seconds,
-                                               should_stop=lambda: stop.is_set() or self._stopping)
+                                               should_stop=lambda: stop.is_set() or self._stopping,
+                                               ready=lambda: self.macro_recording_ready.emit(stop))
         except Exception as exc:
             error = f"Could not record a macro: {exc}"
         self.macro_recorded.emit(stop, steps, error)

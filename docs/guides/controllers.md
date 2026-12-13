@@ -52,9 +52,13 @@ applied change permanent, even without Save.** Back up before experimenting.
   draft, the app asks before switching controllers. Cancel to keep editing.
   Opening the dock keeps the controller draft. Wait for a Vader write to
   finish before quitting or switching to a different controller.
-- If a Vader status check fails, choose **Check again**. A full read
-  that matches the original controller and profile unlocks the draft.
-  A different profile or changed settings leave it locked for review.
+- If a Vader status check fails or the pad switches profiles during an
+  edit, return to the original profile on the pad and choose **Check
+  again**. The app can also recheck a draft after an interruption before
+  the first change or profile switch, including during the initial transfer
+  of lighting or mapping data. A full read matching the original controller, settings
+  and profile unlocks the draft. To start over, choose **Discard and
+  reload…** and confirm.
 - If a profile switch or Save is unconfirmed, use **Reload from pad** before
   editing again. Note any drafts you want to recreate before confirming
   reload. A failed recovery read keeps those drafts. After an uncertain
@@ -68,15 +72,29 @@ changing the target. For a chord, add a **While held** action for each
 output. Allow for at most two Turbo buttons, four macros, three keyboard
 usages and one consumer key at a time, including outputs inside macros.
 Separate repeated taps with a delay after release or they can merge into
-one hold. For a trigger, set the position on Press. Release ignores it.
+one hold. New trigger bindings start at full pressure (255). An explicit
+zero can cancel a physical pull. In a macro, set the position on Press.
+Release ignores it.
+Stick Release centers the stick. You can move or copy an existing Release
+with stored coordinates. Use Press to set a new position.
 
 Bind Shift actions on Base and select an existing Shift layer. Choose
 **While held → Hold Shift layer** for a temporary change or **While held →
-Toggle Shift layer** to alternate on each press. A Shift layer uses the
+Toggle Shift layer** to alternate on each press. Repeating **Long press**
+or **Double press** with Toggle Shift can select the same layer again.
+Tap once briefly to return to Base. An immediate Shift can interrupt
+other actions on that button or leave a Toggle active. For example, use
+**Single press → X** with **Long press → Hold Shift layer** to tap for X
+and hold for Shift. A Shift layer uses the
 controller's native button defaults where it has no override. Add any
 Base remaps or zones you also want in that layer explicitly. To run
 a delayed macro, use **While held** or **Once on press**. A 19 ms pulse
 can cut off a macro that depends on a held input.
+
+If Start and End have the same input value, the controller bypasses the
+curve. To create a step, keep the input window open and put two midpoints
+at the same input. Try several full pulls and releases. If a trigger zone
+only works once, widen it or reduce the jump in the curve.
 
 **Tilt to stick** starts with firmware-default activation. If you select
 **Choose buttons**, assign at least one button. Clearing the last button
@@ -128,13 +146,17 @@ profile and keep a full backup. Selecting the pad reads only its active slot.
    Check actual playback, reconnect and reload. A matching read alone
    cannot show that the firmware activated a mapping.
 
-**Start trigger zones at 6–250.** Lower starts can leave a button held
-after release. Stick zones can start at 0–250. Select **8 directions**
+**Start trigger zones at 6–250 with the default response.** Lower starts
+can leave a button held after release. On an inverted Vader trigger,
+place the zone below the resting output. With a response falling from
+255 to 0, a 0–180 zone stays active at full squeeze and releases on
+return. A 64–180 zone also releases at full squeeze.
+Stick zones can start at 0–250. Select **8 directions**
 to use diagonals. If a stored zone has a warning, edit the start value
 or clear the zone and add a replacement.
 
-If an older profile combines custom trigger curves and action zones, the
-upgrade can change the meaning of its thresholds. In **Triggers**, clear
+If an older profile combines custom trigger curves and action zones,
+the vendor migration rule requires a repair. In **Triggers**, clear
 the affected zones or reset the corresponding response curves. Clear
 zones that have equal start and end values or Shift targets. The app
 keeps partial repairs in the draft and identifies any remaining side and

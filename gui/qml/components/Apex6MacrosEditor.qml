@@ -23,6 +23,14 @@ ColumnLayout {
         type: Kirigami.MessageType.Error
     }
 
+    Kirigami.InlineMessage {
+        objectName: "nativeRecordingFull"
+        Layout.fillWidth: true
+        visible: root.editor.recordingFull
+        text: "The recording reached the 32-step limit. Check the final presses and releases before choosing Update macro."
+        type: Kirigami.MessageType.Information
+    }
+
     FormCard.FormCard {
         FormCard.FormTextDelegate {
             text: "Macros · played by the controller"
@@ -61,6 +69,7 @@ ColumnLayout {
                 RowLayout {
                     Controls.Label { text: "New macro ID"; Layout.fillWidth: true; wrapMode: Text.WordWrap }
                     EditorSpinBox {
+                        id: newIdInput
                         objectName: "nativeMacroNewId"
                         from: 0
                         to: 255
@@ -74,14 +83,14 @@ ColumnLayout {
                         objectName: "nativeMacroCreate"
                         text: "Create macro"
                         icon.name: "list-add"
-                        enabled: root.editor.canAdd
+                        enabled: root.editor.canAdd && !newIdInput.invalid
                         onClicked: root.editor.create(root.editor.newId)
                     }
                     Controls.Button {
                         objectName: "nativeMacroCopy"
                         text: "Copy selected"
                         icon.name: "edit-copy"
-                        enabled: root.editor.canAdd && root.editor.editable
+                        enabled: root.editor.canAdd && root.editor.editable && !newIdInput.invalid
                         onClicked: root.editor.duplicate(root.editor.newId)
                     }
                 }
@@ -108,7 +117,7 @@ ColumnLayout {
         FormComboBox {
             objectName: "nativeMacroMode"
             text: "Playback"
-            description: "Hold outputs requires press steps only and cannot include stick movement. Other modes need matching releases; a stick returns to centre with a zero-position step."
+            description: "Hold keeps each output active until its Release step or until the macro stops. Hold cannot include stick movement. In other modes, pair each press with a release and return sticks to centre."
             model: root.editor.modeNames
             enabled: root.editor.editable
             Binding on currentIndex { value: root.editor.mode; restoreMode: Binding.RestoreNone }
@@ -252,8 +261,15 @@ ColumnLayout {
             objectName: "nativeMacroCommit"
             text: "Update macro"
             icon.name: "dialog-ok"
-            enabled: root.editor.canCommit
-            onClicked: root.editor.commit()
+            // The first edit, or the correction to an invalid sequence,
+            // may still be in the field when the user clicks Update.
+            readonly property EditorSpinBox field: Window.window?.activeFocusItem?.parent as EditorSpinBox
+            enabled: field?.pending ? field !== newIdInput && !field.invalid : root.editor.canCommit
+            focusPolicy: Qt.TabFocus
+            onClicked: {
+                if (field?.commitEdit() !== false && root.editor.canCommit)
+                    root.editor.commit()
+            }
         }
         FormCard.FormButtonDelegate {
             objectName: "nativeMacroDiscard"

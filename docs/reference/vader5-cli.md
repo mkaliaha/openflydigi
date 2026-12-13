@@ -54,8 +54,8 @@ tools/flydigi-vader5 --device "$selector" restore profile.json --profile-only --
 `slot` verifies and backs up the outgoing slot before switching. It sends
 one selection request and verifies the new active slot. If the switch
 is unconfirmed, keep the recovery file and use `show` to see which slot is
-active before continuing. A missing checksum for an edited outgoing mapping
-can mean that the controller switched profiles without storing the edit.
+active before continuing. An inactive slot can report zero for either
+a factory mapping or a stored mapping whose checksum is zero.
 The controller can persist an on-pad remap made during the switch even
 when the app reports a mismatch. The recovery file predates that remap.
 Selecting the current slot does nothing.
@@ -133,10 +133,17 @@ using a recovery file.
 Supply one nonempty JSON object, up to 64 KiB. Choose only the sections
 you need. Duplicate keys and repeated edits to one destination are rejected.
 A mapping edit upgrades older layouts to XMUL 1.10. Restoring a backup keeps
-its original layout. Some older mappings cannot migrate safely, including
-trigger zones combined with a custom trigger response curve, zero-width
-zones and Shift targets in zones. Explicitly clear every affected side
-and layer in the same edit to keep the curves and remove those zones.
+its original layout. The vendor migration rule requires an identity curve
+on each trigger that has zones. To retain those zones, reset the curve
+in the same edit. For example, to reset the left trigger, use
+
+~~~json
+{"curves":[{"control":"trigger","side":"left","start":[0,0],"end":[255,255],"points":[]}]}
+~~~
+
+To keep custom curves instead, clear the affected zones on each side and
+layer. Always clear zero-width zones and zones with Shift targets before
+conversion.
 For example, this removes both base-layer trigger lists before conversion.
 
 ~~~json
@@ -190,9 +197,13 @@ For example, this removes both base-layer trigger lists before conversion.
   changing the target or reordering the remaining actions.
 - Use `simple` for Turbo or Hold Shift while a button is down. Turbo with
   `pulse_press`, `pulse_release` or `timing_single` can continue after release.
-  Both `layer_hold` and `layer_toggle` with `pulse_release` or `timing_single`
-  can leave the layer active. New bindings reject these combinations.
-  To alternate layers on every press use `simple` with `layer_toggle`.
+  The editor refuses those Turbo combinations. To alternate layers on
+  every press use `simple` with `layer_toggle`. To alternate on release use
+  `pulse_release` or `timing_single` with `layer_hold`. With `layer_toggle`,
+  single taps can re-enter Shift on every release and the editor refuses
+  `pulse_release`.
+  Repeating `timing_long` or `timing_double` with `layer_toggle` can
+  re-enter Shift. A single short tap returns to Base.
   Use consumer IDs 0–12 or 100–112
   and set a modifier when using keyboard usage 0.
 - `timing` accepts `double_ms` in 1–65535. Firmware 7.2.2.8 uses **300 ms**
@@ -205,15 +216,17 @@ For example, this removes both base-layer trigger lists before conversion.
   steps, totaling at most 65535 ms. Use an empty name to clear its label.
   `{"macro_id":1,"delete":true}` deletes a macro and its same-layer bindings.
   A `pulse_press`, `pulse_release` or `timing_single` binding lasts 19 ms.
-  It interrupts `press_hold` and `press_loop_immediate`, even when the
-  first step is still waiting. Use `simple` to follow a physical hold.
+  It can interrupt `press_hold` and `press_loop_immediate` before the
+  first step plays. Use `simple` to follow a physical hold.
 - Each step has `delay` in milliseconds before the step, `event` (1 press,
   0 release) and either `key` or a [macro target](../protocol/gpa6.md#macro-editor).
   Pair presses with releases. Leave time between pressing and releasing the
   same key or the tap can disappear. Leave a gap before pressing it again
-  or adjacent taps can merge. Hold mode takes only presses and excludes stick
-  movement. Use Press for nonzero stick coordinates and return to center
-  with zero coordinates. Release always centers the stick. Choose a nonzero
+  or adjacent taps can merge. Hold excludes stick movement and keeps each
+  output active until its release step or the end of activation. Warnings
+  about missing final releases or repeated Hold presses in full 32-event
+  recordings allow saving. Use Press for nonzero stick coordinates and return
+  to center with zero coordinates. Release always centers the stick. Choose a nonzero
   trigger position on Press to pull it. Release ignores the position.
   Allow for two Turbo buttons, four macros, three keyboard usages and one
   consumer key at once, counting direct actions and overlapping macro
@@ -233,13 +246,16 @@ For example, this removes both base-layer trigger lists before conversion.
 - `curves` patches `stick` or `trigger` on side `left` or `right`. Use
   `start`, `end` and/or `points` (up to two midpoints). Each point is an
   `[input, output]` pair in 0–255, ordered by input. An empty list clears
-  midpoints. Each trigger zone must start at least six above the response
-  at rest and five below the peak. With a zone starting at 64, keep the
-  output at rest at or below 58 and the peak at or above 69. Curve edits
-  check zones on that side across all layers. A steep segment or a step
-  can skip a whole zone. Widen it or reduce the jump in the response.
+  midpoints. For an increasing response, a zone starting at 64 needs a
+  resting output of 58 or less and a peak of at least 69. A decreasing
+  response can enter from above. For a 64–180 zone, start at 186 or
+  higher and pass through 175. Resting at 255 permits a zone ending at
+  250. Curve edits check both travel directions across all layers. A
+  steep segment can skip a zone. Widen it or reduce the jump in the response.
 - `zones` replaces the listed control's zones. Each needs `start`, `stop`
-  and `target`. Trigger starts must be 6–250 and stick starts 0–250.
+  and `target`. Use starts of 6–250 on triggers and 0–250 on sticks.
+  A trigger zone that releases above its stop can also start at 0–5
+  to stay active at full squeeze on an inverted response.
   Stop must be greater than start and at most 255. Triggers allow four
   zones. Sticks allow eight and require `dir`, such as `up`, `left`
   or `up_right`. Set `angle_mode` on a stick entry to `4way`, `8way` or
@@ -250,9 +266,10 @@ For example, this removes both base-layer trigger lists before conversion.
   one zone in that layer and covers the entire travel, including gaps.
 - `gyro` accepts `target` (`off`, `left stick`, `right stick` or `mouse`),
   `enable_type` (`hold` or `click`), `keys` (a button or a pair), `invert_x`,
-  `invert_y`, `mouse_window_radius` (0–255) and a `curve` object. An explicit
-  target resets axis routing. A changed active target sets a new default
-  curve before any requested curve edits.
+  `invert_y`, `mouse_window_radius` (0–255) and a `curve` object. Off and
+  the current target preserve the curve and axes. Switching to another
+  enabled target sets the default curve and axes before any requested
+  edits. The right stick retains horizontal Roll (`imu_z`).
 - `tilt_stick` and `stick_mouse` accept an object to enable or edit, or null
   to remove. Both take a `curve`. Tilt requires gyro off and accepts
   `axis_x` and `axis_y` (`acc_x`, `acc_y`, `acc_z`), `invert_x`, `invert_y`,

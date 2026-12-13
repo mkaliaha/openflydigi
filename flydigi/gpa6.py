@@ -198,6 +198,13 @@ def parse_motion(body):
     return (gy, -gx, -gz), (ax, az, -ay)
 
 
+def check_mapping_crc(state, mapping, when):
+    """Compare A1's active slot with a reviewed, wrapped XMUL block."""
+    if (mapping is not None and mapping[4:8] == b"XMUL"
+            and state[1 + state[0]] != int.from_bytes(mapping[2:4], "little")):
+        raise ReloadRequired(f"mapping changed on the controller {when}")
+
+
 class Protocol:
     def __init__(self, ctrl):
         if getattr(ctrl, "dialect", None) != "gpa6":
@@ -427,23 +434,32 @@ class Protocol:
                     break
             raise ProtocolError("profile selection read-back mismatch")
 
-    def save_slot(self, slot):
+    def save_slot(self, slot, *, expected_mapping=None):
         if type(slot) is not int or not 0 <= slot <= 3:
             raise ValueError("profile slot must be 0..3")
+
+        def verify(when):
+            state = self.config_state()
+            if state[0] != slot:
+                raise ProtocolError(f"active profile changed {when}")
+            check_mapping_crc(state, expected_mapping, when)
+
         with self.ctrl.claim():
-            if self.slot() != slot:
-                raise ProtocolError("active profile changed before save")
+            verify("before save")
             if self.ask(0xa7, 1, bytes([1, slot])) != b"\0":
                 raise ProtocolError("profile save was refused")
-            if self.slot() != slot:
-                raise ProtocolError("active profile changed during save")
+            verify("during save")
 
-    def write_ram(self, ram_id, data, *, expected, before_commit=None):
+    def write_ram(self, ram_id, data, *, expected, before_commit=None, previous_mapping=None,
+                  on_commit=None):
         """Stage and verify a complete lighting/mapping block, without A7.
 
         The caller supplies the fingerprint it edited. A4 chunks use byte
         offsets, unlike A3's chunk indices. Only recovered configuration
-        domains are writable; firmware and motor RAM are never accepted here.
+        domains are writable. Firmware and motor RAM are never accepted here.
+        A caller providing before_commit performs its own staged check.
+        Otherwise use A1 for both the slot and the old wrapped XMUL CRC.
+        on_commit arms rollback only after that check has passed.
         A4 edits can persist across power cycles even without explicit A7 save.
         """
         data = bytes(data)
@@ -480,8 +496,13 @@ class Protocol:
                         raise ProtocolError("A4 chunk offset mismatch")
                 if before_commit is not None:
                     before_commit()
-                if self.slot() != slot:
-                    raise ReloadRequired("active profile changed before commit")
+                else:
+                    state = self.config_state()
+                    if state[0] != slot:
+                        raise ReloadRequired("active profile changed before commit")
+                    check_mapping_crc(state, previous_mapping, "before commit")
+                if on_commit is not None:
+                    on_commit()
                 if exchange(bytes([2]) + struct.pack("<HI", len(data), crc)) != (len(data), crc):
                     raise ProtocolError("A4 commit length/CRC mismatch")
                 if self.read_ram(ram_id, expected=(slot, len(data), crc)) != data:

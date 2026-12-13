@@ -9,8 +9,9 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from test_apex6_gui import QT, until
-from flydigi import gpa6_actions as actions, gpa6_backup, gpa6_config, gpa6_profile, mapping
+from test_apex6_gui import MockBusTests, QT, until
+from test_apex6_editing import captured_pad
+from flydigi import gpa6_actions as actions, gpa6_backup, gpa6_config, gpa6_profile, mapping, mock
 from flydigi.mock.apex6 import FakeApex6
 from gui.app import App
 from gui.models.profile import ProfileModel
@@ -61,6 +62,19 @@ class AnalogModelTests(unittest.TestCase):
             editor.clearZones()
             self.assertFalse(editor.responseEditable)
         self.assertEqual(self.model._pack(), before)
+
+    def test_undoing_a_trigger_midpoint_restores_the_original_mapping_and_version(self):
+        original = captured_pad().ram(5)
+        for version, blob in ((19, original), (110, original), (110, gpa6_profile.upgrade_to_110(original))):
+            with self.subTest(protocol=version, mapping=gpa6_config.mapping_header(blob)["version"]):
+                self.package.source["format_versions"][1] = version
+                self.package.mapping = gpa6_profile.MappingConfig(blob)
+                self.load()
+                self.triggers.midpointCount = 1
+                self.assertTrue(self.model.dirty)
+                self.triggers.midpointCount = 0
+                self.assertEqual(self.model.nativeConfig.mapping.blob, blob)
+                self.assertFalse(self.model.dirty)
 
     def test_response_edits_match_24_complete_vendor_fixtures(self):
         cases = json.loads((FIXTURES / "apex6-config.json").read_text())["responseCurves"]
@@ -257,6 +271,84 @@ class AnalogModelTests(unittest.TestCase):
         self.assertEqual((self.sticks.side, self.sticks.layer), (0, 0))
         self.assertFalse(self.sticks.responseEditable)
         self.assertEqual(self.triggers.zoneNames, [])
+
+
+class VaderTriggerTests(MockBusTests):
+    def setUp(self):
+        super().setUp()
+        self.bus.write_text(json.dumps({"hide_real": True, "devices": [
+            {"code": "k6"}, {"code": "f5", "dialect": "gpa6"}]}))
+        self.pad = mock.instance("mock:pad1")
+        self.mapping = gpa6_profile.MappingConfig(gpa6_profile.upgrade_to_110(self.pad.ram(5)))
+
+    def open_triggers(self):
+        self.pad.configs[0][5] = bytes(self.mapping.blob)
+        self.launch()
+        self.app.devices.select(1)
+        editor = self.app.vader5
+        editor.reload(editor.revision)
+        until(lambda: not editor.busy)
+        self.assertTrue(editor.editable, editor.message)
+        return editor.triggers
+
+    def test_suggested_range_works_on_repeated_pulls_but_custom_ranges_remain_editable(self):
+        pad, mapping = self.pad, self.mapping
+        mapping.set_response_curve("trigger", "left", start=(0, 255), points=[(1, 66)], end=(244, 0))
+        mapping.set_response_curve("trigger", "right", start=(127, 255), end=(127, 80))
+        trigger = self.open_triggers()
+        trigger.addZone()
+        self.assertEqual((trigger.start, trigger.stop), (6, 250))
+        self.assertFalse(trigger.zoneWarning)
+        trigger.start = 64
+        self.assertEqual(trigger.start, 64)
+        self.assertIn("gradual squeeze", trigger.zoneWarning)
+        trigger.side = 1
+        trigger.addZone()
+        self.assertEqual((trigger.start, trigger.stop, trigger.minimumStart), (64, 255, 6))
+        self.assertFalse(trigger.zoneWarning)
+        self.assertEqual(pad.ram(5), mapping.blob)
+
+    def test_add_and_repair_on_both_sides_of_rest(self):
+        pad, mapping = self.pad, self.mapping
+        mapping.set_response_curve("trigger", "left", start=(0, 255), end=(255, 0))
+        mapping.set_trigger_zones("left", [dict(start=251, stop=255, target="x")])
+        mapping.set_trigger_zones("right", [dict(start=0, stop=5, target="x")])
+        trigger = self.open_triggers()
+        for side, stop in ((0, 250), (1, 255)):
+            trigger.side = side
+            self.assertEqual((trigger.repairStart, trigger.repairStop), (6, stop))
+            trigger.repairRange()
+            self.assertEqual((trigger.start, trigger.stop), (6, stop))
+            self.assertIn("→ X", trigger.zoneNames[0])
+            self.assertFalse(trigger.zoneWarning)
+            trigger.addZone()
+            self.assertEqual((trigger.start, trigger.stop), (64, stop))
+            self.assertFalse(trigger.zoneWarning)
+            self.assertEqual(trigger.repairStart, 0)
+            self.assertEqual(trigger.minimumStart, 0 if side == 0 else 6)
+            trigger.start = 0
+            self.assertEqual(trigger.start, 0 if side == 0 else 64)
+        self.assertEqual(pad.ram(5), mapping.blob)
+
+    def test_move_one_zone_across_rest_without_changing_the_curve_or_output(self):
+        self.mapping.set_response_curve("trigger", "left", start=(0, 128), points=[(128, 0)], end=(255, 255))
+        trigger = self.open_triggers()
+        curve = trigger.nodes
+        trigger.addZone()
+        trigger.addZone()
+        trigger.setField(0, 2)  # X
+        self.assertEqual((trigger.start, trigger.stop), (134, 255))
+        self.assertEqual((trigger.repairStart, trigger.repairStop), (6, 122))
+        trigger.repairRange()
+        trigger.start, trigger.stop = 32, 96
+        self.assertFalse(trigger.error or trigger.zoneWarning)
+        self.assertEqual(trigger.zoneNames, ["1. Travel 134–255 → A", "2. Travel 32–96 → X"])
+        self.assertEqual((trigger.repairStart, trigger.repairStop), (134, 255))
+        trigger.repairRange()
+        self.assertEqual((trigger.start, trigger.stop), (134, 255))
+        self.assertIn("→ X", trigger.zoneNames[1])
+        self.assertEqual(trigger.nodes, curve)
+        self.assertEqual(self.pad.ram(5), self.mapping.blob)
 
 
 class AnalogWorkerTests(unittest.TestCase):

@@ -27,14 +27,34 @@ Kirigami.ScrollablePage {
     readonly property bool pending: isLighting ? pad.lightingDirty : pad.profileDirty
     readonly property bool unfinishedMacro: !isLighting && pad.macros.draftDirty
     readonly property bool repairing: !isLighting && pad.mappingIssue !== ""
-    readonly property bool canWrite: pad.editable && !unfinishedMacro && !repairing
+    readonly property EditorSpinBox numberInput: Window.window?.activeFocusItem?.parent as EditorSpinBox
+    readonly property bool typingProfile: section !== "Macros" && numberInput?.pending === true
+    readonly property bool canWrite: pad.editable && !unfinishedMacro && !repairing && !numberInput?.invalid
+    // A background read can replace the entire profile while a combo or
+    // slider has the grab. Cancel gestures before publishing the new data.
+    property bool replacing: false
+    Connections {
+        target: root.pad
+        function onProfileReplacing() {
+            const focus = editorLoader.activeFocus ? root.Window.window.activeFocusItem : null
+            // Disabling the loader can submit the focused spin box before
+            // its own enabled state changes. Cancel while it still has focus.
+            if (focus)
+                root.numberInput?.cancelEdit()
+            root.replacing = true
+            // A closing popup can still accept Enter during its exit transition.
+            if (focus)
+                focus.focus = false
+        }
+        function onChanged() { root.replacing = false }
+    }
     readonly property string editError: {
         switch (section) {
         case "Buttons": return pad.buttons.error
-        case "Sticks": return pad.sticks.error
+        case "Sticks": return pad.sticks.error || pad.mouse.error
         case "Triggers": return pad.triggers.error
         case "Macros": return pad.macros.error
-        case "Gyro": return pad.gyro.error || pad.tilt.error || pad.mouse.error
+        case "Gyro": return pad.gyro.error || pad.tilt.error
         default: return ""
         }
     }
@@ -60,6 +80,11 @@ Kirigami.ScrollablePage {
         property int revision
         property string action
         function request(operation: string) {
+            // Keep focus until clicked, so a rejected edit cannot open a
+            // confirmation for the previous value.
+            if (operation !== "reload" && (root.numberInput?.commitEdit() === false || !root.canWrite
+                                           || (operation === "apply" && !root.pending)))
+                return
             revision = root.pad.revision
             action = operation
             open()
@@ -128,13 +153,15 @@ Kirigami.ScrollablePage {
                 }
                 Controls.Button {
                     objectName: "vaderApply"
+                    focusPolicy: Qt.TabFocus
                     text: "Apply…"
                     icon.name: "dialog-ok-apply"
-                    enabled: root.canWrite && root.pending
+                    enabled: root.canWrite && (root.pending || root.typingProfile)
                     onClicked: confirm.request("apply")
                 }
                 Controls.Button {
                     objectName: "vaderSave"
+                    focusPolicy: Qt.TabFocus
                     text: root.pending ? "Apply and save…" : "Save…"
                     icon.name: "document-save"
                     enabled: root.canWrite
@@ -183,7 +210,7 @@ Kirigami.ScrollablePage {
             visible: root.pad.reloadRequired
             type: Kirigami.MessageType.Warning
             text: root.pad.verifyRequired
-                ? "The controller did not respond as expected. Check again to verify the profile and keep your edits."
+                ? "Check again with the original profile active. Editing resumes when the profile and controller settings match."
                 : "The active profile is unconfirmed. The editor shows the previous data and any local edits. "
                   + "Reload from the controller before continuing."
         }
@@ -204,6 +231,12 @@ Kirigami.ScrollablePage {
                     else
                         root.pad.reload(root.pad.revision)
                 }
+            }
+            Controls.Button {
+                objectName: "vaderDiscardAndReload"
+                visible: root.pad.verifyRequired && root.pad.dirty
+                text: "Discard and reload…"
+                onClicked: confirm.request("reload")
             }
             Controls.Button {
                 objectName: "vaderBackup"
@@ -255,14 +288,16 @@ Kirigami.ScrollablePage {
         }
         Loader {
             Layout.fillWidth: true
+            enabled: !root.replacing && !root.numberInput?.invalid
             active: root.pad.loaded && !root.restoring && (root.section === "Macros" || root.section === "Vibration")
             sourceComponent: VaderLiveControls {
                 action: root.section === "Macros" ? "record" : "vibration"
             }
         }
         Loader {
+            id: editorLoader
             Layout.fillWidth: true
-            enabled: root.pad.editable
+            enabled: root.pad.editable && !root.replacing
             active: root.pad.loaded && !root.restoring
             sourceComponent: ({
                 "Controller": controller, "Device": settings, "Buttons": buttons, "Macros": macros,
@@ -377,9 +412,9 @@ Kirigami.ScrollablePage {
                     Controls.Label { text: "Sleep after (minutes)"; Layout.fillWidth: true; wrapMode: Text.WordWrap }
                     EditorSpinBox {
                         objectName: "vaderSleep"
+                        immediate: true
                         from: 0
                         to: 255
-                        revision: root.pad.revision
                         Binding on value { value: root.globals.sleep_time ?? 0; restoreMode: Binding.RestoreNone }
                         onValueModified: {
                             root.pad.writeSetting("sleep_time", value)
