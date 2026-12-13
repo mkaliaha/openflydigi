@@ -20,7 +20,8 @@ Kirigami.PromptDialog {
         if (slot >= 0 && slot === App.profile.cfgId && App.profile.loaded)
             return
         nextSlot = slot
-        if (App.padReady && App.profile.apex6 && (App.profile.dirty || App.lighting.dirty)) {
+        if (App.padReady && ((App.profile.apex6 && (App.profile.dirty || App.lighting.dirty))
+                || (App.profile.modelCode === "f5" && App.lighting.dirty))) {
             originalSlot = App.profile.cfgId
             selector = App.devices.pad
             open()

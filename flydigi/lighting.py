@@ -135,7 +135,7 @@ def suggest_colour(existing=()):
 
 
 def read_config(ctrl, cfg_id=0, wait=1.5, retries=3):
-    """Read the lighting config. Unlike a mapping read this has no side effect."""
+    """Read lighting. On Vader 5 Pro 7.1.5.4 this selects the addressed profile."""
     return LedConfig(blobs.read_blob(ctrl, CMD_READ, cfg_id, "lighting config",
                                      wait=wait, retries=retries), cfg_id)
 

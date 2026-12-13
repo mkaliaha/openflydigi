@@ -51,8 +51,8 @@ class DeviceWorker(QObject):
     screen_status = Signal(dict)
     screen_progress = Signal(int, int)
     screen_finished = Signal(bool)
-    lighting_loaded = Signal(bytes)
-    lighting_written = Signal(int, bool)
+    lighting_loaded = Signal(bytes, str, int)  # legacy lighting, UID, slot (-1 for global)
+    lighting_written = Signal(int, bool, bytes, str, int)
     macro_recorded = Signal(object, object, str)  # request, steps or None, error
     active_changed = Signal(int)
     profiles_reset = Signal()            # all four slots are factory again
@@ -463,6 +463,8 @@ class DeviceWorker(QObject):
             return
         self.profile_loaded.emit(cfg_id, mapping.pack_config(config), config.title)
         self.active_changed.emit(cfg_id)
+        if self._code == "f5":
+            self.load_lighting(cfg_id)
         self.status.emit(f"Profile {cfg_id + 1} read")
 
     @Slot()
@@ -494,9 +496,8 @@ class DeviceWorker(QObject):
         config, saved = result
         self.profile_loaded.emit(cfg_id, mapping.pack_config(config), config.title)
         self.active_changed.emit(cfg_id)
-        # The legacy Lighting editor reads RGB slot zero.
-        if self._code == "f5" and cfg_id == 0:
-            self.load_lighting()
+        if self._code == "f5":
+            self.load_lighting(cfg_id)
         self.status.emit(
             f"Profile {cfg_id + 1} restored to factory — it is called "
             f"{config.title!r} again"
@@ -774,21 +775,43 @@ class DeviceWorker(QObject):
             self.failed.emit("No reply to the switch -- the pad may be asleep")
 
     @Slot()
-    def load_lighting(self):
+    def load_lighting(self, slot=-1):
         if self._apex6("load_lighting"):
             return
-        config = self._attempt(lighting.read_config, "reading the lighting config")
-        if config is not None:
-            self.lighting_loaded.emit(bytes(config.blob))
-
-    @Slot(bytes, bytes, bool)
-    def write_lighting(self, blob, previous, save):
-        self.status.emit("Writing lighting…")
-        new = lighting.LedConfig(blob)
-        old = lighting.LedConfig(previous) if previous else None
 
         def work(ctrl):
             with ctrl.claim():
+                # On Vader, even a lighting read selects the entire profile.
+                # A hardware switch since the mapping read takes precedence.
+                if self._code == "f5":
+                    status = mapping.read_status(ctrl)
+                    if status is None or status["active"] != slot:
+                        self.profile_write_refused.emit("Active profile unavailable or changed. Reload lighting.")
+                        return None
+                    return lighting.read_config(ctrl, slot)
+                return lighting.read_config(ctrl)
+
+        config = self._attempt(work, "reading the lighting config")
+        if config is not None:
+            self.lighting_loaded.emit(bytes(config.blob), self._uid or "", slot)
+
+    @Slot(bytes, bytes, bool, str, int)
+    def write_lighting(self, blob, previous, save, uid, slot):
+        self.status.emit("Writing lighting…")
+        new = lighting.LedConfig(blob, max(slot, 0))
+        old = lighting.LedConfig(previous, new.cfg_id) if previous else None
+
+        def work(ctrl):
+            with ctrl.claim():
+                if self._code == "f5" or slot >= 0:
+                    if (self._code != "f5" or slot < 0 or self._uid != uid
+                            or identity.read_uid(ctrl) != uid):
+                        self.profile_write_refused.emit("Controller changed. Reload before applying lighting.")
+                        return None
+                    status = mapping.read_status(ctrl)
+                    if status is None or status["active"] != slot:
+                        self.profile_write_refused.emit("Active profile unavailable or changed. Reload lighting.")
+                        return None
                 sent = lighting.write_config(ctrl, new, old=old)
                 # Lighting shares the mapping save command; the pad commits the
                 # working set, not one config at a time. The lighting blob has
@@ -808,6 +831,9 @@ class DeviceWorker(QObject):
                 saved = False
                 if save:
                     status = mapping.read_status(ctrl)
+                    if slot >= 0 and (status is None or status["active"] != slot):
+                        self.profile_write_refused.emit("Active profile changed. Lighting was not saved.")
+                        return None
                     version = (status["versions"][status["active"]]
                                if status else 0)
                     saved = mapping.save_config(ctrl, version)
@@ -815,7 +841,7 @@ class DeviceWorker(QObject):
 
         result = self._attempt(work, "writing lighting")
         if result is not None:
-            self.lighting_written.emit(*result)
+            self.lighting_written.emit(*result, blob, uid, slot)
 
     @Slot(bytes, bytes, bool, str, int)
     def write_apex6_lighting(self, blob, previous, save, uid, slot):
