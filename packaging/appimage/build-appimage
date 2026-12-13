@@ -38,6 +38,12 @@ podman run --rm -v "$build:/build:Z" -w /build/source "$builder" bash -ec '
     tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$2" \
         -C /build -cf "/build/OpenFlydigi-$1-dependencies.tar" dependencies
 ' bash "$version" "$(git show -s --format=%ct "$revision")"
+# GitHub rewrites ~ in asset names. Use the tag spelling before hashing the downloads.
+prefix="OpenFlydigi-${version/\~beta./-beta.}"
 mkdir -p "$output"
-cp -p "$build"/OpenFlydigi-*.AppImage "$build"/OpenFlydigi-*-source.tar.xz "$build"/OpenFlydigi-*-dependencies.tar "$output/"
-(cd "$output" && sha256sum "OpenFlydigi-$version-x86_64.AppImage" "OpenFlydigi-$version-source.tar.xz" "OpenFlydigi-$version-dependencies.tar" > "OpenFlydigi-$version.sha256")
+files=()
+for suffix in x86_64.AppImage source.tar.xz dependencies.tar; do
+    cp -p "$build/OpenFlydigi-$version-$suffix" "$output/$prefix-$suffix"
+    files+=("$prefix-$suffix")
+done
+(cd "$output" && sha256sum "${files[@]}" > "$prefix.sha256")

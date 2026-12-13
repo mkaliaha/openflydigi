@@ -19,6 +19,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: packaging/appimage/build-appimage dist
+      - name: Verify release checksums using the tag filename
+        working-directory: dist
+        run: sha256sum --strict -c "OpenFlydigi-${GITHUB_REF_NAME#v}.sha256"
       - run: packaging/appimage/test-appimage dist/*.AppImage
       - uses: actions/upload-artifact@v7
         with:

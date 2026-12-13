@@ -23,12 +23,26 @@ jobs:
           persist-credentials: false
       - run: packaging/debian/build-deb "${{ matrix.suite }}" dist
       - run: packaging/debian/test-deb "${{ matrix.suite }}" dist/*.deb
+      - name: Prepare and verify release downloads
+        shell: bash
+        run: |
+          source packaging/debian/target "${{ matrix.suite }}"
+          version="$(packaging/git-version)+${suffix:?}"
+          package="openflydigi_$version"
+          asset="openflydigi_${GITHUB_REF_NAME#v}+$suffix"
+
+          # GitHub replaces ~ in asset names. Keep the names recorded in the .dsc inside a tar.
+          mkdir release check
+          cp "dist/${package}_amd64.deb" "release/${asset}_amd64.deb"
+          tar -cf "release/$asset-source.tar" -C dist "$package.dsc" "$package.tar.xz"
+
+          test "$(dpkg-deb -f "release/${asset}_amd64.deb" Version)" = "$version"
+          tar -xf "release/$asset-source.tar" -C check
+          dpkg-source -x "check/$package.dsc" check/source
+          test "$(dpkg-parsechangelog -lcheck/source/debian/changelog -SVersion)" = "$version"
       - uses: actions/upload-artifact@v7
         with:
           name: openflydigi-${{ matrix.suite }}-amd64
-          path: |
-            dist/*.deb
-            dist/*.dsc
-            dist/*.tar.xz
+          path: release/*
           compression-level: 0
           if-no-files-found: error
