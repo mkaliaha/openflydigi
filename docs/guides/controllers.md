@@ -150,8 +150,12 @@ it with defaults. Both reset commands ask for confirmation unless explicitly
 bypassed.
 
 To reset one slot to its factory profile, run `tools/flydigi-mapping reset 0`.
-A single-slot Vader 5 Pro reset also writes
-the edition's factory RGB preset for profiles 1, 2, and 4 (CLI slots 0, 1, and 3).
+On Vader 5 Pro, this writes the v3.2 factory profile and clears that slot’s
+separate macro store, even if the old profile was v3.1. **An 840-byte backup
+omits that store.** If the controller plays macros missing from the desktop,
+[check the backup](../protocol/profiles.md#checking-an-empty-macros-page)
+before resetting. The reset also writes the edition's factory RGB preset
+for profiles 1, 2, and 4 (CLI slots 0, 1, and 3).
 Space Station 4.2.3.1 supplies no RGB preset for profile 3, so its lighting is
 preserved. A single-slot Apex 5 reset also preserves the separate RGB settings.
 
