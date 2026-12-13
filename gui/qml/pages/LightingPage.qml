@@ -26,7 +26,7 @@ Kirigami.ScrollablePage {
 
     footer: Controls.ToolBar {
         position: Controls.ToolBar.Footer
-        enabled: App.padReady
+        enabled: App.padReady && !App.profile.writing
 
         contentItem: RowLayout {
             spacing: Kirigami.Units.largeSpacing
@@ -34,9 +34,11 @@ Kirigami.ScrollablePage {
             Controls.Label {
                 objectName: "lightingHint"
                 text: {
+                    if (App.lighting.writing)
+                        return "Writing lighting…";
+                    if (App.lighting.loaded && !App.lighting.canWrite)
+                        return "Select this profile on the pad or reload before applying.";
                     if (App.lighting.apex6) {
-                        if (!App.lighting.canWrite)
-                            return "Select this profile on the pad or reload before applying.";
                         return App.lighting.dirty ? "Unsaved changes. Apply may persist on the controller."
                             : "Applied changes may persist without an explicit save.";
                     }

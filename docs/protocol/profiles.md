@@ -807,6 +807,30 @@ macros, checking the active slot before the lighting read and write.
 With four v3.2 profiles, the Qt replay kept a saved Z macro, a desktop
 recording and an onboard recording visible after reload in all four slots.
 
+#### Verifying an edit
+
+In the 7.1.5.4 replay, recording M1 onboard left the mapping version tag
+unchanged. Selecting another profile and returning also discarded a staged
+edit before command 166. Compare the 840 mapping bytes and the 1,656 stored
+macro bytes before writing. The four trailing transfer bytes can change
+after a reset. Command 166 also restores the store version to `0x0100`.
+When importing an older backup, keep the target store version and check
+the 64-event playback limit for every macro.
+
+In Switch mode, command 161 reported active IDs 4–7. Write headers
+compared the raw ID before translating it. Sending logical slot 2 while
+slot 6 was active reloaded the slot between runs, losing earlier changes.
+Using the reported raw ID for every run preserved the edit in all four
+slots. The version array in command 161 still referred to the first bank.
+
+After saving C, Z, M1, M2, M3 and M4 with 12 events each except 24 for M2,
+re-recording M2 onboard produced word offsets `0, 20, 40, 60, 20, 92`.
+M3 at word 60 still played. Read each distinct offset independently and
+bound each record by the next higher address. The editor shows the
+readable records but refuses to repack a table with duplicate pointers.
+This preserves the original bytes for backup. These observations are from
+offline firmware replay with simulated storage.
+
 #### Which store does the onboard recorder use?
 
 On 7.1.5.4, the Turbo shortcut handler (`0xc8da`) uses the recorder
@@ -841,9 +865,9 @@ and this test does not explain the complete editor report.
 
 On 7.1.5.4, dropping one packet from every command 172 reply in the replay
 produced **No profile open** and a missing-packet error. Changing the count
-to zero or the only offset to `0xffff` in a complete transfer produced
-**No macros in this profile** while the saved macro still played. These
-were injected faults. The cause on the reported controller is unknown.
+to zero or the only offset to `0xffff` in a complete transfer left no
+decodable macros while the saved macro still played. A bad offset now
+also triggers a read-only warning. These were injected faults. The cause on the reported controller is unknown.
 
 If a macro still plays but the profile shows no macros, avoid editing the
 slot. Back it up in the desktop app immediately after reload. In the checkout

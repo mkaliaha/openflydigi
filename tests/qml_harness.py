@@ -645,6 +645,7 @@ class Setup(QObject):
         def open_legacy():
             # Mirror the model code set on each verified open, including after _drop().
             worker._code = "k5"
+            worker._uid = pad.uid
             return pad
 
         worker._controller = open_legacy

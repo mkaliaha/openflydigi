@@ -167,6 +167,7 @@ ColumnLayout {
 
     Controls.ItemDelegate {
         objectName: "reloadButton"
+        enabled: root.showingDock || !discard.busy
         Layout.fillWidth: true
         icon.name: "view-refresh"
         text: root.showingDock ? "Reload from dock" : "Reload from pad"

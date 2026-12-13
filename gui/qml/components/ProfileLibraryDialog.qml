@@ -19,7 +19,8 @@ Kirigami.Dialog {
 
     readonly property bool onPad: App.padReady && !App.devices.currentIsDock && App.profile.apex6
                                   && App.profile.loaded && App.profile.canSaveToFlash
-    readonly property bool clean: !App.profile.dirty && !App.lighting.dirty && !App.profile.writing
+    readonly property bool clean: !App.profile.dirty && !App.lighting.dirty
+                                  && !App.profile.writing && !App.lighting.writing
     readonly property var entry: App.library.entries[entries.currentIndex] || ({})
     property string chosenId
     property string chosenName

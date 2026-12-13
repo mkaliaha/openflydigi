@@ -449,7 +449,10 @@ class QueuedProfileTests(MockBusTests):
         until(lambda: profile.slots.stored(0) != before)
 
         self.assertEqual(mapping.MappingConfig(self.first.blobs[0]).mapping("b")[2], 10)
-        self.assertEqual(profile.slots.stored(0), submitted)
+        expected = mapping.unpack_config(submitted)
+        if save:
+            expected.data_version = self.first.saved_version
+        self.assertEqual(profile.slots.stored(0), mapping.pack_config(expected))
         self.assertEqual(profile.keys.turboAt(row), 20)
         self.assertEqual(profile.title, "Later edit")
         self.assertTrue(profile.dirty)
@@ -503,22 +506,71 @@ class QueuedProfileTests(MockBusTests):
         self.assertEqual(self.first.saved[0], self.first.blobs[0])
         self.assertNotEqual(self.first.saved[0], before[0])
 
-    def test_legacy_apply_to_known_inactive_slot_only_writes_that_slot(self):
+    def test_legacy_apply_cannot_verify_an_inactive_slot_without_switching(self):
         self.launch_pads("k5")
-        active_before = bytes(self.first.blobs[1])
+        before = {slot: bytes(blob) for slot, blob in self.first.blobs.items()}
         self.first.active = 1
         self.app.requestStatus.emit()
         until(lambda: self.app.profile.slots.active == 1)
-        self.assertEqual(self.app.profile.cfgId, 0)
         self.app.profile.title = "Bench"
-        with patch("gui.worker.effects.engage_stored") as engage:
-            self.app.profile.write(False)
-            until(lambda: not self.app.profile.dirty)
-            engage.assert_not_called()
-        self.assertEqual(mapping.MappingConfig(self.first.blobs[0]).title, "Bench")
+        self.app.profile.write(False)
+        self.assertFalse(self.app.profile.writing)
+        self.assertTrue(self.app.profile.dirty)
         self.assertEqual(self.first.active, 1)
-        self.assertEqual(self.first.blobs[1], active_before)
+        self.assertEqual(self.first.blobs, before)
         self.assertFalse(self.first.saved)
+
+    def test_external_turbo_change_is_not_lost_to_an_adjacent_key(self):
+        self.launch_pads("k5")
+        profile = self.app.profile
+        other = mapping.MappingConfig(self.first.blobs[0])
+        other.set_mapping("b", "b", mapping.TURBO_WHILE_HELD, 15)
+        self.first.blobs[0][:] = other.blob
+        profile.keys.setTurbo(profile.keys.rowForKey("a"), 10)
+        profile.write(True)
+        until(lambda: not profile.writing)
+        self.assertTrue(profile.dirty)
+        self.assertEqual(profile.keys.turboAt(profile.keys.rowForKey("a")), 10)
+        self.assertEqual(self.first.blobs[0], other.blob)
+        self.assertIn("changed on the pad", self.app.device.error)
+        self.assertFalse(self.first.saved)
+
+    def check_fast_selection(self, model):
+        self.launch_pads(model)
+        profile = self.app.profile
+        for slot in (1, 2, 1):
+            profile.select(slot)
+        until(lambda: profile.loaded and profile.slots.active == 1)
+        self.assertEqual(profile.cfgId, 1)
+        self.assertEqual(self.first.slot if profile.apex6 else self.first.active, 1)
+        for slot in (2, 1, 3):
+            profile.select(slot)
+        until(lambda: profile.loaded and profile.slots.active == 3)
+        self.assertEqual(profile.cfgId, 3)
+        self.assertEqual(self.first.slot if profile.apex6 else self.first.active, 3)
+
+    def test_fast_selection_apex5(self):
+        self.check_fast_selection("k5")
+
+    def test_fast_selection_vader(self):
+        self.check_fast_selection("f5")
+
+    def test_fast_selection_apex6(self):
+        self.check_fast_selection("k6")
+
+    def test_first_explicit_reload_after_native_conflict_reads_the_pad(self):
+        self.launch_pads("k6")
+        profile = self.app.profile
+        profile.nativeMacros.create(7)
+        other = gpa6_profile.MappingConfig(self.first.ram(5))
+        other.set_macro(1, steps=[dict(key="x", event=1, delay=0), dict(key="x", event=0, delay=20)])
+        self.first.configs[0][5] = bytes(other.blob)
+        profile.write(True)
+        until(lambda: not profile.writing)
+        self.assertTrue(profile.dirty)
+        self.app.reload()
+        until(lambda: profile.loaded and not profile.dirty and self.app.lighting.loaded)
+        self.assertEqual(profile.nativeConfig.mapping.blob, other.blob)
 
     def test_slot_change_during_legacy_write_skips_save_and_live_effects(self):
         self.launch_pads("k5")
@@ -540,6 +592,159 @@ class QueuedProfileTests(MockBusTests):
         self.assertEqual(self.first.active, 1)
         self.assertFalse(self.first.saved)
         self.assertTrue(self.app.profile.dirty)
+
+
+class LightingWriteTests(MockBusTests):
+    def open_lighting(self, *codes):
+        self.configure(codes, [True] * len(codes))
+        self.launch()
+        self.worker = self.app.thread.worker
+        self.pad = mock.instance("mock:pad0")
+        self.light = self.app.lighting
+        until(lambda: self.light.canWrite)
+
+    def check_two_edits(self, code):
+        self.open_lighting(code)
+        light = self.light
+        light.effect = 1
+        light.colours.setColour(0, "#ff0000")
+        light.write(True)
+        until(lambda: not light.writing)
+        self.assertFalse(light.dirty)
+        calls = []
+        light.writeRequested.connect(lambda *args: calls.append(args))
+        light.colours.setColour(0, "#0000ff")
+        light.write(False)
+        # Reverting one packet before the first acknowledgement must not
+        # submit a second diff against the pre-Apply (red) frames.
+        light.colours.setColour(0, "#ff0000")
+        light.brightness = 17
+        light.write(True)
+        self.assertEqual(len(calls), 1)
+        self.assertFalse(light.canWrite)
+        until(lambda: not light.writing)
+        self.assertTrue(light.dirty)
+        self.assertEqual(self.pad.led_blob[20:23], bytes.fromhex("0000ff"))
+        light.write(True)
+        until(lambda: not light.writing)
+        self.assertFalse(light.dirty or light.saveNeeded)
+        self.assertEqual(self.pad.led_blob, light._edited.blob)
+        self.assertEqual(self.pad.led_blob[20:23], bytes.fromhex("ff0000"))
+
+    def test_vader_in_flight_edit(self):
+        self.check_two_edits("f5")
+
+    def test_apex5_in_flight_edit(self):
+        self.check_two_edits("k5")
+
+    def test_vader_lighting_uses_the_original_bank_and_preserves_its_tag(self):
+        from flydigi.mock.pad import FakePad
+
+        pad = FakePad(slots=8, device_type=130)
+        pad.active = 6
+        pad.blobs[6][mapping.OFF_DATA_VERSION:mapping.OFF_DATA_VERSION + 2] = b"\x57\x13"
+        worker, light = DeviceWorker(), LightingModel()
+        worker._ctrl, worker._code, worker._uid = pad, "f5", pad.uid
+        worker.lighting_loaded.connect(light.configLoaded)
+        light.writeRequested.connect(worker.write_lighting)
+        worker.lighting_write_failed.connect(light.writeFailed)
+        worker.lighting_written.connect(lambda _, save, blob, uid, slot:
+                                        light.confirmWritten(blob, save, uid, slot))
+        light.setActive(2)
+        worker.load_lighting(2)
+        self.assertTrue(light.canWrite)
+        self.assertEqual(pad.active, 6)
+        light.brightness = 11
+        pad.active = 2
+        light.write(True)
+        self.assertTrue(light.dirty and light.canWrite)
+        self.assertFalse(pad.saved)
+        self.assertEqual(pad.active, 2)
+        pad.active = 6
+        light.write(True)
+        self.assertFalse(light.dirty or light.writing)
+        self.assertEqual(pad.active, 6)
+        self.assertEqual(pad.saved_version, 0x1357)
+        self.assertEqual(pad.led_slots[6][6], 11)
+        self.assertEqual(pad.led_slots[2][6], 20)
+
+    def test_native_lighting_refusal_finishes_without_losing_draft(self):
+        self.open_lighting("k6")
+        self.light.effect = 2
+        self.pad.change_profile(1)
+        before = self.pad.ram(4)
+        self.light.write(True)
+        until(lambda: not self.light.writing)
+        self.assertEqual(self.pad.ram(4), before)
+        self.assertTrue(self.light.dirty)
+        self.app.reload()
+        until(lambda: self.app.profile.cfgId == 1 and self.light.canWrite)
+        self.assertFalse(self.light.dirty)
+
+    def test_reset_loads_new_vader_baseline_only_for_slots_with_presets(self):
+        self.open_lighting("f5")
+        light = self.light
+        self.app.profile.select(1)
+        until(lambda: light.canWrite)
+        light.effect = 1
+        light.colours.setColour(0, "#ff0000")
+        light.write(True)
+        until(lambda: not light.writing)
+        light.brightness = 17
+        self.app.profile.resetToFactory()
+        until(lambda: light.canWrite and not light.dirty)
+        self.assertEqual(light._edited.blob, self.pad.led_slots[1])
+        self.assertNotEqual(light._edited.blob[20:23], bytes.fromhex("ff0000"))
+        light.brightness = 17
+        light.write(True)
+        until(lambda: not light.writing)
+        self.assertEqual(light._edited.blob, self.pad.led_slots[1])
+        self.app.profile.select(2)
+        until(lambda: light.canWrite)
+        light.brightness = 17
+        reads = []
+        self.worker.lighting_loaded.connect(lambda *args: reads.append(args))
+        self.app.profile.resetToFactory()
+        until(lambda: reads)
+        self.assertTrue(light.dirty)
+        self.assertEqual(light.brightness, 17)
+
+    def test_stale_global_lighting_never_reaches_another_apex5(self):
+        self.open_lighting("k5", "k5")
+        target = mock.instance("mock:pad1")
+        previous = bytes(self.pad.led_blob)
+        before = bytes(target.led_blob)
+        self.select(1, target)
+        until(lambda: self.light.canWrite)
+        refusals = []
+        self.worker.profile_write_refused.connect(refusals.append)
+        self.light.writeRequested.emit(bytes(len(previous)), previous, True, self.pad.uid, -1)
+        until(lambda: refusals)
+        self.assertFalse(target.saved)
+        self.assertEqual(target.led_blob, before)
+
+    def test_changed_lighting_and_wrong_readback_keep_the_edit(self):
+        self.open_lighting("f5")
+        light = self.light
+        light.brightness = 17
+        self.pad.led_blob[6] = 50
+        light.write(True)
+        until(lambda: not light.writing)
+        self.assertTrue(light.canWrite and light.dirty)
+        self.assertEqual(self.pad.led_blob[6], 50)
+        self.assertFalse(self.pad.saved)
+        self.app.reload()
+        until(lambda: light.canWrite and light.brightness == 50)
+        light.brightness = 17
+        with patch("gui.worker.lighting.write_config", return_value=1):
+            light.write(True)
+            until(lambda: not light.writing)
+        self.assertFalse(self.pad.saved)
+        self.assertTrue(light.canWrite and light.dirty)
+        light.write(True)
+        until(lambda: not light.writing)
+        self.assertFalse(light.dirty or light.saveNeeded)
+        self.assertEqual(self.pad.led_blob[6], 17)
 
 
 class FoundationTests(unittest.TestCase):
@@ -756,6 +961,7 @@ class FoundationTests(unittest.TestCase):
         legacy = TestPad()
         self.worker._drop()
         self.worker._controller = lambda: legacy
+        self.worker._code, self.worker._uid = "k5", legacy.uid
         self.app._backend_changed("k5", legacy.uid)
         self.app.reload()
         until(lambda: self.app.profile.loaded and self.app.lighting.loaded and self.app.settings.loaded)
@@ -1110,11 +1316,14 @@ class ValueTests(unittest.TestCase):
         model.setActive(0)
         model.effect = 1
         submitted = bytes(model._edited.blob)
+        model.write(False)
         model.brightness = 33
-        model.apex6Written(submitted, False, pad.uid, 0)
+        self.assertFalse(model.canWrite)
+        self.assertTrue(model.confirmWritten(submitted, False, pad.uid, 0))
         self.assertTrue(model.dirty)
         self.assertEqual(model.brightness, 33)
-        model.apex6Written(submitted, True, "ff" * 16, 0)
+        self.assertTrue(model.canWrite)
+        self.assertFalse(model.confirmWritten(submitted, True, "ff" * 16, 0))
         self.assertTrue(model.saveNeeded)
 
     def test_all_effects_and_eight_colours(self):

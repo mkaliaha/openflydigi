@@ -152,6 +152,7 @@ def load_shell(qt_app, pad=None, controller=None):
             if worker._ctrl is not handle:
                 worker.backend_changed.emit("k5", handle.uid)
             worker._code = "k5"
+            worker._uid = handle.uid
             worker._ctrl = handle
             return worker._ctrl
 
@@ -585,6 +586,50 @@ def test_vader_reload_keeps_lighting_on_the_macro_slot(qt_app):
                 app.shutdown()
 
 
+def test_slow_discovery_does_not_queue_timer_scans(qt_app):
+    from flydigi import registry
+
+    with isolated_pad_bus("f5", "k5"):
+        mock.instance("mock:pad0").versions["main"] = "7.2.2.8"
+        app = gui_app.App()
+        app.start(False)
+        requests = []
+        app.requestDevices.connect(lambda: requests.append(None))
+
+        def finish(*, ready=False):
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                if not app._scan_pending and (not ready or app.padReady):
+                    return
+                pump(qt_app, 1)
+
+        try:
+            # Do not process the worker's queued replies until both timers
+            # have fired repeatedly, as they do during a slow receiver probe.
+            for _ in range(10):
+                app._info_timer.timeout.emit()
+                app._devices_timer.timeout.emit()
+            finish()
+            check("periodic discovery shares one scan",
+                  len(requests) == 1 and app.devices.count == 2 and not app.padReady)
+            app._devices_timer.timeout.emit()
+            app.devices.refresh()
+            app.devices.refresh()
+            app.devices.select(1)
+            finish(ready=True)
+            check("a manual refresh runs once more without losing a selection",
+                  len(requests) == 3 and app.padReady
+                  and app.devices.pad == "uid:" + mock.instance("mock:pad1").uid)
+            with patch.object(registry, "list_devices", side_effect=OSError("test failure")):
+                app.devices.refresh()
+                finish()
+            app._devices_timer.timeout.emit()
+            finish()
+            check("a failed discovery releases the next scan", len(requests) == 5 and not app._scan_pending)
+        finally:
+            app.shutdown()
+
+
 def test_a_vader_is_refused_before_anything_is_written(qt_app):
     """An explicitly selected Vader 4 is identified before any writer runs."""
     from flydigi import registry
@@ -1010,6 +1055,7 @@ def main():
                      test_shutdown_stops_the_thread_before_closing_the_device,
                      test_vader_reload_keeps_lighting_on_the_macro_slot,
                      test_a_vader_is_refused_before_anything_is_written,
+                     test_slow_discovery_does_not_queue_timer_scans,
                      test_a_pad_that_arrives_late_is_found_and_read,
                      test_a_pad_that_was_there_all_along_is_read_once,
                      test_a_dismissed_no_controller_message_stays_dismissed,

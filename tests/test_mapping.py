@@ -10,7 +10,9 @@ import importlib.machinery
 import importlib.util
 import io
 import os
+import struct
 import sys
+import tempfile
 from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -151,7 +153,9 @@ def test_apply_and_save():
     check("apply is acknowledged", mapping.apply_config(pad, 2) is True)
     check("apply switches the pad", pad.active == 2)
     check("save is acknowledged", mapping.save_config(pad) is True)
-    check("save captures every slot", len(pad.saved) == 4)
+    check("save captures only the running slot and its macro store",
+          pad.saved == {2: bytes(pad.blobs[2])}
+          and pad.saved_macros == {2: bytes(pad.macro_blobs[2])})
 
 
 def mapping_tool():
@@ -1449,19 +1453,15 @@ def test_a_restore_writes_this_model_s_profile_and_not_the_other_s():
     bytes go out, and this is the assertion that they are not the Apex 5's.
     """
     vader = FakePad(device_type=130)
-    restored, _saved = mapping.reset_config(vader, 0)
-    # What landed on the pad, not what was returned: the returned config carries
-    # the fresh change tag the save went out under, which is the one field a
-    # factory profile is *meant* to differ in afterwards.
-    check("a Vader gets the Vader's factory profile",
-          bytes(vader.blobs[0]) == bytes(factory_config.for_slot(0, "f5")))
+    restored, saved = mapping.reset_config(vader, 0)
+    # Save updates the tag in RAM and flash. Every other byte must match
+    # the factory profile for this model.
+    expected = mapping.MappingConfig(factory_config.for_slot(0, "f5"))
+    expected.data_version = restored.data_version
+    check("a Vader gets the Vader's factory profile with the fresh tag",
+          saved and vader.blobs[0] == vader.saved[0] == restored.blob == expected.blob)
     check("which is not the Apex 5's",
           bytes(vader.blobs[0]) != bytes(factory_config.for_slot(0, "k5")))
-    tag = mapping.OFF_DATA_VERSION
-    check("and only the change tag differs from the bytes as committed",
-          bytes(restored.blob[:tag]) == bytes(factory_config.for_slot(0, "f5")[:tag])
-          and bytes(restored.blob[tag + 2:])
-              == bytes(factory_config.for_slot(0, "f5")[tag + 2:]))
     check("and it is a v3.2 profile, so its macros are not in the blob",
           restored.proto_version == mapping.PROTO_V32
           and not restored.macros_in_blob, str(restored.proto_version))
@@ -2054,6 +2054,137 @@ def test_the_v32_store_is_bounded_and_orphan_free():
     check("and the key really moved", config.mapping("m1")[0] == "b")
 
 
+def test_vader_onboard_replacement_keeps_distinct_records_readable():
+    # 7.1.5.4 replay after replacing M2 on the controller. Z is referenced
+    # twice. M3 at word 60 still plays even though word 20 follows it.
+    config = mapping.read_config(FakePad(device_type=130), 0)
+    store = config.macro_store.blob
+    struct.pack_into("<7H", store, 2, 6, 0, 20, 40, 60, 20, 92)
+    for word, key in ((0, "c"), (20, "z"), (40, "m1"), (60, "m3"), (92, "m2")):
+        start = 24 + 4 * word
+        count = 4 if key == "m2" else 12
+        struct.pack_into("<BHBH", store, start, mapping.KEY_IDS[key], count, 1, 0)
+        for i in range(count):
+            struct.pack_into("<HBB", store, start + 32 + 4 * i, 7 * ((i + 1) // 2), 7, 1 - i % 2)
+    raw = mapping.pack_config(config)
+    check("each distinct Vader body remains visible in first-reference order",
+          [m["key"] for m in config.macros()] == ["c", "z", "m1", "m3", "m2"])
+    check("Buttons and Macros both see the still-playable recording",
+          config.mapping("m3")[0] == "macro" and len(config.macro("m3")["steps"]) == 12)
+    check("duplicate offsets show a read-only warning", "duplicate" in config.macro_warning)
+    edits = config.macros()
+    edits[0]["name"] = "rename"
+    check("repacking, replacing, deleting and remapping all refuse the ambiguous table",
+          _raises(lambda: config.set_macros(edits))
+          and _raises(lambda: config.set_macro("m4", TAP_A))
+          and _raises(lambda: config.clear_macro("m3"))
+          and _raises(lambda: config.set_mapping("m3", "a")))
+    check("the original backup still round-trips exactly",
+          mapping.pack_config(mapping.unpack_config(mapping.pack_config(config))) == raw)
+    config.set_mapping("m4", "x")
+    check("unrelated remaps preserve all raw macro bytes", config.macro_page == raw[840:])
+    config.macro_store = config.macro_store.empty_copy()
+    check("an explicit factory clear still works", not config.macro_warning and not config.macros())
+
+
+def test_legacy_macro_offsets_and_playback_validation():
+    for pad in (FakePad(), FakePad(device_type=130)):
+        cfg = mapping.read_config(pad, 0)
+        cfg.set_macro("m1", TAP_A, interval=100)
+        cfg.set_macro("m2", TAP_A, interval=200)
+        if cfg.macros_in_blob:
+            data, at, width = cfg.blob, mapping.OFF_MACROS + 1, 1
+        else:
+            data, at, width = cfg.macro_store.blob, 4, 2
+        second = data[at + width:at + 2 * width]
+        data[at:at + 2 * width] = second + bytes(width)
+        check("unique out-of-order offsets remain editable",
+              not cfg.macro_warning and [m["key"] for m in cfg.macros()] == ["m2", "m1"])
+        check("inline intervals follow slot order, separate intervals follow bodies",
+              cfg.macro("m2")["interval"] == (100 if cfg.macros_in_blob else 200))
+        data[at:at + width] = bytes(width)
+        check("a duplicate offset blocks silent removal on either format",
+              _raises(lambda: cfg.clear_macro("m1")))
+        data[at:at + width] = (2 if cfg.macros_in_blob else 9).to_bytes(width, "little")
+        check("an overlap cannot be repacked as a shorter sequence",
+              _raises(lambda: cfg.set_macro("m3", TAP_A)))
+        data[at:at + width] = b"\xff" * width
+        check("unset active offset leaves other records readable but read-only",
+              cfg.macro("m1") is not None and _raises(cfg.validate_macros))
+
+    cfg = mapping.read_config(FakePad(device_type=130), 0)
+    store = cfg.macro_store.blob
+    struct.pack_into("<HH", store, 2, 1, 337)
+    struct.pack_into("<BHBH", store, 24 + 4 * 337, 18, 0, 1, 0)
+    check("7.1.5.4 rejects starts without 288 bytes of remaining space",
+          not cfg.macros() and _raises(cfg.validate_macros))
+    struct.pack_into("<H", store, 4, 0)
+    struct.pack_into("<BHBH", store, 24, 18, 1, mapping.MACRO_TOGGLE, 1)
+    struct.pack_into("<HBB", store, 56, 65535, 4, 1)
+    check("an imported repeat must fit its gap on the clock",
+          "repeat gap" in cfg.macro_warning and _raises(cfg.validate_macros))
+    struct.pack_into("<BHBH", store, 24, 18, 2, mapping.MACRO_ONCE, 0)
+    struct.pack_into("<HBB", store, 60, 0, 4, 0)
+    check("non-monotone timestamps cannot be rewritten with a changed duration",
+          "timestamps" in cfg.macro_warning and _raises(cfg.validate_macros))
+    cfg.macro_store = cfg.macro_store.empty_copy()
+    cfg.set_macro("m1", TAP_A)
+    cfg.set_macro("m2", TAP_A)
+    cfg.macro_store.blob[312] = mapping.KEY_IDS["m1"]
+    check("two different bodies sharing a trigger cannot be silently merged",
+          len(cfg.macros()) == 2 and _raises(lambda: cfg.clear_macro("m1")))
+    cfg.macro_store = mapping.MacroStore(b"\xff" * 1620)
+    cfg.set_macro("z", TAP_A * 33)
+    cfg.set_macro("m1", TAP_A * 2)
+    check("an 81-packet store retains SDK limits", not cfg.macro_warning)
+    cfg.macro_store.blob.extend(b"\xff" * 40)
+    check("restoring that backup onto 83-packet firmware refuses 66 steps",
+          "64 steps" in cfg.macro_warning and _raises(cfg.validate_macros))
+
+
+def test_legacy_cli_macro_guard_and_bare_restore():
+    tool = mapping_tool()
+    pad = FakePad(device_type=130)
+    pad.device_code = "f5"
+
+    def run(*args):
+        with patch.object(tool, "open_pad", return_value=pad), \
+                patch.object(sys, "argv", ["flydigi-mapping", *args]), \
+                contextlib.redirect_stdout(io.StringIO()):
+            tool.main()
+
+    cfg = mapping.read_config(pad, 0)
+    cfg.set_macro("m1", TAP_A)
+    cfg.set_macro("m2", TAP_A)
+    mapping.write_config(pad, 0, cfg)
+    with tempfile.TemporaryDirectory() as folder:
+        path = os.path.join(folder, "profile.bin")
+        run("backup", "0", path)
+        check("CLI backup stays a bare profile", os.path.getsize(path) == 840)
+        run("rename", "0", "Other")
+        run("restore", "0", path, "--save")
+        check("bare CLI restore leaves the live macro store alone",
+              pad.saved_macros[0] == cfg.macro_page
+              and mapping.MappingConfig(pad.saved[0]).title == cfg.title)
+        pad.macro_blobs[0][6:8] = b"\0\0"
+        before = pad.packets_received
+        for edit in (("set", "0", "m1", "a"), ("clear", "0", "m1"),
+                     ("macro-clear", "0", "m1")):
+            check(f"CLI {edit[0]} rejects ambiguous macro removal before writes",
+                  _raises(lambda: run(*edit, "--save"), SystemExit)
+                  and pad.packets_received == before)
+        pad = FakePad()
+        pad.device_code = "k5"
+        invalid = mapping.read_config(pad, 0)
+        invalid.set_macro("m1", TAP_A)
+        invalid.blob[mapping.OFF_MACROS + 1] = 255
+        with open(path, "wb") as fh:
+            fh.write(invalid.blob)
+        check("CLI refuses an unsafe inline backup before sending packets",
+              _raises(lambda: run("restore", "0", path, "--save"), SystemExit)
+              and not pad.packets_received and not pad.saved)
+
+
 def test_a_profile_and_its_store_travel_as_one_value():
     """`pack_config` -- what the desktop app carries across its worker thread."""
     apex = mapping.read_config(FakePad(), 0)
@@ -2165,6 +2296,9 @@ def main():
                  test_the_macro_limits_move_with_the_protocol_version,
                  test_the_v32_store_round_trips_through_a_pad,
                  test_the_v32_store_is_bounded_and_orphan_free,
+                 test_vader_onboard_replacement_keeps_distinct_records_readable,
+                 test_legacy_macro_offsets_and_playback_validation,
+                 test_legacy_cli_macro_guard_and_bare_restore,
                  test_a_profile_and_its_store_travel_as_one_value,
                  test_the_apply_decision_can_see_a_v32_macro_change,
                  test_lighting_round_trip, test_lighting_brightness_is_clamped,

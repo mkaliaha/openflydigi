@@ -147,8 +147,11 @@ def parse_steps(tokens):
 
 
 def show_macros(config):
+    warning = config.macro_warning
+    if warning:
+        print(f"warning: {warning}", file=sys.stderr)
     stored = config.macros()
-    if not stored:
+    if not stored and not warning:
         print("no macros in this profile")
         return
     for macro in stored:
@@ -319,7 +322,13 @@ def main():
 
     args = parser.parse_args()
     ctrl = open_pad(args.device)
+    try:
+        run(ctrl, args)
+    except (ValueError, mapping.ProtocolError) as exc:
+        sys.exit(f"error: {exc}")
 
+
+def run(ctrl, args):
     if args.cmd == "list":
         for cfg_id in range(args.profiles):
             try:
@@ -382,6 +391,9 @@ def main():
         # Reading is what makes this profile the running one, which 171 needs:
         # the command names the destination and copies whatever is live.
         config = read(ctrl, args.cfg)
+        status = mapping.read_status(ctrl)
+        if status is None or status["raw_active"] != args.cfg:
+            sys.exit("error: select the source XInput profile before copying")
         stripped = config.normalise_for_switch()
         for note in stripped:
             print(f"dropped for the Switch: {note}")
@@ -414,7 +426,7 @@ def main():
             turbo = f" turbo {frequency}" if frequency else ""
             print(f"  {key:<7} -> {target}{turbo}{note}")
         print(f"  gyro    -> {describe_motion(config)}")
-        if config.macros():
+        if config.macros() or config.macro_warning:
             print()
             show_macros(config)
         return
@@ -464,10 +476,7 @@ def main():
                   f"{macro_recorder.total_ms(steps)} ms:")
             for line in macro_recorder.describe(steps):
                 print(f"    {line}")
-        try:
-            new.set_macro(args.key, steps, MACRO_TYPES[args.type], args.interval)
-        except (ValueError, mapping.ProtocolError) as exc:
-            sys.exit(f"error: {exc}")
+        new.set_macro(args.key, steps, MACRO_TYPES[args.type], args.interval)
     elif args.cmd == "macro-clear":
         if args.key not in mapping.KEY_IDS:
             sys.exit(f"error: unknown key {args.key!r}")
@@ -492,12 +501,8 @@ def main():
             keys = (args.key, args.key2)
         elif args.key is not None or args.key2 is not None:
             keys = (args.key, args.key2)
-        try:
-            new.set_motion(target=target, enable_type=args.enable, keys=keys,
-                           sensitivity=args.sensitivity,
-                           dead_zone=args.dead_zone)
-        except ValueError as exc:
-            sys.exit(f"error: {exc}")
+        new.set_motion(target=target, enable_type=args.enable, keys=keys,
+                       sensitivity=args.sensitivity, dead_zone=args.dead_zone)
         print(f"gyro: {describe_motion(new)}")
         landed = new.motion()
         if args.key2 is not None and landed["keys"][1] != args.key2:
@@ -518,7 +523,13 @@ def main():
         if len(blob) != len(config.blob):
             sys.exit(f"error: {args.path} is {len(blob)} bytes, "
                      f"pad expects {len(config.blob)}")
-        new = mapping.MappingConfig(blob, args.cfg)
+        # A CLI backup contains only the mapping profile. Keep the copy
+        # of the live v3.2 store for the before/after comparison.
+        new.blob[:] = blob
+        if new.proto_version != config.proto_version:
+            sys.exit("error: This profile uses a different format from the controller.")
+        if new.macros_in_blob:
+            new.validate_macros()
 
     commit(ctrl, args.cfg, new, config, getattr(args, "save", False))
 

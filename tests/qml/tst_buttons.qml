@@ -175,7 +175,7 @@ TestCase {
         mouseClick(save);
         tryCompare(App.profile, "dirty", false, 5000, "the write never completed");
 
-        compare(Pad.savedCount, 4, "the save never reached flash");
+        compare(Pad.savedCount, 1, "the save never reached flash");
         compare(Pad.turboOf(0, "m2"), 10, "the pad did not get the turbo rate");
     }
 

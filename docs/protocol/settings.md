@@ -339,7 +339,9 @@ Stored trigger effects need a live command to take effect. On capable pads,
 a Vibration bind or 81 for other effects. Side 3 (`Both`) acknowledges the
 command without engaging the effect ([protocol section 3a](../../PROTOCOL.md#3a-setforcetrigger--effect-based-used-by-the-dsxadapter-trigger-path)).
 The CLI and desktop use `profile_write.write_profile` to replay effects after
-active-slot edits. Writes to inactive slots skip replay and cannot save.
+active-slot edits. Both Apply and Save require the active slot. Reading
+another profile to verify a pending write would select it and re-seat the
+trigger motors.
 Disconnecting clears the live bind, so [game routes](../development/game-detection.md)
 reapply it as needed.
 

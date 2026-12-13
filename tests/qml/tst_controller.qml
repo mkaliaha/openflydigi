@@ -156,7 +156,39 @@ TestCase {
         mouseClick(save);
         tryCompare(App.profile, "saveNeeded", false, 5000,
                    "the save never completed");
-        compare(Pad.savedCount, 4, "the save did not reach flash");
+        compare(Pad.savedCount, 1, "the save did not reach flash");
+    }
+
+    function test_dirty_and_applied_edits_are_protected_on_navigation() {
+        let prompt = findChild(page, "discardProfileDialog");
+        let slot = App.profile.cfgId;
+        let target = findChild(page, "profileSlot" + ((slot + 1) % 4));
+        App.profile.title = "Trial";
+        target.clicked();
+        tryCompare(prompt, "visible", true);
+        compare(App.profile.cfgId, slot);
+        verify(App.profile.dirty);
+        prompt.close();
+        tryCompare(prompt, "visible", false);
+
+        findChild(page, "applyButton").clicked();
+        tryCompare(App.profile, "dirty", false, 5000);
+        verify(App.profile.saveNeeded);
+        target.clicked();
+        tryCompare(prompt, "visible", true);
+        verify(prompt.subtitle.indexOf("memory") >= 0);
+        compare(App.profile.cfgId, slot);
+        prompt.close();
+        tryCompare(prompt, "visible", false);
+
+        let before = Fixture.profileReads;
+        findChild(page, "reloadRow").clicked();
+        tryVerify(() => Fixture.profileReads > before, 5000);
+        compare(App.profile.title, "Trial");
+        verify(findChild(page, "saveButton").enabled);
+        findChild(page, "saveButton").clicked();
+        tryCompare(App.profile, "saveNeeded", false, 5000);
+        compare(Pad.savedCount, 1);
     }
 
     function test_the_save_button_is_not_eaten_by_a_mnemonic() {

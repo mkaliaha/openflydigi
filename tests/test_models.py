@@ -558,11 +558,13 @@ def test_vader_recording_edit_and_backup():
         save=request.save, expected_active=request.active)
     profile.finishWrite(request, result)
     saved = mapping.pack_config(mapping.read_config(pad, 0))
+    check("the completed save caches the new version without needing a reload",
+          saved == profile.slots.stored(0) == mapping.pack_config(profile.config) and not profile.dirty)
     profile.profileLoaded(0, saved, "Profile 1")
     check("the new macro survives a fresh read with millisecond steps and gap",
           result.saved and macros.count == 2 and role(macros, 1, b"key") == "m2"
           and role(macros, 1, b"duration") == 37 and role(macros, 1, b"interval") == 3003
-          and role(macros, 1, b"typeIndex") == 1 and saved == request.blob)
+          and role(macros, 1, b"typeIndex") == 1 and profile.config.data_version == result.data_version)
     with tempfile.TemporaryDirectory() as folder:
         path = os.path.join(folder, "vader.bin")
         profile.backup(path)
@@ -572,16 +574,60 @@ def test_vader_recording_edit_and_backup():
         profile.restore(path)
         check("both macros return from the full backup", macros.count == 2 and not profile.dirty)
         with open(path, "wb") as fh:
-            fh.write(initial[:2460])
+            # A different SDK transfer version must never replace the
+            # controller's own macro header on conversion.
+            fh.write(initial[:840] + b"\xff\xff" + initial[842:2460])
         profile.restore(path)
         check("an SDK-sized backup restores into the controller's longer store",
               macros.count == 1 and len(profile.config.macro_page) == 1660
+              and profile.config.macro_store.version == 0x0100
               and role(macros, 0, b"duration") == 173)
         with open(path, "wb") as fh:
             fh.write(initial[:840])
         profile.restore(path)
         check("a bare profile clears macros without changing transfer size",
               macros.count == 0 and len(profile.config.macro_page) == 1660)
+
+
+def test_restore_obeys_the_target_playback_limit_before_replacing_a_draft():
+    profile = _v32_profile()
+    profile.modelCode = "f5"
+    profile.title = "Keep this"
+    old = mapping.pack_config(profile.config)
+    source = profile.config.copy()
+    source.macro_store.blob = source.macro_store.blob[:1620]
+    source.set_macro("z", RECORDED * 33)
+    failures = []
+    profile.restoreFailed.connect(failures.append)
+    with tempfile.NamedTemporaryFile() as backup:
+        backup.write(mapping.pack_config(source))
+        backup.flush()
+        profile.restore(backup.name)
+    check("SDK backups cannot bypass firmware playback limits",
+          failures and "64 steps" in failures[-1] and profile.dirty
+          and mapping.pack_config(profile.config) == old, str(failures))
+
+
+def test_pending_save_matches_device_slot_and_ram():
+    profile, _ = make_profile()
+    profile.title = "Staged"
+    write_and_confirm(profile, False)
+    staged = profile.slots.stored(0)
+    profile.forget()
+    profile.profileLoaded(0, staged, "Staged")
+    check("rereading RAM retains a pending save", profile.saveNeeded and not profile.dirty)
+    profile.select(1)
+    profile.profileLoaded(1, staged, "Staged")
+    check("the same bytes on another slot are not pending", not profile.saveNeeded)
+    profile.select(0)
+    profile.profileLoaded(0, bytes(blank_blob("Reverted")), "Reverted")
+    check("reverted RAM no longer offers the previous save", not profile.saveNeeded)
+    profile.title = "Staged"
+    write_and_confirm(profile, False)
+    profile.clear("other")
+    profile.setActive(0)
+    profile.profileLoaded(0, staged, "Staged")
+    check("another controller cannot inherit a pending save", not profile.saveNeeded)
 
 
 def test_legacy_profile_formats_stay_separate():
@@ -826,15 +872,15 @@ def test_saving_a_profile_the_pad_is_not_running_is_refused():
     check("the hint explains why", "whichever profile it is running" in profile.hint,
           profile.hint)
 
-    # Applying without saving is still fine: those packets carry the slot id.
+    # A safe Apply must verify the live bytes. Reading an inactive
+    # profile would switch the controller and re-seat its triggers.
     profile.write(False)
-    check("applying is still allowed", len(writes) == 1, str(writes))
-    profile.finishWrite(writes[0], profile_write.WriteResult(1))
+    check("inactive Apply retains the draft", not writes and profile.dirty and not profile.canApply)
 
     profile.setActive(0)                       # pad now runs the edited slot
     check("saving is offered once the pad is on it", profile.canSaveToFlash)
     profile.write(True)
-    check("and now it is sent", len(writes) == 2 and writes[1].save,
+    check("and now it is sent", len(writes) == 1 and writes[0].save,
           str(writes))
 
 
@@ -880,10 +926,16 @@ def test_lighting_applying_without_saving_still_offers_a_save():
     model = make_lighting()
     check("a freshly read lighting config needs no save", not model.saveNeeded)
     model.effect = models.EFFECT_NAMES.index("Static")
-    model.confirmWritten(False)
+    model.write(False)
+    model.confirmWritten(bytes(model._edited.blob), False, "", -1)
     check("applying clears dirty", not model.dirty)
     check("but it still needs saving", model.saveNeeded)
-    model.confirmWritten(True)
+    applied = bytes(model._edited.blob)
+    model.clear(reloading=True)
+    model.configLoaded(applied)
+    check("reloading applied lighting still offers Save", model.saveNeeded)
+    model.write(True)
+    model.confirmWritten(applied, True, "", -1)
     check("saving clears it", not model.saveNeeded)
 
 
@@ -1576,7 +1628,7 @@ def test_lighting_write_and_confirm():
     model.write(True)
     check("lighting write emits a request", len(seen) == 1)
     check("it asks to save", seen[0][2] is True)
-    model.confirmWritten(True)
+    model.confirmWritten(seen[0][0], True, "", -1)
     check("confirming clears lighting dirty", not model.dirty)
 
 
@@ -3561,7 +3613,8 @@ def test_lighting_dirty_comes_back_down_as_well_as_up():
     # Through a different mutator, because each one reaches `_mark` on its own.
     model.brightness = 0 if model.brightness else 1
     check("another field dirties it too", model.dirty)
-    model.confirmWritten(True)
+    model.write(True)
+    model.confirmWritten(bytes(model._edited.blob), True, "", -1)
     check("confirming makes the edit the reference copy", not model.dirty)
     check("and there is nothing left to save", not model.saveNeeded)
 
@@ -4511,6 +4564,8 @@ def main():
                  test_a_v32_profile_is_offered_its_own_limits_and_marked_experimental,
                  test_vader_recording_edit_and_backup,
                  test_legacy_profile_formats_stay_separate,
+                 test_restore_obeys_the_target_playback_limit_before_replacing_a_draft,
+                 test_pending_save_matches_device_slot_and_ram,
                  test_an_apex_5_profile_is_not_marked_experimental,
                  test_the_limits_move_when_the_open_profile_does,
                  test_onboard_recording_replaces_a_remap_and_clears_on_reload,

@@ -28,7 +28,7 @@ Kirigami.ScrollablePage {
     objectName: "macrosPage"
     title: "Macros"
 
-    readonly property bool blocked: !App.profile.apex6 && App.device.thirdParty
+    readonly property bool blocked: !App.profile.apex6 && (App.device.thirdParty || App.profile.macroWarning !== "")
 
     actions: [
         Kirigami.Action {
@@ -76,7 +76,7 @@ Kirigami.ScrollablePage {
             objectName: "macrosThirdParty"
             Layout.fillWidth: true
             Layout.margins: Kirigami.Units.largeSpacing
-            visible: page.blocked
+            visible: !App.profile.apex6 && App.device.thirdParty
             type: Kirigami.MessageType.Warning
             text: "Other software is allowed to take the pad over"
                   + (App.device.controlBy !== ""
@@ -87,10 +87,19 @@ Kirigami.ScrollablePage {
         }
 
         Kirigami.InlineMessage {
+            objectName: "macrosReadOnly"
+            Layout.fillWidth: true
+            Layout.margins: Kirigami.Units.largeSpacing
+            visible: App.profile.macroWarning !== ""
+            type: Kirigami.MessageType.Warning
+            text: App.profile.macroWarning
+        }
+
+        Kirigami.InlineMessage {
             objectName: "macrosExperimental"
             Layout.fillWidth: true
             Layout.margins: Kirigami.Units.largeSpacing
-            visible: App.profile.loaded && App.profile.macros.experimental
+            visible: App.profile.loaded && !page.blocked && App.profile.macros.experimental
             type: Kirigami.MessageType.Warning
             text: "Experimental. Back up the profile before editing. "
                   + "Use Apply and save to activate new macros, then reload from the pad "

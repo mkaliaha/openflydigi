@@ -17,7 +17,7 @@ import Apex5
 Controls.ToolBar {
     id: root
     position: Controls.ToolBar.Footer
-    enabled: App.padReady
+    enabled: App.padReady && !App.lighting.writing
 
     contentItem: RowLayout {
         spacing: Kirigami.Units.largeSpacing
@@ -46,7 +46,7 @@ Controls.ToolBar {
             Controls.ToolTip.text: App.profile.apex6
                 ? "Takes effect at once. The controller may retain applied changes without saving."
                 : App.profile.macros.experimental ? "Stages changes in memory. Use Apply and save for macro playback."
-                : !App.profile.canSaveToFlash ? "Updates the edited slot in memory. Switch to it to use it."
+                : !App.profile.canApply ? "Switch to the edited profile so it can be verified."
                 : "Takes effect at once. Confirmed on hardware: "
                                    + "an applied change is lost when the pad sleeps."
         }

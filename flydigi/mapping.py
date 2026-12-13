@@ -76,7 +76,7 @@ CMD_RESET = 175
 # the tell -- it refuses any id outside `> 3 && < 8` -- and their `SaveConfig`
 # accepts a live slot anywhere in 0..7.
 SLOTS = 4
-SWITCH_BANK = 4
+SWITCH_BANK = blobs.SWITCH_BANK
 
 PROFILE_BYTES = 840         # v3.1 and v3.2, independent of byte 2
 OFF_PROTO_VERSION = 0
@@ -585,8 +585,8 @@ def read_status(ctrl, wait=1.0, slots=4):
 
     Cheap, and unlike `read_config` it has no side effect -- worth preferring
     wherever it will do. The version ids are each config's `data_version`
-    field, so a caller can tell whether a cached copy is still current without
-    reading the config at all. 0xFFFF means the slot has never been written.
+    field. Onboard macro recording can change the store without changing
+    this tag. 0xFFFF means the slot has never been written.
     """
     for body in blobs.replies(ctrl, build(CMD_STATUS, b""), wait,
                               blobs.answers(CMD_STATUS)):
@@ -595,9 +595,11 @@ def read_status(ctrl, wait=1.0, slots=4):
         raw = body[5]
         # Slots are reported across two banks of four; the second bank reports
         # 4..7 for the same profiles.
-        active = logical_slot(raw) if raw < SWITCH_BANK + SLOTS else 0
+        if raw >= SWITCH_BANK + SLOTS or len(body) < 6 + 2 * slots:
+            continue
+        active = logical_slot(raw)
         versions = [(body[7 + 2 * i] << 8) | body[6 + 2 * i] for i in range(slots)]
-        return {"active": active, "versions": versions}
+        return {"active": active, "raw_active": raw, "versions": versions}
     return None
 
 
@@ -625,7 +627,7 @@ def read_config(ctrl, cfg_id, wait=1.5, retries=3, macros=True):
     """
     with ctrl.claim():
         blob = blobs.read_blob(ctrl, CMD_READ, cfg_id, f"config {cfg_id}",
-                               wait=wait, retries=retries)
+                               wait=wait, retries=retries, valid_slots=blobs.profile_slots(cfg_id))
         config = MappingConfig(blob, cfg_id)
         if macros and not config.macros_in_blob:
             if len(blob) != PROFILE_BYTES:
@@ -767,7 +769,14 @@ def reset_config(ctrl, cfg_id, wait=0.5):
             current.macro_store = read_macro_store(ctrl, cfg_id, wait=max(wait, 1.5))
         if current.macro_store is not None:
             factory.macro_store = current.macro_store.empty_copy()
-        write_config(ctrl, cfg_id, factory, old=current, wait=wait, rgb=rgb)
+        status = read_status(ctrl)
+        if status is None or status["active"] != logical_slot(cfg_id):
+            raise ProtocolError("Active profile changed before factory reset.")
+        raw = status["raw_active"]
+        write_config(ctrl, raw, factory, old=current, wait=wait, rgb=rgb)
+        status = read_status(ctrl)
+        if status is None or status["raw_active"] != raw:
+            raise ProtocolError("Active profile changed during factory reset.")
         version = next_data_version(current.data_version)
         saved = save_config(ctrl, version)
         if saved:
@@ -936,6 +945,85 @@ MACRO_NAME_BYTES = 20
 MACRO_OFFSET_UNSET = 0xFFFF
 
 
+def _macro_ranges(data, *, separate, strict=False):
+    """Return (slot, start, end) once per distinct, readable body.
+
+    The recorder can leave offsets out of order or repeat one. Firmware
+    looks them up independently. Bound a read by the next higher address,
+    retaining table order for the inline page's per-slot repeat intervals.
+    Never rebuild a store from a partial or ambiguous view of its contents.
+    """
+    header = MACRO_STORE_HEADER if separate else MACRO_HEADER
+    body = MACRO_STORE_BODY if separate else MACRO_WORD
+    firmware = separate and len(data) == MACRO_STORE_BYTES
+    end = min(len(data), MACRO_STORE_DATA_BYTES) if separate else len(data)
+    if end < header:
+        if strict:
+            raise ValueError("Incomplete macro header.")
+        return []
+    if separate:
+        count, *offsets = struct.unpack_from(f"<{1 + MACRO_STORE_SLOTS}H", data, 2)
+    else:
+        count, *offsets = data[:header]
+    if count > len(offsets):
+        # Older empty pages can be erased throughout, including the count.
+        first = 2 if separate else 0
+        if strict and any(value != 0xff for value in data[first:end]):
+            raise ValueError("Invalid macro count.")
+        return []
+
+    # 7.1.5.4 checks room for a full 288-byte record at *each start*
+    # even when the SDK placed short records closer together (0x10a00).
+    required = MACRO_RECORD_BYTES if firmware else body
+    starts = {}
+    for slot, offset in enumerate(offsets[:count]):
+        start = header + offset * MACRO_WORD
+        if start + required > end or start in starts:
+            if strict:
+                raise ValueError("Invalid or duplicate macro offset.")
+            continue
+        starts[start] = slot
+    ranges = []
+    for start, slot in starts.items():
+        stop = min((other for other in starts if other > start), default=end)
+        if stop - start >= body:
+            ranges.append((slot, start, stop))
+        elif strict:
+            raise ValueError("Overlapping macro headers.")
+    return ranges
+
+
+def _validate_macro_page(data, *, separate):
+    """Check that the entire page is safe to repack or import as a backup."""
+    limits = MACRO_LIMITS_V32 if separate else MACRO_LIMITS_V31
+    body = MACRO_STORE_BODY if separate else MACRO_WORD
+    triggers = set()
+    total = 0
+    for _, start, end in _macro_ranges(data, separate=separate, strict=True):
+        key, count, kind = struct.unpack_from("<BHB", data, start)
+        if key in triggers:
+            raise ValueError("Multiple macros have the same trigger.")
+        triggers.add(key)
+        if separate and len(data) == MACRO_STORE_BYTES and count > MACRO_RECORD_STEPS:
+            raise ValueError(f"This firmware plays at most {MACRO_RECORD_STEPS} steps per macro.")
+        steps = start + body
+        if steps + count * MACRO_WORD > end:
+            raise ValueError("Truncated or overlapping macro steps.")
+        total += count
+        if total > limits.steps:
+            raise ValueError(f"This profile holds at most {limits.steps} macro steps.")
+        previous = 0
+        for at in range(steps, steps + count * MACRO_WORD, MACRO_WORD):
+            when = struct.unpack_from("<H", data, at)[0]
+            if when < previous:
+                raise ValueError("Macro timestamps are out of order.")
+            previous = when
+        if separate and kind in (MACRO_WHILE_HELD, MACRO_TOGGLE):
+            interval = struct.unpack_from("<H", data, start + 4)[0]
+            if previous + interval > 0xffff:
+                raise ValueError("Macro duration plus repeat gap cannot exceed 65535 ms.")
+
+
 def read_macro_store(ctrl, cfg_id, wait=1.5, retries=3):
     """Read one profile's macro store. Command 172.
 
@@ -943,7 +1031,7 @@ def read_macro_store(ctrl, cfg_id, wait=1.5, retries=3):
     """
     blob = blobs.read_blob(ctrl, CMD_READ_MACROS, cfg_id,
                            f"macro store {cfg_id}", wait=wait, retries=retries,
-                           valid_slots=(logical_slot(cfg_id), logical_slot(cfg_id) + SWITCH_BANK))
+                           valid_slots=blobs.profile_slots(cfg_id))
     if len(blob) not in MACRO_STORE_SIZES:
         raise ProtocolError(f"unexpected macro store size: {len(blob)} bytes")
     return MacroStore(blob, cfg_id)
@@ -996,31 +1084,12 @@ class MacroStore:
 
     def has_trigger(self, key_id):
         """Check the Buttons page binding without decoding all steps per key."""
-        return any(self.blob[start] == key_id for start, _ in self._bodies())
-
-    def _bodies(self):
-        """Byte ranges bounded by the next record and the end of storage."""
-        data = self.blob
-        if len(data) < MACRO_STORE_HEADER:
-            return
-        count = struct.unpack_from("<H", data, 2)[0]
-        if not 1 <= count <= MACRO_STORE_SLOTS:
-            return
-        offsets = struct.unpack_from(f"<{MACRO_STORE_SLOTS}H", data, 4)
-        for slot in range(count):
-            if offsets[slot] == MACRO_OFFSET_UNSET:
-                continue
-            start = MACRO_STORE_HEADER + offsets[slot] * MACRO_WORD
-            end = len(data)
-            if slot + 1 < count and offsets[slot + 1] != MACRO_OFFSET_UNSET:
-                end = MACRO_STORE_HEADER + offsets[slot + 1] * MACRO_WORD
-            end = min(end, len(data), MACRO_STORE_DATA_BYTES)
-            if end - start >= MACRO_STORE_BODY:
-                yield start, end
+        return any(self.blob[start] == key_id
+                   for _, start, _ in _macro_ranges(self.blob, separate=True))
 
     def _records(self):
         """Yield body positions alongside decoded records for lossless edits."""
-        for start, end in self._bodies():
+        for _, start, end in _macro_ranges(self.blob, separate=True):
             body = self.blob[start:end]
             claimed = body[1] | (body[2] << 8)
             steps = min(claimed, (len(body) - MACRO_STORE_BODY) // MACRO_WORD)
@@ -1054,6 +1123,7 @@ class MacroStore:
         refused rather than truncated, for the reason `identity.NICKNAME_MAX` is
         -- a name silently shortened on the device is worse than a rejected one.
         """
+        _validate_macro_page(self.blob, separate=True)
         macros = list(macros)
         if len(macros) > limits.slots:
             raise ValueError(
@@ -1096,6 +1166,7 @@ class MacroStore:
             struct.pack_into("<H", blob, 4 + 2 * slot, (pos - MACRO_STORE_HEADER) // MACRO_WORD)
             blob[pos:pos + size] = body
             pos += MACRO_RECORD_BYTES if fixed else size
+        _validate_macro_page(blob, separate=True)
         self.blob = blob
 
     @staticmethod
@@ -1167,6 +1238,11 @@ def pack_config(config):
     if config.macro_store is None:
         return bytes(config.blob)
     return bytes(config.blob) + bytes(config.macro_store.blob)
+
+
+def profile_contents(config):
+    """All stored bytes, excluding the four extra transfer bytes on 7.1.5.4."""
+    return pack_config(config)[:PROFILE_BYTES + MACRO_STORE_DATA_BYTES]
 
 
 def unpack_config(data, cfg_id=None):
@@ -1460,6 +1536,22 @@ class MappingConfig:
         return [None if raw == MACRO_INTERVAL_UNSET else raw * MACRO_TICK_MS
                 for raw in self.blob[base : base + MACRO_SLOTS]]
 
+    def validate_macros(self):
+        """Raise ValueError if the attached macros cannot be safely restored or edited."""
+        if self.macros_in_blob:
+            _validate_macro_page(self.blob[OFF_MACROS:OFF_MACROS + MACRO_REGION], separate=False)
+        elif self.macro_store is not None:
+            _validate_macro_page(self.macro_store.blob, separate=True)
+
+    @property
+    def macro_warning(self):
+        """Explain a read-only macro view while keeping the raw backup available."""
+        try:
+            self.validate_macros()
+        except ValueError as exc:
+            return f"{exc} Macros are read-only. Back up the profile before making changes."
+        return ""
+
     def macros(self):
         """Every macro stored in this profile, in slot order.
 
@@ -1476,21 +1568,9 @@ class MappingConfig:
         if not self.macros_in_blob:
             return [] if self.macro_store is None else self.macro_store.macros()
         data = self.blob[OFF_MACROS : OFF_MACROS + MACRO_REGION]
-        count = data[0] if data else 0
-        # An untouched region is 0xFF throughout, so the count byte alone
-        # separates "five macros" from "never written" -- as Flydigi's reader
-        # does, which returns nothing outside 1..5.
-        if not 1 <= count <= MACRO_SLOTS:
-            return []
-        offsets = list(data[1 : 1 + count])
         intervals = self._macro_intervals()
         out = []
-        for slot in range(count):
-            start = MACRO_HEADER + offsets[slot] * MACRO_WORD
-            end = (MACRO_HEADER + offsets[slot + 1] * MACRO_WORD
-                   if slot + 1 < count else len(data))
-            if not 0 <= start <= end <= len(data) or end - start < MACRO_WORD:
-                continue
+        for slot, start, end in _macro_ranges(data, separate=False):
             body = data[start:end]
             steps_stored = body[1] | (body[2] << 8)
             # Trust the space, not the count: a truncated body would otherwise
@@ -1538,6 +1618,7 @@ class MappingConfig:
                     "this config has none attached -- read one with "
                     "read_macro_store(), or let read_config() do it")
             return self.macro_store.set_macros(macros, limits=limits)
+        self.validate_macros()
         macros = list(macros)
         if len(macros) > limits.slots:
             raise ValueError(f"the pad holds {limits.slots} macros, got {len(macros)}")
@@ -1574,6 +1655,7 @@ class MappingConfig:
         # write matches one Space Station wrote byte for byte.
         region = bytearray(b"\xff" * MACRO_REGION)
         region[: len(header) + len(body)] = header + body
+        _validate_macro_page(region, separate=False)
         self.blob[OFF_MACROS : OFF_MACROS + MACRO_REGION] = region
 
         # The intervals belong to the slots rather than to the macros in them,

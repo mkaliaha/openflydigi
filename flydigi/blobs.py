@@ -18,6 +18,18 @@ from . import device
 
 # NewXInput moves 20 bytes per packet; older protocols use 10.
 PKG_SIZE = 20
+SWITCH_BANK = 4
+
+
+def profile_slots(cfg_id):
+    """163, 167 and 172 reply with the slot in the current bank.
+
+    A request for 2 can return 6 in Switch mode and vice versa. A single
+    transfer must still come from one raw ID, as checked by read_blob.
+    """
+    if 0 <= cfg_id < 2 * SWITCH_BANK:
+        return (cfg_id, cfg_id ^ SWITCH_BANK)
+    return (cfg_id,)
 
 
 class ProtocolError(Exception):

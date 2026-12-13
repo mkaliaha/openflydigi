@@ -24,7 +24,7 @@ from threading import Event
 from PySide6.QtCore import Property, QObject, QThread, QTimer, Signal, Slot
 from PySide6.QtQml import QmlElement, QmlSingleton
 
-from flydigi import games
+from flydigi import games, mapping
 
 from .models import (DeviceModel, DevicesModel, DockModel, DsModeModel,
                      GameFilterModel, GameListModel, LightingModel,
@@ -78,6 +78,7 @@ class App(QObject):
     # slot on an object living in another thread just runs it on this one,
     # which would put blocking HID traffic back on the UI thread.
     requestInfo = Signal()
+    requestDevices = Signal()
     requestStatus = Signal()
     requestRelaySessions = Signal()
     requestLighting = Signal()
@@ -127,6 +128,8 @@ class App(QObject):
         # A macro the pad cannot hold, or a recording that caught nothing, is
         # the same kind of news -- it goes to the same banner.
         self._profile.macros.refused.connect(self._setup_failed)
+        self._profile.saveRefused.connect(self._setup_failed)
+        self._profile.restoreFailed.connect(self._setup_failed)
         self._profile.macros.recordRequested.connect(self._record_legacy_macro)
 
         self._profile.setSlotCount(PROFILE_COUNT)
@@ -145,7 +148,10 @@ class App(QObject):
         self._info_timer.timeout.connect(self._poll_pad)
         self._devices_timer = QTimer(self)
         self._devices_timer.setInterval(DEVICES_INTERVAL_MS)
-        self._devices_timer.timeout.connect(self._devices.refreshRequested)
+        self._devices_timer.timeout.connect(self._scan_devices)
+        self._devices.refreshRequested.connect(partial(self._scan_devices, explicit=True))
+        self._scan_pending = False
+        self._scan_again = False
         self._polling = False
         self._window_visible = True
         # Our own copy, because `connectedChanged` is not an edge: both
@@ -217,7 +223,8 @@ class App(QObject):
             (self._screen.uploadRequested, self._screen_upload_starting),
             (self._screen.settingRequested, worker.set_screen_setting),
         )
-        self._devices.refreshRequested.connect(worker.refresh_devices)
+        self.requestDevices.connect(worker.refresh_devices)
+        worker.scan_finished.connect(self._scan_finished)
         self._devices.padSelected.connect(self._pad_requested)
         self._devices.padSelected.connect(worker.select_pad)
         worker.pad_selected.connect(self._pad_selected)
@@ -246,9 +253,10 @@ class App(QObject):
         worker.versions_changed.connect(self._device.versionsReceived)
         worker.lighting_loaded.connect(self._legacy_lighting_loaded)
         worker.lighting_written.connect(self._lighting_written)
+        worker.lighting_write_failed.connect(self._lighting.writeFailed)
+        worker.lighting_reset.connect(self._lighting_reset)
         worker.apex6_lighting_loaded.connect(self._apex6_lighting_loaded)
-        worker.apex6_lighting_written.connect(self._lighting.apex6Written)
-        worker.apex6_lighting_written.connect(self._profile.apex6LightingWritten)
+        worker.apex6_lighting_written.connect(self._apex6_lighting_written)
         worker.vibration_applied.connect(self._vibration_applied)
         worker.settings_changed.connect(self._settings.stateReceived)
         worker.setting_written.connect(self._settings.writeFinished)
@@ -302,13 +310,33 @@ class App(QObject):
             if self._requested_pad:
                 self._poll_pad()
 
-    def _poll_pad(self):
+    def _scan_devices(self, *, explicit=False):
+        # A legacy timeout followed by a native receiver probe can take
+        # longer than the search interval. Both timers share one request.
+        # Keep a manual refresh made during a scan so it sees new hotplugs.
+        if self.thread is None:
+            return
+        if self._scan_pending:
+            if explicit:
+                self._scan_again = True
+            return
+        self._scan_pending = True
+        self.requestDevices.emit()
+
+    @Slot()
+    def _scan_finished(self):
+        self._scan_pending = False
+        if self._scan_again:
+            self._scan_again = False
+            self._scan_devices()
+
+    def _poll_pad(self, *, explicit=False):
         if self._pending_selections or self._xhaptics.running:
             return
         if self._requested_pad:
             self.requestInfo.emit()
         else:
-            self._devices.refresh()
+            self._scan_devices(explicit=explicit)
 
     @Slot()
     def shutdown(self):
@@ -400,6 +428,7 @@ class App(QObject):
             return
         self._pad_ready = ready
         if not ready:
+            self._profile.cancelSelection()
             self._cancel_macro_recording()
         for signal, slot in self._pad_actions:
             if ready:
@@ -437,7 +466,8 @@ class App(QObject):
     @Slot(str, int)
     def _library_restored(self, selector, slot):
         if (self.padReady and self._requested_pad == selector and self._profile.cfgId == slot
-                and not (self._profile.dirty or self._lighting.dirty)):
+                and not (self._profile.dirty or self._lighting.dirty
+                         or self._profile.writing or self._lighting.writing)):
             self.reload()
 
     @Property(LightingModel, constant=True)
@@ -519,10 +549,9 @@ class App(QObject):
         pad audibly re-seat its trigger motors.
         """
         if self._polling and not self.padReady:
-            self._poll_pad()
+            self._poll_pad(explicit=True)
             return
-        if self._profile.apex6 or self._profile.modelCode == "f5":
-            self._lighting.clear(apex6=self._profile.apex6)
+        self._lighting.clear(apex6=self._profile.apex6, reloading=True)
         self.requestInfo.emit()
         self._read_the_rest(keep_edits=False)
 
@@ -542,8 +571,11 @@ class App(QObject):
         in minutes, while an editing session touches it not at all.
         """
         if self._profile.apex6:
-            self._native_refresh_pending = not (keep_edits and (
-                self._lighting.dirty or self._profile.dirty or self._profile.writing))
+            # Reconnecting during an explicit reload must not cancel the
+            # current-profile read requested by the user.
+            if not keep_edits or not (self._lighting.dirty or self._profile.dirty
+                                      or self._profile.writing or self._lighting.writing):
+                self._native_refresh_pending = True
             self.requestStatus.emit()
             self.requestTransport.emit()
             self.requestSettings.emit()
@@ -558,7 +590,8 @@ class App(QObject):
         self.requestSettings.emit()
         # Vader 5 Pro reads lighting with the profile. A separate slot-zero
         # read would discard staged macros on every other slot.
-        if self._profile.modelCode != "f5" and not (keep_edits and self._lighting.dirty):
+        if self._profile.modelCode != "f5" and not (keep_edits and (
+                self._lighting.dirty or self._lighting.writing)):
             self.requestLighting.emit()
         if not (keep_edits and (self._profile.dirty or self._profile.writing)):
             self._profile.forget()
@@ -738,14 +771,22 @@ class App(QObject):
         else:
             self._profile.setActive(slot)
 
+    def _lighting_reset(self, uid, slot):
+        if self._backend_key != ("f5", uid):
+            return
+        presets = self._devices.capabilities.get("factory_lighting_slots", ())
+        if slot < 0 or (slot == self._profile.cfgId and slot in presets):
+            self._lighting.clear()
+
     def _legacy_lighting_loaded(self, blob, uid, slot):
-        if slot >= 0 and (self._backend_key != ("f5", uid) or slot != self._profile.cfgId
-                          or self._lighting.dirty):
+        if (self._backend_key != (self._profile.modelCode, uid)
+                or self._lighting.dirty or self._lighting.writing
+                or (slot >= 0 and mapping.logical_slot(slot) != self._profile.cfgId)):
             return  # a newer selection or an edit preserved across reconnect
         self._lighting.configLoaded(blob, uid, slot)
 
     def _apex6_lighting_loaded(self, blob, uid, slot):
-        if self._profile.cfgId >= 0 and slot != self._profile.cfgId:
+        if self._backend_key != ("k6", uid) or (self._profile.cfgId >= 0 and slot != self._profile.cfgId):
             return  # a read queued before a newer profile selection
         self._lighting.apex6ConfigLoaded(blob, uid, slot)
 
@@ -780,8 +821,12 @@ class App(QObject):
             self._device.status = (f"Profile {cfg_id + 1} save acknowledged" if saved else
                                    f"Profile {cfg_id + 1} applied and verified")
 
+    def _apex6_lighting_written(self, blob, saved, uid, slot):
+        if self._lighting.confirmWritten(blob, saved, uid, slot):
+            self._profile.apex6LightingWritten(blob, saved, uid, slot)
+
     def _lighting_written(self, packets, saved, blob, uid, slot):
-        if not self._lighting.confirmWritten(saved, blob, uid, slot):
+        if not self._lighting.confirmWritten(blob, saved, uid, slot):
             return
         where = "saved to flash" if saved else "in memory only"
         self._device.status = f"Lighting: wrote {packets} packet(s), {where}"

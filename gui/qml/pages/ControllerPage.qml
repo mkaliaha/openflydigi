@@ -72,6 +72,7 @@ Kirigami.ScrollablePage {
 
             FormCard.FormButtonDelegate {
                 objectName: "reloadRow"
+                enabled: !discard.busy
                 text: "Reload from pad"
                 description: "Re-reads device info, the open profile and the lighting"
                 icon.name: "view-refresh"
@@ -107,7 +108,7 @@ Kirigami.ScrollablePage {
                     width: parent ? parent.width : implicitWidth
                     autoExclusive: false
                     checked: slotRow.isCurrent
-                    enabled: App.padReady
+                    enabled: App.padReady && !discard.busy
                     onClicked: {
                         discard.request(slotRow.index)
                         checked = Qt.binding(() => slotRow.isCurrent)
@@ -234,7 +235,8 @@ Kirigami.ScrollablePage {
                                + "can read those back — only a Switch shows "
                                + "the result."
                 icon.name: "edit-copy"
-                enabled: App.padReady && App.profile.loaded
+                enabled: App.padReady && App.profile.loaded && App.profile.canApply
+                         && !App.profile.dirty && !discard.busy
                 onClicked: App.profile.copyToSwitch()
             }
 
@@ -256,7 +258,7 @@ Kirigami.ScrollablePage {
                 description: "Restores mappings, sticks, triggers, macros, and the profile name. "
                              + page.resetLightingText
                 icon.name: "edit-undo"
-                enabled: App.padReady && App.profile.loaded
+                enabled: App.padReady && App.profile.loaded && !discard.busy
                 onClicked: resetDialog.open()
             }
 
@@ -297,7 +299,7 @@ Kirigami.ScrollablePage {
                 description: "The pad's own reset. It cannot be aimed at one "
                              + "profile — every slot goes back, names included."
                 icon.name: "edit-clear-all"
-                enabled: App.padReady
+                enabled: App.padReady && !discard.busy
                 onClicked: resetAllDialog.open()
             }
         }
@@ -363,7 +365,9 @@ Kirigami.ScrollablePage {
         title: "Restore to factory?"
         subtitle: "Profile " + (App.profile.cfgId + 1)
                   + " will return to its factory mappings, sticks, triggers, macros, and name. "
-                  + page.resetLightingText + "\n\nThis writes to the controller’s flash. "
+                  + page.resetLightingText
+                  + (page.restoresLighting && App.lighting.dirty ? " Unapplied lighting edits will be discarded." : "")
+                  + "\n\nThis writes to the controller’s flash. "
                   + (App.profile.modelCode === "f5"
                      ? "This also clears onboard macros, including any missing from the profile backup."
                      : "Profile backup files contain mappings and macros.")
@@ -371,7 +375,7 @@ Kirigami.ScrollablePage {
         customFooterActions: [
             Kirigami.Action {
                 text: "Restore to factory"
-                enabled: App.padReady
+                enabled: App.padReady && !discard.busy
                 icon.name: "edit-undo"
                 onTriggered: {
                     App.profile.resetToFactory();
@@ -391,13 +395,16 @@ Kirigami.ScrollablePage {
         subtitle: "This is the pad's own reset and it cannot be aimed at one "
                   + "profile — Flydigi's command takes a slot number and "
                   + "ignores it. All four go back to how they left the "
-                  + "factory, names included, in flash, with no undo.\n\n"
+                  + "factory, names included, in flash, with no undo."
+                  + (App.profile.modelCode === "f5" && App.lighting.dirty
+                     ? " Unapplied lighting edits will be discarded." : "")
+                  + "\n\n"
                   + "To restore just one, use the button under its name."
         standardButtons: Kirigami.Dialog.Cancel
         customFooterActions: [
             Kirigami.Action {
                 text: "Restore all four"
-                enabled: App.padReady
+                enabled: App.padReady && !discard.busy
                 icon.name: "edit-clear-all"
                 onTriggered: {
                     App.profile.resetAllProfiles();
