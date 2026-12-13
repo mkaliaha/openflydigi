@@ -28,7 +28,7 @@ for an individual operation. A successful read does not validate writes.
 | Hardware | Status | Scope |
 |---|---|---|
 | Flydigi Apex 5 | Hardware-validated | Reference controller. Profiles, mappings, macros, sticks, gyro-to-stick, vibration, adaptive triggers, lighting, settings, display, game routes, and virtual-DualSense relays are implemented. |
-| Flydigi Vader 5 Pro | Experimental and partial | Legacy 7.1.x.x supports profiles, settings and the v3.2 macro store. GPA6 7.2.2.8 supports [active-slot configuration and restore](docs/research/vader5.md#guarded-configuration) on DeviceType 130 in emulation. A contributor verified legacy detection and reads on a 2.4 GHz receiver in [PR #3](https://github.com/mkaliaha/openflydigi/pull/3). Physical writes remain unverified. |
+| Flydigi Vader 5 Pro | Experimental and partial | Legacy 7.1.x.x supports profiles, settings and the v3.2 macro store. GPA6 7.2.2.8 supports [four-slot configuration and restore](docs/research/vader5.md#guarded-configuration) on DeviceType 130 in emulation. A contributor verified legacy detection and reads on a 2.4 GHz receiver in [PR #3](https://github.com/mkaliaha/openflydigi/pull/3). Physical writes remain unverified. |
 | Flydigi Apex 6 / Apex 6 Pro | Experimental | Native profiles, settings, screen uploads and USB DualSense emulation. [Physical results](#apex-6-validation) cover the Pro. The base model still needs hardware testing. |
 | Flydigi CD2 dock | Hardware-validated with one noted gap | Device identity, four settings, generated lighting, and picture/GIF sampling are hardware-validated. Nickname read/write is implemented, but nickname writing is not hardware-verified. |
 | Other Flydigi hardware | Unsupported | It may be discovered by the shared transport. Normal configuration commands refuse unsupported models; explicitly ungated developer bench tools are outside that guarantee. |
@@ -36,15 +36,35 @@ for an individual operation. A successful read does not validate writes.
 ### Vader 5 boundaries
 
 The legacy driver requires 7.1.x.x. On [GPA6 7.2.2.8](docs/research/vader5.md),
-the desktop and [CLI](docs/reference/vader5-cli.md) back up the active slot
-and global settings, stage edits and verify writes against all four RAM blocks.
-A restore requires the original controller and slot. The emulator verified
-rollback, queued Save, reload and playback. No physical Vader was available.
+the desktop and [CLI](docs/reference/vader5-cli.md) support all four slots.
+Each write or switch requires a verified recovery file for the original
+controller and slot. Portable profiles preserve destination settings.
+The emulator verified rollback, slot selection, cross-slot macro playback,
+queued Save and recovery after reload. The desktop recorder and vibration
+test used synthetic Linux gamepad input and rumble. No physical Vader was available.
 Of 483 web conversions, all read back exactly but only 469 activated.
 The validator refused all 14 known failures. Switching slots can persist a
 pending edit. [Issue #13](https://github.com/mkaliaha/openflydigi/issues/13)
 still needs [hardware checks](docs/research/vader5.md#remaining-work-for-issue-13).
 The exact firmware transition remains unknown.
+
+#### Issue #13 desktop and firmware review
+
+The 2026-12-13 review of `63d0729` found these gaps in firmware replay and
+mock desktop tests. No physical Vader was involved.
+
+- On XMUL 1.10, Turbo plus a single extra button could leave a self-binding
+  in RAM that failed activation and prevented a restorable backup.
+- On XMUL 1.8, two such bindings activated, but the editor tried to upgrade
+  after each edit and refused to clear either one.
+- Rejected or failed edits could leave a switch showing the opposite of the
+  model value.
+- A lost slot-switch or Save acknowledgement could leave the old profile
+  presented as current and editable.
+- Selecting another controller could silently discard staged changes.
+- A rejected macro recording could still produce a success message.
+- The legacy button test could miss the recovery read after a sleeping
+  controller returned. This also reproduced on the main branch.
 
 The Vader 5 must remain labeled experimental until these paths are verified:
 
@@ -71,8 +91,8 @@ The legacy trigger motor block has no editor.
 
 The [native CLI](docs/reference/apex6-cli.md) and [desktop editors](gui/README.md#apex-6-routing)
 use the GPA6 backend. The legacy configuration allowlist remains `k5` and
-`f5`. Selecting an Apex 6 in the app leaves the daemon’s preferred pad
-unchanged.
+`f5`. The [desktop picker, Apex 5 daemon and xHaptics Auto](docs/guides/setup.md#which-controller-does-the-app-use)
+remember their selections independently.
 
 **An applied mapping can persist without Save.** On Pro firmware 9.0.6.8,
 switching slots and restarting the pad and receiver left the edit in place.

@@ -86,8 +86,6 @@ Kirigami.ApplicationWindow {
         // selected would be offering to edit something that is not on screen.
         {name: "Dock", icon: "battery-full-charging", url: "pages/DockPage.qml",
          kinds: ["dock"]},
-        {name: "Vader 5 Pro", icon: "input-gaming", url: "pages/Vader5Page.qml",
-         kinds: ["pad"]},
         // Neither device's: udev rules, the daemon's unit and the menu entry
         // belong to the installation.
         {name: "Setup", icon: "configure", url: "pages/SetupPage.qml",
@@ -95,7 +93,11 @@ Kirigami.ApplicationWindow {
     ]
 
     readonly property bool showing: visible && visibility !== Window.Minimized
-    onShowingChanged: App.setWindowVisible(showing)
+    onShowingChanged: {
+        if (!showing && App.vader5.liveAction)
+            App.vader5.stopLive()
+        App.setWindowVisible(showing)
+    }
 
     onClosing: (event) => {
         if (App.screen.busy) {
@@ -105,6 +107,9 @@ Kirigami.ApplicationWindow {
     }
 
     property int currentSection: -1
+    readonly property var nativeEditors: [
+        "Controller", "Device", "Buttons", "Macros", "Sticks", "Gyro", "Vibration", "Triggers", "Lighting"
+    ]
 
     function indexOfSection(name) {
         for (let i = 0; i < sections.length; ++i)
@@ -114,32 +119,30 @@ Kirigami.ApplicationWindow {
     }
 
     // Whether a section belongs to the device the picker is on. Sections are
-    // hidden rather than removed: the list stays the same length, so the page
-    // cache and every action's index stay valid, and a section reappears the
-    // moment the other kind of device is selected again.
+    // hidden so each action keeps its index when switching device kinds.
     function sectionVisible(index) {
         const section = sections[index]
         const kinds = section.kinds
-        if (section.name === "Vader 5 Pro")
-            return vader5Gpa6
-        if (kinds && (vader5Gpa6 || kinds.indexOf(App.devices.currentKind) < 0))
+        if (kinds && kinds.indexOf(App.devices.currentKind) < 0)
             return false
+        if (vader5Gpa6 && kinds)
+            return nativeEditors.indexOf(section.name) >= 0
         if (section.name === "xHaptics")
-            return selectedCode === "k6" && (App.devices.capabilities.trigger_haptic === true
-                   || App.devices.capabilities.haptic_grip === true || App.xhaptics.running)
+            return selectedCode === "k6" && (capabilities.trigger_haptic === true
+                   || capabilities.haptic_grip === true || App.xhaptics.running)
         if (section.name === "DualSense")
             return supportsDualSense
         if (App.profile.apex6 && section.name === "Screen")
             return App.screen.nativePanel
         if (App.profile.apex6 && kinds && kinds.indexOf("pad") >= 0)
             // Native Triggers uses scenes and response/zones through GPA6.
-            return ["Controller", "Device", "Buttons", "Macros", "Sticks", "Gyro", "Vibration", "Triggers", "Lighting"].indexOf(section.name) >= 0
+            return nativeEditors.indexOf(section.name) >= 0
         // `needs` is hardware, where `kinds` is which sort of device. A Vader
         // is a pad and gets the pad's pages, but it has no screen and no force
         // triggers -- so a Screen page for a panel it does not have, or the six
         // trigger effects it cannot play, would be the window offering to
         // configure something that is not there.
-        return !section.needs || App.devices.capabilities[section.needs] === true
+        return !section.needs || capabilities[section.needs] === true
     }
 
     // Which kind of device the window last moved itself to. Picking a dock in
@@ -149,28 +152,38 @@ Kirigami.ApplicationWindow {
     // pad while editing its lighting should not throw you back to Controller.
     property string shownKind: ""
 
-    // A bound property with its own change handler rather than a Connections
-    // block: `Connections.target` is typed QObject, and qmllint cannot see that
-    // a QAbstractListModel is one -- the generated qmltypes names the prototype
-    // and stops there, so it reads as assigning the wrong type.
     readonly property string deviceKind: App.devices.currentKind
     readonly property bool vader5Gpa6: App.devices.currentVader5Gpa6
     readonly property bool nativeProfile: App.profile.apex6
     readonly property string selectedCode: App.devices.currentCode
-    readonly property bool supportsDualSense: App.devices.capabilities.dualsense_relay === true
+    readonly property var capabilities: App.devices.capabilities
+    readonly property bool supportsDualSense: capabilities.dualsense_relay === true
     onSupportsDualSenseChanged: leaveHiddenPadPage()
     onSelectedCodeChanged: leaveHiddenPadPage()
     onNativeProfileChanged: leaveHiddenPadPage()
-    onVader5Gpa6Changed: leaveHiddenPadPage()
+    // Same section name, different model and write transaction. Replace the
+    // current page even when the sidebar index stays the same.
+    onVader5Gpa6Changed: {
+        if (currentSection >= 0)
+            openSection(sectionVisible(currentSection) ? currentSection : deviceHome())
+    }
+    readonly property string selectedVader: vader5Gpa6 && App.vader5.available ? App.devices.pad : ""
+    onSelectedVaderChanged: Qt.callLater(loadSelectedVader)
+    function loadSelectedVader() {
+        // A reconnect may have local edits. Never select another slot to
+        // read it, since the switch itself can persist pending changes.
+        if (selectedVader && !App.vader5.dirty && !App.vader5.busy && !App.vader5.restoreInfo)
+            App.vader5.reload(App.vader5.revision)
+    }
     Connections {
         target: App.vader5
         function onOpenRequested() {
             if (root.vader5Gpa6)
-                root.openSection(root.indexOfSection("Vader 5 Pro"))
+                root.openSection(root.indexOfSection("Controller"))
         }
     }
     function deviceHome() {
-        return indexOfSection(vader5Gpa6 ? "Devices" : deviceKind === "dock" ? "Dock" : "Controller")
+        return indexOfSection(deviceKind === "dock" ? "Dock" : "Controller")
     }
     function leaveHiddenPadPage() {
         if (currentSection >= 0 && !sectionVisible(currentSection))
@@ -226,8 +239,8 @@ Kirigami.ApplicationWindow {
     // QQmlEngine::warnings, but there all the same. Creating it here, parented
     // and synchronously, is quiet.
     //
-    // **They used to be kept, and that was the expensive mistake.** The cache
-    // below never dropped anything and nothing called `pop`, `clear` or
+    // **They used to be kept, and that was the expensive mistake.** The old
+    // cache never dropped anything and nothing called `pop`, `clear` or
     // `destroy`; Kirigami does not destroy a replaced page either, because
     // `ColumnView::replaceItem` gates its `deleteLater` on
     // `shouldDeleteOnRemove`, which is false once an item has a visual parent
@@ -244,19 +257,16 @@ Kirigami.ApplicationWindow {
     // which is a thing a person does occasionally, against a cost that was
     // being paid on every notification, which is a thing the pad does
     // constantly.
-    readonly property var pageCache: ({})
+    property bool showingVaderPage: false
 
-    function pageFor(index) {
-        if (!pageCache[index]) {
-            const url = Qt.resolvedUrl(sections[index].url)
-            const component = Qt.createComponent(url, Component.PreferSynchronous)
-            if (component.status === Component.Error) {
-                console.error("cannot load " + url + ": " + component.errorString())
-                return null
-            }
-            pageCache[index] = component.createObject(pageStack)
+    function pageFor(index, vader) {
+        const url = Qt.resolvedUrl(vader ? "pages/Vader5Page.qml" : sections[index].url)
+        const component = Qt.createComponent(url, Component.PreferSynchronous)
+        if (component.status === Component.Error) {
+            console.error("cannot load " + url + ": " + component.errorString())
+            return null
         }
-        return pageCache[index]
+        return component.createObject(pageStack, vader ? {section: sections[index].name} : {})
     }
 
     // Drop a page the window has navigated away from.
@@ -266,29 +276,29 @@ Kirigami.ApplicationWindow {
     // mid-transition is how a window crashes rather than how it saves work.
     // A second is far longer than the transition and costs nothing, since
     // nothing is bound to the page any more by then.
-    function releaseSection(index) {
-        const page = pageCache[index]
-        if (!page)
-            return
-        delete pageCache[index]
+    function releaseSection(page) {
         page.destroy(1000)
     }
 
     function openSection(index) {
-        if (index === currentSection)
+        const vader = vader5Gpa6 && nativeEditors.indexOf(sections[index].name) >= 0
+        if (index === currentSection && vader === showingVaderPage)
             return
-        const page = pageFor(index)
+        const page = pageFor(index, vader)
         if (!page)
             return
-        const leaving = currentSection
+        if (App.vader5.liveAction)
+            App.vader5.stopLive()
+        const leaving = pageStack.currentItem
         currentSection = index
+        showingVaderPage = vader
         // replace() on an empty stack has nothing to replace and drops the
         // page on the floor -- it still gets created, just never shown.
         if (pageStack.depth === 0)
             pageStack.push(page)
         else
             pageStack.replace(page)
-        if (leaving >= 0)
+        if (leaving)
             releaseSection(leaving)
     }
 
@@ -388,7 +398,7 @@ Kirigami.ApplicationWindow {
     Binding {
         target: App.dsmode
         property: "polling"
-        value: root.showing && (root.currentSection === root.indexOfSection("Controller")
+        value: root.showing && !root.vader5Gpa6 && (root.currentSection === root.indexOfSection("Controller")
                                 || root.currentSection === root.indexOfSection("DualSense"))
     }
 

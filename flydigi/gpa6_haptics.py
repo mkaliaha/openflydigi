@@ -347,20 +347,25 @@ class VibrationTest:
     Closing the output descriptor also removes the effect.
     """
 
-    def __init__(self, ctrl, *, expected_uid=None):
+    def __init__(self, ctrl, *, expected_uid=None, stop=None):
         self.ctrl, self.expected_uid = ctrl, expected_uid
+        self._requested_stop = stop
         self._stack = None
+
+    def _read_config(self):
+        return read(self.ctrl, expected_uid=self.expected_uid)
 
     def __enter__(self):
         from . import evdev, evdev_rumble
         stack = contextlib.ExitStack()
         try:
             stack.enter_context(self.ctrl.claim(timeout=0))
-            self.config = read(self.ctrl, expected_uid=self.expected_uid)
+            self.config = self._read_config()
+            self._enabled = any(self.config.vibration(target)["enabled"] for target in ("grips", *SIDES))
             root = evdev.usb_device_of_hidraw(self.ctrl.path)
-            if root is None:
+            if not root:
                 raise gpa6.ProtocolError("cannot resolve selected controller's USB input device")
-            path, _ = evdev.find_device(axes=True, usb_root=root)
+            path, _ = evdev.find_device(axes=True, usb_root=root, require_gamepad=True)
             if path is None:
                 raise gpa6.ProtocolError("selected controller has no gamepad input node")
             self.reader = evdev.Reader(path)
@@ -369,10 +374,17 @@ class VibrationTest:
                 raise gpa6.ProtocolError("selected input node has no trigger axes")
             self.output = evdev_rumble.RumbleOutput(path)
             stack.callback(self.output.close)
+            # Either path can be recycled on detach. Check all three open
+            # descriptors before the output thread can issue any effect.
+            if not (evdev.input_belongs_to(self.ctrl.fd, self.ctrl.path, root)
+                    and evdev.input_belongs_to(self.reader.fileno(), path, root)
+                    and evdev.input_belongs_to(self.output.fd, path, root)):
+                raise gpa6.ProtocolError("selected controller changed while opening vibration test")
+            self.output.require_gamepad_rumble()
             self._active = False
             self._error = None
             self._stop = threading.Event()
-            self._worker = threading.Thread(target=self._run_output, name="apex6-vibration-test", daemon=True)
+            self._worker = threading.Thread(target=self._run_output, name="gpa6-vibration-test", daemon=True)
             self._worker.start()
             stack.callback(self._stop_output)
             self._stack = stack.pop_all()
@@ -393,18 +405,18 @@ class VibrationTest:
             if not self.reader.read():
                 break
         pressed = any(self.reader.axis(code) > .2 for code in (evdev.ABS_Z, evdev.ABS_RZ))
-        enabled = any(self.config.vibration(target)["enabled"] for target in ("grips", *SIDES))
-        if pressed and enabled:
+        active = pressed and self._enabled
+        if active:
             # The web's dual-rumble request uses max(grip, trigger) on each
             # side, with either enabled trigger setting both request levels.
             self.output.play(65535, 65535, 150)
-        elif not (pressed and enabled) and self._active:
+        elif self._active:
             self.output.stop()
-        self._active = pressed and enabled
+        self._active = active
 
     def _run_output(self):
         try:
-            while not self._stop.is_set():
+            while not self._stop.is_set() and not (self._requested_stop and self._requested_stop.is_set()):
                 start = time.monotonic()
                 self.ctrl.check_connected()
                 self._tick_output()

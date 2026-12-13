@@ -114,8 +114,9 @@ class Backend:
     def load_profile(self, slot):
         with self.ctrl.claim(timeout=0):
             self._check()
-            if self.protocol.slot() != slot:
-                self.protocol.select_slot(slot)
+            previous = self.protocol.slot()
+            if previous != slot:
+                self.protocol.select_slot(slot, previous=previous)
             config = gpa6_backup.read_config(self.ctrl, expected_uid=self.uid)
             if config.cfg_id != slot:
                 raise gpa6.ProtocolError("Active profile changed during read")

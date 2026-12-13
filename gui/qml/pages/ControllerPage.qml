@@ -24,7 +24,8 @@ Kirigami.ScrollablePage {
     id: page
     objectName: "controllerPage"
     title: "Controller"
-    readonly property bool restoresLighting: (App.devices.capabilities.factory_lighting_slots || []).indexOf(App.profile.cfgId) >= 0
+    readonly property var capabilities: App.devices.capabilities
+    readonly property bool restoresLighting: (capabilities.factory_lighting_slots || []).indexOf(App.profile.cfgId) >= 0
     readonly property string resetLightingText: restoresLighting
         ? "Factory lighting for this edition and slot will also be restored."
         : "This slot keeps its current lighting."
@@ -250,7 +251,7 @@ Kirigami.ScrollablePage {
                 // factory bytes -- the firmware's own reset has no per-slot
                 // form -- so it needs the real bytes for the real model, and a
                 // greyed-out button would invite the question with no answer.
-                visible: App.devices.capabilities.factory_profile === true
+                visible: page.capabilities.factory_profile === true
                 // The name is the part nobody expects to lose, so it is in the
                 // description rather than only in the dialog: the title lives
                 // in the profile blob, so a factory restore brings the factory

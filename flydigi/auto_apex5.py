@@ -492,10 +492,8 @@ def watch(args, stopped):
     def primary():
         """Which pad the single-pad routes drive, re-read as the file changes.
 
-        A function rather than a value because the app writes the choice into
-        the same file auto mode lives in, and that file is re-read below while
-        the daemon runs -- so switching pads in the picker moves the next
-        driver this starts, without a restart.
+        The daemon reloads the saved choice with the per-game rules.
+        The desktop's active editor and xHaptics Auto have separate targets.
         """
         return args.device or settings.primary_pad()
 

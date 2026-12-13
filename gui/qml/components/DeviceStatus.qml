@@ -29,6 +29,23 @@ ColumnLayout {
 
     DiscardProfileDialog { id: discard }
 
+    Kirigami.PromptDialog {
+        id: discardVader
+        objectName: "discardVaderDialog"
+        property int revision
+        title: "Discard edits and reload?"
+        subtitle: "Unapplied profile edits, lighting changes and any macro draft will be lost."
+        standardButtons: Kirigami.Dialog.Cancel
+        customFooterActions: Kirigami.Action {
+            text: "Discard and reload"
+            enabled: App.vader5.editable && discardVader.revision === App.vader5.revision
+            onTriggered: {
+                App.vader5.reload(discardVader.revision)
+                discardVader.close()
+            }
+        }
+    }
+
     readonly property bool showingDock: App.devices.currentIsDock
     readonly property bool canChoose: App.devices.count > 1
         || (App.devices.count === 1 && App.devices.currentIndex < 0)
@@ -169,9 +186,10 @@ ColumnLayout {
 
     Controls.ItemDelegate {
         objectName: "reloadButton"
-        enabled: root.showingDock || !discard.busy
         Layout.fillWidth: true
-        visible: !App.devices.currentVader5Gpa6
+        enabled: root.showingDock || (App.devices.currentVader5Gpa6
+            ? App.vader5.available && !App.vader5.busy && !App.vader5.restoreInfo
+            : !discard.busy)
         icon.name: "view-refresh"
         text: root.showingDock ? "Reload from dock" : "Reload from pad"
         onClicked: {
@@ -181,6 +199,14 @@ ColumnLayout {
             App.devices.refresh();
             if (root.showingDock)
                 App.dock.reload();
+            else if (App.devices.currentVader5Gpa6) {
+                if (App.vader5.dirty) {
+                    discardVader.revision = App.vader5.revision
+                    discardVader.open()
+                } else {
+                    App.vader5.reload(App.vader5.revision)
+                }
+            }
             else
                 discard.request(-1);
         }

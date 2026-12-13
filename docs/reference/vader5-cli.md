@@ -21,7 +21,7 @@ tools/flydigi-vader5 --device "$selector" backup vader-before.json
 `show` prints decoded JSON and the **active slot, numbered 1–4**. A backup
 includes the raw mapping and its macros, lighting, motors and **global
 settings shared by all slots**. It captures RAM, including pending edits.
-The tool never switches profiles. A slot switch can persist pending changes.
+Only the explicit `slot` command switches profiles. A switch can save pending changes.
 
 Keep backups private. They contain the full controller ID. Restore requires
 the same controller, firmware, formats and active slot. The tool checks the
@@ -29,6 +29,31 @@ backup digest and validates all four blocks. It refuses to overwrite a file
 or change unsupported global or motor bytes. For an undecodable configuration
 you can still try `tools/flydigi-devices vader5-snapshot diagnostic.json --device "$selector"`.
 That diagnostic file cannot be restored.
+
+## Switch slots and copy a profile
+
+To copy the first profile into slot 3, read the current slot with `show`
+and check that it is 1. Run each command separately and check the result.
+
+~~~sh
+tools/flydigi-vader5 --device "$selector" backup profile.json --profile-only
+tools/flydigi-vader5 --device "$selector" slot 3 --from-slot 1 --yes
+tools/flydigi-vader5 --device "$selector" restore profile.json --profile-only --slot 3 --yes
+~~~
+
+`slot` verifies and backs up the outgoing slot before switching. It sends
+one selection request and verifies the new active slot. If the switch
+is unconfirmed, use `show` to see which slot is active before continuing.
+Selecting the current slot does nothing.
+
+`--profile-only` uses the desktop Vader library format. It includes mapping,
+macros, lighting and vibration. It retains the full source ID. A compatible
+destination may have a different ID or slot, but the firmware, formats,
+features and simulated or physical status must match. A profile-only
+restore can also extract the profile from a verified full backup. Both
+paths keep the destination’s global settings and unknown motor bytes.
+Omit `--profile-only` to restore a full backup to its original controller
+and slot, including global settings.
 
 ## Preview, apply, save and recover
 

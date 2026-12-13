@@ -35,7 +35,7 @@ Kirigami.ScrollablePage {
 
         Kirigami.InlineMessage {
             Layout.fillWidth: true
-            visible: App.dsmode.helperError.length > 0
+            visible: App.dsmode.helperError !== ""
             text: App.dsmode.helperError
             type: Kirigami.MessageType.Warning
         }

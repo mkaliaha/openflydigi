@@ -384,27 +384,29 @@ class Protocol:
         if ack != bytes([0, field]):
             raise ProtocolError(f"global field {field} refused or mismatched: {ack.hex()}")
 
-    def select_slot(self, slot):
-        """Select a resident profile; switching does not discard unsaved RAM."""
+    def select_slot(self, slot, *, previous=None):
+        """Select once. A2 can acknowledge before the active slot changes."""
         if type(slot) is not int or not 0 <= slot <= 3:
             raise ValueError("profile slot must be 0..3")
         with self.ctrl.claim():
             ack = self.ask(0xa2, 11, bytes([slot]))
             if ack[0] != slot:
                 raise ProtocolError("profile selection acknowledgment mismatch")
-            # The vendor client also lets the newly selected RAM settle.
-            time.sleep(0.100)
-            # A2 can be acknowledged while its first A1 verification goes
-            # unanswered. Retry the read, never replay the selection command.
+            # Wait through the old slot or a missed A1, but fail immediately
+            # on a different physical selection. Never replay A2.
             for attempt in range(3):
+                time.sleep(0.100)
                 try:
                     actual = self.slot()
-                    break
                 except ReplyTimeout:
                     if attempt == 2:
                         raise
-            if actual != slot:
-                raise ProtocolError("profile selection read-back mismatch")
+                    continue
+                if actual == slot:
+                    return
+                if actual != previous:
+                    break
+            raise ProtocolError("profile selection read-back mismatch")
 
     def save_slot(self, slot):
         if type(slot) is not int or not 0 <= slot <= 3:

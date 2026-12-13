@@ -24,6 +24,7 @@ Kirigami.ScrollablePage {
     title: "Devices"
 
     ProfileLibraryDialog { id: library }
+    VaderLibraryDialog { id: vaderLibrary }
 
     Dialogs.FileDialog {
         id: snapshotFile
@@ -41,6 +42,12 @@ Kirigami.ScrollablePage {
             text: "Apex 6 profile library"
             icon.name: "folder-open"
             onTriggered: library.open()
+        },
+        Kirigami.Action {
+            objectName: "offlineVaderLibrary"
+            text: "Vader 5 Pro profile library"
+            icon.name: "folder-open"
+            onTriggered: vaderLibrary.open()
         },
         Kirigami.Action {
             objectName: "rescanDevices"
@@ -232,24 +239,31 @@ Kirigami.ScrollablePage {
             }
         }
 
-        Kirigami.Separator {
-            Layout.fillWidth: true
-            visible: App.devices.count > 0
-        }
+        Kirigami.Separator { Layout.fillWidth: true }
 
+        Kirigami.Heading {
+            level: 2
+            text: "Game daemon controller"
+        }
+        Controls.ComboBox {
+            id: daemonPad
+            objectName: "daemonPad"
+            Layout.fillWidth: true
+            model: App.devices.daemonPads
+            textRole: "label"
+            valueRole: "selector"
+            wheelEnabled: false
+            enabled: count > 1
+            currentIndex: App.devices.daemonPadIndex
+            onActivated: index => App.devices.setDaemonPad(valueAt(index))
+        }
         Controls.Label {
             Layout.fillWidth: true
-            visible: App.devices.count > 0
             wrapMode: Text.WordWrap
             font: Kirigami.Theme.smallFont
             color: Kirigami.Theme.disabledTextColor
-            // Said here because it is the one consequence of choosing a pad
-            // that happens somewhere else entirely, and a person who has just
-            // picked one should not have to find that out from a log.
-            text: "Choosing an Apex 5 or a Vader 5 Pro on 7.1 firmware also sets the daemon’s "
-                + "preferred pad for single-controller game routes. Choosing "
-                + "an Apex 6 changes only the pad shown in this window. Game "
-                + "vibration presets go to every compatible attached pad."
+            text: "Applies to Apex 5 game monitoring, Forza telemetry and DSX. "
+                + "The desktop remembers its own controller. xHaptics Auto is set per controller and game."
         }
     }
 }

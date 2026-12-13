@@ -91,8 +91,11 @@ TestCase {
         Pad.failReads = true;
         Fixture.resetCounts();
         App.profile.forget();
-        tryVerify(() => !App.profile.loaded, 5000,
-                  "the profile should not have loaded from a silent pad");
+        // forget() clears the editor synchronously. Wait for the worker to
+        // finish both attempts before waking the pad for another read.
+        tryCompare(App, "padReady", false, 5000, "the sleeping pad was still ready");
+        verify(!App.profile.loaded, "a silent pad returned a profile");
+        compare(Fixture.profileReads, 0);
 
         let placeholder = findChild(page, "buttonsPlaceholder");
         verify(placeholder, "the page has no placeholder");
@@ -112,6 +115,16 @@ TestCase {
         // a full page of editable rows that mean nothing.
         compare(findChild(page, "keyList").count, 0,
                 "an unloaded profile must not render fabricated rows");
+
+        // Standalone pages run without the shell's poll. Request the same
+        // info it would ask for and let the reply reconnect profile reads.
+        Pad.failReads = false;
+        App.requestInfo();
+        tryCompare(App, "padReady", true, 5000, "the pad never woke up");
+        App.reload();
+        tryCompare(Fixture, "profileReads", 1, 5000, "no profile after waking the pad");
+        verify(App.profile.loaded);
+        verify(!placeholder.visible, "the sleeping placeholder survived recovery");
     }
 
     function test_the_placeholder_goes_away_once_a_profile_opens() {

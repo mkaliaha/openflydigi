@@ -17,6 +17,7 @@ from .apex6_macros import Apex6MacrosModel
 from .apex6_motion_mapping import Apex6MotionMappingModel
 from .apex6_target import BUTTON_LABELS
 from .lighting import from_hex, to_hex
+from .vader5_library import VaderLibraryModel
 
 QML_IMPORT_NAME = "Apex5"
 QML_IMPORT_MAJOR_VERSION = 1
@@ -34,6 +35,11 @@ class VaderRequest:
     baseline: object = None
     candidate: object = None
     filename: str = ""
+    slot: int = -1
+    save: bool = False
+    layer: int = 0
+    macro_id: int = -1
+    stop: Event = field(default_factory=Event)
     cancelled: Event = field(default_factory=Event)
 
 
@@ -50,6 +56,9 @@ class Vader5Model(QObject):
         self._target = self._pending = None
         self._baseline = self._restore = self.nativeConfig = None
         self._message = self._restore_info = ""
+        self._profile_only = False
+        self._library = VaderLibraryModel(self)
+        self._library.deviceRequested.connect(self._library_request)
         self.generation = 0
         # These are independent views over the common XMUL codec. The Apex
         # profile, its hardware adapter and its actuator model never participate.
@@ -67,9 +76,7 @@ class Vader5Model(QObject):
         switched = self.loaded and self._devices.pad != "uid:" + self._baseline.source["uid"]
         if target == self._target and not switched:
             return
-        if self._pending:
-            self._pending.cancelled.set()
-            self._pending = None
+        self.cancelPending()
         self._target = target
         self._restore = None
         self._restore_info = self._message = ""
@@ -80,6 +87,12 @@ class Vader5Model(QObject):
         else:
             self.generation += 1
             self.changed.emit()
+
+    def cancelPending(self):
+        if self._pending:
+            self._pending.cancelled.set()
+            self._pending.stop.set()
+            self._pending = None
 
     @Property(int, notify=changed)
     def revision(self):
@@ -111,22 +124,69 @@ class Vader5Model(QObject):
         return self._restore_info
 
     @Property(bool, notify=changed)
+    def restoreProfileOnly(self):
+        return self._restore is not None and self._profile_only
+
+    @Property(bool, notify=changed)
+    def profileDirty(self):
+        return self.loaded and (self._macros.draftDirty
+            or self.nativeConfig.mapping.blob != self._baseline.mapping.blob
+            or self.nativeConfig.motors.blob != self._baseline.motors.blob)
+
+    @Property(bool, notify=changed)
+    def lightingDirty(self):
+        return self.loaded and self.nativeConfig.lighting != self._baseline.lighting
+
+    @Property(bool, notify=changed)
     def dirty(self):
-        return self.loaded and (self._macros.draftDirty or self.nativeConfig.blocks() != self._baseline.blocks())
+        return self.profileDirty or self.lightingDirty
 
     @Property(bool, notify=changed)
     def editable(self):
         return self.available and self.loaded and not self.busy and self._restore is None
 
-    def _submit(self, action, *, filename="", candidate=None):
+    @Property(VaderLibraryModel, constant=True)
+    def library(self):
+        return self._library
+
+    @Slot(str, str)
+    def _library_request(self, action, value):
+        if self.editable and (action == "library-backup" or (action == "library-preview" and not self.dirty)):
+            self._submit(action, filename=value)
+
+    @Property(str, notify=changed)
+    def liveAction(self):
+        return self._pending.action if self.busy and self._pending.action in ("record", "vibration") else ""
+
+    @Slot(int, str)
+    def startLive(self, revision, kind):
+        if revision != self.revision or not self.editable:
+            return
+        if kind == "record" and self._macros.canAdd:
+            self._submit(kind, layer=self._macros.layer, macro_id=self._macros.nextId)
+        elif kind == "vibration":
+            self._submit(kind)
+
+    @Slot()
+    def stopLive(self):
+        if self.liveAction:
+            self._pending.stop.set()
+
+    def _submit(self, action, *, candidate=None, **options):
         if not self.available or self.busy:
             return
         self._message = ""
         self.generation += 1
-        self._pending = VaderRequest(action, *self._target, self._baseline.copy() if self.loaded else None,
-                                     candidate.copy() if candidate else None, filename)
+        self._pending = VaderRequest(action, *self._target,
+                                     baseline=self._baseline.copy() if self.loaded else None,
+                                     candidate=candidate.copy() if candidate else None, **options)
         self.requested.emit(self._pending)
         self.changed.emit()
+
+    @Slot(int, int)
+    def switchSlot(self, revision, slot):
+        if revision == self.revision and self.editable and slot in range(1, 5) and slot != self.slot:
+            self._submit("switch", slot=slot - 1)
 
     @Slot(int)
     def reload(self, revision):
@@ -154,11 +214,20 @@ class Vader5Model(QObject):
             self.changed.emit()
 
     @Slot(int, bool)
-    def write(self, revision, save):
+    def writeProfile(self, revision, save):
         if revision != self.revision or not self.editable or self._macros.draftDirty:
             return
-        if save or self.dirty:
-            self._submit("save" if save else "apply", candidate=self.nativeConfig)
+        if save or self.profileDirty:
+            candidate = self.nativeConfig.copy()
+            candidate.lighting = self._baseline.lighting
+            self._submit("profile", candidate=candidate, save=save)
+
+    @Slot(int, bool)
+    def writeLighting(self, revision, save):
+        if revision == self.revision and self.editable and (save or self.lightingDirty):
+            candidate = self._baseline.copy()
+            candidate.lighting = self.nativeConfig.lighting
+            self._submit("lighting", candidate=candidate, save=save)
 
     @Slot(int)
     def restore(self, revision):
@@ -166,19 +235,42 @@ class Vader5Model(QObject):
             self._submit("restore", candidate=self._restore)
 
     @Slot(object, object, str)
-    def finished(self, request, config, message):
+    def finished(self, request, result, message):
         if request is not self._pending:
             return
         self._pending = None
         self._message = message
-        if config is not None:
-            if request.action == "preview":
-                self._restore = config
-                self._restore_info = (f"{request.filename}\nCaptured {config.source['captured_at']} "
-                                      f"from profile {config.cfg_id + 1} on {config.source['uid']}.")
-            elif request.action != "backup":
-                self._replace(config)
-                return
+        action = request.action
+        if action == "library-backup":
+            self._library.refresh()
+        elif action == "record" and result is not None:
+            self._macros.recorded(request.layer, request.macro_id, result)
+        elif result is not None and action in ("preview", "library-preview"):
+            self._profile_only = action == "library-preview"
+            self._restore = result
+            self._restore_info = message if self._profile_only else (
+                f"{request.filename}\nCaptured {result.source['captured_at']} "
+                f"from profile {result.cfg_id + 1} on {result.source['uid']}.")
+            self._message = ""
+            if self._profile_only:
+                self.openRequested.emit()
+        elif result is not None and action in ("profile", "lighting", "setting"):
+            # A7 only saves RAM. A staged draft in another editor must
+            # neither be sent with this change nor disappear on read-back.
+            self._baseline = result
+            if action == "profile":
+                lighting = self.nativeConfig.lighting
+                self.nativeConfig = result.copy()
+                self.nativeConfig.lighting = lighting
+            elif action == "lighting":
+                self.nativeConfig.lighting = result.lighting
+            else:
+                self.nativeConfig.global_data[:] = result.global_data
+            self._refresh()
+            return
+        elif result is not None and action in ("restore", "read", "switch"):
+            self._replace(result)
+            return
         self.changed.emit()
 
     def _replace(self, config):
@@ -277,8 +369,18 @@ class Vader5Model(QObject):
         return self.nativeConfig.settings() if self.loaded else {}
 
     @Slot(str, "QVariant")
-    def setSetting(self, name, value):
-        self._edit({"settings": {name: value}})
+    def writeSetting(self, name, value):
+        if not self.editable:
+            return
+        candidate = self._baseline.copy()
+        try:
+            candidate.set_setting(name, value)
+        except ValueError as exc:
+            self._message = str(exc)
+            self.changed.emit()
+            return
+        if candidate.global_data != self._baseline.global_data:
+            self._submit("setting", candidate=candidate)
 
     @Property("QVariantMap", notify=changed)
     def vibration(self):

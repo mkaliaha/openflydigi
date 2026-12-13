@@ -17,6 +17,7 @@ from .apex6_gyro import Apex6GyroModel
 from .apex6_motion_mapping import Apex6MotionMappingModel
 from .devices import DevicesModel
 from .vader5 import Vader5Model
+from .vader5_library import VaderLibraryModel
 from .dock import (DIRECTION_NAMES, MODE_NAMES, SWITCH_LABELS, SWITCHES,
                    DockColoursModel, DockModel)
 from .xhaptics import XHapticsModel
@@ -68,7 +69,7 @@ __all__ = [
     "MotionModel", "ProfileLibraryModel", "ProfileListModel", "ProfileModel",
     "ScreenModel", "SettingsModel", "SetupChecksModel", "SetupModel",
     "StickModel", "StickSideModel", "TriggerModel", "TriggerSideModel",
-    "VibrationModel", "VibrationSideModel", "Vader5Model",
+    "VibrationModel", "VibrationSideModel", "Vader5Model", "VaderLibraryModel",
     "from_hex", "game_name", "invert_cycle", "key_label", "route_detail",
     "route_name", "to_hex",
 ]

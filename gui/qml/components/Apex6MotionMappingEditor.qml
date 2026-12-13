@@ -13,6 +13,8 @@ ColumnLayout {
     id: root
     required property Apex6MotionMappingModel editor
     readonly property string prefix: editor.tilt ? "nativeTilt" : "nativeMouse"
+    readonly property var settings: editor.settings
+    readonly property bool customActivation: settings.activation_slots !== undefined
     spacing: Kirigami.Units.largeSpacing
 
     Kirigami.InlineMessage {
@@ -38,7 +40,7 @@ ColumnLayout {
             model: ["Left stick", "Right stick"]
             readonly property var choices: root.editor.tilt ? ["left_joystick", "right_joystick"] : ["left_stick", "right_stick"]
             readonly property string field: root.editor.tilt ? "output" : "source"
-            Binding on currentIndex { value: stickRow.choices.indexOf(root.editor.settings[stickRow.field]); restoreMode: Binding.RestoreNone }
+            Binding on currentIndex { value: stickRow.choices.indexOf(root.settings[stickRow.field]); restoreMode: Binding.RestoreNone }
             onActivated: index => root.editor.setChoice(field, choices[index])
         }
         Repeater {
@@ -50,26 +52,26 @@ ColumnLayout {
                 text: modelData === "x" ? "Horizontal tilt axis" : "Vertical tilt axis"
                 model: ["Accelerometer X", "Accelerometer Y", "Accelerometer Z"]
                 readonly property var axes: ["acc_x", "acc_y", "acc_z"]
-                Binding on currentIndex { value: axisRow.axes.indexOf(root.editor.settings["axis_" + axisRow.modelData]); restoreMode: Binding.RestoreNone }
+                Binding on currentIndex { value: axisRow.axes.indexOf(root.settings["axis_" + axisRow.modelData]); restoreMode: Binding.RestoreNone }
                 onActivated: index => root.editor.setChoice("axis_" + modelData, axes[index])
             }
         }
         ModelSwitch {
             visible: root.editor.active && root.editor.tilt
             text: "Invert horizontal tilt"
-            value: root.editor.settings.invert_x === true
+            value: root.settings.invert_x === true
             onMoved: wanted => root.editor.setFlag("invert_x", wanted)
         }
         ModelSwitch {
             visible: root.editor.active && root.editor.tilt
             text: "Invert vertical tilt"
-            value: root.editor.settings.invert_y === true
+            value: root.settings.invert_y === true
             onMoved: wanted => root.editor.setFlag("invert_y", wanted)
         }
         ModelSwitch {
             visible: root.editor.active && !root.editor.tilt
             text: "Suppress normal stick output"
-            value: root.editor.settings.suspend_native_output === true
+            value: root.settings.suspend_native_output === true
             onMoved: wanted => root.editor.setFlag("suspend_native_output", wanted)
         }
     }
@@ -79,14 +81,14 @@ ColumnLayout {
             objectName: "nativeTiltActivation"
             text: "Tilt activation"
             model: ["Firmware default", "Choose buttons"]
-            Binding on currentIndex { value: root.editor.settings.activation_slots === undefined ? 0 : 1; restoreMode: Binding.RestoreNone }
+            Binding on currentIndex { value: root.customActivation ? 1 : 0; restoreMode: Binding.RestoreNone }
             onActivated: index => {
-                if ((index === 0) !== (root.editor.settings.activation_slots === undefined))
+                if ((index === 1) !== root.customActivation)
                     root.editor.resetActivation(index === 0);
             }
         }
         Repeater {
-            model: root.editor.active && root.editor.tilt && root.editor.settings.activation_slots !== undefined ? 2 : 0
+            model: root.editor.active && root.editor.tilt && root.customActivation ? 2 : 0
             ColumnLayout {
                 id: slotRow
                 required property int index

@@ -24,30 +24,39 @@ This comparison covers [Apex 6 and Apex 6 Pro](apex6.md) and **Vader 5 Pro
 7.2.2.8, DeviceType 130**. For a Vader on 7.1.x.x, see the
 [legacy instructions](#vader-5-pro).
 
-All three share the button and Shift editors, manual macro editor, stick
-and trigger response curves, action zones and gyro controls. They also
-offer the same eight controller settings, six lighting effects, paired
-grip strength and independent left and right trigger vibration.
-Tilt to stick, stick to mouse and zone output suppression require mapping
-protocol 110. The supported Vader firmware reports 110. On Apex, availability
-depends on the firmware.
+Select the controller in **Devices**. All three models use the same sidebar
+sections for configuration. On **Controller**, choose one of four profiles
+or open the model’s profile library. **Switching profiles can make an
+applied change permanent, even without Save.** Back up before experimenting.
 
-| Task | Apex 6 and Apex 6 Pro | Vader 5 Pro on GPA6 |
+- **Device** writes each change immediately across all four profiles.
+  **Lighting** has its own Apply button. The other editors apply mappings
+  and vibration together. An unapplied edit stays in its own editor.
+- **Buttons**, **Macros**, **Sticks**, **Triggers** and **Gyro** share the
+  Shift, macro, response curve, action zone and motion editors. Tilt to
+  stick, stick to mouse and zone output suppression require protocol 110.
+  Vader 7.2.2.8 reports 110. On Apex, availability depends on firmware.
+- **Record a macro** captures input from the selected Linux gamepad.
+  Review the draft, choose **Update macro** and assign it to a button.
+  **Vibration** offers a ten-second rumble test with the settings on the
+  controller. Hold either trigger past 20% and release both to stop rumble.
+- The libraries support named backups, import, export and copying a profile
+  into another compatible slot. A library restore keeps the destination’s
+  controller-wide settings. The Apex and Vader formats are separate.
+
+| Feature | Apex 6 and Apex 6 Pro | Vader 5 Pro on GPA6 |
 |---|---|---|
-| Open an editor | Select the pad and choose a sidebar page such as **Buttons**. | Choose **Devices → Configure… → Read active profile**. Pick a section from **Edit** on the **Vader 5 Pro** page. |
-| Change profiles | Choose one of four slots on **Controller**. | Switch on the pad, then **Reload**. The app only edits the active slot. |
-| Apply edits | **Device** writes settings immediately. Lighting has its own Apply button. Mappings and feedback share the profile controls. | Settings, lighting and profile edits wait for one **Apply** or **Apply and save**. **Save** alone queues persistence of the current RAM. |
-| Back up and restore | The local library stores named profiles without global settings. Compatible profiles can be reused in another slot. A restore that changes data creates a recovery entry. | JSON backups include global settings. Restore requires the original controller, firmware and slot. Every write first creates and verifies a recovery file. |
-| Map extra buttons | **Buttons** offers M1–M4, LM and RM. On protocol 110, **Disabled** is available for ordinary gamepad actions. | **Buttons** offers C, Z and M1–M6. **Reset this button** restores default or inherited behavior. Disable is unavailable. |
-| Create a macro | Enter steps or use **Record a macro** to capture input from the selected pad. | Enter steps manually. The app has no recorder for this firmware. |
-| Configure feedback | Trigger scenes, travel and frequency controls, plus a ten-second vibration test. The base model uses rotary grips and the Pro uses linear grips. | Rotary grips and trigger vibration. The editor omits scenes and the live vibration test. |
-| Customize lighting and display | **Vibration light effect** and wired **Screen** uploads on pads with a display. | The editor preserves the light sync flag without offering a switch. The controller has no display. |
-| Use a virtual DualSense | [USB DualSense mode](gaming.md#apex-6-and-apex-6-pro-virtual-dualsense) is available. | The relay is unavailable. **Allow third-party control** only changes a permission on the pad. |
+| Extra inputs | M1–M4, LM and RM | C, Z and M1–M6 |
+| Disable a button | **Disabled** is available for ordinary gamepad actions on protocol 110. | The firmware rejects Disable. **Reset this button** restores default or inherited behavior. |
+| Feedback | Trigger scenes, travel and frequency. The base model uses rotary grips and the Pro uses linear grips. | Rotary grips and independent trigger vibration. The firmware advertises trigger vibration only. |
+| Lighting and display | **Vibration light effect** and wired **Screen** uploads on pads with a display. | Six base effects. The editor preserves the light sync flag. The controller has no display. |
+| Recovery | A restore that changes data creates a recovery entry in the local library. | The app verifies a full recovery file before each write or slot change. It includes global settings and restores to the original controller and slot. |
+| Virtual DualSense | [USB DualSense mode](gaming.md#apex-6-and-apex-6-pro-virtual-dualsense) is available. | The relay is unavailable. **Allow third-party control** only changes a permission on the pad. |
 
-**Apply can persist without Save.** Back up before experimenting. Switching
-slots can save pending edits on Vader. The [firmware replay](../research/vader5.md#guarded-configuration)
-verified recovery on all four slots. Physical Vader testing is still pending.
-See [Apex hardware coverage](../../PROGRESS.md#apex-6-validation) for results by model.
+See the [Apex hardware results](../../PROGRESS.md#apex-6-validation) and
+[Vader firmware replay](../research/vader5.md#guarded-configuration).
+Vader recording and vibration tests used simulated Linux input and output.
+Physical testing is still pending.
 
 ## Vader 5 Pro
 
@@ -55,29 +64,28 @@ See [Apex hardware coverage](../../PROGRESS.md#apex-6-validation) for results by
 The main chip version determines which driver to use. Unknown firmware
 and device combinations stop at identification.
 
-**On 7.2.2.8 (GPA6), DeviceType 130**, support is experimental. We tested
-the [firmware in emulation](../research/vader5.md) without a physical Vader.
-Use a spare profile. Finish any pending changes before switching profiles
-on the pad, since switching can save them. OpenFlydigi never switches
-profiles in this editor.
+**On 7.2.2.8 (GPA6), DeviceType 130**, support is experimental. Use a spare
+profile and keep a full backup. Selecting the pad reads only its active slot.
 
-1. Choose **Devices → Configure…** on the Vader. Use **Back up from pad…**
-   with a new filename. This captures the active profile, including macros,
-   lighting and motor data, plus controller-wide settings. It includes unsaved
-   changes and the full controller ID. Keep the file private.
-2. Choose **Read active profile**. Check the slot and use **Edit** to choose
-   settings, buttons, macros, sticks, triggers, gyro, vibration or lighting.
-   C, Z and M1–M6 can trigger actions. They cannot be gamepad outputs.
-   Removing a button's final action restores its default or inherited behavior.
-3. **Apply** writes and verifies RAM. **Apply and save** also queues a save
-   of the whole active profile and global settings. Use **Save** for changes
-   already applied. **Apply can persist without Save.** Each write first
-   creates a verified [recovery backup](../reference/vader5-cli.md#preview-apply-save-and-recover).
-4. Confirm actual playback, then reconnect and reload. A matching read alone
-   cannot show that the firmware activated a mapping. To undo, reload and
-   select **Restore…** on the same controller, firmware and original slot.
-   Review the source and confirm. Restore also replaces global settings.
-   Use **Save** to request persistence and verify again after reconnect.
+1. Open **Controller → Back up from pad…** and choose a new filename.
+   This captures the active profile, including macros, lighting and motor
+   data, plus controller-wide settings. It includes pending changes on the
+   pad and the full controller ID. Keep the file private.
+2. On **Controller**, select a profile and confirm the switch. Switching
+   can save the outgoing profile and discards unapplied drafts in the app.
+   If you switch on the pad, choose **Reload** in the app.
+3. Edit the profile from the sidebar. C, Z and M1–M6 can trigger actions.
+   They cannot be gamepad outputs. **Apply** writes and verifies RAM.
+   **Apply and save** also requests persistence of the entire active profile
+   and global settings. Use **Save** for changes already applied.
+4. To copy a profile, use **Vader 5 Pro profile library → Back up active
+   slot**, switch to the destination and choose **Restore selected profile…**.
+   Importing a full backup into the library extracts only its profile.
+5. For full recovery, return to the original controller, firmware and slot.
+   Choose **Controller → Restore…**, review the source and confirm. This
+   also replaces global settings. Use **Save** to request persistence.
+   Check actual playback, reconnect and reload. A matching read alone
+   cannot show that the firmware activated a mapping.
 
 The [Vader GPA6 CLI](../reference/vader5-cli.md) uses the same backup files
 and numbers slots 1–4. **Devices → Save diagnostics…** remains available

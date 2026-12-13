@@ -345,6 +345,16 @@ class CommandTests(unittest.TestCase):
             self.assertEqual(result.returncode, 2)
             self.assertIn("require --experimental", result.stderr)
 
+    def test_slot_command_skips_current_slot_and_waits_for_a_delayed_selection(self):
+        main = runpy.run_path(str(ROOT / "tools/flydigi-apex6"))["main"]
+        for number, readings, switches in (("1", [0], 0), ("2", [0, 0, 1], 1)):
+            pad = FakeApex6()
+            with patch.dict(main.__globals__, {"open_selected": lambda _: pad}), \
+                    patch.object(sys, "argv", ["flydigi-apex6", "--experimental", "slot", number]), \
+                    patch.object(gpa6.Protocol, "slot", side_effect=readings), redirect_stdout(io.StringIO()):
+                self.assertEqual(main(), 0)
+            self.assertEqual(sum(cmd == 0xa2 for cmd, _ in pad.history), switches)
+
     def test_light_save_refuses_a_profile_switch_after_read(self):
         main = runpy.run_path(str(ROOT / "tools/flydigi-apex6"))["main"]
         pad = FakeApex6()

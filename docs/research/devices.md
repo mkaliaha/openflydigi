@@ -291,9 +291,10 @@ nickname. Ambiguous explicit selectors fail. An omitted selector takes the
 first device of the requested kind. Deep probes add UID and nickname for
 legacy devices or UUID and format versions for GPA6.
 
-`registry.key()` prefers `uid:`, then `mac:`, then `path:`. The desktop updates
-the daemon's `primary_pad` preference when an operator explicitly selects a
-supported legacy controller. Selecting an Apex 6 leaves it unchanged.
+`registry.key()` prefers `uid:`, then `mac:`, then `path:`. The desktop
+remembers explicit controller selections by full unique UID. The separate
+**Devices → Game daemon controller** field writes the Apex 5 engine’s
+`primary_pad` preference. [Selection behavior](../guides/setup.md#which-controller-does-the-app-use)
 
 Managed tools use `registry.add_device_argument`. Run
 `tools/flydigi-devices list` for selectors and

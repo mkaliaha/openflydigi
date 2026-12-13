@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+from threading import Event
 import unittest
 from unittest.mock import patch
 
@@ -53,6 +54,76 @@ class BackupTests(unittest.TestCase):
 
     def live(self):
         return {ram: self.pad.ram(ram) for ram in gpa6_config.RAM_BLOCKS}
+
+    def switch(self, slot=1, **kwargs):
+        return backup.switch_slot(self.pad, slot, expected_uid=self.current.source["uid"],
+                                  expected_config=self.current, recovery_path=self.recovery, **kwargs)
+
+    def test_switch_backs_up_outgoing_profile_and_verifies_new_active_slot(self):
+        self.assertEqual(self.switch(2).blocks(), self.current.blocks())
+        self.assertFalse(self.recovery.exists())
+        self.assertEqual([], self.mutations())
+        selected = self.switch()
+        self.assertEqual(selected.blocks(), self.live())
+        self.assertEqual(selected.cfg_id, 1)
+        self.assertEqual(selected.global_data[2:], self.current.global_data[2:])
+        self.assertEqual(backup.load_config(self.recovery).blocks(), self.current.blocks())
+        self.assertEqual(self.mutations(), [(0xa2, bytes([1]))])
+
+    def test_switch_rechecks_after_backup_and_refuses_a_stale_or_cancelled_selection(self):
+        for slot in (True, -1, 4):
+            with self.assertRaises(ValueError):
+                self.switch(slot)
+        for field, value in (("slot", 0), ("uid", "03" * 13 + "000000"), ("main_firmware", 0x7229)):
+            with patch.object(self.pad, field, value), self.assertRaises((ValueError, identity.WrongDevice)):
+                self.switch()
+        self.assertFalse(self.recovery.exists())
+        stop = Event()
+        stop.set()
+        with self.assertRaisesRegex(gpa6.ProtocolError, "cancelled"):
+            self.switch(cancelled=stop)
+        with self.assertRaises(FileExistsError):
+            self.switch()
+        self.recovery = self.recovery.with_name("second.json")
+        export = backup.export_config
+        def change(path, config):
+            export(path, config)
+            self.pad.configs[2][4] = self.wanted.lighting
+        with patch.object(backup, "export_config", change), self.assertRaisesRegex(gpa6.ProtocolError, "changed"):
+            self.switch()
+        self.assertEqual([], self.mutations())
+
+    def test_selection_change_while_preparing_a_write_prevents_transmission(self):
+        stop = Event()
+        export = backup.export_config
+        def change(path, config):
+            export(path, config)
+            stop.set()
+        with patch.object(backup, "export_config", change), self.assertRaisesRegex(gpa6.ProtocolError, "cancelled"):
+            backup.write_config(self.pad, self.wanted, expected_uid=self.pad.uid,
+                                expected_config=self.current, expected_slot=2, recovery_path=self.recovery,
+                                save=True, cancelled=stop)
+        self.assertEqual(self.mutations(), [])
+        self.assertEqual(backup.load_config(self.recovery).blocks(), self.live())
+
+    def test_lost_switch_ack_is_never_replayed_or_reversed(self):
+        self.pad.faults[0xa2] = deque(["drop"])
+        with self.assertRaisesRegex(gpa6.ProtocolError, "switch unconfirmed"):
+            self.switch()
+        self.assertEqual(self.pad.slot, 1)
+        self.assertEqual(self.mutations(), [(0xa2, bytes([1]))])
+        self.assertEqual(backup.load_config(self.recovery).blocks(), self.current.blocks())
+
+    def test_gpa6_slot_readback_waits_only_for_previous_slot_or_missed_read(self):
+        for pad in (self.pad, FakeApex6()):
+            protocol = gpa6.Protocol(pad)
+            with patch.object(protocol, "slot", side_effect=[2, gpa6.ReplyTimeout("late"), 1]) as read:
+                protocol.select_slot(1, previous=2)
+                self.assertEqual(read.call_count, 3)
+            with patch.object(protocol, "slot", return_value=3) as read, self.assertRaises(gpa6.ProtocolError):
+                protocol.select_slot(2, previous=1)
+            read.assert_called_once_with()
+            self.assertEqual([cmd for cmd, _ in pad.history if cmd == 0xa2], [0xa2, 0xa2])
 
     def test_roundtrip_preserves_identity_title_unknown_bytes_and_other_slots(self):
         original = self.current.blocks()

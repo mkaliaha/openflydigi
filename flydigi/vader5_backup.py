@@ -3,7 +3,7 @@
 
 """Restorable active-slot plus global backups for Vader 5 Pro GPA6 7.2.2.8.
 
-A2 can flush pending edits. Never select a slot here, even for an export.
+A2 can flush pending edits. Only explicit slot selection may send it.
 A backup is bound to the controller, firmware, formats and original slot.
 Only the known A0 fields and two area-0 trigger bindings are writable outside
 LGHT and XMUL. Keep the remaining bytes for comparison and fail on differences.
@@ -132,16 +132,9 @@ def _validate_mapping(config):
             config.mapping.vibration_curve(control, side)
 
 
-def validate(config):
-    """Check all domains, including nested records opaque to diagnostics."""
+def validate_profile(config):
+    """The library and full backups share profile and source validation."""
     _validate_source(config.source)
-    if config.cfg_id != config.source["slot"] or config.global_data[:2] != bytes([1, config.cfg_id]):
-        raise gpa6.ProtocolError("Vader global prefix or active slot mismatch")
-    config.settings()
-    for name, (_, _, values) in gpa6_config.GLOBAL_FIELDS.items():
-        _, region = gpa6_config.global_field(name)
-        if int.from_bytes(config.global_data[region], "little") not in values:
-            raise gpa6.ProtocolError(f"unsupported value of {name} in Vader backup")
     for ram, magic in ((4, b"LGHT"), (5, b"XMUL")):
         data = config.lighting if ram == 4 else config.mapping.blob
         if len(data) > gpa6.MAX_RAM_SIZE or data[4:8] != magic:
@@ -154,6 +147,18 @@ def validate(config):
         if (trigger["mode"] not in (0, 2)
                 or trigger["record"] != bytes([trigger["mode"]]) + trigger["params"].ljust(10, b"\0")):
             raise gpa6.ProtocolError(f"unsupported or non-restorable {side} trigger record")
+
+
+def validate(config):
+    """Check all domains, including nested records opaque to diagnostics."""
+    validate_profile(config)
+    if config.cfg_id != config.source["slot"] or config.global_data[:2] != bytes([1, config.cfg_id]):
+        raise gpa6.ProtocolError("Vader global prefix or active slot mismatch")
+    config.settings()
+    for name, (_, _, values) in gpa6_config.GLOBAL_FIELDS.items():
+        _, region = gpa6_config.global_field(name)
+        if int.from_bytes(config.global_data[region], "little") not in values:
+            raise gpa6.ProtocolError(f"unsupported value of {name} in Vader backup")
 
 
 def _digest(doc):
@@ -169,6 +174,21 @@ def pack_config(config):
     return (json.dumps(doc, indent=2) + "\n").encode()
 
 
+def decode_blocks(raw, domains):
+    """Require the exact set of RAM blocks and canonical, bounded hex."""
+    if not isinstance(raw, dict) or set(raw) != set(domains.values()):
+        raise ValueError("missing or unexpected Vader backup blocks")
+    blocks = {}
+    for ram, name in domains.items():
+        value = raw[name]
+        if not isinstance(value, str) or not 0 < len(value) <= 2 * gpa6.MAX_RAM_SIZE:
+            raise ValueError(f"invalid Vader {name} block")
+        blocks[ram] = bytes.fromhex(value)
+        if value != blocks[ram].hex():
+            raise ValueError(f"invalid Vader {name} encoding")
+    return blocks
+
+
 def unpack_config(data):
     if len(data) > gpa6_backup.MAX_PACKAGE_SIZE:
         raise ValueError("Vader backup too large")
@@ -180,17 +200,7 @@ def unpack_config(data):
         if doc.pop("sha256") != _digest(doc):
             raise ValueError("Vader backup checksum mismatch")
         _validate_source(doc["source"])
-        raw = doc["blocks"]
-        if not isinstance(raw, dict) or set(raw) != set(gpa6_config.RAM_BLOCKS.values()):
-            raise ValueError("missing or unexpected Vader backup blocks")
-        blocks = {}
-        for ram, name in gpa6_config.RAM_BLOCKS.items():
-            value = raw[name]
-            if not isinstance(value, str) or not 0 < len(value) <= 2 * gpa6.MAX_RAM_SIZE:
-                raise ValueError(f"invalid Vader {name} block")
-            blocks[ram] = bytes.fromhex(value)
-            if value != blocks[ram].hex():
-                raise ValueError(f"invalid Vader {name} encoding")
+        blocks = decode_blocks(doc["blocks"], gpa6_config.RAM_BLOCKS)
         config = Config(blocks, doc["source"])
         validate(config)
         return config
@@ -270,12 +280,77 @@ def check_compatible(current, wanted):
     _plan(current, wanted)
 
 
+def _save_recovery(path, before):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    export_config(path, before)
+    recovered = load_config(path)
+    if recovered.source != before.source or recovered.blocks() != before.blocks():
+        raise gpa6.ProtocolError("Vader recovery backup did not verify")
+
+
+class _SlotTransport(vader5._ReadOnly):
+    """Allow one specific A2 on this handle. The profile writer has no A2."""
+
+    def __init__(self, ctrl, slot):
+        super().__init__(ctrl)
+        self._selection = self.report_layout.wrap(gpa6.frame(0xa2, bytes([slot])))
+
+    def send(self, report, wait, until=None):
+        if report != self._selection:
+            return super().send(report, wait, until)
+        self._selection = None
+        return self._send(report, wait=wait, until=until)
+
+
+def switch_slot(ctrl, slot, *, expected_uid, expected_config, recovery_path, cancelled=None):
+    """Back up the outgoing slot before explicitly selecting another.
+
+    A2 may flush pending edits even without A7. Never switch back or repeat
+    the command on failure. Only publish a verified destination profile.
+    """
+    if type(slot) is not int or slot not in range(4):
+        raise ValueError("expected a profile slot in 0..3")
+    validate(expected_config)
+    if expected_config.source["uid"] != expected_uid:
+        raise identity.WrongDevice("selected Vader UUID differs from the reviewed configuration")
+
+    def reviewed():
+        current = read_config(ctrl, expected_uid=expected_uid)
+        if (current.blocks() != expected_config.blocks() or any(
+                current.source[key] != expected_config.source[key] for key in SOURCE_FIELDS - {"captured_at"})):
+            raise gpa6.ProtocolError("Vader configuration or slot changed before switch. Reload the active slot.")
+        return current
+
+    with ctrl.claim(timeout=0):
+        before = reviewed()
+        if before.cfg_id == slot:
+            return before
+        _save_recovery(recovery_path, before)
+        reviewed()
+        if cancelled is not None and cancelled.is_set():
+            raise gpa6.ProtocolError("profile selection cancelled")
+        try:
+            protocol = gpa6.Protocol(_SlotTransport(ctrl, slot))
+            protocol.select_slot(slot, previous=before.cfg_id)
+            result = read_config(ctrl, expected_uid=expected_uid)
+            if result.cfg_id != slot or any(result.source[key] != before.source[key]
+                    for key in SOURCE_FIELDS - {"slot", "captured_at"}):
+                raise gpa6.ProtocolError("controller or profile changed during selection")
+            if result.global_data[2:] != before.global_data[2:]:
+                raise gpa6.ProtocolError("global settings changed during selection")
+            return result
+        except Exception as exc:
+            raise gpa6.ProtocolError(f"Vader slot switch unconfirmed. Reload the active profile. {exc}") from exc
+
+
 class _WriteTransport(vader5._ReadOnly):
     """Permit only the configuration commands, under a live identity guard."""
 
-    def __init__(self, ctrl, check):
+    def __init__(self, ctrl, check, cancelled):
         super().__init__(ctrl)
         self.check = check
+        self.cancelled = cancelled
 
     def send(self, report, wait, until=None):
         command = report[3]
@@ -287,10 +362,17 @@ class _WriteTransport(vader5._ReadOnly):
         # its ACK. Offset-addressed data chunks only fill the staging buffer.
         if command != 0xa4 or report[5] != 1:
             self.check()
+        # The desktop selection can change while verifying the recovery file
+        # and reading the pad. Once started, finish or roll back on this handle.
+        if self.cancelled is not None:
+            if self.cancelled.is_set():
+                raise gpa6.ProtocolError("Vader write cancelled before transmission")
+            self.cancelled = None
         return self._send(report, wait=wait, until=until)
 
 
-def write_config(ctrl, config, *, expected_uid, expected_slot, expected_config, recovery_path, save=False):
+def write_config(ctrl, config, *, expected_uid, expected_slot, expected_config, recovery_path,
+                 save=False, cancelled=None):
     """Write only the state the user reviewed, after a fresh recovery backup.
 
     Verify every command against all four blocks. Reverse only our own exact
@@ -312,12 +394,7 @@ def write_config(ctrl, config, *, expected_uid, expected_slot, expected_config, 
         if not steps and not save:
             return before
 
-        path = Path(recovery_path)
-        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        export_config(path, before)
-        recovered = load_config(path)
-        if recovered.source != before.source or recovered.blocks() != before.blocks():
-            raise gpa6.ProtocolError("Vader recovery backup did not verify")
+        _save_recovery(recovery_path, before)
 
         reader = gpa6.Protocol(vader5._ReadOnly(ctrl))
 
@@ -333,7 +410,7 @@ def write_config(ctrl, config, *, expected_uid, expected_slot, expected_config, 
                     enumerate(snapshot["slot_crc16"]) if i != expected_slot):
                 raise gpa6.ProtocolError("Vader active slot or another profile changed during write")
 
-        writer = gpa6.Protocol(_WriteTransport(ctrl, check))
+        writer = gpa6.Protocol(_WriteTransport(ctrl, check, cancelled))
         gpa6_config.write_profile_steps(writer, expected_slot, before.blocks(), steps,
                                         check_identity=check, read_ram=reader.read_ram, save=False, verify_staged=True)
         if save:

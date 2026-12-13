@@ -274,12 +274,13 @@ class HapticTests(unittest.TestCase):
 
     def test_vibration_test_routes_same_device_and_stops_without_writes(self):
         pad=captured_pad();values={evdev.ABS_Z:0,evdev.ABS_RZ:.3}
-        reader=SimpleNamespace(abs={evdev.ABS_Z:1,evdev.ABS_RZ:1},axis=values.__getitem__)
+        reader=SimpleNamespace(fileno=lambda: 17,abs={evdev.ABS_Z:1,evdev.ABS_RZ:1},axis=values.__getitem__)
         from unittest.mock import Mock
         reader.close=Mock();output=Mock()
         with patch.object(evdev,'usb_device_of_hidraw',return_value='/selected/usb'), \
              patch.object(evdev,'find_device',return_value=('/selected/event','gamepad')) as find, \
              patch.object(evdev,'Reader',return_value=reader), \
+             patch.object(evdev,'input_belongs_to',return_value=True), \
              patch.object(evdev_rumble,'RumbleOutput',return_value=output), \
              patch.object(haptics.threading,'Thread'), \
              patch.object(haptics.select,'select',return_value=([],[],[])):
@@ -303,7 +304,8 @@ class HapticTests(unittest.TestCase):
                 test._tick_output()
                 self.assertEqual(output.stop.call_count,2)
             output.close.assert_called_once();reader.close.assert_called_once()
-            find.assert_called_with(axes=True,usb_root='/selected/usb')
+            find.assert_called_with(axes=True,usb_root='/selected/usb',require_gamepad=True)
+            output.require_gamepad_rumble.assert_called_once()
         self.assertFalse(any(cmd in (0xa4,0x53,0x57) for cmd,_ in pad.history))
 
     def test_vibration_uses_no_status_queries_and_stops_on_disconnect(self):
@@ -312,7 +314,7 @@ class HapticTests(unittest.TestCase):
         pad=captured_pad()
         state={'held':True}
         refreshed=threading.Event();released=threading.Event()
-        reader=SimpleNamespace(abs={evdev.ABS_Z:1,evdev.ABS_RZ:1},
+        reader=SimpleNamespace(fileno=lambda: 17,abs={evdev.ABS_Z:1,evdev.ABS_RZ:1},
                                axis=lambda code:.3 if state['held'] else 0,close=Mock())
         output=Mock()
         def play(*args):
@@ -322,6 +324,7 @@ class HapticTests(unittest.TestCase):
         with patch.object(evdev,'usb_device_of_hidraw',return_value='/selected/usb'), \
              patch.object(evdev,'find_device',return_value=('/selected/event','gamepad')), \
              patch.object(evdev,'Reader',return_value=reader), \
+             patch.object(evdev,'input_belongs_to',return_value=True), \
              patch.object(evdev_rumble,'RumbleOutput',return_value=output), \
              patch.object(haptics.select,'select',return_value=([],[],[])):
             with haptics.VibrationTest(pad) as test:
@@ -346,13 +349,14 @@ class HapticTests(unittest.TestCase):
         from unittest.mock import Mock
         import threading
         pad=captured_pad();failed=threading.Event()
-        reader=SimpleNamespace(abs={evdev.ABS_Z:1,evdev.ABS_RZ:1},axis=lambda code:.3,close=Mock())
+        reader=SimpleNamespace(fileno=lambda: 17,abs={evdev.ABS_Z:1,evdev.ABS_RZ:1},axis=lambda code:.3,close=Mock())
         output=Mock()
         def fail(*args):failed.set();raise OSError('output disconnected')
         output.play.side_effect=fail
         with patch.object(evdev,'usb_device_of_hidraw',return_value='/selected/usb'), \
              patch.object(evdev,'find_device',return_value=('/selected/event','gamepad')), \
              patch.object(evdev,'Reader',return_value=reader), \
+             patch.object(evdev,'input_belongs_to',return_value=True), \
              patch.object(evdev_rumble,'RumbleOutput',return_value=output), \
              patch.object(haptics.select,'select',return_value=([],[],[])):
             with self.assertRaisesRegex(OSError,'output disconnected'):

@@ -382,7 +382,7 @@ class FakeVader5(FakeApex6):
         return bytes((1, self.slot)) + data[2:] if ram_id == 1 else data
 
     def send(self, report, wait=0.3, until=None):
-        if report[3] not in (1, 4, 7, 0xa0, 0xa1, 0xa3, 0xa4, 0xa7, 0x53):
+        if report[3] not in (1, 4, 7, 0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa7, 0x53):
             raise AssertionError("unexpected configuration command on Vader")
         if report[3] == 0x53 and (report[5] != 0 or report[6] > 1 or report[7] not in (0, 2)):
             raise AssertionError("unexpected motor command on Vader")

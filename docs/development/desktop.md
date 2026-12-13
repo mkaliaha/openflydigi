@@ -9,19 +9,24 @@ or check [support by model](../../PROGRESS.md).
 
 ## Vader 5 Pro on GPA6
 
-The [Vader model](../../gui/models/vader5.py) stages global settings,
-lighting, mapping and motor changes in one working copy. A macro draft
-blocks both Apply and Save until updated or discarded. The worker opens the
-selected path for each request and checks the full UUID. A selection change
-cancels queued requests and prevents late replies from replacing the new view.
+The [Vader model](../../gui/models/vader5.py) owns the selected controller’s
+reviewed baseline and working copy. Device settings write immediately.
+Lighting and mapping/vibration each have their own Apply action. The worker
+submits only the participating changes and merges verified values into
+the baseline. Drafts on other pages remain local. An unfinished macro blocks
+a profile write. Switching pads cancels queued requests and ignores late replies.
 
-The [writer](../../flydigi/vader5_backup.py) requires the original active
-slot, an unchanged baseline and a verified recovery file before mutation.
-Restore checks the source and replaces global settings as well as profile
-data. The editor never switches slots. A Save acknowledgment precedes the
-storage update in [firmware replay](../research/vader5.md#guarded-configuration).
-The Devices page also offers a read-only diagnostic export for profiles
-that cannot pass the backup checks.
+The [writer](../../flydigi/vader5_backup.py) requires a verified recovery
+file and unchanged baseline before mutation. Only an explicit profile
+selection can send A2. A full restore replaces global settings and requires
+the original controller and slot. The [profile library](../../flydigi/vader5_library.py)
+can copy a compatible profile into the selected slot while preserving global
+settings. The Devices page also offers read-only diagnostics when backup fails.
+
+[Macro recording and the vibration test](../../flydigi/vader5_live.py) use
+Linux gamepad input and force feedback on the selected USB device. Navigation
+and window hiding request a stop. See the [firmware replay](../research/vader5.md#guarded-configuration)
+for persistence timing and hardware coverage.
 
 ## Apex 6 and Apex 6 Pro
 
