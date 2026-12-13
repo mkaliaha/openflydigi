@@ -44,8 +44,12 @@ FormCard.FormSwitchDelegate {
     /// into the model. Never assign `value` from here.
     signal moved(bool wanted)
 
-    checked: root.value
-    onToggled: root.moved(checked)
+    onToggled: {
+        root.moved(checked)
+        // A rejected edit or a write awaiting read-back can leave value
+        // unchanged. In that case the Binding gets no change to follow.
+        checked = root.value
+    }
 
     Binding {
         target: root

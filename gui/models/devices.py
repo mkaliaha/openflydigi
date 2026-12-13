@@ -377,12 +377,15 @@ class DevicesModel(QAbstractListModel):
     def _reselect(self, previous_kind):
         pad_row = (self._row_for(self._pad, registry.KIND_PAD) if self._pad
                    else self._row_for_kind(registry.KIND_PAD))
-        # At startup the only connected controller can stand in for an
-        # absent preference. Never retarget an open editor after a hotplug.
-        if self._first_scan and self._pad and pad_row < 0 and self._pad_count == 1:
-            only = self._row_for_kind(registry.KIND_PAD)
-            if self._selectable_pad(only):
-                pad_row = only
+        # An absent preference may fall back to the sole usable controller
+        # at startup. An ambiguous UUID or a later hotplug must never retarget it.
+        if (self._first_scan and self._pad and pad_row < 0
+                and not any(row[self.KindRole] == registry.KIND_PAD
+                            and row[self.SelectorRole].lower() == self._pad.lower()
+                            for row in self._rows)):
+            usable = [i for i in range(len(self._rows)) if self._selectable_pad(i)]
+            if len(usable) == 1:
+                pad_row = usable[0]
         self._adopt_dock()
         dock_row = self._row_for(self._dock, registry.KIND_DOCK)
         if dock_row >= 0 and (previous_kind == registry.KIND_DOCK
@@ -448,6 +451,25 @@ class DevicesModel(QAbstractListModel):
                 and not entry.get("error") and not entry.get("relay_only")
                 and ds5_session.full_selector(selector)
                 and self._row_for(selector, registry.KIND_PAD) == row)
+
+    def replacement_pad(self, row):
+        """Return the controller selector this choice would replace ours with."""
+        if 0 <= row < len(self._rows):
+            entry = self._rows[row]
+            if entry[self.KindRole] != registry.KIND_DOCK and entry[self.SelectorRole] != self._pad:
+                return entry[self.SelectorRole]
+        return ""
+
+    def selectable_pad_row(self, selector):
+        """A confirmation can outlive a bus refresh or a change of node."""
+        if not ds5_session.full_selector(selector):
+            return -1
+        row = self._row_for(selector, registry.KIND_PAD)
+        # A unique relay row still offers Stop. _set_pad keeps it out of
+        # the worker's write targets and the saved desktop preference.
+        if row >= 0 and (self._entries[row].get("relay_only") or self._selectable_pad(row)):
+            return row
+        return -1
 
     def _set_pad(self, row, explicit=False):
         """Keep the desired selector across an absence and publish the usable UUID."""

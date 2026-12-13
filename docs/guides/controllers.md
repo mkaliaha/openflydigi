@@ -40,9 +40,23 @@ applied change permanent, even without Save.** Back up before experimenting.
   Review the draft, choose **Update macro** and assign it to a button.
   **Vibration** offers a ten-second rumble test with the settings on the
   controller. Hold either trigger past 20% and release both to stop rumble.
+  On Vader, a change of controller or active slot stops the test.
 - The libraries support named backups, import, export and copying a profile
   into another compatible slot. A library restore keeps the destination’s
   controller-wide settings. The Apex and Vader formats are separate.
+- When a controller has unapplied profile edits, lighting changes or a macro
+  draft, the app asks before switching controllers. Cancel to keep editing.
+  Opening the dock keeps the controller draft.
+- If a profile switch or Save is unconfirmed, use **Reload from pad** before
+  editing again. Note any drafts you want to recreate before confirming
+  reload. A failed recovery read keeps those drafts. After an uncertain
+  Save, reconnect and check what persisted before deciding to save again.
+
+On **Vader 5 Pro 7.2.2.8** and **Apex 6 Pro SKU 150, 9.0.8.6**, long
+press takes 300 ms even if the profile stores a different value. For each
+button in a layer, use at most one Toggle and one of each timed action.
+Two Toggles can leave a button held. For a chord, add a **While held**
+action for each output.
 
 | Feature | Apex 6 and Apex 6 Pro | Vader 5 Pro on GPA6 |
 |---|---|---|
@@ -73,7 +87,10 @@ profile and keep a full backup. Selecting the pad reads only its active slot.
    pad and the full controller ID. Keep the file private.
 2. On **Controller**, select a profile and confirm the switch. Switching
    can save the outgoing profile and discards unapplied drafts in the app.
-   If you switch on the pad, choose **Reload** in the app.
+   Avoid remapping buttons on the pad during the switch. If the app
+   reports a concurrent change, choose **Reload** and check the active
+   slot. The outgoing profile may include a remap made after the backup.
+   Also reload if you switch on the pad.
 3. Edit the profile from the sidebar. C, Z and M1–M6 can trigger actions.
    They cannot be gamepad outputs. **Apply** writes and verifies RAM.
    **Apply and save** also requests persistence of the entire active profile
@@ -86,6 +103,18 @@ profile and keep a full backup. Selecting the pad reads only its active slot.
    also replaces global settings. Use **Save** to request persistence.
    Check actual playback, reconnect and reload. A matching read alone
    cannot show that the firmware activated a mapping.
+
+**Start trigger zones at 6–250.** Lower starts can leave a button held
+after release. Stick zones can start at 0–250. Select **8 directions**
+to use diagonals. If a stored zone has a warning, edit the start value
+or clear the zone and add a replacement.
+
+If an older profile combines custom trigger curves and action zones, the
+upgrade can change the meaning of its thresholds. In **Triggers**, clear
+the affected zones or reset the corresponding response curves. Clear
+zones that have equal start and end values or Shift targets. The app
+keeps partial repairs in the draft and identifies any remaining side and
+layer. Apply and Save become available once the profile can migrate.
 
 The [Vader GPA6 CLI](../reference/vader5-cli.md) uses the same backup files
 and numbers slots 1–4. **Devices → Save diagnostics…** remains available
@@ -138,6 +167,27 @@ Only the GPA6 editor offers trigger vibration settings. Neither driver offers a 
 [@zetlaska’s receiver measurements](https://github.com/mkaliaha/openflydigi/pull/3)
 used controller firmware 7.1.4.4 and receiver firmware 0.4.6.7. A single-profile
 restore previously stalled during macro transfer and needs a separate hardware retest.
+
+## Local mapping on Vader 5 Pro 7.2.2.8
+
+With **Device → Local mapping and Turbo** enabled, hold the extra button,
+Turbo and the desired output together. For example, **Turbo + M1 + A**
+sets M1 to A in [firmware replay](../research/vader5.md#onboard-inputs-and-outputs).
+Holding just **Turbo + M1** can map M1 to itself. This can prevent the
+whole profile from loading even if the previous mapping still plays.
+
+- **If the profile opens**, back it up. In **Buttons**, select **Base**
+  and reset or remap each affected button. For older layouts the editor
+  keeps partial repairs local until the whole mapping can load on XMUL 1.10.
+- **If the app reports an XMUL 1.10 self-binding**, use **Devices → Save
+  diagnostics…** first. When the app offers a shortcut, hold the displayed
+  combination for 1.7 seconds. This replaces the affected mapping with A.
+  Release all buttons and repeat for each listed button. Read the profile
+  again, then remap the buttons, choose **Reset this button** for each
+  one, or restore a known-good backup for that slot.
+
+These shortcuts have only been tested in emulation. The app still requires
+a restorable backup before writing or switching profiles.
 
 ## Turbo button shortcuts on Apex 5 and Vader 5 Pro
 

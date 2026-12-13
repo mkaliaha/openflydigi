@@ -30,6 +30,16 @@ or change unsupported global or motor bytes. For an undecodable configuration
 you can still try `tools/flydigi-devices vader5-snapshot diagnostic.json --device "$selector"`.
 That diagnostic file cannot be restored.
 
+If `show` reports a self-binding on XMUL 1.10, follow the
+[local mapping recovery steps](../guides/controllers.md#local-mapping-on-vader-5-pro-7228)
+and repeat `show` before restoring. On a readable older layout, remove all
+incompatible overrides in the same edit. For example, to reset M1 and M2
+in the base layer, use the following JSON.
+
+~~~json
+{"bindings":[{"source":"m1","activators":null},{"source":"m2","activators":null}]}
+~~~
+
 ## Switch slots and copy a profile
 
 To copy the first profile into slot 3, read the current slot with `show`
@@ -44,6 +54,8 @@ tools/flydigi-vader5 --device "$selector" restore profile.json --profile-only --
 `slot` verifies and backs up the outgoing slot before switching. It sends
 one selection request and verifies the new active slot. If the switch
 is unconfirmed, use `show` to see which slot is active before continuing.
+The controller can persist an on-pad remap made during the switch even
+when the app reports a mismatch. The recovery file predates that remap.
 Selecting the current slot does nothing.
 
 `--profile-only` uses the desktop Vader library format. It includes mapping,
@@ -120,7 +132,17 @@ Supply one nonempty JSON object, up to 64 KiB. Choose only the sections
 you need. Duplicate keys and repeated edits to one destination are rejected.
 A mapping edit upgrades older layouts to XMUL 1.10. Restoring a backup keeps
 its original layout. Some older mappings cannot migrate safely, including
-trigger zones combined with a custom trigger response curve.
+trigger zones combined with a custom trigger response curve, zero-width
+zones and Shift targets in zones. Explicitly clear every affected side
+and layer in the same edit to keep the curves and remove those zones.
+For example, this removes both base-layer trigger lists before conversion.
+
+~~~json
+{"zones": [
+  {"control": "trigger", "side": "left", "zones": []},
+  {"control": "trigger", "side": "right", "zones": []}
+]}
+~~~
 
 ### Settings, lighting and vibration
 
@@ -155,8 +177,15 @@ trigger zones combined with a custom trigger response curve.
   depend on the connection mode and remain unverified.
 - Optional `layer` in a binding, macro or zone defaults to 0. Set
   `"add_layer": 3` to create Shift 3 and any missing intermediate layers
-  before editing. Layer targets must exist. `timing` accepts `long_ms`
-  and `double_ms` in 1–65535.
+  before editing. Layer targets must exist.
+- Use at most one `toggle` and one of each `timing_*` type per button
+  and layer. A repeated Toggle can leave the first output held. Repeated
+  timed actions play only the first target. The editor still accepts
+  multiple `simple` and pulse actions. Existing profiles remain readable
+  and restorable with playback warnings.
+- `timing` accepts `double_ms` in 1–65535. Firmware 7.2.2.8 uses **300 ms**
+  for long press. `show` distinguishes the stored `long_press_ms` from
+  `effective_long_press_ms`. Omit `long_ms` from edit files.
 - `macros` updates definitions before bindings. Supply `macro_id` (0–255)
   plus any of `steps`, `name`, `macro_type` and `interval` (0–10000 ms).
   Use `press_once`, `press_loop_immediate`, `press_loop_wait` or `press_hold`.
@@ -183,10 +212,12 @@ trigger zones combined with a custom trigger response curve.
   `[input, output]` pair in 0–255, ordered by input. An empty list clears
   midpoints.
 - `zones` replaces the listed control's zones. Each needs `start`, `stop`
-  and `target`. Start must be less than stop, both 0–255. Triggers allow
-  four zones. Sticks allow eight and require `dir`, such as `up`, `left`
+  and `target`. Trigger starts must be 6–250 and stick starts 0–250.
+  Stop must be greater than start and at most 255. Triggers allow four
+  zones. Sticks allow eight and require `dir`, such as `up`, `left`
   or `up_right`. Set `angle_mode` on a stick entry to `4way`, `8way` or
-  `4way_overlap`. Use `"zones": []` to clear. Shift actions are refused in
+  `4way_overlap`. Diagonals require `8way`.
+  Use `"zones": []` to clear. Shift actions are refused in
   zones. Optional `suspend_native_output` accepts true, false or null
   (firmware default).
 - `gyro` accepts `target` (`off`, `left stick`, `right stick` or `mouse`),

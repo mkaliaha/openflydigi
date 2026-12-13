@@ -21,7 +21,7 @@ Kirigami.Dialog {
     readonly property VaderLibraryModel library: pad.library
     readonly property var entry: library.entries[profiles.currentIndex] ?? ({})
     readonly property bool busy: library.busy || pad.busy
-    readonly property bool padLoaded: pad.available && pad.loaded
+    readonly property bool padLoaded: pad.available && pad.slot > 0
     property string chosenId
     property string chosenName
     property bool readingPad: false

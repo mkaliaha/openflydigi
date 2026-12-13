@@ -65,8 +65,8 @@ def reader(ctrl, found):
 
 
 def inspect_mapping(data):
-    """The Vader 1.10 loader rejects even a single disabled gamepad target."""
-    return gpa6_profile.describe(data, allow_disable=False)
+    """Separate loader failures from accepted mappings with playback quirks."""
+    return gpa6_profile.describe(data, allow_disable=False, press_limits=True)
 
 
 def _decode(ram_id, data, versions):

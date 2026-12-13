@@ -1210,6 +1210,7 @@ class ProfileModel(QObject):
     cfgIdChanged = Signal()
     titleChanged = Signal()
     dirtyChanged = Signal()
+    editsChanged = Signal()  # excludes the periodic active-slot notification
     loadedChanged = Signal()
     writingChanged = Signal()
 
@@ -1230,6 +1231,7 @@ class ProfileModel(QObject):
         self._edited = None
         self._cfg_id = -1
         self._follow_current = False
+        self._reload_required = False
         self._reading_slot = None
         self._staged = {}
         self._saved = True
@@ -1310,6 +1312,7 @@ class ProfileModel(QObject):
     def clear(self, uid=""):
         """A new controller has its own active slot, cache and pending reads."""
         self._follow_current = False
+        self._reload_required = False
         self._reading_slot = None
         self._staged = {}
         self._uid = uid
@@ -1347,7 +1350,7 @@ class ProfileModel(QObject):
         if self._reading_slot != cfg_id:
             return
         self._reading_slot = None
-        if not self._follow_current and self._cfg_id != cfg_id:
+        if not self.reloadRequired and not self._follow_current and self._cfg_id != cfg_id:
             self._request_slot()
 
     def cancelSelection(self):
@@ -1361,8 +1364,27 @@ class ProfileModel(QObject):
             self._reading_slot = self._cfg_id
             self.loadRequested.emit(self._cfg_id)
 
+    @Property(bool, notify=cfgIdChanged)
+    def reloadRequired(self):
+        return self._reload_required
+
+    def requireReload(self, cfg_id):
+        # A second picker click changes cfgId while the first A2 is still
+        # outstanding. An uncertain reply must cancel the queued switch too.
+        if cfg_id not in (self._cfg_id, self._reading_slot):
+            return False
+        self.cancelSelection()
+        self._reload_required = True
+        self.setActive(-1)
+        return True
+
     def reloadActive(self, cfg_id):
         """Read the native active slot without switching back to a cached one."""
+        if self.reloadRequired:
+            # A second failure must not cost the user their local drafts.
+            self._follow_current = True
+            self.loadCurrentRequested.emit()
+            return
         self._slots.forget()
         self._slots.setActive(cfg_id)
         self._load(cfg_id, current=True)
@@ -1404,14 +1426,14 @@ class ProfileModel(QObject):
         return gpa6_profile.mapping_feature_config(package.mapping.blob, package.source["format_versions"][1], package.cfg_id)
 
     def setNativeMapping(self, config):
-        if self.nativeConfig is not None:
+        if self.nativeConfig is not None and not self.reloadRequired:
             self._edited.mapping = config
             self._generation += 1
             self._refresh_native()
             self.markChanged()
 
     def setNativeHaptics(self, config):
-        if self.nativeConfig is not None:
+        if self.nativeConfig is not None and not self.reloadRequired:
             # Publish both domains before notifying any of their shared views.
             self._edited.motors = config.motors
             self.setNativeMapping(config.mapping)
@@ -1607,7 +1629,8 @@ class ProfileModel(QObject):
         between status reads. Saving then would write the wrong slot to flash
         while reporting success.
         """
-        return self._cfg_id >= 0 and self._cfg_id == self._slots.active
+        return (self._cfg_id >= 0 and self._cfg_id == self._slots.active
+                and (not self.apex6 or (self.loaded and not self.reloadRequired)))
 
     @Property(bool, notify=cfgIdChanged)
     def canApply(self):
@@ -1654,7 +1677,8 @@ class ProfileModel(QObject):
     @Property(str, notify=dirtyChanged)
     def hint(self):
         if self.apex6:
-            return ("Select a profile to read it." if not self.loaded else
+            return ("Reload from pad to verify the active profile." if self.reloadRequired else
+                    "Select a profile to read it." if not self.loaded else
                     "Profile changed on the pad. Reload before applying edits." if not self.canSaveToFlash else
                     "Update or discard the draft on the Macros page before applying." if self._native_macros.draftDirty else
                     "Unapplied edits. Applied changes may persist without saving." if self.dirty else
@@ -1685,6 +1709,8 @@ class ProfileModel(QObject):
 
     @Slot(int)
     def select(self, cfg_id):
+        if self.reloadRequired:
+            return
         self._load(cfg_id, current=False)
 
     def _load(self, cfg_id, *, current):
@@ -1760,6 +1786,10 @@ class ProfileModel(QObject):
 
     @Slot(int, bytes, str)
     def profileLoaded(self, cfg_id, blob, title):
+        if self.reloadRequired and cfg_id == self._cfg_id:
+            self._slots.forget()
+            self._reload_required = False
+            self.cfgIdChanged.emit()
         self._slots.setStored(cfg_id, blob, title)
         self._finish_read(cfg_id)
         if cfg_id == self._cfg_id:
@@ -1799,6 +1829,7 @@ class ProfileModel(QObject):
         moving -- `finishWrite` is exactly that case.
         """
         self._slots.setDirtySlot(self._cfg_id if self._recompute_dirty() else -1)
+        self.editsChanged.emit()
         self.dirtyChanged.emit()
 
     @Slot()
@@ -1817,7 +1848,7 @@ class ProfileModel(QObject):
 
     @Slot(bool)
     def write(self, save):
-        if self._edited is None or self._cfg_id < 0 or self.writing:
+        if self._edited is None or self._cfg_id < 0 or self.writing or self.reloadRequired:
             return
         if self.apex6 and self._native_macros.draftDirty:
             self.saveRefused.emit("Update or discard the draft on the Macros page before applying.")

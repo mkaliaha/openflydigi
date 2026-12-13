@@ -4,7 +4,9 @@
 
 """Vader GPA6 recorder and vibration test with synthetic Linux gamepad input."""
 from contextlib import ExitStack
+import os
 from pathlib import Path
+import struct
 import sys
 import threading
 import unittest
@@ -58,9 +60,14 @@ class LiveTests(unittest.TestCase):
             reader = opened.return_value.__enter__.return_value
             reader.fileno.return_value = 18
             reader.axes = {evdev.ABS_HAT0Y: -1}
+            reader.frame_time_us = 1000000
             reader.axis.side_effect = lambda code: float(code == evdev.ABS_RZ)
             reader.pressed.side_effect = lambda code: code == evdev.BTN_X
-            reader.read.side_effect = self.stop.set
+            def read(on_frame):
+                on_frame(reader)
+                self.stop.set()
+                return True
+            reader.read.side_effect = read
             steps = vader5_live.record(self.pad, **self.target)
             find.assert_called_once_with(usb_root="/usb/b", axes=True, require_gamepad=True)
             self.assertEqual(belongs.call_args_list, [call(17, self.pad.path, "/usb/b"), call(18, "/event2", "/usb/b")])
@@ -68,6 +75,19 @@ class LiveTests(unittest.TestCase):
         expected = [(key, event) for event in (1, 0) for key in ("x", "up", "rt")]
         self.assertEqual([(s["key"], s["event"]) for s in steps], expected)
         self.assertEqual(self.snapshot(), self.original)
+
+    def test_record_whole_tap_in_one_input_batch(self):
+        read_fd, write_fd = os.pipe()
+        self.addCleanup(os.close, read_fd)
+        self.addCleanup(os.close, write_fd)
+        for sec, usec, down in ((1, 990000, 1), (2, 9000, 0)):
+            os.write(write_fd, struct.pack(evdev._EVENT_FMT, sec, usec, evdev.EV_KEY, evdev.BTN_X, down))
+            os.write(write_fd, struct.pack(evdev._EVENT_FMT, sec, usec, evdev.EV_SYN, evdev.SYN_REPORT, 0))
+        with patch.object(evdev, "usb_device_of_hidraw", return_value="/usb/b"), \
+             patch.object(evdev, "find_device", return_value=(f"/proc/self/fd/{read_fd}", "gamepad")), \
+             patch.object(evdev, "input_belongs_to", return_value=True):
+            steps = vader5_live.record(self.pad, seconds=.05, **self.target)
+        self.assertEqual(steps, [dict(key="x", event=1, delay=0), dict(key="x", event=0, delay=19)])
 
     def test_record_drops_capture_after_slot_or_controller_change(self):
         for field, value in (("slot", 0), ("uid", "02" * 13 + "000000")):
@@ -115,6 +135,29 @@ class LiveTests(unittest.TestCase):
         self.output.play.assert_not_called()
         self.output.close.assert_called_once()
         self.reader.close.assert_called_once()
+
+    def test_rumble_stops_before_refresh_after_slot_or_uid_change(self):
+        self.prepare_rumble()
+        for field, value, error in (("slot", 1, gpa6.ReloadRequired),
+                                    ("uid", "02" * 13 + "000000", identity.WrongDevice)):
+            with self.subTest(field=field), patch.object(self.pad, field, getattr(self.pad, field)):
+                self.output.reset_mock()
+                self.reader.reset_mock()
+                self.output.play.side_effect = lambda *_: setattr(self.pad, field, value)
+                with self.assertRaisesRegex(error, "Reload"):
+                    vader5_live.test_vibration(self.pad, seconds=1, **self.target)
+                self.output.play.assert_called_once_with(65535, 65535, 150)
+                self.output.stop.assert_called_once()
+                self.output.close.assert_called_once()
+                self.reader.close.assert_called_once()
+
+    def test_rumble_rechecks_target_before_first_effect(self):
+        self.prepare_rumble()
+        self.output.require_gamepad_rumble.side_effect = lambda: self.pad.change_profile(1)
+        with self.assertRaises(gpa6.ReloadRequired):
+            vader5_live.test_vibration(self.pad, seconds=1, **self.target)
+        self.output.play.assert_not_called()
+        self.output.close.assert_called_once()
 
     def test_rumble_rejects_non_ff_node_before_start(self):
         self.prepare_rumble()

@@ -42,6 +42,10 @@ class Apex6ButtonsModel(QObject):
         package = self._profile.nativeConfig
         return package.mapping if package is not None else None
 
+    def _press_limits(self):
+        package = self._profile.nativeConfig
+        return package is not None and gpa6_profile.has_press_limits(package.source)
+
     def _read(self):
         config = self._config()
         if config is None:
@@ -137,6 +141,12 @@ class Apex6ButtonsModel(QObject):
             return "Empty override: this button has no actions in this layer."
         return f"{len(current)} of 5 actions used."
 
+    @Property(str, notify=changed)
+    def playbackWarning(self):
+        if not self._press_limits():
+            return ""
+        return gpa6_profile.repeated_activator_warning(self._read()["activators"])
+
     def _editable(self, entry):
         if entry["type"] not in actions.ACTIVATORS:
             return False
@@ -182,6 +192,12 @@ class Apex6ButtonsModel(QObject):
         return entries[self._action] if self._action in range(len(entries)) else None
 
     def _set_entries(self, entries):
+        if self._press_limits():
+            warning = gpa6_profile.repeated_activator_warning(entries, previous=self._read()["activators"])
+            if warning:
+                self._error = warning
+                self.changed.emit()
+                return
         self._edit(lambda c: c.set_activators(self._sources[self._source], entries, layer=self._layer))
 
     @Slot()
@@ -257,7 +273,12 @@ class Apex6ButtonsModel(QObject):
 
     @longPress.setter
     def longPress(self, value):
-        self._set_timing(long_ms=value)
+        if not self.fixedLongPress:
+            self._set_timing(long_ms=value)
+
+    @Property(int, notify=changed)
+    def fixedLongPress(self):
+        return gpa6_profile.FIXED_LONG_PRESS_MS if self._press_limits() else 0
 
     @Property(int, notify=changed)
     def doublePress(self):

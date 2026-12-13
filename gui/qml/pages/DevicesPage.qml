@@ -117,7 +117,7 @@ Kirigami.ScrollablePage {
 
                 Layout.fillWidth: true
                 showClickFeedback: true
-                onClicked: App.devices.select(card.index)
+                onClicked: App.selectDevice(card.index, false)
 
                 contentItem: RowLayout {
                     spacing: Kirigami.Units.largeSpacing
@@ -207,10 +207,7 @@ Kirigami.ScrollablePage {
                             objectName: "configureVader5"
                             visible: card.vader5Gpa6
                             text: "Configure…"
-                            onClicked: {
-                                App.devices.select(card.index)
-                                App.vader5.openRequested()
-                            }
+                            onClicked: App.selectDevice(card.index, true)
                         }
 
                         Controls.Button {
@@ -231,9 +228,10 @@ Kirigami.ScrollablePage {
                     }
 
                     Controls.Button {
+                        objectName: "selectDevice"
                         visible: !card.selected
                         text: "Select"
-                        onClicked: App.devices.select(card.index)
+                        onClicked: App.selectDevice(card.index, false)
                     }
                 }
             }

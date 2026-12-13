@@ -83,13 +83,16 @@ def _lighting(before, base):
     return before if {"mode": mode, "config": config} == original["base"] else candidate
 
 
-def _mapping(profile, changes):
+def _mapping(profile, changes, zones):
     if "add_layer" in changes:
         if changes["add_layer"] == 0:
             raise ValueError("choose a Shift layer in 1..3")
         profile.ensure_layer(changes["add_layer"])
     if "timing" in changes:
         _fields("timing", changes["timing"], {"long_ms", "double_ms"})
+        if "long_ms" in changes["timing"]:
+            raise ValueError(f"Vader firmware 7.2.2.8 fixes long press at {gpa6_profile.FIXED_LONG_PRESS_MS} ms. "
+                             "Omit long_ms to preserve the stored value.")
         profile.blob[:] = gpa6_profile.timing(profile.blob, **changes["timing"])
     for item in _records(changes, "macros", ("layer", "macro_id"),
                          {"steps", "macro_type", "interval", "name", "delete"}):
@@ -105,12 +108,14 @@ def _mapping(profile, changes):
         if "activators" not in item:
             raise ValueError("binding requires activators or null to restore the default")
         profile.set_activators(**item)
+        warning = gpa6_profile.repeated_activator_warning(item["activators"])
+        if warning:
+            raise ValueError(f"Layer {item.get('layer', 0)} {item['source'].upper()}. {warning}")
     for item in _records(changes, "curves", ("control", "side"), _CURVE):
         if not item.keys() & _CURVE:
             raise ValueError("response curve requires start, end or points")
         profile.set_response_curve(**item)
-    for item in _records(changes, "zones", ("layer", "control", "side"),
-                         {"zones", "angle_mode", "suspend_native_output"}):
+    for item in zones:
         args = dict(item)
         control = args.pop("control")
         if "suspend_native_output" in args:
@@ -153,10 +158,27 @@ def edited(config, changes):
             result.set_setting(key, value)
     if "lighting" in changes:
         result.lighting = _lighting(result.lighting, changes["lighting"])
+    repaired = False
     if changes.keys() & _MAPPING:
-        result.upgrade_mapping()
         try:
-            _mapping(result.mapping, changes)
+            zones = list(_records(changes, "zones", ("layer", "control", "side"),
+                                  {"zones", "angle_mode", "suspend_native_output"}))
+            # Only explicit clears may remove incompatible old zone sections.
+            # Keep all other edits (including new zone options) on 1.10.
+            conflicts = {(control, side, layer) for control, side, layer, _
+                         in gpa6_profile.zone_migration_conflicts(result.mapping)}
+            for item in zones:
+                control, side, layer = item["control"], item["side"], item.get("layer", 0)
+                if item.get("zones") == [] and (control, side, layer) in conflicts:
+                    clear = result.mapping.set_trigger_zones if control == "trigger" else result.mapping.set_stick_zones
+                    clear(side, [], layer=layer)
+                    repaired = True
+            result.upgrade_mapping()
+            _mapping(result.mapping, changes, zones)
+            if zones:
+                warnings = gpa6_profile.zone_playback_warnings(result.mapping, previous=config.mapping)
+                if warnings:
+                    raise ValueError(warnings[0])
         except TypeError as exc:
             raise ValueError(f"invalid mapping field type ({exc})") from exc
     if "vibration" in changes:
@@ -166,7 +188,7 @@ def edited(config, changes):
             result.set_vibration(target, **params)
     # A redundant mapping or strength edit must not migrate an older profile.
     original = config.mapping.blob
-    if (result.mapping.blob != original and gpa6_config.mapping_header(original)["version"] != "1.10"
+    if (not repaired and result.mapping.blob != original and gpa6_config.mapping_header(original)["version"] != "1.10"
             and result.mapping.blob == gpa6_profile.upgrade_to_110(original)):
         result.mapping.blob[:] = original
     vader5_backup.check_compatible(config, result)

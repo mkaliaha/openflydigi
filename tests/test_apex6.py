@@ -154,6 +154,60 @@ class ProtocolTests(unittest.TestCase):
                 with self.assertRaises(identity.WrongDevice):
                     identity.require_capability(pad, "adaptive_triggers")
 
+    def test_pro_motor_refusals_are_specific_to_runtime_and_firmware(self):
+        for sku, firmware, refuses_grip, refuses_trigger in (
+                (150, 0x9086, True, True), (150, 0x9068, True, True),
+                (152, 0x9041, True, False), (149, 0x9086, False, False),
+                (152, 0x9086, False, False), (150, 0x7010, False, False)):
+            with self.subTest(sku=sku, firmware=firmware):
+                pad = FakeApex6(sku)
+                pad.main_firmware = firmware
+                p = gpa6.Protocol(pad)
+                binding = bytes((0, 64, 6))
+                p.configure_trigger(2, 2, binding)
+                before = bytes(pad.maps[0])
+                p.grip_stream(True, triggers=True)
+                for side in (0, 1):
+                    if refuses_trigger:
+                        with self.assertRaisesRegex(gpa6.CommandRejected, "error 1"):
+                            p.mode(side, 2, binding)
+                        self.assertEqual(pad.trigger_runtime[side], (3, b"\x00\x40"))
+                    else:
+                        p.mode(side, 2, binding)
+                    if refuses_grip:
+                        with self.assertRaisesRegex(gpa6.CommandRejected, "error 1"):
+                            p.mode(side + 16, 1, b"\x40")
+                        if sku == 150:
+                            with self.assertRaisesRegex(gpa6.CommandRejected, "error 1"):
+                                p.mode(side + 16, 1, b"\x40\x00")
+                        self.assertEqual(pad.runtime[side + 16], (2, b"\x40\x00"))
+                    else:
+                        p.mode(side + 16, 1, b"\x40")
+                self.assertEqual(bytes(pad.maps[0]), before)
+
+    def test_pro_9086_stop_reloads_current_saved_settings_for_addressed_sides(self):
+        pad = FakeApex6()
+        pad.main_firmware = 0x9086
+        p = gpa6.Protocol(pad)
+        p.grip_stream(True, triggers=True)
+        preset = bytes.fromhex("00 20 55 20")
+        p.mode(2, 4, preset)
+        scene, binding = bytes(range(10)), bytes((0, 64, 1))
+        p.configure_trigger(0, 1, scene)
+        p.configure_trigger(1, 2, binding)
+        for target, mode, params in ((0, 1, scene), (2, 1, scene), (2, 2, binding), (18, 1, b"\x40")):
+            with self.assertRaisesRegex(gpa6.CommandRejected, "error 1"):
+                p.mode(target, mode, params)
+        self.assertEqual(pad.trigger_runtime, {0: (4, preset), 1: (4, preset)})
+        self.assertEqual(pad.runtime, {16: (2, b"\x40\x00"), 17: (2, b"\x40\x00")})
+        p.mode(0, 0)
+        p.mode(16, 0)
+        self.assertEqual(pad.trigger_runtime, {0: (1, scene), 1: (4, preset)})
+        self.assertEqual(pad.runtime, {16: (1, b"\x4b"), 17: (2, b"\x40\x00")})
+        p.grip_stream(False)
+        self.assertEqual(pad.trigger_runtime, {0: (1, scene), 1: (2, binding)})
+        self.assertEqual(pad.runtime, {16: (1, b"\x4b"), 17: (1, b"\x3c")})
+
     def test_legacy_writes_refused(self):
         pad = FakeApex6()
         with self.assertRaises(ValueError):
@@ -1150,17 +1204,33 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(self.pad.runtime[17], (0, b""))
         self.assertIsNone(self.pad._grip_session)
 
-    def test_observed_pro_mode1_refusal_uses_native_unacknowledged_replay(self):
-        session = self.session().start()
+    def test_pro_9086_native_cleanup_restores_on_stop_despite_refused_replay(self):
+        capture = json.loads((ROOT / "tests/fixtures/apex6-hardware.json").read_text())
+        self.pad.main_firmware = 0x9086
+        self.pad.maps[0][:] = bytes.fromhex(capture["ram"]["6"]["hex"])
+        self.pad.change_profile(0)
+        session = self.session(stream_triggers=True).start()
         before = bytes(self.pad.maps[self.pad.slot])
-        # Pro 9.0.6.8 and the issue-2 Pro variant accept disable but refuse
-        # saved mode-1 replay. Like the native engine, replay does not read ACKs.
-        self.pad.faults[0x53] = deque([None] * 2 + ["packet_error"] * 4)
-        with patch.object(self.pad, "send", wraps=self.pad.send) as send:
+        self.assertEqual(self.pad.trigger_runtime[0][0], 3)
+        self.assertEqual(self.pad.runtime[16][0], 2)
+        replies = []
+        original = self.pad.send
+        def observe(report, **kwargs):
+            result = original(report, **kwargs)
+            if report[3] == 0x53:
+                self.assertEqual(kwargs["wait"], 0)
+                replies.extend(result)
+            return result
+        self.pad.history.clear()
+        with patch.object(self.pad, "send", side_effect=observe):
             session.stop()
-        mode_calls = [call for call in send.call_args_list if call.args[0][3] == 0x53]
-        self.assertEqual([call.kwargs['wait'] for call in mode_calls], [0] * 6)
-        self.assertEqual(self.pad.runtime, {16: (0, b""), 17: (0, b"")})
+        self.assertEqual([payload.hex() for cmd, payload in self.pad.history if cmd == 0x53],
+                         ["010200", "011200", "010002004006", "010102004006", "01100140", "01110140"])
+        success = bytes.fromhex("5aa553010000") + bytes(25) + b"\x54"
+        refusal = bytes.fromhex("5aa553000001") + bytes(25) + b"\x54"
+        self.assertEqual(replies, [success] * 2 + [refusal] * 4)
+        self.assertEqual(self.pad.trigger_runtime, {0: (2, b"\x00\x40\x06"), 1: (2, b"\x00\x40\x06")})
+        self.assertEqual(self.pad.runtime, {16: (1, b"\x40"), 17: (1, b"\x40")})
         self.assertEqual(bytes(self.pad.maps[self.pad.slot]), before)
         self.assertFalse(any(cmd in (0xa2, 0xa4, 0xa7) for cmd, _ in self.pad.history))
         self.assertFalse(session.active)
@@ -1273,6 +1343,32 @@ class LifecycleTests(unittest.TestCase):
 
 
 class IntegrationTests(unittest.TestCase):
+    def test_mock_json_pro_firmware_defaults_and_overrides(self):
+        devices = [
+            {"code": "k6", "device_type": 150, "firmware": "9.0.6.8"},
+            {"code": "k6", "device_type": 150, "firmware": "9.0.8.6"},
+            {"code": "k6", "device_type": 150, "firmware": "9.0.8.6",
+             "versions": [22, 19, 10], "features": 0x7f},
+            {"code": "k6", "firmware": "9.0.8.6"},
+            {"code": "k6", "device_type": 152, "firmware": "9.0.4.1"},
+        ]
+        with tempfile.TemporaryDirectory() as temp:
+            bus = Path(temp) / "bus.json"
+            bus.write_text(json.dumps({"devices": devices, "hide_real": True}))
+            mock.reset()
+            self.addCleanup(mock.reset)
+            with patch.dict(os.environ, {mock.ENV: str(bus)}):
+                protocols = [gpa6.Protocol(mock.instance(f"mock:pad{i}")) for i in range(len(devices))]
+                info = [p.info() for p in protocols]
+                self.assertEqual([i["firmware"][0] for i in info], [0x9068, 0x9086, 0x9086, 0x9086, 0x9041])
+                self.assertEqual([i["features_raw"] for i in info], [0x9f, 0x9f, 0x7f, 0xf7, 0x9f])
+                self.assertEqual([p.versions() for p in protocols], [(22, 19, 10), (25, 110, 10)] + [(22, 19, 10)] * 3)
+                capture = json.loads((ROOT / "tests/fixtures/apex6-hardware.json").read_text())
+                for p in protocols[:2]:
+                    self.assertEqual(p.motor_map()[1].hex(), capture["ram"]["6"]["hex"])
+                self.assertEqual(info[3]["device_type"], 149)
+                self.assertEqual(protocols[3].motor_map()[1][1], 0)
+
     def test_cli_tone_succeeds_when_firmware_refuses_saved_mode_replay(self):
         tool = runpy.run_path(str(ROOT / "tools/flydigi-apex6"))
         pad = FakeApex6()

@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import uuid
+import zlib
 
 from . import (gpa6, gpa6_backup, gpa6_config, gpa6_haptics, gpa6_macros,
                gpa6_profile, identity, mapping, vader5)
@@ -39,6 +40,11 @@ class Config:
     def blocks(self):
         return {1: bytes(self.global_data), 4: bytes(self.lighting),
                 5: bytes(self.mapping.blob), 6: bytes(self.motors.blob)}
+
+    def matches_snapshot(self, other):
+        """Check the controller, firmware, active slot and all captured RAM blocks."""
+        return self.blocks() == other.blocks() and all(
+            self.source[key] == other.source[key] for key in SOURCE_FIELDS - {"captured_at"})
 
     def copy(self):
         return copy.deepcopy(self)
@@ -108,11 +114,38 @@ def _validate_source(source):
         raise ValueError("invalid Vader backup identity, firmware, formats or slot")
 
 
+class MappingRefused(gpa6.ProtocolError):
+    """The 1.10 loader can refuse an otherwise readable mapping."""
+
+    def __init__(self, decoded):
+        self._warnings = frozenset(decoded["activation_warnings"])
+        # Each direct self-binding on an extra button accounts for exactly
+        # one warning. A local remap cannot repair other kinds of failures.
+        buttons = [key.upper() for key, target in decoded["layers"][0]["overrides"].items()
+                   if key == target and key not in gpa6_profile.ONBOARD_OUTPUTS]
+        self.shortcut_buttons = buttons if len(buttons) == len(self._warnings) else []
+        super().__init__("Vader mapping refused: " + ", ".join(decoded["activation_warnings"]))
+
+    def is_partial_repair(self, previous):
+        """Only for editing a local draft. Both layouts must be compared as 1.10."""
+        decoded = vader5.inspect_mapping(previous.blob)
+        return self._warnings < set(decoded.get("activation_warnings", ()))
+
+    def recovery(self, config):
+        if self.shortcut_buttons and config.settings()["local_mapping"]:
+            holds = " ".join(f"Hold Turbo + {key} + A for 1.7 seconds, then release."
+                             for key in self.shortcut_buttons)
+            return (f"Profile {config.cfg_id + 1} cannot activate because an extra button maps to itself on XMUL 1.10. "
+                    f"Save diagnostics first. These steps replace the affected bindings with A. {holds} "
+                    "Read the profile again, then reset or remap the affected buttons or restore an earlier backup.")
+        return f"{self}. Cannot make a restorable backup. Save diagnostics before changing the profile on the pad."
+
+
 def _validate_mapping(config):
     blob = config.mapping.blob
     decoded = vader5.inspect_mapping(blob)
     if decoded.get("activation_warnings"):
-        raise gpa6.ProtocolError("Vader mapping refused: " + ", ".join(decoded["activation_warnings"]))
+        raise MappingRefused(decoded)
     if decoded["version"] != "1.10":
         if blob != config._captured_mapping:
             raise gpa6.ProtocolError("Vader mapping edits require XMUL 1.10")
@@ -228,7 +261,12 @@ def _from_snapshot(snapshot):
     source.update({key: snapshot[key] for key in ("uid", "mock", "captured_at", "format_versions")})
     source["slot"] = snapshot["active_slot"]
     config = Config({b["ram_id"]: bytes.fromhex(b["data_hex"]) for b in snapshot["blocks"].values()}, source)
-    validate(config)
+    try:
+        validate(config)
+    except MappingRefused as exc:
+        # Advice for live RAM only. A bad import or proposed edit says
+        # nothing about the controller's current shortcut settings.
+        raise gpa6.ReloadRequired(exc.recovery(config)) from exc
     return config
 
 
@@ -317,9 +355,8 @@ def switch_slot(ctrl, slot, *, expected_uid, expected_config, recovery_path, can
 
     def reviewed():
         current = read_config(ctrl, expected_uid=expected_uid)
-        if (current.blocks() != expected_config.blocks() or any(
-                current.source[key] != expected_config.source[key] for key in SOURCE_FIELDS - {"captured_at"})):
-            raise gpa6.ProtocolError("Vader configuration or slot changed before switch. Reload the active slot.")
+        if not current.matches_snapshot(expected_config):
+            raise gpa6.ReloadRequired("Vader configuration or slot changed before switch. Reload the active slot.")
         return current
 
     with ctrl.claim(timeout=0):
@@ -328,12 +365,26 @@ def switch_slot(ctrl, slot, *, expected_uid, expected_config, recovery_path, can
             return before
         _save_recovery(recovery_path, before)
         reviewed()
+        protocol = gpa6.Protocol(_SlotTransport(ctrl, slot))
+        mapping = before.mapping.blob
+        # A local shortcut can complete during the last identity reads of
+        # reviewed(). A2 may persist it even though no Save was requested.
+        if protocol.ram_info(5) != (before.cfg_id, len(mapping), zlib.crc32(mapping)):
+            raise gpa6.ReloadRequired("Vader mapping or slot changed before switch. Reload the active slot.")
         if cancelled is not None and cancelled.is_set():
             raise gpa6.ProtocolError("profile selection cancelled")
         try:
-            protocol = gpa6.Protocol(_SlotTransport(ctrl, slot))
-            protocol.select_slot(slot, previous=before.cfg_id)
-            result = read_config(ctrl, expected_uid=expected_uid)
+            ack = protocol.select_slot(slot, previous=before.cfg_id)
+            # The ACK can expose a remap between the last check and A2.
+            # Check A1 again after the queued switch. An untouched factory
+            # slot can have no stored record and report zero once inactive.
+            crc = int.from_bytes(mapping[2:4], "little")
+            if ack[1 + before.cfg_id] != crc:
+                raise gpa6.ProtocolError("Outgoing mapping changed after the recovery backup.")
+            snapshot = vader5.snapshot(ctrl, expected_uid=expected_uid)
+            if snapshot["slot_crc16"][before.cfg_id] not in (0, crc):
+                raise gpa6.ProtocolError("Outgoing mapping changed during the switch.")
+            result = _from_snapshot(snapshot)
             if result.cfg_id != slot or any(result.source[key] != before.source[key]
                     for key in SOURCE_FIELDS - {"slot", "captured_at"}):
                 raise gpa6.ProtocolError("controller or profile changed during selection")
@@ -341,7 +392,11 @@ def switch_slot(ctrl, slot, *, expected_uid, expected_config, recovery_path, can
                 raise gpa6.ProtocolError("global settings changed during selection")
             return result
         except Exception as exc:
-            raise gpa6.ProtocolError(f"Vader slot switch unconfirmed. Reload the active profile. {exc}") from exc
+            # Only an explicit refusal of A2 leaves the reviewed slot intact.
+            # A refusal of a later verification read is still ambiguous.
+            if isinstance(exc, gpa6.CommandRejected) and exc.command == 0xa2:
+                raise
+            raise gpa6.ReloadRequired(f"Vader slot switch unconfirmed. Reload the active profile. {exc}") from exc
 
 
 class _WriteTransport(vader5._ReadOnly):
@@ -351,6 +406,12 @@ class _WriteTransport(vader5._ReadOnly):
         super().__init__(ctrl)
         self.check = check
         self.cancelled = cancelled
+        self.mapping = None
+        self.record = None
+
+    def expect(self, blocks, record=None):
+        self.mapping = blocks[5]
+        self.record = record
 
     def send(self, report, wait, until=None):
         command = report[3]
@@ -360,14 +421,24 @@ class _WriteTransport(vader5._ReadOnly):
             raise gpa6.ProtocolError("only persistent Vader trigger vibration is writable")
         # Recheck at begin, commit and abort, even if an A4 transfer lost
         # its ACK. Offset-addressed data chunks only fill the staging buffer.
-        if command != 0xa4 or report[5] != 1:
+        if command == 0xa4 and report[5] == 3:
+            # A conflicting remap must not prevent discarding staged bytes.
             self.check()
+        elif command != 0xa4 or report[5] != 1:
+            if self.mapping is None:
+                raise gpa6.ProtocolError("missing pre-write Vader mapping")
+            self.check(self.mapping)
         # The desktop selection can change while verifying the recovery file
         # and reading the pad. Once started, finish or roll back on this handle.
         if self.cancelled is not None:
             if self.cancelled.is_set():
                 raise gpa6.ProtocolError("Vader write cancelled before transmission")
             self.cancelled = None
+        # A4 begin, chunks and abort only affect the staging buffer. Journal
+        # the commit before sending, including when its reply is lost.
+        if self.record is not None and (command != 0xa4 or report[5] == 2):
+            self.record()
+            self.record = None
         return self._send(report, wait=wait, until=until)
 
 
@@ -388,9 +459,9 @@ def write_config(ctrl, config, *, expected_uid, expected_slot, expected_config, 
     with ctrl.claim(timeout=0):
         snapshot = vader5.snapshot(ctrl, expected_uid=expected_uid)
         before = _from_snapshot(snapshot)
-        steps = _plan(before, wanted)
         if before.blocks() != expected_config.blocks():
-            raise gpa6.ProtocolError("Vader configuration changed before write. Reload the active slot.")
+            raise gpa6.ReloadRequired("Vader configuration changed before write. Reload the active slot.")
+        steps = _plan(before, wanted)
         if not steps and not save:
             return before
 
@@ -398,7 +469,7 @@ def write_config(ctrl, config, *, expected_uid, expected_slot, expected_config, 
 
         reader = gpa6.Protocol(vader5._ReadOnly(ctrl))
 
-        def check():
+        def check(mapping=None):
             info = reader.info()
             if (info["device_type"] != vader5.DEVICE_TYPE or info["features_raw"] != vader5.FEATURES
                     or list(info["firmware"]) != before.source["firmware"] or reader.uid() != expected_uid):
@@ -408,18 +479,33 @@ def write_config(ctrl, config, *, expected_uid, expected_slot, expected_config, 
             state = reader.config_state()
             if state[0] != expected_slot or any(state[i + 1] != crc for i, crc in
                     enumerate(snapshot["slot_crc16"]) if i != expected_slot):
-                raise gpa6.ProtocolError("Vader active slot or another profile changed during write")
+                raise gpa6.ReloadRequired("Vader active slot or another profile changed during write")
+            # A local shortcut can change XMUL after the full read passed
+            # RAM 5. Query it last, immediately before sending the command.
+            if mapping is not None and reader.ram_info(5) != (expected_slot, len(mapping), zlib.crc32(mapping)):
+                raise gpa6.ReloadRequired("Vader mapping changed during write. Reload the active profile.")
 
-        writer = gpa6.Protocol(_WriteTransport(ctrl, check, cancelled))
+        transport = _WriteTransport(ctrl, check, cancelled)
+        writer = gpa6.Protocol(transport)
         gpa6_config.write_profile_steps(writer, expected_slot, before.blocks(), steps,
-                                        check_identity=check, read_ram=reader.read_ram, save=False, verify_staged=True)
+                                       check_identity=check, read_ram=reader.read_ram, save=False,
+                                       verify_staged=True, before_write=transport.expect)
         if save:
+            transport.expect(wanted.blocks())
             try:
                 writer.save_slot(expected_slot)
+            except gpa6.ReloadRequired:
+                # The guard refused transmission, so Save was never sent.
+                raise
             except Exception as exc:
-                raise gpa6.ProtocolError(f"Vader Save unconfirmed. Verify after reconnect. {exc}") from exc
-        check()
-        result = read_config(ctrl, expected_uid=expected_uid)
+                raise gpa6.ReloadRequired(f"Vader Save unconfirmed. Verify after reconnect. {exc}") from exc
+        # RAM changes have passed the reversible write stage. A failed
+        # verification here does not mean they were rolled back.
+        try:
+            check()
+            result = read_config(ctrl, expected_uid=expected_uid)
+        except Exception as exc:
+            raise gpa6.ReloadRequired(f"Vader write verification failed. Reload before continuing. {exc}") from exc
         if result.blocks() != wanted.blocks():
-            raise gpa6.ProtocolError("Vader configuration changed after write. Reload before continuing.")
+            raise gpa6.ReloadRequired("Vader configuration changed after write. Reload before continuing.")
         return result

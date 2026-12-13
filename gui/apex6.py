@@ -115,11 +115,16 @@ class Backend:
         with self.ctrl.claim(timeout=0):
             self._check()
             previous = self.protocol.slot()
-            if previous != slot:
-                self.protocol.select_slot(slot, previous=previous)
-            config = gpa6_backup.read_config(self.ctrl, expected_uid=self.uid)
-            if config.cfg_id != slot:
-                raise gpa6.ProtocolError("Active profile changed during read")
+            try:
+                if previous != slot:
+                    self.protocol.select_slot(slot, previous=previous)
+                config = gpa6_backup.read_config(self.ctrl, expected_uid=self.uid)
+                if config.cfg_id != slot:
+                    raise gpa6.ReloadRequired("Active profile changed during read")
+            except Exception as exc:
+                if previous == slot or (isinstance(exc, gpa6.CommandRejected) and exc.command == 0xa2):
+                    raise
+                raise gpa6.ReloadRequired(f"Profile switch unconfirmed. Reload the active profile. {exc}") from exc
         self._profile_read(config, self.worker.profile_loaded)
 
     def load_current_profile(self):

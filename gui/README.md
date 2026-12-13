@@ -178,8 +178,12 @@ and keeps Vader packages in a separate directory. A full recovery backup
 also contains global settings.
 
 Recording and vibration testing use independent stop events. A selection
-change cancels pending requests and discards late replies. This controller
-remains unavailable to the relay and daemon.
+change cancels pending requests and discards late replies. A new node
+for the same UUID triggers an active-slot read even if no offline scan
+occurred. With a draft, the read must match the reviewed bytes and source
+metadata before editing can resume. Both backup paths check the displayed
+slot when a baseline exists. This controller remains unavailable to the
+relay and daemon.
 [Configuration limits and replay results](../docs/research/vader5.md#guarded-configuration)
 
 On Apex 5 and legacy Vader 5 Pro, Apply and Save send a frozen `LegacyProfileWrite`.

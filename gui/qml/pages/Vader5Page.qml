@@ -21,11 +21,13 @@ Kirigami.ScrollablePage {
     readonly property var globals: pad.settings
     readonly property var light: pad.light
     readonly property bool restoring: pad.restoreInfo !== ""
-    readonly property bool ready: pad.available && !pad.busy && !restoring
+    readonly property bool ready: pad.canReload
     readonly property bool isLighting: section === "Lighting"
     readonly property bool isController: section === "Controller"
     readonly property bool pending: isLighting ? pad.lightingDirty : pad.profileDirty
     readonly property bool unfinishedMacro: !isLighting && pad.macros.draftDirty
+    readonly property bool repairing: !isLighting && pad.mappingIssue !== ""
+    readonly property bool canWrite: pad.editable && !unfinishedMacro && !repairing
 
     Dialogs.FileDialog {
         id: file
@@ -66,7 +68,8 @@ Kirigami.ScrollablePage {
         standardButtons: Kirigami.Dialog.Cancel
         customFooterActions: Kirigami.Action {
             objectName: "vaderConfirmWrite"
-            enabled: root.ready && confirm.revision === root.pad.revision
+            enabled: (confirm.action === "reload" ? root.ready : root.canWrite)
+                && confirm.revision === root.pad.revision
             text: confirm.action === "reload" ? "Discard and reload" : confirm.action === "save" ? "Queue save" : "Apply"
             onTriggered: {
                 if (confirm.action === "reload")
@@ -89,21 +92,23 @@ Kirigami.ScrollablePage {
                 Layout.fillWidth: true
                 Layout.preferredWidth: 0
                 elide: Text.ElideRight
-                text: root.pad.busy ? "Working…" : root.unfinishedMacro ? "Update or discard the macro draft"
+                text: root.pad.busy ? "Working…" : root.pad.reloadRequired ? "Reload required"
+                    : root.repairing ? "Finish repairing the profile"
+                    : root.unfinishedMacro ? "Update or discard the macro draft"
                     : "Profile " + root.pad.slot + (root.pending ? " · Unapplied changes" : "")
             }
             Controls.Button {
                 objectName: "vaderApply"
                 text: "Apply…"
                 icon.name: "dialog-ok-apply"
-                enabled: root.pad.editable && !root.unfinishedMacro && root.pending
+                enabled: root.canWrite && root.pending
                 onClicked: confirm.request("apply")
             }
             Controls.Button {
                 objectName: "vaderSave"
                 text: root.pending ? "Apply and save…" : "Save…"
                 icon.name: "document-save"
-                enabled: root.pad.editable && !root.unfinishedMacro
+                enabled: root.canWrite
                 onClicked: confirm.request("save")
             }
         }
@@ -134,13 +139,26 @@ Kirigami.ScrollablePage {
                 text: !root.pad.available ? "Select a single compatible controller on Devices."
                     : (mock ? "Simulated · " : "") + selector
                       + (charging ? " · Charging" : battery >= 0 ? " · Battery " + battery + "/" + batterySteps : "")
-                      + (root.pad.loaded ? " · Active profile " + root.pad.slot : "")
+                      + (root.pad.slot > 0 ? " · Active profile " + root.pad.slot : "")
             }
+        }
+        Kirigami.InlineMessage {
+            Layout.fillWidth: true
+            visible: root.repairing && !root.pad.reloadRequired && root.section !== "Device"
+            type: Kirigami.MessageType.Warning
+            text: root.pad.mappingIssue
+        }
+        Kirigami.InlineMessage {
+            Layout.fillWidth: true
+            visible: root.pad.reloadRequired
+            type: Kirigami.MessageType.Warning
+            text: "The active profile is unconfirmed. The editor shows the previous data and any local edits. "
+                + "Reload from the controller before continuing."
         }
         Flow {
             Layout.fillWidth: true
             spacing: Kirigami.Units.smallSpacing
-            visible: !root.restoring && (root.isController || !root.pad.loaded)
+            visible: !root.restoring && (root.isController || !root.pad.loaded || root.pad.reloadRequired)
             enabled: root.ready
             Controls.Button {
                 objectName: "vaderRead"
@@ -150,6 +168,7 @@ Kirigami.ScrollablePage {
             }
             Controls.Button {
                 objectName: "vaderBackup"
+                enabled: !root.pad.reloadRequired
                 text: "Back up from pad…"
                 icon.name: "document-save-as"
                 onClicked: file.choose(false)
@@ -157,7 +176,7 @@ Kirigami.ScrollablePage {
             Controls.Button {
                 objectName: "vaderRestore"
                 text: "Restore…"
-                enabled: root.pad.loaded && !root.pad.dirty
+                enabled: root.pad.editable && !root.pad.dirty
                 icon.name: "document-open"
                 onClicked: file.choose(true)
             }
@@ -288,6 +307,20 @@ Kirigami.ScrollablePage {
         }
     }
 
+    // Keep immediate settings on the confirmed value until the controller
+    // replies. A failed write may never change the value in the model.
+    component SettingCombo: FormComboBox {
+        id: row
+        required property string setting
+        required property list<int> options
+        readonly property int confirmed: options.indexOf(root.globals[setting])
+        Binding on currentIndex { value: row.confirmed; restoreMode: Binding.RestoreNone }
+        onActivated: index => {
+            root.pad.writeSetting(setting, options[index])
+            currentIndex = confirmed
+        }
+    }
+
     Component {
         id: settings
         FormCard.FormCard {
@@ -306,26 +339,32 @@ Kirigami.ScrollablePage {
                         editable: true
                         wheelEnabled: false
                         Binding on value { value: root.globals.sleep_time ?? 0; restoreMode: Binding.RestoreNone }
-                        onValueModified: root.pad.writeSetting("sleep_time", value)
+                        onValueModified: {
+                            root.pad.writeSetting("sleep_time", value)
+                            value = root.globals.sleep_time ?? 0
+                        }
                     }
                 }
             }
-            FormComboBox {
+            SettingCombo {
+                objectName: "vaderReportRate"
                 text: "USB report rate"
-                readonly property var rates: [125, 250, 500, 1000]
+                setting: "usb_report_rate_hz"
+                options: [125, 250, 500, 1000]
                 model: ["125 Hz", "250 Hz", "500 Hz", "1000 Hz"]
-                currentIndex: rates.indexOf(root.globals.usb_report_rate_hz)
-                onActivated: index => root.pad.writeSetting("usb_report_rate_hz", rates[index])
             }
-            FormComboBox {
+            SettingCombo {
+                objectName: "vaderStickResolution"
                 text: "Stick resolution"
+                setting: "stick_resolution"
+                options: [8, 9, 10, 11, 12]
                 model: ["8 bits", "9 bits", "10 bits", "11 bits", "12 bits"]
-                currentIndex: (root.globals.stick_resolution ?? 8) - 8
-                onActivated: index => root.pad.writeSetting("stick_resolution", index + 8)
             }
             ModelSwitch {
                 objectName: "vaderLocalMapping"
                 text: "Local mapping and Turbo"
+                description: "For a local remap, hold Turbo, the extra button and the target together. "
+                    + "Omitting the target can prevent the profile from loading."
                 value: root.globals.local_mapping === true
                 onMoved: wanted => root.pad.writeSetting("local_mapping", wanted)
             }
@@ -356,6 +395,7 @@ Kirigami.ScrollablePage {
         id: vibration
         ColumnLayout {
             Repeater {
+                objectName: "vaderVibrationRows"
                 model: ["grips", "left", "right"]
                 FormCard.FormCard {
                     id: motor

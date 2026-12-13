@@ -75,7 +75,7 @@ FormCard.FormCard {
                     text: row.label
                     description: row.description
                     value: row.value !== 0
-                    onToggled: root.side.setEffectParam(row.key, checked ? 1 : 0)
+                    onMoved: wanted => root.side.setEffectParam(row.key, wanted ? 1 : 0)
                 }
             }
         }

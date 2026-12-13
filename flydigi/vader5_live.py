@@ -13,7 +13,7 @@ from . import gpa6, gpa6_haptics, identity, macros, vader5, vader5_backup
 
 def _check_slot(current, expected):
     if type(expected) is not int or current != expected:
-        raise gpa6.ProtocolError("Vader profile changed. Reload before continuing.")
+        raise gpa6.ReloadRequired("Vader profile changed. Reload before continuing.")
 
 
 def record(ctrl, *, expected_uid, expected_slot, stop, seconds=30):
@@ -46,6 +46,21 @@ class _VibrationTest(gpa6_haptics.VibrationTest):
         _check_slot(config.cfg_id, self._expected_slot)
         return config
 
+    def _start_output(self, stack):
+        # The device worker owns the HID claim. Keep checks and effect
+        # refreshes on that thread so no effect can race a failed check.
+        self._protocol = gpa6.Protocol(vader5._ReadOnly(self.ctrl))
+        stack.callback(self.output.stop)
+
+    def tick(self):
+        self.ctrl.check_connected()
+        if self._protocol.uid() != self.expected_uid:
+            raise identity.WrongDevice("Vader UUID changed during vibration test. Reload before continuing.")
+        _check_slot(self._protocol.slot(), self._expected_slot)
+        if not self._requested_stop.is_set():
+            self._tick_output()
+        return self._active
+
 
 def test_vibration(ctrl, *, expected_uid, expected_slot, stop, seconds=10):
     """Use the settings on the pad, regardless of unapplied editor changes."""
@@ -54,5 +69,6 @@ def test_vibration(ctrl, *, expected_uid, expected_slot, stop, seconds=10):
     with _VibrationTest(ctrl, expected_uid=expected_uid, expected_slot=expected_slot, stop=stop) as test:
         deadline = time.monotonic() + seconds
         while not stop.is_set() and time.monotonic() < deadline:
+            start = time.monotonic()
             test.tick()
-            stop.wait(.05)
+            stop.wait(max(0, .05 - (time.monotonic() - start)))

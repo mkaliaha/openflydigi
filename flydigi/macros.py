@@ -77,21 +77,28 @@ class Recorder:
         self.steps = []
         self._down = {}          # key name -> True while held
         self._last = None        # when the previous step happened
+        self._last_frame_us = None
 
-    def _emit(self, key, event, when):
-        # The first step defines the start, so nothing waits before it. Every
-        # other delay is measured from the step before, which is the form the
-        # blob wants back.
-        delay = 0 if self._last is None else int(round((when - self._last) * 1000))
+    def _emit(self, key, event, when, frame_us):
+        # A read may contain both edges of a tap. Use kernel timestamps
+        # between input frames and elapsed host time for synthetic releases,
+        # resyncs and backwards clock changes. Never mix the two clocks.
+        if self._last is None:
+            delay = 0
+        elif frame_us is not None and self._last_frame_us is not None and frame_us >= self._last_frame_us:
+            delay = round((frame_us - self._last_frame_us) / 1000)
+        else:
+            delay = round((when - self._last) * 1000)
         self.steps.append({"delay": max(0, delay), "key": key, "event": event})
         self._last = when
+        self._last_frame_us = frame_us
 
-    def _change(self, key, down, when):
+    def _change(self, key, down, when, frame_us=None):
         if bool(self._down.get(key)) == bool(down):
             return
         self._down[key] = bool(down)
         self._emit(key, mapping.MACRO_PRESS if down else mapping.MACRO_RELEASE,
-                   when)
+                   when, frame_us)
 
     def poll(self, timeout=0.1):
         """Read what the pad has sent. True if any step was added."""
@@ -99,17 +106,20 @@ class Recorder:
         if not ready:
             return False
         before = len(self.steps)
-        self.reader.read()
-        when = self.clock()
-        for code, key in BUTTONS.items():
-            self._change(key, self.reader.pressed(code), when)
-        for code, (low, high) in HATS.items():
-            value = self.reader.axes.get(code, 0)
-            self._change(low, value < 0, when)
-            self._change(high, value > 0, when)
-        for code, key in TRIGGERS.items():
-            self._change(key, self.reader.axis(code) >= TRIGGER_THRESHOLD, when)
+        self.reader.read(on_frame=self._frame)
         return len(self.steps) > before
+
+    def _frame(self, reader):
+        when = self.clock()
+        frame_us = reader.frame_time_us
+        for code, key in BUTTONS.items():
+            self._change(key, reader.pressed(code), when, frame_us)
+        for code, (low, high) in HATS.items():
+            value = reader.axes.get(code, 0)
+            self._change(low, value < 0, when, frame_us)
+            self._change(high, value > 0, when, frame_us)
+        for code, key in TRIGGERS.items():
+            self._change(key, reader.axis(code) >= TRIGGER_THRESHOLD, when, frame_us)
 
     def finish(self):
         """Release anything still held, and return the steps.

@@ -70,8 +70,16 @@ Waveform frames keep their 8 ms cadence. [Receiver tests](../research/apex6.md#a
 
 A3 status 0 means success. Chunk indices address 16-byte units; the final
 chunk can be short or padded, so trim to the total length before checking CRC32.
-The one-byte index limits this reader to 4096 bytes. The firmware's exact
-A1 CRC16 coverage remains unknown. Use A3's full-block CRC32 to check RAM.
+The one-byte index limits this reader to 4096 bytes.
+
+On Vader 5 Pro 7.2.2.8 and Apex 6 Pro SKU 150 on 9.0.6.8 and 9.0.8.6,
+A1's active slot CRC16 matches bytes 2–3 of the wrapped XMUL block.
+The global CRC16 is CRC16-CCITT (initial value `0xffff`) over ASCII
+`XMUL` followed by the 80 bytes of RAM 1 after the `01, activeSlot`
+prefix. This matched 165 recorded Pro snapshots and the Vader dispatcher.
+The Vader firmware uses zero for an inactive slot without a stored mapping.
+Lighting and motor edits can leave A1 unchanged. Verify each RAM block
+with A3's length, CRC32 and full read-back.
 
 **Slot numbering.** The wire uses 0–3. The CLI uses 1–4 for `slot NUMBER`.
 The optional `restore --slot` and `library restore --slot` guards use 0–3.
@@ -170,9 +178,14 @@ profile. Each hardware profile can hold different values. They are not per-butto
 fields or controller-wide global settings. The captured defaults were 300/400 ms.
 The vendor's mapping UI describes long press as activation after holding for the
 configured duration, and double press as two presses within the time limit.
-The Apex 6 CLI and desktop Buttons page edit these fields and timed activators.
-No equivalent fields have been identified in the decoded Apex 5 profile format;
-macro delays and repeat intervals are separate settings.
+On the emulated **Apex 6 Pro SKU 150, 9.0.8.6** and **Vader 5 Pro
+DeviceType 130, 7.2.2.8**, long press fired after 300 ms with 120, 725
+and 900 ms stored. The desktop and CLI preserve those bytes and offer
+only the double-press window for editing on these versions. See the
+[output checks](../research/vader5.md#onboard-inputs-and-outputs).
+The older physical Pro tests below did not measure the timing boundary.
+No equivalent fields have been identified in the decoded Apex 5 profile
+format. Macro delays and repeat intervals are separate settings.
 
 Each layer has an eight-byte header:
 
@@ -246,8 +259,11 @@ the reserved records still occupy space.
 `gpa6_profile.MappingConfig` exposes `activators(source, layer=0)` and
 `set_activators(source, actions, layer=0)`. Each action has `type` from the seven
 native activators above and a `target`. A target may be a gamepad-name shorthand
-or a dictionary using the fields below. Up to five actions, including repeated
-types, are allowed. `None` removes an override; `[]` stores an explicit zero-action
+or a dictionary using the fields below. The codec preserves up to five actions,
+including repeated types. On the two firmware versions above, the editors
+limit each timed type and Toggle to one per source and layer because a
+second target can be lost or the first left held.
+`None` removes an override. `[]` stores an explicit zero-action
 entry. `none` is gamepad target ID 255, distinct from removing an entry.
 
 `layer_ids()` lists existing IDs; `ensure_layer(id)` appends an empty layer if
@@ -356,6 +372,12 @@ caller's ordering are retained rather than sorted or merged. This does not
 establish firmware behavior at equal boundaries or every overlapping combination.
 Zone targets have no separate button activator byte. Target layer/macro reference
 checks are shared with button bindings; references must already exist.
+
+On [Vader 7.2.2.8 and Pro SKU 150 on 9.0.8.6](../research/vader5.md#analog-zone-playback),
+the loader accepts some zones that stick or never activate. New desktop
+and CLI edits require starts of 6–250 on triggers and 0–250 on sticks.
+Diagonal directions require `8way`. The codec retains stored records,
+and diagnostics report playback warnings separately from loader failures.
 
 Setters update only the selected control/side/layer section and validate before
 mutating the object. Stick sections always occupy eight records when present.

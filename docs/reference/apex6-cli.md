@@ -126,7 +126,7 @@ restore will leave that change in place.
 ~~~bash
 tools/flydigi-apex6 --device uid:YOUR_UUID --experimental set-setting sleep_time 15
 tools/flydigi-apex6 --device uid:YOUR_UUID --experimental map m1 b
-tools/flydigi-apex6 --device uid:YOUR_UUID --experimental timing --long-ms 600
+tools/flydigi-apex6 --device uid:YOUR_UUID --experimental timing --double-ms 350
 tools/flydigi-apex6 --device uid:YOUR_UUID --experimental light --mode solid --color 0030FF --brightness 25
 tools/flydigi-apex6 --device uid:YOUR_UUID --experimental save
 ~~~
@@ -156,9 +156,15 @@ tools/flydigi-apex6 --device uid:YOUR_UUID --experimental bind a --layer 1 --act
 `bind BUTTON` reads its explicit activators; add repeated `--action TYPE TARGET`
 to replace the complete list (up to five). Types are `simple`, `timing_single`,
 `timing_long`, `timing_double`, `pulse_press`, `pulse_release` and `toggle`.
-Use the three `timing_*` actions for single/long/double-press distinctions;
-their thresholds come from the profile's `timing` settings. Multiple actions
-of the same type are allowed. `--clear` removes the override; a `none` target
+Use the three `timing_*` actions for single, long and double presses.
+On **Apex 6 Pro SKU 150, firmware 9.0.8.6**, long press fires at 300 ms.
+Use `timing --double-ms` to adjust the double-press window. The CLI
+refuses `--long-ms` and preserves the stored long-press value. This
+firmware also limits each button in a layer to one working Toggle and
+one of each timed type. Repeated Toggle can leave the first output held.
+Use multiple `simple` actions for a held chord.
+
+`--clear` removes the override. A `none` target
 instead writes an explicit no-button action. Reads need no experimental opt-in.
 
 Targets accept button names, `layer-hold:N`, `layer-toggle:N`, or a quoted JSON
@@ -215,6 +221,11 @@ authoring and live recording. Physical checks for other typed targets remain ope
 [macro interface and validation](../protocol/gpa6.md#macro-editor).
 
 ## Action zones
+
+On **Apex 6 Pro SKU 150, firmware 9.0.8.6**, use trigger starts of 6–250,
+stick starts of 0–250 and `--mode 8way` for diagonal zones. Lower trigger
+starts can leave an output held after release. See the
+[firmware replay](../research/vader5.md#analog-zone-playback).
 
 ~~~bash
 tools/flydigi-apex6 --device uid:YOUR_UUID trigger-zones left

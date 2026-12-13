@@ -570,6 +570,10 @@ def main():
         if profile_to_restore is not None:
             recovery = []
             def backup_before(config):
+                if gpa6_profile.has_press_limits(config.source):
+                    decoded = gpa6_profile.describe(profile_to_restore.mapping.blob, press_limits=True)
+                    for warning in decoded.get("playback_warnings", ()):
+                        print(warning, file=sys.stderr)
                 entry_id = profile_library.add(config, name=f"Before restore — profile {config.cfg_id + 1}")
                 recovery.append(entry_id)
                 print(f"Recovery profile: {profile_library.directory / (entry_id + '.json')}", file=sys.stderr, flush=True)
@@ -683,6 +687,8 @@ def main():
             print(f"Saved profile {config.cfg_id + 1}")
             return 0
         if zone_command:
+            limits = gpa6_profile.has_press_limits(protocol.info())
+
             def edit_zones(data):
                 config = gpa6_profile.MappingConfig(data)
                 values = [] if args.clear else zone_values
@@ -692,6 +698,10 @@ def main():
                         config.set_trigger_zones(args.side, values, layer=args.layer)
                 else:
                     config.set_stick_zones(args.side, values, angle_mode=zone_mode, layer=args.layer)
+                if limits:
+                    warnings = gpa6_profile.zone_playback_warnings(config, previous=gpa6_profile.MappingConfig(data))
+                    if warnings:
+                        raise ValueError(warnings[0])
                 return config.blob
             data = (gpa6_config.edit_ram(ctrl, 5, edit_zones, save=args.save, expected_uid=uid)
                     if zone_write else protocol.read_ram(5))
@@ -700,9 +710,18 @@ def main():
                       else config.stick_zones(args.side, layer=args.layer))
             if zone_write:
                 print("Profile save acknowledged." if args.save else "Applied and verified; this firmware can retain edits without explicit save.", file=sys.stderr)
+            if limits:
+                for warning in gpa6_profile.zone_playback_warnings(config):
+                    print(warning, file=sys.stderr)
             print(json.dumps(result, indent=2))
             return 0
         if args.command in ("bind", "layer-add"):
+            limits = args.command == "bind" and gpa6_profile.has_press_limits(protocol.info())
+            if limits and args.action:
+                warning = gpa6_profile.repeated_activator_warning(bindings)
+                if warning:
+                    raise ValueError(warning)
+
             def edit_bindings(data):
                 config = gpa6_profile.MappingConfig(data)
                 if args.command == "layer-add":
@@ -717,6 +736,10 @@ def main():
             result = ({"source": args.source, "layer": args.layer,
                        "activators": config.activators(args.source, layer=args.layer)}
                       if args.command == "bind" else {"layers": config.layer_ids()})
+            if limits:
+                warning = gpa6_profile.repeated_activator_warning(result["activators"])
+                if warning:
+                    result["playback_warnings"] = [warning]
             if writing:
                 print("Profile save acknowledged." if args.save else "Applied and verified; this firmware can retain edits without explicit save.", file=sys.stderr)
             print(json.dumps(result, indent=2))
@@ -743,6 +766,10 @@ def main():
             print(json.dumps(result, indent=2))
             return 0
         if args.command in ("profile", "map", "timing"):
+            limits = gpa6_profile.has_press_limits(protocol.info())
+            if limits and args.command == "timing" and args.long_ms is not None:
+                raise ValueError(f"This firmware fixes long press at {gpa6_profile.FIXED_LONG_PRESS_MS} ms. "
+                                 "Omit --long-ms to preserve the stored value.")
             if args.command == "profile":
                 data = protocol.read_ram(5)
             else:
@@ -750,7 +777,7 @@ def main():
                     lambda data: gpa6_profile.timing(data, long_ms=args.long_ms, double_ms=args.double_ms))
                 data = gpa6_config.edit_ram(ctrl, 5, transform, save=args.save, expected_uid=uid)
                 print("Profile save acknowledged." if args.save else "Applied and verified; this firmware can retain edits without explicit save.", file=sys.stderr)
-            print(json.dumps(gpa6_profile.describe(data), indent=2))
+            print(json.dumps(gpa6_profile.describe(data, press_limits=limits), indent=2))
             return 0
         if args.command == "light":
             def edit_light(data):

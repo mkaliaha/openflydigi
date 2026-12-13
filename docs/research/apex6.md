@@ -293,10 +293,11 @@ confirmed left-only, right-only and both grips, with quiet pauses and a quiet
 ending. Both mode-1 restore requests still returned error 1. Ordinary Linux
 `FF_RUMBLE` pulses were felt and stopped before and after that sequence, so the
 restore errors did not prevent ordinary rumble in this test. Exact live motor
-mode restoration remains unresolved. The default emulator accepts restoration;
-a regression injects the observed refusals. With the native lifecycle described
-below, it verifies unacknowledged trigger/grip disable and replay, claim release
-and no profile writes or selections.
+mode restoration remains unresolved on 9.0.6.8. The generic synthetic pad
+accepts restoration. The [firmware-specific mock](../../flydigi/mock/apex6.py)
+reproduces the observed refusals when configured for the corresponding
+SKU and version. Tests check unacknowledged trigger/grip disable and replay,
+claim release and the absence of profile writes or selections.
 
 #### Native engine restoration investigation
 

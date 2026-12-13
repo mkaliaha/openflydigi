@@ -2457,6 +2457,33 @@ def test_device_picker_and_daemon_have_independent_choices():
           prefs.Prefs(settings.path).primary_pad() is None and model.pad == chosen and model.daemonPadIndex == 0)
 
 
+def test_desktop_startup_fallback_counts_only_usable_controllers():
+    previous, settings = devices_model()
+    saved = pad_entry(1)
+    previous.devicesReceived([saved])
+    previous.select(0)
+    usable = dict(pad_entry(2), code="k6", uid="02" * 16, dialect="gpa6", supported=False)
+    others = [pad_entry(3, supported=False), dict(pad_entry(4), error="Busy"),
+              dict(pad_entry(5), relay_only=True), dock_entry(6)]
+
+    def launch(entries):
+        model = models.DevicesModel(settings=settings, desktop=previous._desktop)
+        model.devicesReceived(entries)
+        return model
+
+    model = launch(others + [usable])
+    check("only the usable controller stands in for an absent desktop choice",
+          model.pad == "uid:" + usable["uid"] and model.currentIndex == len(others)
+          and previous._desktop.value("desktop/lastPad") == previous.pad)
+    model.devicesReceived([saved])
+    check("hotplug keeps waiting for the session's controller",
+          model.currentIndex == -1 and model.pad == "uid:" + usable["uid"])
+    check("multiple usable controllers do not pick a fallback",
+          launch([usable, pad_entry(7)]).currentIndex == -1)
+    check("an ambiguous saved UUID cannot redirect to an unrelated controller",
+          launch([saved, dict(saved, path="/dev/hidraw8"), usable]).currentIndex == -1)
+
+
 def test_daemon_choices_require_a_unique_compatible_controller():
     model, settings = devices_model()
     first = pad_entry(2, "Desk")
@@ -4702,6 +4729,7 @@ def main():
                  test_an_unsupported_feature_is_reported_as_such_not_as_off,
                  test_the_device_list_shows_what_each_device_is,
                  test_device_picker_and_daemon_have_independent_choices,
+                 test_desktop_startup_fallback_counts_only_usable_controllers,
                  test_daemon_choices_require_a_unique_compatible_controller,
                  test_the_sidebar_is_told_what_the_selected_pad_can_do,
                  test_a_dock_nobody_picked_is_still_read,

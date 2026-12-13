@@ -93,6 +93,13 @@ ColumnLayout {
     }
 
     FormCard.FormHeader { title: "Zone actions" }
+    Kirigami.InlineMessage {
+        objectName: "nativeZoneWarning"
+        Layout.fillWidth: true
+        visible: root.editor.zoneWarning !== ""
+        text: root.editor.zoneWarning
+        type: Kirigami.MessageType.Warning
+    }
     FormCard.FormCard {
         FormComboBox {
             objectName: "nativeZoneLayer"
@@ -122,9 +129,15 @@ ColumnLayout {
         }
         FormCard.FormTextDelegate {
             text: root.editor.zoneNames.length + " of " + root.editor.maximumZones + " zones used"
-            description: root.editor.isStick
-                ? "Each zone binds a direction and radius range (0–255) to an output. Overlapping zones and repeated directions are allowed."
-                : "Each zone binds a travel range (0–255) to an output. Overlapping zones are allowed. These controls do not change trigger resistance or vibration."
+            description: {
+                if (root.editor.isStick)
+                    return root.editor.playbackLimits
+                        ? "Start at a radius of 0–250 and end higher, up to 255. Choose 8 directions to use diagonals."
+                        : "Each zone binds a direction and radius range (0–255) to an output. Overlapping zones and repeated directions are allowed."
+                return root.editor.playbackLimits
+                    ? "Start at 6–250 and end higher, up to 255. Lower starts can leave the output held after release."
+                    : "Each zone binds a travel range (0–255) to an output. Overlapping zones are allowed. These controls do not change trigger resistance or vibration."
+            }
         }
         FormCard.FormTextDelegate {
             visible: root.editor.layerExists && !root.editor.editable
@@ -140,7 +153,10 @@ ColumnLayout {
                 value: root.editor.angle
                 restoreMode: Binding.RestoreNone
             }
-            onActivated: (index) => root.editor.angle = index
+            onActivated: (index) => {
+                root.editor.angle = index
+                currentIndex = root.editor.angle
+            }
         }
         FormComboBox {
             objectName: "nativeZone"
@@ -163,7 +179,10 @@ ColumnLayout {
                 value: root.editor.direction
                 restoreMode: Binding.RestoreNone
             }
-            onActivated: (index) => root.editor.direction = index
+            onActivated: (index) => {
+                root.editor.direction = index
+                currentIndex = root.editor.direction
+            }
         }
         ColumnLayout {
             Layout.fillWidth: true
@@ -174,22 +193,26 @@ ColumnLayout {
                 Controls.Label { text: "Range start"; Layout.fillWidth: true }
                 Controls.SpinBox {
                     objectName: "nativeZoneStart"
-                    from: 0
-                    to: root.editor.stop
+                    // Keep out-of-range stored values visible until repaired.
+                    from: root.editor.playbackLimits && !root.editor.isStick ? Math.min(6, root.editor.start) : 0
+                    to: root.editor.playbackLimits ? Math.max(root.editor.start, Math.min(250, root.editor.stop - 1)) : root.editor.stop
                     Binding on value {
                         value: root.editor.start
                         restoreMode: Binding.RestoreNone
                     }
                     editable: true
                     wheelEnabled: false
-                    onValueModified: root.editor.start = value
+                    onValueModified: {
+                        root.editor.start = value
+                        value = root.editor.start
+                    }
                 }
             }
             RowLayout {
                 Controls.Label { text: "Range end"; Layout.fillWidth: true }
                 Controls.SpinBox {
                     objectName: "nativeZoneStop"
-                    from: root.editor.start
+                    from: root.editor.playbackLimits ? Math.min(root.editor.stop, root.editor.start + 1) : root.editor.start
                     to: 255
                     Binding on value {
                         value: root.editor.stop
@@ -197,7 +220,10 @@ ColumnLayout {
                     }
                     editable: true
                     wheelEnabled: false
-                    onValueModified: root.editor.stop = value
+                    onValueModified: {
+                        root.editor.stop = value
+                        value = root.editor.stop
+                    }
                 }
             }
         }

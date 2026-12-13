@@ -62,6 +62,30 @@ required PySide6 bindings, QtTest, Kirigami, FormCard and KDE desktop style.
 The backend runner invokes the scripts directly so their custom assertions run.
 Two additional monitor cases need local research extracts in `work/monitor/`.
 
+## GPA6 mock firmware
+
+Use a private mock bus with `hide_real` enabled. This example selects
+the Pro and Vader versions used for the [mapping replay](../research/vader5.md).
+
+~~~json
+{
+  "hide_real": true,
+  "devices": [
+    {"code": "k6", "device_type": 150, "firmware": "9.0.8.6"},
+    {"code": "f5", "dialect": "gpa6", "firmware": "7.2.2.8"}
+  ]
+}
+~~~
+
+The Pro entry defaults to versions 25/110/10. SKU 150 on 9.0.6.8 and
+SKU 152 on 9.0.4.1 use 22/19/10. Explicit `versions` and `features`
+override these defaults. The mock models [observed motor replies](../research/apex6.md#native-engine-restoration-investigation)
+for each combination. The generic `k6` entry retains synthetic behavior.
+For Vader, use `FakeVader5(auto_advance=False)` and `run_tasks()` to
+separate A2 or A7 acknowledgement from execution. The desktop mock
+advances the tasks automatically. Mock profiles use synthetic data.
+Use `tools/replay-vader5` for actual loader and button output checks.
+
 ## Downloaded game data
 
 The required tests use a small synthetic catalog and Forza rules in

@@ -36,13 +36,14 @@ class FakeReader:
         self.frames = list(frames)
         self.keys = {}
         self.axes = {}
+        self.frame_time_us = None
         self._read_fd, self._write_fd = os.pipe()
         os.write(self._write_fd, b"." * len(self.frames))
 
     def fileno(self):
         return self._read_fd
 
-    def read(self):
+    def read(self, on_frame=None):
         if not self.frames:
             return False
         os.read(self._read_fd, 1)
@@ -53,6 +54,8 @@ class FakeReader:
                 self.axes[code] = value
             else:
                 self.keys[code] = value
+        if on_frame:
+            on_frame(self)
         return True
 
     def pressed(self, code):

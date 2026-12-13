@@ -18,7 +18,7 @@ from PySide6.QtCore import QObject, QThread, Signal, Slot
 
 import time
 
-from flydigi import (blobs, charger, device, ds5_session, effects, gpa6_backup, gpa6_config, gpa6_haptics,
+from flydigi import (blobs, charger, device, ds5_session, effects, gpa6, gpa6_backup, gpa6_config, gpa6_haptics,
                      gpa6_screen, host_client, identity, lighting, macros, mapping, motion,
                      profile_write, registry, screen, screen_ota, settings, vader5, vader5_backup,
                      vader5_library, vader5_live)
@@ -62,7 +62,7 @@ class DeviceWorker(QObject):
     devices_changed = Signal(list)       # every device attached, probed
     scan_finished = Signal()             # also unblock discovery after a failed scan
     vader_snapshot_finished = Signal(str, str)  # original UUID, result
-    vader_config_finished = Signal(object, object, str)  # request, verified config or recording, message
+    vader_config_finished = Signal(object, object, str, bool)  # request, config or recording, message, reload required
     vader_library_finished = Signal(list, str)
     pad_selected = Signal(str)           # earlier requests have finished
     pad_unavailable = Signal()           # the selected handle needs a fresh info read
@@ -72,6 +72,7 @@ class DeviceWorker(QObject):
     apex6_lighting_written = Signal(bytes, bool, str, int)
     apex6_profile_written = Signal(int, bytes, bool)
     apex6_profile_write_failed = Signal(int, bytes)
+    apex6_reload_required = Signal(str, int)  # original UUID and requested slot
     profile_write_refused = Signal(str)  # stale request; the current pad is still connected
     profile_load_failed = Signal(int)
     dock_state = Signal(dict)            # one dock's whole state
@@ -143,7 +144,12 @@ class DeviceWorker(QObject):
                 self.backend_changed.emit("k6", self._apex6_backend.uid)
             getattr(self._apex6_backend, operation)(*args)
         except Exception as exc:
-            if isinstance(exc, (OSError, device.DeviceNotFound, identity.WrongDevice)):
+            if isinstance(exc, gpa6.ReloadRequired) and self._apex6_backend is not None:
+                if operation in ("load_profile", "write_profile", "write_lighting"):
+                    slot = args[4] if operation == "write_lighting" else args[0]
+                    self.apex6_reload_required.emit(self._apex6_backend.uid, slot)
+            cause = exc.__cause__ if isinstance(exc, gpa6.ReloadRequired) and exc.__cause__ else exc
+            if isinstance(cause, (OSError, device.DeviceNotFound, identity.WrongDevice)):
                 self._drop()
                 self.pad_unavailable.emit()
             elif operation == "refresh_info":
@@ -302,6 +308,7 @@ class DeviceWorker(QObject):
         recovery = None
         action = request.action
         result = None
+        reload_required = False
         try:
             if action == "preview":
                 wanted = vader5_backup.load_config(request.filename)
@@ -317,9 +324,10 @@ class DeviceWorker(QObject):
                     current = vader5_backup.read_config(ctrl, expected_uid=request.uid)
                 if request.cancelled.is_set():
                     return
+                if (action != "read" and request.baseline is not None
+                        and current.cfg_id != request.baseline.cfg_id):
+                    raise gpa6.ReloadRequired("The active profile changed. Reload before backing up.")
                 if action == "library-backup":
-                    if current.cfg_id != request.baseline.cfg_id:
-                        raise ValueError("The active profile changed. Reload before backing up.")
                     vader5_library.Library().add(current, name=request.filename or None)
                     message = f"Added profile {current.cfg_id + 1} to the Vader library."
                 elif action == "backup":
@@ -332,7 +340,7 @@ class DeviceWorker(QObject):
                     options = dict(expected_uid=request.uid, expected_slot=request.baseline.cfg_id, stop=request.stop)
                     if action == "record":
                         result = vader5_live.record(ctrl, **options)
-                        message = "Review the recorded draft and choose Update macro." if result else "No inputs recorded."
+                        message = "No inputs recorded." if result is None else ""
                     else:
                         vader5_live.test_vibration(ctrl, **options)
                         message = "Vibration test finished."
@@ -360,10 +368,11 @@ class DeviceWorker(QObject):
             message = "That file already exists. Choose a new name."
         except Exception as exc:
             result = None
+            reload_required = isinstance(exc, (gpa6.ReloadRequired, identity.WrongDevice))
             message = f"Vader 5 Pro {action} failed. {exc}"
         if recovery is not None and recovery.is_file():
             message += f" Recovery copy at {recovery}"
-        self.vader_config_finished.emit(request, result, message)
+        self.vader_config_finished.emit(request, result, message, reload_required)
 
     @Slot(str)
     def select_pad(self, selector):
@@ -801,6 +810,8 @@ class DeviceWorker(QObject):
                     message = f"Restored {config.name} to Profile {slot + 1}."
                     self.library_restored.emit(selector, slot)
         except Exception as exc:
+            if action == "restore" and isinstance(exc, gpa6.ReloadRequired):
+                self.apex6_reload_required.emit(selector[4:], slot)
             message = f"Profile library: {exc}"
         if recovery:
             message += f" Recovery copy: {recovery}"

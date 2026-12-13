@@ -44,6 +44,7 @@ Kirigami.ScrollablePage {
 
     ColumnLayout {
         spacing: 0
+        enabled: !App.switchingPad
 
         FormCard.FormHeader {
             title: "Device"
@@ -109,7 +110,7 @@ Kirigami.ScrollablePage {
                     width: parent ? parent.width : implicitWidth
                     autoExclusive: false
                     checked: slotRow.isCurrent
-                    enabled: App.padReady && !discard.busy
+                    enabled: App.padReady && !discard.busy && !App.profile.reloadRequired
                     onClicked: {
                         discard.request(slotRow.index)
                         checked = Qt.binding(() => slotRow.isCurrent)

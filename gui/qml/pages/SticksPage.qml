@@ -22,6 +22,7 @@ Kirigami.ScrollablePage {
 
     ColumnLayout {
         spacing: 0
+        enabled: !App.switchingPad && !App.profile.reloadRequired
 
         Kirigami.PlaceholderMessage {
             Layout.fillWidth: true

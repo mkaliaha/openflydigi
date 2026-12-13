@@ -94,7 +94,10 @@ class App(QObject):
     macroRecordingChanged = Signal()
     fetchingChanged = Signal()
     padReadyChanged = Signal()
+    padSelectionChanged = Signal()
     dsModeChanged = Signal()
+    confirmPadRequested = Signal(str, bool)
+    draftRevisionChanged = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -113,6 +116,12 @@ class App(QObject):
         self._profile = ProfileModel(self)
         self._library = ProfileLibraryModel(self)
         self._lighting = LightingModel(self)
+        self._draft_revision = 0
+        self._devices.padChanged.connect(self._draft_changed)
+        self._vader5.changed.connect(self._draft_changed)
+        self._profile.editsChanged.connect(self._draft_changed)
+        self._profile.loadedChanged.connect(self._draft_changed)
+        self._lighting.dirtyChanged.connect(self._draft_changed)
         self._games_view = GameFilterModel(self._games, self)
         self._screen = ScreenModel(self)
         self._settings = SettingsModel(self)
@@ -257,6 +266,7 @@ class App(QObject):
         worker.profile_write_finished.connect(self._profile_write_finished)
         worker.apex6_profile_written.connect(self._apex6_profile_written)
         worker.apex6_profile_write_failed.connect(self._profile.apex6WriteFailed)
+        worker.apex6_reload_required.connect(self._apex6_reload_required)
         worker.profile_write_refused.connect(self._setup_failed)
         worker.macro_recorded.connect(self._macro_recorded)
         worker.transport_changed.connect(self._device.transportReceived)
@@ -435,6 +445,15 @@ class App(QObject):
     def padReady(self):
         return self._pad_ready
 
+    @Property(bool, notify=padSelectionChanged)
+    def switchingPad(self):
+        """The picker already names a different pad, but its predecessor's
+        editors must wait for the worker to drain any outstanding replies.
+        An unplug keeps the same selected UUID and still allows local edits.
+        """
+        return bool(self._pending_selections and self._backend_key
+                    and self._devices.pad != f"uid:{self._backend_key[1]}")
+
     def _set_pad_ready(self, ready):
         if ready == self._pad_ready:
             return
@@ -461,6 +480,39 @@ class App(QObject):
     def devices(self):
         """Everything attached, and which pad and dock are selected."""
         return self._devices
+
+    def _draft_changed(self):
+        self._draft_revision += 1
+        self.draftRevisionChanged.emit()
+
+    @Property(int, notify=draftRevisionChanged)
+    def draftRevision(self):
+        return self._draft_revision
+
+    @Slot(int, bool)
+    def selectDevice(self, row, configure):
+        """All desktop pickers share the same guard, including while a dock is open."""
+        selector = self._devices.replacement_pad(row)
+        if selector and (self._vader5.dirty or self._profile.dirty or self._lighting.dirty):
+            self.confirmPadRequested.emit(selector, configure)
+            return
+        self._select_device(row, configure)
+
+    @Slot(str, bool, int)
+    def confirmPad(self, selector, configure, revision):
+        if (revision != self.draftRevision or self._vader5.busy
+                or self._profile.writing or self._lighting.writing):
+            return
+        row = self._devices.selectable_pad_row(selector)
+        if row < 0:
+            self._device.error = "Cannot identify the chosen controller. Your edits have been kept."
+            return
+        self._select_device(row, configure)
+
+    def _select_device(self, row, configure):
+        self._devices.select(row)
+        if configure and self._vader5.available:
+            self._vader5.openRequested.emit()
 
     @Property(DockModel, constant=True)
     def dock(self):
@@ -567,7 +619,8 @@ class App(QObject):
         if self._polling and not self.padReady:
             self._poll_pad(explicit=True)
             return
-        self._lighting.clear(apex6=self._profile.apex6, reloading=True)
+        if not self._profile.reloadRequired:
+            self._lighting.clear(apex6=self._profile.apex6, reloading=True)
         self.requestInfo.emit()
         self._read_the_rest(keep_edits=False)
 
@@ -725,6 +778,7 @@ class App(QObject):
         self._requested_pad = selector
         self._pending_selections += 1
         self._set_pad_ready(False)
+        self.padSelectionChanged.emit()
         self._device.connected = False
 
     @Slot(str)
@@ -740,6 +794,7 @@ class App(QObject):
         if self._backend_key and self._devices.pad != f"uid:{self._backend_key[1]}":
             self._backend_key = None
             self._clear_pad_editors(self._devices.currentCode)
+        self.padSelectionChanged.emit()
         if selector:
             self.requestInfo.emit()
 
@@ -772,19 +827,32 @@ class App(QObject):
         self._device.transportReceived({})
 
     def _profile_loading(self):
+        if self._profile.reloadRequired:
+            # Keep the draft but revoke its write target. The next verified
+            # profile read must refresh lighting even on the same slot.
+            self._lighting.setActive(-1)
+            self._lighting_profile = -1
+            return
         slot = self._profile.cfgId
         if slot != self._lighting_profile and (self._profile.apex6 or self._profile.modelCode == "f5"):
             self._lighting.clear(apex6=self._profile.apex6)
         self._lighting_profile = slot
 
+    @Slot(str, int)
+    def _apex6_reload_required(self, uid, slot):
+        if self._backend_key == ("k6", uid) and self._profile.requireReload(slot):
+            self._native_refresh_pending = False
+
     def _active_changed(self, slot):
         if not self.padReady:
             return
-        self._lighting.setActive(slot)
+        # A status poll identifies a slot without reading its contents.
+        if not self._profile.reloadRequired:
+            self._lighting.setActive(slot)
         if self._profile.apex6 and self._native_refresh_pending:
             self._native_refresh_pending = False
             self._profile.reloadActive(slot)
-        else:
+        elif not self._profile.reloadRequired:
             self._profile.setActive(slot)
 
     def _lighting_reset(self, uid, slot):

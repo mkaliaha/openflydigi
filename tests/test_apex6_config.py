@@ -277,7 +277,7 @@ class SnapshotTests(unittest.TestCase):
     def test_a1_state_change_is_rejected_even_with_unchanged_active_ram(self):
         original = self.pad.ram
         def changed(ram_id):
-            self.pad.maps[3][10] = 1  # change an inactive slot's CRC only
+            self.pad.configs[3][5] = config.wrap_blob(b"XMUL changed")  # inactive slot
             return original(ram_id)
         with patch.object(self.pad, "ram", side_effect=changed):
             with self.assertRaisesRegex(gpa6.ProtocolError, "state/versions changed"):

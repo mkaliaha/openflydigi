@@ -52,6 +52,13 @@ ColumnLayout {
         }
     }
 
+    Kirigami.InlineMessage {
+        Layout.fillWidth: true
+        visible: root.editor.playbackWarning !== ""
+        text: root.editor.playbackWarning
+        type: Kirigami.MessageType.Warning
+    }
+
     FormCard.FormCard {
         visible: root.editor.layerExists
         FormCard.FormTextDelegate {
@@ -73,7 +80,7 @@ ColumnLayout {
             enabled: root.editor.editable
             text: "When"
             model: root.editor.activatorNames
-            currentIndex: root.editor.activator
+            Binding on currentIndex { value: root.editor.activator; restoreMode: Binding.RestoreNone }
             onActivated: (index) => root.editor.activator = index
         }
         FormComboBox {
@@ -117,10 +124,18 @@ ColumnLayout {
 
     FormCard.FormHeader { title: "Press timing · all layers" }
     FormCard.FormCard {
+        FormCard.FormTextDelegate {
+            objectName: "nativeFixedLongPress"
+            visible: root.editor.fixedLongPress > 0
+            text: "Long press · " + root.editor.fixedLongPress + " ms"
+            description: "This firmware ignores the stored value of " + root.editor.longPress
+                         + " ms. The editor preserves it."
+        }
         ColumnLayout {
             Layout.fillWidth: true
             Layout.margins: Kirigami.Units.largeSpacing
             RowLayout {
+                visible: root.editor.fixedLongPress === 0
                 Controls.Label { text: "Long press (ms)"; Layout.fillWidth: true }
                 Controls.SpinBox {
                     objectName: "nativeLongPress"
