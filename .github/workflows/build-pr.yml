@@ -1,0 +1,70 @@
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+name: Build PR packages
+run-name: 'PR #${{ inputs.pr }} packages (${{ inputs.target }})'
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Open pull request number
+        required: true
+        type: number
+      target:
+        description: Build target
+        required: true
+        type: choice
+        default: All
+        options: [All, AppImage, RPMs, Debian/Ubuntu]
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    name: Resolve PR head
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    outputs:
+      sha: ${{ steps.head.outputs.sha }}
+    steps:
+      - id: head
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr }}
+        run: |
+          if [[ ! $PR =~ ^[1-9][0-9]*$ ]]; then
+              echo "::error::Enter a positive PR number."
+              exit 1
+          fi
+          sha=$(curl -fsS -H "Authorization: Bearer $GH_TOKEN" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/pulls/$PR" |
+              jq -r 'select(.state == "open") | .head.sha')
+          if [[ ! $sha =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::PR #$PR must be open and have a head commit."
+              exit 1
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Building PR #$PR at \`$sha\`." >> "$GITHUB_STEP_SUMMARY"
+
+  appimage:
+    needs: resolve
+    if: inputs.target == 'All' || inputs.target == 'AppImage'
+    uses: ./.github/workflows/appimage.yml
+    with:
+      pr_sha: ${{ needs.resolve.outputs.sha }}
+
+  rpm:
+    needs: resolve
+    if: inputs.target == 'All' || inputs.target == 'RPMs'
+    uses: ./.github/workflows/fedora-rpm.yml
+    with:
+      pr_sha: ${{ needs.resolve.outputs.sha }}
+
+  deb:
+    needs: resolve
+    if: inputs.target == 'All' || inputs.target == 'Debian/Ubuntu'
+    uses: ./.github/workflows/debian-packages.yml
+    with:
+      pr_sha: ${{ needs.resolve.outputs.sha }}

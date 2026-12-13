@@ -2,6 +2,11 @@
 # SPDX-License-Identifier: MIT
 name: Debian and Ubuntu packages
 on:
+  workflow_call:
+    inputs:
+      pr_sha:
+        required: true
+        type: string
   push:
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+'
@@ -19,16 +24,40 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ inputs.pr_sha }}
           fetch-depth: 0
           persist-credentials: false
+      - name: Prepare PR snapshot
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          PR_SHA: ${{ inputs.pr_sha }}
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$PR_SHA"
+          # Ignore release tags on this commit in the runner's disposable checkout.
+          git tag --points-at HEAD --list 'v[0-9]*' | xargs -r git tag --delete --
       - run: packaging/debian/build-deb "${{ matrix.suite }}" dist
       - run: packaging/debian/test-deb "${{ matrix.suite }}" dist/*.deb
+      - name: Prepare and verify package downloads
+        shell: bash
+        run: |
+          source packaging/debian/target "${{ matrix.suite }}"
+          version="$(packaging/git-version)+${suffix:?}"
+          package="openflydigi_$version"
+          asset=${package/\~beta./-beta.}
+
+          # GitHub replaces ~ in asset names. Keep the names recorded in the .dsc inside a tar.
+          mkdir release check
+          cp "dist/${package}_amd64.deb" "release/${asset}_amd64.deb"
+          tar -cf "release/$asset-source.tar" -C dist "$package.dsc" "$package.tar.xz"
+
+          test "$(dpkg-deb -f "release/${asset}_amd64.deb" Version)" = "$version"
+          tar -xf "release/$asset-source.tar" -C check
+          dpkg-source -x "check/$package.dsc" check/source
+          test "$(dpkg-parsechangelog -lcheck/source/debian/changelog -SVersion)" = "$version"
       - uses: actions/upload-artifact@v7
         with:
           name: openflydigi-${{ matrix.suite }}-amd64
-          path: |
-            dist/*.deb
-            dist/*.dsc
-            dist/*.tar.xz
+          path: release/*
           compression-level: 0
           if-no-files-found: error

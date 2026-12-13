@@ -58,12 +58,26 @@ packaging/debian/build-deb resolute dist/resolute
 packaging/debian/test-deb resolute dist/resolute/*.deb
 ~~~
 
-The outputs are the binary `.deb`, the Debian source control file (`.dsc`) and
-its matching source tarball (`.tar.xz`). Keep the two source files together.
-The source tarball includes the verified Silero model and pinned Go modules.
-In a matching builder with the build dependencies installed, an offline
-rebuild uses `dpkg-source -x path/to/package.dsc source` followed by
-`cd source && dpkg-buildpackage -b -us -uc`.
+Local builds produce a binary `.deb`, a Debian source control file (`.dsc`) and
+its matching source tarball (`.tar.xz`). The tarball includes the verified
+Silero model and pinned Go modules.
+
+The release workflow uploads the `.deb` and a `-source.tar` containing both
+source files. GitHub changes `~` to `.` in download names, so the workflow
+uses the tag spelling for downloads and preserves the exact filenames inside
+the archive. For example, `openflydigi_0.1.0-beta.2+deb13_amd64.deb` installs
+as `0.1.0~beta.2+deb13`. The Ubuntu build uses `+ubuntu26.04`.
+
+To rebuild offline in a matching builder with the build dependencies installed,
+start in a clean directory with one source bundle. Skip the first command for
+a local build. For beta 1's separate downloads, rename `.beta.1` to `~beta.1`
+in the `.tar.xz` filename before running `dpkg-source`.
+
+~~~bash
+tar -xf openflydigi_*-source.tar
+dpkg-source -x openflydigi_*.dsc source
+cd source && dpkg-buildpackage -b -us -uc
+~~~
 
 The two packages use different ONNX Runtime ABIs. The Go wrapper compiles
 against the distro's C headers, and the renderer loads the package providing
@@ -83,9 +97,28 @@ the same suite in version order:
 packaging/debian/test-deb trixie path/to/older.deb path/to/newer.deb
 ~~~
 
+## Build PR packages
+
+In **Actions → Build PR packages → Run workflow**, leave the workflow branch
+on `main`, enter an open PR number and choose **All**, **AppImage**, **RPMs**
+or **Debian/Ubuntu**. The GitHub CLI equivalent for just the AppImage is
+
+~~~bash
+gh workflow run build-pr.yml --ref main -f pr=14 -f target=AppImage
+~~~
+
+The run summary shows the PR head commit used by every selected job. This
+works for forks and branches that predate the workflow. The build runs the
+PR's own packaging scripts, so review them before starting a run. Use a new
+run to build a later commit.
+
+Download the tested packages from **Artifacts** on the run summary. These
+are snapshots (`0~git…`) and sort below release versions. The manual run
+uses read-only permissions and creates no release or tag.
+
 ## Release through GitHub
 
-All three package workflows run only when you push a stable or numbered beta tag.
+All three package workflows run automatically when you push a stable or numbered beta tag.
 `v0.1.0-beta.1` builds version `0.1.0~beta.1`, and `v0.1.0` builds version
 `0.1.0`. RPM and APT upgrade from beta 1 to beta 2 and then to stable.
 A commit without a matching tag gets a `0~git…` snapshot version with its
@@ -115,7 +148,10 @@ packaging/appimage/test-appimage dist/appimage/*.AppImage
 ~~~
 
 Release the executable AppImage with its matching `-source.tar.xz`,
-`-dependencies.tar` and checksum file. The project archive contains the
+`-dependencies.tar` and `.sha256` file. All four downloads use the tag spelling
+without the leading `v`, such as `OpenFlydigi-0.1.0-beta.2.sha256`. Keep the
+filenames unchanged so `sha256sum -c OpenFlydigi-*.sha256` works after download.
+The project archive contains the
 application, vendored Go modules and verified Silero model. The dependencies
 archive includes the Debian source packages for the shipped files (including
 Qt and KDE), the private ONNX Runtime and Eigen sources, and the static
