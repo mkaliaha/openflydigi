@@ -760,6 +760,11 @@ def reset_config(ctrl, cfg_id, wait=0.5):
         factory = MappingConfig(factory_config.for_slot(cfg_id, found["code"]), cfg_id)
         rgb = factory_config.lighting_for_slot(found["device_type"], cfg_id)
         current = read_config(ctrl, cfg_id, wait=max(wait, 1.5))
+        if found["code"] == "f5" and current.macro_store is None:
+            # A v3.1 slot can still have onboard recordings in command 172.
+            # Restoring the v3.2 factory profile would activate them. Read
+            # the store before any writes so we can clear it in its own format.
+            current.macro_store = read_macro_store(ctrl, cfg_id, wait=max(wait, 1.5))
         if current.macro_store is not None:
             factory.macro_store = current.macro_store.empty_copy()
         write_config(ctrl, cfg_id, factory, old=current, wait=wait, rgb=rgb)

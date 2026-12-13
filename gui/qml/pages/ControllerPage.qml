@@ -364,7 +364,9 @@ Kirigami.ScrollablePage {
         subtitle: "Profile " + (App.profile.cfgId + 1)
                   + " will return to its factory mappings, sticks, triggers, macros, and name. "
                   + page.resetLightingText + "\n\nThis writes to the controller’s flash. "
-                  + "Profile backup files contain mappings and macros."
+                  + (App.profile.modelCode === "f5"
+                     ? "This also clears onboard macros, including any missing from the profile backup."
+                     : "Profile backup files contain mappings and macros.")
         standardButtons: Kirigami.Dialog.Cancel
         customFooterActions: [
             Kirigami.Action {

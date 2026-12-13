@@ -343,6 +343,8 @@ def main():
         if not args.yes:
             print(f"Profile {args.cfg} goes back to factory: every mapping, the "
                   f"sticks, the triggers, the macros -- and its name.")
+            if ctrl.device_code == "f5":
+                print("This clears onboard macros, including any missing from the profile backup.")
             if factory_config.lighting_for_slot(ctrl.device_type, args.cfg) is not None:
                 print("This also restores the factory lighting for this edition and slot.")
             else:

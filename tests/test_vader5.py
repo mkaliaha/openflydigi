@@ -106,6 +106,29 @@ class MacroTests(unittest.TestCase):
                     apex, 2, vader, old, code="k5", save=True, expected_active=2)
             send.assert_not_called()
 
+    def test_factory_reset_clears_the_separate_store_even_on_a_v31_slot(self):
+        self.pad.blobs[2][:2] = b"\x01\x03"
+        other = self.pad.macro_blobs[2].copy()
+        self.pad.macro_blobs[1] = other.copy()
+        self.assertIsNone(self.read().macro_store)
+
+        restored, saved = mapping.reset_config(self.pad, 2)
+        self.assertTrue(saved)
+        self.assertEqual(restored.proto_version, mapping.PROTO_V32)
+        self.assertIsNotNone(restored.macro_store)
+        self.assertEqual(self.pad.saved_macros[2], restored.macro_store.blob)
+        self.assertEqual(self.pad.saved_macros[2][-4:], b"tail")
+        self.assertEqual(self.pad.saved_macros[1], other)
+        self.assertEqual(self.read().macros(), [])
+
+    def test_factory_reset_aborts_before_writing_if_the_separate_read_fails(self):
+        self.pad.blobs[2][:2] = b"\x01\x03"
+        with patch.object(self.pad, "_read_macros", return_value=[]):
+            with self.assertRaises(blobs.ProtocolError):
+                mapping.reset_config(self.pad, 2)
+        self.assertEqual(self.pad.packets_received, 0)
+        self.assertFalse(self.pad.saved)
+
     def test_onboard_recording_survives_the_desktop_boundary(self):
         profile = self.read()
         self.assertEqual(len(profile.blob), 840)
