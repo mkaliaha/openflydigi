@@ -115,6 +115,8 @@ def run(args):
         if current.blocks() == wanted.blocks() and not args.save:
             print("Already matches. No changes sent.")
             return
+        for warning in vader5.inspect_mapping(wanted.mapping.blob).get("playback_warnings", ()):
+            print(warning, file=sys.stderr)
         print(f"Backing up {uid} slot {args.slot} to {path} before writing.", file=sys.stderr)
         vader5_backup.write_config(ctrl, wanted, expected_uid=uid, expected_slot=args.slot - 1,
                                    expected_config=current, recovery_path=path, save=args.save)

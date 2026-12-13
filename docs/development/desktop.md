@@ -14,7 +14,16 @@ reviewed baseline and working copy. Device settings write immediately.
 Lighting and mapping/vibration each have their own Apply action. The worker
 submits only the participating changes and merges verified values into
 the baseline. Drafts on other pages remain local. An unfinished macro blocks
-a profile write. Switching pads cancels queued requests and ignores late replies.
+a profile write. A factory layout can contain several bindings that prevent
+XMUL 1.10 activation. The editor accepts an intermediate repair only if it
+removes at least one activation warning and adds none. Profile Apply and
+Save remain disabled until validation succeeds. Lighting continues to use
+the verified baseline.
+
+The desktop picker checks Vader and Apex 6 drafts before switching controllers.
+Confirmation is tied to the draft revision and the full destination selector.
+If the bus order changes, the picker resolves that selector again. Switching
+pads cancels queued Vader requests and ignores late replies.
 
 The [writer](../../flydigi/vader5_backup.py) requires a verified recovery
 file and unchanged baseline before mutation. Only an explicit profile
@@ -22,6 +31,10 @@ selection can send A2. A full restore replaces global settings and requires
 the original controller and slot. The [profile library](../../flydigi/vader5_library.py)
 can copy a compatible profile into the selected slot while preserving global
 settings. The Devices page also offers read-only diagnostics when backup fails.
+
+After an unconfirmed A2 or A7, the Vader editor hides the active slot and
+retains local edits until a successful reload. A failed reload keeps the
+drafts. An explicit refusal of A2 leaves the reviewed profile available.
 
 [Macro recording and the vibration test](../../flydigi/vader5_live.py) use
 Linux gamepad input and force feedback on the selected USB device. Navigation
@@ -42,6 +55,13 @@ retains unsent edits. Both profile buttons require the active slot, a ready pad,
 no write in progress and no unfinished macro draft. **Apply** requires changes.
 **Save profile** is available even for an unchanged loaded profile.
 [Native GUI implementation](../../gui/README.md#apex-6-routing)
+
+The worker reports ambiguous switch, Save and incomplete rollback outcomes
+against the original UUID and slot. The affected editor clears the running
+marker and blocks both profile and lighting writes. Status polls cannot
+verify the contents. Reload reads the current slot without selecting it.
+Failed recovery reads retain local drafts. A checksummed A2 error response
+allows the user to retry the refused switch.
 
 **Apex 6 Apply may persist without a separate save.** A mapping survived a
 slot switch and a controller/receiver restart on Pro firmware 9.0.6.8. To

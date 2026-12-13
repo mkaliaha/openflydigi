@@ -28,7 +28,7 @@ Kirigami.ScrollablePage {
             objectName: "resetAllAction"
             text: "Reset all to default"
             icon.name: "edit-undo"
-            enabled: App.profile.loaded
+            enabled: App.profile.loaded && !App.switchingPad
             visible: !App.profile.apex6
             onTriggered: App.profile.resetAll()
         }
@@ -59,7 +59,7 @@ Kirigami.ScrollablePage {
     ListView {
         id: keyList
         objectName: "keyList"
-        enabled: App.profile.apex6 || !App.device.thirdParty
+        enabled: !App.switchingPad && (App.profile.apex6 ? !App.profile.reloadRequired : !App.device.thirdParty)
         // Null, not merely hidden. KeyMapModel reports a constant 23 rows and
         // invents an identity mapping when no config is open, so a view bound
         // to it with nothing to show renders 23 editable rows of fiction.

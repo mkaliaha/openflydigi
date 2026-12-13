@@ -59,6 +59,30 @@ class BackupTests(unittest.TestCase):
         return backup.switch_slot(self.pad, slot, expected_uid=self.current.source["uid"],
                                   expected_config=self.current, recovery_path=self.recovery, **kwargs)
 
+    def test_only_live_local_self_bindings_suggest_a_shortcut(self):
+        self.wanted.set_setting("local_mapping", True)
+        for key in ("m1", "z"):
+            self.wanted.mapping.set_activators(key, [{"type": "simple", "target": key}])
+        with self.assertRaises(backup.MappingRefused) as refused:
+            self.write()
+        self.assertNotIn("Turbo", str(refused.exception))
+        self.pad.configs[2][5] = bytes(self.wanted.mapping.blob)
+        for enabled in (False, True):
+            self.pad.global_data[42] = int(enabled)
+            with self.assertRaises(gpa6.ReloadRequired) as error:
+                self.write(self.current, save=True)
+            for key in ("M1", "Z"):
+                self.assertEqual(f"Turbo + {key} + A" in str(error.exception), enabled)
+        # A separate activation error would survive those gestures.
+        self.wanted.mapping.set_activators("m2", [{"type": "simple", "target": "none"}])
+        self.pad.configs[2][5] = bytes(self.wanted.mapping.blob)
+        with self.assertRaises(gpa6.ReloadRequired) as error:
+            self.switch()
+        self.assertNotIn("Turbo", str(error.exception))
+        self.assertIn("unsupported onboard output", str(error.exception))
+        self.assertFalse(self.recovery.exists())
+        self.assertEqual(self.mutations(), [])
+
     def test_switch_backs_up_outgoing_profile_and_verifies_new_active_slot(self):
         self.assertEqual(self.switch(2).blocks(), self.current.blocks())
         self.assertFalse(self.recovery.exists())
@@ -113,6 +137,41 @@ class BackupTests(unittest.TestCase):
         self.assertEqual(self.pad.slot, 1)
         self.assertEqual(self.mutations(), [(0xa2, bytes([1]))])
         self.assertEqual(backup.load_config(self.recovery).blocks(), self.current.blocks())
+
+    def test_switch_detects_a_late_local_remap_before_dispatch_in_ack_or_while_queued(self):
+        self.pad.auto_advance = False
+        send = self.pad.send
+        original, remap = self.current.blocks()[5], self.wanted.blocks()[5]
+        for stage in ("before", "ack", "queued"):
+            with self.subTest(stage=stage):
+                self.pad.change_profile(2)
+                self.pad.configs[2][5] = original
+                self.pad.history.clear()
+                self.recovery = self.recovery.with_name(stage + ".json")
+                states = 0
+
+                def shortcut(report, **kwargs):
+                    nonlocal states
+                    command = report[3]
+                    if command == 0xa1 and self.recovery.exists():
+                        states += 1
+                    if stage == "before" and states == 2 and command == 7:
+                        self.pad.configs[2][5] = remap
+                    if command == 0xa2 and stage == "ack":
+                        self.pad.configs[2][5] = remap
+                    replies = send(report, **kwargs)
+                    if command == 0xa2:
+                        # Isolate the ACK check from the post-switch A1 check.
+                        self.pad.configs[2][5] = remap if stage == "queued" else original
+                        self.pad.run_tasks()
+                    return replies
+
+                with patch.object(self.pad, "send", shortcut), self.assertRaisesRegex(
+                        gpa6.ReloadRequired, "mapping .*changed"):
+                    self.switch()
+                self.assertEqual(self.mutations(), [] if stage == "before" else [(0xa2, b"\x01")])
+                self.assertEqual(self.pad.slot, 2 if stage == "before" else 1)
+                self.assertEqual(backup.load_config(self.recovery).blocks(), self.current.blocks())
 
     def test_gpa6_slot_readback_waits_only_for_previous_slot_or_missed_read(self):
         for pad in (self.pad, FakeApex6()):
@@ -268,6 +327,84 @@ class BackupTests(unittest.TestCase):
         self.assertEqual(self.pad.ram(4), other)
         self.assertIsNone(self.pad.transfer)
         self.assertFalse(any(cmd == 0xa7 or (cmd == 0xa4 and data[0] == 2) for cmd, data in self.mutations()))
+
+    def test_local_shortcut_after_mapping_read_stops_commit_rollback_or_save(self):
+        wanted = self.current.copy()
+        wanted.mapping = self.wanted.mapping
+        external = wanted.copy()
+        external.mapping.set_activators("m2", [{"type": "simple", "target": "a"}])
+        remap = bytes(external.mapping.blob)
+        send = self.pad.send
+        for stage in ("staging", "applied", "rollback", "save-only"):
+            with self.subTest(stage=stage):
+                self.pad.configs[2][5] = self.current.blocks()[5]
+                self.pad.history.clear()
+                phase = "before"
+                commits = 0
+
+                def shortcut(report, **kwargs):
+                    nonlocal phase, commits
+                    if report[3] == 0xa4:
+                        if report[5] == 0:
+                            phase = "rollback" if commits else "staging"
+                        elif report[5] == 2:
+                            phase = "applied"
+                            commits += 1
+                            if stage == "rollback" and commits == 1:
+                                self.pad.faults[0xa4] = deque(["drop"])
+                    # The whole-profile check has already read RAM 5.
+                    if (phase == stage or (stage == "save-only" and path.exists())) and (
+                            report[3] == 0xa3 and report[5:7] == b"\x01\x06"):
+                        self.pad.configs[2][5] = remap
+                        phase = "changed"
+                    return send(report, **kwargs)
+
+                path = self.recovery.with_name(stage + ".json")
+                with patch.object(self.pad, "send", shortcut), self.assertRaises(gpa6.ReloadRequired):
+                    self.write(self.current if stage == "save-only" else wanted, path=path, save=True)
+                self.assertEqual(self.pad.ram(5), remap)
+                self.assertEqual(commits, int(stage in ("applied", "rollback")))
+                self.assertIsNone(self.pad.transfer)
+                self.assertNotIn(0xa7, [command for command, _ in self.mutations()])
+
+    def test_matching_local_remap_is_not_rolled_back_before_our_commit(self):
+        self.current.upgrade_mapping()
+        wanted = self.current.copy()
+        wanted.mapping.set_activators("m1", [{"type": "simple", "target": "a"}])
+        send = self.pad.send
+        expected_ops = {"before": [], "chunk": [0, 3], "guard": [0, 3], "lost-ack": [0, 2, 3, 0, 2]}
+        for stage, operations in expected_ops.items():
+            with self.subTest(stage=stage):
+                self.pad.configs[2][5] = self.current.blocks()[5]
+                self.pad.history.clear()
+                path = self.recovery.with_name(stage + ".json")
+                staging = False
+
+                def shortcut(report, **kwargs):
+                    nonlocal staging
+                    command, op = report[3], report[5]
+                    if command == 0xa4 and op == 0:
+                        staging = True
+                    checking_motors = command == 0xa3 and report[5:7] == b"\x01\x06"
+                    if ((stage == "before" and checking_motors and path.exists()) or
+                            (stage == "chunk" and staging and command == 0xa4 and op == 1) or
+                            (stage == "guard" and staging and checking_motors)):
+                        self.pad.configs[2][5] = wanted.blocks()[5]
+                        staging = False
+                    return send(report, **kwargs)
+
+                lost = stage == "lost-ack"
+                if lost:
+                    chunks = (len(wanted.mapping.blob) + 15) // 16
+                    self.pad.faults[0xa4] = deque([None] * (1 + chunks) + ["drop"])
+                with patch.object(self.pad, "send", shortcut), self.assertRaises(
+                        gpa6.ReplyTimeout if lost else gpa6.ReloadRequired):
+                    self.write(wanted, path=path, save=True)
+                self.assertEqual(self.live(), (self.current if lost else wanted).blocks())
+                self.assertIsNone(self.pad.transfer)
+                self.assertEqual([data[0] for cmd, data in self.mutations() if cmd == 0xa4 and data[0] != 1],
+                                 operations)
+                self.assertNotIn(0xa7, [cmd for cmd, _ in self.mutations()])
 
     def test_identity_change_after_write_prevents_further_mutations_including_rollback(self):
         send = self.pad.send

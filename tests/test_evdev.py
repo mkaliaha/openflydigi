@@ -103,6 +103,7 @@ class ReaderTests(unittest.TestCase):
 
     def test_overrun_recovers_both_releases_and_buttons_from_kernel(self):
         reader = self.reader()
+        reader.frame_time_us = 1000000
         stale = event(evdev.EV_ABS, evdev.ABS_Z, 255)
         data = (event(evdev.EV_SYN, evdev.SYN_DROPPED) + stale +
                 event(evdev.EV_SYN, evdev.SYN_REPORT) + stale)
@@ -115,6 +116,7 @@ class ReaderTests(unittest.TestCase):
         self.assertFalse(reader.pressed(evdev.BTN_SOUTH))
         self.assertTrue(reader.pressed(evdev.BTN_EAST))
         self.assertFalse(reader._dropped)
+        self.assertIsNone(reader.frame_time_us)
 
     def test_overrun_ignores_events_until_report_in_later_read(self):
         reader = self.reader()

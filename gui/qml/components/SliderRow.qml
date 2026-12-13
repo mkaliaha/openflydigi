@@ -4,10 +4,8 @@
 
 // A labelled slider with its value shown, sized to sit in a FormCard.
 //
-// The slider position is bound to `value` and never assigned locally: the
-// model is allowed to answer a move with a different number -- the backend
-// swaps an inverted min/max window -- and the control has to follow it rather
-// than fight it.
+// The model can adjust a move or reject it. Keep the thumb and the numeric
+// readout together even when the model value stays the same.
 
 import QtQuick
 import QtQuick.Layouts
@@ -62,11 +60,14 @@ FormCard.AbstractFormDelegate {
             objectName: root.objectName + "Slider"
             from: root.from
             to: root.to
-            value: root.value
+            Binding on value { value: root.value; restoreMode: Binding.RestoreNone }
             stepSize: 1
             snapMode: Controls.Slider.SnapAlways
             Layout.fillWidth: true
-            onMoved: root.moved(value)
+            onMoved: {
+                root.moved(value)
+                value = root.value
+            }
 
             // A scroll over a knob edited the profile, and the property that
             // would normally stop it does nothing to a slider -- see

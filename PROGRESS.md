@@ -48,24 +48,6 @@ pending edit. [Issue #13](https://github.com/mkaliaha/openflydigi/issues/13)
 still needs [hardware checks](docs/research/vader5.md#remaining-work-for-issue-13).
 The exact firmware transition remains unknown.
 
-#### Issue #13 desktop and firmware review
-
-The 2026-12-13 review of `63d0729` found these gaps in firmware replay and
-mock desktop tests. No physical Vader was involved.
-
-- On XMUL 1.10, Turbo plus a single extra button could leave a self-binding
-  in RAM that failed activation and prevented a restorable backup.
-- On XMUL 1.8, two such bindings activated, but the editor tried to upgrade
-  after each edit and refused to clear either one.
-- Rejected or failed edits could leave a switch showing the opposite of the
-  model value.
-- A lost slot-switch or Save acknowledgement could leave the old profile
-  presented as current and editable.
-- Selecting another controller could silently discard staged changes.
-- A rejected macro recording could still produce a success message.
-- The legacy button test could miss the recovery read after a sleeping
-  controller returned. This also reproduced on the main branch.
-
 The Vader 5 must remain labeled experimental until these paths are verified:
 
 - access with the receiver udev rule on a restricted system;
@@ -86,6 +68,65 @@ Known capability differences are enforced:
 The Triggers, Screen, and Games pages are hidden when their required capability
 is absent. The GPA6 editor offers separate left and right trigger vibration.
 The legacy trigger motor block has no editor.
+
+#### Issue #13 desktop and firmware review
+
+The 2026-12-13 review of `63d0729` led to the following fixes, verified
+with firmware replay and mock desktop tests.
+
+- **Local mapping.** XMUL 1.8 accepted two self-bindings. The editor now
+  lets users fix them one at a time before applying. Replay verified the
+  upgrade and byte-exact restore. XMUL 1.10 refused self-bindings on all
+  eight extra buttons. The reader now offers a tested
+  [on-pad recovery sequence](docs/guides/controllers.md#local-mapping-on-vader-5-pro-7228)
+  when the shortcuts are enabled and explain all activation failures.
+- **Desktop edits.** Failed switches and settings follow the confirmed
+  values. A rejected recording reports its validation error. Controller
+  selection asks before discarding Vader or Apex 6 drafts.
+- **Recovery.** An unconfirmed profile switch or Save invalidates the
+  running marker and blocks further writes to the profile and lighting.
+  The Qt worker recovered from dropped A2 and A7 replies on emulated Vader
+  firmware. Mock tests cover both Apex 6 models.
+- **Legacy test.** The sleeping-pad test now waits for the failed read
+  and simulates the shell’s wake-up poll before checking recovery.
+
+The follow-up review of `0586541` reproduced a local remap during Apply
+and just before Save. The [guarded writer](docs/research/vader5.md#guarded-configuration)
+now stops at either boundary. The desktop checks reconnects and backup
+slots, protects legacy drafts, cancels uncertain queued switches and
+supports staged trigger-zone repairs. Linux macro recording retains
+batched taps. The Vader rumble test checks UUID and slot before each
+effect. Vader 7.2.2.8 and Pro SKU 150 on 9.0.8.6 share the
+[measured press limits](docs/research/vader5.md#onboard-inputs-and-outputs).
+The GPA6 mocks use measured checksums, Vader save and switch behavior,
+and firmware-specific Pro motor replies.
+
+The review of `00df157` on 2026-12-13 found nine more cases. Regression
+tests now cover all nine.
+
+- **Analog playback.** A trigger zone starting at 0–5 could leave a
+  button held after release. Starts above 250 did nothing on either
+  control. Diagonal stick zones did nothing in either four-way mode.
+  The editors now check new assignments and flag affected stored zones.
+  See the [firmware replay](docs/research/vader5.md#analog-zone-playback).
+- **Local mapping.** A shortcut assigning the same button as a pending
+  edit could be rolled back even though the app never sent the A4 commit.
+  A shortcut after the last mapping read could also be persisted by A2
+  without being in the outgoing backup. The writer now records a commit
+  only at transmission and checks the outgoing mapping before and after A2.
+- **Migration.** Adding a new zone to an old custom trigger curve, or
+  changing the curve of a zoned trigger, could create a false migration
+  conflict. Two legacy zero-width zones could block each other's repair.
+  The editor now converts before new edits and stages necessary repairs
+  before conversion.
+- **Desktop state.** Updating a macro after reverting a step could blank
+  the step list. The previous controller's editor stayed active during
+  selection. Rejected vibration changes left the slider at the requested
+  value. An unsupported controller could prevent startup selection of the
+  only usable pad when the remembered pad was absent. The desktop now
+  refreshes equivalent macro edits, disables the previous pad's controls
+  during selection, restores refused slider values and counts usable pads
+  for startup selection.
 
 ### Apex 6 validation
 

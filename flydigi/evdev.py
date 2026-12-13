@@ -198,6 +198,7 @@ class Reader:
         self.abs = {}
         self.axes = {}
         self.keys = {}
+        self.frame_time_us = None
         self._dropped = False
         for code in (ABS_X, ABS_Y, ABS_Z, ABS_RX, ABS_RY, ABS_RZ,
                      ABS_HAT0X, ABS_HAT0Y):
@@ -228,7 +229,11 @@ class Reader:
         return self.fd
 
     def read(self, on_frame=None):
-        """Return whether a frame completed, optionally reporting each snapshot."""
+        """Return whether a frame completed and optionally report each snapshot.
+
+        frame_time_us is the kernel SYN_REPORT timestamp, or None for a
+        fresh kernel snapshot taken after an input queue overrun.
+        """
         synced = False
         try:
             data = os.read(self.fd, EVENT_SIZE * 64)
@@ -237,7 +242,7 @@ class Reader:
         if not data:
             raise OSError(errno.ENODEV, "input device closed")
         for offset in range(0, len(data) - EVENT_SIZE + 1, EVENT_SIZE):
-            _s, _us, etype, code, value = struct.unpack_from(
+            sec, usec, etype, code, value = struct.unpack_from(
                 _EVENT_FMT, data, offset)
             if etype == EV_SYN and code == SYN_DROPPED:
                 self._dropped = True
@@ -248,6 +253,7 @@ class Reader:
                     # before obtaining a fresh kernel snapshot.
                     self._resync()
                     self._dropped = False
+                    self.frame_time_us = None
                     if on_frame:
                         on_frame(self)
                     return True
@@ -257,6 +263,7 @@ class Reader:
                 self.keys[code] = value
             elif etype == EV_SYN and code == SYN_REPORT:
                 synced = True
+                self.frame_time_us = sec * 1_000_000 + usec
                 if on_frame:
                     on_frame(self)
         return synced

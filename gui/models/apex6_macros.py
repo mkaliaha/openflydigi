@@ -95,7 +95,7 @@ class Apex6MacrosModel(QObject):
         candidate.set_macro(self._id, layer=self._layer, **changes)
         # A model-specific migration can fail even on a valid timeline.
         # Keep the draft intact until the whole candidate passes preflight.
-        if self._check_mapping:
+        if self._check_mapping and candidate.blob != config.blob:
             self._check_mapping(candidate)
         return candidate
 
@@ -163,6 +163,11 @@ class Apex6MacrosModel(QObject):
         except (ValueError, KeyError, gpa6.ProtocolError) as exc:
             self._error = str(exc)
             self.changed.emit()
+            return
+        # A step edited back to its original key may use an equivalent
+        # target dictionary. A byte-identical update won't refresh the profile.
+        if candidate.blob == self._config().blob:
+            self.discard()
             return
         self._draft = self._baseline = None
         self._error = ""
@@ -234,7 +239,7 @@ class Apex6MacrosModel(QObject):
     def recorded(self, layer, macro_id, steps):
         """Open a validated capture as an unbound draft in its original layer."""
         if steps is None:
-            return
+            return False
         try:
             if not steps:
                 raise ValueError("Nothing was recorded from the selected controller.")
@@ -248,10 +253,11 @@ class Apex6MacrosModel(QObject):
         except (ValueError, KeyError, gpa6.ProtocolError) as exc:
             self._error = str(exc)
             self.changed.emit()
-            return
+            return False
         self._id, self._step = macro_id, 0
         self._baseline, self._draft = None, draft
         self._changed_draft()
+        return True
 
     @Slot(int)
     def create(self, macro_id):

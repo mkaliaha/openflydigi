@@ -19,7 +19,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from flydigi import (blobs, device, gpa6, gpa6_backup, gpa6_config, gpa6_profile,
-                     identity, mapping, profile_write, registry, vader5, vader5_backup)
+                     identity, mapping, profile_write, registry, vader5, vader5_backup, vader5_edit)
 from flydigi.mock.apex6 import FakeApex6, FakeVader5
 from flydigi.mock.pad import FakePad
 
@@ -82,6 +82,24 @@ class FirmwareTests(unittest.TestCase):
 class SnapshotTests(unittest.TestCase):
     def setUp(self):
         self.pad = FakeVader5()
+
+    def test_a1_separates_live_and_stored_mappings_from_lighting_and_motors(self):
+        p = gpa6.Protocol(self.pad)
+        original = p.config_state()
+        self.assertEqual(original[1], int.from_bytes(self.pad.ram(5)[2:4], "little"))
+        self.assertEqual(original[2:5], (0, 0, 0))
+        self.pad.configs[0][4] = gpa6_config.encode_lighting({"base": {"mode": 0}})
+        p.configure_trigger(1, 0)
+        self.assertEqual(p.config_state(), original)
+        mapping = gpa6_profile.timing(self.pad.ram(5), double_ms=480)
+        p.write_ram(5, mapping, expected=p.ram_info(5))
+        changed = p.config_state()
+        self.assertNotEqual(changed[1], original[1])
+        self.assertEqual(changed[1], int.from_bytes(mapping[2:4], "little"))
+        self.pad.change_profile(1)
+        self.assertEqual(p.config_state(), (1, changed[1], original[1], 0, 0, original[5]))
+        self.pad.change_profile(2)
+        self.assertEqual(p.config_state(), (2, changed[1], 0, original[1], 0, original[5]))
 
     def probe(self):
         return registry.probe_pad(self.pad, registry.blank(self.pad.path, registry.KIND_PAD), deep=True)
@@ -204,6 +222,48 @@ class SnapshotTests(unittest.TestCase):
             "Layer 0 macro 1 uses unsupported onboard output z",
             "Layer 0 left trigger uses unsupported onboard output c",
         ])
+
+    def test_repeated_toggles_and_timed_actions_remain_readable_and_repairable(self):
+        config = gpa6_profile.MappingConfig(gpa6_profile.upgrade_to_110(self.pad.ram(5)))
+        config.ensure_layer(1)
+        for kind in ("toggle", "timing_single", "timing_double", "timing_long"):
+            actions = [{"type": kind, "target": key} for key in "ab"]
+            config.set_activators("c", actions, layer=1)
+            self.pad.configs[0][5] = bytes(config.blob)
+            decoded = vader5.snapshot(self.pad, expected_uid=self.pad.uid)["blocks"]["mapping"]["decoded"]
+            self.assertNotIn("activation_warnings", decoded)
+            self.assertIn("Layer 1 C", decoded["playback_warnings"][0])
+            self.assertNotIn("playback_warnings", gpa6_profile.describe(config.blob))
+            stored = vader5_backup.read_config(self.pad, expected_uid=self.pad.uid)
+            copy = vader5_backup.unpack_config(vader5_backup.pack_config(stored))
+            self.assertEqual(copy.blocks(), stored.blocks())
+            edit = {"source": "c", "layer": 1, "activators": actions[:1]}
+            repaired = vader5_edit.edited(copy, {"bindings": [edit, dict(edit, layer=0)]})
+            self.assertNotIn("playback_warnings", vader5.inspect_mapping(repaired.mapping.blob))
+            with self.assertRaisesRegex(ValueError, "only one"):
+                vader5_edit.edited(repaired, {"bindings": [dict(edit, activators=actions)]})
+            cleared = vader5_edit.edited(copy, {"bindings": [dict(edit, activators=None)]})
+            self.assertIsNone(cleared.mapping.activators("c", layer=1))
+
+    def test_held_and_pulse_chords_and_distinct_timed_actions_are_permitted(self):
+        current = vader5_backup.read_config(self.pad, expected_uid=self.pad.uid)
+        for kinds in (("simple",) * 2, ("pulse_press",) * 2, ("pulse_release",) * 2,
+                      ("toggle", "timing_single", "timing_double", "timing_long")):
+            actions = [{"type": kind, "target": key} for kind, key in zip(kinds, "abxy")]
+            edited = vader5_edit.edited(current, {"bindings": [{"source": "c", "activators": actions}]})
+            self.assertEqual([a["type"] for a in edited.mapping.activators("c")], list(kinds))
+            self.assertNotIn("playback_warnings", vader5.inspect_mapping(edited.mapping.blob))
+
+    def test_fixed_long_press_preserves_the_stored_header_while_double_press_is_editable(self):
+        self.pad.configs[0][5] = gpa6_profile.timing(self.pad.ram(5), long_ms=725)
+        current = vader5_backup.read_config(self.pad, expected_uid=self.pad.uid)
+        with self.assertRaisesRegex(ValueError, "300 ms"):
+            vader5_edit.edited(current, {"timing": {"long_ms": 120, "double_ms": 89}})
+        edited = vader5_edit.edited(current, {"timing": {"double_ms": 89}})
+        decoded = vader5.inspect_mapping(edited.mapping.blob)
+        self.assertEqual(decoded["long_press_ms"], 725)
+        self.assertEqual(decoded["effective_long_press_ms"], 300)
+        self.assertEqual(decoded["double_press_ms"], 89)
 
     def test_cli_mixed_bus_requires_explicit_selection_and_never_replaces(self):
         with tempfile.TemporaryDirectory() as directory:

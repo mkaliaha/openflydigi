@@ -230,13 +230,31 @@ def encode_lighting(config):
                      + payload + struct.pack("<H", sum(payload) & 0xffff))
 
 
+class SaveTimeout(gpa6.ReplyTimeout, gpa6.ReloadRequired):
+    """A missing Save reply still counts as a timeout for protocol callers."""
+
+
+def _save_slot(protocol, slot, *, verify=None):
+    # This stage is outside the rollback journal. Even a refused Save can
+    # follow changes that are already active in RAM.
+    try:
+        if verify is not None:
+            verify()
+        protocol.save_slot(slot)
+    except Exception as exc:
+        error = SaveTimeout if isinstance(exc, gpa6.ReplyTimeout) else gpa6.ReloadRequired
+        raise error(f"Save unconfirmed. Reload and verify after reconnect. {exc}") from exc
+
+
 def write_profile_steps(protocol, slot, initial, steps, *, check_identity, read_ram, save,
-                        verify_staged=False):
+                        verify_staged=False, before_write=None):
     """Apply ordered global, mapping, lighting and trigger writes under the caller's claim.
 
     The caller supplies its participating blocks and read/identity guards.
-    Journal each command before sending it, since a lost ACK can follow a
-    successful write. Restore a step only when every block still matches it.
+    Journal each mutation before sending it, since a lost ACK can follow a
+    successful write. A guarded transport calls the supplied callback after
+    its final check, just before transmission. An aborted staging transfer
+    cannot own a concurrent change even if the bytes match the proposal.
     """
     from .gpa6_haptics import MotorConfig, SIDES
 
@@ -248,9 +266,18 @@ def write_profile_steps(protocol, slot, initial, steps, *, check_identity, read_
 
     def verify(expected):
         if read_state() != expected:
-            raise gpa6.ProtocolError("concurrent or partial profile change during configuration write")
+            raise gpa6.ReloadRequired("concurrent or partial profile change during configuration write")
 
-    def write(ram, selector, prior, after):
+    def write(ram, selector, prior, after, *, rollback=False):
+        def record():
+            journal.append((ram, selector, prior, after))
+
+        if before_write is not None:
+            # Arm any transport-level guards for this direction of the step,
+            # including a rollback after a lost acknowledgment.
+            before_write(prior, None if rollback else record)
+        elif not rollback:
+            record()
         old, new = prior[ram], after[ram]
         if ram == 1:
             field, region = global_field(selector)
@@ -273,7 +300,6 @@ def write_profile_steps(protocol, slot, initial, steps, *, check_identity, read_
             verify(expected)
             prior = expected
             expected = {**prior, ram: new}
-            journal.append((ram, selector, prior, expected))
             write(ram, selector, prior, expected)
             verify(expected)
         if not steps:
@@ -286,17 +312,16 @@ def write_profile_steps(protocol, slot, initial, steps, *, check_identity, read_
                     continue
                 if current != after:
                     raise gpa6.ProtocolError("concurrent or partial profile change; automatic rollback refused")
-                write(ram, selector, after, prior)
+                write(ram, selector, after, prior, rollback=True)
                 verify(prior)
         except BaseException as cleanup:
-            raise gpa6.ProtocolError(f"{exc}; rollback incomplete: {cleanup}") from exc
+            raise gpa6.ReloadRequired(f"{exc}; rollback incomplete: {cleanup}") from exc
         raise
 
     if save:
         # Save failure leaves verified RAM in place. Firmware may persist edits
         # even before the explicit save.
-        verify(expected)
-        protocol.save_slot(slot)
+        _save_slot(protocol, slot, verify=lambda: verify(expected))
 
 
 def edit_ram(ctrl, ram_id, transform, *, save=False, expected_uid=None, require_v110=False):
@@ -340,7 +365,7 @@ def edit_ram(ctrl, ram_id, transform, *, save=False, expected_uid=None, require_
                 return wanted
         if wanted == before:
             if save:
-                protocol.save_slot(fingerprint[0])
+                _save_slot(protocol, fingerprint[0])
             return wanted
         try:
             protocol.write_ram(ram_id, wanted, expected=fingerprint)
@@ -353,12 +378,12 @@ def edit_ram(ctrl, ram_id, transform, *, save=False, expected_uid=None, require_
                     if protocol.read_ram(ram_id, expected=current) == wanted:
                         protocol.write_ram(ram_id, before, expected=current)
             except Exception as cleanup:
-                raise gpa6.ProtocolError(f"{exc}; configuration rollback failed: {cleanup}") from exc
+                raise gpa6.ReloadRequired(f"{exc}; configuration rollback failed: {cleanup}") from exc
             raise
         if save:
             # If the save acknowledgment is lost, report uncertainty. Rolling
             # RAM back cannot establish which bytes reached flash.
-            protocol.save_slot(fingerprint[0])
+            _save_slot(protocol, fingerprint[0])
         return wanted
 
 

@@ -15,6 +15,7 @@ from .gpa6_actions import ACTIVATORS, BUTTONS, decode_target, encode_target
 
 ONBOARD_OUTPUTS = tuple(name for name, number in BUTTONS.items() if number < 14)
 MAX_TURBO_110 = 6553  # units of 10 ms
+FIXED_LONG_PRESS_MS = 300
 ANGLE_MODES = ("4way", "8way", "4way_overlap")
 DIRECTIONS = ("up", "down", "left", "right", "up_left", "up_right", "down_left", "down_right")
 TILT_AXES = ("acc_x", "acc_y", "acc_z")
@@ -214,6 +215,39 @@ def mapping_for_write(blob, protocol_version):
     return candidate
 
 
+def trigger_migration_conflicts(config):
+    """Identify old travel zones that would change meaning on XMUL 1.10."""
+    conflicts = set()
+    if mapping_header(config.blob)["version"] == "1.10":
+        return conflicts
+    for side in mapping.SIDES:
+        layers = [layer for layer in config.layer_ids() if config.trigger_zones(side, layer=layer)]
+        if layers:
+            curve = config.response_curve("trigger", side)
+            if (curve["start"] != (0, 0) or curve["end"] != (255, 255)
+                    or any(x != y for x, y in curve["points"])):
+                conflicts.update((side, layer) for layer in layers)
+    return conflicts
+
+
+def zone_migration_conflicts(config):
+    """Find old sections that need repair before the 1.10 loader can use them."""
+    if mapping_header(config.blob)["version"] == "1.10":
+        return set()
+    conflicts = {("trigger", side, layer, "curve") for side, layer in trigger_migration_conflicts(config)}
+    sections, macros = {}, {}
+    data, _, _ = _layout(config.blob, zone_sections=sections, macro_sections=macros)
+    for (layer, control, side), (start, end) in sections.items():
+        if not data[start]:
+            continue
+        header, stride = (2, 6) if control == "trigger" else (3, 7)
+        try:
+            _check_zone_targets(data[start + header:end], data[start + header - 1], stride, macros[layer])
+        except gpa6.ProtocolError:
+            conflicts.add((control, side, layer, "zone"))
+    return conflicts
+
+
 def upgrade_to_110(blob):
     """Convert an older XMUL layout offline. Device writes must use mapping_for_write.
 
@@ -222,15 +256,13 @@ def upgrade_to_110(blob):
     """
     if mapping_header(blob)["version"] == "1.10":
         raise gpa6.ProtocolError("expected an older XMUL mapping for conversion")
-    config = MappingConfig(blob)
     # Flydigi refuses migration when trigger-zone thresholds would be
     # reinterpreted through a non-identity response curve.
-    for side in mapping.SIDES:
-        if any(config.trigger_zones(side, layer=layer) for layer in config.layer_ids()):
-            curve = config.response_curve("trigger", side)
-            if (curve["start"] != (0, 0) or curve["end"] != (255, 255)
-                    or any(x != y for x, y in curve["points"])):
-                raise gpa6.ProtocolError(f"cannot migrate {side} trigger zones with a custom response curve")
+    conflicts = trigger_migration_conflicts(MappingConfig(blob))
+    if conflicts:
+        side, layer = min(conflicts)
+        raise gpa6.ProtocolError(f"cannot migrate {side} trigger zones with a custom response curve "
+                                 f"on layer {layer}. Clear the zones or reset the trigger curve first.")
     data, layers, extensions = _layout(blob)
     result = bytearray(data)
     struct.pack_into("<I", result, 4, 10)
@@ -253,7 +285,72 @@ def upgrade_to_110(blob):
     return wrap_blob(result)
 
 
-def describe(blob, *, protocol_version=None, allow_disable=True):
+def repeated_activator_warning(activators, *, previous=()):
+    """Vader 7.2.2.8 and Pro 9.0.8.6 misplay repeated toggles and timed actions.
+
+    Check one source in one layer. Keep existing bindings readable and let
+    the editor remove one duplicate at a time. Held and pulse chords work.
+    """
+    kinds = [action["type"] for action in activators or ()]
+    old = [action["type"] for action in previous or ()]
+    for kind, label in (("toggle", "Toggle"), ("timing_single", "Single press"),
+                        ("timing_long", "Long press"), ("timing_double", "Double press")):
+        if kinds.count(kind) > max(1, old.count(kind)):
+            reason = ("Repeated toggles can leave an output held." if kind == "toggle"
+                      else "Only the first output plays.")
+            return f"Use only one {label} action per button in this layer. {reason}"
+    return ""
+
+
+def has_press_limits(info):
+    """Apply playback restrictions only to the two tested firmware images."""
+    return (info["device_type"], info["firmware"][0]) in ((130, 0x7228), (150, 0x9086))
+
+
+def zone_playback_warning(control, zone, angle_mode=None):
+    """These zones load successfully but misplay on Vader 7.2.2.8 and Pro 9.0.8.6."""
+    if control == "trigger" and zone["start"] < 6:
+        return "The output can stay held after release. Set the trigger zone start to 6–250."
+    if zone["start"] > 250:
+        return "This zone never activates. Set the zone start to 250 or less."
+    if control == "stick" and zone["dir"] in DIRECTIONS[4:] and angle_mode != "8way":
+        return "Diagonal zones require 8 directions (8way). Change the direction mode first."
+    return ""
+
+
+def _zone_playback_issues(config):
+    for layer in config.layer_ids():
+        for side in mapping.SIDES:
+            for zone in config.trigger_zones(side, layer=layer):
+                warning = zone_playback_warning("trigger", zone)
+                if warning:
+                    yield layer, side, "trigger", zone, warning
+            stick = config.stick_zones(side, layer=layer)
+            for zone in stick["zones"] if stick else ():
+                warning = zone_playback_warning("stick", zone, stick["angle_mode"])
+                if warning:
+                    yield layer, side, "stick", zone, warning
+
+
+def zone_playback_warnings(config, *, previous=None):
+    """Report all suspect zones, or only new ones while editing a stored profile."""
+    issues = list(_zone_playback_issues(config))
+    if issues and previous is not None:
+        # Match complete records, including target and location, once each.
+        # Removing one bad zone must still work when others remain.
+        for existing in _zone_playback_issues(previous):
+            if existing in issues:
+                issues.remove(existing)
+    warnings = []
+    for layer, side, control, zone, warning in issues:
+        location = f"Layer {layer} {side} {control}"
+        if "dir" in zone:
+            location += f" {zone['dir']}"
+        warnings.append(f"{location} {zone['start']}–{zone['stop']}. {warning}")
+    return warnings
+
+
+def describe(blob, *, protocol_version=None, allow_disable=True, press_limits=False):
     modules = {}
     data, layers, _ = _layout(blob, modules=modules)
     result = mapping_header(data, protocol_version=protocol_version)
@@ -295,6 +392,17 @@ def describe(blob, *, protocol_version=None, allow_disable=True):
         warnings = _activation_warnings(layers, result["layers"], allow_disable)
         if warnings:
             result["activation_warnings"] = warnings
+    if press_limits:
+        result["effective_long_press_ms"] = FIXED_LONG_PRESS_MS
+        warnings = zone_playback_warnings(config)
+        for layer in result["layers"]:
+            for source, binding in layer["overrides"].items():
+                if isinstance(binding, dict):
+                    warning = repeated_activator_warning(binding["activators"])
+                    if warning:
+                        warnings.append(f"Layer {layer['id']} {source.upper()}. {warning}")
+        if warnings:
+            result["playback_warnings"] = warnings
     return result
 
 

@@ -39,6 +39,20 @@ def captured_pad():
 
 
 class HardwareTests(unittest.TestCase):
+    def test_a1_matches_pro_mapping_and_global_fingerprints(self):
+        pad = captured_pad()
+        protocol = gpa6.Protocol(pad)
+        state = protocol.config_state()
+        self.assertEqual((state[1], state[5]), (40740, 13769))
+        pad.configs[0][4] = config.encode_lighting({"base": {"mode": 0}})
+        pad.maps[0][24] ^= 1
+        self.assertEqual(protocol.config_state(), state)
+        pad.change_profile(2)
+        self.assertEqual(protocol.read_ram(1)[:2], b"\x01\x02")
+        self.assertEqual(protocol.config_state()[5], state[5])
+        protocol.set_global(32, b"\x1c")
+        self.assertNotEqual(protocol.config_state()[5], state[5])
+
     def test_connection_modes_use_captured_gpa6_values_not_legacy_labels(self):
         for key, mode, label in (("info_reply_hex", 1, "dongle"),
                                  ("wired_info_reply_hex", 0, "wired")):

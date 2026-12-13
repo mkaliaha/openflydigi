@@ -28,7 +28,8 @@ Kirigami.ScrollablePage {
     objectName: "macrosPage"
     title: "Macros"
 
-    readonly property bool blocked: !App.profile.apex6 && (App.device.thirdParty || App.profile.macroWarning !== "")
+    readonly property bool blocked: App.profile.apex6 ? App.profile.reloadRequired
+        : App.device.thirdParty || App.profile.macroWarning !== ""
 
     actions: [
         Kirigami.Action {
@@ -49,7 +50,7 @@ Kirigami.ScrollablePage {
             text: "Build a macro"
             visible: !App.profile.apex6
             icon.name: "list-add"
-            enabled: App.profile.loaded && App.profile.macros.canAdd
+            enabled: !App.switchingPad && App.profile.loaded && App.profile.macros.canAdd
                      && App.profile.macros.canAddStep
                      && !page.blocked && !App.profile.macros.recording
             onTriggered: buildDialog.open()
@@ -60,6 +61,7 @@ Kirigami.ScrollablePage {
 
     ColumnLayout {
         spacing: 0
+        enabled: !App.switchingPad && !App.profile.reloadRequired
 
         Loader {
             Layout.fillWidth: true

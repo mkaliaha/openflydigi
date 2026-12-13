@@ -167,21 +167,47 @@ Kirigami.ApplicationWindow {
         if (currentSection >= 0)
             openSection(sectionVisible(currentSection) ? currentSection : deviceHome())
     }
-    readonly property string selectedVader: vader5Gpa6 && App.vader5.available ? App.devices.pad : ""
-    onSelectedVaderChanged: Qt.callLater(loadSelectedVader)
-    function loadSelectedVader() {
-        // A reconnect may have local edits. Never select another slot to
-        // read it, since the switch itself can persist pending changes.
-        if (selectedVader && !App.vader5.dirty && !App.vader5.busy && !App.vader5.restoreInfo)
-            App.vader5.reload(App.vader5.revision)
-    }
     Connections {
         target: App.vader5
+        function onTargetChanged() {
+            App.vader5.refreshOnConnect()
+        }
         function onOpenRequested() {
             if (root.vader5Gpa6)
                 root.openSection(root.indexOfSection("Controller"))
         }
     }
+    Connections {
+        target: App
+        function onConfirmPadRequested(selector: string, configure: bool) {
+            switchPad.selector = selector
+            switchPad.configure = configure
+            switchPad.revision = App.draftRevision
+            switchPad.open()
+        }
+    }
+    Kirigami.PromptDialog {
+        id: switchPad
+        objectName: "switchPadDialog"
+        property string selector
+        property bool configure
+        property int revision
+        title: "Discard edits and switch controllers?"
+        subtitle: "Switching to " + selector + " will discard unapplied profile edits, "
+            + "lighting changes and any macro draft."
+        standardButtons: Kirigami.Dialog.Cancel
+        customFooterActions: Kirigami.Action {
+            objectName: "confirmSwitchPad"
+            text: "Discard and switch"
+            enabled: !App.vader5.busy && !App.profile.writing && !App.lighting.writing
+                && switchPad.revision === App.draftRevision
+            onTriggered: {
+                App.confirmPad(switchPad.selector, switchPad.configure, switchPad.revision)
+                switchPad.close()
+            }
+        }
+    }
+
     function deviceHome() {
         return indexOfSection(deviceKind === "dock" ? "Dock" : "Controller")
     }

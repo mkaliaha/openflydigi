@@ -8,6 +8,7 @@ Offline only. Requires Unicorn. Optionally compare the pinned web codec with
 Node.js. See docs/research/vader5.md for inputs and emulation boundaries.
 """
 import argparse
+import binascii
 from collections import Counter
 import contextlib
 import hashlib
@@ -61,7 +62,7 @@ class Machine:
 
 
 class ApexLoader(Machine):
-    """9.0.8.6 loader-only comparison. Both inputs use the same XMUL body."""
+    """Pro 9.0.8.6 mapping engine and selected command handlers."""
 
     def __init__(self, path):
         super().__init__(path, "df4bd2c0f9968f6368ee043b67dd974449d1b76a2be04ec108bb9b73e07d050c",
@@ -78,6 +79,51 @@ class ApexLoader(Machine):
         self.cpu.mem_write(INPUT, struct.pack("<IB", buttons, 1).ljust(84, b"\0"))
         assert self.call(0x24904, INPUT, 1) == 0
         return int.from_bytes(self.cpu.mem_read(INPUT + 0x26, 2), "little")
+
+    def compare_mock(self):
+        """Compare complete replies from the Pro handlers, with synthetic slot data."""
+        from flydigi.mock.apex6 import FakeApex6
+
+        pad = FakeApex6(features=0x9f, versions=(25, 110, 10))
+        pad.main_firmware = 0x9086
+
+        def service(cpu, pc, size, user):
+            # Board type, clock, motor hardware and inactive storage only.
+            value = {0x8950: 1, 0x70dc: 100}.get(pc - FLASH, 0)
+            if pc == FLASH + 0x1e00c:
+                slot = cpu.reg_read(arm.UC_ARM_REG_R0) - 3
+                assert slot in range(4) and slot != pad.slot and cpu.reg_read(arm.UC_ARM_REG_R2) == 4
+                cpu.mem_write(cpu.reg_read(arm.UC_ARM_REG_R1), pad.configs[slot][5][:4])
+                value = 4
+            cpu.reg_write(arm.UC_ARM_REG_R0, value)
+            cpu.reg_write(arm.UC_ARM_REG_PC, cpu.reg_read(arm.UC_ARM_REG_LR))
+
+        def compare(command, handler, payload=b""):
+            self.cpu.mem_write(TX, payload)
+            self.cpu.mem_write(RX, bytes(32))
+            assert self.call(handler, 0, TX, len(payload), RX) == 32
+            request = pad.report_layout.wrap(gpa6.frame(command, payload))
+            assert pad.send(request) == [bytes(self.cpu.mem_read(RX, 32))], (command, payload.hex())
+
+        self.reset()
+        for pc in (0x8950, 0x70dc, 0x15604, 0x1e00c):
+            self.cpu.hook_add(UC_HOOK_CODE, service, begin=FLASH + pc, end=FLASH + pc)
+        for slot in range(4):
+            pad.change_profile(slot)
+            pad.global_data[5] = 20 + slot
+            blob = gpa6_profile.timing(pad.ram(5), double_ms=140 + slot)
+            pad.configs[slot][5] = blob
+            self.cpu.mem_write(SRAM + 0xa960, pad.ram(1))
+            self.cpu.mem_write(SRAM + 0x254, struct.pack("<HH", slot, len(blob)))
+            self.cpu.mem_write(SRAM + 0x264, bytes(blob))
+            compare(0xa1, 0x184b8)
+        self.cpu.mem_write(SRAM + 0x24, b"\1\0\0")
+        self.cpu.mem_write(SRAM + 0x5b43, b"\1")  # linear grip hardware present
+        for request in ("0102030040", "0112024000", "010200", "011200",
+                        "010002004006", "010102004006", "01100140", "01110140",
+                        "01020400205520", "01120140", "010202004006"):
+            compare(0x53, 0x18fb8, bytes.fromhex(request))
+        print("Pro 9.0.8.6 mock matched all four A1 replies and 11 motor replies byte for byte")
 
 
 class Firmware(Machine):
@@ -360,33 +406,316 @@ def playback(fw, base):
     print("M1 disable prevented M3 edit from activating. Removing the override let M3 change.")
 
 
-def shortcuts(fw):
-    turbo, m1, a, y = 1 << 25, 1 << 18, 1 << 4, 1 << 8
+def activator_playback(fw, base, *, apex=False):
+    """Compare every output mask across four presses, including the final release."""
+    presses = [(0, 30), (100, 485), (620, 645), (730, 780)]
+    source, bit = ("m1", 18) if apex else ("c", 16)
 
-    def record(sequence):
-        p = fw.boot()
-        p.set_global(23, b"\1")
+    def check(kind, targets, mask, spans, *, long_ms=725, double_ms=400):
+        # Use the wire codec to include existing profiles the editor refuses
+        # to create. Check queued Save and reload on the Vader dispatcher.
+        cfg = gpa6_profile.MappingConfig(gpa6_profile.timing(base, long_ms=long_ms, double_ms=double_ms))
+        cfg.set_activators(source, [{"type": kind, "target": key} for key in targets])
+        if apex:
+            assert fw.load(cfg.blob) == 0
+        else:
+            p = fw.boot()
+            assert apply_mapping(p, cfg.blob) == [0]
+            p.save_slot(0)
+            fw.call(0x22e34)
+            p = fw.boot(reload=True)
+            assert p.read_ram(5) == cfg.blob
+        assert fw.step(0) == 0
+        for tick in range(900):
+            held = any(start <= tick < stop for start, stop in presses)
+            actual = fw.step((1 << bit) if held else 0)
+            expected = mask if any(start <= tick < stop for start, stop in spans) else 0
+            assert actual == expected, (kind, targets, long_ms, double_ms, tick, actual, expected)
+
+    check("toggle", "a", 1, [(0, 100), (620, 730)])
+    check("toggle", "ab", 1, [(0, 900)])  # first output remains held
+    check("toggle", "ba", 2, [(0, 900)])
+    check("simple", "ab", 3, presses)
+    check("pulse_press", "ab", 3, [(start, start + 19) for start, _ in presses])
+    releases = [(stop, stop + 19) for _, stop in presses]
+    check("pulse_release", "ab", 3, releases)
+    check("timing_single", "ab", 1, releases)
+    check("timing_double", "ab", 1, presses[1::2])
+    check("timing_double", "x", 4, [], double_ms=50)
+    check("timing_double", "x", 4, presses[1::2], double_ms=150)
+    # 0x0802a8b6 compares elapsed time with the immediate 300.
+    check("timing_long", "ab", 1, [(400, 485)])
+    for stored in (120, 725, 900):
+        check("timing_long", "x", 4, [(400, 485)], long_ms=stored)
+    print(f"{source.upper()} playback: chords, repeated actions and fixed 300 ms long press verified")
+
+
+def zone_playback(fw, base, *, apex=False):
+    """Compare warnings with actual zone output, including release at rest."""
+    # The analog sample has its own valid byte after the four signed stick
+    # axes and two triggers. The Pro passes 10-bit trigger values directly.
+    sample = struct.Struct("<IBxhhhhHHB" if apex else "<IBxhhhhBBB")
+    size, engine, output = (84, 0x24904, 0x26) if apex else (70, 0x187f0, 0x24)
+    full = 1023 if apex else 255
+
+    def step(side, x=0, y=0, trigger=0):
+        axes = [0] * 4
+        axes[2 * side:2 * side + 2] = x, y
+        triggers = [0, 0]
+        triggers[side] = trigger
+        frame = sample.pack(0, 1, *axes, *triggers, 1)
+        fw.cpu.mem_write(INPUT, frame.ljust(size, b"\0"))
+        assert fw.call(engine, INPUT, 1) == 0
+        return int.from_bytes(fw.cpu.mem_read(INPUT + output, 2), "little")
+
+    def load(cfg, side, warning):
+        # Set the wire records directly so refused edits remain reproducible.
+        if apex:
+            assert fw.load(cfg.blob) == 0
+        else:
+            p = fw.boot()
+            assert apply_mapping(p, cfg.blob) == [0]
+            p.save_slot(0)
+            fw.call(0x22e34)
+            assert fw.boot(reload=True).read_ram(5) == cfg.blob
+        warnings = gpa6_profile.zone_playback_warnings(cfg)
+        assert bool(warnings) == warning, (cfg.trigger_zones(side), cfg.stick_zones(side), warnings)
+
+    for index, side in enumerate(("left", "right")):
+        for start in (*range(7), *range(250, 255)):
+            cfg = gpa6_profile.MappingConfig(base)
+            cfg.set_trigger_zones(side, [dict(start=start, stop=255, target="x")])
+            load(cfg, side, start < 6 or start > 250)
+            assert step(index) == 0
+            if start > 250:
+                # Sweep every input value to catch even a single active frame.
+                for travel in range(1, full):
+                    assert step(index, trigger=travel) == 0, (side, start, travel)
+            assert step(index, trigger=full) == (4 if start <= 250 else 0), (side, start)
+            for tick in range(1000 if start < 6 else 1):
+                assert step(index) == (4 if start < 6 else 0), (side, start, tick)
+
+        for mode in gpa6_profile.ANGLE_MODES:
+            for start in range(250, 255):
+                cfg = gpa6_profile.MappingConfig(base)
+                cfg.set_stick_zones(side, [dict(start=start, stop=255, target="x", dir="up")], angle_mode=mode)
+                load(cfg, side, start > 250)
+                assert step(index) == 0
+                assert step(index, y=32767) == (4 if start == 250 else 0), (side, mode, start)
+                assert step(index) == 0
+            cfg = gpa6_profile.MappingConfig(base)
+            diagonals = (("up_left", -1, 1), ("up_right", 1, 1), ("down_left", -1, -1), ("down_right", 1, -1))
+            cfg.set_stick_zones(side, [dict(start=64, stop=255, target=key, dir=direction)
+                                      for key, (direction, _, _) in zip("abxy", diagonals)], angle_mode=mode)
+            load(cfg, side, mode != "8way")
+            for bit, (direction, x, y) in enumerate(diagonals):
+                assert step(index) == 0
+                actual = step(index, x * 16384, y * 16384)
+                assert actual == (1 << bit if mode == "8way" else 0), (side, mode, direction, actual)
+            assert step(index) == 0
+    version = gpa6_config.mapping_header(base)["version"]
+    print(f"{'Pro' if apex else 'Vader'} XMUL {version} trigger and stick zone boundaries and diagonal modes verified")
+
+
+def shortcuts(fw, base, root):
+    turbo, m1, m2, a, y = 1 << 25, 1 << 18, 1 << 19, 1 << 4, 1 << 8
+
+    def gesture(*sequence):
         for keys, duration in [(0, 1), *sequence, (0, 25)]:
             fw.cpu.mem_write(INPUT + 0x4c, struct.pack("<IB13xB", keys, 1, 1))
             for t in range(0, duration, 10):
                 fw.call(0x18da8, min(10, duration - t), INPUT)
         fw.call(0x22108)
-        fw.activate()
+        return fw.activate()
+
+    def record(sequence):
+        p = fw.boot()
+        p.set_global(23, b"\1")
+        assert gesture(*sequence) == [0]
         return gpa6_profile.describe(p.read_ram(5))["layers"][0]
 
     for bit, source in enumerate(("c", "z", "m1", "m2", "m3", "m4", "m5", "m6"), 16):
         layer = record([(turbo | (1 << bit) | a, 1600)])
         assert layer["overrides"].get(source) == "a", (source, layer)
+        p = fw.boot()
+        cfg = gpa6_profile.MappingConfig(base)
+        bind(cfg, source, "direct", "x")
+        assert apply_mapping(p, cfg.blob) == [0]
+        p.set_global(23, b"\1")
+        key = 1 << bit
+        assert gesture((turbo | key, 1700), (0, 400)) == [5]
+        assert fw.step(key) == 4 and fw.step(0) == 0  # X still plays
+        try:
+            backup.read_config(fw, expected_uid=p.uid())
+        except gpa6.ReloadRequired as exc:
+            assert f"Turbo + {source.upper()} + A" in str(exc)
+        else:
+            raise AssertionError("an unplayable self-binding was accepted for recovery")
+        assert gesture((turbo | key | a, 1700), (0, 400)) == [0]
+        assert fw.step(key) == 1 and fw.step(0) == 0
+        repaired = backup.read_config(fw, expected_uid=p.uid())
+        assert repaired.mapping.activators(source)[0]["target"]["id"] == "a"
     layer = record([(m1 | turbo, 1700), (0, 400), (a, 120), (0, 570),
                     (y, 155), (0, 500), (turbo, 100), (0, 2000), (m1, 100)])
     assert layer["overrides"].get("m1") == "m1" and not layer["macros"]
     print("Local remaps passed. The legacy recording gesture produced no XMUL macro.")
 
+    # On factory 1.8 both self-bindings activate and must survive rollback.
+    p = fw.boot()
+    p.set_global(23, b"\1")
+    for key in (m1, m2):
+        assert gesture((turbo | key, 1700), (0, 400)) == [0]
+    original = backup.read_config(fw, expected_uid=p.uid())
+    assert vader5.inspect_mapping(original.mapping.blob)["layers"][0]["overrides"] == {"m1": "m1", "m2": "m2"}
+    wanted = vader5_edit.edited(original, {"bindings": [
+        {"source": key, "activators": None} for key in ("m1", "m2")]})
+    assert wanted.mapping.blob == base
+    recovery = root / "shortcuts.json"
+    result = backup.write_config(fw, wanted, expected_uid=p.uid(), expected_slot=p.slot(),
+                                 expected_config=original, recovery_path=recovery)
+    assert fw.activate() == [0]
+    restored = backup.write_config(fw, backup.load_config(recovery), expected_uid=p.uid(), expected_slot=p.slot(),
+                                   expected_config=result, recovery_path=root / "cleared.json")
+    assert fw.activate() == [0] and restored.blocks() == original.blocks()
+    print("Local self-bindings: 1.8 migration and restore, 1.10 refusal and on-pad recovery passed")
+
+    # Finish a local remap after verification has already read RAM 5.
+    # The next mutation would overwrite it (A4) or persist it unseen (A7).
+    send = fw.send
+    for when in ("staging", "matching", "committed"):
+        p = fw.boot()
+        if when == "matching":
+            # Start on 1.10 so the local shortcut and proposed edit produce
+            # byte-identical mappings. Only the shortcut should reach RAM.
+            assert apply_mapping(p, base) == [0]
+        p.set_global(23, b"\1")
+        before = backup.read_config(fw, expected_uid=p.uid())
+        source, target = ("m2", "a") if when == "matching" else ("m1", "x")
+        wanted = vader5_edit.edited(before, {"bindings": [
+            {"source": source, "activators": [{"type": "simple", "target": target}]}]})
+        phase = None
+
+        def intercept(report, **kwargs):
+            nonlocal phase
+            command, op = report[3], report[5]
+            assert command != 0xa7
+            if command == 0xa4 and op == 0:
+                phase = "matching" if when == "matching" else "staging"
+            elif command == 0xa4 and op == 2:
+                assert when == "committed"
+                phase = "committed"
+            elif command == 0xa3 and report[5:7] == b"\x01\x06" and phase == when:
+                phase = "remapped"
+                if when == "committed":
+                    assert fw.activate() == [0]
+                assert gesture((turbo | m2 | a, 1700), (0, 400)) == [0]
+            return send(report, **kwargs)
+
+        with patch.object(fw, "send", intercept):
+            try:
+                backup.write_config(fw, wanted, expected_uid=p.uid(), expected_slot=0,
+                                    expected_config=before, recovery_path=root / f"{when}.json", save=True)
+            except gpa6.ReloadRequired:
+                assert phase == "remapped"
+            else:
+                raise AssertionError("concurrent on-pad mapping was missed")
+        expected = {"m1": "x", "m2": "a"} if when == "committed" else {"m2": "a"}
+        assert vader5.inspect_mapping(p.read_ram(5))["layers"][0]["overrides"] == expected
+        if when == "matching":
+            assert p.read_ram(5) == wanted.mapping.blob and fw.step(m2) == 1
+        fw.call(0x22e34)
+        assert b"dev_map_0" not in fw.store
+    print("On-pad remap preserved before A4 commit (including an exact match) and before A7")
+
+    # A2 can flush a shortcut that completed after the recovery snapshot.
+    # Exercise the last query, the outgoing CRC in A2, and the queued switch.
+    for when in ("before", "ack", "queued"):
+        p = fw.boot()
+        p.set_global(23, b"\1")
+        before = backup.read_config(fw, expected_uid=p.uid())
+        recovery = root / f"switch-{when}.json"
+        states = switches = 0
+
+        def switch_race(report, **kwargs):
+            nonlocal states, switches
+            command = report[3]
+            assert command not in (0xa0, 0xa4, 0xa7, 0x53)
+            if command == 0xa1 and recovery.exists():
+                states += 1
+            if command == 7 and states == 2 and when == "before":
+                assert gesture((turbo | m2 | a, 1700)) == [0]
+            if command != 0xa2:
+                return send(report, **kwargs)
+            switches += 1
+            assert switches == 1 and when != "before"
+            if when == "ack":
+                assert gesture((turbo | m2 | a, 1700)) == [0]
+            replies = send(report, **kwargs)
+            if when == "queued":
+                assert gesture((turbo | m2 | a, 1700)) == [0, 0]
+            else:
+                fw.call(0x22108)
+                assert fw.activate() == [0]
+            return replies
+
+        with patch.object(fw, "send", switch_race):
+            try:
+                backup.switch_slot(fw, 1, expected_uid=p.uid(), expected_config=before, recovery_path=recovery)
+            except gpa6.ReloadRequired as exc:
+                assert "mapping" in str(exc)
+            else:
+                raise AssertionError(f"unnoticed remap at A2 ({when})")
+        assert switches == p.slot() == int(when != "before")
+        assert backup.load_config(recovery).blocks() == before.blocks()
+        changed = fw.store[b"dev_map_0"] if when == "ack" else p.read_ram(5)
+        assert vader5.inspect_mapping(changed)["layers"][0]["overrides"] == {"m2": "a"}
+    print("On-pad remap detected before A2, at dispatch and during the queued switch")
+
+
+def repair_triggers(fw):
+    p = fw.boot()
+    old = gpa6_profile.MappingConfig(p.read_ram(5))
+    for side in ("left", "right"):
+        old.set_response_curve("trigger", side, start=(10, 0), end=(235, 255))
+        old.set_trigger_zones(side, [dict(start=30, stop=192, target="x")])
+    assert apply_mapping(p, old.blob) == [0]
+    original = backup.read_config(fw, expected_uid=p.uid())
+    fixed = vader5_edit.edited(original, {"zones": [
+        dict(control="trigger", side=side, zones=[]) for side in ("left", "right")]})
+    assert apply_mapping(p, fixed.mapping.blob) == [0]
+    for side in ("left", "right"):
+        assert fixed.mapping.response_curve("trigger", side) == old.response_curve("trigger", side)
+        assert not fixed.mapping.trigger_zones(side)
+    print("Explicitly clearing both trigger zones before migrating 1.8 preserved custom curves")
+
+    # Linear trigger curves do not make zero-width or Shift zones safe to
+    # convert. The old loader accepts all three sections together.
+    p = fw.boot()
+    old = gpa6_profile.MappingConfig(p.read_ram(5))
+    old.ensure_layer(1)
+    old.set_trigger_zones("left", [dict(start=0, stop=0, target="a")])
+    old.set_trigger_zones("right", [dict(start=1, stop=200, target={"type": "layer_hold", "layer_id": 1})])
+    old.set_stick_zones("left", [dict(start=20, stop=20, dir="up", target="x")], layer=1)
+    assert apply_mapping(p, old.blob) == [0]
+    original = backup.read_config(fw, expected_uid=p.uid())
+    fixed = vader5_edit.edited(original, {"zones": [
+        dict(control="trigger", side="left", zones=[]),
+        dict(control="trigger", side="right", zones=[]),
+        dict(control="stick", side="left", layer=1, zones=[])]})
+    assert gpa6_config.mapping_header(fixed.mapping.blob)["version"] == "1.10"
+    assert apply_mapping(p, fixed.mapping.blob) == [0]
+    assert p.read_ram(5) == fixed.mapping.blob
+    print("Explicit clears repaired 1.8 zero-width and Shift zones across layers before upgrade")
+
 
 def snapshot(p):
     data = vader5.snapshot(p.ctrl, expected_uid=p.uid())
-    assert data["active_slot"] == p.slot()
-    return {entry["ram_id"]: bytes.fromhex(entry["data_hex"]) for entry in data["blocks"].values()}
+    blocks = {entry["ram_id"]: bytes.fromhex(entry["data_hex"]) for entry in data["blocks"].values()}
+    slot = data["active_slot"]
+    assert blocks[1][:2] == bytes((1, slot)) and slot == p.slot()
+    assert data["slot_crc16"][slot] == int.from_bytes(blocks[5][2:4], "little")
+    assert data["global_crc16"] == binascii.crc_hqx(b"XMUL" + blocks[1][2:], 0xffff)
+    return blocks
 
 
 def persistence(fw, base):
@@ -692,7 +1021,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("image", type=Path, help="Vader 5 Pro 7.2.2.8 main firmware")
     parser.add_argument("--web", type=Path, help="directory with the pinned Space Station 5.0.3.10 modules")
-    parser.add_argument("--apex-pro", type=Path, help="optional Apex 6 Pro 9.0.8.6 loader comparison")
+    parser.add_argument("--apex-pro", type=Path, help="optional Apex 6 Pro 9.0.8.6 mapping and mock comparisons")
     args = parser.parse_args()
     if not __debug__:
         parser.error("replay requires Python assertions")
@@ -705,9 +1034,17 @@ def main():
     settings(fw)
     output_ids(fw, base, apex)
     playback(fw, base)
-    shortcuts(fw)
+    activator_playback(fw, base)
+    zone_playback(fw, factory)
+    zone_playback(fw, base)
+    if apex:
+        activator_playback(apex, gpa6_config.wrap_blob(bytes.fromhex(fixture("mapping-110")["base"])), apex=True)
+        zone_playback(apex, base, apex=True)
+        apex.compare_mock()
+    repair_triggers(fw)
     persistence(fw, base)
     with tempfile.TemporaryDirectory() as root:
+        shortcuts(fw, base, Path(root))
         guarded_writes(fw, Path(root))
 
 

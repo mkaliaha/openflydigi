@@ -71,7 +71,7 @@ Controls.ToolBar {
             onClicked: App.profile.write(true)
 
             Controls.ToolTip.visible: hovered
-            Controls.ToolTip.text: App.profile.canSaveToFlash
+            Controls.ToolTip.text: App.profile.reloadRequired ? App.profile.hint : App.profile.canSaveToFlash
                 ? "Also commits to flash, so it survives sleep and a power cycle."
                 : "Switch the pad to this profile first — the pad commits "
                   + "whichever profile it is running, not the one shown here."

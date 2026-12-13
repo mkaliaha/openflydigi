@@ -37,8 +37,9 @@ ColumnLayout {
         subtitle: "Unapplied profile edits, lighting changes and any macro draft will be lost."
         standardButtons: Kirigami.Dialog.Cancel
         customFooterActions: Kirigami.Action {
+            objectName: "vaderDiscardConfirm"
             text: "Discard and reload"
-            enabled: App.vader5.editable && discardVader.revision === App.vader5.revision
+            enabled: App.vader5.canReload && discardVader.revision === App.vader5.revision
             onTriggered: {
                 App.vader5.reload(discardVader.revision)
                 discardVader.close()
@@ -115,6 +116,8 @@ ColumnLayout {
                         if (root.showingDock)
                             return App.dock.present ? App.dock.dockedState
                                                     : "reading the dock…";
+                        if (App.vader5.available && App.vader5.reloadRequired)
+                            return "GPA6 · Reload required";
                         if (App.vader5.available)
                             return App.vader5.loaded ? "GPA6 · Profile " + App.vader5.slot : "GPA6 · Experimental";
                         if (!App.padReady)
@@ -165,6 +168,7 @@ ColumnLayout {
                 onObjectRemoved: (index, object) => deviceMenu.removeItem(object)
 
                 delegate: Controls.MenuItem {
+                    id: choice
                     required property int index
                     required property string label
                     required property string detail
@@ -174,8 +178,12 @@ ColumnLayout {
                     icon.name: iconName
                     text: label + (mock ? "  (mock)" : "")
                     checkable: true
-                    checked: index === App.devices.currentIndex
-                    onTriggered: App.devices.select(index)
+                    objectName: "deviceChoice" + index
+                    Binding on checked { value: choice.index === App.devices.currentIndex; restoreMode: Binding.RestoreNone }
+                    onTriggered: {
+                        App.selectDevice(index, false)
+                        checked = index === App.devices.currentIndex
+                    }
 
                     Controls.ToolTip.visible: hovered
                     Controls.ToolTip.text: detail
@@ -188,7 +196,7 @@ ColumnLayout {
         objectName: "reloadButton"
         Layout.fillWidth: true
         enabled: root.showingDock || (App.devices.currentVader5Gpa6
-            ? App.vader5.available && !App.vader5.busy && !App.vader5.restoreInfo
+            ? App.vader5.canReload
             : !discard.busy)
         icon.name: "view-refresh"
         text: root.showingDock ? "Reload from dock" : "Reload from pad"

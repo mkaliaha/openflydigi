@@ -21,9 +21,10 @@ DIRECTION_LABELS = ["Up", "Down", "Left", "Right", "Up left", "Up right", "Down 
 class Apex6AnalogModel(QObject):
     changed = Signal()
 
-    def __init__(self, profile, control):
+    def __init__(self, profile, control, *, prepare_mapping=None):
         super().__init__(profile)
         self._profile = profile
+        self._prepare_mapping = prepare_mapping
         self._targets = TargetFields(self, zone=True)
         self._error = ""
         self._control = control
@@ -74,9 +75,18 @@ class Apex6AnalogModel(QObject):
         if config is None:
             return
         try:
-            candidate = config.copy()
+            candidate = self._prepare_mapping() if self._prepare_mapping else config.copy()
+            before = bytes(candidate.blob)
             operation(candidate)
+            if candidate.blob == before:
+                self.refresh()
+                return
+            if self.playbackLimits:
+                warnings = gpa6_profile.zone_playback_warnings(candidate, previous=config)
+                if warnings:
+                    raise ValueError(warnings[0])
         except (ValueError, KeyError, gpa6.ProtocolError) as exc:
+            self._zone = min(self._zone, max(0, len(self._read()["zones"]) - 1))
             self._error = str(exc)
             self.changed.emit()
             return
@@ -95,6 +105,18 @@ class Apex6AnalogModel(QObject):
     @Property(bool, constant=True)
     def isStick(self):
         return self._control == "stick"
+
+    @Property(bool, notify=changed)
+    def playbackLimits(self):
+        package = self._profile.nativeConfig
+        return package is not None and gpa6_profile.has_press_limits(package.source)
+
+    @Property(str, notify=changed)
+    def zoneWarning(self):
+        zone = self._entry()
+        if zone and self.playbackLimits:
+            return gpa6_profile.zone_playback_warning(self._control, zone, self._read()["angle"])
+        return ""
 
     @Property(bool, notify=changed)
     def zoneOutputAvailable(self):
@@ -333,8 +355,11 @@ class Apex6AnalogModel(QObject):
     def stop(self, value):
         self._change_entry(stop=value)
 
-    @Property("QStringList", constant=True)
+    @Property("QStringList", notify=changed)
     def directionNames(self):
+        # Preserve the label of an existing dormant diagonal until repaired.
+        if self.playbackLimits and self._read()["angle"] != "8way" and self.direction < 4:
+            return DIRECTION_LABELS[:4]
         return DIRECTION_LABELS
 
     @Property(int, notify=changed)

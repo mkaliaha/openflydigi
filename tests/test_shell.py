@@ -17,6 +17,7 @@ tests/qml/, inside a window QtQuickTest shows and activates.
 
     python3 tests/test_shell.py
 """
+from collections import deque
 from contextlib import contextmanager
 from functools import partial
 import json
@@ -54,14 +55,15 @@ with open(_BUS, "w") as _fh:
 os.environ["FLYDIGI_MOCK_BUS"] = _BUS
 
 try:
-    from PySide6.QtCore import QMetaObject, QObject, QSettings, QThread, QUrl
+    from PySide6.QtCore import QMetaObject, QObject, QSettings, Qt, QThread, QUrl
+    from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QSystemTrayIcon
     from PySide6.QtQuickControls2 import QQuickStyle
 except ImportError:
     print("PySide6 not installed -- skipping shell tests")
     sys.exit(0)
 
-from flydigi import gpa6, host_client, mock, prefs, setup
+from flydigi import gpa6, gpa6_profile, host_client, mock, prefs, setup
 from gui import app as gui_app
 from gui import main as gui_main
 from tests.qml_harness import TestPad
@@ -1010,6 +1012,388 @@ def test_desktop_and_daemon_selections_survive_relaunch(qt_app):
         app.shutdown()
 
 
+def test_vader5_mapping_repair(qt_app):
+    with isolated_pad_bus({"kind": "pad", "code": "f5", "dialect": "gpa6"}):
+        pad = mock.instance("mock:pad0")
+        original = gpa6_profile.MappingConfig(pad.ram(5))
+        for key in ("m1", "m2"):
+            original.set_activators(key, [{"type": "simple", "target": key}])
+        pad.configs[pad.slot][5] = bytes(original.blob)
+        app, engine, window = load_shell(qt_app)
+        wait_for_vader(qt_app, app.vader5)
+        window.openSection(ALL_SECTIONS.index("Buttons"))
+        pump(qt_app, 8)
+        page = window.findChild(QObject, "vaderButtonsPage")
+        apply = page.findChild(QObject, "vaderApply")
+        save = page.findChild(QObject, "vaderSave")
+        reset = page.findChild(QObject, "nativeResetButton")
+        buttons = app.vader5.buttons
+        buttons.source = buttons.sourceNames.index("M1")
+        QMetaObject.invokeMethod(reset, "click")
+        check("a partial repair identifies the remaining button and keeps Apply and Save disabled",
+              "M2" in app.vader5.mappingIssue and not apply.isEnabled() and not save.isEnabled())
+        buttons.source = buttons.sourceNames.index("M2")
+        QMetaObject.invokeMethod(reset, "click")
+        check("finishing the local repair enables Apply and Save without touching the controller",
+              apply.isEnabled() and save.isEnabled() and pad.ram(5) == original.blob)
+        app.shutdown()
+
+
+def wait_for_vader(qt_app, editor):
+    deadline = time.monotonic() + 5
+    while (not editor.loaded or editor.busy) and time.monotonic() < deadline:
+        pump(qt_app, 1)
+
+
+def test_vader5_controls_follow_confirmed_values(qt_app):
+    with isolated_pad_bus({"kind": "pad", "code": "f5", "dialect": "gpa6"}):
+        pad = mock.instance("mock:pad0")
+        app, engine, window = load_shell(qt_app)
+        wait_for_vader(qt_app, app.vader5)
+        window.openSection(ALL_SECTIONS.index("Device"))
+        pump(qt_app, 8)
+        for name, prop, methods in (
+                ("vaderLocalMapping", "checked", ["click"]),
+                ("vaderReportRate", "currentIndex", ["decrementCurrentIndex"]),
+                ("vaderStickResolution", "currentIndex", ["decrementCurrentIndex"]),
+                ("vaderSleep", "value", ["decrease", "valueModified"])):
+            control = window.findChild(QObject, name)
+            before = control.property(prop)
+            settings = app.vader5.settings
+            pad.faults[0xa0] = deque(["packet_error"])
+            for attempt in range(2):
+                for method in methods:
+                    QMetaObject.invokeMethod(control, method)
+                check(f"{name} waits for controller read-back",
+                      app.vader5.busy and control.property(prop) == before)
+                wait_for_vader(qt_app, app.vader5)
+                if attempt == 0:
+                    check(f"{name} shows the original value after a rejected write",
+                          "failed" in app.vader5.message and app.vader5.settings == settings
+                          and control.property(prop) == before, app.vader5.message)
+                else:
+                    check(f"{name} still follows a successful write",
+                          app.vader5.settings != settings and control.property(prop) != before, app.vader5.message)
+
+        window.openSection(ALL_SECTIONS.index("Gyro"))
+        pump(qt_app, 8)
+        app.vader5.gyro.target = 2
+        tilt = window.findChild(QObject, "nativeTiltEnabled")
+        QMetaObject.invokeMethod(tilt, "click")
+        check("a conflicting tilt switch stays off even when the model value never changes",
+              app.vader5.tilt.error and not app.vader5.tilt.active and not tilt.property("checked"))
+        app.shutdown()
+
+
+def test_vader5_zone_playback_controls(qt_app):
+    with isolated_pad_bus({"kind": "pad", "code": "f5", "dialect": "gpa6"}):
+        pad = mock.instance("mock:pad0")
+        original = gpa6_profile.MappingConfig(pad.ram(5))
+        original.set_trigger_zones("left", [dict(start=0, stop=255, target="a")])
+        pad.configs[pad.slot][5] = bytes(original.blob)
+        app, engine, window = load_shell(qt_app)
+        wait_for_vader(qt_app, app.vader5)
+        window.openSection(ALL_SECTIONS.index("Triggers"))
+        pump(qt_app, 8)
+        start = window.findChild(QObject, "nativeZoneStart")
+        warning = window.findChild(QObject, "nativeZoneWarning")
+        check("a stored trigger start of zero is shown with a release warning",
+              start.property("value") == 0 and warning.isVisible() and "held" in warning.property("text")
+              and not app.vader5.dirty)
+        start.setProperty("value", 6)
+        QMetaObject.invokeMethod(start, "valueModified")
+        check("repairing the zone restores the measured trigger range",
+              app.vader5.triggers.start == 6 and not warning.isVisible()
+              and start.property("from") == 6 and start.property("to") == 250)
+        window.openSection(ALL_SECTIONS.index("Sticks"))
+        pump(qt_app, 8)
+        sticks = app.vader5.sticks
+        sticks.addZone()
+        page = window.findChild(QObject, "vaderSticksPage")
+        angle = page.findChild(QObject, "nativeZoneAngle")
+        direction = page.findChild(QObject, "nativeZoneDirection")
+        check("four-way mode offers only cardinal directions", len(direction.property("model")) == 4)
+        sticks.angle = 1
+        sticks.direction = 5
+        QMetaObject.invokeMethod(angle, "decrementCurrentIndex")
+        check("changing mode cannot silently disable an assigned diagonal",
+              sticks.error and angle.property("currentIndex") == 1 and direction.property("currentIndex") == 5)
+        sticks.direction = 0
+        sticks.angle = 2
+        check("the mode selector follows later valid edits without writing to the pad",
+              angle.property("currentIndex") == 2 and pad.ram(5) == original.blob)
+        app.shutdown()
+
+
+def test_vader5_refused_vibration_level(qt_app):
+    with isolated_pad_bus({"kind": "pad", "code": "f5", "dialect": "gpa6"}):
+        pad = mock.instance("mock:pad0")
+        original = gpa6_profile.MappingConfig(pad.ram(5))
+        original.set_activators("m1", [{"type": "simple", "target": "m1"}])
+        pad.configs[pad.slot][5] = bytes(original.blob)
+        app, engine, window = load_shell(qt_app)
+        wait_for_vader(qt_app, app.vader5)
+        window.show()
+        window.openSection(ALL_SECTIONS.index("Vibration"))
+        pump(qt_app, 8)
+        rows = window.findChild(QObject, "vaderVibrationRows")
+        grip = next(item for item in rows.parentItem().childItems() if item.property("modelData") == "grips")
+        strength = grip.findChild(QObject, "vaderLevel0Slider")
+        level = app.vader5.vibration["grips"]["level"]
+        strength.forceActiveFocus()
+        QTest.keyClick(window, Qt.Key.Key_Left)
+        check("a refused migration returns the vibration thumb to the confirmed level",
+              app.vader5.message and not app.vader5.dirty and strength.property("value") == level)
+        buttons = app.vader5.buttons
+        buttons.source = buttons.sourceNames.index("M1")
+        buttons.resetButton()
+        app.vader5.setVibration("grips", "level", level - 1)
+        check("the slider still follows the model after a refused move", strength.property("value") == level - 1)
+        app.shutdown()
+
+
+def test_apex6_uncertain_save_disables_both_editors(qt_app):
+    with isolated_pad_bus({"kind": "pad", "code": "k6", "device_type": 150}):
+        pad = mock.instance("mock:pad0")
+        pad.versions = (25, 110, 10)
+        app, engine, window = load_shell(qt_app)
+        pump(qt_app, 22)
+        app.profile.nativeButtons.addAction()
+        app.lighting.effect = 2
+        pad.faults[0xa7] = deque(["drop"])
+        save = window.findChild(QObject, "saveButton")
+        QMetaObject.invokeMethod(save, "click")
+        pump(qt_app, 20)
+        check("a lost Apex Save retains drafts and disables the profile footer",
+              app.profile.reloadRequired and app.profile.dirty and app.lighting.dirty
+              and not save.isEnabled() and not window.findChild(QObject, "applyButton").isEnabled())
+        for section, control in (("Buttons", "nativeAddAction"), ("Macros", "nativeMacroCreate"),
+                                 ("Lighting", "effectCombo")):
+            window.openSection(ALL_SECTIONS.index(section))
+            pump(qt_app, 8)
+            check(f"Apex {section} waits for a verified profile", not window.findChild(QObject, control).isEnabled())
+        check("the lighting footer requires a reload before another Save",
+              not window.findChild(QObject, "lightingSaveButton").isEnabled()
+              and "Reload" in window.findChild(QObject, "lightingHint").property("text"))
+        QMetaObject.invokeMethod(window.findChild(QObject, "reloadButton"), "click")
+        pump(qt_app, 6)
+        discard = next(d for d in window.findChildren(QObject, "discardProfileDialog") if d.property("visible"))
+        QMetaObject.invokeMethod(discard.findChild(QObject, "confirmProfileDiscard"), "trigger")
+        pump(qt_app, 20)
+        check("Apex reload re-enables editing without repeating Save",
+              not app.profile.reloadRequired and app.profile.canApply and app.lighting.canWrite
+              and window.findChild(QObject, "effectCombo").isEnabled()
+              and sum(cmd == 0xa7 for cmd, _ in pad.history) == 1)
+        app.shutdown()
+
+
+def test_controller_switch_blocks_old_editors(qt_app):
+    for code, section, control in (("k6", "Buttons", "nativeAddAction"), ("k5", "Controller", "profileName")):
+        with isolated_pad_bus(code, code):
+            app, engine, window = load_shell(qt_app)
+
+            def wait_for_profile():
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    if app.padReady and app.profile.loaded and app.lighting.loaded:
+                        return
+                    pump(qt_app, 1)
+                raise AssertionError(f"Timed out reading {code} profile and lighting")
+
+            wait_for_profile()
+            window.openSection(ALL_SECTIONS.index(section))
+            pump(qt_app, 6)
+            editor = window.findChild(QObject, control)
+            second = app.devices.entry(1)
+            # Deliver the unplug and picker change before processing either
+            # worker acknowledgement. Both states have padReady=false.
+            app.devices.devicesReceived([second])
+            check(f"{code} an offline controller keeps its local editor",
+                  not app.padReady and not app.switchingPad and editor.isEnabled())
+            app.selectDevice(0, False)
+            check(f"{code} switching immediately disables the previous controller's editor",
+                  app.switchingPad and app.profile.loaded and not editor.isEnabled())
+            if code == "k6":
+                QMetaObject.invokeMethod(editor, "click")
+                check("a late button click cannot edit the previous controller", not app.profile.dirty)
+            for name, item in (("Macros", "nativeMacroCreate" if code == "k6" else "buildAction"),
+                               ("Lighting", "effectCombo")):
+                window.openSection(ALL_SECTIONS.index(name))
+                check(f"{code} opening {name} during a switch keeps edits disabled",
+                      not window.findChild(QObject, item).property("enabled"))
+            wait_for_profile()
+            check(f"{code} the replacement editor accepts edits after the switch",
+                  app.padReady and app.profile.loaded and not app.switchingPad
+                  and app.devices.pad == "uid:" + second["uid"]
+                  and window.findChild(QObject, "effectCombo").isEnabled())
+            app.shutdown()
+
+
+def test_apex6_controller_selection_guards_drafts(qt_app):
+    for device_type in (149, 150):
+        apex = {"kind": "pad", "code": "k6", "device_type": device_type}
+        with isolated_pad_bus(apex, {"kind": "pad", "code": "f5", "dialect": "gpa6"}):
+            app, engine, window = load_shell(qt_app)
+            pump(qt_app, 22)
+            dialog = window.findChild(QObject, "switchPadDialog")
+            accept = window.findChild(QObject, "confirmSwitchPad")
+            macros = app.profile.nativeMacros
+            macros.recorded(0, 7, [dict(delay=0, event=1, key="x"), dict(delay=50, event=0, key="x")])
+            macros.name = "Draft"
+            app.selectDevice(1, True)
+            pump(qt_app, 5)
+            app._active_changed(app.profile.cfgId)
+            check(f"{device_type} macro-only edits are protected across a status poll",
+                  dialog.property("visible") and accept.property("enabled") and macros.draftDirty)
+            old_revision = app.draftRevision
+            macros.name = "Updated draft"
+            app.confirmPad(dialog.property("selector"), True, old_revision)
+            check(f"{device_type} a stale confirmation cannot clear a newer draft",
+                  not accept.property("enabled") and app.devices.currentIndex == 0 and macros.draftDirty)
+            QMetaObject.invokeMethod(dialog, "close")
+            pump(qt_app, 5)
+            macros.discard()
+            app.lighting.effect = 2
+            app.selectDevice(1, True)
+            pump(qt_app, 5)
+            check(f"{device_type} lighting alone also requires confirmation",
+                  not app.profile.dirty and app.lighting.dirty and dialog.property("visible"))
+            QMetaObject.invokeMethod(accept, "trigger")
+            wait_for_vader(qt_app, app.vader5)
+            check(f"{device_type} confirmed selection opens the new controller",
+                  app.vader5.loaded and app.devices.currentIndex == 1 and not app.lighting.dirty)
+            app.shutdown()
+
+
+def test_vader5_controller_selection_guards_drafts(qt_app):
+    vader = {"kind": "pad", "code": "f5", "dialect": "gpa6"}
+    with isolated_pad_bus(vader, vader, "k5", {"kind": "dock", "type": 0}):
+        app, engine, window = load_shell(qt_app)
+        wait_for_vader(qt_app, app.vader5)
+        # This test supplies discovery replies in a specific order. A timer
+        # scan of the original bus would reconnect the missing pad mid-click.
+        app.thread.worker.devices_changed.disconnect(app.devices.devicesReceived)
+        entries = [app.devices.entry(i) for i in range(app.devices.count)]
+        original, other, apex, dock = entries
+        first = "uid:" + original["uid"]
+        second = "uid:" + other["uid"]
+        dialog = window.findChild(QObject, "switchPadDialog")
+        accept = window.findChild(QObject, "confirmSwitchPad")
+
+        def invoke(item, method="click"):
+            QMetaObject.invokeMethod(item, method)
+            pump(qt_app, 6)
+
+        def click_card(entry, button=None):
+            # The outgoing page is kept briefly for its transition.
+            cards = window.findChildren(QObject, "deviceCards")[-1]
+            row = next(c for c in cards.childItems() if c.property("uid") == entry["uid"])
+            invoke(row.findChild(QObject, button) if button else row)
+
+        app.vader5.setLight("mode", 1)
+        invoke(window.findChild(QObject, "devicePicker"))
+        choice = window.findChild(QObject, "deviceChoice1")
+        invoke(choice)
+        check("the sidebar waits for confirmation even for a lighting-only edit",
+              dialog.property("visible") and dialog.property("selector") == second
+              and not choice.property("checked") and app.devices.pad == first)
+        invoke(dialog, "close")
+        check("cancelling keeps the first controller and its lighting",
+              app.devices.pad == first and app.vader5.lightingDirty)
+
+        window.openSection(ALL_SECTIONS.index("Devices"))
+        pump(qt_app, 8)
+        click_card(dock)
+        check("choosing a dock keeps the controller draft without a prompt",
+              app.devices.currentIsDock and not dialog.property("visible") and app.vader5.dirty)
+        window.openSection(ALL_SECTIONS.index("Devices"))
+        pump(qt_app, 8)
+        click_card(apex, "selectDevice")
+        check("Select from a dock still protects the controller draft",
+              dialog.property("visible") and app.devices.currentIsDock)
+        app.devices.devicesReceived([original, other, dock])
+        invoke(accept, "trigger")
+        check("a missing destination cannot discard edits or switch to its old row",
+              app.devices.pad == first and app.vader5.lightingDirty and app.device.error)
+        app.devices.devicesReceived(entries)
+        click_card(original)
+        check("returning to the same controller keeps its edits",
+              not dialog.property("visible") and app.devices.pad == first and app.vader5.lightingDirty)
+
+        app.vader5.macros.create(7)
+        app.vader5.macros.name = "Draft"
+        window.openSection(ALL_SECTIONS.index("Devices"))
+        pump(qt_app, 8)
+        app.devices.devicesReceived([other, apex, dock])
+        pump(qt_app, 2)
+        click_card(apex)
+        check("a controller card protects drafts even when the edited pad is offline",
+              dialog.property("visible") and not app.vader5.available and app.vader5.macros.draftDirty,
+              f"dialog={dialog.property('visible')} connected={app.vader5.available} draft={app.vader5.macros.draftDirty}")
+        app.devices.devicesReceived(entries)
+        check("reconnection invalidates a controller confirmation without losing edits",
+              not accept.property("enabled") and app.vader5.macros.name == "Draft")
+        invoke(dialog, "close")
+        click_card(apex)
+        app.vader5.macros.name = "New draft"
+        check("a stale controller confirmation cannot clear a newer macro draft",
+              not accept.property("enabled") and app.vader5.macros.draftDirty)
+        invoke(dialog, "close")
+        click_card(other, "configureVader5")
+        check("Configure waits before navigating to the other controller",
+              dialog.property("visible") and app.devices.pad == first
+              and window.property("openPageTitle") == "Devices" and app.vader5.macros.name == "New draft")
+        app.devices.devicesReceived([original, apex, other, dock])
+        invoke(accept, "trigger")
+        wait_for_vader(qt_app, app.vader5)
+        check("confirmation follows the selected UUID across a bus reorder and opens Configure",
+              app.devices.pad == second and app.vader5.loaded and not app.vader5.dirty
+              and window.property("openPageTitle") == "Controller")
+        app.shutdown()
+
+
+def test_vader5_node_change_checks_the_active_slot_without_an_offline_scan(qt_app):
+    vader = {"kind": "pad", "code": "f5", "dialect": "gpa6"}
+    with isolated_pad_bus(vader, dict(vader, present=False)):
+        pads = [mock.instance(f"mock:pad{i}") for i in range(2)]
+        pads[1].uid = pads[0].uid
+        app, engine, window = load_shell(qt_app)
+        editor = app.vader5
+        wait_for_vader(qt_app, editor)
+        check("the original Vader node is on profile 1", editor.slot == 1)
+
+        def reconnect(node, slot):
+            pad = pads[node]
+            pad.change_profile(slot)
+            pad.history.clear()
+            with open(os.environ[mock.ENV], "w") as bus:
+                json.dump({"hide_real": True, "devices": [
+                    dict(vader, present=i == node) for i in range(2)]}, bus)
+            app.devices.refresh()
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                pump(qt_app, 1)
+                if not editor.busy and any(cmd == 0xa3 for cmd, _ in pad.history):
+                    break
+            check(f"Vader node {node} profile {slot + 1} is verified with reads alone",
+                  any(cmd == 0xa3 for cmd, _ in pad.history)
+                  and all(cmd in (1, 4, 7, 0xa1, 0xa3) for cmd, _ in pad.history))
+
+        reconnect(1, 3)
+        check("a changed path with the same UUID refreshes a clean editor",
+              editor.slot == 4 and editor.editable)
+        editor.setLight("mode", 1)
+        reconnect(0, 3)
+        check("an unchanged Vader profile keeps its draft editable on another node",
+              editor.slot == 4 and editor.lightingDirty and editor.light["mode"] == 1 and editor.editable)
+        reconnect(1, 1)
+        check("a different active slot keeps the draft but requires a confirmed reload",
+              editor.slot == 0 and editor.lightingDirty and editor.light["mode"] == 1
+              and not editor.editable and editor.reloadRequired and editor.canReload
+              and "Reload required" in window.findChild(QObject, "batteryLabel").property("text"))
+        app.shutdown()
+
+
 def test_vader5_gpa6_pages(qt_app):
     with isolated_pad_bus({"kind": "pad", "code": "f5", "dialect": "gpa6"}):
         pad = mock.instance("mock:pad0")
@@ -1086,6 +1470,23 @@ def test_vader5_gpa6_pages(qt_app):
         check("confirmed switch loads the selected profile",
               pad.slot == 1 and app.vader5.slot == 2 and rows[1].property("checked")
               and not app.vader5.dirty, app.vader5.message)
+        app.vader5.buttons.addAction()
+        pad.faults[0xa2] = deque(["drop"])
+        app.vader5.switchSlot(app.vader5.revision, 4)
+        pump(qt_app, rounds=12)
+        check("a lost switch reply clears every active slot indicator and disables writes",
+              pad.slot == 3 and app.vader5.dirty and not any(row.property("checked") for row in rows)
+              and "Reload required" in window.findChild(QObject, "batteryLabel").property("text")
+              and not window.findChild(QObject, "vaderSave").isEnabled()
+              and not window.findChild(QObject, "vaderRestore").isEnabled(), app.vader5.message)
+        QMetaObject.invokeMethod(window.findChild(QObject, "reloadButton"), "click")
+        pump(qt_app, rounds=6)
+        confirm = window.findChild(QObject, "vaderDiscardConfirm")
+        check("the sidebar can still confirm a reload", discard.property("visible") and confirm.property("enabled"))
+        QMetaObject.invokeMethod(confirm, "trigger")
+        pump(qt_app, rounds=12)
+        check("confirmed reload restores the real active profile after an uncertain switch",
+              rows[3].property("checked") and app.vader5.editable and not app.vader5.dirty, app.vader5.message)
         app.shutdown()
 
 
@@ -1212,6 +1613,14 @@ def main():
                      test_a_pad_that_comes_back_keeps_unsaved_edits,
                      test_apex6_pages_and_switching_back_to_apex5,
                      test_desktop_and_daemon_selections_survive_relaunch,
+                     test_vader5_mapping_repair,
+                     test_vader5_controls_follow_confirmed_values,
+                     test_vader5_zone_playback_controls, test_vader5_refused_vibration_level,
+                     test_apex6_uncertain_save_disables_both_editors,
+                     test_controller_switch_blocks_old_editors,
+                     test_apex6_controller_selection_guards_drafts,
+                     test_vader5_controller_selection_guards_drafts,
+                     test_vader5_node_change_checks_the_active_slot_without_an_offline_scan,
                      test_vader5_gpa6_pages,
                      test_tray_controls,
                      test_loading_the_window_is_warning_free):

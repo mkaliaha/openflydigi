@@ -138,10 +138,62 @@ activator on an immediate loop. These 48 checks compare every millisecond of
 the internal button mask, including release. The toggle ran across the first
 release and stopped on the second press. No host input events were measured.
 
+On XMUL 1.10 the harness also followed four presses and releases of C
+after Save and reboot. The Pro 9.0.8.6 loader and mapping engine gave the
+same output masks for M1. Both loaders accepted all these bindings.
+
+| Actions on one source | Simulated output |
+|---|---|
+| Toggle A, Toggle B | A stayed held through all four releases. Reversing the entries left B held. One Toggle alone alternated normally. |
+| Two Single, Long or Double actions of the same type | Only the first target appeared. |
+| Two While held, On press or On release actions of the same type | Both targets appeared and released. |
+| Long press X with 120, 725 or 900 ms stored | X appeared 300 ms into the hold in every run. Vader compares elapsed time with the immediate 300 at `0x0802a8b6`. |
+| Double press X with the same input sequence | A 50 ms window missed the pair. A 150 ms window triggered X. |
+
+The editors prevent new duplicate Toggle and timed actions on these two
+firmware versions. Diagnostics separate `playback_warnings` from loader
+failures, so an affected binding can still be backed up and repaired.
+
 With local mapping on, Turbo + extra key + A for 1.6 seconds remapped each
 source to A. The legacy Turbo + M1 recording sequence with A and Y left an
 M1 self-binding and no XMUL macro. We have no evidence yet for a standalone
 recorder on this firmware.
+
+The same two-button shortcut had different effects across layouts with local
+mapping enabled. `tools/replay-vader5` exercised the shortcut handler, the
+queued loader and the production backup reader.
+
+- On factory XMUL 1.8, holding Turbo + M1 for 1.7 seconds and then repeating
+  with M2 left two self-bindings. Both loads returned 0. Removing both
+  overrides in one write produced the upgraded factory layout. Restoring
+  the 1.8 recovery file reproduced all four original blocks and loaded again.
+- On XMUL 1.10, each of C, Z and M1–M6 was first mapped to X. Holding
+  Turbo and that button for 1.7 seconds wrote a self-binding into RAM.
+  The loader returned 5 and the button still produced X. Holding Turbo,
+  the same button and A together for 1.7 seconds replaced the binding.
+  The loader returned 0, the button produced A and the active profile
+  passed backup validation. This is an emulated [recovery option](../guides/controllers.md#local-mapping-on-vader-5-pro-7228).
+
+### Analog zone playback
+
+The loaders accepted all 60 mappings in each run. On Vader 7.2.2.8,
+`tools/replay-vader5` applied, saved and reloaded each mapping in both
+factory XMUL 1.8 and upgraded 1.10. On Apex 6 Pro SKU 150, 9.0.8.6,
+it loaded the same 1.10 mappings directly. The mapping engines agreed
+on both sides. Each interval below ended at 255.
+
+| Input and mapping | Internal output |
+|---|---|
+| Trigger → X, starts 0–5 | Initially clear. Full travel pressed X. Returning immediately to rest left X held for the entire 1,000 ms observation. |
+| Trigger → X, starts 6 and 250 | Full travel pressed X and returning to rest released it. |
+| Trigger → X, starts 251–254 | X never appeared across all 256 Vader or 1,024 Pro input values. |
+| Stick up → X in all three modes | Full travel pressed X at start 250 and failed to press X at starts 251–254. |
+| Four stick diagonals → A, B, X and Y, start 64 | Each diagonal produced its own button only in `8way`. Neither `4way` nor `4way_overlap` produced any of the four buttons. |
+
+These are playback limits. The reader keeps the original zone bytes and
+reports `playback_warnings`. The desktop and CLI prevent new affected
+zones and mode changes that would disable working diagonals. Existing
+zones can be backed up, restored and repaired individually.
 
 ## Configuration and persistence
 
@@ -161,6 +213,15 @@ blocks exactly. **Switching slots with A2 also persisted a pending mapping
 without A7.** Its acknowledgement preceded the actual slot change. Do not
 cycle slots for a read-only export.
 
+The [mock](../../flydigi/mock/apex6.py) advances the queued tasks after
+dispatch by default. With `FakeVader5(auto_advance=False)`, `run_tasks()`
+lets tests separate the reply from storage. In replay, a reboot before
+the save task lost pending changes. A2 echoed the destination with the
+outgoing checksums. Its task persisted the outgoing slot index, globals,
+lighting, mapping and the first 32 motor bytes. The destination index
+became persistent on the next Save or switch. The [A1 checksums](../protocol/gpa6.md)
+can change before the new mapping activates.
+
 ## Guarded configuration
 
 Use **Devices → Configure…** or [flydigi-vader5](../reference/vader5-cli.md)
@@ -170,11 +231,15 @@ and the automatic recovery copy include any pending RAM changes and
 the global settings shared by all profiles.
 
 - Only the explicit slot selector sends A2. After verifying the outgoing
-  recovery file, it rereads the source and sends one A2. The shared GPA6
+  recovery file, it rereads the source and checks RAM 5 length and CRC32
+  one last time before sending one A2. The shared GPA6
   selector allows up to three A1 reads if the previous slot is still active
   or a reply times out. A different selection fails immediately. After a
   switch the Vader editor verifies the destination, controller identity,
-  formats and unchanged global payload. It never retries or reverses A2.
+  formats and unchanged global payload. It checks the outgoing slot's
+  CRC16 in the A2 reply and again in A1 after the switch. An inactive
+  factory slot can have no stored record and report zero in A1.
+  It never retries or reverses A2.
 - `openflydigi.vader5.backup.v1` contains raw blocks 1, 4, 5 and 6, the
   full padded UUID, mock flag, slot, device type, firmware tuple, feature mask,
   format versions and capture timestamp. A SHA-256 over the canonical JSON
@@ -197,9 +262,15 @@ the global settings shared by all profiles.
   RAM, exports a recovery copy to a new file and reads it back. It checks
   identity, active slot, other slots’ CRCs and all four blocks around each
   step. The Vader dispatcher accepted A3 reads during staging, so the writer
-  repeats the comparison before A4 commit. The Apex control only exercised
-  the mapping loader. This extra staging check remains specific to Vader.
-- Each step enters the rollback journal before transmission. On failure,
+  repeats the comparison before A4 commit. The transport queries the
+  expected RAM 5 length and CRC32 again just before sending a mutation,
+  including rollback and A7. The expected bytes follow the direction of
+  each step. An A4 abort can still discard a staged transfer after a remap.
+  These checks narrow the race. The firmware has no atomic comparison
+  and write operation.
+- Each mutation enters the rollback journal after the final check and
+  immediately before transmission. For A4 this means the commit packet.
+  A begin or data packet only changes the staging buffer. On failure,
   rollback requires the exact expected state and the same controller and
   slot. An uncertain A7 leaves verified RAM in place. Check persistence
   after reconnect before deciding whether to restore.
@@ -212,6 +283,32 @@ reply after its write exercised rollback both before and after the mapping
 task ran. When both transfers finished before the task, the queued results
 were 5 then 0. Both schedules restored all four blocks and stopped the new
 macro. No Save followed the failed edit.
+
+With local mapping enabled, replay completed Turbo + M2 + A while the
+writer read RAM 6, after it had already read RAM 5. During staging, the
+writer aborted the pending M1 → X change and kept M2 → A in RAM. When
+the same gesture followed commit, both changes remained in RAM and
+the writer withheld A7. Both paths required a reload.
+
+When the pending edit was itself M2 → A, the shortcut produced bytes
+identical to the proposal. Aborting before commit preserved those bytes
+and M2 still produced A. A separate slot-switch replay injected the same
+shortcut at three points. A change during the last source read stopped
+A2. A change at dispatch appeared in the A2 reply and was already saved
+to the outgoing slot. A change while the switch was queued was detected
+by the post-switch check. All three required a reload. The recovery file
+still described the original reviewed profile.
+
+An XMUL 1.8 profile with custom curves and zones on both triggers loaded
+successfully. Explicitly clearing both zone lists before conversion kept
+both custom curves and produced a loadable 1.10 profile. A second 1.8
+profile with linear curves loaded a zero-width left trigger zone, a
+right trigger Shift target and a zero-width left stick zone in Shift 1.
+Explicitly clearing all three before conversion produced a 1.10 profile
+that loaded and read back exactly. The desktop can stage successive
+repairs locally. Partial repairs cannot be applied. When the old
+profile can migrate immediately, the desktop converts a copy first so
+new curves and zones are authored in the 1.10 coordinate system.
 
 A separate Apply activated the 17 ms macro. Save queued persistence, then
 the storage task ran. A fresh initialization reproduced the edit and macro
@@ -239,9 +336,12 @@ X after Save and reload. All seven automatic recovery files validated.
 Desktop recording and the ten-second vibration test use the selected Linux
 gamepad. A separate dispatcher run used synthetic evdev input and rumble
 output. Recording produced a draft and the test requested a 150 ms rumble
-effect. Both left all four blocks and emulated storage unchanged. This
-does not establish the physical gamepad node, rumble output or an onboard
-recording gesture.
+effect. Recording processes each Linux input frame, preserving a 19 ms tap
+even when both edges share a read. Before refreshing rumble the worker
+checks the UUID and active slot. A switch during the first effect stopped
+the next request. Both tests left all four blocks and emulated storage
+unchanged. Physical input routing, rumble smoothness during these reads
+and an onboard recording gesture remain unverified.
 
 A separate run through a simulated unnumbered 2401 receiver and the same
 dispatcher also passed Apply, Save, fresh load, C → X, restore and guarded
@@ -285,6 +385,10 @@ SRAM, substitutes a synthetic serial number, stubs board services and logging,
 and replaces the two low-level storage calls with an in-memory byte store.
 It runs the Vader dispatcher at `0x0801de70`, observes the result of the queued
 loader at `0x0801866e`, and steps the mapping engine at `0x080187f0`.
-The Apex comparison uses `0x080248d0` and `0x08024904` directly. Firmware
-tasks are advanced explicitly. This cannot measure USB, wireless delivery,
+The Apex comparison uses `0x080248d0` and `0x08024904` directly. A separate
+check supplies synthetic settings and stored headers to the Pro 9.0.8.6
+image. Its A1 handler at `0x080184b8` and motor handler at `0x08018fb8`
+matched the mock's 32-byte replies on all four slots and 11 motor requests,
+including stop and refused replay commands. Firmware tasks are advanced
+explicitly. This cannot measure USB, wireless delivery,
 flash durability, scheduling latency, physical controls or actuator behavior.

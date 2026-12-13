@@ -40,6 +40,7 @@ Kirigami.PromptDialog {
         else App.profile.select(nextSlot)
     }
     customFooterActions: Kirigami.Action {
+        objectName: "confirmProfileDiscard"
         text: prompt.nextSlot < 0 ? "Discard and reload" : "Discard and switch"
         enabled: !prompt.busy && App.padReady && App.devices.pad === prompt.selector && App.profile.cfgId === prompt.originalSlot
         onTriggered: { prompt.proceed(); prompt.close() }

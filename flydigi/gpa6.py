@@ -32,6 +32,18 @@ class ReplyTimeout(ProtocolError):
     """No reply arrived; a wireless pad may be absent behind an open receiver."""
 
 
+class CommandRejected(ProtocolError):
+    """A checksummed error packet explicitly rejected this command."""
+
+    def __init__(self, command, status):
+        super().__init__(f"GPA6 command 0x{command:02x}: error {status}")
+        self.command = command
+
+
+class ReloadRequired(ProtocolError):
+    """The reviewed configuration can no longer be assumed to match active RAM."""
+
+
 @dataclass(frozen=True)
 class ReportLayout:
     output_id: int
@@ -141,7 +153,7 @@ def _payload(body, command, size, v21=False):
         if (sum(body[2:check]) & 255) != body[check]:
             continue
         if error:
-            raise ProtocolError(f"GPA6 command 0x{command:02x}: error {body[start]}")
+            raise CommandRejected(command, body[start])
         if not v21 and body[3:5] != b"\x01\x00":
             raise ProtocolError("unexpected GPA6 packet count/index")
         return body[start:end]
@@ -385,7 +397,11 @@ class Protocol:
             raise ProtocolError(f"global field {field} refused or mismatched: {ack.hex()}")
 
     def select_slot(self, slot, *, previous=None):
-        """Select once. A2 can acknowledge before the active slot changes."""
+        """Select once and return the A2 state tuple after confirming the slot.
+
+        A2 may acknowledge before the change. On Vader the echoed index is
+        the destination but the checksums still describe the outgoing state.
+        """
         if type(slot) is not int or not 0 <= slot <= 3:
             raise ValueError("profile slot must be 0..3")
         with self.ctrl.claim():
@@ -403,7 +419,7 @@ class Protocol:
                         raise
                     continue
                 if actual == slot:
-                    return
+                    return struct.unpack("<B5H", ack)
                 if actual != previous:
                     break
             raise ProtocolError("profile selection read-back mismatch")
@@ -433,7 +449,7 @@ class Protocol:
         with self.ctrl.claim():
             before = self.ram_info(ram_id)
             if before != expected:
-                raise ProtocolError("configuration changed before write")
+                raise ReloadRequired("configuration changed before write")
             slot, _, _ = before
             crc = zlib.crc32(data)
 
@@ -462,7 +478,7 @@ class Protocol:
                 if before_commit is not None:
                     before_commit()
                 if self.slot() != slot:
-                    raise ProtocolError("active profile changed before commit")
+                    raise ReloadRequired("active profile changed before commit")
                 if exchange(bytes([2]) + struct.pack("<HI", len(data), crc)) != (len(data), crc):
                     raise ProtocolError("A4 commit length/CRC mismatch")
                 if self.read_ram(ram_id, expected=(slot, len(data), crc)) != data:
@@ -473,7 +489,7 @@ class Protocol:
                     if ack[:2] != b"\x03\x00":
                         raise ProtocolError("A4 abort refused")
                 except Exception as cleanup:
-                    raise ProtocolError(f"{exc}; transfer abort failed: {cleanup}") from exc
+                    raise ReloadRequired(f"{exc}; transfer abort failed: {cleanup}") from exc
                 raise
 
     def mode(self, target, mode, params=b"", *, wait_for_ack=True, timeout=0.5):

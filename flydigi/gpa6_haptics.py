@@ -383,14 +383,17 @@ class VibrationTest:
             self.output.require_gamepad_rumble()
             self._active = False
             self._error = None
-            self._stop = threading.Event()
-            self._worker = threading.Thread(target=self._run_output, name="gpa6-vibration-test", daemon=True)
-            self._worker.start()
-            stack.callback(self._stop_output)
+            self._start_output(stack)
             self._stack = stack.pop_all()
             return self
         finally:
             stack.close()
+
+    def _start_output(self, stack):
+        self._stop = threading.Event()
+        self._worker = threading.Thread(target=self._run_output, name="gpa6-vibration-test", daemon=True)
+        self._worker.start()
+        stack.callback(self._stop_output)
 
     def tick(self):
         if self._stack is None:

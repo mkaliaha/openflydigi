@@ -36,6 +36,8 @@ Kirigami.ScrollablePage {
                 text: {
                     if (App.lighting.writing)
                         return "Writing lighting…";
+                    if (App.profile.reloadRequired)
+                        return App.profile.hint;
                     if (App.lighting.loaded && !App.lighting.canWrite)
                         return "Select this profile on the pad or reload before applying.";
                     if (App.lighting.apex6) {
@@ -81,6 +83,7 @@ Kirigami.ScrollablePage {
 
     ColumnLayout {
         spacing: 0
+        enabled: !App.switchingPad && !App.profile.reloadRequired
 
         Kirigami.PlaceholderMessage {
             Layout.fillWidth: true

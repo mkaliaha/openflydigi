@@ -18,7 +18,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from flydigi import gpa6_config, mock, registry, vader5_edit
+from flydigi import gpa6_config, mock, registry, vader5, vader5_edit
 from flydigi import vader5_backup as backup
 from flydigi.mock.apex6 import FakeVader5
 
@@ -77,6 +77,28 @@ class EditTests(unittest.TestCase):
         self.assertFalse(candidate.vibration("left")["enabled"])
         self.assertEqual(candidate.blocks()[6][12:], self.original[6][12:])
 
+    def test_clear_explicit_conflicting_zones_before_upgrade(self):
+        old = self.current.mapping.copy()
+        old.ensure_layer(1)
+        clears = []
+        for side, layer in (("left", 0), ("left", 1), ("right", 0)):
+            old.set_response_curve("trigger", side, start=(10, 0), end=(235, 255))
+            old.set_trigger_zones(side, [dict(start=30, stop=192, target="x")], layer=layer)
+            clears.append(dict(control="trigger", side=side, layer=layer, zones=[]))
+        before = backup.Config({**self.original, 5: bytes(old.blob)}, self.current.source)
+        backup.validate(before)
+        for partial in (clears[:-1], clears[1:], [clears[0], clears[2]]):
+            with self.assertRaisesRegex(ValueError, "cannot migrate"):
+                vader5_edit.edited(before, {"zones": partial})
+        repaired = vader5_edit.edited(before, {"zones": clears, "bindings": [binding("m1", "x")]})
+        self.assertEqual(before.mapping.blob, old.blob)
+        self.assertEqual(gpa6_config.mapping_header(repaired.mapping.blob)["version"], "1.10")
+        self.assertEqual(repaired.mapping.activators("m1")[0]["target"]["id"], "x")
+        for side in ("left", "right"):
+            self.assertEqual(repaired.mapping.response_curve("trigger", side), old.response_curve("trigger", side))
+            for layer in (0, 1):
+                self.assertEqual(repaired.mapping.trigger_zones(side, layer=layer), [])
+
     def test_motion_switch_and_native_output_override(self):
         tilt = vader5_edit.edited(self.current, {
             "tilt_stick": {"axis_x": "acc_z", "activation_slots": [{"activation": "toggle", "button": "z"}]},
@@ -96,9 +118,64 @@ class EditTests(unittest.TestCase):
         self.assertEqual(gyro.mapping.mapping_features(), {})
         self.assertEqual(gyro.mapping.motion()["target"], 3)
 
+    def test_explicit_clears_repair_legacy_zone_records_even_on_linear_curves(self):
+        source = self.current.copy()
+        source.mapping.ensure_layer(1)
+        source.mapping.set_trigger_zones("left", [dict(start=0, stop=0, target="a")])
+        source.mapping.set_trigger_zones("right", [dict(start=1, stop=200,
+            target={"type": "layer_hold", "layer_id": 1})])
+        source.mapping.set_stick_zones("left", [dict(start=20, stop=20, dir="up", target="x")], layer=1)
+        before = backup.Config(source.blocks(), source.source)
+        backup.validate(before)
+        clears = [dict(control="trigger", side="left", zones=[]),
+                  dict(control="trigger", side="right", zones=[]),
+                  dict(control="stick", side="left", layer=1, zones=[])]
+        for missing in clears:
+            with self.assertRaisesRegex(ValueError, "zone"):
+                vader5_edit.edited(before, {"zones": [item for item in clears if item != missing]})
+        repaired = vader5_edit.edited(before, {"zones": clears})
+        self.assertEqual(gpa6_config.mapping_header(repaired.mapping.blob)["version"], "1.10")
+        for side in ("left", "right"):
+            self.assertEqual(repaired.mapping.trigger_zones(side), [])
+        self.assertIsNone(repaired.mapping.stick_zones("left", layer=1))
+        self.assertEqual(before.blocks(), source.blocks())
+
+    def test_zone_playback_limits_apply_to_edits_and_preserve_existing_records(self):
+        def change(control, start, **options):
+            entry = dict(start=start, stop=255, target="x")
+            if control == "stick":
+                entry["dir"] = options.pop("dir", "up")
+            return {"zones": [dict(control=control, side="left", zones=[entry], **options)]}
+
+        for control in ("trigger", "stick"):
+            for start in range(251, 255):
+                with self.assertRaisesRegex(ValueError, "never activates"):
+                    vader5_edit.edited(self.current, change(control, start))
+            for start in (6 if control == "trigger" else 0, 250):
+                edited = vader5_edit.edited(self.current, change(control, start))
+                self.assertNotIn("playback_warnings", vader5.inspect_mapping(edited.mapping.blob))
+        for start in range(6):
+            with self.assertRaisesRegex(ValueError, "held after release"):
+                vader5_edit.edited(self.current, change("trigger", start))
+        for mode in ("4way", "4way_overlap"):
+            with self.assertRaisesRegex(ValueError, "8 directions"):
+                vader5_edit.edited(self.current, change("stick", 20, dir="up_left", angle_mode=mode))
+        saved = self.current.copy()
+        saved.upgrade_mapping()
+        bad = dict(start=0, stop=255, target="x")
+        saved.mapping.set_trigger_zones("left", [bad, bad])
+        saved = backup.unpack_config(backup.pack_config(saved))
+        self.assertEqual(len(vader5.inspect_mapping(saved.mapping.blob)["playback_warnings"]), 2)
+        first = vader5_edit.edited(saved, change("trigger", 0))
+        self.assertEqual(len(first.mapping.trigger_zones("left")), 1)
+        with self.assertRaisesRegex(ValueError, "held after release"):
+            vader5_edit.edited(first, change("trigger", 1))
+        with self.assertRaisesRegex(ValueError, "held after release"):
+            vader5_edit.edited(first, {"zones": [dict(control="trigger", side="left", zones=[bad, bad])]})
+
     def test_curves_zones_and_gyro(self):
         candidate = vader5_edit.edited(self.current, {
-            "timing": {"long_ms": 700},
+            "timing": {"double_ms": 700},
             "gyro": {"target": "right stick", "keys": "z", "enable_type": "hold", "invert_y": True,
                      "curve": {"points": [[89, 192]]}},
             "curves": [{"control": "stick", "side": "right", "start": [8, 0]}],
@@ -108,7 +185,7 @@ class EditTests(unittest.TestCase):
         })
         profile = candidate.mapping
         header = gpa6_config.mapping_header(profile.blob)
-        self.assertEqual((header["version"], header["long_press_ms"]), ("1.10", 700))
+        self.assertEqual((header["version"], header["double_press_ms"]), ("1.10", 700))
         self.assertEqual(profile.motion()["keys"], ("z", None))
         self.assertTrue(profile.motion()["invert_y"])
         self.assertEqual(profile.motion_curve()["points"], [(89, 192)])
@@ -166,7 +243,27 @@ class CliTests(unittest.TestCase):
                 self.assertTrue(error and exc.code != 0, err.getvalue())
                 return err.getvalue()
         self.assertFalse(error, args)
+        self.stderr = err.getvalue()
         return out.getvalue()
+
+    def test_playback_guards_before_apply_and_warnings_on_restore(self):
+        actions = [{"type": "toggle", "target": key} for key in "ab"]
+        write = [*self.selector, "apply", self.file, "--slot", 1, "--yes", "--save"]
+        for edit, reason in (({"timing": {"long_ms": 725}}, "300 ms"),
+                             ({"bindings": [{"source": "c", "activators": actions}]}, "leave an output held")):
+            self.file.write_text(json.dumps(edit))
+            self.assertIn(reason, self.cli(*write, error=True))
+        self.assertNotIn(0xa4, [cmd for cmd, _ in self.pad.history])
+        self.assertNotIn(0xa7, [cmd for cmd, _ in self.pad.history])
+        original = backup.read_config(self.pad, expected_uid=self.pad.uid)
+        original.upgrade_mapping()
+        original.mapping.set_activators("c", actions)
+        backup.export_config(self.recovery, original)
+        self.cli(*self.selector, "restore", self.recovery, "--slot", 1, "--yes")
+        self.assertIn("leave an output held", self.stderr)
+        loaded = json.loads(self.cli(*self.selector, "show"))["mapping"]
+        self.assertIn("leave an output held", loaded["playback_warnings"][0])
+        self.assertEqual(loaded["effective_long_press_ms"], 300)
 
     def test_mixed_bus_selection_slot_confirmation_and_json_guards(self):
         write = ["apply", self.file, "--slot", "1", "--yes"]

@@ -213,6 +213,45 @@ class CodecTests(unittest.TestCase):
 
 
 class FirmwareTransactionTests(unittest.TestCase):
+    def test_pro_zone_limits_are_checked_before_writing_and_follow_firmware(self):
+        pad = pad_for(110)
+        pad.main_firmware = 0x9086
+        trigger = ("--experimental", "trigger-zones", "left", "--zone", "5", "255", "a")
+        stick = ("--experimental", "stick-zones", "right", "--zone", "down_right", "64", "255", "x")
+        with self.assertRaisesRegex(ValueError, "held after release"):
+            run_cli(pad, *trigger)
+        with self.assertRaisesRegex(ValueError, "8 directions"):
+            run_cli(pad, *stick)
+        self.assertFalse(any(cmd in (0xa4, 0xa7) for cmd, _ in pad.history))
+        result = run_cli(pad, *stick, "--mode", "8way")
+        self.assertEqual(result["angle_mode"], "8way")
+        with self.assertRaisesRegex(ValueError, "8 directions"):
+            run_cli(pad, "--experimental", "stick-zones", "right", "--mode", "4way_overlap")
+        pad.main_firmware = 0x9068
+        self.assertEqual(run_cli(pad, *trigger)[0]["start"], 5)
+        self.assertNotIn("playback_warnings", run_cli(pad, "profile"))
+        pad.main_firmware = 0x9086
+        self.assertIn("held after release", run_cli(pad, "profile")["playback_warnings"][0])
+
+    def test_press_limits_follow_pro_firmware_and_preserve_the_stored_header(self):
+        pad = pad_for(110)
+        pad.main_firmware = 0x9086
+        stored = profile.timing(pad.ram(5), long_ms=725)
+        pad.configs[0][5] = stored
+        with self.assertRaisesRegex(ValueError, "300 ms"):
+            run_cli(pad, "--experimental", "timing", "--long-ms", "120")
+        with self.assertRaisesRegex(ValueError, "only one Toggle"):
+            run_cli(pad, "--experimental", "bind", "m1", "--action", "toggle", "a", "--action", "toggle", "b")
+        self.assertEqual(pad.ram(5), stored)
+        self.assertFalse(any(cmd in (0xa4, 0xa7) for cmd, _ in pad.history))
+        result = run_cli(pad, "--experimental", "timing", "--double-ms", "150")
+        self.assertEqual(result["long_press_ms"], 725)
+        self.assertEqual(result["effective_long_press_ms"], 300)
+        self.assertEqual(result["double_press_ms"], 150)
+        for sku, firmware in ((149, 0x9086), (150, 0x9068)):
+            pad.device_type, pad.main_firmware = sku, firmware
+            self.assertNotIn("effective_long_press_ms", run_cli(pad, "profile"))
+
     def test_read_export_save_and_followup_on_each_firmware(self):
         for version, stored in ((18, "1.8"), (19, "1.9"), (110, "1.10")):
             with self.subTest(version=version):
