@@ -54,8 +54,9 @@ ColumnLayout {
         }
         FormCard.FormTextDelegate {
             visible: root.editor.editable && root.editor.axes !== "imu_x / imu_y"
-            text: "Custom axis routing: " + root.editor.axes
-            description: "Kept unchanged while editing other settings. Selecting a target restores the standard horizontal and vertical axes."
+            text: root.editor.axes === "imu_z / imu_y" ? "Horizontal motion uses Roll"
+                                                      : "Custom axis routing: " + root.editor.axes
+            description: "Off and the current target keep both axes. Switching to Right stick keeps horizontal Roll. Other target changes restore the standard axes."
         }
     }
 
@@ -70,7 +71,9 @@ ColumnLayout {
         FormComboBox {
             objectName: "nativeGyroKey"
             text: "Primary activation key"
-            description: "A primary key is required when changing activation keys."
+            description: root.editor.key < 0
+                ? "Stored button " + root.editor.storedKeys[0] + " is unavailable on this controller."
+                : "A primary key is required when changing activation keys."
             model: root.editor.keyNames
             Binding on currentIndex {
                 value: root.editor.key
@@ -80,9 +83,11 @@ ColumnLayout {
         }
         FormComboBox {
             objectName: "nativeGyroSecondKey"
-            enabled: root.editor.key > 0
+            enabled: root.editor.key !== 0
             text: "Second activation key"
-            description: "Optional; available in both hold and toggle modes."
+            description: root.editor.secondKey < 0
+                ? "Stored button " + root.editor.storedKeys[1] + " is unavailable on this controller."
+                : "Optional in both hold and toggle modes."
             model: root.editor.keyNames
             Binding on currentIndex {
                 value: root.editor.secondKey

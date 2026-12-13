@@ -137,6 +137,16 @@ or an edit’s `--save` flag sends an explicit save request for the active slot.
 layer (0–3). Remapping replaces all activators for that button and preserves
 the other mappings, macros, zones, curves and metadata.
 
+Adding `--save` to a mapping query such as `bind m1` or `gyro` saves the
+active profile using the same [conversion rules](#xmul-110-mappings) as
+`save`. A missing layer stops the command before any write.
+
+For `light`, choose a mode that uses the options you supply. Solid takes
+one colour. Breathing and Gradient take up to eight. Switching to Solid
+without `--color` uses the first colour of the current palette. Off has
+no brightness or speed, and Solid has no speed. Incompatible options
+fail before applying or saving.
+
 Profile edits require `--experimental`. The tool checks the model, UUID,
 format and active slot, stages the data in chunks and reads it back after
 commit. Rollback requires an exact match with the state the tool wrote.
@@ -165,11 +175,13 @@ one of each timed type. Repeated Toggle can leave the first output held.
 Use multiple `simple` actions for a held chord.
 
 On this firmware use `simple` to hold Turbo or Shift. The editor refuses
-Turbo with `pulse_press`, `pulse_release` or `timing_single` and either Shift
-target with `pulse_release` or `timing_single`. These combinations can keep
-sending input after release. Use `--action simple layer-toggle:1` to
-alternate between Base and Shift 1 on every press. Shift layers have their
-own overrides and zones. An unassigned button uses its native default.
+Turbo with `pulse_press`, `pulse_release` or `timing_single` because it can
+keep firing. Use `--action simple layer-toggle:1` to alternate between Base
+and Shift 1 on every press. To alternate on release, use `layer-hold:1`
+with `pulse_release` or `timing_single`. With `layer-toggle:1`, single taps
+can re-enter Shift on every release and the editor refuses `pulse_release`.
+Shift layers have their own overrides and zones. An unassigned button
+uses its native default.
 Use consumer IDs 0–12 or 100–112. Keyboard usage 0
 needs a modifier. Bind Shift from Base to another layer. Keep simultaneous
 outputs within three keyboard usages and one consumer key, including
@@ -218,10 +230,15 @@ Playback modes are `press_once`, `press_loop_immediate`, `press_loop_wait` and
 On Pro 9.0.8.6, a 19 ms pulse can interrupt `press_hold` or
 `press_loop_immediate` before a delayed step plays. For stick movement,
 send a press with nonzero coordinates. A release always centers the stick.
-The repeat interval accepts 0–10,000 ms. Normal sequences require paired
-presses/releases (stick movements end at center); hold mode accepts press
-steps and excludes stick movement. Changing modes does not silently rewrite
-the steps. `--empty` creates an empty definition or clears its steps.
+The repeat interval accepts 0–10,000 ms. Normal sequences pair presses
+with releases and return sticks to center. Hold excludes stick movement
+and keeps each output active until its release step or the end of activation.
+On Pro 9.0.8.6, warnings about missing final releases or repeated Hold presses
+in full 32-event recordings allow saving. Changing modes does not rewrite
+the steps. With the mode and steps unchanged, `--copy-from` retains the
+stored events, including a leading release from a Space Station recording.
+Editing the timeline still checks the pairing of presses and releases.
+`--empty` creates an empty definition or clears its steps.
 `--clear` removes the definition and matching button/trigger/stick-zone
 references in that layer, preserving unrelated actions. Names require XMUL
 v1.9 or later. All profile and macro labels share a 255-byte metadata value.
@@ -314,8 +331,9 @@ See the
 
 ## Gyro
 
-Supplying a gyro target, even `off` or the current target, resets axis
-routing to `imu_x` and `imu_y`. Omit the target to preserve custom routing.
+Omitting the target, selecting `off` or reselecting the current target
+preserves both axes. Switching to another enabled target sets `imu_x` and
+`imu_y`, except that the right stick retains horizontal Roll (`imu_z`).
 `--key` and `--key2` edit the first two activation buttons. `--enable`
 changes the activation mode for all populated slots, including slots 3 and 4.
 
@@ -346,18 +364,26 @@ keys, targets, inversion, mouse radius and response curves. See the
 
 The controller advertises the mapping protocol. Versions 18, 19 and 110
 correspond to XMUL 1.8, 1.9 and 1.10. Reading or exporting an older profile
-preserves its bytes. Writing the mapping or saving the whole slot on protocol
-110 converts it to XMUL 1.10. This includes a whole-slot save from Lighting. Conversion fails if a trigger has both action
+preserves its bytes. Editing a mapping on protocol 110 converts it to XMUL
+1.10. A whole-slot save, including one from Lighting, normally does the same.
+
+On **Apex 6 Pro 9.0.8.6**, a save that leaves the mapping unchanged keeps
+the existing XMUL 1.9 bytes. Restoring a backup to its original controller
+and slot with matching firmware and formats also retains that layout.
+Clearing an extra button with Turbo can leave a self-binding that loads in
+1.9 but fails in 1.10. Clear or remap that button before editing the mapping.
+
+Conversion fails if a trigger has both action
 zones in any layer and a non-identity response curve. The same thresholds
 could otherwise produce different actions after conversion. For compatible
 older profiles the curve and zone editors convert the layout before adding
 new settings. Existing conflicts still require a repair.
 
-OpenFlydigi also validates every active zone against the new format, even
-when saving an unrelated edit. A zone must start below its stop value.
+During conversion OpenFlydigi validates every active zone against the new
+format. A zone must start below its stop value.
 Move Shift hold and toggle actions to buttons before migration.
 
-On Apex 6 and Apex 6 Pro, protocol 110 writes check every binding, macro
+On Apex 6 and Apex 6 Pro, XMUL 1.10 writes check every binding, macro
 and zone. Use standard gamepad outputs A through D-pad Right (IDs 0–13).
 The extra buttons remain available as inputs. Use `--clear` to remove an
 empty override. Apex accepts `none` for a disabled gamepad output. Turbo

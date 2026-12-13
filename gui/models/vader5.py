@@ -43,6 +43,7 @@ class VaderRequest:
     macro_id: int = -1
     stop: Event = field(default_factory=Event)
     cancelled: Event = field(default_factory=Event)
+    dispatched: Event = field(default_factory=Event)
     done: Event = field(default_factory=Event)
 
     @property
@@ -57,6 +58,7 @@ class Vader5Model(QObject):
     requested = Signal(object)
     openRequested = Signal()
     targetChanged = Signal()
+    profileReplacing = Signal()
 
     def __init__(self, devices):
         super().__init__(devices)
@@ -71,8 +73,7 @@ class Vader5Model(QObject):
         self._message = self._restore_info = ""
         self._mapping_issue = ""
         self._profile_only = False
-        self._reload_required = False
-        self._verify_required = False
+        self._recovery = ""
         self._library = VaderLibraryModel(self)
         self._library.deviceRequested.connect(self._library_request)
         self.generation = 0
@@ -82,9 +83,9 @@ class Vader5Model(QObject):
         self._macros = Apex6MacrosModel(self, check_mapping=self._checked_mapping)
         self._sticks = Apex6AnalogModel(self, "stick")
         self._triggers = Apex6AnalogModel(self, "trigger")
-        self._gyro = Apex6GyroModel(self, labels=SOURCES)
-        self._tilt = Apex6MotionMappingModel(self, "tilt_stick", labels=SOURCES)
-        self._mouse = Apex6MotionMappingModel(self, "stick_mouse", labels=SOURCES)
+        self._gyro = Apex6GyroModel(self, sources=SOURCES)
+        self._tilt = Apex6MotionMappingModel(self, "tilt_stick", sources=SOURCES)
+        self._mouse = Apex6MotionMappingModel(self, "stick_mouse", sources=SOURCES)
         devices.relayTargetChanged.connect(self._selection)
 
     def _selection(self):
@@ -119,10 +120,10 @@ class Vader5Model(QObject):
     def cancelPending(self):
         self._cancel_check()
         if self._pending:
-            # A disconnection can hide a reply after transmission. Never
-            # revive the old slot as current on a same-UUID reconnect.
+            # A disconnect can race the first mutation. Keep the editor
+            # locked until the worker has finished with the old handle.
             if self._pending.mutates:
-                self._reload_required = True
+                self._recovery = "reload"
             self._pending.cancelled.set()
             self._pending.stop.set()
             self._pending = None
@@ -164,18 +165,20 @@ class Vader5Model(QObject):
 
     @Property(bool, notify=changed)
     def reloadRequired(self):
-        return self._reload_required or self._verify_required
+        return bool(self._recovery)
 
     @Property(bool, notify=changed)
     def verifyRequired(self):
-        return self._verify_required
+        return self._recovery in ("verify", "conflict")
 
     @Property(bool, notify=changed)
     def canReload(self):
-        return self.available and not self.busy and self._restore is None
+        return self.available and not self.busy and not self.writing and self._restore is None
 
     @Property(str, notify=changed)
     def message(self):
+        if not self._message and self._macros.recorded_draft:
+            return self._macros.validation or "Review the recorded draft and choose Update macro."
         return self._message
 
     @Property(str, notify=changed)
@@ -276,9 +279,9 @@ class Vader5Model(QObject):
         """Check retained drafts against the new handle without discarding them."""
         if not self.canReload:
             return
-        if not (self.dirty and self._reload_required):
+        if not (self.dirty and self._recovery == "reload"):
             # Inactive lighting palettes and editor selections have no wire bytes.
-            self._submit("read", preserve_edits=self.loaded and not self._reload_required)
+            self._submit("read", preserve_edits=self.loaded and self._recovery != "reload")
 
     def _cancel_check(self):
         if self._checking:
@@ -287,10 +290,13 @@ class Vader5Model(QObject):
 
     def revalidate(self, *, slot_only=False):
         """Check the same receiver without interrupting editing or dialogs."""
-        if not self.available or self.busy or self._reload_required:
+        if not self.available or self.busy or self._recovery == "reload":
             return
-        if self._verify_required:
-            self.refreshOnConnect()
+        if self.verifyRequired:
+            # A known conflict waits for a rescan or a deliberate recheck.
+            # Do not keep reading every block on the periodic A1 poll.
+            if not slot_only or self._recovery != "conflict":
+                self.refreshOnConnect()
             return
         if not self.loaded:
             if not slot_only:
@@ -301,7 +307,7 @@ class Vader5Model(QObject):
                 return
             self._cancel_check()
         self._checking = VaderRequest("poll" if slot_only else "verify", *self._target,
-                                      slot=self._baseline.cfg_id)
+                                      baseline=self._baseline.copy())
         self.requested.emit(self._checking)
 
     @Slot(int, QUrl, bool)
@@ -351,7 +357,12 @@ class Vader5Model(QObject):
         if request is self._writing:
             self._writing = None
             if request is not self._pending:
+                # The worker may have lost the pad while staging A4. Only
+                # now is it safe to tell whether it attempted a mutation.
+                if self.loaded and not request.dispatched.is_set():
+                    self._recovery = "verify"
                 self.changed.emit()
+                self.refreshOnConnect()
                 return
         if request is self._checking:
             self._checking = None
@@ -364,31 +375,33 @@ class Vader5Model(QObject):
         if self.loaded and (reload_required or (action == "read" and result is None)):
             # Keep all drafts until a successful, confirmed reload. A failed
             # restore must also leave its preview so Reload remains reachable.
-            # A missed read can be retried against the original baseline.
-            # A conflict or uncertain write still requires explicit reload.
-            if not self._reload_required and not request.mutates:
-                self._verify_required = True
+            # Preflight and A4 staging leave active RAM alone. Recheck the
+            # full baseline before unlocking the draft. A failed reload
+            # must not downgrade uncertainty after a possible mutation.
+            if self._recovery != "reload" and not request.dispatched.is_set():
+                self._recovery = "conflict" if request.mutates else "verify"
                 self.generation += 1
             else:
-                self._reload_required = True
+                self._recovery = "reload"
             self._restore = None
             self._restore_info = ""
         if action == "library-backup":
             self._library.refresh()
-        if result is not None and action in ("poll", "verify", "backup", "library-backup"):
+        if result is not None and (request.preserve_edits or action in ("poll", "verify", "backup", "library-backup")):
             # A backup reads the same verified snapshot as Reload. Compare
             # against the baseline, including edits made while a check ran.
+            if request.preserve_edits:
+                self._recovery = ""
             if self.loaded and not result.matches_snapshot(self._baseline):
                 if not self.dirty:
                     self._replace(result)
                     return
-                self._reload_required = True
+                self._recovery = "conflict"
+                self.generation += 1
                 self._message = (message + " The controller settings or active profile changed. "
                                  "Your edits have been kept.").strip()
         elif action == "record" and result is not None:
-            if self._macros.recorded(request.layer, request.macro_id, result):
-                self._message = self._macros.validation or "Review the recorded draft and choose Update macro."
-            else:
+            if not self._macros.recorded(request.layer, request.macro_id, result):
                 self._message = f"Recording rejected. {self._macros.error}"
         elif result is not None and action in ("preview", "library-preview"):
             self._profile_only = action == "library-preview"
@@ -409,6 +422,7 @@ class Vader5Model(QObject):
                 lighting = self.nativeConfig.lighting
                 self.nativeConfig = result.copy()
                 self.nativeConfig.lighting = lighting
+                self._discard_motion_drafts()
             elif action == "lighting":
                 self.nativeConfig.lighting = result.lighting
                 self._reset_lights()
@@ -416,29 +430,26 @@ class Vader5Model(QObject):
                 self.nativeConfig.global_data[:] = result.global_data
             self._refresh()
             return
-        elif result is not None and action == "read" and request.preserve_edits:
-            self._verify_required = False
-            if not result.matches_snapshot(request.baseline):
-                if not self.dirty:
-                    self._replace(result)
-                    return
-                self._reload_required = True
-                self._message = "The controller settings or active profile changed. Your edits have been kept."
         elif result is not None and action in ("restore", "read", "switch"):
             self._replace(result)
             return
         self.changed.emit()
 
     def _replace(self, config):
+        self.profileReplacing.emit()
+        self._discard_motion_drafts()
         self._mapping_issue = ""
-        self._reload_required = False
-        self._verify_required = False
+        self._recovery = ""
         self._baseline = config
         self._restore = None
         self._restore_info = ""
         self.nativeConfig = config.copy() if config else None
         self._reset_lights()
         self._refresh(reset=True)
+
+    def _discard_motion_drafts(self):
+        self._tilt.discardDraft()
+        self._mouse.discardDraft()
 
     def _refresh(self, *, reset=False):
         self.generation += 1
@@ -469,12 +480,12 @@ class Vader5Model(QObject):
     def mappingIssue(self):
         return self._mapping_issue
 
-    def _checked_mapping(self, mapping, *, staging=False):
+    def _checked_mapping(self, mapping):
         candidate = self.nativeConfig.copy()
         candidate.mapping = mapping
         # A profile with several incompatible sections must be repairable one
         # side/layer at a time. Never send or export an edited old layout.
-        conflicts = gpa6_profile.zone_migration_conflicts(self.nativeConfig.mapping) if staging else set()
+        conflicts = gpa6_profile.zone_migration_conflicts(self.nativeConfig.mapping)
         if conflicts:
             remaining = gpa6_profile.zone_migration_conflicts(mapping)
             if remaining and remaining < conflicts:
@@ -489,8 +500,8 @@ class Vader5Model(QObject):
         except backup.MappingRefused as exc:
             # A factory layout can have several overrides that won't load
             # together on 1.10. Permit progress one edit at a time, locally.
-            # Macro commits and all device writes still require a valid map.
-            if not staging or (not conflicts and not exc.is_partial_repair(self.mappingFeatureConfig())):
+            # This includes Update macro. Device writes still need a valid map.
+            if not conflicts and not exc.is_partial_repair(self.mappingFeatureConfig()):
                 raise
             if exc.shortcut_buttons:
                 return candidate, ("Before applying, open Buttons and reset or remap "
@@ -503,7 +514,7 @@ class Vader5Model(QObject):
         if not self.editable or mapping.blob == self.nativeConfig.mapping.blob:
             return
         try:
-            self.nativeConfig, self._mapping_issue = self._checked_mapping(mapping, staging=True)
+            self.nativeConfig, self._mapping_issue = self._checked_mapping(mapping)
         except ValueError as exc:
             self._message = str(exc)
             self._refresh()
@@ -572,8 +583,11 @@ class Vader5Model(QObject):
         if not self.editable:
             return
         try:
-            candidate = vader5_edit.edited(self.nativeConfig, {"vibration": {target: {key: value}}})
-            vader5_edit.keep_original_layout(candidate, self._baseline)
+            if key == "level":
+                candidate = vader5_edit.adjust_strength(self.nativeConfig, self._baseline, target, value)
+            else:
+                candidate = vader5_edit.edited(self.nativeConfig, {"vibration": {target: {key: value}}})
+                vader5_edit.keep_original_layout(candidate, self._baseline)
             if target in ("left", "right") and key == "enabled" and value:
                 # Undoing Off before Apply must retain the original binding.
                 prior = self._baseline.motors.trigger(target)

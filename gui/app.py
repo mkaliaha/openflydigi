@@ -108,6 +108,7 @@ class App(QObject):
         self._vibration_stop = None
         self._macro_stop = None
         self._macro_recipient = None
+        self._macro_ready = False
         # Game rules and the daemon controller share one preferences file.
         # Saving either must retain the latest changes to the other.
         self._games = GameListModel(self)
@@ -265,7 +266,7 @@ class App(QObject):
         worker.status.connect(self._status)
         worker.active_changed.connect(self._active_changed)
         worker.profile_loaded.connect(self._profile.profileLoaded)
-        worker.apex6_current_profile_loaded.connect(self._profile.currentProfileLoaded)
+        worker.apex6_current_profile_loaded.connect(self._current_profile_loaded)
         worker.profile_load_failed.connect(self._profile.loadFailed)
         worker.profiles_reset.connect(self._profile.forget)
         worker.profile_write_finished.connect(self._profile_write_finished)
@@ -273,6 +274,7 @@ class App(QObject):
         worker.apex6_profile_write_failed.connect(self._profile.apex6WriteFailed)
         worker.apex6_reload_required.connect(self._apex6_reload_required)
         worker.profile_write_refused.connect(self._setup_failed)
+        worker.macro_recording_ready.connect(self._macro_recording_ready)
         worker.macro_recorded.connect(self._macro_recorded)
         worker.transport_changed.connect(self._device.transportReceived)
         worker.third_party_written.connect(self._device.thirdPartyFinished)
@@ -734,6 +736,16 @@ class App(QObject):
     def macroRecording(self):
         return self._macro_stop is not None
 
+    @Property(bool, notify=macroRecordingChanged)
+    def macroRecordingReady(self):
+        return self._macro_ready
+
+    @Slot(object)
+    def _macro_recording_ready(self, request):
+        if request is self._macro_stop and not request.is_set():
+            self._macro_ready = True
+            self.macroRecordingChanged.emit()
+
     @Slot(float)
     def _record_legacy_macro(self, seconds):
         self._start_macro_recording(seconds, self._profile.macros.recorded)
@@ -756,11 +768,14 @@ class App(QObject):
     @Slot()
     def stopMacroRecording(self):
         if self._macro_stop is not None:
-            self._macro_stop.set()
+            if self._macro_ready:
+                self._macro_stop.set()
+            else:
+                self._cancel_macro_recording()
 
     def _cancel_macro_recording(self):
         if self._macro_stop is not None:
-            self.stopMacroRecording()
+            self._macro_stop.set()
             self._macro_recorded(self._macro_stop, None, "")
 
     @Slot(object, object, str)
@@ -770,6 +785,7 @@ class App(QObject):
             return
         recipient = self._macro_recipient
         self._macro_stop = self._macro_recipient = None
+        self._macro_ready = False
         recipient(steps)
         if error:
             self._device.error = error
@@ -924,6 +940,15 @@ class App(QObject):
             return  # a newer selection or an edit preserved across reconnect
         self._lighting.configLoaded(blob, uid, slot)
 
+    def _current_profile_loaded(self, request, config):
+        # Accept the slot, mapping and lighting as one snapshot. A cancelled
+        # read must not leave a second, independently delivered lighting reply.
+        if self._profile.currentProfileLoaded(request, config):
+            slot = config.cfg_id
+            self._active_changed(slot)
+            self._apex6_lighting_loaded(config.lighting, config.source["uid"], slot)
+            self._status(f"Profile {slot + 1} read")
+
     def _apex6_lighting_loaded(self, blob, uid, slot):
         if self._backend_key != ("k6", uid) or (self._profile.cfgId >= 0 and slot != self._profile.cfgId):
             return  # a read queued before a newer profile selection
@@ -960,9 +985,9 @@ class App(QObject):
             self._device.status = (f"Profile {cfg_id + 1} save acknowledged" if saved else
                                    f"Profile {cfg_id + 1} applied and verified")
 
-    def _apex6_lighting_written(self, blob, saved, uid, slot):
+    def _apex6_lighting_written(self, blob, saved, uid, slot, profile):
         if self._lighting.confirmWritten(blob, saved, uid, slot):
-            self._profile.apex6LightingWritten(blob, saved, uid, slot)
+            self._profile.apex6LightingWritten(blob, saved, uid, slot, profile)
 
     def _lighting_written(self, packets, saved, blob, uid, slot):
         if not self._lighting.confirmWritten(blob, saved, uid, slot):

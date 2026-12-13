@@ -6,25 +6,32 @@
 from PySide6.QtCore import QObject, Property, Signal, Slot
 from PySide6.QtQml import QmlElement
 
-from flydigi import gpa6, gpa6_gyro, mapping
+from flydigi import gpa6, mapping
+from .apex6_buttons import SOURCES
 from .apex6_target import BUTTON_LABELS
 from .profile_common import curve_nodes, move_coordinate, resize_midpoints
 
 QML_IMPORT_NAME = "Apex5"
 QML_IMPORT_MAJOR_VERSION = 1
-KEYS = [None, *gpa6_gyro.KEYS]
+KEYS = [None, *SOURCES, "lt", "rt"]
 KEY_LABELS = {**BUTTON_LABELS, "lt": "Left trigger", "rt": "Right trigger", None: "Not set"}
 ENABLE_TYPES = (mapping.MOTION_PRESS, mapping.MOTION_CLICK)
+
+
+def activation_keys(sources):
+    """Motion can use the selected pad's physical buttons plus both triggers."""
+    return KEYS if sources is None else [None, *sources, "lt", "rt"]
 
 
 @QmlElement
 class Apex6GyroModel(QObject):
     changed = Signal()
 
-    def __init__(self, profile, *, labels=None):
+    def __init__(self, profile, *, sources=None):
         super().__init__(profile)
         self._profile = profile
-        self._labels = {**KEY_LABELS, **(labels or {})}
+        self._keys = activation_keys(sources)
+        self._labels = {**KEY_LABELS, **(sources or {})}
         self._error = ""
         self._cache_key = None
         self._cache = {}
@@ -96,7 +103,7 @@ class Apex6GyroModel(QObject):
 
     @target.setter
     def target(self, value):
-        if value in range(4):
+        if value in range(4) and value != self.target:
             self._edit(lambda c: c.set_motion(target=value))
 
     @Property("QStringList", constant=True)
@@ -115,15 +122,20 @@ class Apex6GyroModel(QObject):
 
     @Property("QStringList", constant=True)
     def keyNames(self):
-        return [self._labels[key] for key in KEYS]
+        return [self._labels[key] for key in self._keys]
 
     def _key(self, which):
-        return KEYS.index(self._read()["motion"].get("keys", (None, None))[which])
+        key = self._read()["motion"].get("keys", (None, None))[which]
+        return self._keys.index(key) if key in self._keys else -1
+
+    @Property("QStringList", notify=changed)
+    def storedKeys(self):
+        return [self._labels[key] for key in self._read()["motion"].get("keys", (None, None))]
 
     def _set_key(self, which, value):
-        if self.editable and value in range(len(KEYS)):
+        if self.editable and value in range(len(self._keys)):
             keys = list(self._read()["motion"]["keys"])
-            keys[which] = KEYS[value]
+            keys[which] = self._keys[value]
             self._edit(lambda c: c.set_motion(keys=keys))
 
     @Property(int, notify=changed)

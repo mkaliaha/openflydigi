@@ -5,8 +5,10 @@
 """Vader 7.2.2.8 storage transitions observed with the firmware dispatcher."""
 from collections import deque
 from pathlib import Path
+import struct
 import sys
 import unittest
+import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -22,6 +24,20 @@ class StorageTests(unittest.TestCase):
 
     def read(self):
         return {ram: self.protocol.read_ram(ram) for ram in (1, 4, 5, 6)}
+
+    def test_default_profile_and_optional_sparse_profile(self):
+        self.assertEqual(self.protocol.info()["firmware"], (0x7228, 0, 0, 0, 0, 0, 0))
+        self.assertEqual(gpa6_config.global_config(self.initial[1], 22)["display_name"], "")
+        profile = gpa6_profile.MappingConfig(self.initial[5])
+        self.assertEqual(profile.motion()["keys"], ("lb", None))
+        for side, strength in (("left", 153), ("right", 194)):
+            self.assertEqual(profile.response_curve("stick", side)["start"], (13, 0))
+            self.assertEqual(profile.vibration_curve("grip", side)["curve"]["end"], (255, strength))
+
+        sparse = gpa6_profile.MappingConfig(FakeVader5(sparse=True).ram(5))
+        self.assertFalse(sparse.motion()["present"])
+        self.assertFalse(sparse.vibration_curve("grip", "left")["present"])
+        self.assertEqual(sparse.response_curve("stick", "left")["start"], (0, 0))
 
     def edit(self):
         p = self.protocol
@@ -97,6 +113,40 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.protocol.slot(), 1)
         self.pad.power_cycle()
         self.assertEqual(self.protocol.slot(), 1)
+
+    def test_staged_a4_follows_the_active_slot_for_each_chunk_and_commit(self):
+        p = self.protocol
+        data = gpa6_config.encode_lighting({"base": {"mode": 0}})
+        fingerprint = struct.pack("<HI", len(data), zlib.crc32(data))
+
+        def exchange(payload):
+            return p.ask(0xa4, 10, payload, v21=True)
+
+        self.assertEqual(exchange(b"\0\x04" + fingerprint), bytes((0, 0, 4, 0)) + fingerprint)
+        p.ask(0xa2, 11, b"\x01")
+        self.pad.run_tasks()
+        for offset in range(0, len(data), 16):
+            chunk = data[offset:offset + 16]
+            ack = exchange(struct.pack("<BHB", 1, offset, len(chunk)) + chunk)
+            self.assertEqual(ack, struct.pack("<4BHI", 1, 0, 4, 1, offset + len(chunk), 0))
+        p.ask(0xa2, 11, b"\x02")
+        self.pad.run_tasks()
+        self.assertEqual(exchange(b"\x02" + fingerprint), bytes((2, 0, 4, 2)) + fingerprint)
+        self.assertEqual(p.read_ram(4), data)
+        for slot in (0, 1):
+            self.assertEqual(self.pad.configs[slot][4], self.initial[4])
+
+    def test_stale_a7_acknowledges_then_saves_the_active_slot(self):
+        p = self.protocol
+        p.ask(0xa2, 11, b"\x01")
+        self.pad.run_tasks()
+        p.configure_trigger(0, 0)
+        changed = p.read_ram(6)
+        self.assertEqual(p.ask(0xa7, 1, b"\x01\x00"), b"\0")
+        self.pad.run_tasks()
+        self.pad.power_cycle()
+        self.assertEqual(p.slot(), 1)
+        self.assertEqual(p.read_ram(6), changed)
 
     def test_changed_then_reverted_mapping_still_creates_a_stored_record(self):
         p = self.protocol

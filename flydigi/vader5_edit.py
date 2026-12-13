@@ -83,7 +83,7 @@ def _lighting(before, base):
     return before if {"mode": mode, "config": config} == original["base"] else candidate
 
 
-def _mapping(profile, changes, zones):
+def _mapping(profile, changes, zones, curves):
     if "add_layer" in changes:
         if changes["add_layer"] == 0:
             raise ValueError("choose a Shift layer in 1..3")
@@ -114,9 +114,7 @@ def _mapping(profile, changes, zones):
                                                  previous=previous, layer=layer)
         if warning:
             raise ValueError(f"Layer {layer} {source.upper()}. {warning}")
-    for item in _records(changes, "curves", ("control", "side"), _CURVE):
-        if not item.keys() & _CURVE:
-            raise ValueError("response curve requires start, end or points")
+    for item in curves:
         profile.set_response_curve(**item)
     for item in zones:
         args = dict(item)
@@ -150,27 +148,33 @@ def _mapping(profile, changes, zones):
         profile.set_motion_mapping("stick_mouse", changes["stick_mouse"])
 
 
+def adjust_strength(config, baseline, target, level):
+    """Scale from the confirmed curves, independent of the path taken by the slider."""
+    original = baseline.vibration(target)
+    result = config.copy()
+    if target == "grips":
+        for side in original["sides"]:
+            result.mapping.reset_vibration_curve("grip", side, baseline.mapping)
+        # Moving the paired slider enables both grips, even on a return to
+        # the starting level. Keep their distinct curves at that level.
+        if level == original["level"]:
+            result.set_vibration(target, enabled=True)
+        else:
+            result.set_vibration(target, level=level)
+    else:
+        result.mapping.reset_vibration_curve("trigger", target, baseline.mapping)
+        curve = original["curve"]
+        # An all-zero curve displays as 1. Explicitly choosing 1 repairs it.
+        if level != original["level"] or not any(y for _, y in (curve["start"], *curve["points"], curve["end"])):
+            result.set_vibration(target, level=level)
+    keep_original_layout(result, baseline)
+    vader5_backup.check_compatible(config, result)
+    return result
+
+
 def keep_original_layout(result, baseline):
     """Undo a migration when the entire mapping has returned to its original contents."""
-    original = baseline.mapping.blob
-    if result.mapping.blob == original:
-        return
-    expected = baseline.mapping.copy()
-    try:
-        if gpa6_config.mapping_header(original)["version"] != "1.10":
-            expected.blob[:] = gpa6_profile.upgrade_to_110(original)
-    except ValueError:
-        # A repaired draft can be writable even though its baseline cannot migrate.
-        return
-    # A missing grip record means enabled at full strength. Off then On
-    # materializes that default. Compare against the same representation
-    # without erasing any existing curve, metadata or unrelated change.
-    if len(result.mapping.blob) > len(expected.blob):
-        for side in ("left", "right"):
-            if result.mapping.vibration_curve("grip", side)["present"]:
-                expected._set_vibration_curve("grip", side, explicit=True)
-    if result.mapping.blob == expected.blob:
-        result.mapping.blob[:] = original
+    result.mapping.restore_draft_layout(baseline.mapping, vader=True)
 
 
 def edited(config, changes):
@@ -188,17 +192,26 @@ def edited(config, changes):
         try:
             zones = list(_records(changes, "zones", ("layer", "control", "side"),
                                   {"zones", "angle_mode", "suspend_native_output"}))
-            # Only explicit clears may remove incompatible old zone sections.
-            # Keep all other edits (including new zone options) on 1.10.
-            conflicts = {(control, side, layer) for control, side, layer, _
-                         in gpa6_profile.zone_migration_conflicts(result.mapping)}
+            # Repair only conflicting sections before migration. The upgrade
+            # still requires an identity curve on each side with retained zones.
+            conflicts = gpa6_profile.zone_migration_conflicts(result.mapping)
+            sections = {(control, side, layer) for control, side, layer, _ in conflicts}
             for item in zones:
                 control, side, layer = item["control"], item["side"], item.get("layer", 0)
-                if item.get("zones") == [] and (control, side, layer) in conflicts:
+                if item.get("zones") == [] and (control, side, layer) in sections:
                     clear = result.mapping.set_trigger_zones if control == "trigger" else result.mapping.set_stick_zones
                     clear(side, [], layer=layer)
+            resets = {side for _, side, _, reason in conflicts if reason == "curve"}
+            curves = []
+            for item in _records(changes, "curves", ("control", "side"), _CURVE):
+                if not item.keys() & _CURVE:
+                    raise ValueError("response curve requires start, end or points")
+                if item["control"] == "trigger" and item["side"] in resets:
+                    result.mapping.set_response_curve(**item)
+                else:
+                    curves.append(item)
             result.upgrade_mapping()
-            _mapping(result.mapping, changes, zones)
+            _mapping(result.mapping, changes, zones, curves)
             if zones or "curves" in changes:
                 warnings = gpa6_profile.zone_playback_warnings(result.mapping, previous=config.mapping, vader=True)
                 if warnings:

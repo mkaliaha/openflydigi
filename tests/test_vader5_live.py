@@ -103,6 +103,25 @@ class LiveTests(unittest.TestCase):
             steps = vader5_live.record(self.pad, seconds=.05, **self.target)
         self.assertEqual(steps, [dict(key="x", event=1, delay=0), dict(key="x", event=0, delay=19)])
 
+    def test_record_limit_can_fall_inside_a_chord_in_one_input_batch(self):
+        read_fd, write_fd = os.pipe()
+        self.addCleanup(os.close, read_fd)
+        self.addCleanup(os.close, write_fd)
+        # 15 taps and three simultaneous presses fit one 64-event evdev read.
+        for i in range(31):
+            sec, usec = divmod(i * 125000, 1000000)
+            keys = (evdev.BTN_X,) if i < 30 else (evdev.BTN_SOUTH, evdev.BTN_EAST, evdev.BTN_X)
+            for key in keys:
+                os.write(write_fd, struct.pack(evdev._EVENT_FMT, sec, usec, evdev.EV_KEY, key, 1 - i % 2))
+            os.write(write_fd, struct.pack(evdev._EVENT_FMT, sec, usec, evdev.EV_SYN, evdev.SYN_REPORT, 0))
+        with patch.object(evdev, "usb_device_of_hidraw", return_value="/usb/b"), \
+             patch.object(evdev, "find_device", return_value=(f"/proc/self/fd/{read_fd}", "gamepad")), \
+             patch.object(evdev, "input_belongs_to", return_value=True):
+            steps = vader5_live.record(self.pad, seconds=.1, **self.target)
+        self.assertEqual(len(steps), 32)
+        self.assertEqual(steps[-2:], [dict(key="a", event=1, delay=125), dict(key="b", event=1, delay=0)])
+        self.assertEqual(self.snapshot(), self.original)
+
     def test_record_drops_capture_after_slot_or_controller_change(self):
         for field, value in (("slot", 0), ("uid", "02" * 13 + "000000")):
             def capture(ctrl, seconds, should_stop):

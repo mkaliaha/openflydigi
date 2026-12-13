@@ -9,6 +9,7 @@ Only the known A0 fields and two area-0 trigger bindings are writable outside
 LGHT and XMUL. Keep the remaining bytes for comparison and fail on differences.
 """
 from collections import Counter
+import binascii
 import copy
 from datetime import datetime
 import hashlib
@@ -24,9 +25,6 @@ from . import (gpa6, gpa6_backup, gpa6_config, gpa6_haptics, gpa6_macros,
 SCHEMA = "openflydigi.vader5.backup.v1"
 SOURCE_FIELDS = {"device_type", "features_raw", "firmware", "format_versions",
                  "uid", "mock", "slot", "captured_at"}
-# SHA-256 of wrapped RAM 5 after a clean boot of 7.2.2.8 in tools/replay-vader5.
-# A1 cannot distinguish a missing store record from a zero CRC16.
-_FACTORY_MAPPING_SHA256 = "e64020d28fb46cd1e96f2524f67e986295c2c0df095cd26cd48658c682398cd7"
 
 
 class Config:
@@ -49,6 +47,12 @@ class Config:
         """Check the controller, firmware, active slot and all captured RAM blocks."""
         return self.blocks() == other.blocks() and all(
             self.source[key] == other.source[key] for key in SOURCE_FIELDS - {"captured_at"})
+
+    def matches_active_state(self, state):
+        """A1 covers the active mapping and globals, but omits lighting and motors."""
+        return (state[0] == self.cfg_id
+                and state[1 + self.cfg_id] == int.from_bytes(self.mapping.blob[2:4], "little")
+                and state[5] == binascii.crc_hqx(b"XMUL" + self.global_data[2:], 0xffff))
 
     def copy(self):
         return copy.deepcopy(self)
@@ -358,15 +362,7 @@ class _SlotTransport(vader5._ReadOnly):
         return self._send(report, wait=wait, until=until)
 
 
-def _factory_mapping(ctrl, config):
-    """Only these exact bytes can be recovered in the absence of a stored record."""
-    blob = config.mapping.blob
-    if config.source["mock"] and blob == getattr(ctrl, "mock_factory_mapping", None):
-        return True
-    return hashlib.sha256(blob).hexdigest() == _FACTORY_MAPPING_SHA256
-
-
-def switch_slot(ctrl, slot, *, expected_uid, expected_config, recovery_path, cancelled=None):
+def switch_slot(ctrl, slot, *, expected_uid, expected_config, recovery_path, cancelled=None, dispatched=None):
     """Back up the outgoing slot before explicitly selecting another.
 
     A2 may flush pending edits even without A7. Never switch back or repeat
@@ -381,7 +377,7 @@ def switch_slot(ctrl, slot, *, expected_uid, expected_config, recovery_path, can
     def reviewed():
         current = read_config(ctrl, expected_uid=expected_uid)
         if not current.matches_snapshot(expected_config):
-            raise gpa6.ReloadRequired("Vader configuration or slot changed before switch. Reload the active slot.")
+            raise gpa6.ReloadRequired("Vader configuration or slot changed before switch. No switch was sent.")
         return current
 
     with ctrl.claim(timeout=0):
@@ -396,20 +392,18 @@ def switch_slot(ctrl, slot, *, expected_uid, expected_config, recovery_path, can
         if cancelled is not None and cancelled.is_set():
             raise gpa6.ProtocolError("profile selection cancelled")
         try:
+            if dispatched is not None:
+                dispatched.set()
             ack = protocol.select_slot(slot, previous=before.cfg_id)
             # The ACK can expose a remap between the last check and A2.
-            # Check A1 again after the queued switch. An untouched factory
-            # slot can have no stored record and report zero once inactive.
+            # Once inactive, A1 reports zero for both an empty factory slot
+            # and a stored mapping whose checksum really is zero.
             crc = int.from_bytes(before.mapping.blob[2:4], "little")
             if ack[1 + before.cfg_id] != crc:
                 raise gpa6.ProtocolError("Outgoing mapping changed after the recovery backup.")
             snapshot = vader5.snapshot(ctrl, expected_uid=expected_uid)
             stored = snapshot["slot_crc16"][before.cfg_id]
-            if stored == 0:
-                # Even an edited mapping can have CRC16 zero.
-                if not _factory_mapping(ctrl, before):
-                    raise gpa6.ProtocolError("Could not verify the outgoing mapping was stored.")
-            elif stored != crc:
+            if stored and stored != crc:
                 raise gpa6.ProtocolError("Outgoing mapping changed during the switch.")
             result = _from_snapshot(snapshot)
             if result.cfg_id != slot or any(result.source[key] != before.source[key]
@@ -429,10 +423,11 @@ def switch_slot(ctrl, slot, *, expected_uid, expected_config, recovery_path, can
 class _WriteTransport(vader5._ReadOnly):
     """Permit only the configuration commands, under a live identity guard."""
 
-    def __init__(self, ctrl, check, cancelled):
+    def __init__(self, ctrl, check, cancelled, dispatched):
         super().__init__(ctrl)
         self.check = check
         self.cancelled = cancelled
+        self.dispatched = dispatched
         self.expect(None)
 
     def expect(self, blocks, record=None):
@@ -462,17 +457,21 @@ class _WriteTransport(vader5._ReadOnly):
                 raise gpa6.ProtocolError("Vader write cancelled before transmission")
             self.cancelled = None
         # A4 begin, chunks and abort only affect the staging buffer. Journal
-        # the commit before sending, including when its reply is lost.
-        if self.record is not None and (command != 0xa4 or report[5] == 2):
-            self.record()
-            self.record = None
+        # and mark the first possible mutation even if its reply is lost.
+        if command != 0xa4 or report[5] == 2:
+            if self.dispatched is not None:
+                self.dispatched.set()
+                self.dispatched = None
+            if self.record is not None:
+                self.record()
+                self.record = None
         if command == 0xa4 and report[5] == 0:
             self.a4_begin_sent = True
         return self._send(report, wait=wait, until=until)
 
 
 def write_config(ctrl, config, *, expected_uid, expected_slot, expected_config, recovery_path,
-                 save=False, cancelled=None):
+                 save=False, cancelled=None, dispatched=None):
     """Write only the state the user reviewed, after a fresh recovery backup.
 
     Verify every command against all four blocks. Reverse only our own exact
@@ -489,7 +488,7 @@ def write_config(ctrl, config, *, expected_uid, expected_slot, expected_config, 
         snapshot = vader5.snapshot(ctrl, expected_uid=expected_uid)
         before = _from_snapshot(snapshot)
         if not before.matches_snapshot(expected_config):
-            raise gpa6.ReloadRequired("Vader configuration changed before write. Reload the active slot.")
+            raise gpa6.ReloadRequired("Vader configuration or slot changed before write. No changes were sent.")
         steps = _plan(before, wanted)
         if not steps and not save:
             return before
@@ -503,16 +502,17 @@ def write_config(ctrl, config, *, expected_uid, expected_slot, expected_config, 
             if (info["device_type"] != vader5.DEVICE_TYPE or info["features_raw"] != vader5.FEATURES
                     or list(info["firmware"]) != before.source["firmware"] or reader.uid() != expected_uid):
                 raise identity.WrongDevice("Vader identity or firmware changed during write")
-            if reader.versions() != vader5.VERSIONS:
-                raise gpa6.ReloadRequired("Vader configuration formats changed during write")
             state = reader.config_state()
             if state[0] != expected_slot or any(state[i + 1] != crc for i, crc in
                     enumerate(snapshot["slot_crc16"]) if i != expected_slot):
                 raise gpa6.ReloadRequired("Vader active slot or another profile changed during write")
+            # Keep the versions check between this A1 and Save's own slot query.
+            if reader.versions() != vader5.VERSIONS:
+                raise gpa6.ReloadRequired("Vader configuration formats changed during write")
             if blocks is not None:
                 _check_ram(reader, expected_slot, blocks)
 
-        transport = _WriteTransport(ctrl, check, cancelled)
+        transport = _WriteTransport(ctrl, check, cancelled, dispatched)
         writer = gpa6.Protocol(transport)
         gpa6_config.write_profile_steps(writer, expected_slot, before.blocks(), steps,
                                        check_identity=check, read_ram=reader.read_ram, save=False,

@@ -107,6 +107,11 @@ Kirigami.ApplicationWindow {
     ].filter(line => line.length > 0).join(" ")
     property int closeRevision: -1
 
+    function finishNumberEdit() {
+        const field = activeFocusItem?.parent as EditorSpinBox
+        field?.finishBeforeDiscard()
+    }
+
     onClosing: (event) => {
         if (App.screen.busy) {
             event.accepted = false
@@ -114,9 +119,12 @@ Kirigami.ApplicationWindow {
         } else if (App.vader5.writing) {
             event.accepted = false
             root.showPassiveNotification("Wait for the Vader 5 Pro write to finish before quitting.")
-        } else if (App.needsDiscard && closeRevision !== App.draftRevision) {
-            event.accepted = false
-            quitPrompt.request(false)
+        } else {
+            finishNumberEdit()
+            if (App.needsDiscard && closeRevision !== App.draftRevision) {
+                event.accepted = false
+                quitPrompt.request(false)
+            }
         }
     }
 
@@ -393,6 +401,7 @@ Kirigami.ApplicationWindow {
         // be visible from every section.
         header: DeviceStatus {
             objectName: "deviceStatus"
+            onAboutToReload: root.finishNumberEdit()
         }
 
         // One action per entry in `sections`, built from the list rather than

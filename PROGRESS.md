@@ -139,7 +139,7 @@ uses Vader 5 Pro 7.2.2.8 and, for shared playback checks, Apex 6 Pro
 | Finding | Reproduction | Correction |
 |---|---|---|
 | 1 | Typing 42 minutes could immediately write 4 across all profiles. | Commit complete keyboard input and keep step controls immediate. |
-| 2 | An injected storage failure left a changed outgoing profile with a zero checksum after switching. | Accept an absent record only for verified factory content. Report uncertainty and keep the recovery copy. |
+| 2 | An inactive slot reported a zero checksum after a switch. | Superseded by the healthy factory and zero-CRC round trips below. |
 | 3 | A stored stick Release with nonzero coordinates centered correctly but blocked the whole slot. | Validate stored timelines using the measured rule or the older web rule and preserve their original bytes. |
 | 4 | A zone start of 75 became 250 and a Turbo interval of 150 ms became 500 ms. | Validate the completed number before updating the draft. |
 | 5 | Undoing all mapping edits still upgraded XMUL 1.8 on a motor-only Apply. | Restore the original layout when the draft equals the converted baseline, including implicit grip defaults. |
@@ -167,11 +167,153 @@ and capture replies. A separate local run completed 32 reloads in one
 window with no QML warnings. The two firmware images agreed with the
 zone checks in all 384 sweep cases.
 
-The [replay harness](tools/replay-vader5) also checks the outgoing
-mapping after a failed storage write during a slot switch. An explicit
-Save has a different limit. The controller can acknowledge it and
-return the edited RAM even when a simulated reboot loses the edit.
-The app reports Save as queued.
+#### Issue #13 follow-up at `ae97780`
+
+The [desktop tests](tests/test_shell.py) and [model tests](tests/test_apex6_gui.py)
+cover the following repairs with isolated mock controllers.
+
+- A picker or slider held across a slot change could edit the new profile.
+  Replacing the snapshot cancels those gestures. Polling also uses A1's
+  mapping and global checksums to detect same-slot changes. A conflicting
+  draft survives a read-only mismatch and can be verified again.
+- Rejected Turbo intervals, trigger thresholds, macro IDs and delays
+  could submit the previous value. The controls now block the affected
+  actions. Arrow steps use the typed number, including for immediate
+  sleep-time writes.
+- Returning to the original strength could flatten the factory grip curves
+  or leave rounded trigger points. The editor starts from the confirmed
+  curves and preserves unrelated edits.
+- Multiple incompatible legacy macros can be repaired individually before
+  applying. Retiming and copying a stored stick Release preserve its
+  coordinates and reserved bytes. Refused additions retain the selection.
+  Discarding a recording clears the update prompt. Stick-to-mouse errors
+  appear on Sticks.
+
+The [firmware replay](docs/research/vader5.md) checks fixed-point interpolation
+for narrow trigger zones and the timing of overlapping macros on release.
+The outgoing A2 check now permits an inactive zero checksum. Both a clean
+factory profile and a stored, edited mapping with CRC16 zero switched back
+exactly. Vader reuses each full read-back between consecutive writes and
+still checks all four RAM fingerprints at dispatch. A7 acknowledges a
+queued Save. Physical Vader output and flash persistence remain unverified.
+
+#### Issue #13 follow-up at `6034526`
+
+- On Apex 6, clicking Apply or Save after typing a rejected number could
+  write the previous value. Both native editors now check the completed
+  entry. Window and tray quit also resolve local edits before capturing
+  the draft revision, so the first discard prompt remains usable.
+- Switching away from a Vader profile could strand a draft even after
+  returning to identical settings. **Check again** compares the original
+  identity, active slot and all four blocks. An uncertain write still
+  requires a reload.
+- Vader now accepts reachable inverted trigger zones that release above
+  the range. The CLI can reset a conflicting old curve before migration
+  and keep the zones. [Offline replay](docs/research/vader5.md#analog-zone-playback)
+  also covers the upper release boundary. Both measured engines re-enter
+  Shift on repeated Long or Double press with Toggle Shift. The editors
+  explain how to exit or alternate layers.
+- The staged Vader writer reuses the full check's active slot result,
+  avoiding duplicate-request pacing while retaining the final RAM checks.
+  These results use mock controllers and firmware replay.
+
+#### Issue #13 follow-up at `72df3c0`
+
+- A collapsed input window could hide a held trigger output or reject a
+  working zone. The editors use the measured linear response in that case
+  and account for the Pro's initial dead zone. [Repeated pulls](docs/research/vader5.md#analog-zone-playback)
+  can miss a zone that fired once. The desktop suggests repeatable ranges
+  and both editors warn about those misses while allowing partial pulls.
+- An immediate Shift on Base can interrupt a second action on that button
+  or leave a Toggle active. The editors suggest a timed alternative.
+  Moving or copying an existing stick Release now keeps its original bytes.
+- Sidebar Reload resolves typed draft values before asking to discard
+  them and cancels pending immediate settings. A Vader slot change cancels
+  the focused number before disabling the editor. Number fields follow
+  the KDE theme and **Update macro** accepts a first typed edit or correction.
+- When a Vader write or switch stops before dispatch, **Check again** can
+  recover the draft after a full match. An uncertain send still requires
+  reload. Reordering identity and slot reads avoids repeated-command delays
+  and keeps the final checks. Verification used mock controllers and offline
+  playback. Physical Vader behavior remains unverified.
+
+#### Issue #13 follow-up at `38dd1af`
+
+- Vader can open, back up and switch away from a [Space Station recording](docs/protocol/gpa6.md#macro-editor)
+  that reached 32 events mid-chord. New and edited timelines still require
+  valid Press and Release sequences. Disconnecting while staging a mapping
+  or lighting change keeps drafts available for verification if no mutation
+  was attempted.
+- Undoing an added midpoint or stick zone restores the unused bytes on
+  Vader and Apex 6. This avoids marking an unchanged profile dirty or
+  migrating its mapping. Finishing an Apex Apply no longer replaces the
+  next number being typed.
+- Reselecting the gyro target or turning it off preserves both axes.
+  Returning to Right stick keeps Roll. New trigger bindings default to
+  full pressure. Zero remains selectable and can cancel a physical pull.
+- Apex 5 Auto remembers a recognized native Vader as ineligible until
+  rediscovery. The [Vader mock](docs/research/vader5.md#configuration-and-persistence)
+  uses the measured factory settings and firmware identity. It reproduces
+  the risk of a late slot switch during a write. Verification used the
+  offline editor, firmware replay and mock controllers.
+
+#### Issue #13 controller and editor verification
+
+- Apex checks the active mapping again before committing a staged write.
+  An on-pad remap during staging survives even if it matches the proposal.
+  Rollback starts with the commit attempt. Mapping-only writes leave unchanged
+  trigger modes running. An edit after the last check can still race the commit.
+- Pro 9.0.8.6 preserves its working XMUL 1.9 bytes on unrelated saves and
+  same-slot recovery. Converting a local Turbo clear to 1.10 can prevent it
+  from loading. Lighting Save now reports the verified profile to the editor
+  so a new on-pad mapping cannot silently become a stale baseline.
+- One pending Apex reload owns the profile and lighting result. Changing
+  controllers, choosing another slot or disconnecting retires that request.
+  Sleep edits follow the selected pad. Replacing a profile closes its colour
+  dialog. Switching lighting modes retains draft palettes, and all eight
+  swatches wrap at narrow widths. Apex activation choices exclude Vader C/Z.
+- The macro editor accepts matched Hold releases and copies full Space Station
+  recordings intact. Skipped final presses and merged holds get advice while
+  Save stays available. Repeated gestures distinguish alternating Hold Shift
+  from persistent output. Vader trigger zones can move both endpoints across
+  the resting value together without enabling an unsafe intermediate range.
+- The Pro mock exposes the delay between switch or save acknowledgement and
+  execution. Runtime motor bytes and their checksum follow playback across
+  slot changes until Stop. See the [Pro replay results](docs/research/apex6.md#profile-and-motor-state-in-pro-9086-replay).
+
+Further checks against the same editor and firmware found these issues in
+ordinary editing and during longer reads and saves.
+
+- The [Apex CLI](docs/reference/apex6-cli.md#edit-the-active-profile) checks
+  the layer before saving. Mapping queries with `--save` follow the same
+  conversion rules as a standalone Save. Lighting reports incompatible
+  options before writing and keeps the first palette colour for Solid.
+- Changing Shift mode, stick side or trigger side keeps the chosen layer,
+  coordinates or pressure, including zero. Turning tilt or stick mouse off
+  and back on restores the original record within the draft. Applying a
+  removal or replacing the profile ends that draft.
+- A queued recorder waits for the selected input to open. Both GPA6 editors
+  keep the first 32 steps and show when the limit ends recording. Copy
+  preserves stored events even when a Space Station recording starts with
+  a release. Both firmware images played the copy like the original.
+- Switching controllers keeps the displayed resolution in sync. Clicking
+  another setting no longer cancels a submitted sleep interval. During an
+  Apex reconnect the old lighting controls wait for the active profile,
+  so a reply for another slot cannot erase a newly accepted edit.
+- On Apex 6 Pro 9.0.6.8 and 9.0.8.6, existing A1 replies also check the
+  reviewed mapping during verification and Save. A local remap during
+  motor read-back previously produced a stale success in 9.0.8.6 replay.
+  The editor now requests a reload and withholds Save if it sees the
+  change before dispatch. The Vader 7.2.2.8 and Pro 9.0.8.6 mocks retain
+  the A3 transfer across a slot switch so interrupted reads exercise the
+  same reload path as firmware.
+
+Offline checks used the Space Station 5.0.3.10 editor, 483 mapping vectors
+and `tools/replay-vader5`. The desktop saved and reloaded mappings, copied
+three macro timelines and switched through all four slots on both Vader
+7.2.2.8 and Pro 9.0.8.6 firmware handlers. Transport, storage and scheduling
+were simulated. Physical flash completion, timing and actuator output remain
+unverified.
 
 ### Apex 6 validation
 

@@ -105,6 +105,8 @@ ColumnLayout {
                     Layout.fillWidth: true
                     objectName: "nativeTiltKey" + slotRow.index
                     text: slotRow.index === 0 ? "First button" : "Second button"
+                    description: slotRow.key && slotRow.key.index < 0
+                        ? "Stored button " + slotRow.key.label + " is unavailable on this controller." : ""
                     enabled: slotRow.index <= root.editor.keys.length
                     model: root.editor.keyNames
                     Binding on currentIndex { value: slotRow.key ? slotRow.key.index : 0; restoreMode: Binding.RestoreNone }
@@ -113,6 +115,7 @@ ColumnLayout {
                 FormComboBox {
                     Layout.fillWidth: true
                     visible: !!slotRow.key
+                    enabled: !!slotRow.key && slotRow.key.index >= 0
                     objectName: "nativeTiltMode" + slotRow.index
                     text: "Activation mode"
                     model: ["While held", "Press to toggle"]

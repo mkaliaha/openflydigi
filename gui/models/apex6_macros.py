@@ -124,7 +124,7 @@ class Apex6MacrosModel(QObject):
             return False
         return True
 
-    def _edit(self, operation):
+    def _edit(self, operation, *, select_id=None):
         config = self._config()
         if config is None or not self._may_leave():
             return
@@ -137,6 +137,11 @@ class Apex6MacrosModel(QObject):
             return
         self._error = ""
         self._profile.setNativeMapping(candidate)
+        if select_id is not None:
+            # The parent can refuse an otherwise valid definition during
+            # migration. In that case keep both the current macro and step.
+            self.current = next((i for i, item in enumerate(self._read()["macros"])
+                                 if item["macro_id"] == select_id), -1)
 
     @Property(str, notify=changed)
     def error(self):
@@ -154,7 +159,7 @@ class Apex6MacrosModel(QObject):
     def playbackWarning(self):
         if self._draft is None or not self._targets.playbackLimits:
             return ""
-        warnings = gpa6_profile.macro_playback_warnings(self._draft["steps"])
+        warnings = gpa6_profile.macro_playback_warnings(self._draft["steps"], mode=self._draft["type"])
         if self.layerExists:
             warnings.extend(gpa6_profile.macro_binding_warnings(self._config(), self._draft, layer=self._layer))
         return "\n".join(warnings)
@@ -162,6 +167,14 @@ class Apex6MacrosModel(QObject):
     @Property(bool, notify=changed)
     def draftDirty(self):
         return self._draft != self._baseline
+
+    @property
+    def recorded_draft(self):
+        return self._draft is not None and self._baseline is None
+
+    @Property(bool, notify=changed)
+    def recordingFull(self):
+        return self.recorded_draft and self.stepCount == macros.LIMITS.steps
 
     @Property(bool, notify=changed)
     def canCommit(self):
@@ -218,13 +231,13 @@ class Apex6MacrosModel(QObject):
     @Property("QStringList", notify=changed)
     def macroNames(self):
         names = [f"{m['macro_id']} · {m['name'] or 'Unnamed macro'}" for m in self._read()["macros"]]
-        if self._draft is not None and self._baseline is None:
+        if self.recorded_draft:
             names.append(f"{self._id} · Recorded draft")
         return names
 
     @Property(int, notify=changed)
     def current(self):
-        if self._draft is not None and self._baseline is None:
+        if self.recorded_draft:
             return len(self._read()["macros"])
         return next((i for i, m in enumerate(self._read()["macros"]) if m["macro_id"] == self._id), -1)
 
@@ -293,21 +306,17 @@ class Apex6MacrosModel(QObject):
                 raise ValueError("That macro ID is already used in this layer.")
             config.set_macro(macro_id, steps=[dict(delay=0, event=1, key="a"),
                                               dict(delay=50, event=0, key="a")], layer=self._layer)
-            self._id, self._step = macro_id, 0
-        self._edit(update)
+        self._edit(update, select_id=macro_id)
 
     @Slot(int)
     def duplicate(self, macro_id):
         if not self.canAdd or self._draft is None or not self.editable:
             return
-        source = deepcopy(self._draft)
         def update(config):
             if config.macro(macro_id, layer=self._layer) is not None:
                 raise ValueError("That macro ID is already used in this layer.")
-            config.set_macro(macro_id, source["steps"], source["type"], source["interval"],
-                             source["name"], layer=self._layer, press_limits=self._targets.playbackLimits)
-            self._id, self._step = macro_id, 0
-        self._edit(update)
+            config.set_macro(macro_id, copy_of=self._id, layer=self._layer, press_limits=self._targets.playbackLimits)
+        self._edit(update, select_id=macro_id)
 
     @Slot()
     def remove(self):

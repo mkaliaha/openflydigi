@@ -136,7 +136,6 @@ class Firmware(Machine):
     def __init__(self, path):
         super().__init__(path, DIGEST, 0x311e0, 0x43a8)
         self.store = {}
-        self.fail_write = None
         self.loads = []
         # Diagnostics, board services, serial number and key/value storage.
         for pc in (0x2ee14, 0x2eee4, 0x20b40, 0x12434, 0x124c4, 0x122bc,
@@ -166,8 +165,6 @@ class Firmware(Machine):
                 result = min(len(value), length)
                 if result and buf:
                     cpu.mem_write(buf, value[:result])
-            elif key == self.fail_write:
-                result = 0xffffffff
             else:
                 self.store[key] = bytes(cpu.mem_read(buf, length))
         cpu.reg_write(arm.UC_ARM_REG_R0, result)
@@ -480,31 +477,79 @@ def output_playback(fw, base, *, apex=False):
         trace = [fw.step(m1 if t < 125 or 250 <= t < 650 else 0) for t in range(1800)]
         assert 4 in trace
         assert trace[800:].count(4) == (0 if kind == "simple" else 500), kind
-    for kind in ("simple", "pulse_release", "timing_single"):
-        cfg = gpa6_profile.MappingConfig(base)
-        cfg.ensure_layer(1)
-        cfg.set_activators("m2", [dict(type="simple", target="x")], layer=1)
-        bind(kind, [dict(type="layer_hold", layer_id=1)], warning=kind != "simple", cfg=cfg)
-        for t in range(1101):
-            output = fw.step((m1 if t < 125 else 0) | (m2 if t in (10, 150, 1100) else 0))
-            if t in (10, 150, 1100):
-                assert output == (4 if (t == 10) == (kind == "simple") else 0), (kind, t, output)
-
-    for kind, after in (("simple", [2, 1] * 3), ("toggle", [2, 1, 1] * 2),
-                        ("pulse_release", [2] * 6), ("timing_single", [2] * 6)):
-        cfg = gpa6_profile.MappingConfig(base)
-        cfg.ensure_layer(1)
-        for layer, key in enumerate("ab"):
-            cfg.set_activators("m3", [dict(type="simple", target=key)], layer=layer)
-        bind(kind, [dict(type="layer_toggle", layer_id=1)], warning=kind != "simple", cfg=cfg)
+    # A single release leaves both Shift targets active. Later presses
+    # distinguish alternating Hold Shift from re-entering Toggle Shift.
+    shift_probe = gpa6_profile.MappingConfig(base)
+    shift_probe.ensure_layer(1)
+    for layer, key in enumerate("ab"):
+        shift_probe.set_activators("m3", [dict(type="simple", target=key)], layer=layer)
+    for target, kind, after in (
+            ("layer_hold", "simple", [1] * 6),
+            ("layer_hold", "pulse_release", [2, 1] * 3),
+            ("layer_hold", "timing_single", [2, 1] * 3),
+            ("layer_toggle", "simple", [2, 1] * 3),
+            ("layer_toggle", "toggle", [2, 1, 1] * 2),
+            ("layer_toggle", "pulse_release", [2] * 6),
+            ("layer_toggle", "timing_single", [2] * 6)):
+        bind(kind, [dict(type=target, layer_id=1)], warning=kind != "simple", cfg=shift_probe.copy())
         for tick in range(3600):
             cycle, pos = divmod(tick, 600)
             probe = pos in (50, 150, 570)
             output = fw.step((m1 if 0 < pos < 100 else 0) | (1 << 20 if probe else 0))
             if pos in (150, 570):
-                assert output == after[cycle], (kind, tick, output)
-            if pos == 50 and kind in ("pulse_release", "timing_single"):
+                assert output == after[cycle], (target, kind, tick, output)
+            if pos == 50 and target == "layer_hold":
+                previous = after[cycle - 1] if cycle else 1
+                assert output == (2 if kind == "simple" else previous)
+            elif pos == 50 and kind in ("pulse_release", "timing_single"):
                 assert output == 1
+
+    # With a separate Long action, a long press returns to Base and
+    # emits X instead of toggling back into Shift on release.
+    actions = [dict(type="timing_single", target=dict(type="layer_toggle", layer_id=1)),
+               dict(type="timing_long", target="x")]
+    bind_actions(actions, warning=True, cfg=shift_probe)
+    for duration, expected in ((80, 2), (400, 1)) * 2:
+        held = [fw.step(m1) for _ in range(duration)]
+        assert held == [0] * min(duration, 300) + [4] * max(0, duration - 300)
+        assert not any(fw.step(0) for _ in range(500))
+        assert fw.step(1 << 20) == expected
+        assert fw.step(0) == 0
+
+    # Tap M1, then hold it. Probe Shift with M2 during each gesture.
+    # Delaying Hold Shift until Long press lets the tap play on Base.
+    for shift, when, other, expected_x, expected_y in (
+            ("layer_hold", "simple", "timing_single", [], [40, 850]),
+            ("layer_hold", "timing_long", "timing_single", range(75, 94), [850]),
+            ("layer_toggle", "simple", "toggle", [20, *range(500, 1900)], [40])):
+        actions = [dict(type=when, target=dict(type=shift, layer_id=1)), dict(type=other, target="x")]
+        for order in (actions, actions[::-1]):
+            cfg = gpa6_profile.MappingConfig(base)
+            cfg.ensure_layer(1)
+            cfg.set_activators("m2", [dict(type="simple", target="y")], layer=1)
+            bind_actions(order, warning=when == "simple", cfg=cfg)
+            trace = [fw.step((m1 if 20 <= t < 75 or 500 <= t < 900 else 0) |
+                             (m2 if t in (40, 850) else 0)) for t in range(1900)]
+            assert [i for i, mask in enumerate(trace) if mask & 4] == list(expected_x), order
+            assert [i for i, mask in enumerate(trace) if mask & 8] == expected_y, order
+
+    # Repeat the gesture, then use a single short tap to exit. The first
+    # down returns to Base even when the completed gesture selects Shift again.
+    for kind in ("timing_long", "timing_double"):
+        cfg = gpa6_profile.MappingConfig(base)
+        cfg.ensure_layer(1)
+        for layer, key in enumerate("ab"):
+            cfg.set_activators("m3", [dict(type="simple", target=key)], layer=layer)
+        bind(kind, [dict(type="layer_toggle", layer_id=1)], warning=True, cfg=cfg)
+        for tick in range(2700):
+            cycle, pos = divmod(tick, 900)
+            held = 0 < pos < 50
+            if cycle < 2:
+                held = 0 < pos < 400 if kind == "timing_long" else held or 125 <= pos < 175
+            probe = pos in (10, 600, 850)
+            output = fw.step((m1 if held else 0) | (1 << 20 if probe else 0))
+            if probe:
+                assert output == (1 if pos == 10 or cycle == 2 else 2), (kind, tick, output)
 
     keys = ("a", "b", "x", "y", "lb")
     bind_actions([dict(type=when, target=turbo(key))
@@ -518,6 +563,33 @@ def output_playback(fw, base, *, apex=False):
                    for i in range(5)]
         bind_actions(actions, warning=duration >= 300, cfg=cfg)
         assert {fw.step(m1) for _ in range(600)} == ({0, 1, 30} if duration < 300 else {0, 30})
+    # A release macro gets a slot only after one of the first four ends.
+    # Compare early and late release of the very same binding.
+    for onset in ("simple", "pulse_press"):
+        for release in ("pulse_release", "timing_single"):
+            actions = [dict(type=onset if i < 4 else release, target=dict(type="macro", macro_id=i))
+                       for i in range(5)]
+            for duration, hold in ((20, 20), (20, 21), (20, 100), (500, 100), (500, 501)):
+                cfg = gpa6_profile.MappingConfig(base)
+                for i, key in enumerate(keys):
+                    cfg.set_macro(i, [dict(key=key, event=1, delay=0),
+                                      dict(key=key, event=0, delay=duration if i < 4 else 20)])
+                bind_actions(actions, warning=True, cfg=cfg)
+                trace = [fw.step(m1 if t < hold else 0) for t in range(max(duration, hold + 20) + 1)]
+                assert trace[:duration] == [15] * duration
+                assert trace.count(16) == (20 if hold > duration else 0), (onset, release, duration, hold)
+    for mode in ("press_loop_immediate", "press_hold"):
+        cfg = gpa6_profile.MappingConfig(base)
+        for i, key in enumerate(keys[:4]):
+            steps = [dict(key=key, event=1, delay=0)]
+            if mode != "press_hold":
+                steps.append(dict(key=key, event=0, delay=500))
+            cfg.set_macro(i, steps, mode)
+        cfg.set_macro(4, [dict(key="lb", event=1, delay=0), dict(key="lb", event=0, delay=20)])
+        actions = [dict(type="simple" if i < 4 else "pulse_release", target=dict(type="macro", macro_id=i))
+                   for i in range(5)]
+        bind_actions(actions, warning=False, cfg=cfg)
+        assert [fw.step(m1 if t < 100 else 0) for t in range(121)] == [15] * 100 + [16] * 20 + [0]
     for targets, masks in ((keys, (31, 31)), (list(map(turbo, keys)), (3, 24)),
                            ([dict(type="macro", macro_id=i) for i in range(5)], (15, 30))):
         cfg = gpa6_profile.MappingConfig(base)
@@ -587,6 +659,34 @@ def output_playback(fw, base, *, apex=False):
             bind("pulse_press", [dict(type="macro", macro_id=1)], warning=clipped, cfg=cfg)
             trace = [fw.step(m1 if t < 125 else 0) for t in range(250)]
             assert trace.count(4) == (max(0, 19 - delay) if clipped else 25), (mode, delay)
+    for duration, hold_b in ((10, False), (19, False), (20, False), (10, True)):
+        cfg = gpa6_profile.MappingConfig(base)
+        steps = [dict(key="x", event=1, delay=0), dict(key="x", event=0, delay=duration)]
+        if hold_b:
+            steps.append(dict(key="b", event=1, delay=5))
+        cfg.set_macro(1, steps, "press_hold")
+        for kind, stop in (("simple", 120), ("pulse_press", 19)):
+            bind(kind, [dict(type="macro", macro_id=1)], warning=stop < duration or (hold_b and stop == 19), cfg=cfg)
+            trace = [fw.step(m1 if t < 120 else 0) for t in range(150)]
+            assert trace == [4 if t < min(duration, stop) else 2 if hold_b and 15 <= t < stop else 0
+                             for t in range(150)]
+    # At the web recorder's event cap a chord may have no release frames.
+    # Check the copied definition twice, including idle after release.
+    for mode in ("press_once", "press_loop_immediate", "press_loop_wait", "press_hold"):
+        cfg = gpa6_profile.MappingConfig(base)
+        if mode == "press_hold":
+            steps = [dict(key=key, event=1, delay=0) for key in "ab" * 16]
+            expected = [3] * 125
+        else:
+            steps = [dict(key="x", event=1 - i % 2, delay=20 if i else 0) for i in range(30)]
+            steps.extend([dict(key="a", event=1, delay=20), dict(key="b", event=1, delay=0)])
+            expected = ([4] * 20 + [0] * 20) * 15 + [0] * 10
+        cfg.set_macro(1, steps, mode, interval=75, press_limits=True)
+        cfg.set_macro(2, copy_of=1, press_limits=True)
+        bind("simple", [dict(type="macro", macro_id=2)], warning=True, cfg=cfg)
+        for _ in range(2):
+            assert [fw.step(m1) for _ in expected] == expected, mode
+            assert not any(fw.step(0) for _ in range(100)), mode
     for event in (0, 1):
         cfg = gpa6_profile.MappingConfig(base)
         steps = [dict(event=e, delay=delay, target=dict(type="simulate_joystick_left", axis_x=x, axis_y=0))
@@ -667,6 +767,43 @@ def zone_playback(fw, base, *, apex=False):
             assert step(index, trigger=full) == (4 if high >= 69 else 0)
             for tick in range(1000):
                 assert step(index) == (4 if held else 0), (side, low, high, tick)
+
+        # With an inverted response a Vader trigger releases above the
+        # upper edge. Pro still treats a physical zero as zero output.
+        for rest, stop in ((255, 180), (185, 180), (186, 180), (255, 250), (255, 251)):
+            cfg = gpa6_profile.MappingConfig(base)
+            cfg.set_trigger_zones(side, [dict(start=64, stop=stop, target="x")])
+            cfg.set_response_curve("trigger", side, start=(0, rest), end=(255, 0))
+            held = not apex and (rest, stop) in ((185, 180), (255, 251))
+            load(cfg, side, held)
+            assert step(index) == 0
+            for _ in range(2):
+                assert step(index, trigger=508 if apex else 127) == 4
+                assert step(index) == (4 if held else 0)
+        for start in (0, 5, 6):
+            cfg = gpa6_profile.MappingConfig(base)
+            cfg.set_trigger_zones(side, [dict(start=start, stop=180, target="x")])
+            cfg.set_response_curve("trigger", side, start=(0, 255), end=(255, 0))
+            load(cfg, side, apex and start < 6)
+            mid = 508 if apex else 127
+            states = [step(index, trigger=t) for t in (0, 1, mid, full, mid, 0)]
+            assert states == [0, 0, 4, 4 if start < 6 else 0, 4, 4 if apex and start < 6 else 0], (
+                side, start, states)
+        if not apex:
+            # Prime the upper edge before entering a descending plateau.
+            cfg = gpa6_profile.MappingConfig(base)
+            cfg.set_trigger_zones(side, [dict(start=64, stop=180, target="x")])
+            for end in (175, 176, 0):
+                cfg.set_response_curve("trigger", side, start=(0, 255), end=(255, end),
+                                       points=[(126, 255), (126, end)])
+                load(cfg, side, end != 175)
+                assert [step(index, trigger=t) for t in (0, 125, 126, 0)] == [0, 0, 4 if end == 175 else 0, 0]
+            for bottom in (5, 6):
+                cfg.set_response_curve("trigger", side, start=(0, 255), end=(255, bottom),
+                                       points=[(1, 255), (254, 185)])
+                load(cfg, side, bottom == 5)
+                assert [step(index, trigger=t) for t in (0, 1, 254, 255, 254, 0)] == [
+                    0, 0, 0, 0, 4 if bottom == 6 else 0, 0]
 
         for start in (*range(7), *range(250, 255)):
             cfg = gpa6_profile.MappingConfig(base)
@@ -753,16 +890,64 @@ def zone_playback(fw, base, *, apex=False):
             if jump_only:
                 load(cfg, "left", True)
                 assert [step(0, trigger=t) for t in (0, 912 if apex else 228, 0)] == [0, 1, 0]
-        for x, y, stop, active in ((64, 255, 180, False), (64, 180, 180, True),
+        # Always check a second pull without reloading. The filtered
+        # position can stay above the zone even after a return to zero.
+        def pulls(nodes, low, high, first, second):
+            cfg = gpa6_profile.MappingConfig(base)
+            cfg.set_trigger_zones("left", [dict(start=low, stop=high, target="x")])
+            cfg.set_response_curve("trigger", "left", start=nodes[0], end=nodes[-1], points=nodes[1:-1])
+            load(cfg, "left", not (first and second))
+            sweep = range(full + 1)
+            for expected in (first, second):
+                trace = [step(0, trigger=t) for travel in (sweep, reversed(sweep)) for t in travel]
+                assert (4 in trace) == expected and not trace[-1], (nodes, low, high, apex, expected)
+
+        for x, y, stop, active in ((64, 255, 180, False), (64, 175, 180, True), (64, 180, 180, True),
                                    (64, 185, 180, True), (64, 186, 180, False),
                                    (65, 255, 180, apex), (66, 120, 65, True), (66, 121, 65, False)):
+            pulls([(0, 0), (64, 0), (x, y), (255, 255)], 64, stop, active, active and y not in (180, 185))
+        pulls([(127, 0), (127, 255)], 64, 180, True, True)
+        if apex:
+            pulls([(64, 0), (64, 185), (100, 255)], 64, 180, False, False)
+            pulls([(64, 0), (65, 185), (100, 255)], 64, 180, True, True)
+            for start in (175, 176):
+                pulls([(0, start), (255, 255)], 64, 180, True, start == 175)
+        else:
+            for stop in (55, 56):
+                pulls([(59, 0), (64, 255)], 22, stop, True, stop == 56)
+            for stop in (11, 12):
+                pulls([(0, 255), (255, 0)], 6, stop, stop == 12, stop == 12)
+            for start in (248, 249):
+                pulls([(0, 255), (135, 0)], start, 250, start == 248, start == 248)
+            for end in (127, 128):
+                cfg = gpa6_profile.MappingConfig(base)
+                cfg.set_trigger_zones("left", [dict(start=0, stop=180, target="x")])
+                cfg.set_response_curve("trigger", "left", start=(127, 255), end=(end, 80))
+                load(cfg, "left", end == 127)
+                assert [step(0, trigger=t) for t in (0, 120, 160)] == [0, 4 if end == 127 else 0, 4]
+                assert all(step(0) == (4 if end == 127 else 0) for _ in range(1000))
+
+        # A single unit lost when the slope is stored can admit or skip
+        # a narrow zone. Test gradual motion and jumps from both ends.
+        for points, start, stop, vader_hits, pro_hits in (
+                ([(120, 120), (132, 197)], 132, 134, ([123], []), ([491, 492], [485])),
+                ([(124, 121), (130, 189)], 150, 155, ([], []), ([509], [505, 506])),
+                ([(124, 121), (130, 189)], 150, 160, ([], [127]), ([509, 510, 511], [505, 506, 507, 508]))):
             cfg = gpa6_profile.MappingConfig(base)
-            cfg.set_trigger_zones("left", [dict(start=64, stop=stop, target="x")])
-            cfg.set_response_curve("trigger", "left", points=[(64, 0), (x, y)])
-            load(cfg, "left", not active)
+            cfg.set_response_curve("trigger", "left", start=(0, 0), end=(255, 255), points=points)
+            cfg.set_trigger_zones("left", [dict(start=start, stop=stop, target="x")])
+            rising, falling = pro_hits if apex else vader_hits
+            load(cfg, "left", not (rising or falling))
             sweep = range(full + 1)
-            trace = [step(0, trigger=t) for travel in (sweep, reversed(sweep)) for t in travel]
-            assert (4 in trace) == active and not trace[-1], (x, y, stop, apex)
+            assert [t for t in sweep if step(0, trigger=t)] == rising
+            assert [t for t in reversed(sweep) if step(0, trigger=t)] == falling[::-1]
+            for initial, expected in ((0, rising), (full, falling)):
+                hits = []
+                for t in sweep:
+                    assert step(0, trigger=initial) == 0
+                    if step(0, trigger=t) == 4:
+                        hits.append(t)
+                assert hits == expected, (apex, points, initial, hits)
         cfg = gpa6_profile.MappingConfig(base)
         cfg.set_trigger_zones("left", [dict(start=39, stop=46, target="x")])
         cfg.set_response_curve("trigger", "left", points=[(237, 33), (237, 0)])
@@ -1015,6 +1200,49 @@ def snapshot(p):
     assert data["slot_crc16"][slot] == int.from_bytes(blocks[5][2:4], "little")
     assert data["global_crc16"] == binascii.crc_hqx(b"XMUL" + blocks[1][2:], 0xffff)
     return blocks
+
+
+def compare_vader_mock(fw):
+    """Mirror requests into the mock, including a switch after the final slot check."""
+    from flydigi.mock.apex6 import FakeVader5
+
+    assert apply_mapping(fw.boot(), FakeVader5(sparse=True).ram(5)) == [0]
+    send = fw.send
+
+    def compare(report, **kwargs):
+        replies = send(report, **kwargs)
+        assert pad.send(report) == replies, report.hex()
+        return replies
+
+    def switch():
+        p.ask(0xa2, 11, b"\x01")
+        fw.call(0x22108)
+        assert fw.activate() == [0]
+        pad.run_tasks()
+
+    for ram in (4, 5):
+        p = fw.boot()
+        pad = FakeVader5(uid=p.uid(), auto_advance=False)
+        with patch.object(fw, "send", compare):
+            original = snapshot(p)
+            data = (gpa6_config.encode_lighting({"base": {"mode": 0}}) if ram == 4 else
+                    gpa6_profile.timing(original[5], double_ms=345))
+            # The firmware writes the destination slot before the host
+            # discovers that the slot in the A4 acknowledgement changed.
+            try:
+                p.write_ram(ram, data, expected=p.ram_info(ram), before_commit=switch)
+            except gpa6.ProtocolError as exc:
+                assert str(exc).startswith(f"A4 status, RAM or slot mismatch: 0200{ram:02x}01")
+            else:
+                raise AssertionError("A4 commit unexpectedly echoed the outgoing slot")
+            assert p.slot() == 1 and p.read_ram(ram) == data
+            assert p.ask(0xa7, 1, b"\x01\x00") == b"\0" and not fw.store
+            fw.call(0x22e34)
+            pad.run_tasks()
+            pad.power_cycle()
+            p = fw.boot(reload=True)
+            assert p.slot() == 1 and snapshot(p)[ram] == data
+    print("Vader mock matched factory replies, late switches during A4, stale A7 and reload")
 
 
 def persistence(fw, base):
@@ -1308,23 +1536,23 @@ def guarded_writes(fw, root):
     assert snapshot(p) == destination.blocks() and fw.step(1 << 16) == 0
     print("Guarded A2, portable macro, destination settings, reload, playback and recovery passed")
 
-    # A missing outgoing record and a failed write both give zero in A1.
-    # Only a byte-exact factory mapping can safely use that fallback.
+    # Both an untouched factory slot and a stored, edited mapping can
+    # report zero in A1 while inactive. Verify both round trips.
     p = fw.boot()
     current = switch(original, 1, prefix="clean")
     assert p.config_state()[1] == 0 and b"dev_map_0" not in fw.store
     assert switch(current, 0, prefix="clean").matches_snapshot(original)
-    edited = vader5_edit.edited(original, {"vibration": {"grips": {"enabled": False}}})
-    assert apply_mapping(p, edited.mapping.blob) == [0]
-    with patch.object(fw, "fail_write", b"dev_map_0"):
-        try:
-            switch(edited, 1, prefix="failure")
-        except gpa6.ReloadRequired:
-            assert p.config_state()[:2] == (1, 0) and b"dev_map_0" not in fw.store
-            assert backup.load_config(root / "failure-0.json").matches_snapshot(edited)
-        else:
-            raise AssertionError("A2 lost a pending edit without reporting a storage failure")
-    print("Factory A2 round trip and failed outgoing mapping save detected")
+    wanted = vader5_edit.edited(original, {
+        "curves": [dict(control="trigger", side="left", points=[(138, 189)])],
+        "timing": {"double_ms": 329},
+    })
+    assert wanted.mapping.blob[2:4] == b"\0\0"
+    edited = apply(original, wanted, "before-zero-crc.json")
+    assert fw.activate() == [0]
+    current = switch(edited, 1, prefix="zero-crc")
+    assert p.config_state()[1] == 0 and fw.store[b"dev_map_0"] == edited.mapping.blob
+    assert switch(current, 0, prefix="zero-crc").matches_snapshot(edited)
+    print("Factory and edited zero-CRC mappings survived A2 round trips")
 
 
 def apex_accepts(blob):
@@ -1424,6 +1652,7 @@ def main():
         zone_playback(apex, base, apex=True)
         apex.compare_mock()
     repair_triggers(fw)
+    compare_vader_mock(fw)
     persistence(fw, base)
     with tempfile.TemporaryDirectory() as root:
         shortcuts(fw, base, Path(root))

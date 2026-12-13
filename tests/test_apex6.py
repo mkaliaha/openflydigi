@@ -23,7 +23,7 @@ import wave
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from flydigi import device, gpa6, identity, mapping, mock, registry, waveform, xhaptics, xhaptics_racing
+from flydigi import device, gpa6, gpa6_profile, identity, mapping, mock, registry, waveform, xhaptics, xhaptics_racing
 from flydigi.mock.apex6 import FakeApex6
 
 
@@ -154,6 +154,57 @@ class ProtocolTests(unittest.TestCase):
                 with self.assertRaises(identity.WrongDevice):
                     identity.require_capability(pad, "adaptive_triggers")
 
+    def test_pro_9086_switch_during_staging_and_stale_save_follow_the_active_slot(self):
+        pad = FakeApex6(auto_advance=False)
+        pad.main_firmware = 0x9086
+        p = gpa6.Protocol(pad)
+        original = p.read_ram(5)
+        wanted = gpa6_profile.timing(original, double_ms=367)
+
+        def switch():
+            state = pad.config_state()
+            self.assertEqual(p.ask(0xa2, 11, b"\x01"), b"\x01" + state[1:])
+            self.assertEqual(p.slot(), 0)
+            self.assertEqual(p.ram_info(5)[0], 0)
+            pad.run_tasks()
+            self.assertEqual(p.slot(), 1)
+
+        # A physical switch after the final check changes where the commit
+        # lands. The mismatched ACK arrives after the mutation.
+        with self.assertRaisesRegex(gpa6.ProtocolError, "slot mismatch"):
+            p.write_ram(5, wanted, expected=p.ram_info(5), before_commit=switch)
+        self.assertEqual(p.read_ram(5), wanted)
+        self.assertEqual(pad.configs[0][5], original)
+        self.assertEqual(p.ask(0xa7, 1, b"\x01\x00"), b"\x00")
+        self.assertEqual(pad.stored_configs[1][5], original)
+        pad.run_tasks()
+        self.assertEqual(pad.stored_configs[1][5], wanted)
+        pad.power_cycle()
+        self.assertEqual((p.slot(), p.read_ram(5)), (1, wanted))
+
+    def test_pro_9086_active_overrides_follow_switch_but_only_saved_modes_persist(self):
+        pad = FakeApex6()
+        pad.main_firmware = 0x9086
+        p = gpa6.Protocol(pad)
+        original = p.read_ram(6)
+        p.grip_stream(True, triggers=True)
+        live = bytes.fromhex("02 0300400000000000000000 0300400000000000000000 0240 0240") + bytes(5)
+        self.assertEqual(p.read_ram(6), original[:32] + live)
+        p.configure_trigger(0, 2, b"\x00\x40\x06")
+        changed = p.read_ram(6)
+        self.assertNotEqual(changed[:32], original[:32])
+        self.assertEqual(changed[32:], live)
+        p.ask(0xa2, 11, b"\x01")
+        self.assertEqual(p.read_ram(6), original[:32] + live)
+        self.assertEqual(pad.trigger_runtime[0], (3, b"\x00\x40"))
+        self.assertEqual(pad.runtime[16], (2, b"\x40\x00"))
+        p.ask(0xa2, 11, b"\x00")
+        self.assertEqual(p.read_ram(6), changed)
+        p.save_slot(0)
+        pad.power_cycle()
+        self.assertEqual(p.read_ram(6), changed[:32] + original[32:])
+        self.assertEqual(pad.trigger_runtime[0], (2, b"\x00\x40\x06"))
+
     def test_pro_motor_refusals_are_specific_to_runtime_and_firmware(self):
         for sku, firmware, refuses_grip, refuses_trigger in (
                 (150, 0x9086, True, True), (150, 0x9068, True, True),
@@ -204,7 +255,12 @@ class ProtocolTests(unittest.TestCase):
         p.mode(16, 0)
         self.assertEqual(pad.trigger_runtime, {0: (1, scene), 1: (4, preset)})
         self.assertEqual(pad.runtime, {16: (1, b"\x4b"), 17: (2, b"\x40\x00")})
+        live = p.read_ram(6)[32:]
+        self.assertEqual(live[1:12], bytes(11))
+        self.assertEqual(live[12:23], b"\x04" + preset + bytes(6))
+        self.assertEqual(live[23:27], b"\0\0\x02\x40")
         p.grip_stream(False)
+        self.assertEqual(p.read_ram(6)[32:], b"\x02" + bytes(31))
         self.assertEqual(pad.trigger_runtime, {0: (1, scene), 1: (2, binding)})
         self.assertEqual(pad.runtime, {16: (1, b"\x4b"), 17: (1, b"\x3c")})
 

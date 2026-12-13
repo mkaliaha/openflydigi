@@ -21,12 +21,26 @@ Kirigami.ScrollablePage {
     objectName: "lightingPage"
     title: "Lighting"
 
+    // On reconnect the first status can still name the old slot. Wait for
+    // the profile and its lighting to arrive together before accepting edits.
+    readonly property bool waitingForProfile: App.profile.apex6 && !App.profile.loaded
+
     // Which swatch the colour dialog is editing.
     property int editingColour: -1
+    function closeColourDialog() {
+        editingColour = -1
+        colourDialog.close()
+    }
+    onWaitingForProfileChanged: if (waitingForProfile && editingColour >= 0) closeColourDialog()
+
+    Connections {
+        target: App.lighting
+        function onLoadedChanged() { page.closeColourDialog() }
+    }
 
     footer: Controls.ToolBar {
         position: Controls.ToolBar.Footer
-        enabled: App.padReady && !App.profile.writing
+        enabled: App.padReady && !App.profile.writing && !page.waitingForProfile
 
         contentItem: RowLayout {
             spacing: Kirigami.Units.largeSpacing
@@ -38,6 +52,8 @@ Kirigami.ScrollablePage {
                         return "Writing lighting…";
                     if (App.profile.reloadRequired)
                         return App.profile.hint;
+                    if (page.waitingForProfile)
+                        return "Waiting for the active profile…";
                     if (App.lighting.loaded && !App.lighting.canWrite)
                         return "Select this profile on the pad or reload before applying.";
                     if (App.lighting.apex6) {
@@ -83,7 +99,7 @@ Kirigami.ScrollablePage {
 
     ColumnLayout {
         spacing: 0
-        enabled: !App.switchingPad && !App.profile.reloadRequired
+        enabled: !App.switchingPad && !App.profile.reloadRequired && !page.waitingForProfile
 
         Kirigami.PlaceholderMessage {
             Layout.fillWidth: true
@@ -109,7 +125,7 @@ Kirigami.ScrollablePage {
                              ? "The pad's own frames are left alone until you pick one"
                              : "Choosing an effect rewrites the frames the pad plays"
                 model: App.lighting.effectNames
-                currentIndex: App.lighting.effect
+                Binding on currentIndex { value: App.lighting.effect; restoreMode: Binding.RestoreNone }
                 onActivated: App.lighting.effect = currentIndex
             }
 
@@ -177,12 +193,13 @@ Kirigami.ScrollablePage {
                 background: null
                 hoverEnabled: false
 
-                contentItem: RowLayout {
+                contentItem: Flow {
                     spacing: Kirigami.Units.largeSpacing
 
                     Controls.Label {
                         text: App.lighting.colours.count === 1 ? "Colour" : "Colours"
-                        Layout.minimumWidth: Kirigami.Units.gridUnit * 7
+                        height: Kirigami.Units.gridUnit * 1.75
+                        verticalAlignment: Text.AlignVCenter
                     }
 
                     Repeater {
@@ -220,7 +237,6 @@ Kirigami.ScrollablePage {
                         }
                     }
 
-                    Item { Layout.fillWidth: true }
                 }
             }
 
@@ -273,6 +289,7 @@ Kirigami.ScrollablePage {
         id: colourDialog
         objectName: "colourDialog"
         title: "Lighting colour"
+        onRejected: page.editingColour = -1
         onAccepted: {
             if (page.editingColour >= 0)
                 App.lighting.colours.setColour(page.editingColour, selectedColor);

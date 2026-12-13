@@ -231,9 +231,8 @@ still contains our exact candidate bytes. An external edit is not overwritten.
 A7 is explicit and addresses the current profile as a whole, but **A4 edits can
 already persist without it**: the user restarted the controller and receiver,
 and an A-to-B edit made without A7 was still present. Exact flash-write timing
-is not established. The fake pad conservatively models persistence at A4 commit;
-it no longer promises volatile previews or discard-on-selection. Lost A7 ACKs
-are reported; read-back alone would not establish exact flash behavior.
+is not established. The Apex mock conservatively models persistence at A4
+commit by default. A lost A7 ACK leaves flash persistence unconfirmed.
 Unplugging or a third-party writer can still prevent restoration.
 
 All eight implemented global fields passed temporary write/read-back/restoration
@@ -584,6 +583,27 @@ angular boundaries, arbitrary overlaps and all layer combinations remain outside
 this round. Raw logs, snapshots and computed checks are under
 `work/apex6-zones-20261107/physical/`, `physical-shift-followup/` and
 `physical-combined-followup/`; the combined result is `physical-results.json`.
+
+## Profile and motor state in Pro 9.0.8.6 replay
+
+Offline replay of the SKU 150 handlers used captured active RAM, synthetic
+inactive profiles and simulated board and storage services. A2 echoed the
+destination immediately. A1 and A3 still reported the outgoing slot until
+the task at `0x0801c7c8` flushed it and switched profiles. An A4 transfer
+begun in slot 0 and committed after switching to slot 1 wrote slot 1.
+The commit reply identified slot 1 after the write. A7 naming slot 0
+returned success and the save task at `0x0801d600` stored slot 1.
+
+The [mock](../../flydigi/mock/apex6.py) normally advances queued work after
+dispatch. Set `auto_advance=False` to inspect the gap before `run_tasks()`.
+In this mode A4 edits stay in RAM until a switch or Save runs. Firmware can
+also store a mapping later without A7 (`0x0801de30`). The mock does not
+simulate elapsed time or establish physical flash timing.
+
+During area-1 streaming, A3 returned the profile's motor records in RAM 6
+bytes 0–31 and the live overrides in bytes 32–63. Switching profiles changed
+the first half and preserved the overrides. Mode 0 cleared only the addressed
+overrides. This measures controller state, independent of actuator output.
 
 ## Turbo button shortcuts on Pro firmware 9.0.8.6
 

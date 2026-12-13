@@ -99,10 +99,8 @@ def snapshot(ctrl, *, expected_uid):
         if uid != expected_uid:
             raise identity.WrongDevice("selected Vader 5 Pro UUID changed before snapshot")
         data = gpa6_config._read_snapshot(protocol, uid, found["info"], versions,
-                                          schema="openflydigi.vader5.snapshot.v1", decode=_decode)
-        final = protocol.info()
-        if any(final[key] != found["info"][key] for key in ("device_type", "firmware", "features_raw")):
-            raise identity.WrongDevice("Vader 5 Pro identity or firmware changed during snapshot")
+                                          schema="openflydigi.vader5.snapshot.v1", decode=_decode,
+                                          recheck_info=True)
         if any(not block["length"] for block in data["blocks"].values()):
             raise gpa6.ProtocolError("empty Vader 5 Pro configuration block")
         data["mock"] = device.is_mock(getattr(ctrl, "path", ""))

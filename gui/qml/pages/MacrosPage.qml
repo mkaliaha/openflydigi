@@ -57,7 +57,7 @@ Kirigami.ScrollablePage {
         }
     ]
 
-    footer: ProfileFooter {}
+    footer: ProfileFooter { macroPage: true }
 
     ColumnLayout {
         spacing: 0
@@ -486,7 +486,8 @@ Kirigami.ScrollablePage {
         customFooterActions: [
             Kirigami.Action {
                 objectName: "recordStartAction"
-                text: recordDialog.recording ? "Stop" : "Start recording"
+                text: recordDialog.preparing ? "Cancel recording setup"
+                    : recordDialog.recording ? "Stop" : "Start recording"
                 icon.name: recordDialog.recording
                            ? "media-playback-stop" : "media-record"
                 enabled: recordDialog.recording || (App.padReady && App.profile.loaded && !page.blocked
@@ -510,6 +511,7 @@ Kirigami.ScrollablePage {
         ]
 
         readonly property bool recording: App.macroRecording
+        readonly property bool preparing: recording && !App.macroRecordingReady
         onRecordingChanged: if (!recording) recordDialog.close()
 
         ColumnLayout {
@@ -519,13 +521,17 @@ Kirigami.ScrollablePage {
                 Layout.fillWidth: true
                 Layout.margins: Kirigami.Units.largeSpacing
                 wrapMode: Text.WordWrap
-                text: recordDialog.recording
+                text: recordDialog.preparing
+                      ? "Preparing the selected gamepad. Wait for Stop before pressing buttons."
+                      : recordDialog.recording && App.profile.apex6
+                      ? "Recording — play the sequence on the pad. Recording stops at 32 steps or after 30 seconds."
+                      : recordDialog.recording
                       ? "Recording — play the sequence on the pad. Anything "
                         + "still held down is released at the end."
                       : App.profile.apex6
                       ? "Record macro " + App.profile.nativeMacros.nextId + " in "
                         + App.profile.nativeMacros.layerNames[App.profile.nativeMacros.layer]
-                        + ". After recording, review the steps and choose Update macro."
+                        + ". Record up to 32 steps, review them and choose Update macro."
                       : "Pick the key that will run it, press Start, then play "
                         + "the sequence on the pad. Paddles are the usual "
                         + "choice: they can run a macro, and a macro cannot "

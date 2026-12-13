@@ -39,6 +39,7 @@ RowLayout {
         // new input against the destination range, including typed edits.
         from: Math.min(root.spec.minimum, root.spec.value)
         to: Math.max(root.spec.maximum, root.spec.value)
+        multiple: root.spec.step
         Binding on value {
             value: root.spec.value
             restoreMode: Binding.RestoreNone

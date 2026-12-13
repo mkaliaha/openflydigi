@@ -56,16 +56,15 @@ class MacroTests(unittest.TestCase):
 
     def test_native_sequence_validation_matches_web(self):
         for case in FIXTURE["validation"]:
-            # Hold-mode conversion in the UI removes releases and rejects
-            # sticks; normal timeline validation is independently exercised.
-            if case["hold"]:
-                continue
-            with self.subTest(case=case["name"]):
-                if case["error"]:
+            mode = "press_hold" if case["hold"] else "press_once"
+            with self.subTest(case=case["name"], mode=mode):
+                # The timeline alone accepts sticks, but Hold excludes them
+                # both at recording time and during mode conversion.
+                if case["error"] or (case["hold"] and case["name"] == "stick-moves"):
                     with self.assertRaises(ValueError):
-                        self.config.set_macro(5, case["steps"])
+                        self.config.set_macro(5, case["steps"], mode)
                 else:
-                    self.config.set_macro(5, case["steps"])
+                    self.config.set_macro(5, case["steps"], mode)
 
     def test_shared_recorder_steps_helpers_and_key_aliases(self):
         class Reader:
@@ -147,6 +146,48 @@ class MacroTests(unittest.TestCase):
         self.config.clear_macro(20)
         self.config.set_macro(5, [], macro_type="press_hold")
 
+    def test_recording_limit_still_checks_pairing_outside_recorder_cases(self):
+        press, release = pair()
+        keyboard = dict(delay=0, event=1, target=dict(type="btn_keyboard", key_id=4))
+        for mode, steps in (("press_once", pair() * 15 + [press]),
+                            ("press_once", [press] * 32),
+                            ("press_once", [release, press] * 16),
+                            ("press_once", pair() * 15 + [press, keyboard]),
+                            ("press_hold", [press] * 31),
+                            ("press_hold", [press] * 31 + [release]),
+                            ("press_hold", [keyboard] * 32)):
+            with self.subTest(mode=mode, count=len(steps)), self.assertRaises(ValueError):
+                self.config.set_macro(5, steps, mode)
+            self.assertEqual(self.config.blob, self.original)
+
+    def test_copy_space_station_recording_that_started_with_a_button_down(self):
+        # With X held when recording starts, Space Station stores Release
+        # first and skips its pairing check when the 32-event limit is hit.
+        steps = [dict(key="x", delay=125 if i else 0, event=1 - i % 2) for i in range(32)]
+        self.config.set_macro(7, steps, name="Original")
+        data, _, records, _ = self.config._macro_layout(0)
+        _, start, end = records[0]
+        raw = bytearray(data)
+        raw[start + 6:end:7] = b"\x01\x00" * 16
+        raw[start + 5], raw[start + 9] = 0xa5, 0x7f
+        for limits in (False, True):
+            cfg = profile.MappingConfig(gpa6_config.wrap_blob(raw))
+            cfg.set_macro(8, copy_of=7, press_limits=limits)
+            cfg.set_macro(9, copy_of=7, macro_type="press_once", interval=125,
+                          name="Copy", press_limits=limits)
+            result, _, records, _ = cfg._macro_layout(0)
+            original, copied, renamed = [result[a:b] for _, a, b in records]
+            self.assertEqual(original, raw[start:end])
+            self.assertEqual(copied, b"\x08" + original[1:])
+            self.assertEqual(renamed, b"\x09\x00\x7d\x00" + original[4:])
+            self.assertEqual((cfg.macro(8)["name"], cfg.macro(9)["name"]), ("Original", "Copy"))
+            edited = cfg.macro(8)["steps"]
+            edited[1]["delay"] += 1
+            with self.assertRaisesRegex(ValueError, "release before press"):
+                cfg.set_macro(8, edited, press_limits=limits)
+            with self.assertRaisesRegex(ValueError, "release before press"):
+                cfg.set_macro(10, copy_of=7, macro_type="press_loop_wait", press_limits=limits)
+
     def test_invalid_inputs_fail_atomically(self):
         bad = [dict(macro_id=True), dict(macro_id=256), dict(macro_id=5, layer=2),
                dict(macro_id=5, layer=True), dict(macro_id=5, macro_type=mapping.MACRO_ONCE),
@@ -167,10 +208,13 @@ class MacroTests(unittest.TestCase):
             self.assertEqual(self.config.blob, self.original)
 
     def test_hold_and_empty_definition_semantics(self):
-        self.config.set_macro(5, [pair()[0]], macro_type="press_hold")
+        # Add action in Space Station allows a matching Release in Hold.
+        steps = [*pair("x", 50), dict(delay=5, event=1, key="b")]
+        self.config.set_macro(5, steps, macro_type="press_hold")
         self.assertEqual(self.config.macro(5)["type"], "press_hold")
+        self.assertEqual(self.config.macro(5)["steps"], steps)
         before = bytes(self.config.blob)
-        for steps in (pair(), [{"delay": 0, "event": 1, "target": {
+        for steps in (pair()[1:], [pair()[0]] * 2, [{"delay": 0, "event": 1, "target": {
                 "type": "simulate_joystick_left", "axis_x": 1, "axis_y": 0}}]):
             with self.assertRaises(ValueError):
                 self.config.set_macro(5, steps)
@@ -326,9 +370,31 @@ class TransactionTests(unittest.TestCase):
 
 
 class CommandTests(unittest.TestCase):
-    def run_command(self, *args):
-        return subprocess.run([sys.executable, str(ROOT / "tools/flydigi-apex6"), "--device", "mock:pad0", *args],
-                              env={**os.environ, "FLYDIGI_MOCK_BUS": "pad:k6"}, capture_output=True, text=True)
+    @classmethod
+    def setUpClass(cls):
+        directory = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(directory.cleanup)
+        cls.bus = Path(directory.name) / "bus.json"
+        cls.bus.write_text(json.dumps({"hide_real": True, "devices": [
+            dict(kind="pad", code="k6"), dict(kind="pad", code="k6", device_type=150, firmware="9.0.8.6")]}))
+
+    def run_command(self, *args, device="mock:pad0"):
+        return subprocess.run([sys.executable, str(ROOT / "tools/flydigi-apex6"), "--device", device, *args],
+                              env={**os.environ, "FLYDIGI_MOCK_BUS": str(self.bus)}, capture_output=True, text=True)
+
+    def test_recording_limit_warnings_do_not_prevent_save(self):
+        chord = [dict(key="a", delay=40 if i else 0, event=1 - i % 2) for i in range(31)] + [pair("b")[0]]
+        for mode, steps, warning in (("press_once", chord, "without all releases"),
+                                     ("press_hold", [pair()[0]] * 32, "repeated presses")):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as folder:
+                file = Path(folder) / "capture.json"
+                file.write_text(json.dumps(steps))
+                result = self.run_command("--experimental", "macro", "5", "--mode", mode,
+                                          "--steps-file", str(file), "--save", device="mock:pad1")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(warning, result.stderr)
+                self.assertIn("save acknowledged", result.stderr)
+                self.assertEqual(json.loads(result.stdout)["steps"], steps)
 
     def test_reads_and_all_write_forms_require_opt_in(self):
         for args in (("macros",), ("macro", "5")):

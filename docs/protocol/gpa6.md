@@ -72,18 +72,27 @@ A3 status 0 means success. Chunk indices address 16-byte units; the final
 chunk can be short or padded, so trim to the total length before checking CRC32.
 The one-byte index limits this reader to 4096 bytes.
 
+In offline replay, Vader 5 Pro 7.2.2.8 and Apex 6 Pro 9.0.8.6 cache one
+A3 block. A query, chunk zero or a change of RAM ID refreshes the bytes.
+Switching slots between chunks changes the slot in the reply header while
+the length and data can still belong to the previous slot. Reject a changed
+slot even when the data and CRC match the original query.
+
 On Vader 5 Pro 7.2.2.8 and Apex 6 Pro SKU 150 on 9.0.6.8 and 9.0.8.6,
 A1's active slot CRC16 matches bytes 2–3 of the wrapped XMUL block.
 The global CRC16 is CRC16-CCITT (initial value `0xffff`) over ASCII
 `XMUL` followed by the 80 bytes of RAM 1 after the `01, activeSlot`
 prefix. This matched 165 recorded Pro snapshots and the Vader dispatcher.
-The Vader firmware uses zero for an inactive slot without a stored mapping.
+An inactive Vader slot reports zero both for a missing mapping record and
+for a stored mapping with CRC16 zero. The [slot replay](../research/vader5.md#guarded-configuration)
+verifies both cases by switching back and comparing the original bytes.
 Lighting and motor edits can leave A1 unchanged. Verify each RAM block
 with A3's length, CRC32 and full read-back.
 
-**Slot numbering.** The wire uses 0–3. The CLI uses 1–4 for `slot NUMBER`.
-The optional `restore --slot` and `library restore --slot` guards use 0–3.
-These guards check the active slot without switching it.
+**Slot numbering.** The wire uses 0–3. Both CLIs use 1–4 for `slot NUMBER`.
+The optional Apex 6 `restore --slot` and `library restore --slot` guards
+use 0–3. Vader requires `--from-slot` for selection and `--slot` for
+apply and restore, all in 1–4. The guards check the active slot.
 
 RAM IDs are **1 global, 4 lighting, 5 mapping, 6 motors**. OpenFlydigi
 limits A4 writes to lighting (4) and mapping (5). Use A0 for global fields
@@ -296,6 +305,11 @@ A successful RAM read-back can mask a failed load.
 | `simulate_linear_left`, `simulate_linear_right` | 44, 45 | `linear_value`: 0–255 |
 | `simulate_moto` | 46 | `motor_value_left`, `motor_value_right`: 0–255 |
 
+New trigger targets in the desktop start at 255, matching the recorder's
+Press. Zero is an explicit position. With a button or stick zone active,
+zero suppressed a partial trigger pull in replay on both Vader 7.2.2.8
+and Pro 9.0.8.6. A value of 255 produced full scale on both engines.
+
 Unused target bytes are retained when editing the same target kind. Entry
 reserved bytes, unknown unselected activators/targets, other layers, macros,
 zones, curves and names are preserved byte for byte. Reads expose unknown target
@@ -375,7 +389,9 @@ checks are shared with button bindings; references must already exist.
 
 On [Vader 7.2.2.8 and Pro SKU 150 on 9.0.8.6](../research/vader5.md#analog-zone-playback),
 the loader accepts some zones that stick or never activate. New desktop
-and CLI edits require starts of 6–250 on triggers and 0–250 on sticks.
+and CLI edits require starts of 6–250 on triggers with the default response
+and 0–250 on sticks. Vader also allows starts of 0–5 when the trigger
+can enter from above and the resting output clears the upper edge.
 Diagonal directions require `8way`. The codec retains stored records,
 and diagnostics report playback warnings separately from loader failures.
 
@@ -530,8 +546,10 @@ The web controls are off/left stick/right stick/mouse, hold/toggle, primary and
 optional secondary button, two inversion flags, a response curve with at most
 two midpoints, and mouse window radius. Curves use the same absolute 0..255
 `start`, `end`, `points` representation as other native response editors. Radius
-uses 0..255 (the web presents a rounded percentage). There is no new always-on,
-axis-routing or four-button editor merely because the wire can express it.
+uses 0..255 (the web presents a rounded percentage). Space Station web
+5.0.3.10 also offers Roll for horizontal right-stick motion. OpenFlydigi
+preserves that setting. The editor does not expose arbitrary axis routing,
+always-on activation or four-button editing.
 
 XMUL TLV 5 has 24 payload bytes: an 11-byte curve, inversion flags, target,
 four activation/button pairs, X/Y axis routing and mouse window radius. Both
@@ -546,8 +564,9 @@ editor's off/A-hold defaults and is created only when values change.
 
 Selecting a different enabled target uses the web's first-use default curve:
 stick `(0,0)..(145,255)` or mouse `(0,0)..(255,51)`. Selecting off or the same
-target preserves the curve. Explicit target selection resets axis routing to
-`imu_x`/`imu_y`, as the web does. The web's per-profile, per-target remembered
+target preserves the curve and axes. Switching to another enabled target sets
+`imu_x`/`imu_y`, except that the right stick retains horizontal Roll
+(`imu_z`/`imu_y`) when configured. The web's per-profile, per-target remembered
 curves live in a separate host cache; this CLI does not implement that library.
 Use explicit curve options to select a custom curve in the same transaction.
 Keys-only changes preserve native slots 3/4; changing activation type applies
@@ -565,7 +584,7 @@ mode-switch hook by SHA-256. It executes the vendor encoder and mode-switch
 function without importing the Python implementation. The 104 complete-profile
 fixtures cover both XMUL versions, all target transitions, all 24 activation
 buttons, hold/toggle and secondary activation, inversion, radius boundaries,
-curves and absent-extension insertion. Sixteen focused tests also cover atomic
+curves and absent-extension insertion. Focused tests also cover Roll, atomic
 refusal, lossless preservation, prefix-first records, CLI composition, save and
 lost-commit-ACK rollback. See `tests/test_apex6_gyro.py` and
 `tests/test_apex6_gyro_gui.py`.
@@ -641,13 +660,23 @@ Home has no supported target in the recovered codec and is refused. Macro,
 layer, turbo and motor targets are not offered as macro steps merely because
 the shared wire codec can encode them.
 
-The timeline rejects negative/noninteger delays, duration overflow, repeated
-presses and releases without preceding presses. Normal modes require all
-pressed targets to be released; sticks may change direction while held but
-must return to center. Hold mode accepts presses only and refuses sticks,
-matching the UI's mode conversion constraints. Mode changes require callers
-to supply suitable steps; the backend does not silently synthesize releases
-or discard them. Empty definitions are valid, as in the web editor.
+New and edited timelines reject negative or fractional delays, duration
+overflow and releases without preceding presses. Normally each target needs
+a release before another press. Sticks may change direction while held and
+return to center with a centered step. Hold excludes sticks. Its outputs
+stay active until their individual Release steps or the end of activation.
+Space Station removes releases when converting to Hold, but its Add action
+editor accepts matching releases in Hold. OpenFlydigi preserves the supplied
+steps on mode changes. Empty definitions are valid.
+
+Space Station web 5.0.3.10 can save a recording at the 32-event limit
+mid-chord, before the final releases, or with repeated presses in Hold
+mode. OpenFlydigi accepts both cases for full-length controller recordings.
+On Vader 7.2.2.8 and Pro 9.0.8.6, playback warnings explain that presses at
+the final timestamp can disappear and repeated Hold presses can merge.
+These warnings allow copying, editing and saving. The Vader reader checks
+the stored mode, events, times and outputs independently of pairing.
+Backups and unrelated edits retain the original timeline.
 
 Untouched definitions, layers, zones, extension TLVs, header bytes and reserved
 target bytes are preserved. Names patch only the selected v1.9 or v1.10 metadata record,

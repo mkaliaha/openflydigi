@@ -140,9 +140,13 @@ def probe_pad(ctrl, entry, deep=False):
         entry.update(model=gpa6.SKUS.get(device_type, entry["model"]), battery_steps=10,
                      dialect="gpa6", experimental=device_type in gpa6.SKUS,
                      features={k: info[k] for k in gpa6.FEATURES})
-    if deep and native and code == "f5":
+    if native and code == "f5":
         from . import vader5
         if vader5.matches(found):
+            # Auto can cache this healthy node as ineligible. Only a deep
+            # probe verifies the UUID and formats for the native editor.
+            if not deep:
+                return entry
             try:
                 _, uid, versions = vader5.reader(ctrl, found)
                 entry.update(uid=uid, format_versions=versions, vader5_gpa6=True)

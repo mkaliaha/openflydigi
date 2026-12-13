@@ -18,6 +18,18 @@ Controls.ToolBar {
     id: root
     position: Controls.ToolBar.Footer
     enabled: App.padReady && !App.lighting.writing
+    property bool macroPage: false
+    readonly property EditorSpinBox numberInput: App.profile.apex6
+        ? Window.window?.activeFocusItem?.parent as EditorSpinBox : null
+
+    function write(save: bool) {
+        // Focus loss may reject a value even if it is in range. Keep focus
+        // through the click and check what the model actually accepted.
+        if (numberInput?.commitEdit() === false || (!save && !App.profile.dirty))
+            return
+        if (!App.profile.apex6 || !App.profile.nativeMacros.draftDirty)
+            App.profile.write(save)
+    }
 
     contentItem: RowLayout {
         spacing: Kirigami.Units.largeSpacing
@@ -35,12 +47,14 @@ Controls.ToolBar {
 
         Controls.Button {
             objectName: "applyButton"
+            focusPolicy: App.profile.apex6 ? Qt.TabFocus : Qt.StrongFocus
             text: "Apply"
             icon.name: "dialog-ok-apply"
-            enabled: App.profile.dirty && !App.profile.writing
+            enabled: (App.profile.dirty || (!root.macroPage && root.numberInput?.pending === true))
+                     && !App.profile.writing && !root.numberInput?.invalid
                      && (!App.profile.apex6 || !App.profile.nativeMacros.draftDirty)
                      && App.profile.canApply
-            onClicked: App.profile.write(false)
+            onClicked: root.write(false)
 
             Controls.ToolTip.visible: hovered
             Controls.ToolTip.text: App.profile.apex6
@@ -53,6 +67,7 @@ Controls.ToolBar {
 
         Controls.Button {
             objectName: "saveButton"
+            focusPolicy: App.profile.apex6 ? Qt.TabFocus : Qt.StrongFocus
             // Spelled out rather than "Apply & save": a bare ampersand in a
             // button label is taken as a mnemonic, swallowed, and shown as an
             // underline on the next character -- it read as "Apply _ save".
@@ -66,9 +81,9 @@ Controls.ToolBar {
             // one is running. See ProfileModel.canSaveToFlash.
             enabled: (App.profile.dirty || App.profile.saveNeeded || (App.profile.apex6 && App.profile.loaded))
                      && App.profile.canSaveToFlash
-                     && !App.profile.writing
+                     && !App.profile.writing && !root.numberInput?.invalid
                      && (!App.profile.apex6 || !App.profile.nativeMacros.draftDirty)
-            onClicked: App.profile.write(true)
+            onClicked: root.write(true)
 
             Controls.ToolTip.visible: hovered
             Controls.ToolTip.text: App.profile.reloadRequired ? App.profile.hint : App.profile.canSaveToFlash

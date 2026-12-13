@@ -16,6 +16,7 @@
 
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Controls as Controls
 import org.kde.kirigami as Kirigami
 import org.kde.kirigamiaddons.formcard as FormCard
 import Apex5
@@ -85,37 +86,46 @@ Kirigami.ScrollablePage {
 
             FormCard.FormDelegateSeparator { visible: App.settings.mappingSwitchUsable }
 
-            FormSpinBox {
-                id: sleepSpin
+            FormCard.AbstractFormDelegate {
+                background: null
+                contentItem: RowLayout {
+                    Controls.Label { text: "Sleep after (minutes)"; Layout.fillWidth: true; wrapMode: Text.WordWrap }
+                    EditorSpinBox {
+                        id: sleepSpin
+                        objectName: "sleepMinutes"
+                        Accessible.name: "Sleep after (minutes)"
+                        enabled: page.settingsReady
+                        immediate: true
+                        from: 0
+                        to: App.settings.sleepMax
+                        // Other switches refresh the whole settings block while
+                        // an already submitted number is waiting to be sent.
+                        property int submitted: -1
+                        Binding on value {
+                            value: sleepSpin.submitted >= 0 ? sleepSpin.submitted : App.settings.sleepMinutes
+                            restoreMode: Binding.RestoreNone
+                        }
+                        onValueModified: if (enabled) {
+                            submitted = value
+                            sleepSettle.restart()
+                        }
+                        onEnabledChanged: if (!enabled) {
+                            sleepSettle.stop()
+                            submitted = -1
+                        }
 
-                objectName: "sleepMinutes"
-                enabled: page.settingsReady
-                label: "Sleep after (minutes)"
-                from: 0
-                to: App.settings.sleepMax
-                // The pad ships at 15 minutes and does not merely go quiet when
-                // it sleeps: it leaves the USB bus, taking any applied-but-
-                // unsaved config with it. 0 is never.
-                value: App.settings.sleepMinutes
-
-                // Written when the number settles, not on every step. Unlike
-                // every other spin box in this application this one is a device
-                // write -- holding the up arrow would otherwise queue a packet
-                // and a full read-back per minute, and the model's own
-                // read-back would land as another `valueChanged` and write
-                // straight back. The delegate exposes no `valueModified`, so
-                // the timer is what stands in for one.
-                onValueChanged: if (enabled) sleepSettle.restart()
-                onEnabledChanged: if (!enabled) sleepSettle.stop()
-
-                Timer {
-                    id: sleepSettle
-                    interval: 600
-                    // The guard is what stops the loop: a change that came from
-                    // the pad already matches the model, and writing it again
-                    // would be an echo rather than an edit.
-                    onTriggered: if (sleepSpin.enabled && sleepSpin.value !== App.settings.sleepMinutes)
-                                     App.settings.sleepMinutes = sleepSpin.value
+                        // Coalesce arrow repeats. Typing submits only on Return
+                        // or focus loss, and a pad change cancels pending writes.
+                        Timer {
+                            id: sleepSettle
+                            interval: 600
+                            onTriggered: {
+                                if (sleepSpin.enabled && sleepSpin.submitted !== App.settings.sleepMinutes)
+                                    App.settings.sleepMinutes = sleepSpin.submitted
+                                sleepSpin.submitted = -1
+                            }
+                        }
+                    }
                 }
             }
 
@@ -182,15 +192,15 @@ Kirigami.ScrollablePage {
 
             FormCard.FormDelegateSeparator {}
 
-            FormComboBox {
+            EditorComboBox {
                 objectName: "precisionCombo"
                 text: "Resolution"
                 description: App.settings.apex6 ? "The controller's stored stick resolution."
                              : "How finely the sticks are quantised. It does not "
                              + "rescale a profile's curve — measured: the stored "
                              + "bytes are identical at 10-bit and 12-bit."
-                model: App.settings.precisionNames
-                currentIndex: App.settings.precision
+                labels: App.settings.precisionNames
+                editorIndex: App.settings.precision
                 onActivated: App.settings.precision = currentIndex
             }
 

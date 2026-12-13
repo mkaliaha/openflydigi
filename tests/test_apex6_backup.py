@@ -170,6 +170,57 @@ class RestoreTests(unittest.TestCase):
         backup.write_config(self.pad, self.original, save=True)
         self.assertIn((0xa7, b"\1\0"), self.pad.history)
 
+    def test_on_pad_remap_after_mapping_read_invalidates_the_reviewed_profile(self):
+        for save in (False, True):
+            with self.subTest(save=save):
+                pad = captured_pad()
+                pad.main_firmware = 0x9086
+                pad.versions = (25, 110, 10)
+                pad.global_data[42] = 1  # Local mapping enabled.
+                profile = backup.read_config(pad)
+                shortcut = gpa6_profile.remap(pad.ram(5), "m1", "a")
+                send = pad.send
+                reads = 0
+
+                def remap(report, **kwargs):
+                    nonlocal reads
+                    if report[3] == 0xa3 and report[5:9] == bytes((0, 6, 0, 16)):
+                        reads += 1
+                        # Snapshot, verification, then a final verification for Save.
+                        if reads == (3 if save else 2):
+                            pad.configs[0][5] = shortcut
+                    return send(report, **kwargs)
+
+                with patch.object(pad, "send", remap), self.assertRaisesRegex(gpa6.ReloadRequired, "mapping changed"):
+                    backup.write_config(pad, profile, expected_config=profile, save=save)
+                self.assertEqual(pad.ram(5), shortcut)
+                self.assertFalse(any(cmd in (0xa4, 0xa7) for cmd, _ in pad.history))
+
+    def test_save_uses_both_slot_checks_to_detect_a_local_remap(self):
+        for phase in ("before", "during", "unchanged"):
+            with self.subTest(phase=phase):
+                pad = captured_pad()
+                pad.main_firmware = 0x9068
+                pad.global_data[42] = 1
+                original = pad.ram(5)
+                shortcut = gpa6_profile.remap(original, "m1", "a")
+                send = pad.send
+
+                def remap(report, **kwargs):
+                    if (phase == "before" and report[3] == 0xa1) or (phase == "during" and report[3] == 0xa7):
+                        pad.configs[0][5] = shortcut
+                    return send(report, **kwargs)
+
+                with patch.object(pad, "send", remap):
+                    if phase == "unchanged":
+                        self.assertEqual(gpa6_config.edit_ram(pad, 5, bytes, save=True), original)
+                    else:
+                        with self.assertRaisesRegex(gpa6.ReloadRequired, "mapping changed"):
+                            gpa6_config.edit_ram(pad, 5, bytes, save=True)
+                        self.assertEqual(pad.ram(5), shortcut)
+                self.assertEqual([cmd for cmd, _ in pad.history if cmd in (0xa1, 0xa4, 0xa7)],
+                                 [0xa1] if phase == "before" else [0xa1, 0xa7, 0xa1])
+
     def test_read_only_timeouts_retry_but_checks_still_reject_changes(self):
         self.pad.faults[4] = deque(["drop", "drop"])
         self.assertEqual(backup.read_config(self.pad).blocks(), self.original.blocks())
@@ -360,14 +411,16 @@ class RestoreTests(unittest.TestCase):
                 backup.write_config(pad, config)
             self.assertEqual(state(pad), initial)
 
-    def test_unchanged_opaque_trigger_can_be_backed_up_and_noop_restored(self):
+    def test_unchanged_opaque_trigger_survives_noop_and_mapping_only_restore(self):
         self.pad.maps[0][11] = 42
         config = backup.read_config(self.pad)
         backup.write_config(self.pad, config)
         self.assertEqual(self.pad.maps[0][11], 42)
         config.mapping.blob = bytearray(gpa6_profile.remap(config.mapping.blob, "m4", "a"))
-        with self.assertRaises(gpa6.ProtocolError):
-            backup.write_config(self.pad, config)
+        backup.write_config(self.pad, config)
+        self.assertEqual(self.pad.ram(5), config.mapping.blob)
+        self.assertEqual(self.pad.ram(6), config.motors.blob)
+        self.assertFalse(any(cmd == 0x53 for cmd, _ in self.pad.history))
 
     def test_guards_and_failed_recovery_publication_prevent_writes(self):
         for kwargs in ({"expected_uid": "ff" * 16}, {"expected_slot": 3},

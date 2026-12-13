@@ -171,17 +171,26 @@ the LT zone produced no button output. Releasing M1 restored the edits.
 Both images also accepted mappings that outlasted the physical input.
 With a 50 ms Turbo interval, On press, On release and Single press each
 produced X on 500 of the last 1,000 idle ticks. While held produced none.
-For Hold Shift 1 on M1, On release and Single press still routed M2 to
-the Shift 1 target at tick 1,100 after releasing M1 at tick 125. With
-While held, only the M2 tap during the hold used that layer.
+For Hold Shift 1 on M1, On release and Single press alternated between
+Shift and Base on successive releases. In six cycles with M3 mapped to A on
+Base and B on Shift, M3 produced B, A, B, A, B, A after release. With
+While held, only the M3 tap during the hold used Shift.
 
 For Toggle Shift 1, the harness pressed M1 for 99 ms every 600 ms and
 sampled M3 (Base A, Shift B) during each press and twice after release.
 On release and Single press both gave A during each press and B after
 all six releases. While held gave B, A, B, A, B, A after release.
-Toggle paired with Toggle Shift gave B, A, A, B, A, A. The editors
-refuse new On release and Single press Shift bindings and warn about
-pairing Toggle with Toggle Shift.
+Toggle paired with Toggle Shift gave B, A, A, B, A, A. Adding Long press
+X to Single press → Toggle Shift allowed an 80 ms tap to enter Shift
+and a 400 ms hold to emit X and return to Base. The editors explain
+these behaviors and refuse On release → Toggle Shift, which re-entered
+Shift even after a long hold.
+
+On both images, Long press and Double press with Toggle Shift 1
+returned to Base on the next button down and re-entered Shift when
+the gesture completed. Two qualifying gestures followed by one short
+tap gave B, B, A after release. The editor explains this behavior and
+allows both bindings.
 
 Five simultaneous While held actions on one source produced all five
 ordinary gamepad buttons, the first two Turbo buttons, the first four
@@ -196,6 +205,14 @@ four simultaneous press-once macros, a fifth on Long press played if
 the first four released at 299 ms and failed at 300 or 500 ms. At 500 ms
 an On press or Toggle fifth macro also failed.
 
+Four press-once macros can also crowd out a fifth on release. On both
+images, four 20 ms macros bound to While held or On press prevented
+the fifth from starting on a 20 ms hold. It played after 21 ms.
+With 500 ms macros a 100 ms hold missed the fifth and a 501 ms hold
+played it. These cases covered On release and Single press. With
+While held and immediate-loop or hold playback, releasing the source
+freed the slots in time. The editor gives conditional timing advice.
+
 Four On press or On release keyboard actions with usages 4–7 emitted
 4–6. Four simultaneous macro presses gave the same result. Two simultaneous
 consumer presses produced only the last ID. The same limits applied when
@@ -208,6 +225,16 @@ An On press pulse lasted 19 ms. With M1 held for 125 ms and a macro
 delaying X by 18 ms, hold mode and immediate-loop mode produced one X
 frame. Delays of 19 or 50 ms produced none. Once and finish-current-loop
 mode both produced all 25 programmed X frames at each delay.
+
+In Hold mode, X Press at 0 ms and X Release at 10 ms played for the full
+10 ms under the same pulse. Adding B Press at 15 ms gave B for just 4 ms.
+With While held, B lasted until M1 was released at 120 ms.
+
+At Space Station's 32-event recording limit, 15 X taps followed by
+simultaneous A and B presses left no time for the last chord. Both images
+played only the X taps in Once and both loop modes. In Hold mode the
+recorder puts all presses at 0 ms. Sixteen A/B pairs produced a single
+A+B hold until release. A copy with a new ID repeated these results.
 
 A macro moving the left stick to +127 at 0 ms and issuing Release at
 −40 at 20 ms moved from +32512 to center. Changing Release to Press
@@ -270,22 +297,57 @@ on both sides with the default response. Each interval below ended at 255.
 With a 64–255 trigger zone, Vader released X when the curve started at
 output 58. At 59 and 64 it kept X held for 1,000 idle ticks after full
 travel. The Pro released X in all three cases. On both controllers a
-peak output of 68 never pressed X and 69 did. The editors require a peak
-at least five above the start and, on Vader, a start at least six above
-the output at rest. For a stick up zone starting at 150 and a peak of 128,
+peak output of 68 never pressed X and 69 did.
+
+On Vader, a decreasing response can release above the zone. For 64–180
+→ X, a rest output of 185 left X held and 186 released it. For a curve
+falling from 255 to 0, an end threshold of 250 released and 251 held.
+The upper release margin is strictly greater than 20 native units,
+with 255 expanding to 1023. After priming the high side, a step down
+to 175 entered the 64–180 zone and 176 missed. With a 255 to 0 curve
+and a stop of 180 on both sides, starts of 0 and 5 kept X pressed at
+full squeeze and 6 released it. Returning to rest released X for all
+three starts on Vader. The Pro treats physical zero as zero output
+and kept X pressed at rest for starts of 0 and 5. The editor checks
+for a reachable entry on the appropriate side of rest.
+
+For a stick up zone starting at 150 and a peak of 128,
 input (0, 32767) missed but (20000, 32767) activated X. The second sample
 lies outside the inscribed circle. Whether the hardware sends such a sample
 is unverified, so the stick curve warning is advisory.
 
 Both engines compare 10-bit trigger values. A curve coordinate of 255
 expands to 1023. Other coordinates use four times the stored value.
+The firmware stores the segment slope in signed 16.16 fixed point before
+multiplying by the input distance. With midpoints (124, 121) and (130, 189),
+Vader input 127 gives 619 internally. Rounding just once would give 620.
+The 150–155 zone never fired on Vader but did on Pro. With midpoints
+(120, 120) and (132, 197), the 132–134 zone fired at Vader input 123.
+
 Vader samples 256 input values and the Pro samples 1,024. For a 64–180
 zone, an upward sweep entered at 69 and a downward sweep re-entered
 at 175. Entry from above required an output greater than five. The
 step (64, 0) to (64, 255) skipped the zone entirely. Replacing the
 second node with (65, 255) still missed on Vader but worked on the Pro.
-With (64, 180) both produced X. The editor checks both entry directions
-and keeps existing unreachable zones available for repair.
+With (64, 180) both produced X on the first full pull. On pulls two
+through four both missed. Changing 180 to 175 restored repeated hits.
+Both engines retain a filtered position with a 20-unit margin. An inactive
+trigger can skip samples below 24 native units, so a return to rest can
+leave that position unchanged. The editor checks two full sweeps with
+the zone alone for advice. A different pull or another active zone can
+change the result. The editor checks reachability separately.
+
+On the Pro, the initial dead zone includes the first input even when a
+second node shares it. With (64, 0), (64, 185), (100, 255), the response
+stayed at zero through native sample 256 and then reached 741, skipping
+the 64–180 zone. Moving the second node to (65, 185) restored activation.
+
+Equal Start and End inputs bypassed the entire stick or trigger curve
+on both images. On Vader a trigger curve from (127, 255) to (127, 80)
+left X held for 1,000 ticks at rest after pulling through a 0–180 zone.
+Changing the final input to 128 restored release. The editor keeps the
+stored coordinates and checks the effective linear response for a
+collapsed window.
 
 With the curve (0, 0), (126, 0), (128, 179), (255, 146), a gradual
 full squeeze and release missed a 147–149 zone on both engines. Jumping
@@ -320,8 +382,16 @@ blocks exactly. **Switching slots with A2 also persisted a pending mapping
 without A7.** Its acknowledgement preceded the actual slot change. Do not
 cycle slots for a read-only export.
 
-The [mock](../../flydigi/mock/apex6.py) advances the queued tasks after
-dispatch by default. With `FakeVader5(auto_advance=False)`, `run_tasks()`
+The [mock](../../flydigi/mock/apex6.py) builds synthetic defaults from the
+7.2.2.8 field values. These include the command 1 version tuple, a 182-byte
+XMUL 1.8 mapping, stick centers at 13/255, LB gyro activation and asymmetric
+level-3 grip curves. `FakeVader5(sparse=True)` supplies a 46-byte mapping
+without the optional extensions. Replay remains the reference for mapping
+activation, legacy sparse Shift rejection, old gyro normalization and
+unsupported motor scene commands.
+
+The mock advances queued tasks after dispatch by default.
+With `FakeVader5(auto_advance=False)`, `run_tasks()`
 lets tests separate the reply from storage. In replay, a reboot before
 the save task lost pending changes. A2 echoed the destination with the
 outgoing checksums. Its task persisted the outgoing slot index, globals,
@@ -344,12 +414,12 @@ the global settings shared by all profiles.
   or a reply times out. A different selection fails immediately. After a
   switch the Vader editor verifies the destination, controller identity,
   formats and unchanged global payload. It checks the outgoing slot's
-  CRC16 in the A2 reply and again in A1 after the switch. An inactive
-  factory slot can have no stored record and report zero in A1.
-  The replay switched from a clean slot to another and back with an exact
-  match. Failing the emulated `dev_map_0` write also produced zero after
-  switching away from a pending edit. The editor accepts zero only for
-  the known factory mapping and keeps the recovery copy on failure.
+  CRC16 in the A2 reply and checks any nonzero outgoing CRC16 in A1 after
+  the switch. Zero in an inactive slot is ambiguous. A clean factory slot
+  had no stored record. An edited profile with a left trigger midpoint of
+  (138, 189) and a 329 ms double-press window had a stored record with
+  CRC16 zero. Both switched back byte-for-byte in the replay. The editor
+  keeps the recovery copy and verifies the active destination in both cases.
   It never retries or reverses A2.
 - `openflydigi.vader5.backup.v1` contains raw blocks 1, 4, 5 and 6, the
   full padded UUID, mock flag, slot, device type, firmware tuple, feature mask,
@@ -375,18 +445,27 @@ the global settings shared by all profiles.
 - Before a write the editor compares the reviewed configuration to fresh
   RAM, exports a recovery copy to a new file and reads it back. It checks
   identity, active slot, other slots’ CRCs and all four blocks around each
-  step. The Vader dispatcher accepted A3 reads during staging, so the writer
-  repeats the comparison before A4 commit. The transport rechecks all
+  step. Each step's full read-back also serves as the next step's preflight.
+  The Vader dispatcher accepted A3 reads during staging, so the writer
+  repeats the comparison before A4 commit. Its final A1 check replaces
+  the generic slot query here to avoid the native transport’s 100 ms
+  wait for an identical request. The transport rechecks all
   four RAM fingerprints just before each mutation, including rollback
   and A7. The expected bytes follow the direction of each step. Both
   the writer and slot selector query RAM 5 last to detect late local
   remaps. An A4 abort can still discard a staged transfer after a remap.
-  These checks narrow the race. The firmware has no atomic comparison
-  and write operation.
+  These checks narrow the race. In both replay and the mock, a switch
+  after the final check left A4 staging intact. Commit changed the newly
+  active slot and identified it in the reply. The writer detected this
+  only after the change. A7 accepted the old slot number and the queued
+  task saved the active slot. The firmware has no atomic comparison and
+  write operation.
 - Each mutation enters the rollback journal after the final check and
   immediately before transmission. For A4 this means the commit packet.
-  A begin or data packet only changes the staging buffer. On failure,
-  rollback requires the exact expected state and the same controller and
+  A begin or data packet only changes the staging buffer. If a disconnect
+  interrupts staging before any mutation, the desktop waits for the worker
+  to finish and rechecks the full baseline before resuming the draft.
+  Rollback requires the exact expected state and the same controller and
   slot. An uncertain A7 leaves verified RAM in place. Check persistence
   after reconnect before deciding whether to restore.
 
@@ -431,6 +510,11 @@ that loaded and read back exactly. The desktop can stage successive
 repairs locally. Partial repairs cannot be applied. When the old
 profile can migrate immediately, the desktop converts a copy first so
 new curves and zones are authored in the 1.10 coordinate system.
+
+The vendor migration guard requires an identity curve on a trigger
+with zones. In a separate 1.8 example, resetting the left trigger from
+(10, 0)–(235, 255) to (0, 0)–(255, 255) before conversion preserved its
+30–192 → X zone through a guarded write, Save and reinitialization.
 
 A separate Apply activated the 17 ms macro. Save queued persistence, then
 the storage task ran. A fresh initialization reproduced the edit and macro

@@ -8,6 +8,8 @@ The pad has no animation generator -- see flydigi/lighting.py -- so choosing an
 effect rewrites the frames it plays. That is why every colour or effect change
 here regenerates the blob rather than setting a mode byte and stopping.
 """
+from copy import deepcopy
+
 from PySide6.QtCore import (Property, QAbstractListModel, QModelIndex, QObject,
                             Qt, Signal, Slot)
 from PySide6.QtQml import QmlElement
@@ -193,6 +195,7 @@ class LightingModel(QObject):
         self._saved = True
         self._dirty = False
         self._colours = ColourListModel(self)
+        self._effects = {}
         self._colours.changed.connect(self._regenerate)
         self._info = ""
         self._apex6 = False
@@ -240,6 +243,7 @@ class LightingModel(QObject):
             self._stored = None
             self._saved = True
         self._apex6 = apex6
+        self._effects.clear()
         self._edited = None
         self._pending = None
         self._info = ""
@@ -302,6 +306,24 @@ class LightingModel(QObject):
             return
         if self._effect_index == value:
             return
+        if self._apex6 and self.loaded:
+            # Only the selected effect is serialized. Visiting Solid must
+            # not trim a Gradient palette or change its brightness and speed.
+            self._effects[self.effect] = self._edited
+            if value in self._effects:
+                sync = self.gripSync
+                self._edited = self._effects.pop(value)
+                self._effect_index = value
+                self._colours.setColours(self._edited.colours)
+                self._colours.setAllowed(self._max_colours())
+                changed = sync != self.gripSync
+                self._edited.grip_sync = sync
+                self._mark(encode=changed)
+                self.effectChanged.emit()
+                self.brightnessChanged.emit()
+                self.cycleTimeChanged.emit()
+                return
+            self._edited = deepcopy(self._edited)
         self._effect_index = value
         self.effectChanged.emit()
         self._regenerate()
@@ -396,6 +418,7 @@ class LightingModel(QObject):
 
     @Slot(bytes, str, int)
     def configLoaded(self, blob, uid="", slot=-1):
+        self._effects.clear()
         self._saved = (self._saved or self._apex6
                        or (uid, slot, blob) != (self._uid, self._slot, self._stored))
         self._pending = None
@@ -420,8 +443,10 @@ class LightingModel(QObject):
     @Slot(bytes, str, int)
     def apex6ConfigLoaded(self, blob, uid, slot):
         # A reconnect must not replace an edit; explicit Reload clears first.
-        if self._apex6 and (self.dirty or self.writing) and (uid, slot) == (self._uid, self._slot):
+        if (self._apex6 and self.loaded and (uid, slot) == (self._uid, self._slot)
+                and (self.dirty or self.writing or self._stored == blob)):
             return
+        self._effects.clear()
         self._pending = None
         self._apex6 = True
         self._uid, self._slot = uid, slot
@@ -501,6 +526,8 @@ class LightingModel(QObject):
         if (blob, uid, slot) != (self._pending, self._uid, self._slot):
             return False
         self._stored, self._pending = self._pending, None
+        if self._apex6 and self._edited.blob == self._stored:
+            self._effects.clear()
         self._saved = bool(saved)
         self._mark(encode=False)
         self.backendChanged.emit()

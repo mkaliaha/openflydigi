@@ -15,26 +15,36 @@ Lighting and mapping/vibration each have their own Apply action. The worker
 submits only the participating changes and merges verified values into
 the baseline. Drafts on other pages remain local. An unfinished macro blocks
 a profile write. A factory layout can contain several bindings that prevent
-XMUL 1.10 activation. The editor accepts an intermediate repair only if it
-removes at least one activation warning and adds none. Profile Apply and
-Save remain disabled until validation succeeds. Lighting continues to use
-the verified baseline. Lighting drafts retain each mode’s settings until
+XMUL 1.10 activation. Intermediate repairs, including individual macro
+updates, must remove at least one activation warning and add none.
+Profile Apply and Save remain disabled until validation succeeds.
+Lighting continues to use the verified baseline. Lighting drafts retain
+each mode’s settings until
 Apply, discard or a verified replacement. Switching a trigger off and back
-on before applying restores its original parameters.
+on before applying restores its original parameters. Strength changes use
+the confirmed curves as their starting point. Returning the slider to its
+original level preserves the separate grip curves and trigger midpoints.
+Choosing level 1 on a zero-strength trigger still repairs its curve.
 
 The desktop picker checks drafts and pending legacy saves before switching controllers.
 Confirmation is tied to the draft revision and the full destination selector.
 If the bus order changes, the picker resolves that selector again. Switching
 pads cancels queued Vader requests and ignores late replies.
-Quitting from the window or tray also asks before discarding changes.
+Quitting from the window or tray resolves pending profile numbers before
+checking the draft revision and asking for confirmation. A pending
+immediate sleep-time edit is cancelled so the prompt cannot send it.
 Hiding the window in the tray keeps the editor alive.
 
-Connected polling checks the active Vader slot. Returning to the window,
-refreshing the device list or choosing Configure rechecks the selected
+Connected polling checks the active Vader slot and its mapping and global
+checksums in one A1 reply. A difference triggers a full read. These checksums
+do not cover lighting or motors. Returning to the window, refreshing
+the device list or choosing Configure rechecks the selected
 controller even when its device node is unchanged. Back up from pad also
 compares the snapshot with the reviewed baseline. A clean editor can adopt
 new data. If a draft conflicts with the pad, the editor keeps the draft
-and blocks writes until reload.
+and blocks writes. A rescan or **Check again** unlocks it only on a full
+match. The user can also discard and reload. Replacing the profile cancels open pickers
+and slider gestures so they cannot edit the newly loaded slot.
 
 The [writer](../../flydigi/vader5_backup.py) requires a verified recovery
 file and unchanged baseline before mutation. Only an explicit profile
@@ -71,6 +81,16 @@ retains unsent edits. Both profile buttons require the active slot, a ready pad,
 no write in progress and no unfinished macro draft. **Apply** requires changes.
 **Save profile** is available even for an unchanged loaded profile.
 [Native GUI implementation](../../gui/README.md#apex-6-routing)
+
+Repeated clicks on Reload share an outstanding profile read. The slot,
+mapping and lighting come from one accepted snapshot. Replacing the lighting
+closes any colour picker for the previous profile. Each lighting effect keeps
+its own palette, brightness and speed until Apply or replacement, so visiting
+Solid leaves an eight-colour Gradient intact. The swatches wrap at narrow widths.
+
+The sleep control checks the entire typed number on Return or focus loss.
+Arrow repeats are coalesced. Changing controllers cancels the pending write
+and binds the control to the new controller's minutes.
 
 The worker reports ambiguous switch, Save and incomplete rollback outcomes
 against the original UUID and slot. The affected editor clears the running

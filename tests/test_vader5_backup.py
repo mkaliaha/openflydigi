@@ -97,31 +97,27 @@ class BackupTests(unittest.TestCase):
         self.assertEqual(backup.load_config(self.recovery).blocks(), self.current.blocks())
         self.assertEqual(self.mutations(), [(0xa2, bytes([1]))])
 
-    def test_missing_outgoing_record_is_safe_only_for_factory_bytes(self):
+    def test_switch_round_trip_with_factory_and_stored_zero_crc(self):
         factory = self.pad.stored_configs[2][5]
-        # A nondefault timing with CRC16 zero is indistinguishable from no record in A1.
-        zero = gpa6_profile.timing(factory, double_ms=17113)
+        # A normal trigger curve and double-press window yield CRC16 zero.
+        edited = gpa6_profile.MappingConfig(gpa6_profile.upgrade_to_110(factory))
+        edited.set_response_curve("trigger", "left", points=[(138, 189)])
+        zero = gpa6_profile.timing(edited.blob, double_ms=329)
         self.assertEqual(zero[2:4], b"\0\0")
-        for case, blob in (("factory", factory), ("nonmock", factory), ("edited-18", self.current.blocks()[5]),
-                           ("edited-110", self.wanted.blocks()[5]), ("zero", zero)):
+        for case, blob in (("factory", factory), ("zero", zero)):
             with self.subTest(case=case):
                 self.prepare_pad()
-                if case == "nonmock":
-                    self.pad.path = "receiver-fixture"  # Never exempt synthetic defaults on hardware.
                 self.pad.configs[2][5] = blob
                 self.current = backup.read_config(self.pad, expected_uid=self.pad.uid)
                 self.recovery = self.recovery.with_name(case + ".json")
-                # The dispatcher acknowledges the reviewed live CRC before
-                # the queued switch fails to store the outgoing mapping.
-                with patch.object(self.pad, "_flush", return_value=None):
-                    if case == "factory":
-                        self.assertEqual(self.switch().cfg_id, 1)
-                    else:
-                        with self.assertRaisesRegex(gpa6.ReloadRequired, "outgoing mapping"):
-                            self.switch()
-                self.assertEqual(self.pad.slot, 1)
-                self.assertEqual(self.mutations(), [(0xa2, bytes([1]))])
+                selected = self.switch()
+                self.assertEqual(gpa6.Protocol(self.pad).config_state()[3], 0)
                 self.assertEqual(backup.load_config(self.recovery).blocks(), self.current.blocks())
+                original = self.current
+                self.current = selected
+                self.recovery = self.recovery.with_name(case + "-back.json")
+                self.assertTrue(self.switch(2).matches_snapshot(original))
+                self.assertEqual(self.mutations(), [(0xa2, bytes([1])), (0xa2, bytes([2]))])
 
     def test_switch_rechecks_after_backup_and_refuses_a_stale_or_cancelled_selection(self):
         for slot in (True, -1, 4):
@@ -253,16 +249,23 @@ class BackupTests(unittest.TestCase):
                 self.assertEqual(copy.blocks()[5], blob)
                 steps = copy.mapping.macro(1)["steps"]
                 self.assertEqual(steps, [press, dict(release, target=dict(moved, axis_x=x))])
+                copy.mapping.set_macro(1, steps, press_limits=True)
+                self.assertEqual(bytes(copy.mapping.blob), blob)
                 with self.assertRaisesRegex(ValueError, "Release centres"):
-                    copy.mapping.set_macro(1, steps, press_limits=True)
+                    changed = dict(release, target=dict(moved, axis_x=42))
+                    copy.mapping.set_macro(1, [press, changed], press_limits=True)
                 self.pad.configs[2][5] = self.current.blocks()[5]
                 restored = self.write(copy, path=self.recovery.with_name(f"stick-{x}.json"))
                 self.assertEqual(restored.blocks()[5], blob)
-        # A genuine unmatched Press still cannot be backed up as restorable.
+        # Pairing is enforced on authored timelines, including edits to a stored one.
         body[offset] = 0
         self.pad.configs[2][5] = gpa6_config.wrap_blob(body)
+        saved = backup.read_config(self.pad, expected_uid=self.pad.uid)
+        steps = saved.mapping.macro(1)["steps"]
+        steps[0]["delay"] = 1
         with self.assertRaisesRegex(ValueError, "missing a release"):
-            backup.read_config(self.pad, expected_uid=self.pad.uid)
+            saved.mapping.set_macro(1, steps, press_limits=True)
+        self.assertEqual(saved.blocks()[5], self.pad.ram(5))
 
     def test_schema_metadata_integrity_and_block_validation(self):
         packed = backup.pack_config(self.current)
@@ -296,7 +299,7 @@ class BackupTests(unittest.TestCase):
             lambda c: c.source.update(uid="02" * 13 + "000000"),
             lambda c: c.source.update(mock=False),
             lambda c: c.source["firmware"].__setitem__(1, 7),
-            lambda c: c.global_data.__setitem__(9, 0),
+            lambda c: c.global_data.__setitem__(9, ord("X")),
             lambda c: c.global_data.__setitem__(41, 2),
             lambda c: c.motors.blob.__setitem__(42, 0xff),
             lambda c: c.motors.blob.__setitem__(15, 0x55),
@@ -394,6 +397,20 @@ class BackupTests(unittest.TestCase):
         self.assertEqual([cmd for cmd, _ in self.mutations()].count(0xa7), 1)
         self.assertEqual(self.mutations()[-1][0], 0xa7)
 
+    def test_adjacent_writes_share_one_full_readback_and_recheck_before_dispatch(self):
+        wanted = self.current.copy()
+        wanted.set_setting("sleep_time", 17)
+        wanted.set_setting("usb_report_rate_hz", 500)
+        self.assertEqual(self.write(wanted).blocks(), wanted.blocks())
+        history = list(self.pad.history)
+        first, second = [i for i, (cmd, _) in enumerate(history) if cmd == 0xa0]
+        queries = [data for cmd, data in history[first + 1:second] if cmd == 0xa3]
+        # Each block's first data chunk occurs once. The second A0 still
+        # checks every fingerprint at dispatch, with the local remap last.
+        self.assertCountEqual([data[1] for data in queries if data[0] == 0 and data[2] == 0],
+                              gpa6_config.RAM_BLOCKS)
+        self.assertEqual([data[:2] for data in queries[-4:]], [bytes([1, i]) for i in (4, 6, 1, 5)])
+
     def test_global_edit_after_ram1_read_stops_apply_and_rollback(self):
         wanted = self.current.copy()
         wanted.set_setting("sleep_time", 17)
@@ -477,6 +494,23 @@ class BackupTests(unittest.TestCase):
                     self.assertEqual(self.mutations(), [])
                     self.assertEqual(self.pad.ram(ram), other)
                     self.assertEqual(backup.load_config(self.recovery).blocks(), self.current.blocks())
+
+    def test_writes_avoid_consecutive_identical_control_queries(self):
+        # Native handles wait 100 ms before repeating an identical request.
+        for action in ("apply", "save", "switch"):
+            with self.subTest(action=action):
+                self.prepare_pad()
+                self.recovery = self.recovery.with_name(action + ".json")
+                if action == "switch":
+                    self.switch()
+                elif action == "save":
+                    self.write(self.current, save=True)
+                else:
+                    self.write()
+                    commits = [data for cmd, data in self.mutations() if cmd == 0xa4 and data[0] == 2]
+                    self.assertEqual(len(commits), 2)
+                history = list(self.pad.history)
+                self.assertEqual([a for a, b in zip(history, history[1:]) if a == b], [])
 
     def test_third_party_edit_during_staging_is_never_overwritten(self):
         send = self.pad.send

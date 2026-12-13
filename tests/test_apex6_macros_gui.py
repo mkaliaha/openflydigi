@@ -5,7 +5,9 @@
 """Macro authoring through Qt models, independent fixtures and fake hardware."""
 from collections import deque
 import json
+import os
 from pathlib import Path
+import struct
 import sys
 import threading
 import time
@@ -14,7 +16,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test_apex6_gui import MockBusTests, QT, until
-from flydigi import gpa6_actions as actions, gpa6_backup, gpa6_config, gpa6_macros, gpa6_profile, macros, mapping, mock
+from flydigi import evdev, gpa6_actions as actions, gpa6_backup, gpa6_config, gpa6_macros, gpa6_profile, macros, mapping, mock
 from flydigi.mock.apex6 import FakeApex6
 from gui.app import App
 from gui.models.profile import ProfileModel
@@ -323,7 +325,9 @@ class MacroModelTests(unittest.TestCase):
         editor.moveStep(-1)
         self.assertFalse(editor.validation)
         editor.mode = 3
-        self.assertIn("press_hold", editor.validation)
+        self.assertTrue(editor.canCommit, editor.validation)
+        editor.commit()
+        self.assertEqual([step["event"] for step in self.macro()["steps"]], [1, 0])
         editor.step = 1
         editor.removeStep()
         self.assertFalse(editor.validation)
@@ -404,7 +408,8 @@ class SelectedRecordingTests(MockBusTests):
 
     def test_selected_pad_supplies_each_recording_and_native_stop_stages_a_draft(self):
         entered = threading.Event()
-        def capture(ctrl, seconds, should_stop):
+        def capture(ctrl, seconds, should_stop, ready):
+            ready()
             if ctrl is self.native:
                 entered.set()
                 deadline = time.monotonic() + 2
@@ -428,7 +433,7 @@ class SelectedRecordingTests(MockBusTests):
             editor.createLayer()
             before = profile._pack()
             self.app.recordNativeMacro()
-            until(entered.is_set)
+            until(lambda: entered.is_set() and self.app.macroRecordingReady)
             self.app.stopMacroRecording()
             until(lambda: not self.app.macroRecording)
             self.assertIs(recorder.call_args.args[0], self.native)
@@ -444,11 +449,59 @@ class SelectedRecordingTests(MockBusTests):
                 dict(key="x", event=1, delay=0), dict(key="x", event=0, delay=123)])
             self.assertFalse(config.macros(layer=0))
 
+    def test_cancel_during_save_then_capture_from_first_tap_to_step_limit(self):
+        self.select(1, self.native)
+        busy, release = threading.Event(), threading.Event()
+        send = self.native.send
+
+        def delayed(*args, **kwargs):
+            if self.app.profile.writing and not release.is_set():
+                busy.set()
+                release.wait(3)
+            return send(*args, **kwargs)
+
+        read_fd, write_fd = os.pipe()
+        self.addCleanup(os.close, read_fd)
+        self.addCleanup(os.close, write_fd)
+        with patch.object(self.native, "send", delayed), \
+             patch.object(evdev, "usb_device_of_hidraw", return_value="/usb/apex"), \
+             patch.object(evdev, "find_device", return_value=(f"/proc/self/fd/{read_fd}", "gamepad")), \
+             patch.object(evdev, "input_belongs_to", return_value=True) as matches:
+            self.app.profile.write(True)
+            until(busy.is_set)
+            self.app.recordNativeMacro()
+            self.assertTrue(self.app.macroRecording)
+            self.assertFalse(self.app.macroRecordingReady)
+            old = self.app._macro_stop
+            self.app.stopMacroRecording()
+            self.assertFalse(self.app.macroRecording)
+            self.app.recordNativeMacro()
+            self.app.thread.worker.macro_recording_ready.emit(old)
+            self.assertFalse(self.app.macroRecordingReady)
+            matches.assert_not_called()
+            release.set()
+            until(lambda: self.app.macroRecordingReady)
+            self.assertEqual(matches.call_count, 2)
+            for i in range(34):
+                sec, usec = divmod(i * 125000, 1000000)
+                os.write(write_fd, struct.pack(evdev._EVENT_FMT, sec, usec, evdev.EV_KEY, evdev.BTN_X, 1 - i % 2))
+                os.write(write_fd, struct.pack(evdev._EVENT_FMT, sec, usec, evdev.EV_SYN, evdev.SYN_REPORT, 0))
+            until(lambda: not self.app.macroRecording)
+        self.assertFalse(self.app.macroRecordingReady)
+        editor = self.app.profile.nativeMacros
+        self.assertTrue(editor.recordingFull and editor.canCommit, editor.error)
+        self.assertFalse(self.app.profile.nativeConfig.mapping.macros())
+        editor.commit()
+        self.assertFalse(editor.recordingFull)
+        self.assertEqual(self.app.profile.nativeConfig.mapping.macro(0)["steps"],
+                         [dict(key="x", event=1 - i % 2, delay=125 if i else 0) for i in range(32)])
+
     def test_switching_pads_discards_in_flight_capture(self):
         entered, release = threading.Event(), threading.Event()
-        def capture(ctrl, seconds, should_stop):
+        def capture(ctrl, seconds, should_stop, ready):
             entered.set()
             release.wait(2)
+            ready()
             return [dict(key="a", event=1, delay=0), dict(key="a", event=0, delay=100)]
 
         self.select(1, self.native)
