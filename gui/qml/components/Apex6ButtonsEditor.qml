@@ -23,12 +23,12 @@ ColumnLayout {
     }
 
     FormCard.FormCard {
-        FormComboBox {
+        EditorComboBox {
             objectName: "nativeLayer"
             text: "Mapping layer"
             description: "Use a Hold Shift or Toggle Shift action on the base layer to activate another layer."
-            model: root.editor.layerNames
-            currentIndex: root.editor.layer
+            labels: root.editor.layerNames
+            editorIndex: root.editor.layer
             onActivated: (index) => root.editor.layer = index
         }
         FormCard.FormButtonDelegate {
@@ -66,12 +66,12 @@ ColumnLayout {
             text: "Contains an unsupported action"
             description: "The stored actions are preserved. Reset this button to remove its override before creating a replacement."
         }
-        FormComboBox {
+        EditorComboBox {
             objectName: "nativeAction"
             visible: root.editor.actionNames.length > 0
             text: "Action"
-            model: root.editor.actionNames
-            currentIndex: root.editor.action
+            labels: root.editor.actionNames
+            editorIndex: root.editor.action
             onActivated: (index) => root.editor.action = index
         }
         FormComboBox {
@@ -89,7 +89,7 @@ ColumnLayout {
             enabled: root.editor.editable
             text: "Output"
             model: root.editor.targetNames
-            currentIndex: root.editor.target
+            Binding on currentIndex { value: root.editor.target; restoreMode: Binding.RestoreNone }
             onActivated: (index) => root.editor.target = index
         }
         ColumnLayout {
@@ -137,25 +137,21 @@ ColumnLayout {
             RowLayout {
                 visible: root.editor.fixedLongPress === 0
                 Controls.Label { text: "Long press (ms)"; Layout.fillWidth: true }
-                Controls.SpinBox {
+                EditorSpinBox {
                     objectName: "nativeLongPress"
                     from: 1
                     to: 65535
-                    value: root.editor.longPress
-                    editable: true
-                    wheelEnabled: false
+                    Binding on value { value: root.editor.longPress; restoreMode: Binding.RestoreNone }
                     onValueModified: root.editor.longPress = value
                 }
             }
             RowLayout {
                 Controls.Label { text: "Double press (ms)"; Layout.fillWidth: true }
-                Controls.SpinBox {
+                EditorSpinBox {
                     objectName: "nativeDoublePress"
                     from: 1
                     to: 65535
-                    value: root.editor.doublePress
-                    editable: true
-                    wheelEnabled: false
+                    Binding on value { value: root.editor.doublePress; restoreMode: Binding.RestoreNone }
                     onValueModified: root.editor.doublePress = value
                 }
             }

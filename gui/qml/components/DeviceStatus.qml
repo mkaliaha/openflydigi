@@ -116,6 +116,8 @@ ColumnLayout {
                         if (root.showingDock)
                             return App.dock.present ? App.dock.dockedState
                                                     : "reading the dock…";
+                        if (App.vader5.available && App.vader5.verifyRequired)
+                            return "GPA6 · Check controller";
                         if (App.vader5.available && App.vader5.reloadRequired)
                             return "GPA6 · Reload required";
                         if (App.vader5.available)
@@ -199,7 +201,8 @@ ColumnLayout {
             ? App.vader5.canReload
             : !discard.busy)
         icon.name: "view-refresh"
-        text: root.showingDock ? "Reload from dock" : "Reload from pad"
+        text: root.showingDock ? "Reload from dock"
+            : App.vader5.available && App.vader5.verifyRequired ? "Check again" : "Reload from pad"
         onClicked: {
             // The bus as well as the device: pressing Reload with a pad that
             // has just been plugged in should find it, and the hotplug poll is
@@ -208,7 +211,9 @@ ColumnLayout {
             if (root.showingDock)
                 App.dock.reload();
             else if (App.devices.currentVader5Gpa6) {
-                if (App.vader5.dirty) {
+                if (App.vader5.verifyRequired) {
+                    App.vader5.refreshOnConnect()
+                } else if (App.vader5.dirty) {
                     discardVader.revision = App.vader5.revision
                     discardVader.open()
                 } else {

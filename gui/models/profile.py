@@ -1421,6 +1421,10 @@ class ProfileModel(QObject):
         package = self.nativeConfig
         return package is not None and gpa6_profile.supports_mapping_features(package.source["format_versions"][1])
 
+    @Property(bool, notify=loadedChanged)
+    def nativePlaybackLimits(self):
+        return self.nativeConfig is not None and gpa6_profile.has_press_limits(self.nativeConfig.source)
+
     def mappingFeatureConfig(self):
         package = self.nativeConfig
         return gpa6_profile.mapping_feature_config(package.mapping.blob, package.source["format_versions"][1], package.cfg_id)

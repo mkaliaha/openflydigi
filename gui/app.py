@@ -97,6 +97,8 @@ class App(QObject):
     padSelectionChanged = Signal()
     dsModeChanged = Signal()
     confirmPadRequested = Signal(str, bool)
+    confirmTrayQuitRequested = Signal()
+    trayQuitConfirmed = Signal(int)
     draftRevisionChanged = Signal()
 
     def __init__(self, parent=None):
@@ -166,6 +168,7 @@ class App(QObject):
         self._devices.refreshRequested.connect(partial(self._scan_devices, explicit=True))
         self._scan_pending = False
         self._scan_again = False
+        self._scan_vader = None
         self._polling = False
         self._window_visible = True
         # Our own copy, because `connectedChanged` is not an edge: both
@@ -179,8 +182,9 @@ class App(QObject):
         self._pad_actions = ()
         self._backend_key = None
         self._lighting_profile = -1
-        self._native_refresh_pending = False
+        self._native_refresh_pending = None
         self._devices.relayTargetChanged.connect(self._select_relay)
+        self._vader5.targetChanged.connect(self._vader_target_changed)
         self.padReadyChanged.connect(self._select_relay)
         self._device.connectedChanged.connect(self._connection_changed)
         self._profile.cfgIdChanged.connect(self._profile_loading)
@@ -244,6 +248,7 @@ class App(QObject):
         self._vader5.library.requested.connect(worker.vader_library)
         worker.vader_library_finished.connect(self._vader5.library.finished)
         self._vader5.requested.connect(worker.vader_config)
+        worker.vader_recording_ready.connect(self._vader5.recordingReady)
         worker.vader_config_finished.connect(self._vader5.finished)
         self._devices.padSelected.connect(self._pad_requested)
         self._devices.padSelected.connect(worker.select_pad)
@@ -342,6 +347,9 @@ class App(QObject):
                 self._scan_again = True
             return
         self._scan_pending = True
+        # A manual scan or resume also verifies an unchanged receiver. If
+        # discovery moves the target, targetChanged already starts a read.
+        self._scan_vader = self._devices.vader5_target() if explicit else None
         self.requestDevices.emit()
 
     @Slot()
@@ -349,22 +357,34 @@ class App(QObject):
         self._scan_pending = False
         if self._scan_again:
             self._scan_again = False
-            self._scan_devices()
+            self._scan_devices(explicit=True)
+        elif (self._scan_vader and self._scan_vader == self._devices.vader5_target()
+              and self._window_visible and self._polling):
+            self._vader5.revalidate()
+
+    def _vader_target_changed(self):
+        if self._vader5.available:
+            self._device.clearFailure()
+        if self._polling:
+            self._resume_polling()
 
     def _poll_pad(self, *, explicit=False):
         if self._pending_selections or self._xhaptics.running:
             return
-        if self._requested_pad:
+        if self._vader5.available:
+            self._vader5.revalidate(slot_only=not explicit)
+        elif self._requested_pad:
             self.requestInfo.emit()
         else:
             self._scan_devices(explicit=explicit)
 
     @Slot()
     def shutdown(self):
-        self._vader5.cancelPending()
         self._xhaptics.shutdown()
         self.stopVibrationTest()
         self._cancel_macro_recording()
+        if self.thread is not None:
+            self._vader5.shutdown()
         if self._polling:
             self._polling = False
             self._info_timer.stop()
@@ -418,8 +438,8 @@ class App(QObject):
         """
         if self._screen.busy or not self._window_visible:
             return
-        self._info_timer.start(
-            INFO_INTERVAL_MS if self._device.connected else SEARCH_INTERVAL_MS)
+        connected = self._device.connected or self._vader5.available
+        self._info_timer.start(INFO_INTERVAL_MS if connected else SEARCH_INTERVAL_MS)
 
     def _connection_changed(self):
         """Hunt for the pad while it is gone, and read it whole when it returns.
@@ -489,11 +509,22 @@ class App(QObject):
     def draftRevision(self):
         return self._draft_revision
 
+    @Property(bool, notify=draftRevisionChanged)
+    def stagedChanges(self):
+        return not self._profile.apex6 and (self._profile.saveNeeded or self._lighting.saveNeeded)
+
+    @Property(bool, notify=draftRevisionChanged)
+    def needsDiscard(self):
+        return self._vader5.dirty or self._profile.dirty or self._lighting.dirty or self.stagedChanges
+
     @Slot(int, bool)
     def selectDevice(self, row, configure):
         """All desktop pickers share the same guard, including while a dock is open."""
         selector = self._devices.replacement_pad(row)
-        if selector and (self._vader5.dirty or self._profile.dirty or self._lighting.dirty):
+        if selector and self._vader5.writing:
+            self._device.error = "Wait for the Vader 5 Pro write to finish before switching controllers."
+            return
+        if selector and self.needsDiscard:
             self.confirmPadRequested.emit(selector, configure)
             return
         self._select_device(row, configure)
@@ -512,6 +543,7 @@ class App(QObject):
     def _select_device(self, row, configure):
         self._devices.select(row)
         if configure and self._vader5.available:
+            self._vader5.revalidate()
             self._vader5.openRequested.emit()
 
     @Property(DockModel, constant=True)
@@ -610,6 +642,16 @@ class App(QObject):
     # -- actions -----------------------------------------------------------
 
     @Slot()
+    def refreshSettings(self):
+        """A standalone page can have a bound handle before its first info reply.
+
+        With discovery running, wait for the selected handle. Its connection
+        callback already requests settings when the device becomes available.
+        """
+        if self.padReady or (not self._polling and self._backend_key):
+            self.requestSettings.emit()
+
+    @Slot()
     def reload(self):
         """Re-read from the pad: info now, and the open profile on demand.
 
@@ -619,8 +661,8 @@ class App(QObject):
         if self._polling and not self.padReady:
             self._poll_pad(explicit=True)
             return
-        if not self._profile.reloadRequired:
-            self._lighting.clear(apex6=self._profile.apex6, reloading=True)
+        if not self._profile.apex6 and not self._profile.reloadRequired:
+            self._lighting.clear(reloading=True)
         self.requestInfo.emit()
         self._read_the_rest(keep_edits=False)
 
@@ -642,9 +684,10 @@ class App(QObject):
         if self._profile.apex6:
             # Reconnecting during an explicit reload must not cancel the
             # current-profile read requested by the user.
-            if not keep_edits or not (self._lighting.dirty or self._profile.dirty
-                                      or self._profile.writing or self._lighting.writing):
-                self._native_refresh_pending = True
+            if not keep_edits or (self._native_refresh_pending is None
+                                  and not (self._lighting.dirty or self._profile.dirty
+                                           or self._profile.writing or self._lighting.writing)):
+                self._native_refresh_pending = (self.draftRevision, keep_edits)
             self.requestStatus.emit()
             self.requestTransport.emit()
             self.requestSettings.emit()
@@ -797,6 +840,10 @@ class App(QObject):
         self.padSelectionChanged.emit()
         if selector:
             self.requestInfo.emit()
+        elif self._vader5.available:
+            # The worker may have reported an old handle's failure while
+            # draining its queue, after the new controller was selected.
+            self._device.clearFailure()
 
     @Slot(dict)
     def _info_received(self, info):
@@ -817,7 +864,7 @@ class App(QObject):
         self._clear_pad_editors(code, uid)
 
     def _clear_pad_editors(self, code, uid=""):
-        self._native_refresh_pending = False
+        self._native_refresh_pending = None
         self._profile.clear(uid)
         self._profile.modelCode = code
         self._lighting.clear(code == "k6")
@@ -841,7 +888,7 @@ class App(QObject):
     @Slot(str, int)
     def _apex6_reload_required(self, uid, slot):
         if self._backend_key == ("k6", uid) and self._profile.requireReload(slot):
-            self._native_refresh_pending = False
+            self._native_refresh_pending = None
 
     def _active_changed(self, slot):
         if not self.padReady:
@@ -849,10 +896,18 @@ class App(QObject):
         # A status poll identifies a slot without reading its contents.
         if not self._profile.reloadRequired:
             self._lighting.setActive(slot)
-        if self._profile.apex6 and self._native_refresh_pending:
-            self._native_refresh_pending = False
-            self._profile.reloadActive(slot)
-        elif not self._profile.reloadRequired:
+        if self._profile.apex6 and self._native_refresh_pending is not None:
+            revision, keep_edits = self._native_refresh_pending
+            self._native_refresh_pending = None
+            # Editing is already possible while the status reply is queued.
+            # Even an explicit discard only covers the draft reviewed then.
+            if (revision == self.draftRevision and not (self._profile.writing or self._lighting.writing)
+                    and not (keep_edits and (self._profile.dirty or self._lighting.dirty))):
+                if not keep_edits and not self._profile.reloadRequired:
+                    self._lighting.clear(apex6=True, reloading=True)
+                self._profile.reloadActive(slot)
+                return
+        if not self._profile.reloadRequired:
             self._profile.setActive(slot)
 
     def _lighting_reset(self, uid, slot):

@@ -16,21 +16,46 @@ def _check_slot(current, expected):
         raise gpa6.ReloadRequired("Vader profile changed. Reload before continuing.")
 
 
-def record(ctrl, *, expected_uid, expected_slot, stop, seconds=30):
+def record(ctrl, *, expected_uid, expected_slot, stop, seconds=30, ready=None):
     """Record an unbound draft. Discard input if the pad or active slot changed."""
     if stop.is_set():
         return None
     with ctrl.claim(timeout=0):
-        protocol, uid, _ = vader5.reader(ctrl, identity.identify(ctrl))
+        protocol, uid, _ = vader5.reader(ctrl)
         if uid != expected_uid:
             raise identity.WrongDevice("selected Vader UUID changed before recording")
         _check_slot(protocol.slot(), expected_slot)
         if stop.is_set():
             return None
-        steps = macros.record_from_pad(ctrl, seconds, should_stop=stop.is_set)
-        _check_slot(protocol.slot(), expected_slot)
-        if protocol.uid() != uid:
-            raise identity.WrongDevice("selected Vader UUID changed during recording")
+        def verify():
+            _check_slot(protocol.slot(), expected_slot)
+            if protocol.uid() != uid:
+                raise identity.WrongDevice("selected Vader UUID changed during recording")
+
+        # evdev wakes at least every 50 ms, or much faster under input.
+        # Keep HID on this worker and bound its traffic during rapid input.
+        next_check = 0
+        started = False
+
+        def should_stop():
+            nonlocal next_check, started
+            if stop.is_set():
+                return True
+            if time.monotonic() >= next_check:
+                verify()
+                next_check = time.monotonic() + .05
+            # The first poll runs only after the open evdev descriptor has
+            # been matched to this controller and the live slot rechecked.
+            if not started and not stop.is_set():
+                started = True
+                if ready is not None:
+                    ready()
+            return stop.is_set()
+
+        steps = macros.record_from_pad(ctrl, seconds, should_stop=should_stop)
+        if not started and stop.is_set():
+            return None
+        verify()
         return steps
 
 

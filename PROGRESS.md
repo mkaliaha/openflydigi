@@ -128,6 +128,51 @@ tests now cover all nine.
   during selection, restores refused slider values and counts usable pads
   for startup selection.
 
+#### Issue #13 follow-up at `764a8f0`
+
+The 2026-12-13 review found 17 cases in the Vader flow, including
+shared editors, and a separate Apex 6 reconnect race also present on
+`354edecd`. Desktop checks use mock controllers. The [firmware replay](docs/research/vader5.md)
+uses Vader 5 Pro 7.2.2.8 and, for shared playback checks, Apex 6 Pro
+9.0.8.6. Physical Vader verification is still open.
+
+| Finding | Reproduction | Correction |
+|---|---|---|
+| 1 | Typing 42 minutes could immediately write 4 across all profiles. | Commit complete keyboard input and keep step controls immediate. |
+| 2 | An injected storage failure left a changed outgoing profile with a zero checksum after switching. | Accept an absent record only for verified factory content. Report uncertainty and keep the recovery copy. |
+| 3 | A stored stick Release with nonzero coordinates centered correctly but blocked the whole slot. | Validate stored timelines using the measured rule or the older web rule and preserve their original bytes. |
+| 4 | A zone start of 75 became 250 and a Turbo interval of 150 ms became 500 ms. | Validate the completed number before updating the draft. |
+| 5 | Undoing all mapping edits still upgraded XMUL 1.8 on a motor-only Apply. | Restore the original layout when the draft equals the converted baseline, including implicit grip defaults. |
+| 6 | On release or Single press with Toggle Shift left Shift active. | Refuse those combinations in new bindings and recommend While held with Toggle Shift. |
+| 7 | Switching to eight directions displayed Up for a Right zone. | Reapply the selected direction when the list changes. |
+| 8 | A refused midpoint count survived reload and switching profiles. | Display the count the model accepted. |
+| 9 | A stored 0–90 zone skipped by a stepped curve could reject either endpoint change. | Offer a validated joint range repair that keeps the assigned output. |
+| 10 | Legacy retries added 2.05 seconds per snapshot on a simulated native-only 2401 receiver. | Recheck selected controllers directly in native framing after discovery. |
+| 11 | The UI showed Stop recording before opening the input device. | Allow cancellation during setup and announce capture after verifying the open reader. |
+| 12 | Named macro copies looked identical in the binding picker. | Include the macro ID. |
+| 13 | Mixed activators and macros lost simultaneous outputs silently. | Check overlapping Turbo, macro, keyboard and consumer actions on one source. |
+| 14 | Adjacent taps with a zero gap merged into one hold. | Warn about a release and new press at the same timestamp. |
+| 15 | Trigger macro steps defaulted to zero and a nonzero Release produced no movement. | Default new trigger presses to full travel and flag ineffective positions. |
+| 16 | Returning from the dock cleared an inactive lighting palette and the chosen new macro ID. | Retain editor state on an identical automatic read. |
+| 17 | Reset guidance suggested that Shift inherited Base overrides. | Document native fallback and per-layer zones on the tested images. |
+| Apex 6 | Editing after reconnect but before the status reply lost the new draft. | Check the draft revision and pending writes again when the slot arrives. |
+
+The trigger sweep also found a narrow zone that a direct pull could
+activate even though a gradual squeeze and release missed it. The editor
+warns about this case and allows the mapping.
+
+The [desktop tests](tests/test_shell.py) send keyboard events through
+the KDE controls. The [model tests](tests/test_apex6_gui.py) delay status
+and capture replies. A separate local run completed 32 reloads in one
+window with no QML warnings. The two firmware images agreed with the
+zone checks in all 384 sweep cases.
+
+The [replay harness](tools/replay-vader5) also checks the outgoing
+mapping after a failed storage write during a slot switch. An explicit
+Save has a different limit. The controller can acknowledge it and
+return the edited RAM even when a simulated reboot loses the edit.
+The app reports Save as queued.
+
 ### Apex 6 validation
 
 The [native CLI](docs/reference/apex6-cli.md) and [desktop editors](gui/README.md#apex-6-routing)

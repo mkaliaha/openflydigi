@@ -13,6 +13,9 @@ from . import gpa6, mapping
 from .gpa6_actions import BUTTONS, decode_target, encode_target
 
 MODES = ("press_once", "press_loop_immediate", "press_loop_wait", "press_hold")
+STICKS = ("simulate_joystick_left", "simulate_joystick_right")
+STICK_RELEASE_WARNING = ("Release centres the stick even with nonzero coordinates. "
+                         "Choose Press to move it or set both coordinates to zero.")
 # Web Space Station limits: steps are per definition, slots are per layer.
 LIMITS = mapping.MacroLimits(slots=10, steps=32, tick_ms=1, interval_max=10000)
 TARGET_TYPES = ("btn_gamepad", "btn_keyboard", "btn_mouse", "btn_consumer",
@@ -68,7 +71,31 @@ def decode_record(raw, name=None):
             "interval": interval, "name": name, "steps": steps}
 
 
-def encode_record(macro_id, steps, mode, interval, previous=None):
+def nonzero_release(event, target):
+    return (event == mapping.MACRO_RELEASE and target["type"] in STICKS
+            and (target["axis_x"] != 0 or target["axis_y"] != 0))
+
+
+def is_press(event, target):
+    return (event == mapping.MACRO_PRESS and
+            (target["type"] not in STICKS or target["axis_x"] != 0 or target["axis_y"] != 0))
+
+
+def validate_stored_record(macro):
+    """Validate an existing timeline without rewriting its coordinates.
+
+    On measured firmware a stick Release centres the stick at any coordinates.
+    Older web-balanced records may follow it with a redundant centred step.
+    Accept either rule for the entire timeline, never mix rules per step.
+    """
+    args = macro["macro_id"], macro["steps"], macro["type"], macro["interval"]
+    try:
+        encode_record(*args, web_balance=False)
+    except ValueError:
+        encode_record(*args)
+
+
+def encode_record(macro_id, steps, mode, interval, previous=None, *, press_limits=False, web_balance=True):
     integer(macro_id, 255, "macro ID")
     if mode not in MODES:
         raise ValueError("unsupported native macro playback mode")
@@ -89,9 +116,14 @@ def encode_record(macro_id, steps, mode, interval, previous=None):
         kind = decoded["type"]
         if kind not in TARGET_TYPES:
             raise ValueError("target is not supported by the macro editor")
-        stick = kind in ("simulate_joystick_left", "simulate_joystick_right")
+        stick = kind in STICKS
         linear = kind in ("simulate_linear_left", "simulate_linear_right")
-        pressed = (decoded["axis_x"] != 0 or decoded["axis_y"] != 0) if stick else step["event"] == mapping.MACRO_PRESS
+        pressed = is_press(step["event"], decoded)
+        if nonzero_release(step["event"], decoded):
+            if press_limits:
+                raise ValueError(f"Step {index + 1}. {STICK_RELEASE_WARNING}")
+            # The web encoder uses coordinates alone to balance stick steps.
+            pressed = web_balance
         identity = kind if stick or linear else tuple(decoded.items())
         if mode == "press_hold" and (stick or not pressed):
             raise ValueError("press_hold requires press steps and does not support stick movement")

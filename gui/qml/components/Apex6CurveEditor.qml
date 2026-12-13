@@ -82,7 +82,10 @@ ColumnLayout {
             value: root.midpointCount
             restoreMode: Binding.RestoreNone
         }
-        onActivated: (index) => root.countModified(index)
+        onActivated: index => {
+            root.countModified(index)
+            currentIndex = root.midpointCount
+        }
     }
     ColumnLayout {
         Layout.fillWidth: true
@@ -100,7 +103,7 @@ ColumnLayout {
                 readonly property var point: root.nodes[index] || {label: "", x: 0, y: 0, minimum: 0, maximum: 255}
                 Layout.fillWidth: true
                 Controls.Label { text: pointRow.point.label; Layout.fillWidth: true }
-                Controls.SpinBox {
+                EditorSpinBox {
                     objectName: root.namePrefix + "CurveX" + pointRow.index
                     Accessible.name: pointRow.point.label + " input"
                     Layout.preferredWidth: Kirigami.Units.gridUnit * 6
@@ -110,11 +113,9 @@ ColumnLayout {
                         value: pointRow.point.x
                         restoreMode: Binding.RestoreNone
                     }
-                    editable: true
-                    wheelEnabled: false
                     onValueModified: root.coordinateModified(pointRow.index, 0, value)
                 }
-                Controls.SpinBox {
+                EditorSpinBox {
                     objectName: root.namePrefix + "CurveY" + pointRow.index
                     Accessible.name: pointRow.point.label + " output"
                     Layout.preferredWidth: Kirigami.Units.gridUnit * 6
@@ -124,8 +125,6 @@ ColumnLayout {
                         value: pointRow.point.y
                         restoreMode: Binding.RestoreNone
                     }
-                    editable: true
-                    wheelEnabled: false
                     onValueModified: root.coordinateModified(pointRow.index, 1, value)
                 }
             }

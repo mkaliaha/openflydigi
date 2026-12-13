@@ -175,6 +175,21 @@ class MacroModelTests(unittest.TestCase):
         self.assertFalse(editor.draftDirty)
         self.assertEqual(self.model._pack(), before)
 
+    def test_new_id_follows_recording_and_preserves_a_free_manual_choice(self):
+        editor = self.editor
+        steps = [dict(key="a", delay=0, event=1), dict(key="a", delay=33, event=0)]
+        editor.create(editor.newId)
+        self.assertEqual(editor.newId, 1)
+        self.assertTrue(editor.recorded(0, editor.nextId, steps))
+        editor.commit()
+        self.assertEqual(editor.newId, 2)
+        editor.newId = 19
+        self.assertTrue(editor.recorded(0, editor.nextId, steps))
+        editor.commit()
+        self.assertEqual(editor.newId, 19)
+        editor.duplicate(editor.newId)
+        self.assertEqual((editor.macroId, editor.newId), (19, 3))
+
     def test_copy_limits_ids_layers_and_names(self):
         editor = self.editor
         editor.create(255)

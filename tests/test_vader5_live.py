@@ -63,18 +63,32 @@ class LiveTests(unittest.TestCase):
             reader.frame_time_us = 1000000
             reader.axis.side_effect = lambda code: float(code == evdev.ABS_RZ)
             reader.pressed.side_effect = lambda code: code == evdev.BTN_X
+            ready = Mock()
             def read(on_frame):
+                ready.assert_called_once_with()
                 on_frame(reader)
                 self.stop.set()
                 return True
             reader.read.side_effect = read
-            steps = vader5_live.record(self.pad, **self.target)
+            steps = vader5_live.record(self.pad, **self.target, ready=ready)
+            ready.assert_called_once_with()
             find.assert_called_once_with(usb_root="/usb/b", axes=True, require_gamepad=True)
             self.assertEqual(belongs.call_args_list, [call(17, self.pad.path, "/usb/b"), call(18, "/event2", "/usb/b")])
             opened.return_value.__exit__.assert_called_once()
         expected = [(key, event) for event in (1, 0) for key in ("x", "up", "rt")]
         self.assertEqual([(s["key"], s["event"]) for s in steps], expected)
         self.assertEqual(self.snapshot(), self.original)
+
+    def test_stop_while_opening_gamepad_never_announces_recording(self):
+        ready = Mock()
+        with patch.object(evdev, "usb_device_of_hidraw", return_value="/usb/b"), \
+             patch.object(evdev, "find_device", return_value=("/event2", "gamepad")), \
+             patch.object(evdev, "input_belongs_to", return_value=True), \
+             patch.object(evdev, "Reader") as opened:
+            opened.return_value.__enter__.side_effect = lambda: self.stop.set() or Mock()
+            self.assertIsNone(vader5_live.record(self.pad, **self.target, ready=ready))
+            ready.assert_not_called()
+            opened.return_value.__exit__.assert_called_once()
 
     def test_record_whole_tap_in_one_input_batch(self):
         read_fd, write_fd = os.pipe()
@@ -98,6 +112,36 @@ class LiveTests(unittest.TestCase):
                  patch.object(macros, "record_from_pad", side_effect=capture), \
                  self.assertRaises((gpa6.ProtocolError, identity.WrongDevice)):
                 vader5_live.record(self.pad, **self.target)
+
+    def test_record_rejects_transient_slot_and_identity_changes_mid_capture(self):
+        for field, value, error in (("slot", 1, gpa6.ReloadRequired),
+                                    ("uid", "02" * 13 + "000000", identity.WrongDevice)):
+            def capture(ctrl, seconds, should_stop):
+                self.assertFalse(should_stop())
+                with patch.object(ctrl, field, value):
+                    clock.monotonic.return_value += .1
+                    should_stop()
+                return [dict(key="a", event=1, delay=0)]
+            with self.subTest(field=field), patch.object(vader5_live, "time") as clock, \
+                    patch.object(macros, "record_from_pad", capture), self.assertRaises(error):
+                clock.monotonic.return_value = 10
+                vader5_live.record(self.pad, **self.target)
+            self.assertEqual(self.pad.slot, 2)
+            self.assertEqual(self.pad.uid, self.target["expected_uid"])
+
+    def test_record_limits_vendor_reads_and_honors_stop_between_checks(self):
+        def capture(ctrl, seconds, should_stop):
+            self.assertFalse(should_stop())
+            before = list(ctrl.history)
+            for _ in range(100):
+                self.assertFalse(should_stop())
+            self.stop.set()
+            self.assertTrue(should_stop())
+            self.assertEqual(list(ctrl.history), before)
+            return []
+        with patch.object(vader5_live, "time") as clock, patch.object(macros, "record_from_pad", capture):
+            clock.monotonic.return_value = 10
+            self.assertEqual(vader5_live.record(self.pad, **self.target), [])
 
     def prepare_rumble(self):
         stack = ExitStack()

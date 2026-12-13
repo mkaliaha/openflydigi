@@ -281,6 +281,12 @@ class DeviceModel(QObject):
         for signal in fire:
             signal.emit()
 
+    def clearFailure(self):
+        """A new controller supersedes the last connection error only."""
+        if self.error == self._last_failure:
+            self.error = ""
+        self._last_failure = None
+
     @Slot(str)
     def failed(self, message):
         """Report a failure, but say the same one only once.

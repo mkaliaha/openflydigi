@@ -103,14 +103,17 @@ def _mapping(profile, changes, zones):
         else:
             if not item.keys() - {"macro_id", "layer"}:
                 raise ValueError("specify at least one macro field")
-            profile.set_macro(**item)
+            profile.set_macro(**item, press_limits=True)
     for item in _records(changes, "bindings", ("layer", "source"), {"activators"}):
         if "activators" not in item:
             raise ValueError("binding requires activators or null to restore the default")
+        layer, source = item.get("layer", 0), item["source"]
+        previous = profile.activators(source, layer=layer)
         profile.set_activators(**item)
-        warning = gpa6_profile.repeated_activator_warning(item["activators"])
+        warning = gpa6_profile.button_edit_error(profile.activators(source, layer=layer),
+                                                 previous=previous, layer=layer)
         if warning:
-            raise ValueError(f"Layer {item.get('layer', 0)} {item['source'].upper()}. {warning}")
+            raise ValueError(f"Layer {layer} {source.upper()}. {warning}")
     for item in _records(changes, "curves", ("control", "side"), _CURVE):
         if not item.keys() & _CURVE:
             raise ValueError("response curve requires start, end or points")
@@ -147,6 +150,29 @@ def _mapping(profile, changes, zones):
         profile.set_motion_mapping("stick_mouse", changes["stick_mouse"])
 
 
+def keep_original_layout(result, baseline):
+    """Undo a migration when the entire mapping has returned to its original contents."""
+    original = baseline.mapping.blob
+    if result.mapping.blob == original:
+        return
+    expected = baseline.mapping.copy()
+    try:
+        if gpa6_config.mapping_header(original)["version"] != "1.10":
+            expected.blob[:] = gpa6_profile.upgrade_to_110(original)
+    except ValueError:
+        # A repaired draft can be writable even though its baseline cannot migrate.
+        return
+    # A missing grip record means enabled at full strength. Off then On
+    # materializes that default. Compare against the same representation
+    # without erasing any existing curve, metadata or unrelated change.
+    if len(result.mapping.blob) > len(expected.blob):
+        for side in ("left", "right"):
+            if result.mapping.vibration_curve("grip", side)["present"]:
+                expected._set_vibration_curve("grip", side, explicit=True)
+    if result.mapping.blob == expected.blob:
+        result.mapping.blob[:] = original
+
+
 def edited(config, changes):
     """Prepare every domain before any device I/O. See docs/reference/vader5-cli.md."""
     _fields("edit", changes, _MAPPING | {"settings", "lighting", "vibration"},
@@ -158,7 +184,6 @@ def edited(config, changes):
             result.set_setting(key, value)
     if "lighting" in changes:
         result.lighting = _lighting(result.lighting, changes["lighting"])
-    repaired = False
     if changes.keys() & _MAPPING:
         try:
             zones = list(_records(changes, "zones", ("layer", "control", "side"),
@@ -172,11 +197,10 @@ def edited(config, changes):
                 if item.get("zones") == [] and (control, side, layer) in conflicts:
                     clear = result.mapping.set_trigger_zones if control == "trigger" else result.mapping.set_stick_zones
                     clear(side, [], layer=layer)
-                    repaired = True
             result.upgrade_mapping()
             _mapping(result.mapping, changes, zones)
-            if zones:
-                warnings = gpa6_profile.zone_playback_warnings(result.mapping, previous=config.mapping)
+            if zones or "curves" in changes:
+                warnings = gpa6_profile.zone_playback_warnings(result.mapping, previous=config.mapping, vader=True)
                 if warnings:
                     raise ValueError(warnings[0])
         except TypeError as exc:
@@ -186,10 +210,6 @@ def edited(config, changes):
         for target, params in changes["vibration"].items():
             _fields(target, params, {"enabled", "level"})
             result.set_vibration(target, **params)
-    # A redundant mapping or strength edit must not migrate an older profile.
-    original = config.mapping.blob
-    if (not repaired and result.mapping.blob != original and gpa6_config.mapping_header(original)["version"] != "1.10"
-            and result.mapping.blob == gpa6_profile.upgrade_to_110(original)):
-        result.mapping.blob[:] = original
+    keep_original_layout(result, config)
     vader5_backup.check_compatible(config, result)
     return result

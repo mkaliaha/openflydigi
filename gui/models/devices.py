@@ -290,6 +290,9 @@ class DevicesModel(QAbstractListModel):
         """
         entries = list(entries)
         if entries == self._entries:
+            # An empty first scan ends startup too. A later hotplug must
+            # wait for the remembered controller instead of adopting another.
+            self._first_scan = False
             return
         previous = self._current_view()
         if self._same_devices(entries):
@@ -542,10 +545,9 @@ class DevicesModel(QAbstractListModel):
         return registry.key(entry), entry.get("code"), can_start
 
     def vader5_target(self):
-        """Only address the selected, uniquely identified GPA6 Vader."""
+        """Track the selected, unique GPA6 Vader even while viewing a dock."""
         row = self._row_for(self._pad, registry.KIND_PAD)
-        if (row < 0 or row != self._current or not self.currentVader5Gpa6
-                or self._entries[row].get("relay_only") or self._entries[row].get("error")):
+        if row < 0 or not self._rows[row][self.Vader5Gpa6Role] or not self._selectable_pad(row):
             return None
         return self._rows[row][self.PathRole], self._rows[row][self.UidRole]
 

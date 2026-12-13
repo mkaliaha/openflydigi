@@ -84,7 +84,7 @@ TestCase {
         waitForRendering(binding);
         findChild(binding, "nativeAddAction").clicked();
         choose(binding, "nativeTarget", 7);
-        compare(App.profile.nativeButtons.fields[0].choices[0], "Combo");
+        compare(App.profile.nativeButtons.fields[0].choices[0], "0 · Combo");
         findChild(binding, "applyButton").clicked();
         tryCompare(App.profile, "writing", false, 5000);
         compare(App.profile.dirty, false);
@@ -129,14 +129,17 @@ TestCase {
         number(page, "nativeMacroNewId", 19);
         findChild(page, "nativeMacroCopy").clicked();
         compare(editor.macroId, 19);
+        compare(findChild(page, "nativeMacroPicker").currentText, editor.macroNames[1]);
         compare(editor.target, 1);
         findChild(page, "nativeMacroAddStep").clicked();
         compare(editor.stepCount, 3);
         choose(page, "nativeMacroEvent", 1);
         findChild(page, "nativeMacroMoveUp").clicked();
         compare(editor.step, 1);
+        compare(findChild(page, "nativeMacroStep").currentText, editor.stepNames[1]);
         findChild(page, "nativeMacroMoveDown").clicked();
         compare(editor.step, 2);
+        compare(findChild(page, "nativeMacroStep").currentText, editor.stepNames[2]);
         verify(editor.validation !== "");
         findChild(page, "nativeMacroRemoveStep").clicked();
         compare(editor.stepCount, 2);
@@ -149,6 +152,29 @@ TestCase {
         choose(page, "nativeMacroLayer", 2);
         compare(editor.macroNames.length, 2);
         compare(editor.macroId, 7);
+    }
+
+    function test_free_id_follows_creations_copy_delete_and_layer() {
+        const page = createTemporaryObject(macros, suite);
+        waitForRendering(page);
+        const picker = findChild(page, "nativeMacroNewId");
+        const editor = App.profile.nativeMacros;
+        findChild(page, "nativeMacroCreate").clicked();
+        compare(picker.value, 1);
+        editor.create(1); // The next free ID can be consumed outside the picker.
+        compare(picker.value, 2);
+        number(page, "nativeMacroNewId", 19);
+        editor.current = 0;
+        compare(picker.value, 19);
+        findChild(page, "nativeMacroCopy").clicked();
+        compare(editor.macroId, 19);
+        compare(picker.value, 2);
+        editor.current = 0;
+        findChild(page, "nativeMacroDelete").clicked();
+        compare(picker.value, 0);
+        number(page, "nativeMacroNewId", 42);
+        choose(page, "nativeMacroLayer", 1);
+        compare(picker.value, 0);
     }
 
     function test_keyboard_wheel_and_bindings_survive_selection() {

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 """One selected Vader 5 Pro GPA6 controller, always on its active slot."""
+from copy import deepcopy
 from dataclasses import dataclass, field
 from threading import Event
 
@@ -42,6 +43,11 @@ class VaderRequest:
     macro_id: int = -1
     stop: Event = field(default_factory=Event)
     cancelled: Event = field(default_factory=Event)
+    done: Event = field(default_factory=Event)
+
+    @property
+    def mutates(self):
+        return self.action == "switch" or self.candidate is not None
 
 
 @QmlElement
@@ -56,11 +62,17 @@ class Vader5Model(QObject):
         super().__init__(devices)
         self._devices = devices
         self._target = self._pending = None
+        self._foreground = False
+        self._writing = None
+        self._checking = None
+        self._recording = False
         self._baseline = self._restore = self.nativeConfig = None
+        self._lights = {}
         self._message = self._restore_info = ""
         self._mapping_issue = ""
         self._profile_only = False
         self._reload_required = False
+        self._verify_required = False
         self._library = VaderLibraryModel(self)
         self._library.deviceRequested.connect(self._library_request)
         self.generation = 0
@@ -68,8 +80,8 @@ class Vader5Model(QObject):
         # profile, its hardware adapter and its actuator model never participate.
         self._buttons = Apex6ButtonsModel(self, sources=SOURCES)
         self._macros = Apex6MacrosModel(self, check_mapping=self._checked_mapping)
-        self._sticks = Apex6AnalogModel(self, "stick", prepare_mapping=self._analog_mapping)
-        self._triggers = Apex6AnalogModel(self, "trigger", prepare_mapping=self._analog_mapping)
+        self._sticks = Apex6AnalogModel(self, "stick")
+        self._triggers = Apex6AnalogModel(self, "trigger")
         self._gyro = Apex6GyroModel(self, labels=SOURCES)
         self._tilt = Apex6MotionMappingModel(self, "tilt_stick", labels=SOURCES)
         self._mouse = Apex6MotionMappingModel(self, "stick_mouse", labels=SOURCES)
@@ -77,11 +89,18 @@ class Vader5Model(QObject):
 
     def _selection(self):
         target = self._devices.vader5_target()
+        foreground = target is not None and self._devices.currentVader5Gpa6
         switched = self.loaded and self._devices.pad != "uid:" + self._baseline.source["uid"]
-        if target == self._target and not switched:
+        same = target == self._target and not switched
+        if same and foreground == self._foreground:
             return
-        self.cancelPending()
+        # A dock visit hides the page without replacing the selected pad.
+        # Keep a confirmed write and accept its verified result even while
+        # hidden. Loss of the UUID or a node change still invalidates it.
+        if not (same and self._pending and self._pending.mutates):
+            self.cancelPending()
         self._target = target
+        self._foreground = foreground
         self._restore = None
         self._restore_info = ""
         if switched or not self.reloadRequired:
@@ -98,14 +117,25 @@ class Vader5Model(QObject):
         self.targetChanged.emit()
 
     def cancelPending(self):
+        self._cancel_check()
         if self._pending:
             # A disconnection can hide a reply after transmission. Never
             # revive the old slot as current on a same-UUID reconnect.
-            if self._pending.action == "switch" or self._pending.candidate is not None:
+            if self._pending.mutates:
                 self._reload_required = True
             self._pending.cancelled.set()
             self._pending.stop.set()
             self._pending = None
+
+    def shutdown(self):
+        # aboutToQuit may bypass both UI guards. The worker signals done
+        # directly, so this also works after the GUI event loop has stopped.
+        if self._writing:
+            self._writing.done.wait()
+            if self._pending is self._writing:
+                self._pending = None
+            self._writing = None
+        self.cancelPending()
 
     @Property(int, notify=changed)
     def revision(self):
@@ -114,7 +144,11 @@ class Vader5Model(QObject):
 
     @Property(bool, notify=changed)
     def available(self):
-        return self._target is not None
+        return self._foreground
+
+    @Property(bool, notify=changed)
+    def writing(self):
+        return self._writing is not None
 
     @Property(bool, notify=changed)
     def busy(self):
@@ -130,7 +164,11 @@ class Vader5Model(QObject):
 
     @Property(bool, notify=changed)
     def reloadRequired(self):
-        return self._reload_required
+        return self._reload_required or self._verify_required
+
+    @Property(bool, notify=changed)
+    def verifyRequired(self):
+        return self._verify_required
 
     @Property(bool, notify=changed)
     def canReload(self):
@@ -179,12 +217,27 @@ class Vader5Model(QObject):
     def liveAction(self):
         return self._pending.action if self.busy and self._pending.action in ("record", "vibration") else ""
 
+    @Property(bool, notify=changed)
+    def recording(self):
+        return self.liveAction == "record" and self._recording
+
+    @Slot(object)
+    def recordingReady(self, request):
+        if request is self._pending and self.liveAction == "record" and not request.stop.is_set():
+            self._recording = True
+            self.changed.emit()
+
     @Slot(int, str)
     def startLive(self, revision, kind):
         if revision != self.revision or not self.editable:
             return
         if kind == "record" and self._macros.canAdd:
-            self._submit(kind, layer=self._macros.layer, macro_id=self._macros.nextId)
+            layer, macro_id = self._macros.layer, self._macros.newId
+            if self.nativeConfig.mapping.macro(macro_id, layer=layer) is not None:
+                self._message = "That macro ID is already used in this layer. Choose a free ID before recording."
+                self.changed.emit()
+                return
+            self._submit(kind, layer=layer, macro_id=macro_id)
         elif kind == "vibration":
             self._submit(kind)
 
@@ -196,11 +249,15 @@ class Vader5Model(QObject):
     def _submit(self, action, *, candidate=None, **options):
         if not self.available or self.busy or (self.reloadRequired and action != "read"):
             return
+        self._cancel_check()
         self._message = ""
+        self._recording = False
         self.generation += 1
         self._pending = VaderRequest(action, *self._target,
                                      baseline=self._baseline.copy() if self.loaded else None,
                                      candidate=candidate.copy() if candidate else None, **options)
+        if self._pending.mutates:
+            self._writing = self._pending
         self.requested.emit(self._pending)
         self.changed.emit()
 
@@ -219,9 +276,33 @@ class Vader5Model(QObject):
         """Check retained drafts against the new handle without discarding them."""
         if not self.canReload:
             return
-        dirty = self.dirty
-        if not (dirty and self.reloadRequired):
-            self._submit("read", preserve_edits=dirty)
+        if not (self.dirty and self._reload_required):
+            # Inactive lighting palettes and editor selections have no wire bytes.
+            self._submit("read", preserve_edits=self.loaded and not self._reload_required)
+
+    def _cancel_check(self):
+        if self._checking:
+            self._checking.cancelled.set()
+            self._checking = None
+
+    def revalidate(self, *, slot_only=False):
+        """Check the same receiver without interrupting editing or dialogs."""
+        if not self.available or self.busy or self._reload_required:
+            return
+        if self._verify_required:
+            self.refreshOnConnect()
+            return
+        if not self.loaded:
+            if not slot_only:
+                self.refreshOnConnect()
+            return
+        if self._checking:
+            if slot_only or self._checking.action == "verify":
+                return
+            self._cancel_check()
+        self._checking = VaderRequest("poll" if slot_only else "verify", *self._target,
+                                      slot=self._baseline.cfg_id)
+        self.requested.emit(self._checking)
 
     @Slot(int, QUrl, bool)
     def chooseFile(self, revision, url, restore):
@@ -266,19 +347,44 @@ class Vader5Model(QObject):
 
     @Slot(object, object, str, bool)
     def finished(self, request, result, message, reload_required=False):
-        if request is not self._pending:
+        action = request.action
+        if request is self._writing:
+            self._writing = None
+            if request is not self._pending:
+                self.changed.emit()
+                return
+        if request is self._checking:
+            self._checking = None
+            if not reload_required and (result is None or result.matches_snapshot(self._baseline)):
+                return  # Unchanged background reads must not invalidate open dialogs.
+        elif request is not self._pending:
             return
         self._pending = None
         self._message = message
-        action = request.action
         if self.loaded and (reload_required or (action == "read" and result is None)):
             # Keep all drafts until a successful, confirmed reload. A failed
             # restore must also leave its preview so Reload remains reachable.
-            self._reload_required = True
+            # A missed read can be retried against the original baseline.
+            # A conflict or uncertain write still requires explicit reload.
+            if not self._reload_required and not request.mutates:
+                self._verify_required = True
+                self.generation += 1
+            else:
+                self._reload_required = True
             self._restore = None
             self._restore_info = ""
         if action == "library-backup":
             self._library.refresh()
+        if result is not None and action in ("poll", "verify", "backup", "library-backup"):
+            # A backup reads the same verified snapshot as Reload. Compare
+            # against the baseline, including edits made while a check ran.
+            if self.loaded and not result.matches_snapshot(self._baseline):
+                if not self.dirty:
+                    self._replace(result)
+                    return
+                self._reload_required = True
+                self._message = (message + " The controller settings or active profile changed. "
+                                 "Your edits have been kept.").strip()
         elif action == "record" and result is not None:
             if self._macros.recorded(request.layer, request.macro_id, result):
                 self._message = self._macros.validation or "Review the recorded draft and choose Update macro."
@@ -305,12 +411,17 @@ class Vader5Model(QObject):
                 self.nativeConfig.lighting = lighting
             elif action == "lighting":
                 self.nativeConfig.lighting = result.lighting
+                self._reset_lights()
             else:
                 self.nativeConfig.global_data[:] = result.global_data
             self._refresh()
             return
         elif result is not None and action == "read" and request.preserve_edits:
+            self._verify_required = False
             if not result.matches_snapshot(request.baseline):
+                if not self.dirty:
+                    self._replace(result)
+                    return
                 self._reload_required = True
                 self._message = "The controller settings or active profile changed. Your edits have been kept."
         elif result is not None and action in ("restore", "read", "switch"):
@@ -321,10 +432,12 @@ class Vader5Model(QObject):
     def _replace(self, config):
         self._mapping_issue = ""
         self._reload_required = False
+        self._verify_required = False
         self._baseline = config
         self._restore = None
         self._restore_info = ""
         self.nativeConfig = config.copy() if config else None
+        self._reset_lights()
         self._refresh(reset=True)
 
     def _refresh(self, *, reset=False):
@@ -351,13 +464,6 @@ class Vader5Model(QObject):
         config = self.nativeConfig.copy()
         config.upgrade_mapping()
         return config.mapping
-
-    def _analog_mapping(self):
-        # New zones use the 1.10 coordinate system. Edit the old layout
-        # only when an existing section must be repaired to convert it.
-        if gpa6_profile.zone_migration_conflicts(self.nativeConfig.mapping):
-            return self.nativeConfig.mapping.copy()
-        return self.mappingFeatureConfig()
 
     @Property(str, notify=changed)
     def mappingIssue(self):
@@ -390,6 +496,7 @@ class Vader5Model(QObject):
                 return candidate, ("Before applying, open Buttons and reset or remap "
                                    + ", ".join(exc.shortcut_buttons) + " on the base layer.")
             return candidate, str(exc)
+        vader5_edit.keep_original_layout(candidate, self._baseline)
         return candidate, ""
 
     def setNativeMapping(self, mapping):
@@ -432,22 +539,6 @@ class Vader5Model(QObject):
     def mouse(self):
         return self._mouse
 
-    def _edit(self, changes):
-        if not self.editable:
-            return
-        try:
-            if "lighting" in changes:
-                # Lighting remains independent during a partial mapping repair.
-                self.nativeConfig.lighting = vader5_edit.edited(self._baseline, changes).lighting
-            else:
-                self.nativeConfig = vader5_edit.edited(self.nativeConfig, changes)
-        except ValueError as exc:
-            self._message = str(exc)
-            self.changed.emit()
-            return
-        self._message = ""
-        self._refresh()
-
     @Property("QVariantMap", notify=changed)
     def settings(self):
         return self.nativeConfig.settings() if self.loaded else {}
@@ -470,11 +561,50 @@ class Vader5Model(QObject):
     def vibration(self):
         if not self.loaded:
             return {}
-        return {key: self.nativeConfig.vibration(key) for key in ("grips", "left", "right")}
+        result = {key: self.nativeConfig.vibration(key) for key in ("grips", "left", "right")}
+        for side in ("left", "right"):
+            curve = result[side]["curve"]
+            result[side]["strengthZero"] = not any(y for _, y in (curve["start"], *curve["points"], curve["end"]))
+        return result
 
     @Slot(str, str, "QVariant")
     def setVibration(self, target, key, value):
-        self._edit({"vibration": {target: {key: value}}})
+        if not self.editable:
+            return
+        try:
+            candidate = vader5_edit.edited(self.nativeConfig, {"vibration": {target: {key: value}}})
+            vader5_edit.keep_original_layout(candidate, self._baseline)
+            if target in ("left", "right") and key == "enabled" and value:
+                # Undoing Off before Apply must retain the original binding.
+                prior = self._baseline.motors.trigger(target)
+                if prior["mode"] == 2:
+                    candidate.motors.set_trigger(target, 2, prior["params"])
+        except ValueError as exc:
+            self._message = str(exc)
+            self.changed.emit()
+            return
+        self.nativeConfig = candidate
+        self._message = ""
+        self._refresh()
+
+    def _reset_lights(self):
+        self._lights.clear()
+        if self.nativeConfig:
+            self._light = LightingConfig(self.nativeConfig.lighting)
+            self._lights[self._light.mode] = self._light
+
+    def _stage_light(self, light):
+        # Only the active mode goes on the wire. Retain the other drafts
+        # until lighting is applied or the profile is explicitly replaced.
+        try:
+            self.nativeConfig.lighting = vader5_edit.edited(self._baseline, {"lighting": light.base()}).lighting
+        except ValueError as exc:
+            self._message = str(exc)
+            self.changed.emit()
+            return
+        self._light = self._lights[light.mode] = light
+        self._message = ""
+        self._refresh()
 
     @Property("QStringList", constant=True)
     def lightModes(self):
@@ -484,7 +614,7 @@ class Vader5Model(QObject):
     def light(self):
         if not self.loaded:
             return {}
-        light = LightingConfig(self.nativeConfig.lighting)
+        light = self._light
         return dict(mode=light.mode, brightness=light.brightness, speed=light.speed,
                     colours=[to_hex(c) for c in light.colours])
 
@@ -492,15 +622,17 @@ class Vader5Model(QObject):
     def setLight(self, key, value):
         if not self.editable or key not in ("mode", "brightness", "speed"):
             return
-        light = LightingConfig(self.nativeConfig.lighting)
+        light = deepcopy(self._lights.get(value, self._light) if key == "mode" else self._light)
         setattr(light, key, value)
-        self._edit({"lighting": light.base()})
+        if light.mode == 1:
+            light.colours = light.colours[:1]
+        self._stage_light(light)
 
     @Slot(int, int, str)
     def setColour(self, revision, index, colour):
         if not self.editable or revision != self.revision:
             return
-        light = LightingConfig(self.nativeConfig.lighting)
+        light = deepcopy(self._light)
         if light.mode not in (1, 2, 3) or index not in range(len(light.colours) + 1):
             return
         if not colour:
@@ -513,4 +645,4 @@ class Vader5Model(QObject):
             light.colours.append(from_hex(colour))
         else:
             light.colours[index] = from_hex(colour)
-        self._edit({"lighting": light.base()})
+        self._stage_light(light)

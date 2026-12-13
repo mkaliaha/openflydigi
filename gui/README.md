@@ -177,11 +177,15 @@ The [library](models/vader5_library.py) shares local operations with Apex
 and keeps Vader packages in a separate directory. A full recovery backup
 also contains global settings.
 
-Recording and vibration testing use independent stop events. A selection
-change cancels pending requests and discards late replies. A new node
+Recording and vibration testing use independent stop events. Losing or
+replacing the selected pad cancels pending requests and discards late
+replies. Opening the dock keeps a write to the same pad in progress and
+accepts its verified result, preserving drafts for other settings. A new node
 for the same UUID triggers an active-slot read even if no offline scan
 occurred. With a draft, the read must match the reviewed bytes and source
-metadata before editing can resume. Both backup paths check the displayed
+metadata before editing can resume. **Check again** retries a failed read
+without discarding a draft. A verified conflict or an unconfirmed write
+still requires a reload. Both backup paths check the displayed
 slot when a baseline exists. This controller remains unavailable to the
 relay and daemon.
 [Configuration limits and replay results](../docs/research/vader5.md#guarded-configuration)
@@ -192,6 +196,11 @@ reply can finish the pending write. After verification the submitted bytes
 and the acknowledged version tag become the baseline. Edits made while
 waiting remain available for the next Apply. Profile selection coalesces
 rapid clicks behind one outstanding read because each read selects a slot.
+
+While a Vader write or slot switch is in progress, the app blocks quit
+and controller changes until verification or rollback finishes. Direct
+shutdown waits for the worker’s completion event before stopping the
+thread, even if the GUI can no longer receive the result.
 
 `DeviceThread.stop()` calls `request_stop()` directly to interrupt polling,
 quits the thread and waits up to 10 seconds (`STOP_TIMEOUT_MS`). It calls

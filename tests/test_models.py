@@ -2482,6 +2482,13 @@ def test_desktop_startup_fallback_counts_only_usable_controllers():
           launch([usable, pad_entry(7)]).currentIndex == -1)
     check("an ambiguous saved UUID cannot redirect to an unrelated controller",
           launch([saved, dict(saved, path="/dev/hidraw8"), usable]).currentIndex == -1)
+    empty = launch([])
+    empty.devicesReceived([usable])
+    check("an empty first scan ends the startup fallback",
+          empty.currentIndex == -1 and empty.pad == previous.pad)
+    empty.devicesReceived([usable, saved])
+    check("the remembered controller can return after another hotplug",
+          empty.currentIndex == 1 and empty.pad == previous.pad)
 
 
 def test_daemon_choices_require_a_unique_compatible_controller():

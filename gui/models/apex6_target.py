@@ -4,7 +4,7 @@
 """Shared native output fields for button actions, analog zones and macro steps."""
 from copy import deepcopy
 
-from flydigi import gpa6_actions as actions, gpa6_profile
+from flydigi import gpa6_actions as actions, gpa6_profile, mapping
 
 BUTTON_LABELS = {
     "a": "A", "b": "B", "x": "X", "y": "Y", "lb": "Left bumper",
@@ -43,6 +43,17 @@ class TargetFields:
     @property
     def _v110(self):
         return self._editor._profile.mappingFeaturesAvailable
+
+    @property
+    def playbackLimits(self):
+        package = self._editor._profile.nativeConfig
+        return package is not None and gpa6_profile.has_press_limits(package.source)
+
+    def buttonLabel(self, value):
+        package = self._editor._profile.nativeConfig
+        if value in ("m5", "m6") and package is not None and package.source["device_type"] == 130:
+            return value.upper()
+        return BUTTON_LABELS.get(value, str(value))
 
     @property
     def _types(self):
@@ -97,8 +108,19 @@ class TargetFields:
         target = dict(type=name)
         for field, low, _ in actions.TARGETS[name][1]:
             target[field] = max(0, low)
+        if name == "btn_keyboard" and self.playbackLimits:
+            target["key_id"] = 4  # HID usage A, instead of an empty keystroke.
+        if name in ("simulate_linear_left", "simulate_linear_right") and self.playbackLimits:
+            if (self._entry() or {}).get("event") == mapping.MACRO_PRESS:
+                target["linear_value"] = 255  # Match the recorder's trigger press.
         if name in ("layer_hold", "layer_toggle"):
-            target["layer_id"] = next((i for i in self._read()["layers"] if i != self._layer), self._layer)
+            layers = self._read()["layers"]
+            if self.playbackLimits and (self._layer or not any(layers)):
+                self._error = ("Add Shift actions to Base. They have no effect inside a Shift layer."
+                               if self._layer else "Create a Shift layer first, then bind it from Base.")
+                self.changed.emit()
+                return
+            target["layer_id"] = next((i for i in layers if i != self._layer), self._layer)
         if name == "macro":
             macros = self._read()["macros"]
             if not macros:
@@ -112,7 +134,8 @@ class TargetFields:
         entry = self._entry()
         fields = actions.TARGETS.get(entry["target"]["type"], (0, ()))[1] if entry else ()
         if index not in range(len(fields)):
-            return dict(visible=False, label="", minimum=0, maximum=0, value=0, step=1, choices=[], selected=-1)
+            return dict(visible=False, label="", minimum=0, maximum=0, value=0, step=1,
+                        choices=[], selected=-1, storedLabel="", warning="")
         name, low, high = fields[index]
         value = entry["target"][name]
         choices = self._choices(name)
@@ -120,12 +143,27 @@ class TargetFields:
         scale = 10 if name == "turbo_interval_10ms" else 1
         if name == "turbo_interval_10ms" and self._v110:
             high = gpa6_profile.MAX_TURBO_110
-        elif name == "key_id" and self._v110 and not entry["target"]["modifier"]:
-            high = 254
-        elif name == "modifier" and self._v110 and entry["target"]["key_id"] == 255:
+        elif name == "key_id" and not entry["target"]["modifier"]:
+            if self._v110:
+                high = 254
+            if self.playbackLimits:
+                low = 1
+        elif name == "modifier" and ((self._v110 and entry["target"]["key_id"] == 255)
+                                     or (self.playbackLimits and entry["target"]["key_id"] == 0)):
             low = 1
+        stored = warning = ""
+        if choices and value not in values:
+            stored = self.buttonLabel(value) if name in ("id", "button_id") else str(value)
+            if name in ("id", "button_id"):
+                warning = f"XMUL 1.10 cannot use {stored} as an output. Select another button."
+        elif not choices and type(value) is int and not low <= value <= high:
+            if name == "turbo_interval_10ms":
+                warning = f"XMUL 1.10 requires a Turbo interval of {low * scale}–{high * scale} ms."
+            elif name == "key_id" and value == 255:
+                warning = "XMUL 1.10 requires a modifier for usage 255. Choose another key or set a modifier."
         return dict(visible=True, label=FIELD_LABELS[name], minimum=low * scale, maximum=high * scale,
                     value=value * scale if type(value) is int else 0, step=scale,
+                    storedLabel=stored, warning=warning,
                     choices=[label for _, label in choices], selected=values.index(value) if value in values else -1)
 
     @property
@@ -137,11 +175,15 @@ class TargetFields:
             outputs = gpa6_profile.ONBOARD_OUTPUTS if self._v110 else tuple(actions.BUTTONS)
             if self._editor._profile.allowNativeDisable and (not self._v110 or field == "id"):
                 outputs = (*outputs, "none")
-            return [(key, BUTTON_LABELS[key]) for key in outputs]
+            return [(key, self.buttonLabel(key)) for key in outputs]
+        if field == "consumer_id" and self.playbackLimits:
+            return [(key, str(key)) for key in gpa6_profile.CONSUMER_IDS]
         if field == "layer_id":
-            return [(i, "Base" if i == 0 else f"Shift {i}") for i in self._read()["layers"]]
+            return [(i, "Base" if i == 0 else f"Shift {i}") for i in self._read()["layers"]
+                    if i or not self.playbackLimits]
         if field == "macro_id":
-            return [(m["macro_id"], m["name"] or f"Macro {m['macro_id']}") for m in self._read()["macros"]]
+            return [(m["macro_id"], f"{m['macro_id']} · {m['name']}" if m["name"] else f"Macro {m['macro_id']}")
+                    for m in self._read()["macros"]]
         return []
 
     def setField(self, index, value):
@@ -153,6 +195,11 @@ class TargetFields:
         if index not in range(len(fields)):
             return
         field = fields[index][0]
+        spec = self.field(index)
+        if not spec["choices"] and not spec["minimum"] <= value <= spec["maximum"]:
+            self._error = f"{spec['label']} must be in {spec['minimum']}–{spec['maximum']}."
+            self.changed.emit()
+            return
         if field == "turbo_interval_10ms":
             if value % 10:
                 self._error = "Turbo intervals must be a multiple of 10 ms."

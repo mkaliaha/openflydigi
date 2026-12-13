@@ -62,9 +62,10 @@ class ProfileLibraryModel(QObject):
     def backup(self, selector, slot, name):
         self._submit("backup", selector=selector, slot=slot, name=name.strip())
 
-    @Slot(str, int, str)
-    def restore(self, selector, slot, entry):
-        self._submit("restore", selector=selector, slot=slot, entry=entry)
+    @Slot(str, int, str, str)
+    def restore(self, selector, slot, entry, warnings=""):
+        blocks = next((e.get("blocks") for e in self._entries if e["id"] == entry), None)
+        self._submit("restore", selector=selector, slot=slot, entry=entry, blocks=blocks, warnings=warnings)
 
     @Slot(list, str)
     def finished(self, entries, message):

@@ -18,12 +18,23 @@ a profile write. A factory layout can contain several bindings that prevent
 XMUL 1.10 activation. The editor accepts an intermediate repair only if it
 removes at least one activation warning and adds none. Profile Apply and
 Save remain disabled until validation succeeds. Lighting continues to use
-the verified baseline.
+the verified baseline. Lighting drafts retain each mode’s settings until
+Apply, discard or a verified replacement. Switching a trigger off and back
+on before applying restores its original parameters.
 
-The desktop picker checks Vader and Apex 6 drafts before switching controllers.
+The desktop picker checks drafts and pending legacy saves before switching controllers.
 Confirmation is tied to the draft revision and the full destination selector.
 If the bus order changes, the picker resolves that selector again. Switching
 pads cancels queued Vader requests and ignores late replies.
+Quitting from the window or tray also asks before discarding changes.
+Hiding the window in the tray keeps the editor alive.
+
+Connected polling checks the active Vader slot. Returning to the window,
+refreshing the device list or choosing Configure rechecks the selected
+controller even when its device node is unchanged. Back up from pad also
+compares the snapshot with the reviewed baseline. A clean editor can adopt
+new data. If a draft conflicts with the pad, the editor keeps the draft
+and blocks writes until reload.
 
 The [writer](../../flydigi/vader5_backup.py) requires a verified recovery
 file and unchanged baseline before mutation. Only an explicit profile
@@ -48,6 +59,11 @@ Shift mappings, stick and trigger response and zones, macros, gyro, grip and
 trigger feedback, trigger scenes and lighting. The profile library supports
 offline import and export, plus guarded restoration to the active slot. The
 Screen page uploads pictures and stock files over USB.
+
+On Pro firmware 9.0.8.6 the library confirmation includes playback warnings
+for the destination. The worker rechecks the reviewed profile and warnings
+before restoring. An explicitly confirmed restore still permits recovery
+of a profile with playback warnings.
 
 The [native backend](../../gui/apex6.py) reads settings back immediately.
 Profile and lighting writes check the UUID, slot and original bytes. Reconnect

@@ -324,7 +324,7 @@ def write_profile_steps(protocol, slot, initial, steps, *, check_identity, read_
         _save_slot(protocol, slot, verify=lambda: verify(expected))
 
 
-def edit_ram(ctrl, ram_id, transform, *, save=False, expected_uid=None, require_v110=False):
+def edit_ram(ctrl, ram_id, transform, *, save=False, expected_uid=None, require_v110=False, prepare_analog=False):
     """Edit one domain with optimistic checks and rollback of our own write.
 
     Unknown blocks are refused. On an ambiguous failure, rollback only if the
@@ -334,7 +334,7 @@ def edit_ram(ctrl, ram_id, transform, *, save=False, expected_uid=None, require_
     """
     if ram_id not in (4, 5):
         raise ValueError("only lighting and mapping can be edited")
-    if require_v110 and ram_id != 5:
+    if (require_v110 or prepare_analog) and ram_id != 5:
         raise ValueError("the XMUL version gate applies to mapping RAM")
     with ctrl.claim(timeout=0):
         protocol, uid = _editor(ctrl, expected_uid)
@@ -344,6 +344,11 @@ def edit_ram(ctrl, ram_id, transform, *, save=False, expected_uid=None, require_
         if ram_id == 5:
             from . import gpa6_profile
             gpa6_profile.describe(before, protocol_version=versions[1])
+            # Author curves and zones in the final layout. Leave a conflicting
+            # legacy section in place so the transform can explicitly repair it.
+            if prepare_analog and supports_mapping_features(versions[1]):
+                require_v110 = require_v110 or not gpa6_profile.zone_migration_conflicts(
+                    gpa6_profile.MappingConfig(before))
             base = (gpa6_profile.mapping_feature_config(before, versions[1]).blob
                     if require_v110 else before)
             wanted = gpa6_profile.mapping_for_write(transform(base), versions[1])
@@ -424,7 +429,7 @@ def _read_snapshot(protocol, uid, info, versions, *, schema, decode):
     state = protocol.config_state()
     fingerprints = {ram_id: protocol.ram_info(ram_id) for ram_id in RAM_BLOCKS}
     if any(fp[0] != state[0] for fp in fingerprints.values()):
-        raise gpa6.ProtocolError("active slot changed before snapshot")
+        raise gpa6.ReloadRequired("active slot changed before snapshot")
     blocks = {}
     for ram_id, name in RAM_BLOCKS.items():
         data = protocol.read_ram(ram_id, expected=fingerprints[ram_id])
@@ -437,9 +442,9 @@ def _read_snapshot(protocol, uid, info, versions, *, schema, decode):
         blocks[name] = block
     for ram_id, fingerprint in fingerprints.items():
         if protocol.ram_info(ram_id) != fingerprint:
-            raise gpa6.ProtocolError("configuration changed during snapshot")
+            raise gpa6.ReloadRequired("configuration changed during snapshot")
     if protocol.config_state() != state or protocol.versions() != versions:
-        raise gpa6.ProtocolError("configuration state/versions changed during snapshot")
+        raise gpa6.ReloadRequired("configuration state/versions changed during snapshot")
     if protocol.uid() != uid:
         raise identity.WrongDevice("selected controller UUID changed during snapshot")
     return {"schema": schema, "experimental": True,

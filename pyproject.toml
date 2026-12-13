@@ -67,6 +67,8 @@ files = [
     "gui/qml/components/DeviceStatus.qml",
     "gui/qml/components/DiscardProfileDialog.qml",
     "gui/qml/components/DockApplyRow.qml",
+    "gui/qml/components/EditorComboBox.qml",
+    "gui/qml/components/EditorSpinBox.qml",
     "gui/qml/components/FormComboBox.qml",
     "gui/qml/components/FormSpinBox.qml",
     "gui/qml/components/LedWedge.qml",

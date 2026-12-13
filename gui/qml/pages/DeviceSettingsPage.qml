@@ -30,7 +30,7 @@ Kirigami.ScrollablePage {
     // Nothing else asks for this block on a schedule, so the page asks once
     // when it is first built. It is one exchange, and `App.reload()` refreshes
     // it along with everything else.
-    Component.onCompleted: App.requestSettings()
+    Component.onCompleted: App.refreshSettings()
 
     ColumnLayout {
         spacing: 0

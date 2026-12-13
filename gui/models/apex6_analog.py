@@ -8,7 +8,7 @@ from PySide6.QtCore import QObject, Property, Signal, Slot
 from PySide6.QtQml import QmlElement
 
 from flydigi import gpa6, gpa6_actions as actions, gpa6_profile, mapping
-from .apex6_target import TargetFields, BUTTON_LABELS, TARGET_LABELS
+from .apex6_target import TargetFields, TARGET_LABELS
 from .profile_common import curve_nodes, move_coordinate, resize_midpoints
 
 QML_IMPORT_NAME = "Apex5"
@@ -21,10 +21,9 @@ DIRECTION_LABELS = ["Up", "Down", "Left", "Right", "Up left", "Up right", "Down 
 class Apex6AnalogModel(QObject):
     changed = Signal()
 
-    def __init__(self, profile, control, *, prepare_mapping=None):
+    def __init__(self, profile, control):
         super().__init__(profile)
         self._profile = profile
-        self._prepare_mapping = prepare_mapping
         self._targets = TargetFields(self, zone=True)
         self._error = ""
         self._control = control
@@ -75,14 +74,19 @@ class Apex6AnalogModel(QObject):
         if config is None:
             return
         try:
-            candidate = self._prepare_mapping() if self._prepare_mapping else config.copy()
+            # On protocol 110, author new zones and curves in the writable
+            # layout. Keep the old layout only to repair existing conflicts.
+            if self.zoneOutputAvailable and not gpa6_profile.zone_migration_conflicts(config):
+                candidate = self._profile.mappingFeatureConfig()
+            else:
+                candidate = config.copy()
             before = bytes(candidate.blob)
             operation(candidate)
             if candidate.blob == before:
                 self.refresh()
                 return
             if self.playbackLimits:
-                warnings = gpa6_profile.zone_playback_warnings(candidate, previous=config)
+                warnings = gpa6_profile.zone_playback_warnings(candidate, previous=config, vader=self._vader())
                 if warnings:
                     raise ValueError(warnings[0])
         except (ValueError, KeyError, gpa6.ProtocolError) as exc:
@@ -108,15 +112,49 @@ class Apex6AnalogModel(QObject):
 
     @Property(bool, notify=changed)
     def playbackLimits(self):
-        package = self._profile.nativeConfig
-        return package is not None and gpa6_profile.has_press_limits(package.source)
+        return self._targets.playbackLimits
+
+    def _vader(self):
+        return self._profile.nativeConfig.source["device_type"] == 130
+
+    def _curve(self):
+        response = self._read()["response"]
+        return response["curve"] if response else None
 
     @Property(str, notify=changed)
     def zoneWarning(self):
         zone = self._entry()
         if zone and self.playbackLimits:
-            return gpa6_profile.zone_playback_warning(self._control, zone, self._read()["angle"])
+            return (gpa6_profile.zone_playback_warning(self._control, zone, self._read()["angle"],
+                                                        curve=self._curve(), vader=self._vader())
+                    or gpa6_profile.target_playback_warning(zone["target"]))
         return ""
+
+    @Property(int, notify=changed)
+    def repairStart(self):
+        """A short or skipped range may have no legal first single-endpoint edit."""
+        zone = self._entry()
+        if self.isStick or not self.playbackLimits or not zone:
+            return 0
+        curve, vader = self._curve(), self._vader()
+        minimum, maximum = gpa6_profile.trigger_zone_limits(curve, vader=vader)
+        if minimum > maximum or minimum <= zone["start"] <= maximum:
+            return 0  # No usable range, or widening the end alone can suffice.
+
+        def reachable(stop):
+            candidate = dict(zone, start=minimum, stop=stop)
+            return minimum < stop and not gpa6_profile.zone_playback_warning(
+                "trigger", candidate, curve=curve, vader=vader, advice=False)
+
+        if not reachable(zone["stop"]) and reachable(255):
+            return minimum
+        return 0
+
+    @Slot()
+    def repairRange(self):
+        start = self.repairStart
+        if start:
+            self._change_entry(start=start, stop=255)
 
     @Property(bool, notify=changed)
     def zoneOutputAvailable(self):
@@ -269,7 +307,7 @@ class Apex6AnalogModel(QObject):
         for i, zone in enumerate(self._read()["zones"]):
             target = zone["target"]
             kind = target["type"]
-            label = (BUTTON_LABELS.get(target["id"], str(target["id"])) if kind == "btn_gamepad" else
+            label = (self._targets.buttonLabel(target["id"]) if kind == "btn_gamepad" else
                      TARGET_LABELS[list(actions.TARGETS).index(kind)] if kind in actions.TARGETS else
                      "Unknown target " + target.get("hex", ""))
             direction = zone.get("dir")
@@ -323,6 +361,10 @@ class Apex6AnalogModel(QObject):
             entry = dict(start=64, stop=255, target={"type": "btn_gamepad", "id": "a"})
             if self.isStick:
                 entry["dir"] = "up"
+            elif self.playbackLimits:
+                minimum, maximum = gpa6_profile.trigger_zone_limits(self._curve(), vader=self._vader())
+                if minimum <= maximum:
+                    entry["start"] = max(minimum, min(64, maximum))
             zones.append(entry)
             self._zone = len(zones) - 1
             self._set_zones(zones)

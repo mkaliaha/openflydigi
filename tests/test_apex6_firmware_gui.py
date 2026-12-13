@@ -33,6 +33,41 @@ class FirmwareProfileTests(unittest.TestCase):
             buttons.longPress = 725
             self.assertEqual(self.model.dirty, not fixed)
 
+    def test_new_zone_then_curve_on_retained_layout_uses_writable_coordinates(self):
+        self.pad.main_firmware = 0x9086
+        config = gpa6_backup.read_config(self.pad)
+        self.model.profileLoaded(0, gpa6_backup.pack_config(config), "Profile 1")
+        self.assertTrue(self.model.nativePlaybackLimits)
+        triggers = self.model.nativeTriggers
+        triggers.addZone()
+        triggers.setCoordinate(0, 0, 10)
+        triggers.setCoordinate(0, 1, 64)  # Pro releases at physical zero.
+        self.assertFalse(triggers.error)
+        self.assertEqual(triggers.nodes[0]["y"], 64)
+        triggers.setCoordinate(1, 1, 68)
+        self.assertIn("never activates", triggers.error)
+        self.assertEqual(triggers.nodes[1]["y"], 255)
+        self.model.write(False)
+        _, request, before, _, _ = self.sent.pop()
+        self.assertEqual(gpa6_backup.unpack_config(before).mapping.blob, vector("legacy"))
+        current = gpa6_backup.unpack_config(request).mapping
+        self.assertEqual(current.response_curve("trigger", "left")["start"], (10, 64))
+        self.assertEqual(current.trigger_zones("left")[-1]["start"], 64)
+
+    def test_pro_trigger_sampling_can_hit_a_one_unit_ramp_but_not_a_jump(self):
+        self.pad.main_firmware = 0x9086
+        config = gpa6_backup.read_config(self.pad)
+        config.mapping.set_response_curve("trigger", "left", points=[(64, 0), (65, 255)])
+        self.model.profileLoaded(0, gpa6_backup.pack_config(config), "Profile 1")
+        triggers = self.model.nativeTriggers
+        triggers.addZone()
+        triggers.stop = 180
+        self.assertFalse(triggers.error)
+        self.assertEqual(triggers.stop, 180)
+        triggers.setCoordinate(2, 0, 64)
+        self.assertIn("skips its range", triggers.error)
+        self.assertEqual(triggers.nodes[2]["x"], 65)
+
     def test_failed_migration_leaves_working_profile_and_retry_baseline_exact(self):
         self.model.write(True)
         slot, request, before, saved, uid = self.sent.pop()

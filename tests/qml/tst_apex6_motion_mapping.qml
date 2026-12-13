@@ -64,6 +64,16 @@ TestCase {
         verify(tilt && !tilt.checked);
         tilt.moved(true);
         choose(gyroPage, "nativeTiltAxisy", 2);
+        let empty = findChild(gyroPage, "nativeTiltEmptyActivation");
+        verify(!empty.visible);
+        choose(gyroPage, "nativeTiltActivation", 1);
+        tryCompare(empty, "visible", true);
+        choose(gyroPage, "nativeTiltKey0", App.profile.nativeTilt.keyNames.indexOf("Right trigger"));
+        tryCompare(empty, "visible", false);
+        choose(gyroPage, "nativeTiltKey0", 0);
+        tryCompare(empty, "visible", true);
+        choose(gyroPage, "nativeTiltActivation", 0);
+        tryCompare(empty, "visible", false);
         choose(gyroPage, "nativeTiltActivation", 1);
         choose(gyroPage, "nativeTiltKey0", App.profile.nativeTilt.keyNames.indexOf("Right trigger"));
         choose(gyroPage, "nativeTiltMode0", 1);
