@@ -571,8 +571,7 @@ def main():
             recovery = []
             def backup_before(config):
                 if gpa6_profile.has_press_limits(config.source):
-                    decoded = gpa6_profile.describe(profile_to_restore.mapping.blob, press_limits=True)
-                    for warning in decoded.get("playback_warnings", ()):
+                    for warning in profile_to_restore.playback_warnings():
                         print(warning, file=sys.stderr)
                 entry_id = profile_library.add(config, name=f"Before restore — profile {config.cfg_id + 1}")
                 recovery.append(entry_id)
@@ -606,6 +605,15 @@ def main():
             print(json.dumps({**config.motion(), "curve": config.motion_curve()}, indent=2))
             return 0
         if args.command in ("macros", "macro"):
+            limits = gpa6_profile.has_press_limits(protocol.info())
+
+            def warn_macro(config, macro):
+                if limits and macro is not None:
+                    warnings = gpa6_profile.macro_playback_warnings(macro["steps"])
+                    warnings.extend(gpa6_profile.macro_binding_warnings(config, macro, layer=args.layer))
+                    for warning in warnings:
+                        print(f"Layer {args.layer} macro {macro['macro_id']}. {warning}", file=sys.stderr)
+
             def edit_macro(data):
                 config = gpa6_profile.MappingConfig(data)
                 if args.clear:
@@ -623,9 +631,10 @@ def main():
                         interval = interval if interval is not None else original["interval"]
                         name = name if name is not None else original["name"]
                     if steps is not None or any(value is not None for value in (mode, interval, name)):
-                        config.set_macro(args.id, steps, mode, interval, name, layer=args.layer)
+                        config.set_macro(args.id, steps, mode, interval, name, layer=args.layer, press_limits=limits)
                     if args.bind is not None:
                         config.set_activators(args.bind, [{"type": "simple", "target": {"type": "macro", "macro_id": args.id}}], layer=args.layer)
+                    warn_macro(config, config.macro(args.id, layer=args.layer))
                 return config.blob
             data = (gpa6_config.edit_ram(ctrl, 5, edit_macro, save=args.save, expected_uid=uid)
                     if macro_write else protocol.read_ram(5))
@@ -633,6 +642,9 @@ def main():
             result = config.macros(layer=args.layer) if args.command == "macros" else config.macro(args.id, layer=args.layer)
             if macro_write:
                 print("Profile save acknowledged." if args.save else "Applied and verified; this firmware can retain edits without explicit save.", file=sys.stderr)
+            else:
+                for macro in result if args.command == "macros" else [result]:
+                    warn_macro(config, macro)
             print(json.dumps(result, indent=2, ensure_ascii=False))
             return 0
         if args.command == "trigger-scene":
@@ -703,7 +715,7 @@ def main():
                     if warnings:
                         raise ValueError(warnings[0])
                 return config.blob
-            data = (gpa6_config.edit_ram(ctrl, 5, edit_zones, save=args.save, expected_uid=uid)
+            data = (gpa6_config.edit_ram(ctrl, 5, edit_zones, save=args.save, expected_uid=uid, prepare_analog=True)
                     if zone_write else protocol.read_ram(5))
             config = gpa6_profile.MappingConfig(data)
             result = (config.trigger_zones(args.side, layer=args.layer) if args.command == "trigger-zones"
@@ -717,17 +729,28 @@ def main():
             return 0
         if args.command in ("bind", "layer-add"):
             limits = args.command == "bind" and gpa6_profile.has_press_limits(protocol.info())
-            if limits and args.action:
-                warning = gpa6_profile.repeated_activator_warning(bindings)
-                if warning:
-                    raise ValueError(warning)
+
+            def binding_warnings(config, actions):
+                try:
+                    macros = config.macros(layer=args.layer)
+                except gpa6.ProtocolError:
+                    macros = []  # Opaque definitions should not block unrelated binding repairs.
+                return gpa6_profile.button_playback_warnings(actions, layer=args.layer, macros=macros)
 
             def edit_bindings(data):
                 config = gpa6_profile.MappingConfig(data)
                 if args.command == "layer-add":
                     config.ensure_layer(args.number)
                 elif args.action is not None or args.clear:
+                    previous = config.activators(args.source, layer=args.layer)
                     config.set_activators(args.source, None if args.clear else bindings, layer=args.layer)
+                    if limits:
+                        actions = config.activators(args.source, layer=args.layer)
+                        error = gpa6_profile.button_edit_error(actions, previous=previous, layer=args.layer)
+                        if error:
+                            raise ValueError(error)
+                        for warning in binding_warnings(config, actions):
+                            print(warning, file=sys.stderr)
                 return config.blob
             writing = bind_write or args.command == "layer-add"
             data = (gpa6_config.edit_ram(ctrl, 5, edit_bindings, save=args.save, expected_uid=uid)
@@ -737,14 +760,16 @@ def main():
                        "activators": config.activators(args.source, layer=args.layer)}
                       if args.command == "bind" else {"layers": config.layer_ids()})
             if limits:
-                warning = gpa6_profile.repeated_activator_warning(result["activators"])
-                if warning:
-                    result["playback_warnings"] = [warning]
+                warnings = binding_warnings(config, result["activators"])
+                if warnings:
+                    result["playback_warnings"] = warnings
             if writing:
                 print("Profile save acknowledged." if args.save else "Applied and verified; this firmware can retain edits without explicit save.", file=sys.stderr)
             print(json.dumps(result, indent=2))
             return 0
         if response_command:
+            limits = gpa6_profile.has_press_limits(protocol.info())
+
             def edit_response(data):
                 config = gpa6_profile.MappingConfig(data)
                 if args.command == "stick":
@@ -756,11 +781,18 @@ def main():
                     config.set_trigger_curve(args.side, zero=args.zero, end=args.end)
                 config.set_response_curve(args.command, args.side, start=args.curve_start,
                     end=args.curve_end, points=[] if args.clear_points else args.point)
+                if limits:
+                    warnings = gpa6_profile.zone_playback_warnings(config, previous=gpa6_profile.MappingConfig(data))
+                    if warnings:
+                        raise ValueError(warnings[0])
                 return config.blob
-            data = (gpa6_config.edit_ram(ctrl, 5, edit_response, save=args.save, expected_uid=uid)
+            data = (gpa6_config.edit_ram(ctrl, 5, edit_response, save=args.save, expected_uid=uid, prepare_analog=True)
                     if response_write or args.save else protocol.read_ram(5))
             config = gpa6_profile.MappingConfig(data)
             result = config.stick(args.side) if args.command == "stick" else config.trigger_curve(args.side)
+            if limits:
+                for warning in gpa6_profile.zone_playback_warnings(config):
+                    print(warning, file=sys.stderr)
             if response_write or args.save:
                 print("Profile save acknowledged." if args.save else "Applied and verified; this firmware can retain edits without explicit save.", file=sys.stderr)
             print(json.dumps(result, indent=2))

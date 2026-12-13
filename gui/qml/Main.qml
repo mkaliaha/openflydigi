@@ -99,10 +99,55 @@ Kirigami.ApplicationWindow {
         App.setWindowVisible(showing)
     }
 
+    readonly property string discardWarning: [
+        App.profile.dirty || App.lighting.dirty || App.vader5.dirty
+            ? "Unapplied profile edits, lighting changes and any macro draft will be discarded." : "",
+        App.stagedChanges
+            ? "Changes applied only in memory may be lost when the controller sleeps. Save them first to keep them." : ""
+    ].filter(line => line.length > 0).join(" ")
+    property int closeRevision: -1
+
     onClosing: (event) => {
         if (App.screen.busy) {
             event.accepted = false
             root.showPassiveNotification("The screen upload is still running. Keep the app open until it finishes.")
+        } else if (App.vader5.writing) {
+            event.accepted = false
+            root.showPassiveNotification("Wait for the Vader 5 Pro write to finish before quitting.")
+        } else if (App.needsDiscard && closeRevision !== App.draftRevision) {
+            event.accepted = false
+            quitPrompt.request(false)
+        }
+    }
+
+    Kirigami.PromptDialog {
+        id: quitPrompt
+        objectName: "quitDiscardDialog"
+        property bool tray
+        property int revision
+        function request(fromTray: bool) {
+            tray = fromTray
+            revision = App.draftRevision
+            open()
+        }
+        title: tray ? "Stop everything and quit?" : "Quit with unsaved changes?"
+        subtitle: root.discardWarning
+        standardButtons: Kirigami.Dialog.Cancel
+        customFooterActions: Kirigami.Action {
+            objectName: "confirmQuitDiscard"
+            text: quitPrompt.tray ? "Discard, stop and quit" : "Discard and quit"
+            enabled: !App.vader5.busy && !App.profile.writing && !App.lighting.writing
+                && !App.screen.busy && !App.vader5.writing && quitPrompt.revision === App.draftRevision
+            onTriggered: {
+                quitPrompt.close()
+                if (quitPrompt.tray) {
+                    App.trayQuitConfirmed(quitPrompt.revision)
+                } else {
+                    root.closeRevision = quitPrompt.revision
+                    root.close()
+                    root.closeRevision = -1
+                }
+            }
         }
     }
 
@@ -125,6 +170,12 @@ Kirigami.ApplicationWindow {
         const kinds = section.kinds
         if (kinds && kinds.indexOf(App.devices.currentKind) < 0)
             return false
+        // A shared Triggers page can be replaced before the new profile
+        // loads or the cached capability bindings update. Decide using the
+        // selected row, even across a GPA6/legacy transition.
+        if (section.name === "Triggers")
+            return App.devices.currentVader5Gpa6 || App.devices.currentCode === "k6"
+                   || App.devices.capabilities[section.needs] === true
         if (vader5Gpa6 && kinds)
             return nativeEditors.indexOf(section.name) >= 0
         if (section.name === "xHaptics")
@@ -179,6 +230,9 @@ Kirigami.ApplicationWindow {
     }
     Connections {
         target: App
+        function onConfirmTrayQuitRequested() {
+            quitPrompt.request(true)
+        }
         function onConfirmPadRequested(selector: string, configure: bool) {
             switchPad.selector = selector
             switchPad.configure = configure
@@ -192,9 +246,8 @@ Kirigami.ApplicationWindow {
         property string selector
         property bool configure
         property int revision
-        title: "Discard edits and switch controllers?"
-        subtitle: "Switching to " + selector + " will discard unapplied profile edits, "
-            + "lighting changes and any macro draft."
+        title: "Switch controllers with unsaved changes?"
+        subtitle: "Switch to " + selector + "? " + root.discardWarning
         standardButtons: Kirigami.Dialog.Cancel
         customFooterActions: Kirigami.Action {
             objectName: "confirmSwitchPad"

@@ -19,7 +19,7 @@ from PySide6.QtCore import QObject, QThread, Signal, Slot
 import time
 
 from flydigi import (blobs, charger, device, ds5_session, effects, gpa6, gpa6_backup, gpa6_config, gpa6_haptics,
-                     gpa6_screen, host_client, identity, lighting, macros, mapping, motion,
+                     gpa6_profile, gpa6_screen, host_client, identity, lighting, macros, mapping, motion,
                      profile_write, registry, screen, screen_ota, settings, vader5, vader5_backup,
                      vader5_library, vader5_live)
 
@@ -63,6 +63,7 @@ class DeviceWorker(QObject):
     scan_finished = Signal()             # also unblock discovery after a failed scan
     vader_snapshot_finished = Signal(str, str)  # original UUID, result
     vader_config_finished = Signal(object, object, str, bool)  # request, config or recording, message, reload required
+    vader_recording_ready = Signal(object)  # original request, after pairing the input reader
     vader_library_finished = Signal(list, str)
     pad_selected = Signal(str)           # earlier requests have finished
     pad_unavailable = Signal()           # the selected handle needs a fresh info read
@@ -303,6 +304,17 @@ class DeviceWorker(QObject):
     @Slot(object)
     def vader_config(self, request):
         """One verified handle per live request. Never repeat a mutation."""
+        try:
+            outcome = self._vader_config(request)
+        finally:
+            # Shutdown must also wait for a queued write or rollback if the
+            # GUI can no longer process the queued result.
+            request.done.set()
+        # A detached request may have been cancelled before transmission.
+        # Notify the model so it can retire the write without using its data.
+        self.vader_config_finished.emit(request, *(outcome or (None, "", False)))
+
+    def _vader_config(self, request):
         if request.cancelled.is_set() or self._stopping:
             return
         recovery = None
@@ -319,28 +331,44 @@ class DeviceWorker(QObject):
                 message = (f"{profile.name}\nCaptured {profile.source['captured_at']} "
                            f"from profile {profile.cfg_id + 1} on {profile.source['uid']}.")
                 result = profile.for_destination(request.baseline)
-            elif action in ("read", "backup", "library-backup"):
+            elif action == "poll":
+                # The discovery row can remain identical across a hardware
+                # slot switch. Only read the large RAM blocks on a change.
+                message = ""
+                with registry.open_pad(request.path) as ctrl:
+                    with ctrl.claim(timeout=0):
+                        protocol, uid, _ = vader5.reader(ctrl)
+                        if uid != request.uid:
+                            raise identity.WrongDevice("Selected Vader 5 Pro UUID changed.")
+                        changed = protocol.slot() != request.slot
+                    if changed and not request.cancelled.is_set():
+                        reload_required = True
+                        result = vader5_backup.read_config(ctrl, expected_uid=request.uid)
+                        reload_required = False
+            elif action in ("read", "verify", "backup", "library-backup"):
                 with registry.open_pad(request.path) as ctrl:
                     current = vader5_backup.read_config(ctrl, expected_uid=request.uid)
                 if request.cancelled.is_set():
                     return
-                if (action != "read" and request.baseline is not None
+                result = current
+                if (action in ("backup", "library-backup") and request.baseline is not None
                         and current.cfg_id != request.baseline.cfg_id):
-                    raise gpa6.ReloadRequired("The active profile changed. Reload before backing up.")
-                if action == "library-backup":
+                    message = "The active profile changed. No backup was created."
+                elif action == "library-backup":
                     vader5_library.Library().add(current, name=request.filename or None)
                     message = f"Added profile {current.cfg_id + 1} to the Vader library."
                 elif action == "backup":
                     vader5_backup.export_config(request.filename, current)
                     message = f"Backed up profile {current.cfg_id + 1} and controller settings to {request.filename}."
                 else:
-                    result, message = current, ""
+                    message = ""
             elif action in ("record", "vibration"):
                 with registry.open_pad(request.path) as ctrl:
                     options = dict(expected_uid=request.uid, expected_slot=request.baseline.cfg_id, stop=request.stop)
                     if action == "record":
-                        result = vader5_live.record(ctrl, **options)
-                        message = "No inputs recorded." if result is None else ""
+                        result = vader5_live.record(ctrl, ready=lambda: self.vader_recording_ready.emit(request),
+                                                    **options)
+                        message = "Recording cancelled before capture started." if result is None else ""
                     else:
                         vader5_live.test_vibration(ctrl, **options)
                         message = "Vibration test finished."
@@ -367,12 +395,14 @@ class DeviceWorker(QObject):
         except FileExistsError:
             message = "That file already exists. Choose a new name."
         except Exception as exc:
-            result = None
-            reload_required = isinstance(exc, (gpa6.ReloadRequired, identity.WrongDevice))
+            if action not in ("backup", "library-backup"):
+                result = None
+            reload_required = (reload_required or action in ("verify", "poll")
+                               or isinstance(exc, (gpa6.ReloadRequired, identity.WrongDevice)))
             message = f"Vader 5 Pro {action} failed. {exc}"
         if recovery is not None and recovery.is_file():
             message += f" Recovery copy at {recovery}"
-        self.vader_config_finished.emit(request, result, message, reload_required)
+        return result, message, reload_required
 
     @Slot(str)
     def select_pad(self, selector):
@@ -779,9 +809,15 @@ class DeviceWorker(QObject):
         message = ""
         entries = []
 
-        def before_write(config):
+        def before_write(current):
             nonlocal recovery
-            entry = library.add(config, name=f"Before restore — profile {config.cfg_id + 1}")
+            # Use the verified destination, even when the library entry was
+            # captured before the firmware update.
+            if gpa6_profile.has_press_limits(current.source):
+                warnings = "\n".join(config.playback_warnings())
+                if warnings != request.get("warnings", ""):
+                    raise ValueError("Review the current playback warnings before restoring. " + warnings)
+            entry = library.add(current, name=f"Before restore — profile {current.cfg_id + 1}")
             recovery = str(library.directory / (entry + ".json"))
 
         try:
@@ -805,6 +841,8 @@ class DeviceWorker(QObject):
                     message = f"Profile {slot + 1} backed up."
                 else:
                     config = library.get(request["entry"])
+                    if request.get("blocks") != config.describe()["blocks"]:
+                        raise ValueError("Library entry changed. Review it again before restoring.")
                     gpa6_backup.write_config(ctrl, config, expected_uid=selector[4:],
                                              expected_slot=slot, before_write=before_write)
                     message = f"Restored {config.name} to Profile {slot + 1}."
@@ -816,7 +854,7 @@ class DeviceWorker(QObject):
         if recovery:
             message += f" Recovery copy: {recovery}"
         try:
-            entries = library.list()
+            entries = library.list(include_playback=True)
             for entry in entries:
                 entry["label"] = entry.get("name") or f"Invalid package · {entry['id']}"
         except (ValueError, OSError) as exc:

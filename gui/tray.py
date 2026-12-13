@@ -93,6 +93,7 @@ class DesktopTray(QObject):
         self._busy = False
         self._refreshing = False
         self._quitting = False
+        self._quit_revision = -1
         self._pool = QThreadPool(self)
         self._pool.setMaxThreadCount(1)
         self._finished.connect(self._stopped)
@@ -111,7 +112,8 @@ class DesktopTray(QObject):
         self.menu.addSeparator()
         self._detection = self.menu.addAction("Stop game auto mode", lambda: self._stop("detection"))
         self._end_relays = self.menu.addSeparator()
-        self._quit = self.menu.addAction("Stop everything and quit", lambda: self._stop("quit"))
+        self._quit = self.menu.addAction("Stop everything and quit", self._request_quit)
+        app.trayQuitConfirmed.connect(self._quit_confirmed)
         self._relays = {}
         self._unavailable = QAction("DualSense sessions unavailable", self.menu)
         self.menu.insertAction(self._end_relays, self._unavailable)
@@ -200,6 +202,29 @@ class DesktopTray(QObject):
         self._unavailable.setVisible(bool(error))
         self._unavailable.setText(error or "DualSense sessions unavailable")
 
+    def _request_quit(self):
+        if self._busy:
+            return
+        if self.app.screen.busy:
+            self._show_window()
+            self.app.device.error = "Wait for the screen upload to finish before quitting."
+        elif self.app.vader5.writing:
+            self._show_window()
+            self.app.device.error = "Wait for the Vader 5 Pro write to finish before quitting."
+        elif self.app.needsDiscard:
+            # Ask before stopping services. Cancelling leaves the game alone.
+            self._show_window()
+            self.app.confirmTrayQuitRequested.emit()
+        else:
+            self._quit_confirmed(self.app.draftRevision)
+
+    @Slot(int)
+    def _quit_confirmed(self, revision):
+        if (not self._busy and revision == self.app.draftRevision
+                and not self.app.screen.busy and not self.app.vader5.writing):
+            self._quit_revision = revision
+            self._stop("quit")
+
     def _stop(self, target):
         if self._busy:
             return
@@ -228,6 +253,12 @@ class DesktopTray(QObject):
             error = (error + "\nA background service change is in progress. "
                      "Try again when it finishes.").strip()
         if target == "quit" and not error:
+            # Stopping background services can take long enough for a new
+            # draft to arrive, including the result of a macro recording.
+            if (self.app.screen.busy or self.app.vader5.writing
+                    or (self.app.needsDiscard and self._quit_revision != self.app.draftRevision)):
+                self._request_quit()
+                return
             self._quitting = True
             self.quitRequested.emit()
             return

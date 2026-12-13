@@ -28,6 +28,16 @@ Kirigami.ScrollablePage {
     readonly property bool unfinishedMacro: !isLighting && pad.macros.draftDirty
     readonly property bool repairing: !isLighting && pad.mappingIssue !== ""
     readonly property bool canWrite: pad.editable && !unfinishedMacro && !repairing
+    readonly property string editError: {
+        switch (section) {
+        case "Buttons": return pad.buttons.error
+        case "Sticks": return pad.sticks.error
+        case "Triggers": return pad.triggers.error
+        case "Macros": return pad.macros.error
+        case "Gyro": return pad.gyro.error || pad.tilt.error || pad.mouse.error
+        default: return ""
+        }
+    }
 
     Dialogs.FileDialog {
         id: file
@@ -86,30 +96,50 @@ Kirigami.ScrollablePage {
     footer: Controls.ToolBar {
         visible: root.pad.loaded && !root.restoring && root.section !== "Device"
         position: Controls.ToolBar.Footer
-        contentItem: RowLayout {
-            spacing: Kirigami.Units.largeSpacing
+        contentItem: ColumnLayout {
+            spacing: Kirigami.Units.smallSpacing
             Controls.Label {
+                objectName: "vaderFooterMessage"
                 Layout.fillWidth: true
                 Layout.preferredWidth: 0
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText
+                maximumLineCount: 3
                 elide: Text.ElideRight
-                text: root.pad.busy ? "Working…" : root.pad.reloadRequired ? "Reload required"
-                    : root.repairing ? "Finish repairing the profile"
-                    : root.unfinishedMacro ? "Update or discard the macro draft"
-                    : "Profile " + root.pad.slot + (root.pending ? " · Unapplied changes" : "")
+                text: root.editError || root.pad.message || (root.repairing ? root.pad.mappingIssue : "")
+                visible: text !== "" && !root.pad.busy && root.flickable
+                         && root.flickable.contentY > root.flickable.originY
+                HoverHandler { id: details }
+                Controls.ToolTip.visible: details.hovered && truncated
+                Controls.ToolTip.text: text
             }
-            Controls.Button {
-                objectName: "vaderApply"
-                text: "Apply…"
-                icon.name: "dialog-ok-apply"
-                enabled: root.canWrite && root.pending
-                onClicked: confirm.request("apply")
-            }
-            Controls.Button {
-                objectName: "vaderSave"
-                text: root.pending ? "Apply and save…" : "Save…"
-                icon.name: "document-save"
-                enabled: root.canWrite
-                onClicked: confirm.request("save")
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Kirigami.Units.largeSpacing
+                Controls.Label {
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 0
+                    elide: Text.ElideRight
+                    text: root.pad.busy ? "Working…" : root.pad.verifyRequired ? "Check controller"
+                        : root.pad.reloadRequired ? "Reload required"
+                        : root.repairing ? "Finish repairing the profile"
+                        : root.unfinishedMacro ? "Update or discard the macro draft"
+                        : "Profile " + root.pad.slot + (root.pending ? " · Unapplied changes" : "")
+                }
+                Controls.Button {
+                    objectName: "vaderApply"
+                    text: "Apply…"
+                    icon.name: "dialog-ok-apply"
+                    enabled: root.canWrite && root.pending
+                    onClicked: confirm.request("apply")
+                }
+                Controls.Button {
+                    objectName: "vaderSave"
+                    text: root.pending ? "Apply and save…" : "Save…"
+                    icon.name: "document-save"
+                    enabled: root.canWrite
+                    onClicked: confirm.request("save")
+                }
             }
         }
     }
@@ -152,8 +182,10 @@ Kirigami.ScrollablePage {
             Layout.fillWidth: true
             visible: root.pad.reloadRequired
             type: Kirigami.MessageType.Warning
-            text: "The active profile is unconfirmed. The editor shows the previous data and any local edits. "
-                + "Reload from the controller before continuing."
+            text: root.pad.verifyRequired
+                ? "The controller did not respond as expected. Check again to verify the profile and keep your edits."
+                : "The active profile is unconfirmed. The editor shows the previous data and any local edits. "
+                  + "Reload from the controller before continuing."
         }
         Flow {
             Layout.fillWidth: true
@@ -162,9 +194,16 @@ Kirigami.ScrollablePage {
             enabled: root.ready
             Controls.Button {
                 objectName: "vaderRead"
-                text: root.pad.loaded ? "Reload" : "Read active profile"
+                text: root.pad.verifyRequired ? "Check again" : root.pad.loaded ? "Reload" : "Read active profile"
                 icon.name: "view-refresh"
-                onClicked: root.pad.dirty ? confirm.request("reload") : root.pad.reload(root.pad.revision)
+                onClicked: {
+                    if (root.pad.verifyRequired)
+                        root.pad.refreshOnConnect()
+                    else if (root.pad.dirty)
+                        confirm.request("reload")
+                    else
+                        root.pad.reload(root.pad.revision)
+                }
             }
             Controls.Button {
                 objectName: "vaderBackup"
@@ -202,7 +241,11 @@ Kirigami.ScrollablePage {
                     + "A recovery copy will be saved first. Restore can persist without an explicit Save."
             }
             RowLayout {
-                Controls.Button { text: "Cancel"; onClicked: root.pad.cancelRestore() }
+                Controls.Button {
+                    objectName: "vaderCancelRestore"
+                    text: "Cancel"
+                    onClicked: root.pad.cancelRestore()
+                }
                 Controls.Button {
                     objectName: "vaderConfirmRestore"
                     text: root.pad.restoreProfileOnly ? "Restore profile" : "Restore profile and settings"
@@ -332,12 +375,11 @@ Kirigami.ScrollablePage {
                 background: null
                 contentItem: RowLayout {
                     Controls.Label { text: "Sleep after (minutes)"; Layout.fillWidth: true; wrapMode: Text.WordWrap }
-                    Controls.SpinBox {
+                    EditorSpinBox {
                         objectName: "vaderSleep"
                         from: 0
                         to: 255
-                        editable: true
-                        wheelEnabled: false
+                        revision: root.pad.revision
                         Binding on value { value: root.globals.sleep_time ?? 0; restoreMode: Binding.RestoreNone }
                         onValueModified: {
                             root.pad.writeSetting("sleep_time", value)
@@ -410,11 +452,19 @@ Kirigami.ScrollablePage {
                     SliderRow {
                         objectName: "vaderLevel" + motor.index
                         label: "Strength"
-                        description: motor.index === 0 ? "Changing strength enables both grips." : ""
+                        description: motor.index === 0 ? "Changing strength enables both grips."
+                            : motor.feedback.strengthZero ? "The stored trigger strength is zero." : ""
                         from: 1
                         to: 5
                         value: motor.feedback.level ?? 1
                         onMoved: level => root.pad.setVibration(motor.modelData, "level", level)
+                    }
+                    FormCard.FormButtonDelegate {
+                        objectName: "vaderRestoreStrength" + motor.index
+                        visible: motor.feedback.strengthZero === true
+                        text: "Restore strength to level 1"
+                        description: "Keep the current trigger mode."
+                        onClicked: root.pad.setVibration(motor.modelData, "level", 1)
                     }
                 }
             }

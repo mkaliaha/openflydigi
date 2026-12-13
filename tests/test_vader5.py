@@ -127,9 +127,16 @@ class SnapshotTests(unittest.TestCase):
                 entry = self.probe()
                 self.assertTrue(entry["error"])
                 self.assertFalse(entry.get("vader5_gpa6") or entry["uid"])
-                with self.assertRaises((identity.WrongDevice, gpa6.ProtocolError)):
+                error = gpa6.ReloadRequired if field == "versions" else identity.WrongDevice
+                with self.assertRaises(error):
                     vader5.snapshot(self.pad, expected_uid=self.pad.uid)
         self.assertTrue(all(cmd in (1, 4, 7) for cmd, _ in self.pad.history))
+
+    def test_native_reader_refuses_a_legacy_only_layout_before_any_commands(self):
+        pad = FakePad(device_type=130, firmware="7.1.5.4")
+        with patch.object(pad, "send", wraps=pad.send) as send, self.assertRaises(identity.WrongDevice):
+            vader5.reader(pad)
+        send.assert_not_called()
 
     def test_active_slot_mapping_macros_and_motor_bytes_are_read_only(self):
         self.pad.change_profile(2)
@@ -167,8 +174,8 @@ class SnapshotTests(unittest.TestCase):
         for field, value, error in (("uid", "02" * 13 + "000000", identity.WrongDevice),
                                     ("main_firmware", 0x7229, identity.WrongDevice),
                                     ("features", 0, identity.WrongDevice),
-                                    ("slot", 1, gpa6.ProtocolError),
-                                    ("versions", (22, 19, 10), gpa6.ProtocolError)):
+                                    ("slot", 1, gpa6.ReloadRequired),
+                                    ("versions", (22, 19, 10), gpa6.ReloadRequired)):
             pad = FakeVader5()
             ram = pad.ram
             def replace(ram_id):
@@ -637,11 +644,17 @@ class ReceiverTests(unittest.TestCase):
             return len(frame)
 
         with patch.object(device.os, "write", side_effect=native_only), device.Controller(self.path) as ctrl:
+            _, uid, versions = vader5.reader(ctrl)
+            self.assertEqual((uid, versions), (pad.uid, pad.versions))
+            self.assertEqual([frame[3] for frame in self.frames], [1, 4, 7])
             data = vader5.snapshot(ctrl, expected_uid=pad.uid)
             self.assertEqual(ctrl.dialect, "legacy")
+            with patch.object(pad, "main_firmware", 0x7229), self.assertRaises(identity.WrongDevice):
+                vader5.reader(ctrl)
+            self.assertEqual(self.frames[-1][3], 1)
         self.assertEqual(data["blocks"]["mapping"]["data_hex"], pad.ram(5).hex())
         self.assertEqual({cmd for cmd, _ in pad.history}, {1, 4, 7, 0xa1, 0xa3})
-        self.assertTrue(all(f[3] in (1, 16) for f in self.frames if len(f) == 32))
+        self.assertTrue(all(len(frame) == 33 for frame in self.frames))
 
     def test_native_write_uses_full_frames_and_leaves_receiver_dialect_alone(self):
         pad = FakeVader5()
@@ -651,7 +664,6 @@ class ReceiverTests(unittest.TestCase):
             return len(frame)
 
         with tempfile.TemporaryDirectory() as directory, device.Controller(self.path) as ctrl, \
-                patch.object(identity.motion, "read_info", return_value=None), \
                 patch.object(device.os, "write", side_effect=native_only):
             before = vader5_backup.read_config(ctrl, expected_uid=pad.uid)
             wanted = before.copy()
@@ -659,11 +671,14 @@ class ReceiverTests(unittest.TestCase):
             wanted.set_vibration("left", enabled=False)
             result = vader5_backup.write_config(ctrl, wanted, expected_uid=pad.uid, expected_slot=0,
                 expected_config=before, recovery_path=Path(directory) / "backup.json", save=True)
+            selected = vader5_backup.switch_slot(ctrl, 1, expected_uid=pad.uid,
+                expected_config=result, recovery_path=Path(directory) / "switch.json")
+            self.assertEqual(selected.cfg_id, 1)
             self.assertEqual(ctrl.dialect, "legacy")
             self.assertEqual(result.blocks(), wanted.blocks())
             self.assertFalse(result.source["mock"])
         self.assertTrue(all(len(frame) == 33 and frame[:3] == b"\0\x5a\xa5" for frame in self.frames))
-        self.assertEqual({frame[3] for frame in self.frames}, {1, 4, 7, 0xa1, 0xa3, 0xa4, 0x53, 0xa7})
+        self.assertEqual({frame[3] for frame in self.frames}, {1, 4, 7, 0xa1, 0xa2, 0xa3, 0xa4, 0x53, 0xa7})
 
     def test_writes_retain_legacy_bytes_and_retry_only_missing_acks(self):
         with device.Controller(self.path) as ctrl:

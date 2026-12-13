@@ -314,7 +314,7 @@ class Protocol:
         with self.ctrl.claim():
             before = self.ram_info(ram_id)
             if expected is not None and before != expected:
-                raise ProtocolError("RAM fingerprint changed before read")
+                raise ReloadRequired("RAM fingerprint changed before read")
             slot, total, crc = before
             if total > MAX_RAM_SIZE:
                 raise ProtocolError(f"RAM {ram_id} exceeds the {MAX_RAM_SIZE}-byte read limit")
@@ -328,14 +328,17 @@ class Protocol:
             for index in range((total + RAM_CHUNK_SIZE - 1) // RAM_CHUNK_SIZE):
                 count = min(RAM_CHUNK_SIZE, total - len(data))
                 p = self._ask_ram(payload_size, bytes((0, ram_id, index, RAM_CHUNK_SIZE)))
-                header = struct.pack("<4BHB", 0, 0, ram_id, slot, total, index)
+                if p[:3] != bytes((0, 0, ram_id)) or p[3] > 3 or p[6] != index:
+                    raise ProtocolError("RAM chunk status, ID, slot or index mismatch")
+                if struct.unpack_from("<BH", p, 3) != (slot, total):
+                    raise ReloadRequired("RAM slot or length changed during read")
                 # The web reader trims the final chunk to totalLen. Accept
                 # either its meaningful size or a full padded final chunk.
-                if p[:7] != header or p[7] not in (count, RAM_CHUNK_SIZE):
-                    raise ProtocolError("RAM chunk status, ID, slot, length or index mismatch")
+                if p[7] not in (count, RAM_CHUNK_SIZE):
+                    raise ProtocolError("RAM chunk length mismatch")
                 data.extend(p[8:8 + count])
             if self.ram_info(ram_id) != before:
-                raise ProtocolError("RAM fingerprint changed during read")
+                raise ReloadRequired("RAM fingerprint changed during read")
             if zlib.crc32(data) != crc:
                 raise ProtocolError(f"RAM {ram_id} CRC32 mismatch")
             return bytes(data)
@@ -484,6 +487,11 @@ class Protocol:
                 if self.read_ram(ram_id, expected=(slot, len(data), crc)) != data:
                     raise ProtocolError("configuration write read-back mismatch")
             except BaseException as exc:
+                # A guarded transport can refuse begin before sending it.
+                # Do not abort another writer's transfer in that case. An
+                # ambiguous send or a missing begin ACK still needs abort.
+                if not getattr(self.ctrl, "a4_begin_sent", True):
+                    raise
                 try:
                     ack = self.ask(0xa4, 10, b"\x03", v21=True)
                     if ack[:2] != b"\x03\x00":

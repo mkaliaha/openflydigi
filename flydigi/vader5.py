@@ -33,9 +33,11 @@ class _ReadOnly:
             # read adds a synthetic 04 input ID for the legacy packet parsers.
             self.report_layout = gpa6.ReportLayout(0, device.PACKET_LEN, (4,))
             self._send = ctrl._send_report
-        else:
+        elif getattr(ctrl, "dialect", None) == "gpa6":
             self.report_layout = ctrl.report_layout
             self._send = ctrl.send
+        else:
+            raise identity.WrongDevice("Vader 5 Pro GPA6 requires a native report layout")
 
     def send(self, report, wait, until=None):
         if report[3] not in (1, 4, 7, 0xa1, 0xa3):
@@ -48,11 +50,14 @@ def valid_uid(uid):
             and all(c in "0123456789abcdef" for c in uid) and int(uid, 16) != 0)
 
 
-def reader(ctrl, found):
-    """Check command 1 before asking for the native UUID and format versions."""
+def reader(ctrl, found=None):
+    """Recheck native identity, or reuse discovery's command 1 on this handle."""
+    transport = _ReadOnly(ctrl)
+    if found is None:
+        found = identity.identify(transport)
     if not matches(found):
         raise identity.WrongDevice("Vader 5 Pro GPA6 snapshots require DeviceType 130 on 7.2.2.8")
-    protocol = gpa6.Protocol(_ReadOnly(ctrl))
+    protocol = gpa6.Protocol(transport)
     uid = protocol.uid()
     # Keep the entire wire UUID for selection, including the three padding
     # bytes. A legacy selector for the same physical controller is shorter.
@@ -60,13 +65,14 @@ def reader(ctrl, found):
         raise identity.WrongDevice("unexpected Vader 5 Pro GPA6 UUID")
     versions = protocol.versions()
     if versions != VERSIONS:
-        raise gpa6.ProtocolError(f"unsupported Vader 5 Pro GPA6 formats {versions}")
+        raise gpa6.ReloadRequired(f"unsupported Vader 5 Pro GPA6 formats {versions}")
     return protocol, uid, versions
 
 
-def inspect_mapping(data):
+def inspect_mapping(data, *, count_conflicts=False):
     """Separate loader failures from accepted mappings with playback quirks."""
-    return gpa6_profile.describe(data, allow_disable=False, press_limits=True)
+    return gpa6_profile.describe(data, allow_disable=False, press_limits=True, vader=True,
+                                 count_conflicts=count_conflicts)
 
 
 def _decode(ram_id, data, versions):
@@ -86,7 +92,9 @@ def _decode(ram_id, data, versions):
 def snapshot(ctrl, *, expected_uid):
     """Capture only active RAM. Never change slots, apply, save or restore."""
     with ctrl.claim(timeout=0):
-        found = identity.identify(ctrl)
+        # Discovery already selected the native driver. On a shared 2401
+        # receiver, repeat command 1 in GPA6 framing without legacy retries.
+        found = identity.identify(_ReadOnly(ctrl))
         protocol, uid, versions = reader(ctrl, found)
         if uid != expected_uid:
             raise identity.WrongDevice("selected Vader 5 Pro UUID changed before snapshot")

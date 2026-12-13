@@ -457,7 +457,9 @@ Types 33 and 34 each carry a nine-byte curve with start X/Y, end X/Y, midpoint
 count and two X/Y slots. Tilt also carries two accelerometer axis selectors,
 the output stick, two inversion bits and up to two button/mode pairs. A slot
 count of 255 leaves activation unspecified. Zero explicitly stores an empty
-list. Stick mouse carries a source stick and a native-output suppression bit.
+list. On emulated Vader 7.2.2.8 and Pro 9.0.8.6, count 255 activated tilt
+continuously and zero produced no movement. New tilt mappings start at 255.
+Stick mouse carries a source stick and a native-output suppression bit.
 Type 35 carries a layer ID, presence mask and suppression mask. Bits 0 to 3
 select left trigger, right trigger, left stick and right stick. A present,
 clear suppression bit explicitly keeps native output. An absent bit uses the

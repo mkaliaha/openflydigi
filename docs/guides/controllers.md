@@ -37,6 +37,10 @@ applied change permanent, even without Save.** Back up before experimenting.
   stick, stick to mouse and zone output suppression require protocol 110.
   Vader 7.2.2.8 reports 110. On Apex, availability depends on firmware.
 - **Record a macro** captures input from the selected Linux gamepad.
+  On Vader, choose a free **New macro ID** first. Wait until the button
+  says **Stop recording** before playing the sequence. Stay on the same
+  profile while recording. A detected profile or controller change
+  discards the capture.
   Review the draft, choose **Update macro** and assign it to a button.
   **Vibration** offers a ten-second rumble test with the settings on the
   controller. Hold either trigger past 20% and release both to stop rumble.
@@ -46,7 +50,11 @@ applied change permanent, even without Save.** Back up before experimenting.
   controller-wide settings. The Apex and Vader formats are separate.
 - When a controller has unapplied profile edits, lighting changes or a macro
   draft, the app asks before switching controllers. Cancel to keep editing.
-  Opening the dock keeps the controller draft.
+  Opening the dock keeps the controller draft. Wait for a Vader write to
+  finish before quitting or switching to a different controller.
+- If a Vader status check fails, choose **Check again**. A full read
+  that matches the original controller and profile unlocks the draft.
+  A different profile or changed settings leave it locked for review.
 - If a profile switch or Save is unconfirmed, use **Reload from pad** before
   editing again. Note any drafts you want to recreate before confirming
   reload. A failed recovery read keeps those drafts. After an uncertain
@@ -55,13 +63,29 @@ applied change permanent, even without Save.** Back up before experimenting.
 On **Vader 5 Pro 7.2.2.8** and **Apex 6 Pro SKU 150, 9.0.8.6**, long
 press takes 300 ms even if the profile stores a different value. For each
 button in a layer, use at most one Toggle and one of each timed action.
-Two Toggles can leave a button held. For a chord, add a **While held**
-action for each output.
+Two Toggles can leave a button held. Remove the extra Toggle before
+changing the target. For a chord, add a **While held** action for each
+output. Allow for at most two Turbo buttons, four macros, three keyboard
+usages and one consumer key at a time, including outputs inside macros.
+Separate repeated taps with a delay after release or they can merge into
+one hold. For a trigger, set the position on Press. Release ignores it.
+
+Bind Shift actions on Base and select an existing Shift layer. Choose
+**While held → Hold Shift layer** for a temporary change or **While held →
+Toggle Shift layer** to alternate on each press. A Shift layer uses the
+controller's native button defaults where it has no override. Add any
+Base remaps or zones you also want in that layer explicitly. To run
+a delayed macro, use **While held** or **Once on press**. A 19 ms pulse
+can cut off a macro that depends on a held input.
+
+**Tilt to stick** starts with firmware-default activation. If you select
+**Choose buttons**, assign at least one button. Clearing the last button
+prevents tilt from activating until you assign one or restore the default.
 
 | Feature | Apex 6 and Apex 6 Pro | Vader 5 Pro on GPA6 |
 |---|---|---|
 | Extra inputs | M1–M4, LM and RM | C, Z and M1–M6 |
-| Disable a button | **Disabled** is available for ordinary gamepad actions on protocol 110. | The firmware rejects Disable. **Reset this button** restores default or inherited behavior. |
+| Disable a button | **Disabled** is available for ordinary gamepad actions on protocol 110. | The firmware rejects Disable. **Reset this button** removes the selected layer's override and restores the native default. |
 | Feedback | Trigger scenes, travel and frequency. The base model uses rotary grips and the Pro uses linear grips. | Rotary grips and independent trigger vibration. The firmware advertises trigger vibration only. |
 | Lighting and display | **Vibration light effect** and wired **Screen** uploads on pads with a display. | Six base effects. The editor preserves the light sync flag. The controller has no display. |
 | Recovery | A restore that changes data creates a recovery entry in the local library. | The app verifies a full recovery file before each write or slot change. It includes global settings and restores to the original controller and slot. |

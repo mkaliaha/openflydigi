@@ -24,6 +24,7 @@ Kirigami.Dialog {
     readonly property var entry: App.library.entries[entries.currentIndex] || ({})
     property string chosenId
     property string chosenName
+    property string chosenWarnings
     property string destination
     property string destinationLabel
     property int slot
@@ -104,6 +105,8 @@ Kirigami.Dialog {
             onClicked: {
                 library.chosenId = library.entry.id
                 library.chosenName = library.entry.name
+                library.chosenWarnings = App.profile.nativePlaybackLimits
+                    ? (library.entry.playback_warnings || []).join("\n") : ""
                 library.destination = App.devices.pad
                 library.destinationLabel = App.devices.currentLabel
                 library.slot = App.profile.cfgId
@@ -146,13 +149,14 @@ Kirigami.Dialog {
         subtitle: "Replace Profile " + (library.slot + 1) + " on " + library.destinationLabel
                   + " (" + library.destination + "). A recovery copy will be saved before writing. "
                   + "The controller may retain these changes after a restart."
+                  + (library.chosenWarnings ? "\n\n" + library.chosenWarnings : "")
         standardButtons: Kirigami.Dialog.Cancel
         customFooterActions: Kirigami.Action {
             text: "Restore"
             enabled: library.onPad && library.clean && !App.library.busy
                      && App.devices.pad === library.destination && App.profile.cfgId === library.slot
             onTriggered: {
-                App.library.restore(library.destination, library.slot, library.chosenId)
+                App.library.restore(library.destination, library.slot, library.chosenId, library.chosenWarnings)
                 restorePrompt.close()
             }
         }

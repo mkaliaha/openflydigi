@@ -87,6 +87,13 @@ ColumnLayout {
                     root.editor.resetActivation(index === 0);
             }
         }
+        Kirigami.InlineMessage {
+            objectName: "nativeTiltEmptyActivation"
+            Layout.fillWidth: true
+            visible: root.customActivation && root.editor.keys.length === 0
+            type: Kirigami.MessageType.Warning
+            text: "Tilt cannot activate without a button. Choose a button or switch to Firmware default."
+        }
         Repeater {
             model: root.editor.active && root.editor.tilt && root.customActivation ? 2 : 0
             ColumnLayout {

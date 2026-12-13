@@ -164,6 +164,17 @@ firmware also limits each button in a layer to one working Toggle and
 one of each timed type. Repeated Toggle can leave the first output held.
 Use multiple `simple` actions for a held chord.
 
+On this firmware use `simple` to hold Turbo or Shift. The editor refuses
+Turbo with `pulse_press`, `pulse_release` or `timing_single` and either Shift
+target with `pulse_release` or `timing_single`. These combinations can keep
+sending input after release. Use `--action simple layer-toggle:1` to
+alternate between Base and Shift 1 on every press. Shift layers have their
+own overrides and zones. An unassigned button uses its native default.
+Use consumer IDs 0–12 or 100–112. Keyboard usage 0
+needs a modifier. Bind Shift from Base to another layer. Keep simultaneous
+outputs within three keyboard usages and one consumer key, including
+pulses and macro chords. See the [playback checks](../research/vader5.md#onboard-inputs-and-outputs).
+
 `--clear` removes the override. A `none` target
 instead writes an explicit no-button action. Reads need no experimental opt-in.
 
@@ -204,6 +215,9 @@ and is refused. Total duration must fit 65,535 ms; delays are not quantized.
 
 Playback modes are `press_once`, `press_loop_immediate`, `press_loop_wait` and
 `press_hold`. These native modes are separate from the legacy playback enums.
+On Pro 9.0.8.6, a 19 ms pulse can interrupt `press_hold` or
+`press_loop_immediate` before a delayed step plays. For stick movement,
+send a press with nonzero coordinates. A release always centers the stick.
 The repeat interval accepts 0–10,000 ms. Normal sequences require paired
 presses/releases (stick movements end at center); hold mode accepts press
 steps and excludes stick movement. Changing modes does not silently rewrite
@@ -224,7 +238,10 @@ authoring and live recording. Physical checks for other typed targets remain ope
 
 On **Apex 6 Pro SKU 150, firmware 9.0.8.6**, use trigger starts of 6–250,
 stick starts of 0–250 and `--mode 8way` for diagonal zones. Lower trigger
-starts can leave an output held after release. See the
+starts can leave an output held after release. The peak of the trigger
+response must reach at least five above the zone start. A zone starting
+at 64 needs an output of at least 69. A raised output at rest still
+released the button on this Pro firmware. See the
 [firmware replay](../research/vader5.md#analog-zone-playback).
 
 ~~~bash
@@ -332,7 +349,9 @@ correspond to XMUL 1.8, 1.9 and 1.10. Reading or exporting an older profile
 preserves its bytes. Writing the mapping or saving the whole slot on protocol
 110 converts it to XMUL 1.10. This includes a whole-slot save from Lighting. Conversion fails if a trigger has both action
 zones in any layer and a non-identity response curve. The same thresholds
-could otherwise produce different actions after conversion.
+could otherwise produce different actions after conversion. For compatible
+older profiles the curve and zone editors convert the layout before adding
+new settings. Existing conflicts still require a repair.
 
 OpenFlydigi also validates every active zone against the new format, even
 when saving an unrelated edit. A zone must start below its stop value.
@@ -352,6 +371,9 @@ and [format restrictions](../protocol/gpa6.md#xmul-110-on-pro-firmware-9086).
 | Gyro → Tilt to stick | Map two accelerometer axes to a stick. Choose inversion, a response curve and up to two hold or toggle buttons. Turn off an active gyro target before enabling tilt. |
 | Sticks → Stick to mouse | Choose the source stick and response curve. Optionally suppress its normal stick output. |
 | Sticks or Triggers → Zone actions → Native output for this control | Choose firmware default, keep or suppress independently for each side in each layer. |
+
+On Pro firmware 9.0.8.6 suppression takes effect once the control has a
+zone in that layer. It then covers the whole travel, including gaps.
 
 The same settings are available from the CLI. Omit the edit arguments to read
 the current setting. Use `off` to remove a tilt or mouse mapping.

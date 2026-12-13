@@ -173,6 +173,69 @@ class EditTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "held after release"):
             vader5_edit.edited(first, {"zones": [dict(control="trigger", side="left", zones=[bad, bad])]})
 
+    def test_response_only_edits_recheck_existing_trigger_zones_on_every_layer(self):
+        zone = dict(control="trigger", side="right", layer=2, zones=[dict(start=64, stop=255, target="x")])
+        before = vader5_edit.edited(self.current, {"add_layer": 2, "zones": [zone]})
+
+        def change(**values):
+            return vader5_edit.edited(before, {"curves": [dict(control="trigger", side="right", **values)]})
+
+        for values in (dict(start=[0, 59]), dict(start=[20, 64]), dict(points=[[0, 64]])):
+            with self.assertRaisesRegex(ValueError, "Layer 2 right trigger.*held after release"):
+                change(**values)
+        with self.assertRaisesRegex(ValueError, "never activates"):
+            change(end=[255, 68])
+        for values in (dict(start=[0, 58]), dict(end=[255, 69]), dict(end=[255, 0], points=[[128, 255]]),
+                       dict(start=[0, 100], points=[[0, 0]])):
+            result = change(**values)
+            self.assertNotIn("playback_warnings", vader5.inspect_mapping(result.mapping.blob))
+        before.mapping.set_response_curve("trigger", "right", start=(0, 64))
+        snapshot = backup.unpack_config(backup.pack_config(before))
+        self.assertIn("held after release", vader5.inspect_mapping(snapshot.mapping.blob)["playback_warnings"][0])
+        self.assertEqual(change(start=[0, 0]).mapping.trigger_zones("right", layer=2),
+                         before.mapping.trigger_zones("right", layer=2))
+
+    def test_trigger_step_must_reach_a_zone_on_press_or_release(self):
+        zone = dict(control="trigger", side="left", zones=[dict(start=64, stop=180, target="x")])
+        before = vader5_edit.edited(self.current, {"zones": [zone]})
+
+        def curve(x, y):
+            return dict(control="trigger", side="left", points=[[64, 0], [x, y]])
+
+        for x, y in ((64, 255), (64, 186), (65, 255)):
+            with self.assertRaisesRegex(ValueError, "skips its range"):
+                vader5_edit.edited(before, {"curves": [curve(x, y)]})
+        for x, y in ((64, 180), (64, 185), (66, 255)):
+            changed = vader5_edit.edited(before, {"curves": [curve(x, y)]})
+            self.assertNotIn("playback_warnings", vader5.inspect_mapping(changed.mapping.blob))
+        # A narrow zone entered only on the way down still works.
+        zone["zones"][0]["stop"] = 65
+        vader5_edit.edited(before, {"curves": [curve(66, 120)], "zones": [zone]})
+        with self.assertRaisesRegex(ValueError, "skips its range"):
+            vader5_edit.edited(before, {"curves": [curve(66, 121)], "zones": [zone]})
+        # Full travel expands to 1023 on the internal 10-bit curve. At
+        # input 240 the descending sweep reaches 163 (40.75) and re-enters.
+        zone["zones"][0].update(start=39, stop=46)
+        ramp = dict(control="trigger", side="left", points=[[237, 33], [237, 0]])
+        vader5_edit.edited(before, {"curves": [ramp], "zones": [zone]})
+        zone["zones"][0].update(start=7, stop=9)
+        ramp["points"] = [[251, 2], [252, 255]]
+        with self.assertRaisesRegex(ValueError, "skips its range"):
+            vader5_edit.edited(before, {"curves": [ramp], "zones": [zone]})
+        before.mapping.set_response_curve(**curve(64, 255))
+        restored = backup.unpack_config(backup.pack_config(before))
+        self.assertIn("skips its range", vader5.inspect_mapping(restored.mapping.blob)["playback_warnings"][0])
+        zone["zones"][0].update(start=64, stop=255)
+        repaired = vader5_edit.edited(restored, {"zones": [zone]})
+        self.assertNotIn("playback_warnings", vader5.inspect_mapping(repaired.mapping.blob))
+
+    def test_tilt_empty_activation_warns_and_preserves_wire_distinction(self):
+        for slots in (None, [], [{"button": "m1", "activation": "hold"}]):
+            changed = vader5_edit.edited(self.current, {"tilt_stick": {"activation_slots": slots}})
+            decoded = vader5.inspect_mapping(backup.unpack_config(backup.pack_config(changed)).mapping.blob)
+            self.assertEqual(decoded["tilt_stick"].get("activation_slots"), slots)
+            self.assertEqual("playback_warnings" in decoded, slots == [])
+
     def test_curves_zones_and_gyro(self):
         candidate = vader5_edit.edited(self.current, {
             "timing": {"double_ms": 700},

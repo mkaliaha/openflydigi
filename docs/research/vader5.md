@@ -153,6 +153,83 @@ same output masks for M1. Both loaders accepted all these bindings.
 The editors prevent new duplicate Toggle and timed actions on these two
 firmware versions. Diagnostics separate `playback_warnings` from loader
 failures, so an affected binding can still be backed up and repaired.
+Retargeting the first of two Toggles to keyboard usage 4 left that usage
+held for all 400 final idle ticks after four presses. Replacing it with
+Turbo X produced X on 200 of those ticks. Repairs may remove duplicates
+one at a time while keeping the remaining actions in their original order.
+
+With M1 holding Shift 1 and M3 emitting A, B and X in layers 0, 1 and 2,
+an M2 Hold or Toggle Shift 2 binding in layer 1 left M3 emitting B.
+The same M2 binding on Base could select Shift 2. A nested action to
+return to Base was also ineffective.
+
+Missing Shift overrides did not inherit Base edits on XMUL 1.10. On Base,
+A, LB and M2 each produced X and an LT zone from 64 to 180 produced Y.
+With M1 holding Shift 1, A and LB produced their native outputs. M2 and
+the LT zone produced no button output. Releasing M1 restored the edits.
+
+Both images also accepted mappings that outlasted the physical input.
+With a 50 ms Turbo interval, On press, On release and Single press each
+produced X on 500 of the last 1,000 idle ticks. While held produced none.
+For Hold Shift 1 on M1, On release and Single press still routed M2 to
+the Shift 1 target at tick 1,100 after releasing M1 at tick 125. With
+While held, only the M2 tap during the hold used that layer.
+
+For Toggle Shift 1, the harness pressed M1 for 99 ms every 600 ms and
+sampled M3 (Base A, Shift B) during each press and twice after release.
+On release and Single press both gave A during each press and B after
+all six releases. While held gave B, A, B, A, B, A after release.
+Toggle paired with Toggle Shift gave B, A, A, B, A, A. The editors
+refuse new On release and Single press Shift bindings and warn about
+pairing Toggle with Toggle Shift.
+
+Five simultaneous While held actions on one source produced all five
+ordinary gamepad buttons, the first two Turbo buttons, the first four
+press-once macros, the first three keyboard usages or one consumer key,
+depending on the target type. Reversing the order changed which Turbo,
+macro and keyboard outputs appeared. These observations concern concurrent
+playback. They do not limit how many definitions a profile can store.
+
+Long press shared the same resources. With two While held Turbo buttons,
+a third Turbo on Long press never appeared during a 600 ms hold. With
+four simultaneous press-once macros, a fifth on Long press played if
+the first four released at 299 ms and failed at 300 or 500 ms. At 500 ms
+an On press or Toggle fifth macro also failed.
+
+Four On press or On release keyboard actions with usages 4–7 emitted
+4–6. Four simultaneous macro presses gave the same result. Two simultaneous
+consumer presses produced only the last ID. The same limits applied when
+the last key came from a macro and the rest were direct bindings. With
+On press 4 and While held 5–7, the held keys occupied all three positions.
+Diagnostics check overlap on one source, including the first sequence of
+each macro. They do not model every loop or combination of sources.
+
+An On press pulse lasted 19 ms. With M1 held for 125 ms and a macro
+delaying X by 18 ms, hold mode and immediate-loop mode produced one X
+frame. Delays of 19 or 50 ms produced none. Once and finish-current-loop
+mode both produced all 25 programmed X frames at each delay.
+
+A macro moving the left stick to +127 at 0 ms and issuing Release at
+−40 at 20 ms moved from +32512 to center. Changing Release to Press
+produced −10240 until the centered Press at 40 ms. A two-step Vader
+macro with +127 on both Press and Release also centered at 20 ms.
+Backup and restore validation preserves those stored coordinates.
+
+A trigger Press at zero produced no movement at rest and overrode a held
+trigger with zero. A Press at 127 gave 127 on Vader and 508 on Pro.
+Release restored the input sample (0 or 120 on Vader, 0 or 480 on Pro)
+even when the stored Release value was 255.
+
+A synthetic tilt sample also distinguished firmware-default activation (continuous),
+an empty activation list (no motion) and an M1 hold (motion only on M1).
+
+Only consumer IDs 0–12 and 100–112 changed the internal output in a sweep
+of all 256 IDs. Keyboard usage 0 without a modifier produced no output.
+Pressing and releasing X at the same macro timestamp produced no pressed
+frame. A 1 ms release delay produced one tick in press-once mode.
+Two 20 ms taps of X with the second Press at the first Release produced
+one continuous 40 ms hold. A 1 ms gap separated the two taps. USB
+delivery and the minimum reliable delay on a host remain unverified.
 
 With local mapping on, Turbo + extra key + A for 1.6 seconds remapped each
 source to A. The legacy Turbo + M1 recording sequence with A and Y left an
@@ -176,11 +253,11 @@ queued loader and the production backup reader.
 
 ### Analog zone playback
 
-The loaders accepted all 60 mappings in each run. On Vader 7.2.2.8,
+The loaders accepted all mappings in the zone sweeps. On Vader 7.2.2.8,
 `tools/replay-vader5` applied, saved and reloaded each mapping in both
 factory XMUL 1.8 and upgraded 1.10. On Apex 6 Pro SKU 150, 9.0.8.6,
 it loaded the same 1.10 mappings directly. The mapping engines agreed
-on both sides. Each interval below ended at 255.
+on both sides with the default response. Each interval below ended at 255.
 
 | Input and mapping | Internal output |
 |---|---|
@@ -190,10 +267,40 @@ on both sides. Each interval below ended at 255.
 | Stick up → X in all three modes | Full travel pressed X at start 250 and failed to press X at starts 251–254. |
 | Four stick diagonals → A, B, X and Y, start 64 | Each diagonal produced its own button only in `8way`. Neither `4way` nor `4way_overlap` produced any of the four buttons. |
 
-These are playback limits. The reader keeps the original zone bytes and
-reports `playback_warnings`. The desktop and CLI prevent new affected
-zones and mode changes that would disable working diagonals. Existing
-zones can be backed up, restored and repaired individually.
+With a 64–255 trigger zone, Vader released X when the curve started at
+output 58. At 59 and 64 it kept X held for 1,000 idle ticks after full
+travel. The Pro released X in all three cases. On both controllers a
+peak output of 68 never pressed X and 69 did. The editors require a peak
+at least five above the start and, on Vader, a start at least six above
+the output at rest. For a stick up zone starting at 150 and a peak of 128,
+input (0, 32767) missed but (20000, 32767) activated X. The second sample
+lies outside the inscribed circle. Whether the hardware sends such a sample
+is unverified, so the stick curve warning is advisory.
+
+Both engines compare 10-bit trigger values. A curve coordinate of 255
+expands to 1023. Other coordinates use four times the stored value.
+Vader samples 256 input values and the Pro samples 1,024. For a 64–180
+zone, an upward sweep entered at 69 and a downward sweep re-entered
+at 175. Entry from above required an output greater than five. The
+step (64, 0) to (64, 255) skipped the zone entirely. Replacing the
+second node with (65, 255) still missed on Vader but worked on the Pro.
+With (64, 180) both produced X. The editor checks both entry directions
+and keeps existing unreachable zones available for repair.
+
+With the curve (0, 0), (126, 0), (128, 179), (255, 146), a gradual
+full squeeze and release missed a 147–149 zone on both engines. Jumping
+from rest to 228 on Vader or 912 on Pro activated it. Widening the zone
+to 147–151 or reducing the final output to 140 restored activation on
+the gradual sweep. The editor warns about this case and permits the edit.
+
+On XMUL 1.10 the native output suppression flag alone left the trigger
+or stick value intact. Adding one 64–180 zone suppressed the native value
+even at 32 and 255. At 120 the mapped button still appeared.
+
+The reader keeps the original zone bytes and reports `playback_warnings`.
+The desktop and CLI prevent new unreachable zones and mode changes that
+would disable working diagonals. Existing zones can be backed up, restored
+and repaired individually.
 
 ## Configuration and persistence
 
@@ -231,14 +338,18 @@ and the automatic recovery copy include any pending RAM changes and
 the global settings shared by all profiles.
 
 - Only the explicit slot selector sends A2. After verifying the outgoing
-  recovery file, it rereads the source and checks RAM 5 length and CRC32
-  one last time before sending one A2. The shared GPA6
+  recovery file, it rereads the source and rechecks the slot, length and
+  CRC32 of all four RAM blocks before sending one A2. The shared GPA6
   selector allows up to three A1 reads if the previous slot is still active
   or a reply times out. A different selection fails immediately. After a
   switch the Vader editor verifies the destination, controller identity,
   formats and unchanged global payload. It checks the outgoing slot's
   CRC16 in the A2 reply and again in A1 after the switch. An inactive
   factory slot can have no stored record and report zero in A1.
+  The replay switched from a clean slot to another and back with an exact
+  match. Failing the emulated `dev_map_0` write also produced zero after
+  switching away from a pending edit. The editor accepts zero only for
+  the known factory mapping and keeps the recovery copy on failure.
   It never retries or reverses A2.
 - `openflydigi.vader5.backup.v1` contains raw blocks 1, 4, 5 and 6, the
   full padded UUID, mock flag, slot, device type, firmware tuple, feature mask,
@@ -253,7 +364,10 @@ the global settings shared by all profiles.
   formats, feature mask and mock status. Full recovery rules stay unchanged.
 - A mapping edit converts 1.8 or 1.9 to 1.10. Other edits and restore keep
   the stored layout. The backup reader refuses the known non-restorable
-  older layouts above and unsafe 1.10 bindings. Changes to globals use A0
+  older layouts above and unsafe 1.10 bindings. A4 returned status 4 for
+  each synthetic 1.8 or 1.9 profile with extension 33, 34 or 35. All three
+  1.10 controls loaded. Preflight rejects these mixed records before any
+  settings or lighting write. Changes to globals use A0
   by field. A4 sends lighting before mapping. Motor changes use 0x53 area 0
   for one trigger at a time, allowing off and the observed `00 40 01` and
   `00 40 06` bindings. Scene records and changes to other global or motor
@@ -262,10 +376,11 @@ the global settings shared by all profiles.
   RAM, exports a recovery copy to a new file and reads it back. It checks
   identity, active slot, other slots’ CRCs and all four blocks around each
   step. The Vader dispatcher accepted A3 reads during staging, so the writer
-  repeats the comparison before A4 commit. The transport queries the
-  expected RAM 5 length and CRC32 again just before sending a mutation,
-  including rollback and A7. The expected bytes follow the direction of
-  each step. An A4 abort can still discard a staged transfer after a remap.
+  repeats the comparison before A4 commit. The transport rechecks all
+  four RAM fingerprints just before each mutation, including rollback
+  and A7. The expected bytes follow the direction of each step. Both
+  the writer and slot selector query RAM 5 last to detect late local
+  remaps. An A4 abort can still discard a staged transfer after a remap.
   These checks narrow the race. The firmware has no atomic comparison
   and write operation.
 - Each mutation enters the rollback journal after the final check and
@@ -283,6 +398,13 @@ reply after its write exercised rollback both before and after the mapping
 task ran. When both transfers finished before the task, the queued results
 were 5 then 0. Both schedules restored all four blocks and stopped the new
 macro. No Save followed the failed edit.
+
+Intervening dispatcher edits changed sleep from 15 to 28 during a
+proposed change to 17, and from 17 to 28 during rollback after a lost
+A0 reply. Both runs left 28 in RAM. Separate edits to each of globals,
+lighting, mapping and motors during the last identity reads stopped both
+A2 and A7 before transmission. The recovery copy and simulated restart
+retained the original configuration in all ten runs.
 
 With local mapping enabled, replay completed Turbo + M2 + A while the
 writer read RAM 6, after it had already read RAM 5. During staging, the

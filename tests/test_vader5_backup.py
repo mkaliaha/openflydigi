@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from flydigi import gpa6, gpa6_backup, gpa6_config, identity, vader5, vader5_backup as backup
+from flydigi import gpa6, gpa6_backup, gpa6_config, gpa6_profile, identity, vader5, vader5_backup as backup
 from flydigi.mock.apex6 import FakeApex6, FakeVader5
 
 READS = {1, 4, 7, 0xa1, 0xa3}
@@ -25,6 +25,9 @@ class BackupTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.recovery = Path(tmp.name) / "recovery.json"
+        self.prepare_pad()
+
+    def prepare_pad(self):
         self.pad = FakeVader5()
         self.pad.history = deque()
         self.pad.change_profile(2)
@@ -93,6 +96,32 @@ class BackupTests(unittest.TestCase):
         self.assertEqual(selected.global_data[2:], self.current.global_data[2:])
         self.assertEqual(backup.load_config(self.recovery).blocks(), self.current.blocks())
         self.assertEqual(self.mutations(), [(0xa2, bytes([1]))])
+
+    def test_missing_outgoing_record_is_safe_only_for_factory_bytes(self):
+        factory = self.pad.stored_configs[2][5]
+        # A nondefault timing with CRC16 zero is indistinguishable from no record in A1.
+        zero = gpa6_profile.timing(factory, double_ms=17113)
+        self.assertEqual(zero[2:4], b"\0\0")
+        for case, blob in (("factory", factory), ("nonmock", factory), ("edited-18", self.current.blocks()[5]),
+                           ("edited-110", self.wanted.blocks()[5]), ("zero", zero)):
+            with self.subTest(case=case):
+                self.prepare_pad()
+                if case == "nonmock":
+                    self.pad.path = "receiver-fixture"  # Never exempt synthetic defaults on hardware.
+                self.pad.configs[2][5] = blob
+                self.current = backup.read_config(self.pad, expected_uid=self.pad.uid)
+                self.recovery = self.recovery.with_name(case + ".json")
+                # The dispatcher acknowledges the reviewed live CRC before
+                # the queued switch fails to store the outgoing mapping.
+                with patch.object(self.pad, "_flush", return_value=None):
+                    if case == "factory":
+                        self.assertEqual(self.switch().cfg_id, 1)
+                    else:
+                        with self.assertRaisesRegex(gpa6.ReloadRequired, "outgoing mapping"):
+                            self.switch()
+                self.assertEqual(self.pad.slot, 1)
+                self.assertEqual(self.mutations(), [(0xa2, bytes([1]))])
+                self.assertEqual(backup.load_config(self.recovery).blocks(), self.current.blocks())
 
     def test_switch_rechecks_after_backup_and_refuses_a_stale_or_cancelled_selection(self):
         for slot in (True, -1, 4):
@@ -207,6 +236,34 @@ class BackupTests(unittest.TestCase):
         self.assertEqual(self.mutations()[-1], (0xa7, b"\x01\x02"))
         self.assertNotIn(0xa2, [cmd for cmd, _ in self.mutations()])
 
+    def test_stored_nonzero_stick_release_roundtrips_without_a_redundant_centre(self):
+        moved = dict(type="simulate_joystick_left", axis_x=127, axis_y=0)
+        press = dict(target=moved, event=1, delay=0)
+        release = dict(target=dict(moved, axis_x=0), event=0, delay=20)
+        self.wanted.mapping.set_macro(1, [press, release])
+        body = bytearray(self.wanted.mapping.blob[4:])
+        offset = body.index(bytes.fromhex("01 2a 00 00 00 14 00"))
+        for x in (127, -40):
+            with self.subTest(x=x):
+                body[offset + 2] = x & 255
+                blob = gpa6_config.wrap_blob(body)
+                self.pad.configs[2][5] = blob
+                config = backup.read_config(self.pad, expected_uid=self.pad.uid)
+                copy = backup.unpack_config(backup.pack_config(config))
+                self.assertEqual(copy.blocks()[5], blob)
+                steps = copy.mapping.macro(1)["steps"]
+                self.assertEqual(steps, [press, dict(release, target=dict(moved, axis_x=x))])
+                with self.assertRaisesRegex(ValueError, "Release centres"):
+                    copy.mapping.set_macro(1, steps, press_limits=True)
+                self.pad.configs[2][5] = self.current.blocks()[5]
+                restored = self.write(copy, path=self.recovery.with_name(f"stick-{x}.json"))
+                self.assertEqual(restored.blocks()[5], blob)
+        # A genuine unmatched Press still cannot be backed up as restorable.
+        body[offset] = 0
+        self.pad.configs[2][5] = gpa6_config.wrap_blob(body)
+        with self.assertRaisesRegex(ValueError, "missing a release"):
+            backup.read_config(self.pad, expected_uid=self.pad.uid)
+
     def test_schema_metadata_integrity_and_block_validation(self):
         packed = backup.pack_config(self.current)
         for bad in (packed[:50], b" " * 65537, b'{"a":1,"a":2}', b'[]', bytes(2500),
@@ -267,6 +324,29 @@ class BackupTests(unittest.TestCase):
             backup.read_config(self.pad, expected_uid=self.pad.uid)
         self.assertEqual([], self.mutations())
 
+    def test_legacy_110_extensions_refused_before_global_or_lighting_writes(self):
+        for kind, value in ((33, gpa6_profile._DEFAULT_TILT), (34, gpa6_profile._DEFAULT_MOUSE),
+                            (35, bytes((0, 1, 1)))):
+            for version in (8, 9, 10):
+                with self.subTest(version=version, kind=kind):
+                    body = bytearray(self.current.blocks()[5][4:-2])
+                    body[4] = version
+                    body += bytes((kind, len(value))) + value + b"\xff\0"
+                    blob = gpa6_config.wrap_blob(body)
+                    candidate = backup.Config({**self.wanted.blocks(), 5: blob}, self.current.source)
+                    decoded = vader5.inspect_mapping(blob)
+                    if version == 10:
+                        self.assertNotIn("activation_warnings", decoded)
+                        backup.check_compatible(self.current, backup.unpack_config(backup.pack_config(candidate)))
+                        continue
+                    self.assertIn("extensions", decoded["activation_warnings"][0])
+                    with self.assertRaisesRegex(backup.MappingRefused, "extensions"):
+                        backup.pack_config(candidate)
+                    with self.assertRaisesRegex(backup.MappingRefused, "extensions"):
+                        self.write(candidate, save=True)
+        self.assertEqual(self.mutations(), [])
+        self.assertFalse(self.recovery.exists())
+
     def test_noop_save_recovery_and_failing_publication(self):
         self.write(self.current)
         self.assertFalse(self.recovery.exists())
@@ -313,6 +393,90 @@ class BackupTests(unittest.TestCase):
         self.assertEqual(backup.load_config(self.recovery).blocks(), self.current.blocks())
         self.assertEqual([cmd for cmd, _ in self.mutations()].count(0xa7), 1)
         self.assertEqual(self.mutations()[-1][0], 0xa7)
+
+    def test_global_edit_after_ram1_read_stops_apply_and_rollback(self):
+        wanted = self.current.copy()
+        wanted.set_setting("sleep_time", 17)
+        send = self.pad.send
+        for rollback in (False, True):
+            with self.subTest(rollback=rollback):
+                self.pad.global_data[5] = 15
+                self.pad.history.clear()
+                path = self.recovery.with_name(f"sleep-{rollback}.json")
+                if rollback:
+                    self.pad.faults[0xa0] = deque(["drop"])
+
+                def change(report, **kwargs):
+                    if (path.exists() and report[3] == 0xa3 and report[5:7] == b"\x01\x06"
+                            and bool(self.mutations()) == rollback):
+                        self.pad.global_data[5] = 28
+                    return send(report, **kwargs)
+
+                with patch.object(self.pad, "send", change), self.assertRaises(gpa6.ReloadRequired):
+                    self.write(wanted, path=path, save=True)
+                self.assertEqual(self.mutations(), [(0xa0, bytes([32, 17]))] if rollback else [])
+                self.assertEqual(self.pad.global_data[5], 28)
+                self.assertEqual(backup.load_config(path).blocks(), self.current.blocks())
+
+    def test_abort_only_if_our_a4_begin_may_have_reached_the_pad(self):
+        wanted = self.current.copy()
+        wanted.lighting = self.wanted.lighting
+        send = self.pad.send
+
+        def change(report, **kwargs):
+            if self.recovery.exists() and report[3] == 0xa3 and report[5:7] == b"\x01\x06":
+                self.pad.global_data[5] = 28
+            return send(report, **kwargs)
+
+        with patch.object(self.pad, "send", change), self.assertRaises(gpa6.ReloadRequired):
+            self.write(wanted)
+        self.assertEqual(self.mutations(), [])
+        self.pad.global_data[5] = 15
+        self.pad.faults[0xa4] = deque(["drop"])
+        with self.assertRaises(gpa6.ReplyTimeout):
+            self.write(wanted, path=self.recovery.with_name("lost-begin.json"))
+        self.assertEqual([(cmd, data[0]) for cmd, data in self.mutations()], [(0xa4, 0), (0xa4, 3)])
+        self.assertIsNone(self.pad.transfer)
+
+    def test_late_changes_before_trigger_write_save_or_switch(self):
+        for action in ("trigger", "save", "switch"):
+            for ram in ((6,) if action == "trigger" else gpa6_config.RAM_BLOCKS):
+                with self.subTest(action=action, ram=ram):
+                    self.prepare_pad()
+                    self.recovery = self.recovery.with_name(f"{action}-{ram}.json")
+                    send = self.pad.send
+                    other = self.wanted.blocks()[ram]
+                    armed = changed = False
+
+                    def change(report, **kwargs):
+                        nonlocal armed, changed
+                        if self.recovery.exists() and report[3] == 0xa3 and report[5:7] == b"\x01\x06":
+                            armed = True
+                        # The last identity read follows the full RAM scan.
+                        if armed and not changed and report[3] == 1:
+                            changed = True
+                            if ram == 1:
+                                self.pad.global_data[2:] = other[2:]
+                            elif ram == 6:
+                                self.pad.maps[2][:] = other
+                            else:
+                                self.pad.configs[2][ram] = other
+                        return send(report, **kwargs)
+
+                    with patch.object(self.pad, "send", change), self.assertRaises(gpa6.ReloadRequired):
+                        if action == "switch":
+                            self.switch()
+                        elif action == "trigger":
+                            # The external writer just made our exact edit.
+                            wanted = self.current.copy()
+                            wanted.set_vibration("left", enabled=False)
+                            self.write(wanted)
+                        else:
+                            self.write(self.current, save=True)
+                    self.assertTrue(changed)
+                    self.assertEqual(self.mutations(), [])
+                    self.assertEqual(self.pad.ram(ram), other)
+                    self.assertEqual(backup.load_config(self.recovery).blocks(), self.current.blocks())
 
     def test_third_party_edit_during_staging_is_never_overwritten(self):
         send = self.pad.send

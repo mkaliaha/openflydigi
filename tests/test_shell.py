@@ -966,6 +966,18 @@ def test_apex6_pages_and_switching_back_to_apex5(qt_app):
         check("Configure opens the Vader Controller page",
               window.property("openPageTitle") == "Controller" and window.property("showingVaderPage")
               and window.findChild(QObject, "vaderBackup").isEnabled())
+        window.openSection(ALL_SECTIONS.index("Triggers"))
+        for row, name, supported in ((0, "Apex 6", True), (1, "Apex 5", True), (2, "legacy Vader", False)):
+            app.selectDevice(row, False)
+            deadline = time.monotonic() + 5
+            while not (app.padReady and app.profile.loaded) and time.monotonic() < deadline:
+                pump(qt_app, 1)
+            check(f"Vader Triggers follows {name} capabilities",
+                  window.property("openPageTitle") == ("Triggers" if supported else "Controller")
+                  and not window.property("showingVaderPage")
+                  and ("Triggers" in window.property("drawerSections").toVariant()) == supported)
+            app.selectDevice(3, False)
+            wait_for_vader(qt_app, app.vader5)
         app.devices.select(1)
         pump(qt_app)
         check("returning to Apex 5 restores the editor",
@@ -1045,6 +1057,72 @@ def wait_for_vader(qt_app, editor):
         pump(qt_app, 1)
 
 
+def type_number(window, field, value):
+    field.forceActiveFocus()
+    QTest.keyClick(window, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+    for digit in str(value):
+        QTest.keyClick(window, getattr(Qt.Key, "Key_" + digit))
+
+
+def test_vader5_sleep_input(qt_app):
+    from threading import Event
+    from flydigi import vader5_backup
+
+    with isolated_pad_bus({"kind": "pad", "code": "f5", "dialect": "gpa6"}):
+        app, engine, window = load_shell(qt_app)
+        vader = app.vader5
+        wait_for_vader(qt_app, vader)
+        window.show()
+        window.openSection(ALL_SECTIONS.index("Device"))
+        pump(qt_app, 8)
+        field = window.findChild(QObject, "vaderSleep")
+        initial = vader.settings["sleep_time"]
+        requested = []
+        vader.requested.connect(lambda req: requested.append(req.candidate.settings()["sleep_time"])
+                                if req.action == "setting" else None)
+        resume = Event()
+        save = vader5_backup._save_recovery
+
+        def pause(*args, **kwargs):
+            resume.wait(3)
+            return save(*args, **kwargs)
+
+        with patch.object(vader5_backup, "_save_recovery", pause):
+            try:
+                type_number(window, field, 42)
+                check("typing minutes sends no prefix to the pad", not requested and not vader.busy)
+                QTest.keyClick(window, Qt.Key.Key_Return)
+                pump(qt_app, 2)
+                check("the full sleep interval is submitted once and awaits verification",
+                      requested == [42] and vader.busy and field.property("value") == initial)
+            finally:
+                resume.set()
+            wait_for_vader(qt_app, vader)
+        check("the delayed sleep write is verified", field.property("value") == 42)
+        for value, key in ((255, Qt.Key.Key_Tab), (42, Qt.Key.Key_Return)):
+            type_number(window, field, value)
+            QTest.keyClick(window, key)
+            wait_for_vader(qt_app, vader)
+            check(f"confirmed {value} minutes after {key.name}", field.property("value") == value)
+        type_number(window, field, 0)
+        QTest.keyClick(window, Qt.Key.Key_Escape)
+        QTest.keyClick(window, Qt.Key.Key_Tab)
+        type_number(window, field, 1000)
+        QTest.keyClick(window, Qt.Key.Key_Return)
+        check("Escape and out-of-range minutes leave the last confirmed value intact",
+              requested == [42, 255, 42] and field.property("displayText") == "42")
+        app.thread.worker.devices_changed.disconnect(app.devices.devicesReceived)
+        original = app.devices.entry(0)
+        type_number(window, field, 77)
+        app.devices.devicesReceived([])
+        app.devices.devicesReceived([original])
+        wait_for_vader(qt_app, vader)
+        QTest.keyClick(window, Qt.Key.Key_Return)
+        check("an unfinished sleep edit cannot cross a disconnect",
+              requested == [42, 255, 42] and vader.settings["sleep_time"] == 42)
+        app.shutdown()
+
+
 def test_vader5_controls_follow_confirmed_values(qt_app):
     with isolated_pad_bus({"kind": "pad", "code": "f5", "dialect": "gpa6"}):
         pad = mock.instance("mock:pad0")
@@ -1085,11 +1163,143 @@ def test_vader5_controls_follow_confirmed_values(qt_app):
         app.shutdown()
 
 
+def test_vader5_target_controls(qt_app):
+    with isolated_pad_bus({"kind": "pad", "code": "f5", "dialect": "gpa6"}):
+        pad = mock.instance("mock:pad0")
+        original = gpa6_profile.MappingConfig(pad.ram(5))
+        keyboard = dict(type="btn_keyboard", key_id=255, modifier=0)
+        turbo = dict(type="turbo_gamepad", button_id="a", turbo_interval_10ms=6554)
+        original.set_activators("c", [dict(type="simple", target=t) for t in (keyboard, turbo, "m5", "m6")])
+        original.set_activators("m1", [dict(type="pulse_press", target="x")])
+        pad.configs[pad.slot][5] = bytes(original.blob)
+        app, engine, window = load_shell(qt_app)
+        wait_for_vader(qt_app, app.vader5)
+        window.show()
+        window.openSection(ALL_SECTIONS.index("Buttons"))
+        pump(qt_app, 8)
+        buttons = app.vader5.buttons
+        buttons.source = buttons.sourceNames.index("C")
+        first = window.findChild(QObject, "nativeFieldValue0")
+        second = window.findChild(QObject, "nativeFieldValue1")
+        picker = window.findChild(QObject, "nativeFieldChoice0")
+        check("old keyboard fields display their stored usage and modifier",
+              first.property("value") == 255 and second.property("value") == 0)
+        for i, label in ((2, "M5"), (3, "M6")):
+            buttons.action = i
+            check(f"old {label} output is named in the picker but excluded from new choices",
+                  picker.property("displayText") == label and label not in picker.property("model"))
+        buttons.action = 1
+        check("the stored long Turbo interval remains visible", second.property("value") == 65540)
+        second.setProperty("value", 65535)
+        QMetaObject.invokeMethod(second, "valueModified")
+        check("a rejected interval returns to the stored value",
+              buttons.error and second.property("value") == 65540 and not app.vader5.dirty)
+        second.forceActiveFocus()
+        QTest.keyClick(window, Qt.Key.Key_Down)
+        check("the next step repairs Turbo without writing to the pad",
+              second.property("value") == 65530 and buttons.field(1)["value"] == 65530
+              and pad.ram(5) == original.blob)
+        buttons.source = buttons.sourceNames.index("M1")
+        output = window.findChild(QObject, "nativeTarget")
+        output.setProperty("currentIndex", 4)
+        output.activated.emit(4)
+        check("a rejected On press Turbo target returns the picker to the existing action",
+              "after release" in buttons.error and output.property("currentIndex") == 0
+              and picker.property("displayText") == "X")
+        app.shutdown()
+
+
+def test_vader5_target_edits(qt_app):
+    with isolated_pad_bus({"kind": "pad", "code": "f5", "dialect": "gpa6"}):
+        app, engine, window = load_shell(qt_app)
+        wait_for_vader(qt_app, app.vader5)
+        window.show()
+        window.openSection(ALL_SECTIONS.index("Buttons"))
+        pump(qt_app, 8)
+        buttons = app.vader5.buttons
+        buttons.addAction()
+        buttons.target = buttons.targetNames.index("Turbo button")
+        buttons.setField(1, 50)
+        interval = window.findChild(QObject, "nativeFieldValue1")
+        type_number(window, interval, 150)
+        check("typing Turbo does not submit partial digits", buttons.field(1)["value"] == 50)
+        QTest.keyClick(window, Qt.Key.Key_Return)
+        check("typing 150 ms replaces the full Turbo interval", buttons.field(1)["value"] == 150)
+        type_number(window, interval, 155)
+        QTest.keyClick(window, Qt.Key.Key_Tab)
+        check("the final Turbo interval must be a multiple of ten",
+              "multiple" in buttons.error and interval.property("value") == 150)
+
+        macros = app.vader5.macros
+        macros.create(16)
+        macros.name = "Tap"
+        for step, position in enumerate((255, 0)):
+            macros.step = step
+            macros.target = macros.targetNames.index("Left trigger")
+            check(f"new trigger step {step} defaults to {position}", macros.fields[0]["value"] == position)
+        macros.commit()
+        macros.duplicate(10)
+        buttons.target = buttons.targetNames.index("Macro")
+        picker = window.findChild(QObject, "nativeFieldChoice0")
+        check("duplicate macro names include their IDs", picker.property("model") == ["16 · Tap", "10 · Tap"])
+        buttons.setField(0, 1)
+        macros.name = "Second"
+        macros.commit()
+        check("the macro picker retains its selection after a rename",
+              buttons.field(0)["value"] == 10 and picker.property("currentText") == "10 · Second")
+        triggers = app.vader5.triggers
+        triggers.addZone()
+        triggers.target = triggers.targetNames.index("Macro")
+        check("zone outputs share the same macro choices", triggers.field(0)["choices"] == picker.property("model"))
+        app.shutdown()
+
+
+def test_vader5_stepped_trigger(qt_app):
+    with isolated_pad_bus({"kind": "pad", "code": "f5", "dialect": "gpa6"}):
+        pad = mock.instance("mock:pad0")
+        original = gpa6_profile.MappingConfig(gpa6_profile.upgrade_to_110(pad.ram(5)))
+        original.set_trigger_zones("right", [dict(start=0, stop=90, target="x")])
+        original.set_response_curve("trigger", "right", points=[(64, 0), (64, 255)])
+        pad.configs[pad.slot][5] = bytes(original.blob)
+        app, engine, window = load_shell(qt_app)
+        wait_for_vader(qt_app, app.vader5)
+        window.show()
+        window.openSection(ALL_SECTIONS.index("Triggers"))
+        pump(qt_app, 8)
+        triggers = app.vader5.triggers
+        start = window.findChild(QObject, "nativeZoneStart")
+        triggers.setCoordinate(0, 1, 58)
+        triggers.addZone()
+        type_number(window, start, 75)
+        check("typing a trigger start does not submit an unsafe first digit", triggers.start == 64)
+        QTest.keyClick(window, Qt.Key.Key_Tab)
+        check("the completed start is accepted", triggers.start == 75)
+        type_number(window, start, 58)
+        QTest.keyClick(window, Qt.Key.Key_Return)
+        check("an unsafe start restores the last accepted value with a warning",
+              "held" in triggers.error and start.property("value") == 75)
+        type_number(window, start, 250)
+        QTest.keyClick(window, Qt.Key.Key_Return)
+        check("the maximum start is accepted", triggers.start == 250)
+        triggers.side = 1
+        curve = triggers.nodes
+        repair = window.findChild(QObject, "nativeRepairZoneRange")
+        check("a skipped zone with an unsafe start permits joint repair", repair.isVisible())
+        QMetaObject.invokeMethod(repair, "click")
+        check("repairing the skipped zone keeps X and the stepped curve",
+              (triggers.start, triggers.stop) == (6, 255) and triggers.nodes == curve
+              and "→ X" in triggers.zoneNames[0] and not repair.isVisible())
+        app.shutdown()
+
+
 def test_vader5_zone_playback_controls(qt_app):
     with isolated_pad_bus({"kind": "pad", "code": "f5", "dialect": "gpa6"}):
         pad = mock.instance("mock:pad0")
         original = gpa6_profile.MappingConfig(pad.ram(5))
         original.set_trigger_zones("left", [dict(start=0, stop=255, target="a")])
+        original.set_trigger_zones("right", [dict(start=0, stop=5, target="x")])
+        original.set_stick_zones("right", [dict(start=64, stop=255, dir="up_left", target="x")],
+                                 angle_mode="4way")
         pad.configs[pad.slot][5] = bytes(original.blob)
         app, engine, window = load_shell(qt_app)
         wait_for_vader(qt_app, app.vader5)
@@ -1105,15 +1315,33 @@ def test_vader5_zone_playback_controls(qt_app):
         check("repairing the zone restores the measured trigger range",
               app.vader5.triggers.start == 6 and not warning.isVisible()
               and start.property("from") == 6 and start.property("to") == 250)
+        app.vader5.triggers.side = 1
+        repair = window.findChild(QObject, "nativeRepairZoneRange")
+        check("both endpoints can be repaired together on a short stored range",
+              repair.isVisible() and repair.isEnabled() and "6–255" in repair.property("text"))
+        QMetaObject.invokeMethod(repair, "click")
+        check("the range repair preserves X and clears the warning",
+              not repair.isVisible() and not warning.isVisible() and start.property("value") == 6
+              and app.vader5.triggers.stop == 255 and "→ X" in app.vader5.triggers.zoneNames[0])
         window.openSection(ALL_SECTIONS.index("Sticks"))
         pump(qt_app, 8)
         sticks = app.vader5.sticks
-        sticks.addZone()
         page = window.findChild(QObject, "vaderSticksPage")
+        native = page.findChild(QObject, "nativeZoneOutput")
+        sticks.zoneOutput = 2
+        check("suppression without a zone is shown as dormant",
+              native.property("currentIndex") == 2 and "add a zone" in native.property("description"))
+        sticks.addZone()
+        check("with a zone the control explains that the full travel is suppressed",
+              "full travel" in native.property("description"))
         angle = page.findChild(QObject, "nativeZoneAngle")
         direction = page.findChild(QObject, "nativeZoneDirection")
         check("four-way mode offers only cardinal directions", len(direction.property("model")) == 4)
-        sticks.angle = 1
+        sticks.direction = 3
+        for method in ("incrementCurrentIndex", "decrementCurrentIndex", "incrementCurrentIndex"):
+            QMetaObject.invokeMethod(angle, method)
+            check("Right stays selected when the direction list changes",
+                  direction.property("currentText") == "Right" and sticks.direction == 3)
         sticks.direction = 5
         QMetaObject.invokeMethod(angle, "decrementCurrentIndex")
         check("changing mode cannot silently disable an assigned diagonal",
@@ -1122,6 +1350,13 @@ def test_vader5_zone_playback_controls(qt_app):
         sticks.angle = 2
         check("the mode selector follows later valid edits without writing to the pad",
               angle.property("currentIndex") == 2 and pad.ram(5) == original.blob)
+        sticks.removeZone()
+        check("removing the final zone retains the dormant flag",
+              native.property("currentIndex") == 2 and "add a zone" in native.property("description"))
+        sticks.side = 1
+        check("a dormant diagonal remains selected", direction.property("currentIndex") == 4)
+        sticks.angle = 1
+        check("enabling diagonals preserves the stored selection", direction.property("currentIndex") == 4)
         app.shutdown()
 
 
@@ -1149,6 +1384,177 @@ def test_vader5_refused_vibration_level(qt_app):
         buttons.resetButton()
         app.vader5.setVibration("grips", "level", level - 1)
         check("the slider still follows the model after a refused move", strength.property("value") == level - 1)
+        app.vader5.reload(app.vader5.revision)
+        wait_for_vader(qt_app, app.vader5)
+        window.openSection(ALL_SECTIONS.index("Triggers"))
+        pump(qt_app, 8)
+        page = window.findChild(QObject, "vaderTriggersPage")
+        add = page.findChild(QObject, "nativeAddZone")
+        view = add.parentItem()
+        while not view.inherits("QQuickFlickable"):
+            view = view.parentItem()
+        view.setProperty("contentY", view.property("contentHeight") - view.height())
+        QMetaObject.invokeMethod(add, "click")
+        pump(qt_app, 4)
+        status = page.findChild(QObject, "vaderFooterMessage")
+        check("a migration error stays visible at the bottom of the zone editor",
+              status.isVisible() and "mapping refused" in status.property("text")
+              and not app.vader5.triggers.zoneNames)
+        picker = page.findChild(QObject, "nativeMidpointCount")
+        QMetaObject.invokeMethod(picker, "incrementCurrentIndex")
+        check("a refused midpoint count matches the graph",
+              picker.property("currentIndex") == 0 and len(app.vader5.triggers.nodes) == 2 and not app.vader5.dirty)
+        app.vader5.reload(app.vader5.revision)
+        wait_for_vader(qt_app, app.vader5)
+        check("reload retains the accepted midpoint count", picker.property("currentIndex") == 0)
+        app.vader5.switchSlot(app.vader5.revision, 2)
+        wait_for_vader(qt_app, app.vader5)
+        check("the next slot shows its own midpoint count",
+              app.vader5.slot == 2 and picker.property("currentIndex") == 0)
+        app.shutdown()
+
+
+def test_native_picker_selection(qt_app):
+    """The visible row and the record edited by the next click must agree."""
+    for device in (dict(code="f5", dialect="gpa6"), dict(code="k6", device_type=150, firmware="9.0.8.6")):
+        with isolated_pad_bus(device):
+            pad = mock.instance("mock:pad0")
+            app, engine, window = load_shell(qt_app)
+            window.show()
+            vader = device["code"] == "f5"
+            profile = app.vader5 if vader else app.profile
+
+            def invoke(name, method="click", count=1):
+                obj = page.findChild(QObject, name)
+                for _ in range(count):
+                    QMetaObject.invokeMethod(obj, method)
+                pump(qt_app, 2)
+
+            def selection(name, index, label):
+                obj = page.findChild(QObject, name)
+                shown = obj.property("currentIndex"), obj.property("currentText")
+                check(f"{device['code']} {section} {name} shows {label}", shown == (index, label), str(shown))
+
+            def wait_for_profile():
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    if profile.loaded and not (profile.busy if vader else profile.writing):
+                        return
+                    pump(qt_app, 1)
+                raise AssertionError("Native profile operation timed out")
+
+            for section in ("Macros", "Sticks", "Triggers", "Buttons"):
+                wait_for_profile()
+                window.openSection(ALL_SECTIONS.index(section))
+                pump(qt_app, 5)
+                page = window.findChild(QObject, ("vader" + section if vader else section.lower()) + "Page")
+                model = getattr(profile, section.lower() if vader else "native" + section)
+                prefix = {"Buttons": "native", "Macros": "nativeMacro"}.get(section, "nativeZone")
+                invoke(prefix + "Layer", "incrementCurrentIndex", 3)
+                invoke(prefix + "CreateLayer")
+                selection(prefix + "Layer", 3, "Shift 3")
+                if section == "Macros":
+                    for key in (Qt.Key.Key_A, Qt.Key.Key_B):
+                        invoke("nativeMacroCreate")
+                        page.findChild(QObject, "nativeMacroName").forceActiveFocus()
+                        QTest.keyClick(window, key)
+                        invoke("nativeMacroCommit")
+                    selection("nativeMacroPicker", 1, "1 · b")
+                    invoke("nativeMacroDelete")
+                    check("Delete removes only the visible macro", model.macroNames == ["0 · a"])
+                    invoke("nativeMacroAddStep")
+                    selection("nativeMacroStep", 2, model.stepNames[2])
+                elif section == "Buttons":
+                    model.source = model.sourceNames.index("M1")
+                    invoke("nativeAddAction", count=2)
+                    invoke("nativeTarget", "incrementCurrentIndex")
+                    selection("nativeAction", 1, "2. While held → Keyboard key")
+                    if vader:
+                        profile.writeProfile(profile.revision, False)
+                    else:
+                        profile.write(False)
+                    wait_for_profile()
+                    stored = gpa6_profile.MappingConfig(pad.ram(5))
+                    actions = stored.activators("m1", layer=3)
+                    check("Apply writes both actions only on Shift 3 in the selected slot",
+                          pad.slot == 0 and not stored.activators("m1") and actions
+                          and [a["target"]["type"] for a in actions] == ["btn_gamepad", "btn_keyboard"])
+                    break
+                else:
+                    invoke("nativeAddZone", count=2)
+                    model.start = 77
+                    selection("nativeZone", 1, model.zoneNames[1])
+                    invoke("nativeRemoveZone")
+                    check("Remove leaves the first zone untouched", len(model.zoneNames) == 1 and model.start == 64)
+                if vader:
+                    profile.reload(profile.revision)
+                else:
+                    profile.reloadActive(0)
+            app.shutdown()
+
+
+def test_vader5_library_buttons(qt_app):
+    with isolated_pad_bus({"kind": "pad", "code": "f5", "dialect": "gpa6"}):
+        pad = mock.instance("mock:pad0")
+        app, engine, window = load_shell(qt_app)
+        editor = app.vader5
+        wait_for_vader(qt_app, editor)
+        editor.buttons.addAction()
+        editor.writeProfile(editor.revision, False)
+        wait_for_vader(qt_app, editor)
+        source = pad.ram(5)
+
+        def click(control):
+            QMetaObject.invokeMethod(window.findChild(QObject, control), "click")
+            deadline = time.monotonic() + 5
+            while (editor.busy or editor.library.busy) and time.monotonic() < deadline:
+                pump(qt_app, 1)
+            pump(qt_app, 2)
+
+        click("openVaderLibrary")
+        click("vaderLibraryBackup")
+        check("Back up active slot creates an entry", len(editor.library.entries) == 1)
+        pad.change_profile(1)
+        pad.global_data[5] = 23
+        editor.reload(editor.revision)
+        wait_for_vader(qt_app, editor)
+        settings, mapping = pad.ram(1), pad.ram(5)
+        pad.history.clear()
+        click("vaderLibraryRestore")
+        check("Restore selected profile opens the preview", editor.restoreProfileOnly and editor.restoreInfo
+              and window.findChild(QObject, "vaderConfirmRestore").isVisible())
+        click("vaderCancelRestore")
+        check("Cancelling the preview does not write", not editor.restoreInfo and pad.ram(5) == mapping
+              and not any(c in (0x53, 0xa0, 0xa2, 0xa4, 0xa7) for c, _ in pad.history))
+        click("openVaderLibrary")
+        click("vaderLibraryRestore")
+        click("vaderConfirmRestore")
+        check("Confirm restores only the profile onto the active destination",
+              not editor.restoreInfo and pad.slot == 1 and pad.ram(1) == settings
+              and pad.ram(5) == source != mapping, editor.message)
+        app.shutdown()
+
+
+def test_apex6_library_playback_preview(qt_app):
+    from flydigi import gpa6_backup
+    with isolated_pad_bus({"kind": "pad", "code": "k6", "device_type": 150, "firmware": "9.0.8.6"}):
+        pad = mock.instance("mock:pad0")
+        package = gpa6_backup.read_config(pad)
+        package.mapping.set_trigger_zones("left", [dict(start=0, stop=255, target="x")])
+        package.mapping.set_activators("m1", [dict(type="toggle", target=key) for key in ("a", "b")])
+        gpa6_backup.Library().add(package)
+        app, engine, window = load_shell(qt_app)
+        window.show()
+        window.openSection(ALL_SECTIONS.index("Controller"))
+        pump(qt_app, 12)
+        for name in ("openProfileLibrary", "libraryRestore"):
+            QMetaObject.invokeMethod(window.findChild(QObject, name), "click")
+            pump(qt_app, 12)
+        prompt = window.findChild(QObject, "libraryRestorePrompt")
+        text = prompt.property("subtitle")
+        check("the Pro library shows both held-output warnings before any write",
+              prompt.property("visible") and "held after release" in text and "leave an output held" in text
+              and not any(c in (0x53, 0xa4, 0xa7) for c, _ in pad.history), text)
         app.shutdown()
 
 
@@ -1394,6 +1800,138 @@ def test_vader5_node_change_checks_the_active_slot_without_an_offline_scan(qt_ap
         app.shutdown()
 
 
+def test_vader5_same_receiver_refresh(qt_app):
+    with isolated_pad_bus({"kind": "pad", "code": "f5", "dialect": "gpa6"}, "k6"):
+        pad, other = (mock.instance(f"mock:pad{i}") for i in range(2))
+        app, engine, window = load_shell(qt_app)
+        editor = app.vader5
+        wait_for_vader(qt_app, editor)
+
+        def finish():
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                pump(qt_app, 1)
+                if not (app._scan_pending or editor.busy or editor._checking or app._pending_selections):
+                    return
+            raise AssertionError("Timed out checking the Vader receiver")
+
+        check("a connected Vader leaves the fast search interval",
+              app._info_timer.interval() == gui_app.INFO_INTERVAL_MS)
+        window.hide()
+        pad.change_profile(1)
+        window.show()
+        finish()
+        check("resume verifies the active slot even on the same node",
+              editor.slot == 2 and editor.editable
+              and window.findChild(QObject, "batteryLabel").property("text").endswith("Profile 2"))
+        pad.change_profile(2)
+        app.devices.refresh()
+        finish()
+        check("an explicit rescan updates a clean Vader editor", editor.slot == 3)
+        pad.change_profile(3)
+        app.selectDevice(0, True)
+        finish()
+        check("Configure verifies an already-selected Vader", editor.slot == 4)
+
+        pad.history.clear()
+        other.history.clear()
+        revision = editor.revision
+        app._poll_pad()
+        check("background slot checks leave the editor available", editor.editable)
+        finish()
+        check("the connected poll checks one identity and slot without reading all RAM",
+              [cmd for cmd, _ in pad.history] == [1, 4, 7, 0xa1] and not other.history
+              and editor.revision == revision)
+        pad.change_profile(0)
+        app._poll_pad()
+        finish()
+        check("a slot change on an idle receiver refreshes the active profile", editor.slot == 1)
+
+        editor.buttons.addAction()
+        QMetaObject.invokeMethod(window.findChild(QObject, "vaderApply"), "click")
+        pump(qt_app, 2)
+        apply = window.findChild(QObject, "vaderConfirmWrite")
+        revision = editor.revision
+        app.devices.refresh()
+        finish()
+        check("unchanged scans preserve the draft and open confirmation",
+              editor.dirty and editor.editable and editor.revision == revision and apply.property("enabled"))
+        pad.change_profile(1)
+        app._poll_pad()
+        finish()
+        check("drift revokes the stale confirmation while retaining the edit",
+              editor.dirty and editor.reloadRequired and not editor.slot and not apply.property("enabled"))
+        editor.reload(editor.revision)
+        finish()
+        pad.change_profile(2)
+        app.selectDevice(0, True)
+        # Edit before processing the queued same-node read. Its reply must
+        # consider the edit now, even though the draft was clean at dispatch.
+        editor.buttons.addAction()
+        finish()
+        check("a verification reply never overwrites a newer edit",
+              editor.dirty and editor.reloadRequired and editor.buttons.actionNames)
+        check("all background checks are read only",
+              all(cmd in (1, 4, 7, 0xa1, 0xa3) for cmd, _ in pad.history))
+        app.shutdown()
+
+
+def test_vader5_same_slot_backups(qt_app):
+    with isolated_pad_bus({"kind": "pad", "code": "f5", "dialect": "gpa6"}):
+        pad = mock.instance("mock:pad0")
+        app, engine, window = load_shell(qt_app)
+        editor = app.vader5
+        wait_for_vader(qt_app, editor)
+
+        def remap(target):
+            mapping = gpa6_profile.MappingConfig(pad.ram(5))
+            mapping.set_activators("m1", [dict(type="simple", target=target)])
+            pad.configs[pad.slot][5] = bytes(mapping.blob)
+
+        output = os.path.join(os.environ["XDG_DATA_HOME"], "profile.json")
+        remap("x")
+        editor.chooseFile(editor.revision, QUrl.fromLocalFile(output), False)
+        wait_for_vader(qt_app, editor)
+        check("a new backup also refreshes changed RAM in the same slot",
+              os.path.exists(output) and editor.editable and not editor.dirty
+              and editor.nativeConfig.mapping.blob == pad.ram(5) and "Backed up" in editor.message)
+        editor.buttons.addAction()
+        draft = bytes(editor.nativeConfig.mapping.blob)
+        remap("y")
+        editor.library.backup(app.devices.pad, editor.slot - 1, "Changed on controller")
+        wait_for_vader(qt_app, editor)
+        check("a library backup keeps local edits behind a conflict on same-slot drift",
+              editor.reloadRequired and editor.dirty and editor.nativeConfig.mapping.blob == draft
+              and "Added profile" in editor.message and "kept" in editor.message)
+        app.shutdown()
+
+
+def test_vader5_unplug_on_device(qt_app):
+    with isolated_pad_bus({"kind": "pad", "code": "f5", "dialect": "gpa6"}):
+        app, engine, window = load_shell(qt_app)
+        wait_for_vader(qt_app, app.vader5)
+        window.openSection(ALL_SECTIONS.index("Device"))
+        pump(qt_app, 3)
+        original = app.devices.entry(0)
+        requests = []
+        app.requestSettings.connect(lambda: requests.append(True))
+        app.devices.devicesReceived([])
+        pump(qt_app, 3)
+        check("Vader unplug never requests legacy settings without a handle",
+              not requests and not app.device.error)
+        app.device.failed("Old handle failed")
+        app.devices.devicesReceived([original])
+        wait_for_vader(qt_app, app.vader5)
+        check("a reconnected Vader drops only the previous connection error",
+              app.vader5.editable and not app.device.error)
+        app.devices.devicesReceived([])
+        app.device.error = "Unrelated setup error"
+        app.devices.devicesReceived([original])
+        wait_for_vader(qt_app, app.vader5)
+        check("a new connection keeps unrelated errors visible", app.device.error == "Unrelated setup error")
+        app.shutdown()
+
+
 def test_vader5_gpa6_pages(qt_app):
     with isolated_pad_bus({"kind": "pad", "code": "f5", "dialect": "gpa6"}):
         pad = mock.instance("mock:pad0")
@@ -1488,6 +2026,192 @@ def test_vader5_gpa6_pages(qt_app):
         check("confirmed reload restores the real active profile after an uncertain switch",
               rows[3].property("checked") and app.vader5.editable and not app.vader5.dirty, app.vader5.message)
         app.shutdown()
+
+
+def test_legacy_memory_only_switch(qt_app):
+    for code, lighting in (("k5", False), ("f5", False), ("f5", True)):
+        with isolated_pad_bus(code, {"kind": "pad", "code": "f5", "dialect": "gpa6"}):
+            app, engine, root = load_shell(qt_app)
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and not (app.profile.loaded and app.lighting.loaded):
+                pump(qt_app, 1)
+            model = app.lighting if lighting else app.profile
+            if lighting:
+                model.brightness = 11
+            else:
+                model.title = "Trial"
+            model.write(False)
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and model.writing:
+                pump(qt_app, 1)
+            app.selectDevice(1, True)
+            pump(qt_app, 4)
+            prompt = root.findChild(QObject, "switchPadDialog")
+            check(f"{code} RAM-only {'lighting' if lighting else 'profile'} prompts before switching",
+                  model.saveNeeded and not model.dirty and app.devices.currentIndex == 0
+                  and prompt.property("visible") and "only in memory" in prompt.property("subtitle"))
+            QMetaObject.invokeMethod(prompt, "close")
+            pump(qt_app, 5)
+            check(f"{code} cancelling preserves the chance to save", app.stagedChanges and model.saveNeeded)
+            app.selectDevice(1, True)
+            QMetaObject.invokeMethod(root.findChild(QObject, "confirmSwitchPad"), "trigger")
+            wait_for_vader(qt_app, app.vader5)
+            check(f"{code} confirmed switch can leave a staged profile",
+                  app.vader5.loaded and not app.stagedChanges)
+            app.shutdown()
+
+
+def test_vader5_write_blocks_quit(qt_app):
+    from threading import Event
+    from flydigi import vader5_backup
+
+    with (isolated_pad_bus({"kind": "pad", "code": "f5", "dialect": "gpa6"}, "k6"),
+          patch.object(host_client, "sessions", return_value={}),
+          patch("gui.tray.stop_background", return_value=[]) as stop):
+        pad = mock.instance("mock:pad0")
+        pad.history = deque()
+        app, engine, root = load_shell(qt_app)
+        editor = app.vader5
+        tray = gui_main.DesktopTray(app, root)
+        quits = []
+        tray.quitRequested.connect(lambda: quits.append(True))
+        started, resume = Event(), Event()
+        save_recovery = vader5_backup._save_recovery
+
+        def pause(*args, **kwargs):
+            started.set()
+            resume.wait(5)
+            return save_recovery(*args, **kwargs)
+
+        try:
+            wait_for_vader(qt_app, editor)
+            editor.buttons.addAction()
+            editor.writeProfile(editor.revision, False)
+            wait_for_vader(qt_app, editor)
+            with patch.object(vader5_backup, "_save_recovery", pause):
+                QMetaObject.invokeMethod(root.findChild(QObject, "vaderSave"), "click")
+                QMetaObject.invokeMethod(root.findChild(QObject, "vaderConfirmWrite"), "trigger")
+                check("the confirmed Save is busy on a clean editor",
+                      started.wait(2) and editor.writing and not app.needsDiscard)
+                check("window close waits for Save", not root.close() and root.isVisible())
+                app.selectDevice(1, False)
+                check("switching pads cannot cancel a confirmed Save", app.devices.currentIndex == 0)
+                tray._quit.trigger()
+                tray._quit_confirmed(app.draftRevision)
+                check("tray quit waits before stopping services", not tray._busy and not stop.called)
+                tray._stopped("quit", "")
+                check("tray quit rechecks writes after stopping services", not quits)
+                resume.set()
+                wait_for_vader(qt_app, editor)
+            check("Save completes once and releases the quit guard",
+                  not editor.writing and sum(cmd == 0xa7 for cmd, _ in pad.history) == 1)
+            check("window can close once Save finishes", root.close())
+        finally:
+            resume.set()
+            tray.shutdown()
+            app.shutdown()
+
+
+def test_vader5_retry_and_dock_visit(qt_app):
+    with isolated_pad_bus({"kind": "pad", "code": "f5", "dialect": "gpa6"}, {"kind": "dock", "type": 0}):
+        pad = mock.instance("mock:pad0")
+        app, engine, root = load_shell(qt_app)
+        editor = app.vader5
+        wait_for_vader(qt_app, editor)
+        editor.buttons.addAction()
+        editor.setLight("mode", 1)
+        draft = editor.nativeConfig.blocks()
+        pad.history.clear()
+        pad.faults[1] = deque(["drop"])
+        app._poll_pad()
+        deadline = time.monotonic() + 5
+        while editor._checking and time.monotonic() < deadline:
+            pump(qt_app, 1)
+        retry = root.findChild(QObject, "reloadButton")
+        check("one lost poll offers a nondestructive recheck",
+              editor.verifyRequired and not editor.editable and retry.property("text") == "Check again")
+        QMetaObject.invokeMethod(retry, "click")
+        wait_for_vader(qt_app, editor)
+        check("recheck verifies RAM without opening the discard dialog",
+              editor.editable and editor.nativeConfig.blocks() == draft and editor.dirty
+              and not root.findChild(QObject, "discardVaderDialog").property("visible")
+              and any(cmd == 0xa3 for cmd, _ in pad.history))
+        editor.writeProfile(editor.revision, False)
+        # Wait for the worker to finish while its result is still queued.
+        check("profile applied before dock visit", editor._pending.done.wait(3))
+        app.selectDevice(1, False)
+        wait_for_vader(qt_app, editor)
+        check("the verified result reaches the hidden pad without dropping the lighting draft",
+              app.devices.currentIsDock and not editor.available and not editor.profileDirty
+              and editor.lightingDirty and editor.slot == 1 and pad.ram(5) == draft[5])
+        app.selectDevice(0, False)
+        wait_for_vader(qt_app, editor)
+        check("returning from the dock keeps the other draft editable",
+              editor.editable and editor.lightingDirty and editor.nativeConfig.blocks() == draft)
+        app.shutdown()
+
+
+def test_discard_on_exit(qt_app):
+    with isolated_pad_bus({"kind": "pad", "code": "f5", "dialect": "gpa6"}):
+        app, engine, root = load_shell(qt_app)
+        wait_for_vader(qt_app, app.vader5)
+        app.vader5.buttons.addAction()
+        prompt = root.findChild(QObject, "quitDiscardDialog")
+        confirm = root.findChild(QObject, "confirmQuitDiscard")
+        check("closing a dirty editor waits for confirmation",
+              not root.close() and root.isVisible() and prompt.property("visible"))
+        app.vader5.buttons.addAction()
+        check("a change since the quit prompt invalidates consent", not confirm.property("enabled"))
+        QMetaObject.invokeMethod(prompt, "close")
+        pump(qt_app, 5)
+        check("cancelling close retains edits", root.isVisible() and app.vader5.dirty)
+        root.close()
+        QMetaObject.invokeMethod(confirm, "trigger")
+        check("confirmed close exits the ordinary window", not root.isVisible())
+        app.shutdown()
+
+
+def test_dirty_tray_quit(qt_app):
+    with (isolated_pad_bus({"kind": "pad", "code": "f5", "dialect": "gpa6"}),
+          patch.object(host_client, "sessions", return_value={}),
+          patch.object(QSystemTrayIcon, "isSystemTrayAvailable", return_value=True),
+          patch("gui.tray.stop_background", return_value=[]) as stop):
+        app, engine, root = load_shell(qt_app)
+        wait_for_vader(qt_app, app.vader5)
+        tray = gui_main.DesktopTray(app, root)
+        quits = []
+        tray.quitRequested.connect(lambda: quits.append(True))
+        try:
+            app.setup.keepInTray = True
+            app.vader5.buttons.addAction()
+            prompt = root.findChild(QObject, "quitDiscardDialog")
+            confirm = root.findChild(QObject, "confirmQuitDiscard")
+            root.close()
+            check("hiding to the tray keeps the draft without a prompt",
+                  not root.isVisible() and not prompt.property("visible") and app.vader5.dirty)
+            tray._quit.trigger()
+            pump(qt_app, 5)
+            check("tray quit shows the draft warning before touching services",
+                  root.isVisible() and prompt.property("visible") and confirm.property("enabled")
+                  and not stop.called and not quits)
+            QMetaObject.invokeMethod(prompt, "close")
+            pump(qt_app, 5)
+            check("cancelling a tray quit leaves both edits and services alone",
+                  app.vader5.dirty and not stop.called and not quits)
+            tray._quit.trigger()
+            QMetaObject.invokeMethod(confirm, "trigger")
+            # A reply arriving while services stop must not reuse the old approval.
+            app.vader5.buttons.addAction()
+            pump(qt_app, 6)
+            check("tray quit waits again after a newer edit",
+                  stop.call_count == 1 and not quits and prompt.property("visible"))
+            QMetaObject.invokeMethod(confirm, "trigger")
+            pump(qt_app, 6)
+            check("a confirmed tray exit reaches the quit signal", quits == [True])
+        finally:
+            app.setup.keepInTray = False
+            tray.shutdown()
+            app.shutdown()
 
 
 def test_tray_controls(qt_app):
@@ -1614,14 +2338,28 @@ def main():
                      test_apex6_pages_and_switching_back_to_apex5,
                      test_desktop_and_daemon_selections_survive_relaunch,
                      test_vader5_mapping_repair,
+                     test_vader5_sleep_input,
                      test_vader5_controls_follow_confirmed_values,
-                     test_vader5_zone_playback_controls, test_vader5_refused_vibration_level,
+                     test_vader5_target_edits,
+                     test_vader5_stepped_trigger,
+                     test_vader5_target_controls, test_vader5_zone_playback_controls,
+                     test_vader5_refused_vibration_level,
+                     test_native_picker_selection, test_vader5_library_buttons,
+                     test_apex6_library_playback_preview,
                      test_apex6_uncertain_save_disables_both_editors,
                      test_controller_switch_blocks_old_editors,
                      test_apex6_controller_selection_guards_drafts,
                      test_vader5_controller_selection_guards_drafts,
                      test_vader5_node_change_checks_the_active_slot_without_an_offline_scan,
+                     test_vader5_same_receiver_refresh,
+                     test_vader5_same_slot_backups,
+                     test_vader5_unplug_on_device,
                      test_vader5_gpa6_pages,
+                     test_legacy_memory_only_switch,
+                     test_vader5_write_blocks_quit,
+                     test_vader5_retry_and_dock_visit,
+                     test_discard_on_exit,
+                     test_dirty_tray_quit,
                      test_tray_controls,
                      test_loading_the_window_is_warning_free):
             try:

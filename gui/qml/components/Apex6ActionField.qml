@@ -15,7 +15,7 @@ RowLayout {
     spacing: Kirigami.Units.largeSpacing
 
     Controls.Label {
-        text: root.spec.label
+        text: root.spec.label + (root.spec.warning ? "\n" + root.spec.warning : "")
         Layout.fillWidth: true
         wrapMode: Text.WordWrap
     }
@@ -23,6 +23,7 @@ RowLayout {
         objectName: "nativeFieldChoice" + root.fieldIndex
         visible: root.spec.choices.length > 0
         model: root.spec.choices
+        displayText: root.spec.storedLabel || currentText
         Binding on currentIndex {
             value: root.spec.selected
             restoreMode: Binding.RestoreNone
@@ -31,18 +32,20 @@ RowLayout {
         Layout.preferredWidth: Kirigami.Units.gridUnit * 12
         onActivated: (index) => root.editor.setField(root.fieldIndex, index)
     }
-    Controls.SpinBox {
+    EditorSpinBox {
         objectName: "nativeFieldValue" + root.fieldIndex
         visible: root.spec.choices.length === 0
-        from: root.spec.minimum
-        to: root.spec.maximum
+        // Keep the exact legacy value visible. The model still validates
+        // new input against the destination range, including typed edits.
+        from: Math.min(root.spec.minimum, root.spec.value)
+        to: Math.max(root.spec.maximum, root.spec.value)
         Binding on value {
             value: root.spec.value
             restoreMode: Binding.RestoreNone
         }
-        stepSize: root.spec.step
-        editable: true
-        wheelEnabled: false
+        // A single arrow press can always reach the nearest legal value.
+        stepSize: Math.max(root.spec.step, root.spec.value - root.spec.maximum,
+                          root.spec.minimum - root.spec.value)
         onValueModified: root.editor.setField(root.fieldIndex, value)
     }
 }

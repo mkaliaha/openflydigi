@@ -59,6 +59,10 @@ class ProfileConfig:
                                    "sha256": hashlib.sha256(blocks[ram]).hexdigest()}
                            for name, ram in DOMAINS.items()}}
 
+    def playback_warnings(self):
+        """Preview for the measured Pro engine, regardless of the capture firmware."""
+        return gpa6_profile.describe(self.mapping.blob, press_limits=True).get("playback_warnings", [])
+
 
 def _validate_source(source):
     if not isinstance(source, dict):
@@ -295,13 +299,17 @@ class Library:
         export_config(self._path(entry_id), config)
         return entry_id
 
-    def list(self):
+    def list(self, *, include_playback=False):
         result = []
         for path in sorted(self.directory.glob("*.json")):
             if re.fullmatch(r"[0-9a-f]{32}", path.stem) is None:
                 continue
             try:
-                result.append({"id": path.stem, **self.get(path.stem).describe()})
+                config = self.get(path.stem)
+                entry = {"id": path.stem, **config.describe()}
+                if include_playback:
+                    entry["playback_warnings"] = config.playback_warnings()
+                result.append(entry)
             except (OSError, ValueError) as exc:
                 result.append({"id": path.stem, "error": str(exc)})
         return result

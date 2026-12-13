@@ -105,6 +105,7 @@ class CodecTests(unittest.TestCase):
         c.set_motion(target="off")
         c.set_motion_mapping("tilt_stick", {})
         tilt = c.mapping_features()["tilt_stick"]
+        self.assertNotIn("activation_slots", tilt)
         self.assertEqual((tilt["axis_x"], tilt["axis_y"], tilt["output"]), ("acc_x", "acc_z", "left_joystick"))
         self.assertEqual(tilt["curve"], dict(start=(13, 0), end=(135, 255), points=[]))
         with self.assertRaisesRegex(ValueError, "Turn off tilt"):
@@ -213,6 +214,20 @@ class CodecTests(unittest.TestCase):
 
 
 class FirmwareTransactionTests(unittest.TestCase):
+    def test_edit_curve_after_migrating_compatible_pro_zones(self):
+        pad = pad_for(110)
+        pad.main_firmware = 0x9086
+        cmd = ("--experimental", "trigger", "left")
+        original = profile.MappingConfig(pad.ram(5)).trigger_zones("left")
+        self.assertEqual(original[0]["start"], 20)
+        with self.assertRaisesRegex(ValueError, "never activates"):
+            run_cli(pad, *cmd, "--curve-end", "255", "24")
+        self.assertFalse(any(command in (0xa4, 0xa7) for command, _ in pad.history))
+        result = run_cli(pad, *cmd, "--curve-start", "10", "0")
+        self.assertEqual(result["curve"]["start"], [10, 0])
+        self.assertEqual(wire.mapping_header(pad.ram(5))["version"], "1.10")
+        self.assertEqual(profile.MappingConfig(pad.ram(5)).trigger_zones("left"), original)
+
     def test_pro_zone_limits_are_checked_before_writing_and_follow_firmware(self):
         pad = pad_for(110)
         pad.main_firmware = 0x9086

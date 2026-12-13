@@ -131,13 +131,11 @@ ColumnLayout {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                 }
-                Controls.SpinBox {
+                EditorSpinBox {
                     objectName: "nativeGyroMouseRadius"
                     Accessible.name: "Mouse window radius"
                     from: 0
                     to: 255
-                    editable: true
-                    wheelEnabled: false
                     Binding on value {
                         value: root.editor.mouseRadius
                         restoreMode: Binding.RestoreNone

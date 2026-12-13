@@ -75,8 +75,11 @@ class TransferTests(unittest.TestCase):
                 if p[0] == 0:
                     p[offset] ^= 1
             with self.subTest(offset=offset), self.mutate_reply(corrupt):
-                with self.assertRaises(gpa6.ProtocolError):
+                with self.assertRaises(gpa6.ProtocolError) as error:
                     self.protocol.read_ram(6)
+                # Only a valid chunk for this request with a different
+                # slot or total length proves the captured state is stale.
+                self.assertEqual(isinstance(error.exception, gpa6.ReloadRequired), offset in (3, 4, 5))
 
     def test_query_status_id_and_slot_are_checked(self):
         for offset, value in ((0, 0), (1, 2), (2, 4), (3, 255)):
@@ -95,6 +98,12 @@ class TransferTests(unittest.TestCase):
             with self.assertRaisesRegex(gpa6.ProtocolError, "CRC32"):
                 self.protocol.read_ram(6)
 
+    def test_fingerprint_changes_before_transfer(self):
+        expected = self.protocol.ram_info(6)
+        self.pad.maps[0][-1] ^= 1
+        with self.assertRaisesRegex(gpa6.ReloadRequired, "changed before"):
+            self.protocol.read_ram(6, expected=expected)
+
     def test_fingerprint_changes_during_transfer(self):
         def changed(p):
             if p[0] == 0:
@@ -104,7 +113,7 @@ class TransferTests(unittest.TestCase):
             if p[0] == 0 and p[6] == 0:
                 changed(p)
         with self.mutate_reply(first):
-            with self.assertRaisesRegex(gpa6.ProtocolError, "changed during"):
+            with self.assertRaisesRegex(gpa6.ReloadRequired, "changed during"):
                 self.protocol.read_ram(6)
 
     def test_profile_change_between_chunks_is_rejected(self):
@@ -112,7 +121,7 @@ class TransferTests(unittest.TestCase):
             if p[0] == 0 and p[6] == 0:
                 self.pad.change_profile(1)
         with self.mutate_reply(switched):
-            with self.assertRaisesRegex(gpa6.ProtocolError, "slot"):
+            with self.assertRaisesRegex(gpa6.ReloadRequired, "slot"):
                 self.protocol.read_ram(6)
 
     def test_lost_and_malformed_replies_release_claim(self):
@@ -252,7 +261,7 @@ class SnapshotTests(unittest.TestCase):
             self.pad.change_profile(1)
             return original(ram_id)
         with patch.object(self.pad, "ram", side_effect=changed):
-            with self.assertRaisesRegex(gpa6.ProtocolError, "slot changed"):
+            with self.assertRaisesRegex(gpa6.ReloadRequired, "slot changed"):
                 config.snapshot(self.pad)
 
     def test_recheck_blocks_read_earlier(self):
@@ -262,7 +271,7 @@ class SnapshotTests(unittest.TestCase):
                 self.pad.global_data[3] += 1
             return original(command, payload, v21)
         with patch.object(self.pad, "_reply", side_effect=changed):
-            with self.assertRaisesRegex(gpa6.ProtocolError, "changed during snapshot"):
+            with self.assertRaisesRegex(gpa6.ReloadRequired, "changed during snapshot"):
                 config.snapshot(self.pad)
 
     def test_configuration_version_change_is_rejected(self):
@@ -271,7 +280,7 @@ class SnapshotTests(unittest.TestCase):
             self.pad.versions = (23, 9, 2)
             return original(ram_id)
         with patch.object(self.pad, "ram", side_effect=changed):
-            with self.assertRaisesRegex(gpa6.ProtocolError, "versions changed"):
+            with self.assertRaisesRegex(gpa6.ReloadRequired, "versions changed"):
                 config.snapshot(self.pad)
 
     def test_a1_state_change_is_rejected_even_with_unchanged_active_ram(self):
@@ -280,7 +289,7 @@ class SnapshotTests(unittest.TestCase):
             self.pad.configs[3][5] = config.wrap_blob(b"XMUL changed")  # inactive slot
             return original(ram_id)
         with patch.object(self.pad, "ram", side_effect=changed):
-            with self.assertRaisesRegex(gpa6.ProtocolError, "state/versions changed"):
+            with self.assertRaisesRegex(gpa6.ReloadRequired, "state/versions changed"):
                 config.snapshot(self.pad)
 
     def test_active_output_worker_excludes_snapshot(self):

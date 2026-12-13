@@ -430,6 +430,8 @@ class FakeVader5(FakeApex6):
             motors[32] = 2
         super().change_profile(self.slot)
         self.auto_advance = auto_advance
+        # A missing stored mapping reloads this synthetic factory profile.
+        self.mock_factory_mapping = self.configs[0][5]
         self._pending_slots = deque()
         self._pending_save = False
         self._mapping_dirty = False

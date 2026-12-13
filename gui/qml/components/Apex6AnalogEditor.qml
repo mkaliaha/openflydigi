@@ -101,21 +101,22 @@ ColumnLayout {
         type: Kirigami.MessageType.Warning
     }
     FormCard.FormCard {
-        FormComboBox {
+        EditorComboBox {
             objectName: "nativeZoneLayer"
             text: "Mapping layer"
             description: "Zones belong to this layer and the selected side. Bind Hold Shift or Toggle Shift on the Buttons page to activate a Shift layer."
-            model: root.editor.layerNames
-            Binding on currentIndex {
-                value: root.editor.layer
-                restoreMode: Binding.RestoreNone
-            }
+            labels: root.editor.layerNames
+            editorIndex: root.editor.layer
             onActivated: (index) => root.editor.layer = index
         }
         FormComboBox {
             objectName: "nativeZoneOutput"
             visible: root.editor.zoneOutputAvailable && root.editor.layerExists
             text: "Native output for this control"
+            description: !root.editor.playbackLimits ? ""
+                : root.editor.zoneNames.length === 0
+                    ? "This setting takes effect when you add a zone."
+                    : "Suppression applies across the full travel, including outside these zones."
             model: ["Firmware default", "Keep native output", "Suppress native output"]
             Binding on currentIndex { value: root.editor.zoneOutput; restoreMode: Binding.RestoreNone }
             onActivated: index => root.editor.zoneOutput = index
@@ -135,7 +136,7 @@ ColumnLayout {
                         ? "Start at a radius of 0–250 and end higher, up to 255. Choose 8 directions to use diagonals."
                         : "Each zone binds a direction and radius range (0–255) to an output. Overlapping zones and repeated directions are allowed."
                 return root.editor.playbackLimits
-                    ? "Start at 6–250 and end higher, up to 255. Lower starts can leave the output held after release."
+                    ? "Start at 6–250 and end higher, up to 255. Leave room for the response curve to press and release the output."
                     : "Each zone binds a travel range (0–255) to an output. Overlapping zones are allowed. These controls do not change trigger resistance or vibration."
             }
         }
@@ -158,27 +159,29 @@ ColumnLayout {
                 currentIndex = root.editor.angle
             }
         }
-        FormComboBox {
+        EditorComboBox {
             objectName: "nativeZone"
             visible: root.editor.zoneNames.length > 0
             text: "Zone"
-            model: root.editor.zoneNames
-            Binding on currentIndex {
-                value: root.editor.zone
-                restoreMode: Binding.RestoreNone
-            }
+            labels: root.editor.zoneNames
+            editorIndex: root.editor.zone
             onActivated: (index) => root.editor.zone = index
         }
-        FormComboBox {
+        FormCard.FormButtonDelegate {
+            objectName: "nativeRepairZoneRange"
+            visible: root.editor.repairStart > 0
+            enabled: root.editor.editable
+            text: "Set range to " + root.editor.repairStart + "–255"
+            description: "Change both endpoints together and keep the assigned output."
+            onClicked: root.editor.repairRange()
+        }
+        EditorComboBox {
             objectName: "nativeZoneDirection"
             visible: root.editor.isStick && root.editor.zoneNames.length > 0
             enabled: root.editor.editable
             text: "Direction"
-            model: root.editor.directionNames
-            Binding on currentIndex {
-                value: root.editor.direction
-                restoreMode: Binding.RestoreNone
-            }
+            labels: root.editor.directionNames
+            editorIndex: root.editor.direction
             onActivated: (index) => {
                 root.editor.direction = index
                 currentIndex = root.editor.direction
@@ -191,7 +194,7 @@ ColumnLayout {
             enabled: root.editor.editable
             RowLayout {
                 Controls.Label { text: "Range start"; Layout.fillWidth: true }
-                Controls.SpinBox {
+                EditorSpinBox {
                     objectName: "nativeZoneStart"
                     // Keep out-of-range stored values visible until repaired.
                     from: root.editor.playbackLimits && !root.editor.isStick ? Math.min(6, root.editor.start) : 0
@@ -200,8 +203,6 @@ ColumnLayout {
                         value: root.editor.start
                         restoreMode: Binding.RestoreNone
                     }
-                    editable: true
-                    wheelEnabled: false
                     onValueModified: {
                         root.editor.start = value
                         value = root.editor.start
@@ -210,7 +211,7 @@ ColumnLayout {
             }
             RowLayout {
                 Controls.Label { text: "Range end"; Layout.fillWidth: true }
-                Controls.SpinBox {
+                EditorSpinBox {
                     objectName: "nativeZoneStop"
                     from: root.editor.playbackLimits ? Math.min(root.editor.stop, root.editor.start + 1) : root.editor.start
                     to: 255
@@ -218,8 +219,6 @@ ColumnLayout {
                         value: root.editor.stop
                         restoreMode: Binding.RestoreNone
                     }
-                    editable: true
-                    wheelEnabled: false
                     onValueModified: {
                         root.editor.stop = value
                         value = root.editor.stop

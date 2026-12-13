@@ -53,7 +53,9 @@ tools/flydigi-vader5 --device "$selector" restore profile.json --profile-only --
 
 `slot` verifies and backs up the outgoing slot before switching. It sends
 one selection request and verifies the new active slot. If the switch
-is unconfirmed, use `show` to see which slot is active before continuing.
+is unconfirmed, keep the recovery file and use `show` to see which slot is
+active before continuing. A missing checksum for an edited outgoing mapping
+can mean that the controller switched profiles without storing the edit.
 The controller can persist an on-pad remap made during the switch even
 when the app reports a mismatch. The recovery file predates that remap.
 Selecting the current slot does nothing.
@@ -166,8 +168,9 @@ For example, this removes both base-layer trigger lists before conversion.
   `y`, `lb`, `rb`, `back`, `start`, `ls`, `rs`, `up`, `down`, `left`, `right`,
   `c`, `z` or `m1`–`m6`. **C, Z and M1–M6 are inputs only.** Gamepad outputs
   stop at `right`, including turbo actions, zones and macro steps. Set
-  `"activators": null` to remove the override and restore default or inherited
-  behavior. Empty lists and Disable (`none`) are refused.
+  `"activators": null` to remove the override and restore the native default.
+  Shift layers have their own remaps and zones. An empty Shift layer does
+  not inherit them from Base. Empty lists and Disable (`none`) are refused.
 - Each binding takes 1–5 activators with a `type` and a `target`. Types are
   `simple`, `timing_single`, `timing_long`, `timing_double`, `pulse_press`,
   `pulse_release` and `toggle`. Use a button name or a
@@ -177,12 +180,21 @@ For example, this removes both base-layer trigger lists before conversion.
   depend on the connection mode and remain unverified.
 - Optional `layer` in a binding, macro or zone defaults to 0. Set
   `"add_layer": 3` to create Shift 3 and any missing intermediate layers
-  before editing. Layer targets must exist.
+  before editing. Bind `layer_hold` and `layer_toggle` on Base to an
+  existing Shift layer. Nested Shift actions have no effect.
 - Use at most one `toggle` and one of each `timing_*` type per button
   and layer. A repeated Toggle can leave the first output held. Repeated
   timed actions play only the first target. The editor still accepts
   multiple `simple` and pulse actions. Existing profiles remain readable
-  and restorable with playback warnings.
+  and restorable with playback warnings. Remove extra duplicates before
+  changing the target or reordering the remaining actions.
+- Use `simple` for Turbo or Hold Shift while a button is down. Turbo with
+  `pulse_press`, `pulse_release` or `timing_single` can continue after release.
+  Both `layer_hold` and `layer_toggle` with `pulse_release` or `timing_single`
+  can leave the layer active. New bindings reject these combinations.
+  To alternate layers on every press use `simple` with `layer_toggle`.
+  Use consumer IDs 0–12 or 100–112
+  and set a modifier when using keyboard usage 0.
 - `timing` accepts `double_ms` in 1–65535. Firmware 7.2.2.8 uses **300 ms**
   for long press. `show` distinguishes the stored `long_press_ms` from
   `effective_long_press_ms`. Omit `long_ms` from edit files.
@@ -192,10 +204,21 @@ For example, this removes both base-layer trigger lists before conversion.
   Each layer allows ten editor-created macros. Each macro takes up to 32
   steps, totaling at most 65535 ms. Use an empty name to clear its label.
   `{"macro_id":1,"delete":true}` deletes a macro and its same-layer bindings.
+  A `pulse_press`, `pulse_release` or `timing_single` binding lasts 19 ms.
+  It interrupts `press_hold` and `press_loop_immediate`, even when the
+  first step is still waiting. Use `simple` to follow a physical hold.
 - Each step has `delay` in milliseconds before the step, `event` (1 press,
   0 release) and either `key` or a [macro target](../protocol/gpa6.md#macro-editor).
-  Pair presses with releases. Hold mode takes only presses and excludes stick
-  movement. No standalone recording gesture has been confirmed on 7.2.2.8.
+  Pair presses with releases. Leave time between pressing and releasing the
+  same key or the tap can disappear. Leave a gap before pressing it again
+  or adjacent taps can merge. Hold mode takes only presses and excludes stick
+  movement. Use Press for nonzero stick coordinates and return to center
+  with zero coordinates. Release always centers the stick. Choose a nonzero
+  trigger position on Press to pull it. Release ignores the position.
+  Allow for two Turbo buttons, four macros, three keyboard usages and one
+  consumer key at once, counting direct actions and overlapping macro
+  steps together. No standalone recording gesture has been
+  confirmed on 7.2.2.8.
 
 ### Analog and motion controls
 
@@ -210,7 +233,11 @@ For example, this removes both base-layer trigger lists before conversion.
 - `curves` patches `stick` or `trigger` on side `left` or `right`. Use
   `start`, `end` and/or `points` (up to two midpoints). Each point is an
   `[input, output]` pair in 0–255, ordered by input. An empty list clears
-  midpoints.
+  midpoints. Each trigger zone must start at least six above the response
+  at rest and five below the peak. With a zone starting at 64, keep the
+  output at rest at or below 58 and the peak at or above 69. Curve edits
+  check zones on that side across all layers. A steep segment or a step
+  can skip a whole zone. Widen it or reduce the jump in the response.
 - `zones` replaces the listed control's zones. Each needs `start`, `stop`
   and `target`. Trigger starts must be 6–250 and stick starts 0–250.
   Stop must be greater than start and at most 255. Triggers allow four
@@ -219,7 +246,8 @@ For example, this removes both base-layer trigger lists before conversion.
   `4way_overlap`. Diagonals require `8way`.
   Use `"zones": []` to clear. Shift actions are refused in
   zones. Optional `suspend_native_output` accepts true, false or null
-  (firmware default).
+  (firmware default). Suppression takes effect when the control has at least
+  one zone in that layer and covers the entire travel, including gaps.
 - `gyro` accepts `target` (`off`, `left stick`, `right stick` or `mouse`),
   `enable_type` (`hold` or `click`), `keys` (a button or a pair), `invert_x`,
   `invert_y`, `mouse_window_radius` (0–255) and a `curve` object. An explicit
@@ -230,5 +258,7 @@ For example, this removes both base-layer trigger lists before conversion.
   `axis_x` and `axis_y` (`acc_x`, `acc_y`, `acc_z`), `invert_x`, `invert_y`,
   `output` (`left_joystick` or `right_joystick`) and `activation_slots`
   (up to two entries such as `{"activation":"hold","button":"lt"}` or
-  `{"activation":"toggle","button":"m1"}`). Stick mouse accepts `source`
+  `{"activation":"toggle","button":"m1"}`). New tilt mappings use firmware
+  default activation. Use `null` to restore that default, or `[]` to leave
+  tilt configured with no way to activate it. Stick mouse accepts `source`
   (`left_stick` or `right_stick`) and a boolean `suspend_native_output`.

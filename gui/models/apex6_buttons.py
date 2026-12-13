@@ -42,10 +42,6 @@ class Apex6ButtonsModel(QObject):
         package = self._profile.nativeConfig
         return package.mapping if package is not None else None
 
-    def _press_limits(self):
-        package = self._profile.nativeConfig
-        return package is not None and gpa6_profile.has_press_limits(package.source)
-
     def _read(self):
         config = self._config()
         if config is None:
@@ -143,9 +139,11 @@ class Apex6ButtonsModel(QObject):
 
     @Property(str, notify=changed)
     def playbackWarning(self):
-        if not self._press_limits():
+        if not self._targets.playbackLimits:
             return ""
-        return gpa6_profile.repeated_activator_warning(self._read()["activators"])
+        current = self._read()
+        return "\n".join(gpa6_profile.button_playback_warnings(current["activators"], layer=self._layer,
+                                                              macros=current["macros"]))
 
     def _editable(self, entry):
         if entry["type"] not in actions.ACTIVATORS:
@@ -169,7 +167,7 @@ class Apex6ButtonsModel(QObject):
             target = entry["target"]
             name = target["type"]
             if name == "btn_gamepad":
-                name = BUTTON_LABELS.get(target["id"], str(target["id"]))
+                name = self._targets.buttonLabel(target["id"])
             elif name in actions.TARGETS:
                 name = TARGET_LABELS[list(actions.TARGETS).index(name)]
             else:
@@ -192,8 +190,8 @@ class Apex6ButtonsModel(QObject):
         return entries[self._action] if self._action in range(len(entries)) else None
 
     def _set_entries(self, entries):
-        if self._press_limits():
-            warning = gpa6_profile.repeated_activator_warning(entries, previous=self._read()["activators"])
+        if self._targets.playbackLimits:
+            warning = gpa6_profile.button_edit_error(entries, previous=self._read()["activators"], layer=self._layer)
             if warning:
                 self._error = warning
                 self.changed.emit()
@@ -278,7 +276,7 @@ class Apex6ButtonsModel(QObject):
 
     @Property(int, notify=changed)
     def fixedLongPress(self):
-        return gpa6_profile.FIXED_LONG_PRESS_MS if self._press_limits() else 0
+        return gpa6_profile.FIXED_LONG_PRESS_MS if self._targets.playbackLimits else 0
 
     @Property(int, notify=changed)
     def doublePress(self):

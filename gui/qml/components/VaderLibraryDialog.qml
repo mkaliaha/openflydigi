@@ -128,7 +128,7 @@ Kirigami.Dialog {
             enabled: root.pad.editable && !root.pad.dirty && !!root.entry.name && !root.busy
             onClicked: {
                 root.readingPad = true
-                root.library.restore(App.devices.pad, root.pad.slot - 1, root.entry.id)
+                root.library.restore(App.devices.pad, root.pad.slot - 1, root.entry.id, "")
             }
         }
         Controls.Label {

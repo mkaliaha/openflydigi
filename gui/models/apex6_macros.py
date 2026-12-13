@@ -7,8 +7,8 @@ from copy import deepcopy
 from PySide6.QtCore import QObject, Property, Signal, Slot
 from PySide6.QtQml import QmlElement
 
-from flydigi import gpa6, gpa6_actions as actions, gpa6_config, gpa6_macros as macros
-from .apex6_target import TargetFields, BUTTON_LABELS, TARGET_LABELS, FIELD_LABELS
+from flydigi import gpa6, gpa6_actions as actions, gpa6_config, gpa6_macros as macros, gpa6_profile
+from .apex6_target import TargetFields, TARGET_LABELS, FIELD_LABELS
 
 QML_IMPORT_NAME = "Apex5"
 QML_IMPORT_MAJOR_VERSION = 1
@@ -28,6 +28,7 @@ class Apex6MacrosModel(QObject):
         self._check_mapping = check_mapping
         self._layer = 0
         self._id = -1
+        self._preferred_id = None
         self._step = 0
         self._draft = self._baseline = None
         self._error = self._validation = ""
@@ -59,6 +60,8 @@ class Apex6MacrosModel(QObject):
 
     def _sync(self):
         entries = self._read()["macros"]
+        if any(m["macro_id"] == self._preferred_id for m in entries):
+            self._preferred_id = None
         if self._selected() is None:
             self._id = entries[0]["macro_id"] if entries else -1
         self._baseline = deepcopy(self._selected())
@@ -73,6 +76,7 @@ class Apex6MacrosModel(QObject):
 
     def clear(self):
         self._layer, self._id, self._step = 0, -1, 0
+        self._preferred_id = None
         self._draft = self._baseline = None
         self._error = ""
         self.refresh()
@@ -92,7 +96,7 @@ class Apex6MacrosModel(QObject):
         if "name" in changes:
             changes["name"] = changes["name"] or ""
         candidate = config.copy()
-        candidate.set_macro(self._id, layer=self._layer, **changes)
+        candidate.set_macro(self._id, layer=self._layer, press_limits=self._targets.playbackLimits, **changes)
         # A model-specific migration can fail even on a valid timeline.
         # Keep the draft intact until the whole candidate passes preflight.
         if self._check_mapping and candidate.blob != config.blob:
@@ -146,6 +150,15 @@ class Apex6MacrosModel(QObject):
     def validation(self):
         return self._validation
 
+    @Property(str, notify=changed)
+    def playbackWarning(self):
+        if self._draft is None or not self._targets.playbackLimits:
+            return ""
+        warnings = gpa6_profile.macro_playback_warnings(self._draft["steps"])
+        if self.layerExists:
+            warnings.extend(gpa6_profile.macro_binding_warnings(self._config(), self._draft, layer=self._layer))
+        return "\n".join(warnings)
+
     @Property(bool, notify=changed)
     def draftDirty(self):
         return self._draft != self._baseline
@@ -191,6 +204,7 @@ class Apex6MacrosModel(QObject):
     def layer(self, value):
         if value in range(4) and value != self._layer and self._may_leave():
             self._layer, self._id, self._step, self._error = value, -1, 0, ""
+            self._preferred_id = None
             self.refresh()
 
     @Property(bool, notify=changed)
@@ -231,6 +245,17 @@ class Apex6MacrosModel(QObject):
         used = {m["macro_id"] for m in self._read()["macros"]}
         return next((i for i in range(256) if i not in used), -1)
 
+    @Property(int, notify=changed)
+    def newId(self):
+        """Track the next free ID until the user chooses one for this layer."""
+        return self.nextId if self._preferred_id is None else self._preferred_id
+
+    @newId.setter
+    def newId(self, value):
+        if value in range(256) and value != self.newId:
+            self._preferred_id = value
+            self.changed.emit()
+
     @Property(bool, notify=changed)
     def canAdd(self):
         return (self.layerExists and not self.readIssue and not self.draftDirty
@@ -248,7 +273,7 @@ class Apex6MacrosModel(QObject):
             config = self._config().copy()
             if config.macro(macro_id, layer=layer) is not None:
                 raise ValueError("The recorded macro ID is already in use.")
-            config.set_macro(macro_id, steps=steps, layer=layer)
+            config.set_macro(macro_id, steps=steps, layer=layer, press_limits=self._targets.playbackLimits)
             draft = config.macro(macro_id, layer=layer)
         except (ValueError, KeyError, gpa6.ProtocolError) as exc:
             self._error = str(exc)
@@ -280,7 +305,7 @@ class Apex6MacrosModel(QObject):
             if config.macro(macro_id, layer=self._layer) is not None:
                 raise ValueError("That macro ID is already used in this layer.")
             config.set_macro(macro_id, source["steps"], source["type"], source["interval"],
-                             source["name"], layer=self._layer)
+                             source["name"], layer=self._layer, press_limits=self._targets.playbackLimits)
             self._id, self._step = macro_id, 0
         self._edit(update)
 
@@ -356,13 +381,13 @@ class Apex6MacrosModel(QObject):
         for i, step in enumerate(self._draft["steps"] if self._draft else []):
             event = {1: "Press", 0: "Release"}.get(step["event"], str(step["event"]))
             if "key" in step:
-                target = BUTTON_LABELS.get(macros.KEY_ALIASES.get(step["key"], step["key"]), step["key"])
+                target = self._targets.buttonLabel(macros.KEY_ALIASES.get(step["key"], step["key"]))
             else:
                 value = step["target"]
                 kind = value["type"]
                 label = (TARGET_LABELS[list(actions.TARGETS).index(kind)]
                          if kind in actions.TARGETS else "Unknown output")
-                fields = ", ".join(f"{FIELD_LABELS.get(k, k)}: {BUTTON_LABELS.get(v, v)}"
+                fields = ", ".join(f"{FIELD_LABELS.get(k, k)}: {self._targets.buttonLabel(v)}"
                                    for k, v in value.items() if k != "type")
                 target = f"{label} ({fields})"
             result.append(f"{i + 1}. +{step['delay']} ms · {event} · {target}")

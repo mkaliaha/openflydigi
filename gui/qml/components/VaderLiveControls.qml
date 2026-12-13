@@ -12,12 +12,15 @@ FormCard.FormCard {
     required property string action
     readonly property bool recorder: action === "record"
     readonly property bool running: App.vader5.liveAction === action
+    readonly property bool preparing: recorder && running && !App.vader5.recording
     FormCard.FormButtonDelegate {
         objectName: root.recorder ? "vaderRecordMacro" : "vaderVibrationTest"
-        text: root.recorder ? (root.running ? "Stop recording" : "Record a macro")
+        text: root.preparing ? "Cancel recording setup"
+            : root.recorder ? (root.running ? "Stop recording" : "Record a macro")
                             : (root.running ? "Stop vibration test" : "Test vibration for 10 seconds")
-        description: root.recorder
-            ? "Record gamepad buttons, D-pad and trigger presses for up to 30 seconds. "
+        description: root.preparing ? "Preparing the selected gamepad. Wait for Stop recording before pressing buttons."
+            : root.recorder
+            ? "Record gamepad buttons, D-pad and trigger presses for up to 30 seconds using the new macro ID. "
               + "Review the draft, choose Update macro, then bind it in this layer."
             : "Uses the settings on the pad. Hold either trigger past 20% to feel rumble. Release both to stop."
         icon.name: root.running ? "media-playback-stop" : root.recorder ? "media-record" : "media-playback-start"

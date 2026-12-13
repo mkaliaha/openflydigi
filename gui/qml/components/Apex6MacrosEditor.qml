@@ -13,7 +13,6 @@ import Apex5
 ColumnLayout {
     id: root
     property Apex6MacrosModel editor: App.profile.nativeMacros
-    property int newId: editor.nextId
     spacing: Kirigami.Units.largeSpacing
 
     Kirigami.InlineMessage {
@@ -29,12 +28,12 @@ ColumnLayout {
             text: "Macros · played by the controller"
             description: "Create a definition here, then choose it as an output on the Buttons, Sticks or Triggers page in the same layer. Each layer holds up to 10 macros, with up to 32 steps each."
         }
-        FormComboBox {
+        EditorComboBox {
             objectName: "nativeMacroLayer"
             text: "Layer"
-            model: root.editor.layerNames
+            labels: root.editor.layerNames
             enabled: !root.editor.draftDirty
-            Binding on currentIndex { value: root.editor.layer; restoreMode: Binding.RestoreNone }
+            editorIndex: root.editor.layer
             onActivated: (index) => root.editor.layer = index
         }
         FormCard.FormButtonDelegate {
@@ -44,12 +43,12 @@ ColumnLayout {
             icon.name: "list-add"
             onClicked: root.editor.createLayer()
         }
-        FormComboBox {
+        EditorComboBox {
             objectName: "nativeMacroPicker"
             text: "Macro"
-            model: root.editor.macroNames
+            labels: root.editor.macroNames
             enabled: !root.editor.draftDirty && root.editor.macroNames.length > 0
-            Binding on currentIndex { value: root.editor.current; restoreMode: Binding.RestoreNone }
+            editorIndex: root.editor.current
             onActivated: (index) => root.editor.current = index
         }
         FormCard.FormTextDelegate {
@@ -61,15 +60,13 @@ ColumnLayout {
             contentItem: ColumnLayout {
                 RowLayout {
                     Controls.Label { text: "New macro ID"; Layout.fillWidth: true; wrapMode: Text.WordWrap }
-                    Controls.SpinBox {
+                    EditorSpinBox {
                         objectName: "nativeMacroNewId"
                         from: 0
                         to: 255
-                        value: root.newId
-                        editable: true
-                        wheelEnabled: false
+                        Binding on value { value: root.editor.newId; restoreMode: Binding.RestoreNone }
                         enabled: root.editor.canAdd
-                        onValueModified: root.newId = value
+                        onValueModified: root.editor.newId = value
                     }
                 }
                 RowLayout {
@@ -78,20 +75,14 @@ ColumnLayout {
                         text: "Create macro"
                         icon.name: "list-add"
                         enabled: root.editor.canAdd
-                        onClicked: {
-                            root.editor.create(root.newId);
-                            root.newId = root.editor.nextId;
-                        }
+                        onClicked: root.editor.create(root.editor.newId)
                     }
                     Controls.Button {
                         objectName: "nativeMacroCopy"
                         text: "Copy selected"
                         icon.name: "edit-copy"
                         enabled: root.editor.canAdd && root.editor.editable
-                        onClicked: {
-                            root.editor.duplicate(root.newId);
-                            root.newId = root.editor.nextId;
-                        }
+                        onClicked: root.editor.duplicate(root.editor.newId)
                     }
                 }
             }
@@ -127,14 +118,12 @@ ColumnLayout {
             background: null
             contentItem: RowLayout {
                 Controls.Label { text: "Repeat gap (ms)"; Layout.fillWidth: true; wrapMode: Text.WordWrap }
-                Controls.SpinBox {
+                EditorSpinBox {
                     objectName: "nativeMacroInterval"
                     from: 0
                     // Keep an out-of-range stored gap readable without
                     // silently clamping it. The model validates edited gaps.
                     to: Math.max(10000, root.editor.interval)
-                    editable: true
-                    wheelEnabled: false
                     Binding on value { value: root.editor.interval; restoreMode: Binding.RestoreNone }
                     onValueModified: root.editor.interval = value
                 }
@@ -158,15 +147,12 @@ ColumnLayout {
             text: root.editor.stepCount + " of 32 steps · " + root.editor.duration + " ms"
             description: "Delay is the wait before each step, in 1 ms units. A sequence can last up to 65535 ms. Edit all matching presses and releases, then Update macro. An empty sequence does nothing."
         }
-        FormComboBox {
+        EditorComboBox {
             objectName: "nativeMacroStep"
             text: "Step"
-            model: root.editor.stepNames
+            labels: root.editor.stepNames
             enabled: root.editor.stepCount > 0
-            Binding on currentIndex {
-                value: root.editor.stepCount > 0 ? root.editor.step : -1
-                restoreMode: Binding.RestoreNone
-            }
+            editorIndex: root.editor.stepCount > 0 ? root.editor.step : -1
             onActivated: (index) => root.editor.step = index
         }
         FormCard.AbstractFormDelegate {
@@ -215,12 +201,10 @@ ColumnLayout {
             background: null
             contentItem: RowLayout {
                 Controls.Label { text: "Delay before step (ms)"; Layout.fillWidth: true; wrapMode: Text.WordWrap }
-                Controls.SpinBox {
+                EditorSpinBox {
                     objectName: "nativeMacroDelay"
                     from: 0
                     to: 65535
-                    editable: true
-                    wheelEnabled: false
                     Binding on value { value: root.editor.delay; restoreMode: Binding.RestoreNone }
                     onValueModified: root.editor.delay = value
                 }
@@ -244,6 +228,13 @@ ColumnLayout {
         }
     }
 
+    Kirigami.InlineMessage {
+        objectName: "nativeMacroPlaybackWarning"
+        Layout.fillWidth: true
+        visible: root.editor.playbackWarning !== ""
+        text: root.editor.playbackWarning
+        type: Kirigami.MessageType.Warning
+    }
     Kirigami.InlineMessage {
         objectName: "nativeMacroValidation"
         Layout.fillWidth: true
