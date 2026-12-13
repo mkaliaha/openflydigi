@@ -181,8 +181,8 @@ class LightingModel(QObject):
     infoChanged = Signal()
     backendChanged = Signal()
 
-    # (blob, previous, save) -- what the worker's write_lighting slot takes.
-    writeRequested = Signal(bytes, bytes, bool)
+    # Legacy lighting is global on Apex 5 and per profile on Vader 5 Pro.
+    writeRequested = Signal(bytes, bytes, bool, str, int)
     apex6WriteRequested = Signal(bytes, bytes, bool, str, int)
 
     def __init__(self, parent=None):
@@ -206,7 +206,7 @@ class LightingModel(QObject):
 
     @Property(bool, notify=backendChanged)
     def canWrite(self):
-        return self.loaded and (not self._apex6 or self._slot == self._active)
+        return self.loaded and (self._slot < 0 or self._slot == self._active)
 
     @Property(bool, notify=effectChanged)
     def hasBrightness(self):
@@ -382,11 +382,12 @@ class LightingModel(QObject):
 
     # -- loading and writing -----------------------------------------------
 
-    @Slot(bytes)
-    def configLoaded(self, blob):
+    @Slot(bytes, str, int)
+    def configLoaded(self, blob, uid="", slot=-1):
         self._apex6 = False
+        self._uid, self._slot = uid, slot
         self._stored = bytes(blob)
-        self._edited = lighting.LedConfig(bytearray(blob))
+        self._edited = lighting.LedConfig(bytearray(blob), max(slot, 0))
         # Freshly read, so nothing is waiting to reach flash.
         self._saved = True
         self._effect_index = 0
@@ -492,15 +493,16 @@ class LightingModel(QObject):
                                          bool(save), self._uid, self._slot)
             return
         self.writeRequested.emit(
-            bytes(self._edited.blob), self._stored or b"", bool(save))
+            bytes(self._edited.blob), self._stored or b"", bool(save), self._uid, self._slot)
 
-    @Slot(bool)
-    def confirmWritten(self, saved=False):
+    def confirmWritten(self, saved=False, blob=None, uid="", slot=-1):
         """The pad accepted it, so it is now the reference copy.
 
         `saved` says whether it also reached flash.
         """
-        if self._edited is not None:
-            self._stored = bytes(self._edited.blob)
-            self._saved = bool(saved)
-            self._mark()
+        if self._apex6 or self._edited is None or (uid, slot) != (self._uid, self._slot):
+            return False
+        self._stored = bytes(self._edited.blob) if blob is None else bytes(blob)
+        self._saved = bool(saved)
+        self._mark()
+        return True

@@ -766,11 +766,13 @@ image for `device_code=f5`, `device_id=130`, `main_chip=7.1.4.1`.
 
 These are **offline results**. The Thumb image ran in Unicorn at
 `0x08005000` with synthetic button samples and profile data. The harness
-called the recorder, command handlers and playback routines directly,
-substituted an in-memory store for flash and stubbed transport scheduling
-and notifications. Addresses below are relative to `0x08000000`. The
-binary is excluded from Git. Receiver delivery, physical playback and flash
-retention on hardware remain unverified.
+called the recorder and playback routines directly. The first run called
+the command handlers directly. The follow-up ran the firmware packet
+queue and dispatcher up to the radio transmit routine, with an in-memory
+store for flash and stubs for radio delivery and notifications. Addresses
+below are relative to `0x08000000`. The binary is excluded from Git.
+Receiver delivery, physical playback and flash retention on hardware
+remain unverified.
 
 #### Why the two pages disagreed
 
@@ -787,9 +789,93 @@ An 81-packet backup also splits at 840.
 | Path | Observed behavior in 7.1.5.4 |
 |---|---|
 | 163 (`0xbe38`), 172 (`0xc164`) | The slot selector at `0xa004` maps logical slots 0–3 to the current bank, including Switch 4–7. A different slot is loaded before transfer. The streamer at `0xa7c4` sends the 1,656 bytes at `0x20007d28` as indices 0–82 with 16 useful bytes in the last packet. |
+| 167 (`0xbf9c`), 168 (`0xc002`) | Both the lighting read and the lighting write header load the addressed profile through `0xa004` if it differs from the active one. This replaces the working macro store as well as the lighting. |
 | 173 (`0xc1c8`), 174 (`0xc212`) | The header can also select a different profile. Send the mapping first, then each changed macro run. The data destination is `(startIdx + pktNum) × 20`, clipped at the store boundary by `0xa8d2`. Each 174 acknowledgement echoes the zero-based index within that run. |
 | 162 (`0xbe06`) | Selecting the active slot acknowledges the command and skips loading. Readback can show new bytes while the playback table still points to the old bodies. |
 | 166 (`0xbf58`) | `0x5d44` saves the active configuration including the store. `0x1141c` calls `0x10a00` to rebuild playback pointers. The parser sets version `0x0100`, accepts at most ten entries and checks that a 288-byte record fits at each word offset. |
+
+#### Reloading a profile
+
+Space Station 4.2.3.1 reads mapping, lighting and macros for the same
+profile (`ControllerRepository.ReadNextConfig`). Its command 172 reader
+uses the packet count from the reply. The desktop previously read lighting
+from slot 0 before reading the open profile. With Z saved and C applied in
+memory, that detour discarded C in slots 1–3. Z survived in all four slots.
+The desktop now reads lighting for the open profile after its mapping and
+macros, checking the active slot before the lighting read and write.
+
+With four v3.2 profiles, the Qt replay kept a saved Z macro, a desktop
+recording and an onboard recording visible after reload in all four slots.
+
+#### Which store does the onboard recorder use?
+
+On 7.1.5.4, the Turbo shortcut handler (`0xc8da`) uses the recorder
+callbacks at `0x10796` and `0x107a2`. Feeding it synthetic Turbo + Z
+and Turbo + M1 presses, followed by A then B, produced a recording in
+`fdg_macro_ex_config_N` (command 172) in each of the four v3.2 slots.
+All 840 bytes of `fdg_buttons_config_N` (command 163) stayed identical,
+including the Apex 5 macro area at offset 230 and intervals at 820.
+
+Playback has two paths. The selector at `0x20000398` starts at zero.
+Loading v3.2 sets it to one (`0x113e2`), and loading v3.1 through
+`0xa004` did not clear it. The button handler (`0x925a`) and playback
+dispatcher (`0x113fc`) use this selector. With an inline M1 → X tap
+and an onboard M1 → A then B sequence in separate storage, the following outputs were observed.
+
+| Profile history in the emulator | M1 output |
+|---|---|
+| v3.2 | A then B |
+| v3.2 with an empty separate store | No macro |
+| v3.1 loaded first | X |
+| v3.2 followed by v3.1 | A then B |
+
+The last case reproduced [the empty page with working playback](https://github.com/mkaliaha/openflydigi/issues/12#issuecomment-7662875538)
+for an **onboard** Z recording on a synthetic v3.1 slot. The desktop read
+only 163, showed no macros and produced an 840-byte backup. A separate
+172 read returned Z and the button handler still output A then B. An
+editor macro written to the inline page in that state stayed visible but
+did not play. Mixed slots on the reporter's controller are unconfirmed,
+and this test does not explain the complete editor report.
+
+#### Checking an empty Macros page
+
+On 7.1.5.4, dropping one packet from every command 172 reply in the replay
+produced **No profile open** and a missing-packet error. Changing the count
+to zero or the only offset to `0xffff` in a complete transfer produced
+**No macros in this profile** while the saved macro still played. These
+were injected faults. The cause on the reported controller is unknown.
+
+If a macro still plays but the profile shows no macros, avoid editing the
+slot. Back it up in the desktop app immediately after reload. In the checkout
+root, replace `profile.bin` with that file's path and run this offline check.
+It prints the profile version, store layout and decoded count without names
+or inputs. An 840-byte desktop backup omits the separate store and cannot
+rule out recordings there.
+Share only the output, the message on the page, the profile number and the
+controller and receiver firmware versions. Keep the backup private.
+
+~~~bash
+python3 - profile.bin <<'PY'
+from pathlib import Path
+import struct
+import sys
+from flydigi import mapping
+
+data = Path(sys.argv[1]).read_bytes()
+print("Backup bytes", len(data))
+if len(data) not in (840, 2460, 2500):
+    sys.exit("Unexpected backup size.")
+profile = mapping.unpack_config(data)
+print("Profile version", hex(profile.proto_version))
+if profile.macro_store is None:
+    print("Separate store absent from backup")
+else:
+    version, count, *offsets = struct.unpack_from("<12H", profile.macro_store.blob)
+    print("Store version", hex(version), "count", count, "offsets", offsets[:count])
+if profile.proto_version in (0x0301, 0x0302):
+    print("Decoded macros", len(profile.macros()))
+PY
+~~~
 
 #### Onboard recording and playback
 

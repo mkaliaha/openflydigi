@@ -536,6 +536,55 @@ def test_a_changed_macro_is_applied_and_a_remap_is_not(qt_app):
     app_object.shutdown()
 
 
+def test_vader_reload_keeps_lighting_on_the_macro_slot(qt_app):
+    from flydigi import lighting
+
+    with isolated_pad_bus("f5"):
+        pad = mock.instance("mock:pad0")
+        pad.active = 2
+        pad.led_slots[2][lighting.OFF_BRIGHTNESS] = 9
+        original = bytes(pad.led_blob)
+        with patch.object(pad, "_read_led", wraps=pad._read_led) as reads:
+            app, engine, window = load_shell(qt_app)
+            try:
+                pump(qt_app)
+                profile = app.profile
+                check("Vader opens the running profile and its lighting",
+                      profile.cfgId == 2 and app.lighting.brightness == 9)
+                profile.macros.build(profile.padKeys.index("z"))
+                profile.macros.endEdit()
+                profile.write(False)
+                pump(qt_app)
+                app.reload()
+                pump(qt_app)
+                check("Vader reload never pages in slot zero",
+                      [call.args[0][0] for call in reads.call_args_list] == [2, 2])
+                check("the staged Z macro is still visible after reload",
+                      pad.active == 2 and profile.config.macro("z") is not None
+                      and profile.macros.count == 1)
+                app.lighting.brightness = 11
+                app.lighting.write(True)
+                pump(qt_app)
+                check("lighting saves to the profile with the macro",
+                      pad.active == 2 and pad.led_slots[2][lighting.OFF_BRIGHTNESS] == 11
+                      and bytes(pad.led_blob) == original and not app.lighting.dirty)
+                profile.select(1)
+                pump(qt_app)
+                check("lighting follows the next Vader profile",
+                      pad.active == 1 and app.lighting.brightness == 20)
+                pad.active = 3  # hardware selection changed after the last read
+                app.lighting.brightness = 8
+                app.lighting.write(True)
+                pump(qt_app)
+                check("a stale lighting edit cannot switch or save the wrong profile",
+                      pad.active == 3 and app.lighting.dirty and app.device.connected
+                      and "profile" in app.device.error.lower()
+                      and pad.led_slots[1][lighting.OFF_BRIGHTNESS] == 20
+                      and pad.led_slots[3][lighting.OFF_BRIGHTNESS] == 20)
+            finally:
+                app.shutdown()
+
+
 def test_a_vader_is_refused_before_anything_is_written(qt_app):
     """An explicitly selected Vader 4 is identified before any writer runs."""
     from flydigi import registry
@@ -959,6 +1008,7 @@ def main():
                      test_a_changed_macro_is_applied_and_a_remap_is_not,
                      test_an_unexpected_worker_error_is_reported,
                      test_shutdown_stops_the_thread_before_closing_the_device,
+                     test_vader_reload_keeps_lighting_on_the_macro_slot,
                      test_a_vader_is_refused_before_anything_is_written,
                      test_a_pad_that_arrives_late_is_found_and_read,
                      test_a_pad_that_was_there_all_along_is_read_once,

@@ -31,7 +31,8 @@ Follow [issue #13](https://github.com/mkaliaha/openflydigi/issues/13) for
 configuration support on that firmware.
 
 **On 7.1.x.x**, select the receiver in **Devices**. A profile read can
-change the active slot.
+change the active slot. Lighting follows the open profile in the desktop
+app. Save any changes you want to keep before switching profiles.
 Use the desktop app for both backup and restore to include the v3.2 macro
 store. Its [packed backup](../protocol/profiles.md#reading-editing-and-backups)
 contains the 840-byte profile and, on firmware 7.1.5.4, a 1,660-byte

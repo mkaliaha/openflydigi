@@ -634,10 +634,14 @@ class FakePad:
         return replies
 
     def _read_led(self, payload):
+        if self.led_slots:  # Vader 5 Pro 7.1.5.4 pages in the entire profile.
+            self.active = payload[0]
         blob = self.led_slots.get(payload[0], self.led_blob)
         return self._stream(lighting.CMD_READ, blob, payload[0], payload[1])
 
     def _write_start_led(self, payload):
+        if self.led_slots:
+            self.active = payload[0]
         self._pending_led = (payload[0], payload[1])
         return [self._ack(lighting.CMD_WRITE_START)]
 

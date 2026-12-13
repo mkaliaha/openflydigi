@@ -244,7 +244,7 @@ class App(QObject):
         worker.transport_changed.connect(self._device.transportReceived)
         worker.third_party_written.connect(self._device.thirdPartyFinished)
         worker.versions_changed.connect(self._device.versionsReceived)
-        worker.lighting_loaded.connect(self._lighting.configLoaded)
+        worker.lighting_loaded.connect(self._legacy_lighting_loaded)
         worker.lighting_written.connect(self._lighting_written)
         worker.apex6_lighting_loaded.connect(self._apex6_lighting_loaded)
         worker.apex6_lighting_written.connect(self._lighting.apex6Written)
@@ -521,8 +521,8 @@ class App(QObject):
         if self._polling and not self.padReady:
             self._poll_pad()
             return
-        if self._profile.apex6:
-            self._lighting.clear(apex6=True)
+        if self._profile.apex6 or self._profile.modelCode == "f5":
+            self._lighting.clear(apex6=self._profile.apex6)
         self.requestInfo.emit()
         self._read_the_rest(keep_edits=False)
 
@@ -556,7 +556,9 @@ class App(QObject):
         # back for edits: every device setting is written the moment it is
         # toggled, so there is no unsaved version of it to lose.
         self.requestSettings.emit()
-        if not (keep_edits and self._lighting.dirty):
+        # Vader 5 Pro reads lighting with the profile. A separate slot-zero
+        # read would discard staged macros on every other slot.
+        if self._profile.modelCode != "f5" and not (keep_edits and self._lighting.dirty):
             self.requestLighting.emit()
         if not (keep_edits and (self._profile.dirty or self._profile.writing)):
             self._profile.forget()
@@ -722,8 +724,8 @@ class App(QObject):
 
     def _profile_loading(self):
         slot = self._profile.cfgId
-        if self._profile.apex6 and slot != self._lighting_profile:
-            self._lighting.clear(apex6=True)
+        if slot != self._lighting_profile and (self._profile.apex6 or self._profile.modelCode == "f5"):
+            self._lighting.clear(apex6=self._profile.apex6)
         self._lighting_profile = slot
 
     def _active_changed(self, slot):
@@ -735,6 +737,12 @@ class App(QObject):
             self._profile.reloadActive(slot)
         else:
             self._profile.setActive(slot)
+
+    def _legacy_lighting_loaded(self, blob, uid, slot):
+        if slot >= 0 and (self._backend_key != ("f5", uid) or slot != self._profile.cfgId
+                          or self._lighting.dirty):
+            return  # a newer selection or an edit preserved across reconnect
+        self._lighting.configLoaded(blob, uid, slot)
 
     def _apex6_lighting_loaded(self, blob, uid, slot):
         if self._profile.cfgId >= 0 and slot != self._profile.cfgId:
@@ -772,8 +780,9 @@ class App(QObject):
             self._device.status = (f"Profile {cfg_id + 1} save acknowledged" if saved else
                                    f"Profile {cfg_id + 1} applied and verified")
 
-    def _lighting_written(self, packets, saved):
-        self._lighting.confirmWritten(saved)
+    def _lighting_written(self, packets, saved, blob, uid, slot):
+        if not self._lighting.confirmWritten(saved, blob, uid, slot):
+            return
         where = "saved to flash" if saved else "in memory only"
         self._device.status = f"Lighting: wrote {packets} packet(s), {where}"
 
