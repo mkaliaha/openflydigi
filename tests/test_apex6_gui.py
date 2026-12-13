@@ -22,7 +22,7 @@ _BUS = Path(os.environ["XDG_CONFIG_HOME"]) / "bus.json"
 _BUS.write_text(json.dumps({"hide_real": True, "devices": [{"kind": "pad", "code": "k6"}]}))
 os.environ["FLYDIGI_MOCK_BUS"] = str(_BUS)
 try:
-    from PySide6.QtCore import QCoreApplication, QUrl
+    from PySide6.QtCore import QCoreApplication, QSettings, QUrl
 except ImportError:
     print("PySide6 not installed -- skipping Apex 6 GUI tests")
     sys.exit(0)
@@ -63,6 +63,8 @@ class MockBusTests(unittest.TestCase):
         # of launches shares a real file, independent of the other cases.
         local_prefs = partial(prefs.Prefs, str(directory / "games.json"))
         contexts.enter_context(patch.object(prefs, "Prefs", local_prefs))
+        self.desktop = QSettings(str(directory / "desktop.ini"), QSettings.IniFormat)
+        contexts.enter_context(patch("gui.models.devices.QSettings", return_value=self.desktop))
         mock.reset()
         self.addCleanup(mock.reset)
 
@@ -117,7 +119,6 @@ class VaderGpa6Tests(MockBusTests):
         editor.chooseFile(editor.revision, self.url, False)
         until(lambda: not editor.busy)
         self.assertEqual(vader5_backup.load_config(self.output).blocks(), original)
-        editor.setSetting("sleep_time", 23)
         editor.setLight("mode", 1)
         editor.setColour(editor.revision, 0, "#445566")
         self.assertEqual(editor.light["colours"], ["#445566"])
@@ -130,7 +131,7 @@ class VaderGpa6Tests(MockBusTests):
         self.assertEqual(buttons.sourceNames[14:], ["C", "Z", "M1", "M2", "M3", "M4", "M5", "M6"])
         macros.create(7)
         macros.name = "Dash"
-        editor.write(editor.revision, False)
+        editor.writeProfile(editor.revision, False)
         self.assertFalse(editor.busy)  # macro draft
         self.assertEqual(len(macros.fields[0]["choices"]), 14)
         macros.commit()
@@ -147,16 +148,28 @@ class VaderGpa6Tests(MockBusTests):
         self.assertNotIn("Hold Shift layer", editor.triggers.targetNames)
         self.assertTrue(editor.dirty)
         self.assertFalse({0xa4, 0xa0, 0x53, 0xa7}.intersection(cmd for cmd, _ in self.vader.history))
+        staged = editor.nativeConfig.blocks()
+        editor.writeSetting("sleep_time", 23)
+        until(lambda: not editor.busy)
+        recovery, = (self.bus.parent / "openflydigi/vader5/recovery").glob("*.json")
+        self.assertEqual(vader5_backup.load_config(recovery).blocks(), original)
+        self.assertEqual(editor.settings["sleep_time"], 23)
+        for ram in (4, 5, 6):
+            self.assertEqual(editor.nativeConfig.blocks()[ram], staged[ram])
+            self.assertEqual(self.vader.ram(ram), original[ram])
         wanted = editor.nativeConfig.blocks()
         self.assertTrue(all(original[ram] != wanted[ram] for ram in original))
-        editor.write(editor.revision, False)
+        editor.writeProfile(editor.revision, False)
+        until(lambda: not editor.busy)
+        self.assertFalse(editor.profileDirty, editor.message)
+        self.assertTrue(editor.lightingDirty)
+        self.assertEqual(self.vader.ram(4), original[4])
+        editor.writeLighting(editor.revision, False)
         until(lambda: not editor.busy)
         self.assertFalse(editor.dirty, editor.message)
         self.assertEqual({ram: self.vader.ram(ram) for ram in original}, wanted)
         self.assertNotIn(0xa7, [cmd for cmd, _ in self.vader.history])
-        recovery, = (self.bus.parent / "openflydigi/vader5/recovery").glob("*.json")
-        self.assertEqual(vader5_backup.load_config(recovery).blocks(), original)
-        editor.write(editor.revision, True)
+        editor.writeProfile(editor.revision, True)
         until(lambda: not editor.busy)
         self.assertIn("Save queued", editor.message)
         editor.chooseFile(editor.revision, self.url, True)
@@ -175,7 +188,7 @@ class VaderGpa6Tests(MockBusTests):
     def test_late_replies_and_file_dialogs_cannot_retarget_edits(self):
         self.open_editor()
         editor = self.editor
-        editor.setSetting("sleep_time", 18)
+        editor.setLight("mode", 1)
         revision = editor.revision
         pending = []
         editor.requested.connect(pending.append)
@@ -212,14 +225,100 @@ class VaderGpa6Tests(MockBusTests):
 
     def test_slot_change_blocks_an_apply_without_losing_edits(self):
         self.open_editor()
-        self.editor.setSetting("sleep_time", 27)
+        self.editor.buttons.addAction()
         self.vader.change_profile(1)
-        self.editor.write(self.editor.revision, False)
+        self.editor.writeProfile(self.editor.revision, False)
         until(lambda: not self.editor.busy)
         self.assertIn("slot", self.editor.message)
         self.assertTrue(self.editor.dirty)
-        self.assertEqual(self.editor.settings["sleep_time"], 27)
+        self.assertTrue(self.editor.buttons.actionNames)
         self.assertFalse({0xa4, 0xa0, 0x53, 0xa7}.intersection(cmd for cmd, _ in self.vader.history))
+
+    def test_lighting_and_setting_writes_preserve_an_unfinished_macro(self):
+        self.open_editor()
+        editor = self.editor
+        old = self.vader.ram(5)
+        editor.macros.create(7)
+        editor.macros.name = "Draft"
+        editor.setLight("mode", 1)
+        editor.writeLighting(editor.revision, True)
+        until(lambda: not editor.busy)
+        self.assertFalse(editor.lightingDirty, editor.message)
+        self.assertTrue(editor.profileDirty)
+        self.assertEqual(self.vader.stored_configs[2][5], old)
+        editor.writeSetting("sleep_time", 54)
+        until(lambda: not editor.busy)
+        self.assertEqual(self.vader.ram(1)[5], 54)
+        self.assertEqual(editor.macros.name, "Draft")
+        self.assertTrue(editor.macros.draftDirty)
+        self.assertEqual(self.vader.ram(5), old)
+
+    def test_switch_uses_one_verified_command_and_discards_drafts_only_on_success(self):
+        self.open_editor()
+        editor = self.editor
+        self.vader.history = deque()
+        editor.macros.create(1)
+        editor.macros.name = "Draft"
+        revision = editor.revision
+        editor.switchSlot(revision, 3)
+        editor.switchSlot(revision, 5)
+        editor.switchSlot(revision - 1, 1)
+        self.assertFalse(editor.busy)
+        self.vader.faults[0xa2] = deque(["packet_error"])
+        editor.switchSlot(revision, 1)
+        until(lambda: not editor.busy)
+        self.assertIn("switch", editor.message)
+        self.assertTrue(editor.macros.draftDirty)
+        self.assertEqual(editor.slot, 3)
+        editor.switchSlot(editor.revision, 2)
+        until(lambda: not editor.busy)
+        self.assertEqual(editor.slot, 2, editor.message)
+        self.assertEqual(self.vader.slot, 1)
+        self.assertFalse(editor.dirty)
+        self.assertFalse(editor.macros.draftDirty)
+        self.assertEqual([cmd for cmd, _ in self.vader.history if cmd in (0xa2, 0xa4, 0xa7)], [0xa2, 0xa2])
+        self.assertEqual(editor.nativeConfig.blocks()[5], self.vader.ram(5))
+
+    def test_record_stop_produces_an_unbound_draft_and_vibration_stops_when_switching(self):
+        self.open_editor()
+        editor = self.editor
+        self.vader.history = deque()
+        steps = [dict(key="x", delay=0, event=1), dict(key="x", delay=50, event=0)]
+        started = threading.Event()
+        stopped = threading.Event()
+
+        def run(ctrl, *, expected_uid, expected_slot, stop):
+            self.assertIs(ctrl, self.vader)
+            self.assertEqual((expected_uid, expected_slot), (self.vader.uid, 2))
+            started.set()
+            self.assertTrue(stop.wait(4))
+            stopped.set()
+            return steps
+
+        with patch("gui.worker.vader5_live.record", side_effect=run):
+            editor.startLive(editor.revision, "record")
+            until(started.is_set)
+            self.assertEqual(editor.liveAction, "record")
+            editor.switchSlot(editor.revision, 4)
+            self.assertEqual(editor.slot, 3)
+            editor.stopLive()
+            until(lambda: not editor.busy)
+            self.assertTrue(stopped.is_set())
+            self.assertTrue(editor.macros.draftDirty, editor.message)
+            self.assertEqual(editor.macros.stepCount, 2)
+            self.assertFalse(editor.nativeConfig.mapping.macros())
+            editor.macros.commit()
+            self.assertEqual(editor.nativeConfig.mapping.macros()[0]["steps"], steps)
+        started.clear()
+        stopped.clear()
+        with patch("gui.worker.vader5_live.test_vibration", side_effect=run):
+            editor.startLive(editor.revision, "vibration")
+            until(started.is_set)
+            self.picker.select(0)
+            until(stopped.is_set)
+            self.assertFalse(editor.loaded)
+            self.assertFalse(editor.liveAction)
+        self.assertFalse(any(cmd in (0xa2, 0xa4, 0xa7, 0x53) for cmd, _ in self.vader.history))
 
     def test_diagnostics_leave_open_apex_editor_and_selection_alone(self):
         until(lambda: self.app.lighting.loaded)
@@ -257,7 +356,7 @@ class VaderGpa6Tests(MockBusTests):
         self.assertTrue(self.picker.currentVader5Gpa6)
         self.assertEqual(self.picker.capabilities, {})
         self.assertEqual(self.picker.relay_target(), ("", "", False))
-        self.assertEqual(prefs.Prefs().primary_pad(), "uid:" + legacy.uid)
+        self.assertIsNone(prefs.Prefs().primary_pad())
         self.assertFalse(self.app.padReady)
         devices = [self.picker.entry(i) for i in range(3)]
         self.picker.devicesReceived([devices[0], devices[2]])
@@ -297,7 +396,7 @@ class PickerStartupTests(MockBusTests):
         self.select(legacy_row, legacy)
         self.select(native_row, native)
         self.select(legacy_row, legacy)
-        self.assertEqual(prefs.Prefs().primary_pad(), "uid:" + legacy.uid)
+        self.assertIsNone(prefs.Prefs().primary_pad())
         self.app.shutdown()
 
         before = bytes(native.global_data)
@@ -326,6 +425,65 @@ class PickerStartupTests(MockBusTests):
 
     def test_relaunch_with_legacy_first(self):
         self.check_relaunch(("k5", "k6"))
+
+    def test_desktop_reopens_native_pad_while_daemon_retains_legacy_pad(self):
+        self.configure(("k5", "k6"), (True, True))
+        legacy, native = mock.instance("mock:pad0"), mock.instance("mock:pad1")
+        self.launch()
+        self.app.devices.setDaemonPad("uid:" + legacy.uid)
+        self.select(1, native)
+        self.app.shutdown()
+        self.launch()
+        self.assertIs(self.app.thread.worker._ctrl, native)
+        self.assertTrue(self.app.settings.apex6)
+        self.assertEqual(self.app.devices.currentIndex, 1)
+        self.assertEqual(prefs.Prefs().primary_pad(), "uid:" + legacy.uid)
+        self.assertEqual(self.app.devices.daemonPadIndex, 1)
+
+    def test_daemon_choice_and_game_rules_survive_each_others_saves(self):
+        self.configure(("k5", "k6"), (True, True))
+        self.launch()
+        game = {"id": 123, "enGameName": "Test", "isVibration": True}
+        self.app._games.setGames([game])
+        legacy = self.app.devices.pad
+        self.app.devices.setDaemonPad(legacy)
+        self.app._games.setAuto(0, False)
+        self.assertEqual(prefs.Prefs().primary_pad(), legacy)
+        self.app.devices.setDaemonPad("")
+        self.assertFalse(prefs.Prefs().auto(game))
+        self.assertIsNone(prefs.Prefs().primary_pad())
+        self.assertEqual(self.app.devices.pad, legacy)
+
+    def test_daemon_only_preference_never_chooses_the_desktop_controller(self):
+        self.configure(("k6", "k5"), (True, True))
+        native, legacy = mock.instance("mock:pad0"), mock.instance("mock:pad1")
+        saved = prefs.Prefs()
+        saved.set_primary_pad("uid:" + legacy.uid)
+        saved.save()
+        self.launch()
+        self.assertIs(self.app.thread.worker._ctrl, native)
+        self.assertEqual(self.app.devices.daemonPadIndex, 1)
+        self.assertFalse(self.desktop.contains("desktop/lastPad"))
+        self.assertEqual(prefs.Prefs().primary_pad(), "uid:" + legacy.uid)
+
+    def test_sole_native_pad_opens_even_with_offline_preferences(self):
+        self.configure(("k5", "k6"), (True, True))
+        legacy, native = mock.instance("mock:pad0"), mock.instance("mock:pad1")
+        self.launch()
+        self.select(0, legacy)
+        self.app.devices.setDaemonPad("uid:" + legacy.uid)
+        self.app.shutdown()
+        self.configure(("k5", "k6"), (False, True))
+        self.launch()
+        self.assertIs(self.app.thread.worker._ctrl, native)
+        self.assertEqual(self.desktop.value("desktop/lastPad"), "uid:" + legacy.uid)
+        self.assertEqual(prefs.Prefs().primary_pad(), "uid:" + legacy.uid)
+        self.select(0, native)
+        self.assertEqual(self.desktop.value("desktop/lastPad"), "uid:" + native.uid)
+        self.app.shutdown()
+        self.configure(("k5", "k6"), (True, True))
+        self.launch()
+        self.assertIs(self.app.thread.worker._ctrl, native)
 
     def test_base_apex6_can_start_its_native_relay(self):
         self.configure(("k6",), (True,))
@@ -1523,7 +1681,8 @@ class ValueTests(unittest.TestCase):
         from gui.models.devices import DevicesModel
         saved = prefs.Prefs(Path(tempfile.mkdtemp()) / "prefs.json")
         saved.set_primary_pad("uid:legacy")
-        model = DevicesModel(settings=saved)
+        desktop = QSettings(str(saved.path.with_suffix(".ini")), QSettings.IniFormat)
+        model = DevicesModel(settings=saved, desktop=desktop)
         pad = FakeApex6()
         entry = registry.probe_pad(pad, registry.blank(pad.path, "pad"), deep=True)
         model.devicesReceived([entry])

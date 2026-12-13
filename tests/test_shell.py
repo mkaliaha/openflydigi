@@ -54,7 +54,7 @@ with open(_BUS, "w") as _fh:
 os.environ["FLYDIGI_MOCK_BUS"] = _BUS
 
 try:
-    from PySide6.QtCore import QMetaObject, QObject, QThread, QUrl
+    from PySide6.QtCore import QMetaObject, QObject, QSettings, QThread, QUrl
     from PySide6.QtWidgets import QApplication, QSystemTrayIcon
     from PySide6.QtQuickControls2 import QQuickStyle
 except ImportError:
@@ -81,10 +81,12 @@ STARTED = []
 # and the drawer offers the ones belonging to whichever device is selected.
 ALL_SECTIONS = ["Devices", "Controller", "Device", "Buttons", "Macros",
                 "Sticks", "Gyro", "Vibration", "Triggers", "Lighting",
-                "Screen", "Games", "xHaptics", "DualSense", "Dock", "Vader 5 Pro", "Setup"]
+                "Screen", "Games", "xHaptics", "DualSense", "Dock", "Setup"]
 
 # What the sidebar offers with a pad selected, which is how the window starts.
-SECTIONS = [name for name in ALL_SECTIONS if name not in ("Dock", "xHaptics", "Vader 5 Pro")]
+SECTIONS = [name for name in ALL_SECTIONS if name not in ("Dock", "xHaptics")]
+VADER_SECTIONS = ["Devices", "Controller", "Device", "Buttons", "Macros",
+                  "Sticks", "Gyro", "Vibration", "Triggers", "Lighting", "Setup"]
 
 # And with a dock selected. Three, because a pad's pages have nothing to say
 # about a dock -- offering Buttons and Macros there would be offering to edit
@@ -121,7 +123,10 @@ def isolated_pad_bus(*codes):
             json.dump({"hide_real": True, "devices": devices}, fh)
         # Prefs' default file is captured when the module is imported.
         local_prefs = partial(prefs.Prefs, path=os.path.join(directory, "games.json"))
-        with patch.dict(os.environ, {mock.ENV: bus}), patch.object(prefs, "Prefs", local_prefs):
+        with (patch.dict(os.environ, {mock.ENV: bus, "XDG_DATA_HOME": directory}),
+              patch.object(prefs, "Prefs", local_prefs),
+              patch("gui.models.devices.QSettings", return_value=QSettings(
+                  os.path.join(directory, "desktop.ini"), QSettings.IniFormat))):
             mock.reset()
             try:
                 yield
@@ -940,9 +945,13 @@ def test_apex6_pages_and_switching_back_to_apex5(qt_app):
         window.openSection(ALL_SECTIONS.index("Buttons"))
         app.devices.select(3)
         pump(qt_app)
-        check("GPA6 Vader selection leaves the shared profile pages",
-              window.property("openPageTitle") == "Devices"
-              and window.property("drawerSections").toVariant() == ["Devices", "Vader 5 Pro", "Setup"])
+        check("GPA6 Vader keeps Buttons open with its own model",
+              window.property("openPageTitle") == "Buttons" and window.property("showingVaderPage")
+              and app.vader5.loaded and not app.profile.loaded)
+        check("GPA6 Vader has the native editors, without Apex-only pages",
+              window.property("drawerSections").toVariant() == VADER_SECTIONS)
+        window.pressDrawerAction(VADER_SECTIONS.index("Devices"))
+        pump(qt_app, rounds=10)
         cards = window.findChild(QObject, "deviceCards")
         rows = cards.childItems()
         offers = [card.property("uid") for card in rows
@@ -952,26 +961,131 @@ def test_apex6_pages_and_switching_back_to_apex5(qt_app):
                          if (button := card.findChild(QObject, "configureVader5")) and button.isVisible())
         QMetaObject.invokeMethod(configure, "click")
         pump(qt_app, rounds=10)
-        check("Configure opens a dedicated Vader page", window.property("openPageTitle") == "Vader 5 Pro")
-        QMetaObject.invokeMethod(window.findChild(QObject, "vaderRead"), "click")
-        pump(qt_app, rounds=10)
-        check("the Vader page loads the active slot", app.vader5.slot == 1, app.vader5.message)
-        QMetaObject.invokeMethod(window.findChild(QObject, "vaderLocalMapping"), "click")
-        check("changing a Vader setting stages an edit", app.vader5.dirty and app.vader5.settings["local_mapping"])
-        section = window.findChild(QObject, "vaderSection")
-        for index in range(1, 8):
-            section.setProperty("currentIndex", index)
-            pump(qt_app, rounds=3)
-            if index == 2:
-                QMetaObject.invokeMethod(window.findChild(QObject, "nativeMacroCreate"), "click")
-                check("the Vader macro editor has its own draft", app.vader5.macros.macroId == 0
-                      and not app.profile.loaded)
-        check("opening native editors and staging changes is read-only",
-              all(command in (1, 4, 7, 0xa1, 0xa3) for command, _ in mock.instance("mock:pad3").history))
+        check("Configure opens the Vader Controller page",
+              window.property("openPageTitle") == "Controller" and window.property("showingVaderPage")
+              and window.findChild(QObject, "vaderBackup").isEnabled())
         app.devices.select(1)
         pump(qt_app)
         check("returning to Apex 5 restores the editor",
-              window.property("drawerSections").toVariant() == SECTIONS and app.profile.loaded)
+              window.property("drawerSections").toVariant() == SECTIONS and app.profile.loaded
+              and not window.property("showingVaderPage") and not app.vader5.loaded)
+        app.shutdown()
+
+
+def test_desktop_and_daemon_selections_survive_relaunch(qt_app):
+    with isolated_pad_bus("k5", "k6", "f5", {"kind": "pad", "code": "f5", "dialect": "gpa6"}):
+        legacy = mock.instance("mock:pad0")
+        vader = mock.instance("mock:pad3")
+        app, engine, window = load_shell(qt_app)
+        pump(qt_app, 20)
+        window.openSection(ALL_SECTIONS.index("Devices"))
+        pump(qt_app, 8)
+        combo = window.findChild(QObject, "daemonPad")
+        check("daemon selector offers only Automatic and the Apex 5",
+              combo.property("count") == 2 and combo.property("currentIndex") == 0
+              and not combo.property("wheelEnabled"))
+        app.devices.select(3)
+        pump(qt_app, 12)
+        combo.activated.emit(1)
+        pump(qt_app, 5)
+        check("choosing a daemon controller leaves the GPA6 Vader open",
+              app.vader5.loaded and app.devices.pad == "uid:" + vader.uid
+              and combo.property("currentIndex") == 1
+              and prefs.Prefs().primary_pad() == "uid:" + legacy.uid)
+        app.shutdown()
+        app, engine, window = load_shell(qt_app)
+        pump(qt_app, 22)
+        check("the desktop reopens the Vader through its native editor",
+              app.vader5.loaded and app.devices.pad == "uid:" + vader.uid
+              and window.property("showingVaderPage"))
+        window.openSection(ALL_SECTIONS.index("Devices"))
+        pump(qt_app, 8)
+        combo = window.findChild(QObject, "daemonPad")
+        check("the daemon selection also survived relaunch", combo.property("currentIndex") == 1)
+        combo.activated.emit(0)
+        app.devices.select(0)
+        pump(qt_app, 10)
+        check("opening Apex 5 leaves Automatic in effect",
+              combo.property("currentIndex") == 0 and prefs.Prefs().primary_pad() is None)
+        app.shutdown()
+
+
+def test_vader5_gpa6_pages(qt_app):
+    with isolated_pad_bus({"kind": "pad", "code": "f5", "dialect": "gpa6"}):
+        pad = mock.instance("mock:pad0")
+        pad.change_profile(2)
+        app, engine, window = load_shell(qt_app)
+        pump(qt_app, rounds=20)
+        check("Vader startup reads the current slot and leaves Apex idle",
+              app.vader5.slot == 3 and not app.profile.loaded and not app.dsmode.polling, app.vader5.message)
+        check("Vader Controller offers backup, restore and its profile library",
+              all(window.findChild(QObject, name).isEnabled()
+                  for name in ("vaderRead", "vaderBackup", "vaderRestore", "openVaderLibrary")))
+        for name in VADER_SECTIONS[2:-1]:
+            window.pressDrawerAction(VADER_SECTIONS.index(name))
+            pump(qt_app, rounds=6)
+            check(f"Vader {name} opens in the sidebar",
+                  window.property("openPageTitle") == name and window.property("openPageCount") == 1
+                  and window.property("showingVaderPage"))
+            if name == "Macros":
+                check("Vader offers live recording", window.findChild(QObject, "vaderRecordMacro").isEnabled())
+                QMetaObject.invokeMethod(window.findChild(QObject, "nativeMacroCreate"), "click")
+                check("the Vader macro editor has its own edits", app.vader5.macros.macroId == 0
+                      and app.vader5.profileDirty and not app.profile.loaded)
+            if name == "Vibration":
+                # Keep the test running until the UI stops it. No actual
+                # evdev lookup or vibration output on the test machine.
+                with patch("gui.worker.vader5_live.test_vibration",
+                           side_effect=lambda *_, stop, **kw: stop.wait(3)):
+                    test = window.findChild(QObject, "vaderVibrationTest")
+                    QMetaObject.invokeMethod(test, "click")
+                    check("Vader live test keeps Stop available", test.isEnabled()
+                          and app.vader5.liveAction == "vibration")
+                    window.pressDrawerAction(VADER_SECTIONS.index("Triggers"))
+                    pump(qt_app, rounds=10)
+                    check("leaving Vibration stops the test", not app.vader5.busy)
+        lighting = window.findChild(QObject, "vaderLightingPage")
+        check("profile changes leave the Lighting apply button disabled",
+              not lighting.findChild(QObject, "vaderApply").isEnabled())
+        QMetaObject.invokeMethod(window.findChild(QObject, "reloadButton"), "click")
+        pump(qt_app, rounds=6)
+        discard = window.findChild(QObject, "discardVaderDialog")
+        check("sidebar reload waits for discard approval", discard.property("visible") and app.vader5.dirty)
+        QMetaObject.invokeMethod(discard, "close")
+        check("opening Vader editors and staging changes is read-only",
+              all(command in (1, 4, 7, 0xa1, 0xa3) for command, _ in pad.history))
+        app.vader5.setLight("mode", 1)
+        QMetaObject.invokeMethod(lighting.findChild(QObject, "vaderApply"), "click")
+        QMetaObject.invokeMethod(lighting.findChild(QObject, "vaderConfirmWrite"), "trigger")
+        pump(qt_app, rounds=12)
+        check("Lighting Apply keeps the profile staged",
+              app.vader5.light["mode"] == 1 and not app.vader5.lightingDirty
+              and app.vader5.profileDirty, app.vader5.message)
+        window.pressDrawerAction(VADER_SECTIONS.index("Device"))
+        pump(qt_app, rounds=8)
+        QMetaObject.invokeMethod(window.findChild(QObject, "vaderLocalMapping"), "click")
+        pump(qt_app, rounds=12)
+        check("Device setting takes effect immediately and preserves the profile edit",
+              pad.ram(1)[42] == 1 and app.vader5.settings["local_mapping"] and app.vader5.profileDirty,
+              app.vader5.message)
+        window.pressDrawerAction(VADER_SECTIONS.index("Controller"))
+        pump(qt_app, rounds=8)
+        slots = window.findChild(QObject, "vaderProfileSlots")
+        rows = [item for item in slots.parentItem().childItems() if item.objectName().startswith("vaderSlot")]
+        check("only the active Vader profile is checked", len(rows) == 4 and rows[2].property("checked")
+              and sum(row.property("checked") for row in rows) == 1)
+        QMetaObject.invokeMethod(rows[1], "click")
+        pump(qt_app, rounds=6)
+        prompt = window.findChild(QObject, "vaderSwitchPrompt")
+        check("switching warns before discarding edits or persisting the previous slot",
+              prompt.property("visible") and "save" in prompt.property("subtitle")
+              and "discarded" in prompt.property("subtitle") and rows[2].property("checked")
+              and not rows[1].property("checked") and pad.slot == 2 and app.vader5.dirty)
+        QMetaObject.invokeMethod(window.findChild(QObject, "vaderSwitchConfirm"), "trigger")
+        pump(qt_app, rounds=15)
+        check("confirmed switch loads the selected profile",
+              pad.slot == 1 and app.vader5.slot == 2 and rows[1].property("checked")
+              and not app.vader5.dirty, app.vader5.message)
         app.shutdown()
 
 
@@ -1097,13 +1211,15 @@ def main():
                      test_a_dismissed_no_controller_message_stays_dismissed,
                      test_a_pad_that_comes_back_keeps_unsaved_edits,
                      test_apex6_pages_and_switching_back_to_apex5,
+                     test_desktop_and_daemon_selections_survive_relaunch,
+                     test_vader5_gpa6_pages,
                      test_tray_controls,
                      test_loading_the_window_is_warning_free):
             try:
-                # A picker test may save the second pad as primary. Each
-                # subsequent window starts with its own selection history.
+                # Give each window independent desktop and daemon preferences.
                 path = os.path.join(_CONFIG_HOME, test.__name__ + ".json")
-                with patch.object(prefs, "Prefs", partial(prefs.Prefs, path=path)):
+                with (patch.object(prefs, "Prefs", partial(prefs.Prefs, path=path)),
+                      patch("gui.models.devices.QSettings", return_value=QSettings(path + ".ini", QSettings.IniFormat))):
                     test(qt_app)
             except Exception as exc:                  # a broken test, not a failure
                 FAILED.append(test.__name__)

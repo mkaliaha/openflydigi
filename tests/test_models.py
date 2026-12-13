@@ -23,7 +23,7 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 try:
-    from PySide6.QtCore import (QCoreApplication, QEventLoop, QModelIndex,
+    from PySide6.QtCore import (QCoreApplication, QEventLoop, QModelIndex, QSettings,
                                 QObject, QTimer)
 except ImportError:
     print("PySide6 not installed -- skipping model tests")
@@ -2393,14 +2393,11 @@ def dock_entry(index, nickname=None):
 
 
 def devices_model():
-    """A DevicesModel writing to a preferences file of its own.
-
-    Injected rather than defaulted: this model writes the chosen pad into the
-    file the daemon reads, and a test that used the real one would rewrite the
-    developer's own auto-mode preferences.
-    """
-    settings = prefs.Prefs(os.path.join(tempfile.mkdtemp(), "games.json"))
-    return models.DevicesModel(settings=settings), settings
+    """Keep both desktop selection and game preferences private to this test."""
+    directory = tempfile.mkdtemp()
+    settings = prefs.Prefs(os.path.join(directory, "games.json"))
+    desktop = QSettings(os.path.join(directory, "desktop.ini"), QSettings.IniFormat)
+    return models.DevicesModel(settings=settings, desktop=desktop), settings
 
 
 def test_the_device_list_shows_what_each_device_is():
@@ -2427,65 +2424,64 @@ def test_the_device_list_shows_what_each_device_is():
     check("each model keeps its battery scale", steps == [5, 10], str(steps))
 
 
-def test_choosing_a_pad_tells_the_daemon_and_choosing_a_dock_does_not():
-    """The pad choice is shared state; the dock choice is this window's."""
+def test_device_picker_and_daemon_have_independent_choices():
     model, settings = devices_model()
-    model.devicesReceived([pad_entry(2, "Desk"), pad_entry(4, "Couch"),
-                           dock_entry(6, "Shelf")])
-    asked = []
+    first, second = pad_entry(2, "Desk"), pad_entry(4, "Couch")
+    model.devicesReceived([first, second, dock_entry(6, "Shelf")])
+    asked, docks = [], []
     model.padSelected.connect(asked.append)
-    docks = []
     model.dockSelected.connect(docks.append)
-
+    check("default discovery writes neither preference",
+          not model._desktop.contains("desktop/lastPad") and not os.path.exists(settings.path))
     model.select(1)
-    check("the pad selector moves", model.pad == "uid:" + "04" * 13, model.pad)
-    check("the worker is told once", len(asked) == 1, str(asked))
-    check("and the daemon's file has it",
-          prefs.Prefs(settings.path).primary_pad() == model.pad,
-          str(prefs.Prefs(settings.path).primary_pad()))
-
+    chosen = "uid:" + second["uid"]
+    check("the picker remembers the selected pad", model._desktop.value("desktop/lastPad") == chosen)
+    check("the worker is told once", asked == [chosen])
+    check("the daemon file was untouched", not os.path.exists(settings.path))
+    model.setDaemonPad("uid:" + first["uid"])
+    check("the daemon can target a different controller",
+          prefs.Prefs(settings.path).primary_pad() == "uid:" + first["uid"] and model.daemonPadIndex == 1)
+    check("the editor stays on the chosen pad", model.pad == chosen and asked == [chosen])
     model.select(2)
-    check("choosing a dock does not move the pad",
-          model.pad == "uid:" + "04" * 13, model.pad)
-    check("and does not write to the file again",
-          prefs.Prefs(settings.path).primary_pad() == "uid:" + "04" * 13)
-    check("the dock selector moves", model.dock == "uid:" + "06" * 13,
-          model.dock)
+    check("choosing a dock does not move either pad",
+          model.pad == model._desktop.value("desktop/lastPad") == chosen
+          and prefs.Prefs(settings.path).primary_pad() == "uid:" + first["uid"])
+    check("the dock selector moves", model.dock == "uid:" + "06" * 13, model.dock)
     check("and the dock page is told", docks == [model.dock], str(docks))
-    check("the window follows the dock", model.currentIsDock)
-    check("and names it", model.currentLabel == "Shelf", model.currentLabel)
+    check("the window follows the dock", model.currentIsDock and model.currentLabel == "Shelf")
+    model.devicesReceived([second])
+    check("offline daemon selection stays visible",
+          model.daemonPads[model.daemonPadIndex]["selector"] == "uid:" + first["uid"])
+    model.setDaemonPad("")
+    check("Automatic clears only the daemon choice",
+          prefs.Prefs(settings.path).primary_pad() is None and model.pad == chosen and model.daemonPadIndex == 0)
 
 
-def test_a_pad_this_project_does_not_drive_never_becomes_the_daemon_s():
-    """Looking at a Vader 5 is allowed; aiming the drivers at it is not.
-
-    `primary_pad` is not "what the window is showing" -- it is the selector the
-    daemon hands to `flydigi-monitor`, `flydigi-forza` and `flydigi-dsx` as
-    `--device`, and each of those holds that pad for a whole session rewriting
-    its trigger effects. Every Flydigi pad of this generation opens identically,
-    so before this the picker offering an unsupported pad meant one click aimed
-    commands 81 and 82 at it. The drivers refuse it themselves too; this is the
-    half that stops the preferences file ever asking.
-    """
+def test_daemon_choices_require_a_unique_compatible_controller():
     model, settings = devices_model()
-    model.devicesReceived([pad_entry(2, "Desk"),
-                           pad_entry(4, "Vader", supported=False)])
-    asked = []
-    model.padSelected.connect(asked.append)
-
+    first = pad_entry(2, "Desk")
+    other = pad_entry(4, "Other")
+    devices = [first, dict(other, uid=None), other, dict(other, path="/dev/hidraw9"),
+               pad_entry(5, "Unsupported", supported=False), dict(pad_entry(6), code="f5"),
+               dict(pad_entry(7), code="k6", dialect="gpa6", supported=False),
+               dict(pad_entry(8), error="Busy"), dict(pad_entry(10), relay_only=True), dock_entry(3)]
+    model.devicesReceived(devices)
+    uid = "uid:" + first["uid"]
+    check("only the unambiguous Apex 5 is eligible", [i["selector"] for i in model.daemonPads] == ["", uid])
+    model.setDaemonPad(uid)
     model.select(0)
-    check("the supported pad is written through",
-          prefs.Prefs(settings.path).primary_pad() == "uid:" + "02" * 13,
-          str(prefs.Prefs(settings.path).primary_pad()))
-
-    model.select(1)
-    check("the window does follow the unsupported pad",
-          model.pad == "uid:" + "04" * 13, model.pad)
-    check("and the worker is still told, so its pages can say what it is",
-          len(asked) == 2, str(asked))
-    check("but the daemon's file is left on the pad it can drive",
-          prefs.Prefs(settings.path).primary_pad() == "uid:" + "02" * 13,
-          str(prefs.Prefs(settings.path).primary_pad()))
+    for row in (1, 2, 4, 7, 8, 9):
+        model.select(row)
+        model.setDaemonPad(role(model, row, b"selector"))
+    check("invalid choices leave both saved preferences intact",
+          settings.primary_pad() == uid == model._desktop.value("desktop/lastPad"))
+    model.select(5)
+    check("legacy Vader can be remembered by the desktop", model._desktop.value("desktop/lastPad") == model.pad)
+    model.devicesReceived([other])
+    model.setDaemonPad(uid)
+    model.setDaemonPad("uid:" + other["uid"])
+    model.setDaemonPad(uid)
+    check("a stale choice cannot reassign the daemon", settings.primary_pad() == "uid:" + other["uid"])
 
 
 def test_the_sidebar_is_told_what_the_selected_pad_can_do():
@@ -2633,16 +2629,17 @@ def test_a_pad_that_goes_away_is_not_forgotten():
 
 
 def test_saved_pad_selector_must_resolve_to_one_identified_pad():
-    _, settings = devices_model()
-    settings.set_primary_pad("name:Desk")
-    model = models.DevicesModel(settings=settings)
-    targets = []
-    model.padSelected.connect(targets.append)
+    previous, settings = devices_model()
     first, second = pad_entry(2, "Desk"), pad_entry(4, "Desk")
     dock = dock_entry(6, "Desk")
-    model.devicesReceived([first, second, dock])
-    check("an ambiguous saved nickname leaves the worker unbound",
-          targets == [] and model.currentIndex == -1)
+    previous.devicesReceived([first, second])
+    previous.select(0)
+    settings.set_primary_pad("name:Desk")
+    model = models.DevicesModel(settings=settings, desktop=previous._desktop)
+    targets = []
+    model.padSelected.connect(targets.append)
+    model.devicesReceived([first, dict(second, uid=first["uid"]), dock])
+    check("duplicate saved UUID leaves the worker unbound", targets == [] and model.currentIndex == -1)
     model.devicesReceived([dict(first, uid=None), dock])
     check("a pad without a UUID cannot be opened by nickname", targets == [])
     model.devicesReceived([first, dock])
@@ -3092,6 +3089,47 @@ def test_models_pull_in_no_view_code():
                     or name.startswith("PySide6.QtQuick"))
     check("models import no view toolkit", not leaked, str(leaked))
 
+
+def test_gui_manifests_cover_sources_and_qml_types():
+    """Check the inputs to both PySide's project tools and our type generator."""
+    import ast
+    from collections import Counter
+    from pathlib import Path
+    import runpy
+
+    root = Path(__file__).resolve().parents[1]
+    sources = [p for p in (root / "gui").rglob("*") if p.suffix in (".py", ".qml")]
+    if sys.version_info >= (3, 11):
+        import tomllib
+        with (root / "pyproject.toml").open("rb") as stream:
+            listed = Counter(tomllib.load(stream)["tool"]["pyside6-project"]["files"])
+        expected = Counter(p.relative_to(root).as_posix() for p in sources)
+        check("PySide lists every GUI source exactly once", listed == expected,
+              f"missing {expected - listed}, extra {listed - expected}")
+
+    elements = set()
+    for path in sources:
+        if path.suffix != ".py":
+            continue
+        for cls in ast.parse(path.read_bytes(), filename=str(path)).body:
+            if isinstance(cls, ast.ClassDef) and any(
+                    isinstance(d, ast.Name) and d.id == "QmlElement" for d in cls.decorator_list):
+                elements.add((path.relative_to(root).as_posix(), cls.name))
+    generator = runpy.run_path(str(root / "tools/generate-qmltypes"))
+    records = generator["collect"]()
+    exported = {(record["inputFile"], cls["className"]) for record in records
+                for cls in record["classes"] if cls["classInfos"]}
+    check("the generated module locates every QmlElement", elements == exported,
+          f"missing {elements - exported}, extra {exported - elements}")
+    classes = [cls for record in records for cls in record["classes"]]
+    bases = {base["name"] for cls in classes for base in cls["superClasses"]}
+    missing = bases - {"QObject"} - {cls["className"] for cls in classes}
+    check("all model bases resolve up to QObject", not missing, str(missing))
+    properties = {(cls["className"], prop["name"]): prop["type"]
+                  for cls in classes for prop in cls["properties"]}
+    check("the registrar receives list element types",
+          properties["Apex6AnalogModel", "zoneNames"] == "QList<QString>"
+          and properties["ScreenModel", "previewFrames"] == "QList<QVariant>")
 
 
 # -- screen ---------------------------------------------------------------
@@ -4663,8 +4701,8 @@ def main():
                  test_auto_calibration_is_unavailable_without_debounce,
                  test_an_unsupported_feature_is_reported_as_such_not_as_off,
                  test_the_device_list_shows_what_each_device_is,
-                 test_choosing_a_pad_tells_the_daemon_and_choosing_a_dock_does_not,
-                 test_a_pad_this_project_does_not_drive_never_becomes_the_daemon_s,
+                 test_device_picker_and_daemon_have_independent_choices,
+                 test_daemon_choices_require_a_unique_compatible_controller,
                  test_the_sidebar_is_told_what_the_selected_pad_can_do,
                  test_a_dock_nobody_picked_is_still_read,
                  test_the_selection_survives_a_pad_moving_to_another_node,
@@ -4700,6 +4738,7 @@ def main():
                  test_a_battery_tick_moves_one_row_rather_than_rebuilding_the_list,
                  test_a_renamed_device_reports_the_name_the_picker_shows,
                  test_models_pull_in_no_view_code,
+                 test_gui_manifests_cover_sources_and_qml_types,
                  test_a_framing_is_encoded_somewhere_other_than_the_gui_thread,
                  test_the_last_gesture_is_the_one_that_lands,
                  test_sending_waits_for_the_framing_it_would_send,

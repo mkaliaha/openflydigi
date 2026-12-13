@@ -340,6 +340,8 @@ entries are skipped. Game updates can invalidate offsets.
 - Each DualSense relay represents one physical pad. Haptic audio is also
   single-device per relay session.
 
-Choosing an Apex 5 or Vader 5 Pro in the desktop picker sets the primary pad
-for the daemon's next single-pad route. Choosing an Apex 6 changes only the
-desktop selection. An explicit tool `--device` overrides the daemon preference.
+**Devices → Game daemon controller** writes `primary_pad` for the Apex 5
+engine’s next single-pad route. **Automatic** clears the setting. An explicit
+`--device` takes precedence. The desktop picker stores its own last controller.
+[xHaptics Auto](xhaptics.md#automatic-playback) reads enabled games by
+controller UUID independently of either selection.

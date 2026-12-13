@@ -165,15 +165,21 @@ formats status messages with `SETTING_LABELS` and `describe_setting` from
 `models/settings.py`. Macro recording uses a per-request stop event so Stop
 also works while capture is queued.
 
-On Vader 5 Pro 7.2.2.8, the Devices page offers diagnostics and a separate
-[Vader editor](models/vader5.py) for DeviceType 130. The worker opens a fresh
-handle for each device operation. The [backend](../flydigi/vader5_backup.py)
+On Vader 5 Pro 7.2.2.8, the [Vader editor](models/vader5.py) shares the
+native XMUL controls and protocol 110 checks with Apex 6. It supplies
+Vader input labels and omits the unsupported Disable action. The worker
+opens a fresh handle for each device operation. The [backend](../flydigi/vader5_backup.py)
 checks the firmware, UUID, active slot and reviewed bytes before writing.
 `VaderRequest` carries copies of the baseline and proposed configuration.
-A selection change cancels pending requests and discards late replies.
-The editor shares the native XMUL controls and protocol 110 checks with
-Apex 6. It supplies Vader input labels and omits the unsupported Disable
-action. This controller remains unavailable to the relay and daemon.
+Global settings write immediately. Lighting and profile writes preserve
+each other’s drafts. Only an explicit slot selection can switch profiles.
+The [library](models/vader5_library.py) shares local operations with Apex
+and keeps Vader packages in a separate directory. A full recovery backup
+also contains global settings.
+
+Recording and vibration testing use independent stop events. A selection
+change cancels pending requests and discards late replies. This controller
+remains unavailable to the relay and daemon.
 [Configuration limits and replay results](../docs/research/vader5.md#guarded-configuration)
 
 On Apex 5 and legacy Vader 5 Pro, Apply and Save send a frozen `LegacyProfileWrite`.
@@ -317,8 +323,7 @@ The worker ends the test after ten seconds or when the user presses Stop.
 `qml/Main.qml` defines a `Kirigami.ApplicationWindow` with a persistent
 drawer. `pageFor()` creates pages with `Component.PreferSynchronous`.
 `openSection()` pushes the first page and replaces it on navigation.
-`releaseSection()` removes the old page from the cache and destroys it
-after a short delay. Store persistent edits in a model.
+`releaseSection()` destroys the outgoing page after a short delay. Store persistent edits in a model.
 
 ### Navigation
 
@@ -330,20 +335,20 @@ indices. `drawerActions` filters the visible entries for navigation and
 tests. Check the order with `test_the_drawer_offers_every_section`.
 
 `sectionVisible()` keeps Devices and Setup available throughout the app.
-Dock uses `["dock"]` and controller pages use `["pad"]`. For a selected GPA6
-Vader, the drawer contains **Devices**, **Vader 5 Pro** and **Setup**.
-The **Configure…** action selects that pad and opens `Vader5Page.qml`.
-Its **Edit** selector loads the section for the current task. The page
-supplies its own models to the shared XMUL components. Bind those controls
-to the supplied editor so they cannot edit an Apex controller by mistake.
+Dock uses `["dock"]` and controller pages use `["pad"]`. The
+`nativeEditors` list supplies the shared configuration sections for Apex 6,
+Apex 6 Pro and GPA6 Vader 5 Pro. On Vader, `pageFor()` loads `Vader5Page.qml`
+with the current section’s name. Switching between Apex and Vader replaces
+the page even if the sidebar index stays the same. Bind shared components
+to the supplied editor so they cannot edit another controller.
 
 On legacy pads, Triggers and Games require `adaptive_triggers`, and Screen
-requires `screen`. Apex 6 uses the [native page list](#available-pages),
-including Triggers and excluding Games. Update its explicit list when
-adding a native page. [Compare the desktop controls](../docs/guides/controllers.md#apex-6-and-vader-5-pro-in-the-desktop-app).
+requires `screen`. Both native families include Triggers and exclude Games.
+Apex adds the pages described under [Available pages](#available-pages).
+[Compare the desktop controls](../docs/guides/controllers.md#apex-6-and-vader-5-pro-in-the-desktop-app).
 
-`deviceHome()` returns Devices for GPA6 Vader, Dock for a dock and Controller
-for other pads. A change of device kind opens that page. Switching pads
+`deviceHome()` returns Dock for a dock and Controller for pads.
+A change of device kind opens that page. Switching pads
 generally keeps the current page. If it becomes unavailable,
 `leaveHiddenPadPage()` opens the new device's home page.
 
@@ -356,7 +361,16 @@ availability flag. Apex 6 exposes its native setting on the Device page.
 
 The drawer header combines battery, connection, active profile and the
 device picker. The picker shows a menu only when more than one device is listed.
-Using the drawer header keeps the status aligned with the sidebar.
+The picker saves the last explicitly selected, uniquely identified controller
+in `desktop/lastPad` in OpenFlydigi’s QSettings. A startup fallback to the
+only connected controller leaves this value intact. Hotplug preserves the
+current target and its drafts.
+
+**Devices → Game daemon controller** writes `primary_pad` in
+`flydigi/games.json` through the same preferences object as the Games page.
+Only controllers eligible for the Apex 5 single-pad helpers appear as new
+choices. [xHaptics Auto](../docs/development/xhaptics.md#automatic-playback)
+has its own per-controller configuration.
 `App.device.error` feeds a single `Kirigami.InlineMessage` on `pageStack`.
 Transient updates use `showPassiveNotification`.
 
@@ -500,23 +514,30 @@ QML import directory reported by the same Qt installation as PySide6.
 ```bash
 tools/generate-qmltypes
 qml_dir=$(python3 -c 'from PySide6.QtCore import QLibraryInfo as Q; print(Q.path(Q.LibraryPath.QmlImportsPath))')
-qmllint -I . -I "$qml_dir" gui/qml/Main.qml gui/qml/*/*.qml
+qmllint -W 0 -I . -I "$qml_dir" gui/qml/Main.qml gui/qml/*/*.qml
 ```
 
 The generator writes `Apex5.qmltypes`, `apex5metatypes.json` and `qmldir`
 under the gitignored `Apex5/` directory. Run it on a fresh checkout and
 after changing model properties or methods. `-I .` lets qmllint resolve
-the module. The generator's `collect()` discovers QObject subclasses in
+the module. `-W 0` makes the command fail on any warning.
+The generator's `collect()` discovers QObject subclasses in
 `gui.models.__all__`, so import and export each new model in
 `gui/models/__init__.py`.
 
 The generator reads live `QMetaObject` data and passes it to
 `qmltyperegistrar`. This preserves `constant=True` properties that a
 source-based `pyside6-metaobjectdump` scan can misclassify as read-only,
-causing false warnings about missing notifications.
+causing false warnings about missing notifications. The generator expands
+`QStringList` and `QVariantList` to their `QList<T>` spellings so the registrar
+records the element type and qmllint understands list operations. It includes
+the Qt model base classes for inherited members and records the source module
+for each exported class.
 
 The repository root's `pyproject.toml` describes `gui/` to `pyside6-project`
 (`build`, `qmllint`, `run`) and declares `requires-python = ">=3.9"`. Its explicit
 `files` list covers the GUI Python modules, QML pages and components.
+`tests/test_models.py` checks the exported QML types against the decorated
+classes and, on Python 3.11 or newer, the project file list against `gui/`.
 The optional `pyside6-project` command is unnecessary for launching the
 app, running tests or using the static checks above.

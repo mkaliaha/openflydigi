@@ -165,16 +165,27 @@ cycle slots for a read-only export.
 
 Use **Devices → Configure…** or [flydigi-vader5](../reference/vader5-cli.md)
 on DeviceType 130 with main 7.2.2.8, features `0x27` and command 7 formats
-22/110/10. Select the active profile on the controller. The editor never
-sends A2. Both the backup and the automatic recovery copy include any
-pending RAM changes and the global settings shared by all profiles.
+22/110/10. Selection reads only the active slot. Both the full backup
+and the automatic recovery copy include any pending RAM changes and
+the global settings shared by all profiles.
 
+- Only the explicit slot selector sends A2. After verifying the outgoing
+  recovery file, it rereads the source and sends one A2. The shared GPA6
+  selector allows up to three A1 reads if the previous slot is still active
+  or a reply times out. A different selection fails immediately. After a
+  switch the Vader editor verifies the destination, controller identity,
+  formats and unchanged global payload. It never retries or reverses A2.
 - `openflydigi.vader5.backup.v1` contains raw blocks 1, 4, 5 and 6, the
   full padded UUID, mock flag, slot, device type, firmware tuple, feature mask,
   format versions and capture timestamp. A SHA-256 over the canonical JSON
   detects accidental changes. Restore requires matching source fields except
   the timestamp. A diagnostic snapshot remains useful for an unsupported
   profile and cannot be used for restore.
+- `openflydigi.vader5.profile.v1` is the [portable library format](../reference/vader5-cli.md#switch-slots-and-copy-a-profile).
+  It includes the source metadata, a name and blocks 4, 5 and 6. A copy
+  preserves the destination globals, slot and all motor bytes outside the
+  two trigger records. The target must match firmware, device type,
+  formats, feature mask and mock status. Full recovery rules stay unchanged.
 - A mapping edit converts 1.8 or 1.9 to 1.10. Other edits and restore keep
   the stored layout. The backup reader refuses the known non-restorable
   older layouts above and unsafe 1.10 bindings. Changes to globals use A0
@@ -209,10 +220,32 @@ reproduced the four factory blocks byte for byte. On each of slots 2–4,
 the writer applied a Z → Y binding, disabled both triggers and turned off
 lighting. Each slot retained the changes and played Y after initialization.
 Restoring each recovery file reproduced the original slot after a second
-initialization. The harness selected the slots outside the editor.
+initialization. The harness ran the production slot selector for each
+switch, letting the first A1 return the old slot before running the
+firmware event pump.
 
-A separate run through a simulated unnumbered 2401 receiver and the same dispatcher also passed
-Apply, Save, fresh load, C → X and restore.
+The replay also exported and reimported a named C → X macro from slot 4.
+Switching to slot 1 persisted the slot 4 mapping without A7. The replay
+set sleep to 17 minutes, copied the profile into slot 1 and saved it.
+After initialization the macro played and the global sleep value was still
+17. Restoring the destination’s recovery file removed the macro from slot 1.
+
+A separate run connected the Qt model and device worker to the same
+dispatcher. A synthetic recording stayed in the draft while Device and
+Lighting wrote their changes. After binding C and applying, a library
+copy from slot 1 to 4 retained the new global sleep setting and played
+X after Save and reload. All seven automatic recovery files validated.
+
+Desktop recording and the ten-second vibration test use the selected Linux
+gamepad. A separate dispatcher run used synthetic evdev input and rumble
+output. Recording produced a draft and the test requested a 150 ms rumble
+effect. Both left all four blocks and emulated storage unchanged. This
+does not establish the physical gamepad node, rumble output or an onboard
+recording gesture.
+
+A separate run through a simulated unnumbered 2401 receiver and the same
+dispatcher also passed Apply, Save, fresh load, C → X, restore and guarded
+selection of all four slots.
 
 ## Remaining work for issue 13
 

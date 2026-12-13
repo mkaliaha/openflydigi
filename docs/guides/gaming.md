@@ -123,11 +123,12 @@ tools/flydigi-auto on "DEATH STRANDING 2 : ON THE BEACH"
 The running detector picks up the change. To run it manually with the
 service stopped, start `tools/flydigid` in a separate terminal.
 
-Monitor, Forza telemetry and DSX each drive one pad. The detector uses
-`--device` first, then the saved primary pad. With neither set, the helper
-uses the first available Apex 5 even when a Vader appears first. If you
-select a missing or incompatible pad, the helper reports the problem.
-Vibration presets apply to every attached compatible pad.
+Monitor, Forza telemetry and DSX each drive one Apex 5. Choose it under
+**Devices → Game daemon controller**. **Automatic** uses the first available
+Apex 5. An explicit `--device` takes precedence. If the saved controller is
+missing or incompatible, the helper reports the problem. Vibration presets
+apply to every attached compatible pad. The [desktop picker and xHaptics
+Auto](setup.md#which-controller-does-the-app-use) have independent selections.
 
 Alternatively, set this Steam launch option for the vibration preset,
 substituting the absolute path to the wrapper.

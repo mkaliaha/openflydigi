@@ -323,14 +323,14 @@ Kirigami.ScrollablePage {
                         from: 1
                         to: 100
                         stepSize: 1
-                        value: App.dock.brightness
+                        value: Number(App.dock.brightness)
                         onMoved: App.dock.brightness = value
 
                         SliderWheelGuard {}
                     }
 
                     Controls.Label {
-                        text: App.dock.brightness
+                        text: String(App.dock.brightness)
                         Layout.minimumWidth: Kirigami.Units.gridUnit * 2
                     }
                 }
@@ -358,10 +358,10 @@ Kirigami.ScrollablePage {
                     Controls.Slider {
                         objectName: "dockInterval"
                         Layout.fillWidth: true
-                        from: App.dock.periodMin
-                        to: App.dock.periodMax
+                        from: Number(App.dock.periodMin)
+                        to: Number(App.dock.periodMax)
                         stepSize: 1
-                        value: App.dock.period
+                        value: Number(App.dock.period)
                         onMoved: App.dock.period = value
 
                         SliderWheelGuard {}
@@ -451,8 +451,8 @@ Kirigami.ScrollablePage {
                             anchors.margins: Kirigami.Units.smallSpacing
                             centres: App.dock.wedgeCentres
                             outline: App.dock.wedgeOutline
-                            viewWidth: App.dock.wedgeViewWidth
-                            viewHeight: App.dock.wedgeViewHeight
+                            viewWidth: Number(App.dock.wedgeViewWidth)
+                            viewHeight: Number(App.dock.wedgeViewHeight)
                             ledRadius: App.dock.wedgeRadius
                             colours: App.dock.frameColours
                         }
@@ -591,7 +591,7 @@ Kirigami.ScrollablePage {
                         Image {
                             objectName: "dockFilmstrip"
                             anchors.fill: parent
-                            source: App.dock.filmstripSource
+                            source: Qt.resolvedUrl(App.dock.filmstripSource)
                             fillMode: Image.Stretch
                             smooth: true
                             cache: true

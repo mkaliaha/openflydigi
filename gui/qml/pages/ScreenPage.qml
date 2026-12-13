@@ -106,9 +106,7 @@ Kirigami.ScrollablePage {
                             anchors.margins: 1
                             source: {
                                 const frames = App.screen.previewFrames;
-                                if (frames.length > page.previewFrame)
-                                    return frames[page.previewFrame];
-                                return App.screen.previewSource;
+                                return Qt.resolvedUrl(frames[page.previewFrame] || App.screen.previewSource);
                             }
                             visible: source.toString() !== ""
                             fillMode: Image.PreserveAspectFit

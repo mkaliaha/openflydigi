@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: MIT
 
 """Vader 5 Pro GPA6 edit files and command-line recovery on an isolated bus."""
+from collections import deque
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
@@ -180,6 +181,30 @@ class CliTests(unittest.TestCase):
         self.file.write_text(" " * 65537)
         self.assertIn("too large", self.cli(*self.selector, *write, error=True))
         self.assertFalse(any(cmd in (0xa0, 0xa2, 0xa4, 0xa7, 0x53) for cmd, _ in self.pad.history))
+
+    def test_explicit_switch_and_portable_profile_keep_destination_globals(self):
+        self.pad.history = deque()
+        portable, full = self.root / "profile.json", self.root / "full.json"
+        for args in (["slot", 3, "--from-slot", 1], ["slot", 3, "--from-slot", 2, "--yes"],
+                     ["slot", 3, "--yes"], ["slot", 0, "--from-slot", 1, "--yes"]):
+            self.cli(*self.selector, *args, error=True)
+        self.assertNotIn(0xa2, [cmd for cmd, _ in self.pad.history])
+        self.cli(*self.selector, "apply", self.file, "--slot", 1, "--yes")
+        self.cli(*self.selector, "backup", portable, "--profile-only")
+        self.cli(*self.selector, "backup", full)
+        self.cli(*self.selector, "slot", 3, "--from-slot", 1, "--yes", "--recovery", self.recovery)
+        self.assertEqual(self.pad.slot, 2)
+        self.assertEqual(backup.load_config(self.recovery).blocks(), backup.load_config(full).blocks())
+        guard = ["--slot", 3, "--yes"]
+        self.file.write_text('{"settings":{"sleep_time":19}}')
+        self.cli(*self.selector, "apply", self.file, *guard)
+        for path in (full, portable):
+            self.cli(*self.selector, "restore", path, *guard, error=True)
+        self.cli(*self.selector, "restore", portable, "--profile-only", *guard)
+        info = json.loads(self.cli(*self.selector, "show"))
+        self.assertEqual(info["mapping"]["layers"][0]["overrides"], {"m6": "x"})
+        self.assertEqual(info["settings"]["sleep_time"], 19)
+        self.assertEqual([cmd for cmd, _ in self.pad.history if cmd in (0xa2, 0xa7)], [0xa2])
 
     def test_preview_backup_apply_save_and_restore(self):
         original = self.root / "base.json"

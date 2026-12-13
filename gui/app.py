@@ -103,14 +103,16 @@ class App(QObject):
         self._vibration_stop = None
         self._macro_stop = None
         self._macro_recipient = None
-        self._devices = DevicesModel(self)
+        # Game rules and the daemon controller share one preferences file.
+        # Saving either must retain the latest changes to the other.
+        self._games = GameListModel(self)
+        self._devices = DevicesModel(self, settings=self._games.prefs())
         self._vader5 = Vader5Model(self._devices)
         self._dock = DockModel(self)
         self._device = DeviceModel(self)
         self._profile = ProfileModel(self)
         self._library = ProfileLibraryModel(self)
         self._lighting = LightingModel(self)
-        self._games = GameListModel(self)
         self._games_view = GameFilterModel(self._games, self)
         self._screen = ScreenModel(self)
         self._settings = SettingsModel(self)
@@ -127,6 +129,7 @@ class App(QObject):
         # one, so it goes to the same inline message rather than a second
         # channel the user has to learn to look at.
         self._setup.failed.connect(self._setup_failed)
+        self._devices.preferenceFailed.connect(self._setup_failed)
         # A macro the pad cannot hold, or a recording that caught nothing, is
         # the same kind of news -- it goes to the same banner.
         self._profile.macros.refused.connect(self._setup_failed)
@@ -229,6 +232,8 @@ class App(QObject):
         worker.scan_finished.connect(self._scan_finished)
         self._devices.snapshotRequested.connect(worker.export_vader_snapshot)
         worker.vader_snapshot_finished.connect(self._devices.snapshotFinished)
+        self._vader5.library.requested.connect(worker.vader_library)
+        worker.vader_library_finished.connect(self._vader5.library.finished)
         self._vader5.requested.connect(worker.vader_config)
         worker.vader_config_finished.connect(self._vader5.finished)
         self._devices.padSelected.connect(self._pad_requested)
@@ -346,6 +351,7 @@ class App(QObject):
 
     @Slot()
     def shutdown(self):
+        self._vader5.cancelPending()
         self._xhaptics.shutdown()
         self.stopVibrationTest()
         self._cancel_macro_recording()

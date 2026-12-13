@@ -670,7 +670,10 @@ def main():
             print(json.dumps(gpa6_config.set_setting(ctrl, args.name, value, expected_uid=uid), indent=2))
             return 0
         if args.command == "slot":
-            protocol.select_slot(args.number - 1)
+            with ctrl.claim(timeout=0):
+                previous = protocol.slot()
+                if previous != args.number - 1:
+                    protocol.select_slot(args.number - 1, previous=previous)
             print(f"Selected profile {args.number}")
             return 0
         if args.command == "save":

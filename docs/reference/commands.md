@@ -22,7 +22,7 @@ The Apex 6 CLI and backup format do not support Vader 5 Pro.
 | `tools/apex5-setup` | Check and manage udev rules, user service, autostart, and desktop entry |
 | `tools/fetch-configs` | Fetch the current upstream game list and optional configs/mods |
 | `tools/flydigi-devices` | List and inspect devices. Export active Vader GPA6 diagnostics. Set nicknames on Apex 5, legacy Vader 5 Pro and CD2. |
-| [`tools/flydigi-vader5`](vader5-cli.md) | Experimental Vader GPA6 settings, active profile, backups, preview, Apply, Save and restore. |
+| [`tools/flydigi-vader5`](vader5-cli.md) | Experimental Vader GPA6 settings, slot selection, portable profiles, backups, preview, Apply, Save and restore. |
 | `tools/flydigi-mapping` | Profiles, backup/restore, remapping, macros, gyro mapping, single-slot reset, all-slot reset, and Switch-bank copy |
 | `tools/flydigi-settings` | Read and write device settings |
 | `tools/flydigi-screen` | Inspect the Apex 5 screen, convert and preview images, and upload content to a wired Apex 5 or an explicitly selected Apex 6 |

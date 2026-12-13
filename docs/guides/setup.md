@@ -243,12 +243,23 @@ attached, these two commands use node order and have no `--device` option.
 - Bench probes vary and some are ungated; use each tool's `--help` before
   attaching multiple pads.
 
-The desktop application selects pads and docks independently. Explicitly
-choosing an Apex 5 or a [Vader 5 Pro on legacy 7.1.x.x firmware](controllers.md#vader-5-pro)
-also sets the daemon's preferred pad for single-pad routes. A Vader 5 Pro
-with unsupported firmware stays visible in **Devices** and cannot become
-the preferred pad. Choosing an Apex 6 changes only the desktop selection.
-The daemon applies game vibration presets to every compatible pad.
+### Which controller does the app use?
+
+- **Desktop editor** remembers the last controller you explicitly chose in
+  the sidebar or **Devices**, including Apex 6, Apex 6 Pro and GPA6 Vader.
+  If that controller is absent at startup and only one compatible controller
+  is attached, the app opens it for this session. Choosing it explicitly
+  saves it for next time. Unplugging a controller during editing leaves the
+  editor waiting for that controller to return. Docks have their own selection.
+- **Devices → Game daemon controller** selects the Apex 5 used by monitor,
+  Forza telemetry and DSX. Choose **Automatic** to use the first available
+  Apex 5. Existing daemon preferences are preserved. Vibration presets
+  still apply to every compatible pad.
+- **xHaptics → Auto on this controller** remembers the game and controller
+  together. [Automatic playback](../development/xhaptics.md#automatic-playback)
+  works independently of both selectors.
+- **Setup** checks access to all detected controllers and docks. Use
+  **Check again** after a connection change.
 
 To exercise multi-device paths without hardware:
 

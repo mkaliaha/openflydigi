@@ -30,7 +30,7 @@ any of them:
 
 `key()` picks the best available one and writes it in a `uid:`/`mac:`/`path:`
 form, which is what belongs in a config file -- `flydigi/prefs.py` stores the
-daemon's primary pad that way, and the app's picker writes it.
+Apex 5 daemon's primary pad that way. The desktop remembers its own selector.
 
 **One probe is one exchange.** A pad's command-1 reply carries its device type,
 address, battery, connection and all seven firmware versions at once, and a

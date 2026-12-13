@@ -23,14 +23,14 @@ what decides which pages the window offers, while `pad` and `dock` each remember
 the last device of their kind. Selecting one of a kind is what changes that
 kind's selector, and nothing else.
 
-Explicitly selecting a supported legacy pad updates `Prefs.primary_pad()` for
-the daemon's single-pad routes. Selecting an Apex 6 changes the window's pad
-only. Tier-1 vibration presets apply to every compatible attached pad.
+The picker remembers its last explicit controller in desktop settings.
+The Apex 5 game engine uses a separate preference for its single-pad routes.
+xHaptics Auto stores a separate list of enabled games for each native UUID.
 
 Nothing here opens a device. Enumerating costs an exchange per device and
 blocks; `gui/worker.py` does it on its thread and hands the result here.
 """
-from PySide6.QtCore import (Property, QAbstractListModel, QModelIndex, Qt, QUrl,
+from PySide6.QtCore import (Property, QAbstractListModel, QModelIndex, QSettings, Qt, QUrl,
                             Signal, Slot)
 from PySide6.QtQml import QmlElement
 
@@ -146,6 +146,8 @@ class DevicesModel(QAbstractListModel):
     countChanged = Signal()
     currentChanged = Signal()
     padChanged = Signal()
+    daemonPadsChanged = Signal()
+    preferenceFailed = Signal(str)
     relayTargetChanged = Signal()
     dockChanged = Signal()
     # Asking the worker to look at the bus, since enumerating blocks.
@@ -156,7 +158,7 @@ class DevicesModel(QAbstractListModel):
     padSelected = Signal(str)
     dockSelected = Signal(str)
 
-    def __init__(self, parent=None, settings=None):
+    def __init__(self, parent=None, settings=None, desktop=None):
         super().__init__(parent)
         self._entries = []
         # One decoded row per entry, keyed by role, plus the three tallies the
@@ -172,10 +174,12 @@ class DevicesModel(QAbstractListModel):
         self._snapshot_pending = ""
         self._snapshot_message = ""
         self._dock = ""
-        # The preferences file, shared with the daemon and with the Games page.
-        # Injectable so a test can point it somewhere that is not the user's.
         self._prefs = settings if settings is not None else prefs.Prefs()
-        self._pad = self._prefs.primary_pad() or ""
+        self._desktop = desktop if desktop is not None else QSettings("openflydigi", "openflydigi")
+        saved = self._desktop.value("desktop/lastPad", "", type=str)
+        self._pad = saved if ds5_session.full_selector(saved) else ""
+        self._first_scan = True
+        self._daemon_pads = self._daemon_choices()
 
     # -- the list ----------------------------------------------------------
 
@@ -296,6 +300,11 @@ class DevicesModel(QAbstractListModel):
             self.endResetModel()
             self.countChanged.emit()
         self._reselect(previous[1])
+        self._first_scan = False
+        choices = self._daemon_choices()
+        if choices != self._daemon_pads:
+            self._daemon_pads = choices
+            self.daemonPadsChanged.emit()
         self.relayTargetChanged.emit()
         if self._current_view() != previous:
             self.currentChanged.emit()
@@ -366,10 +375,14 @@ class DevicesModel(QAbstractListModel):
         return roles
 
     def _reselect(self, previous_kind):
-        # Choose a default only on first discovery. A missing selection keeps
-        # its UUID so it can return at a different row or on another node.
         pad_row = (self._row_for(self._pad, registry.KIND_PAD) if self._pad
                    else self._row_for_kind(registry.KIND_PAD))
+        # At startup the only connected controller can stand in for an
+        # absent preference. Never retarget an open editor after a hotplug.
+        if self._first_scan and self._pad and pad_row < 0 and self._pad_count == 1:
+            only = self._row_for_kind(registry.KIND_PAD)
+            if self._selectable_pad(only):
+                pad_row = only
         self._adopt_dock()
         dock_row = self._row_for(self._dock, registry.KIND_DOCK)
         if dock_row >= 0 and (previous_kind == registry.KIND_DOCK
@@ -426,6 +439,16 @@ class DevicesModel(QAbstractListModel):
     def currentIndex(self, row):
         self.select(int(row))
 
+    def _selectable_pad(self, row):
+        entry = self._entries[row]
+        decoded = self._rows[row]
+        selector = decoded[self.SelectorRole]
+        return (decoded[self.KindRole] == registry.KIND_PAD
+                and (decoded[self.SupportedRole] or decoded[self.Vader5Gpa6Role])
+                and not entry.get("error") and not entry.get("relay_only")
+                and ds5_session.full_selector(selector)
+                and self._row_for(selector, registry.KIND_PAD) == row)
+
     def _set_pad(self, row, explicit=False):
         """Keep the desired selector across an absence and publish the usable UUID."""
         target = ""
@@ -439,15 +462,52 @@ class DevicesModel(QAbstractListModel):
                     and not self._entries[row].get("relay_only")
                     and self._row_for(selector, registry.KIND_PAD) == row):
                 target = selector
-            # Only explicit selections of legacy-supported pads set the
-            # daemon's primary. Selecting an Apex 6 leaves that choice intact.
-            if (explicit and target and self._entries[row].get("supported")
-                    and self._prefs.primary_pad() != target):
-                self._prefs.set_primary_pad(target)
-                self._prefs.save()
+            if explicit and self._selectable_pad(row):
+                self._desktop.setValue("desktop/lastPad", selector)
         if explicit or target != self._available_pad:
             self._available_pad = target
             self.padSelected.emit(target)
+
+    def _daemon_choices(self):
+        choices = [{"selector": "", "label": "Automatic · First available Apex 5"}]
+        saved = self._prefs.primary_pad()
+        for row, entry in enumerate(self._entries):
+            if (not entry.get("supported") or not identity.can(entry.get("code"), "adaptive_triggers")
+                    or not self._selectable_pad(row)):
+                continue
+            choices.append({"selector": registry.key(entry),
+                            "label": f"{registry.label(entry)} · {entry['uid']}"})
+        # A saved device can be offline. Never silently replace its selector,
+        # including a manually configured name or UID prefix.
+        if saved and not any(item["selector"] == saved for item in choices):
+            choices.append({"selector": saved, "label": f"Saved selection · {saved}"})
+        return choices
+
+    @Property("QVariantList", notify=daemonPadsChanged)
+    def daemonPads(self):
+        return self._daemon_pads
+
+    @Property(int, notify=daemonPadsChanged)
+    def daemonPadIndex(self):
+        saved = self._prefs.primary_pad() or ""
+        return next(i for i, item in enumerate(self._daemon_pads) if item["selector"] == saved)
+
+    @Slot(str)
+    def setDaemonPad(self, selector):
+        """Choose the Apex 5 engine's target without touching the open editor."""
+        previous = self._prefs.primary_pad()
+        if selector == (previous or ""):
+            return
+        if not any(item["selector"] == selector for item in self._daemon_pads):
+            return
+        self._prefs.set_primary_pad(selector)
+        try:
+            self._prefs.save()
+        except OSError as exc:
+            self._prefs.set_primary_pad(previous)
+            self.preferenceFailed.emit(f"Could not save the game daemon controller. {exc}")
+        self._daemon_pads = self._daemon_choices()
+        self.daemonPadsChanged.emit()
 
     def relay_target(self):
         row = self._row_for(self._pad, registry.KIND_PAD)

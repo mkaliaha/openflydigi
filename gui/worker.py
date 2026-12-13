@@ -20,7 +20,8 @@ import time
 
 from flydigi import (blobs, charger, device, ds5_session, effects, gpa6_backup, gpa6_config, gpa6_haptics,
                      gpa6_screen, host_client, identity, lighting, macros, mapping, motion,
-                     profile_write, registry, screen, screen_ota, settings, vader5, vader5_backup)
+                     profile_write, registry, screen, screen_ota, settings, vader5, vader5_backup,
+                     vader5_library, vader5_live)
 
 # The one piece of user-facing text this file needs. It lives with the model
 # because a label that only existed in a QML page would leave the status line
@@ -61,7 +62,8 @@ class DeviceWorker(QObject):
     devices_changed = Signal(list)       # every device attached, probed
     scan_finished = Signal()             # also unblock discovery after a failed scan
     vader_snapshot_finished = Signal(str, str)  # original UUID, result
-    vader_config_finished = Signal(object, object, str)  # request, verified package or None, result
+    vader_config_finished = Signal(object, object, str)  # request, verified config or recording, message
+    vader_library_finished = Signal(list, str)
     pad_selected = Signal(str)           # earlier requests have finished
     pad_unavailable = Signal()           # the selected handle needs a fresh info read
     backend_changed = Signal(str, str)   # open controller's device code and UID
@@ -288,44 +290,77 @@ class DeviceWorker(QObject):
             message = f"Could not save the diagnostic snapshot. {exc}"
         self.vader_snapshot_finished.emit(uid, message)
 
+    @Slot(dict)
+    def vader_library(self, request):
+        self.vader_library_finished.emit(*vader5_library.local_action(request))
+
     @Slot(object)
     def vader_config(self, request):
-        """One verified handle per request. Never reconnect or repeat a mutation."""
-        recovery = None
-        result = None
-        if request.cancelled.is_set():
+        """One verified handle per live request. Never repeat a mutation."""
+        if request.cancelled.is_set() or self._stopping:
             return
+        recovery = None
+        action = request.action
+        result = None
         try:
-            if request.action == "preview":
+            if action == "preview":
                 wanted = vader5_backup.load_config(request.filename)
                 vader5_backup.check_compatible(request.baseline, wanted)
                 result, message = wanted, ""
-            elif request.action in ("read", "backup"):
+            elif action == "library-preview":
+                profile = vader5_library.Library().get(request.filename)
+                message = (f"{profile.name}\nCaptured {profile.source['captured_at']} "
+                           f"from profile {profile.cfg_id + 1} on {profile.source['uid']}.")
+                result = profile.for_destination(request.baseline)
+            elif action in ("read", "backup", "library-backup"):
                 with registry.open_pad(request.path) as ctrl:
                     current = vader5_backup.read_config(ctrl, expected_uid=request.uid)
-                if request.action == "backup":
+                if request.cancelled.is_set():
+                    return
+                if action == "library-backup":
+                    if current.cfg_id != request.baseline.cfg_id:
+                        raise ValueError("The active profile changed. Reload before backing up.")
+                    vader5_library.Library().add(current, name=request.filename or None)
+                    message = f"Added profile {current.cfg_id + 1} to the Vader library."
+                elif action == "backup":
                     vader5_backup.export_config(request.filename, current)
                     message = f"Backed up profile {current.cfg_id + 1} and controller settings to {request.filename}."
                 else:
                     result, message = current, ""
-            elif request.action in ("apply", "restore", "save"):
+            elif action in ("record", "vibration"):
+                with registry.open_pad(request.path) as ctrl:
+                    options = dict(expected_uid=request.uid, expected_slot=request.baseline.cfg_id, stop=request.stop)
+                    if action == "record":
+                        result = vader5_live.record(ctrl, **options)
+                        message = "Review the recorded draft and choose Update macro." if result else "No inputs recorded."
+                    else:
+                        vader5_live.test_vibration(ctrl, **options)
+                        message = "Vibration test finished."
+            elif action in ("switch", "profile", "lighting", "setting", "restore"):
                 recovery = vader5_backup.recovery_path()
-                save = request.action == "save"
                 with registry.open_pad(request.path) as ctrl:
                     if request.cancelled.is_set():
                         return
-                    result = vader5_backup.write_config(
-                        ctrl, request.candidate, expected_uid=request.uid, expected_slot=request.baseline.cfg_id,
-                        expected_config=request.baseline, recovery_path=recovery, save=save)
-                message = ("Save queued. Flash persistence is unconfirmed." if save else
-                           "Restored to RAM." if request.action == "restore" else "Applied to RAM.")
-                message += " Read-back matched. Check playback on the controller."
+                    options = dict(expected_uid=request.uid, expected_config=request.baseline,
+                                   recovery_path=recovery, cancelled=request.cancelled)
+                    if action == "switch":
+                        result = vader5_backup.switch_slot(ctrl, request.slot, **options)
+                        message = f"Selected profile {result.cfg_id + 1}."
+                    else:
+                        result = vader5_backup.write_config(
+                            ctrl, request.candidate, expected_slot=request.baseline.cfg_id, save=request.save, **options)
+                        message = ("Save queued. Flash persistence is unconfirmed." if request.save else
+                                   "Restored to RAM." if action == "restore" else "Applied to RAM.")
+                        message += " Read-back matched."
+                        if action in ("profile", "restore"):
+                            message += " Check playback on the controller."
             else:
                 raise ValueError("Unknown Vader 5 Pro operation.")
         except FileExistsError:
             message = "That file already exists. Choose a new name."
         except Exception as exc:
-            message = f"Could not {request.action} the configuration. {exc}"
+            result = None
+            message = f"Vader 5 Pro {action} failed. {exc}"
         if recovery is not None and recovery.is_file():
             message += f" Recovery copy at {recovery}"
         self.vader_config_finished.emit(request, result, message)

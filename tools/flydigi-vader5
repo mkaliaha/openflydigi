@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: MIT
 
-"""Experimental active-slot configuration for Vader 5 Pro GPA6 (130, 7.2.2.8)."""
+"""Experimental configuration for Vader 5 Pro GPA6 (130, 7.2.2.8)."""
 import argparse
 import json
 from pathlib import Path
@@ -10,7 +10,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from flydigi import device, gpa6_config, identity, registry, vader5, vader5_backup, vader5_edit
+from flydigi import device, gpa6_config, identity, registry, vader5, vader5_backup, vader5_edit, vader5_library
 
 
 def arguments():
@@ -22,19 +22,27 @@ def arguments():
     show = sub.add_parser("show", help="inspect current settings, mapping, lighting and vibration",
                           allow_abbrev=False)
     show.add_argument("--preview", metavar="EDITS", help="show proposed JSON edits without writing")
-    capture = sub.add_parser("backup", help="back up active RAM and global settings without changing slots")
+    capture = sub.add_parser("backup", help="back up active RAM and global settings without changing slots",
+                             allow_abbrev=False)
     capture.add_argument("file", metavar="NEW_FILE")
+    capture.add_argument("--profile-only", action="store_true", help="export a portable profile without global settings")
     for command, help_text in (("apply", "apply a JSON edit file to active RAM"),
                                ("restore", "restore a backup to its original controller and slot"),
-                               ("save", "request persistence of the current RAM including global settings")):
+                               ("save", "request persistence of the current RAM including global settings"),
+                               ("slot", "select a profile, which can persist pending changes to the outgoing slot")):
         write = sub.add_parser(command, help=help_text, allow_abbrev=False)
-        if command == "save":
+        if command == "slot":
+            write.add_argument("destination", type=int, choices=range(1, 5))
+        elif command == "save":
             write.set_defaults(save=True)
         else:
             write.add_argument("file", metavar="EDITS" if command == "apply" else "BACKUP")
             write.add_argument("--save", action="store_true", help="also request persistence after verification")
-        write.add_argument("--slot", type=int, choices=range(1, 5), required=True,
-                           help="expected active slot, checked without switching")
+        if command == "restore":
+            write.add_argument("--profile-only", action="store_true",
+                               help="copy a compatible profile or backup into the current slot, preserving globals")
+        write.add_argument("--from-slot" if command == "slot" else "--slot", dest="slot",
+                           type=int, choices=range(1, 5), required=True, help="expected current slot")
         write.add_argument("--recovery", type=Path, metavar="NEW_FILE",
                            help="choose the automatic pre-write backup path")
         write.add_argument("--yes", action="store_true", required=True,
@@ -58,7 +66,10 @@ def show(config, preview):
 
 def run(args):
     if args.command == "restore":
-        wanted = vader5_backup.load_config(args.file)
+        if args.profile_only:
+            profile = vader5_library.load_config(args.file, allow_backup=True)
+        else:
+            wanted = vader5_backup.load_config(args.file)
     elif args.command == "apply":
         changes = vader5_edit.load_changes(args.file)
     entry = registry.find(args.device, registry.KIND_PAD)
@@ -72,22 +83,38 @@ def run(args):
                 current = vader5_edit.edited(current, vader5_edit.load_changes(args.preview))
             return show(current, args.preview is not None)
         if args.command == "backup":
-            vader5_backup.export_config(args.file, current)
-            print(f"Backed up {uid} slot {current.cfg_id + 1} and global settings to {args.file}")
+            if args.profile_only:
+                vader5_library.export_config(args.file, vader5_library.Profile.from_config(current))
+                print(f"Exported profile {current.cfg_id + 1} without global settings to {args.file}")
+            else:
+                vader5_backup.export_config(args.file, current)
+                print(f"Backed up {uid} slot {current.cfg_id + 1} and global settings to {args.file}")
             return
 
         if current.cfg_id != args.slot - 1:
             raise ValueError(f"expected slot {args.slot}, found slot {current.cfg_id + 1}. No slot switch sent.")
+        path = args.recovery or vader5_backup.recovery_path()
+        if args.command == "slot":
+            if args.slot == args.destination:
+                print(f"Profile {args.slot} is already active. No changes sent.")
+                return
+            print(f"Backing up {uid} slot {args.slot} to {path} before switching. "
+                  "Switching can persist pending edits.", file=sys.stderr)
+            selected = vader5_backup.switch_slot(ctrl, args.destination - 1, expected_uid=uid,
+                                                  expected_config=current, recovery_path=path)
+            print(f"Verified active profile {selected.cfg_id + 1}.")
+            return
         if args.command == "apply":
             wanted = vader5_edit.edited(current, changes)
         elif args.command == "save":
             wanted = current
         elif args.command == "restore":
+            if args.profile_only:
+                wanted = profile.for_destination(current)
             vader5_backup.check_compatible(current, wanted)
         if current.blocks() == wanted.blocks() and not args.save:
             print("Already matches. No changes sent.")
             return
-        path = args.recovery or vader5_backup.recovery_path()
         print(f"Backing up {uid} slot {args.slot} to {path} before writing.", file=sys.stderr)
         vader5_backup.write_config(ctrl, wanted, expected_uid=uid, expected_slot=args.slot - 1,
                                    expected_config=current, recovery_path=path, save=args.save)

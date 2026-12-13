@@ -183,17 +183,9 @@ class Prefs:
 
     # -- which pad ---------------------------------------------------------
     #
-    # Not per game: a desk's pads do not change between titles, and a per-game
-    # pad would be a setting nobody could keep straight. It lives here rather
-    # than in the daemon's own file because the app's device picker is what
-    # writes it and the daemon is what reads it, which is exactly the split
-    # this file already bridges for auto mode.
-    #
-    # **Only the routes that hold one pad read it.** The vibration bind is a
-    # pad-side setting with nothing host-side in the loop, so the daemon writes
-    # it to every attached pad that supports it and this is not consulted; a
-    # driver that rewrites trigger effects at 20 Hz, or a relay presenting one
-    # DualSense, has to pick, and picks this one.
+    # The Apex 5 engine passes this selector to monitor, telemetry and DSX
+    # helpers. Vibration presets apply to every eligible pad. The desktop
+    # picker, DualSense relays and xHaptics Auto choose independently.
 
     def primary_pad(self):
         """The selector for the pad single-pad routes act on, or None.

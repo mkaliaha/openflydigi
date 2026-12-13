@@ -17,12 +17,11 @@ real one.
 
 So the dump is taken from the metaobjects themselves. Importing `gui.app` runs
 the QmlElement decorators, after which each class carries a real QMetaObject
-that answers `isConstant()` correctly. Nothing here guesses: every field
-written out is read back from Qt. The output then goes through Qt's own
-qmltyperegistrar, unchanged.
+that answers `isConstant()` correctly. The generator also walks the models'
+base classes and expands Qt list aliases before running qmltyperegistrar.
 
     tools/generate-qmltypes
-    qmllint-qt6 -I . -I /usr/lib64/qt6/qml gui/qml/Main.qml gui/qml/*/*.qml
+    qmllint-qt6 -W 0 -I . -I /usr/lib64/qt6/qml gui/qml/Main.qml gui/qml/*/*.qml
 
 Re-run it after adding or renaming anything a view binds to.
 """
@@ -79,7 +78,11 @@ def type_name(raw):
         raw = bytes(raw).decode()
     elif not isinstance(raw, str):
         raw = bytes(raw.data()).decode()
-    return raw.rstrip("*").strip()
+    name = raw.rstrip("*").strip()
+    # Qt reports these QList specializations by their aliases. The registrar
+    # needs the template spelling to emit isList and the element type, which
+    # let qmllint check sequence members such as length and join.
+    return {"QStringList": "QList<QString>", "QVariantList": "QList<QVariant>"}.get(name, name)
 
 
 def dump_properties(meta):
@@ -131,10 +134,10 @@ def dump_methods(meta):
     return signals, slots
 
 
-def dump_class(cls, singleton=False):
+def dump_class(cls, *, exported, singleton):
     meta = cls.staticMetaObject
     signals, slots = dump_methods(meta)
-    class_infos = [{"name": "QML.Element", "value": "auto"}]
+    class_infos = [{"name": "QML.Element", "value": "auto"}] if exported else []
     if singleton:
         class_infos.append({"name": "QML.Singleton", "value": "true"})
     return {
@@ -151,30 +154,42 @@ def dump_class(cls, singleton=False):
 
 
 def collect():
-    """Every type the Apex5 module exports, and which one is the singleton."""
+    """Group QML exports and their base classes by source for the registrar."""
     from PySide6.QtCore import QObject
 
     from gui import models
     from gui.app import App
 
-    # **Every QObject `gui/models` exports, found rather than listed.** This was
-    # fifteen lines of `(models.X, False)` kept in step by hand, and it was not:
-    # `DockColoursModel` and `EffectParamsModel` were both added, both decorated
-    # `@QmlElement`, and both missing from here -- so qmllint reported the
-    # property that returns one as an unresolved type while the app ran fine.
-    # A list nobody can forget to add to is the fix, the same one the sidebar's
-    # actions got.
-    #
-    # `__all__` is the boundary this package already maintains, and every
-    # QObject in it is a `@QmlElement`: there is no way to ask PySide6 which
-    # classes the decorator registered, since it returns the class unchanged.
-    # A QObject exported here that is *not* one would be the bug, not this.
-    types = [(App, True)]
+    # gui.models exports each of its @QmlElement classes through __all__.
+    exports = [App]
     for name in sorted(models.__all__):
         attr = getattr(models, name)
         if isinstance(attr, type) and issubclass(attr, QObject):
-            types.append((attr, False))
-    return [dump_class(cls, singleton) for cls, singleton in types]
+            exports.append(attr)
+
+    # qmllint needs the full chain up to the built-in QObject to resolve
+    # inherited members. Keep Qt's model classes private to the type file.
+    types = dict.fromkeys(exports, True)
+    for cls in exports:
+        for base in cls.__mro__[1:]:
+            if base is QObject:
+                break
+            if issubclass(base, QObject):
+                types.setdefault(base, False)
+
+    sources = {}
+    for cls, exported in types.items():
+        source = (f"QtCore/{cls.__name__}" if cls.__module__ == "PySide6.QtCore"
+                  else cls.__module__.replace(".", "/") + ".py")
+        sources.setdefault(source, []).append(dump_class(cls, exported=exported, singleton=cls is App))
+    return [{
+        "classes": classes,
+        "outputRevision": OUTPUT_REVISION,
+        "QML_IMPORT_NAME": MODULE,
+        "QML_IMPORT_MAJOR_VERSION": MAJOR,
+        "QML_IMPORT_MINOR_VERSION": MINOR,
+        "inputFile": source,
+    } for source, classes in sources.items()]
 
 
 def main():
@@ -184,18 +199,11 @@ def main():
               file=sys.stderr)
         return 1
 
-    classes = collect()
+    sources = collect()
     os.makedirs(OUT_DIR, exist_ok=True)
     metatypes = os.path.join(OUT_DIR, "apex5metatypes.json")
     with open(metatypes, "w") as fh:
-        json.dump([{
-            "classes": classes,
-            "outputRevision": OUTPUT_REVISION,
-            "QML_IMPORT_NAME": MODULE,
-            "QML_IMPORT_MAJOR_VERSION": MAJOR,
-            "QML_IMPORT_MINOR_VERSION": MINOR,
-            "inputFile": "gui/app.py",
-        }], fh, indent=2)
+        json.dump(sources, fh, indent=2)
 
     qmltypes = os.path.join(OUT_DIR, f"{MODULE}.qmltypes")
     result = subprocess.run(
@@ -210,6 +218,7 @@ def main():
     with open(os.path.join(OUT_DIR, "qmldir"), "w") as fh:
         fh.write(f"module {MODULE}\ntypeinfo {MODULE}.qmltypes\n")
 
+    classes = [c for source in sources for c in source["classes"] if c["classInfos"]]
     constants = sum(1 for c in classes for p in c["properties"] if p.get("constant"))
     print(f"wrote {qmltypes}")
     print(f"  {len(classes)} types, {constants} constant properties")

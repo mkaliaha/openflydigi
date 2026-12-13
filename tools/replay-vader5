@@ -25,7 +25,7 @@ from unicorn import arm_const as arm
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from flydigi import gpa6, gpa6_actions, gpa6_config, gpa6_haptics, gpa6_profile, vader5, vader5_edit
-from flydigi import vader5_backup as backup
+from flydigi import vader5_backup as backup, vader5_library
 
 DIGEST = "16f5c6e953fa14758bc337e9f61c5ecad75dd7a01918b7a72a66763d82a542db"
 FLASH, SRAM = 0x08000000, 0x20000000
@@ -545,13 +545,35 @@ def guarded_writes(fw, root):
     assert not any(key.startswith(b"dev_") and not key.endswith(b"_0") for key in fw.store)
     print("Guarded editor: rotary levels, independent triggers, lost ACK rollback, C macro, Save and restore passed")
 
-    # Simulate the user selecting each other slot outside the editor. Each
-    # recovery package must survive a restart and undo only its own edit.
+    def switch(before, slot):
+        # The dispatcher's A2 acknowledgment precedes the event pump.
+        # Let the first A1 return the old slot, then run the actual tasks.
+        pending = False
+        selections = []
+        def dispatch(report, **kwargs):
+            nonlocal pending
+            replies = send(report, **kwargs)
+            if report[3] == 0xa2:
+                selections.append(report[5])
+                pending = True
+            elif pending and report[3] == 0xa1:
+                pending = False
+                fw.call(0x22108)
+                assert fw.activate() == [0]
+            return replies
+
+        recovery = root / f"leaving-{before.cfg_id}.json"
+        with patch.object(fw, "send", dispatch):
+            selected = backup.switch_slot(fw, slot, expected_uid=uid, expected_config=before,
+                                          recovery_path=recovery)
+        assert not pending and selections == [slot] and selected.cfg_id == slot
+        assert backup.load_config(recovery).blocks() == before.blocks()
+        assert selected.blocks() == snapshot(p)
+        return selected
+
+    current = restored
     for slot in (1, 2, 3):
-        assert p.ask(0xa2, 11, bytes([slot]))[0] == slot
-        fw.call(0x22108)
-        assert fw.activate() == [0] and p.slot() == slot
-        current = backup.read_config(fw, expected_uid=uid)
+        current = switch(current, slot)
         wanted = vader5_edit.edited(current, {
             "bindings": [{"source": "z", "activators": [{"type": "simple", "target": "y"}]}],
             "lighting": {"mode": 0},
@@ -569,6 +591,33 @@ def guarded_writes(fw, root):
         p = fw.boot(reload=True)
         assert p.slot() == slot and snapshot(p) == current.blocks() and fw.step(1 << 17) == 0
     print("Guarded editor: slots 2–4 retained Z → Y across reload and recovered their original bytes")
+
+    # Copy a named profile across slots. Flush the outgoing edit through
+    # A2 alone, then change a global setting before restoring the profile.
+    source = apply(current, vader5_edit.edited(current, changes), "before-copy.json")
+    assert fw.activate() == [0]
+    library = vader5_library.Library(root / "profiles")
+    entry = library.add(source, name="Tap X")
+    library.export(entry, root / "tap.json")
+    imported = library.import_file(root / "tap.json")
+    destination = switch(source, 0)
+    assert fw.store[b"dev_map_3"] == source.blocks()[5]
+    destination = apply(destination, vader5_edit.edited(destination, {"settings": {"sleep_time": 17}}),
+                        "before-sleep.json")
+    wanted = library.get(imported).for_destination(destination)
+    assert wanted.settings()["sleep_time"] == 17 and wanted.blocks()[5] == source.blocks()[5]
+    apply(destination, wanted, "before-paste.json", save=True)
+    assert fw.activate() == [0]
+    fw.call(0x22e34)
+    p = fw.boot(reload=True)
+    assert snapshot(p) == wanted.blocks() and fw.store[b"dev_map_3"] == source.blocks()[5]
+    check_output(fw, 16, "press_once")
+    apply(wanted, backup.load_config(root / "before-paste.json"), "undo-paste.json", save=True)
+    assert fw.activate() == [0]
+    fw.call(0x22e34)
+    p = fw.boot(reload=True)
+    assert snapshot(p) == destination.blocks() and fw.step(1 << 16) == 0
+    print("Guarded A2, portable macro, destination settings, reload, playback and recovery passed")
 
 
 def apex_accepts(blob):

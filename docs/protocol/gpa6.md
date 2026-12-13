@@ -87,7 +87,12 @@ chunk indices. A duplicate last A4 chunk was idempotent on the tested Pro.
 OpenFlydigi retries timed-out chunks up to three attempts and never
 automatically repeats begin or commit.
 
-A2 selects a resident slot. On the tested Pro, unsaved edits survived both
+A2 selects a resident slot. The shared GPA6 selector sends A2
+once and checks the active slot with A1. An A1 timeout or the previous slot
+allows another read, up to three reads in total. The [Vader firmware replay](../research/vader5.md#guarded-configuration)
+showed the A2 acknowledgment arriving before the slot changed.
+
+On the tested Pro, unsaved edits survived both
 reselecting the same slot and switching away and back. A7 requests a save
 of the whole active profile. A4 and A7 cannot write an Apex 5 profile blob.
 **A4 edits can already persist without A7.** Switching slots or restarting
