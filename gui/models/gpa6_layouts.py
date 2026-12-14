@@ -6,8 +6,6 @@ from __future__ import annotations
 
 from flydigi.application.gpa6_draft import Repair
 from flydigi.codecs.gpa6 import actions
-from flydigi.codecs.gpa6.profiles import ProfileConfig
-from flydigi.domain import vader5
 
 from .apex6_haptics import Apex6HapticsModel
 from .gpa6_target import BUTTON_LABELS
@@ -32,7 +30,6 @@ class ApexLayout:
     sources = None
     labels = BUTTON_LABELS
     haptics = Apex6HapticsModel
-    thaw = staticmethod(ProfileConfig.thaw)
 
 
 class VaderLayout:
@@ -40,4 +37,3 @@ class VaderLayout:
     sources.update(m5="M5", m6="M6")
     labels = {**BUTTON_LABELS, **sources}
     haptics = None
-    thaw = staticmethod(vader5.Config.thaw)

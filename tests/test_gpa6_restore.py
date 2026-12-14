@@ -23,12 +23,12 @@ sys.path.insert(0, str(ROOT))
 from flydigi.application.restore import preview
 from flydigi.cli import apex6 as apex_cli, vader5 as vader_cli
 from flydigi.cli.common import Context
-from flydigi.codecs.gpa6 import blocks, inspection, rules
+from flydigi.codecs.gpa6 import blocks, inspection, rules, wire
 from flydigi.domain.devices import Driver
 from flydigi.domain.gpa6_profile import RestoreScope
 from flydigi.drivers import apex_profiles, bus, restore, vader5
 from flydigi.mock.apex6 import FakeApex6, FakeVader5
-from flydigi.storage import apex6, packages, vader5 as recovery, vader5_library
+from flydigi.storage import apex6, gpa6_packages, packages, vader5 as recovery, vader5_library
 from flydigi.storage.catalog import Catalog, reviewed_loader
 
 
@@ -321,11 +321,74 @@ else:
                 data["blocks"]["global"] = "ff" + data["blocks"]["global"][2:]
                 data["sha256"] = packages.digest(data)
                 self.path.write_text(json.dumps(data))
-                with self.assertRaises(ValueError):
+                with self.assertRaises(ValueError) as malformed:
                     catalog.load_profile(self.path, extract=True)
+                self.assertNotIsInstance(malformed.exception, wire.ReloadRequired)
                 with self.assertRaises(ValueError):
                     catalog.library.import_file(self.path)
                 self.assertFalse(catalog.library.directory.exists())
+                self.path.unlink()
+
+    def test_only_complete_matching_live_captures_can_be_projected_to_a_profile(self):
+        for driver, pad, reader in ((Driver.APEX6, FakeApex6(), apex_profiles),
+                                    (Driver.VADER5, FakeVader5(), vader5)):
+            live = reader.read_config(pad, expected_uid=pad.uid)
+            catalog = Catalog(driver, self.root / driver.value)
+            for label, raw in (("slot", bytes([1, 3]) + live.freeze().block(1)[2:]), ("length", b"\x01\x00")):
+                with self.subTest(driver=driver, label=label):
+                    captured = live.freeze()
+                    invalid = replace(captured, values=((1, raw), *captured.values[1:]))
+                    with self.assertRaises(ValueError):
+                        catalog.add(invalid)
+                    with self.assertRaises(ValueError):
+                        catalog.export(self.path, invalid, full=False)
+                    self.assertFalse(self.path.exists() or catalog.library.directory.exists())
+
+    def test_direct_apex_exports_validate_live_origins_but_keep_portable_edits_independent(self):
+        library = apex6.Library(self.root / "apex")
+        live = apex_profiles.read_config(FakeApex6())
+        portable = apex6.unpack_config(apex6.pack_config(live), cfg_id=3)
+        live.require_global()[1] = 3
+        with self.assertRaises(ValueError):
+            library.add(live)
+        with self.assertRaises(ValueError):
+            apex6.export_config(self.path, live)
+        self.assertFalse(self.path.exists() or library.directory.exists())
+
+        portable.name = "Edited on slot 4"
+        portable.motors.blob[-3:] = b"abc"
+        entry = library.add(portable)
+        apex6.export_config(self.path, portable)
+        self.assertEqual(self.path.read_bytes(), library.portable_bytes(entry))
+        restored = apex6.load_config(self.path)
+        self.assertEqual(restored.name, portable.name)
+        self.assertEqual(restored.blocks(), portable.blocks())
+        self.assertEqual(restored.source["slot"], 0)
+        self.assertIsNone(restored.observed_global)
+
+    def test_recovery_rejects_replaced_bytes_even_when_config_and_document_checksum_are_valid(self):
+        publish = packages.publish_bytes
+
+        def substitute(path, content):
+            # The Vader full configuration omits its presentation name when decoded.
+            body = json.loads(content)
+            body.pop("sha256")
+            body["name"] = "Another label"
+            body["sha256"] = packages.digest(body)
+            publish(path, packages.encode(body, sort_keys=True))
+
+        for driver, pad, reader in ((Driver.APEX6, FakeApex6(), apex_profiles),
+                                    (Driver.VADER5, FakeVader5(), vader5)):
+            with self.subTest(driver=driver):
+                current = reader.read_config(pad, expected_uid=pad.uid)
+                catalog = Catalog(driver, self.root / driver.value)
+                publisher = catalog.publisher("restore", path=self.path)
+                with patch.object(packages, "publish_bytes", substitute), self.assertRaisesRegex(
+                        ValueError, "did not verify"):
+                    publisher(current)
+                self.assertIsNone(publisher.path)
+                self.assertIsNone(publisher.entry)
+                self.assertTrue(catalog.load_backup(self.path).contents.same_baseline(current.freeze()))
                 self.path.unlink()
 
     def test_automatic_recovery_keeps_public_format_and_location_without_granting_restore_consent(self):
@@ -602,20 +665,24 @@ class RestoreTests(unittest.TestCase):
             restore.apex(pad, plan, load=apex6.load_package, publish_recovery=fail)
         self.assertFalse(any(c == 0xa7 for c, _ in pad.history))
 
-    def test_apex_recovery_must_read_back_exactly_before_dispatch(self):
-        self.prepare(RestoreScope.APEX_PROFILE)
-        library = apex6.Library(self.root)
-        read = apex6.load_backup
-        def tamper(path):
-            tampered = read(path)
-            data = bytearray(tampered.observed_global)
-            data[5] ^= 1
-            tampered.observed_global = bytes(data)
-            return tampered
-        with patch.object(apex6, "load_backup", side_effect=tamper), self.assertRaisesRegex(
-                ValueError, "did not verify"):
-            self.execute(publish=library.publish_recovery)
-        self.assert_no_changes()
+    def test_recovery_must_decode_exactly_before_dispatch(self):
+        unpack = gpa6_packages.Backup.unpack
+
+        def tamper(format, raw):
+            recovered = unpack(format, raw)
+            recovered.require_global()[5] ^= 1
+            return recovered
+
+        for scope in (RestoreScope.APEX_PROFILE, RestoreScope.VADER_PROFILE):
+            with self.subTest(scope=scope):
+                self.prepare(scope)
+                publisher = Catalog(scope.driver).publisher("restore", path=self.root / scope.value)
+                with patch.object(gpa6_packages.Backup, "unpack", tamper), self.assertRaisesRegex(
+                        ValueError, "did not verify"):
+                    self.execute(publish=publisher)
+                self.assertIsNone(publisher.path)
+                self.assert_no_changes()
+                self.path.unlink()
 
 
 if __name__ == "__main__":

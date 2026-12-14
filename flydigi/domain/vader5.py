@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections import Counter
 from typing import Any, Mapping
 
-from ..codecs.gpa6 import actions, blocks, feedback, inspection, macros, profile, rules, wire
+from ..codecs.gpa6 import actions, blocks, inspection, macros, profile, rules, wire
 from ..codecs.gpa6.issues import Issue
 from ..codecs.gpa6.motors import SIDES
 from ..codecs.gpa6.profiles import Gpa6Config, validate_domains
@@ -55,42 +55,22 @@ class Config(Gpa6Config):
         result._captured_mapping = snapshot.captured_mapping
         return result
 
+    @classmethod
+    def from_active(cls, ram: dict[int, bytes], source: dict[str, Any]) -> Config:
+        result = cls(ram, source)
+        try:
+            result.validate()
+        except MappingRefused as exc:
+            # Shortcut advice is valid only for a live capture. A bad package
+            # or proposed edit says nothing about the controller's current RAM.
+            raise wire.ReloadRequired(exc.recovery(result)) from exc
+        return result
+
+    def validate(self) -> None:
+        validate(self)
+
     def describe_mapping(self) -> dict[str, Any]:
         return inspection.describe(self.mapping.blob, rules=rules.from_info(self.source))
-
-    def settings(self) -> dict[str, Any]:
-        return blocks.global_config(self.global_data, self.source["format_versions"][0])
-
-    def vibration(self, target: str) -> dict[str, Any]:
-        return feedback.HapticConfig(self.mapping.blob, self.motors.blob,
-                                     trigger_haptic=False).vibration(target)
-
-    def set_vibration(self, target: str, *, enabled: bool | None = None, level: int | None = None) -> None:
-        """Rotary grip curves and independent trigger vibration, without scenes."""
-        if enabled is not None and type(enabled) is not bool:
-            raise ValueError("enabled must be boolean")
-        if level is not None and (type(level) is not int or not 1 <= level <= 5):
-            raise ValueError("vibration level must be 1..5")
-        if target == "grips":
-            if enabled is None and level is None:
-                return
-            self.upgrade_mapping()
-            curve: dict[str, Any] = {}
-            if level is not None:
-                curve = dict(start=(0, 0), end=(255, feedback.GRIP_LEVELS[level]), points=[])
-                if enabled is None:
-                    enabled = True
-            for side in SIDES:
-                self.mapping._set_vibration_curve("grip", side, enabled=enabled, **curve)
-            return
-        current = self.motors.trigger(target)
-        if level is not None:
-            self.upgrade_mapping()
-            feedback.set_trigger_level(self.mapping, target, level)
-        if enabled is True and current["mode"] != 2:
-            self.motors.set_trigger(target, 2, feedback.BIND_PARAMS)
-        elif enabled is False:
-            self.motors.set_trigger(target, 0)
 
 
 def validate_source(source: dict[str, Any]) -> None:
@@ -142,7 +122,7 @@ def _validate_mapping(config: Gpa6Config) -> None:
     decoded = report.decoded
     if report.activation:
         raise MappingRefused(decoded, report.activation, build)
-    if decoded["version"] != "1.10":
+    if decoded["version"] != build.edit_layout:
         if blob != config._captured_mapping:
             raise wire.ProtocolError("Vader mapping edits require XMUL 1.10")
         # A4 rejects sparse old layouts and normalizes old left-stick gyro

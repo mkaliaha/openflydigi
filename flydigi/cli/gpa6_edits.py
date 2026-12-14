@@ -9,7 +9,7 @@ import json
 from typing import Any, Callable
 
 from ..codecs.gpa6 import blocks, inspection, rules
-from ..domain.gpa6_profile import Snapshot
+from ..codecs.gpa6.profiles import Gpa6Config
 from ..storage.gpa6_packages import load_changes
 from .common import Effect, register
 from .gpa6_options import slot_guard, write_options
@@ -43,7 +43,8 @@ def read_edits(args: argparse.Namespace) -> dict[str, Any] | None:
     return None if path is None else load_changes(path)
 
 
-def show(snapshot: Snapshot, *, preview: bool, vibration: Callable[[str], dict[str, Any]]) -> None:
+def show(config: Gpa6Config, *, preview: bool) -> None:
+    snapshot = config.freeze()
     source = snapshot.source()
     print(json.dumps({
         "uid": snapshot.uid, "slot": source["slot"] + 1,
@@ -51,5 +52,5 @@ def show(snapshot: Snapshot, *, preview: bool, vibration: Callable[[str], dict[s
         "settings": blocks.global_config(snapshot.block(1), source["format_versions"][0]),
         "lighting": blocks.lighting_config(snapshot.block(4)),
         "mapping": inspection.describe(snapshot.block(5), rules=rules.from_info(source)),
-        "vibration": {target: vibration(target) for target in ("grips", "left", "right")},
+        "vibration": {target: config.vibration(target) for target in ("grips", "left", "right")},
     }, ensure_ascii=False, indent=2))

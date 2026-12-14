@@ -6,13 +6,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 
-from ..codecs.gpa6 import profiles
-from ..codecs.gpa6.wire import FEATURES, ProtocolError, ReloadRequired
+from ..codecs.gpa6 import blocks, migration, profiles, rules
+from ..codecs.gpa6.wire import ProtocolError, ReloadRequired
 from ..domain import vader5
 from ..domain.devices import Driver
-from ..domain.gpa6_plan import Triggers, plan_blocks
-from ..domain.gpa6_profile import Plan, Snapshot
-from .apex_profiles import check_full_source, mapping_for_profile
+from ..domain.gpa6_plan import plan_blocks
+from ..domain.gpa6_profile import Plan, RestoreScope, Snapshot
 
 
 def _check_edit(before: Snapshot, after: Snapshot, permitted: tuple[int, ...]) -> None:
@@ -78,35 +77,69 @@ class EditorWrite:
         return cls(baseline, replace(baseline, values=values), lighting=True, save=save)
 
 
-def plan_active(driver: Driver, edit: EditorWrite | BatchWrite) -> Plan:
-    """Qualify edits using the selected loader. File conversions belong to restore."""
-    before, after = edit.baseline, edit.candidate
-    include_globals = isinstance(edit, BatchWrite) and edit.edit_globals
+def check_full_source(baseline: Snapshot, candidate: Snapshot) -> None:
+    sources = []
+    for value in (baseline, candidate):
+        source = value.source()
+        source.pop("captured_at", None)
+        if (type(source.get("mock")) is not bool or type(value.slot) is not int
+                or (source["uid"], source["slot"]) != (value.uid, value.slot)):
+            raise ProtocolError("Full recovery requires the original controller, provenance and slot")
+        data = value.blocks().get(1)
+        if data is None or data[:2] != bytes([1, source["slot"]]):
+            raise ProtocolError("Missing or mismatched global settings for this slot")
+        blocks.global_config(data, source["format_versions"][0])
+        sources.append(source)
+    if sources[0] != sources[1]:
+        raise ProtocolError("Full backup differs from the active controller, firmware or slot")
+
+
+def bind_mapping(current: profiles.Gpa6Config, wanted: profiles.Gpa6Config, *, review_unchanged: bool,
+                 restore: RestoreScope | None = None) -> None:
+    """Bind the final XMUL on a private validated draft, never on a file or live pad."""
+    # An exact-layout loader has already verified activation, the captured
+    # bytes and the writable version. Never migrate its rollback evidence.
+    if rules.from_info(current.source).loader is rules.Loader.VADER:
+        return
+    blob = wanted.mapping.blob
+    unchanged = blob == current.mapping.blob
+    # Applying just lighting or settings does not load XMUL. Save can.
+    if unchanged and not review_unchanged:
+        return
+    same_origin = all(wanted.source[key] == current.source[key]
+                      for key in ("uid", "slot", "firmware", "format_versions"))
+    retain = same_origin and (restore is not None or unchanged)
+    mapped = migration.mapping_for_write(blob, current.source["format_versions"][1],
+                                         retain_for=current.source if retain else None)
+    if restore is not None and restore.full and mapped != blob:
+        raise ProtocolError("Full recovery cannot migrate XMUL. Review a portable profile instead.")
+    blob[:] = mapped
+
+
+def draft(driver: Driver, snapshot: Snapshot) -> profiles.ProfileConfig | vader5.Config:
+    """Open an editable copy using the original selection, never a presentation layout."""
     if driver is Driver.VADER5:
-        # Validate retained factory layouts against the original read, including
-        # exact rollback and the restricted persistent trigger records.
-        vader5.validate(vader5.Config.thaw(before))
-        vader5.validate(vader5.Config.thaw(after))
-        triggers = Triggers.VIBRATION
-    elif driver is Driver.APEX6:
-        current, wanted = profiles.ProfileConfig.thaw(before), profiles.ProfileConfig.thaw(after)
-        profiles.validate(current)
-        profiles.validate(wanted)
-        if include_globals:
-            check_full_source(before, after)
-        # Lighting Apply does not load XMUL. A7 can persist it even when
-        # the editor changed only lighting, so check the layout before Save.
-        lighting = isinstance(edit, EditorWrite) and edit.lighting
-        if edit.save or current.mapping.blob != wanted.mapping.blob or not (lighting or include_globals):
-            mapped = mapping_for_profile(wanted, current)
-            if mapped != wanted.mapping.blob:
-                wanted.mapping.blob[:] = mapped
-                profiles.validate(wanted)
-                after = wanted.freeze()
-        haptic = current.source["features_raw"] & (1 << FEATURES.index("trigger_haptic"))
-        triggers = Triggers.HAPTIC if haptic else Triggers.UNAVAILABLE
-    else:
-        raise ValueError("Expected a GPA6 profile driver")
+        return vader5.Config.thaw(snapshot)
+    if driver is Driver.APEX6:
+        return profiles.ProfileConfig.thaw(snapshot)
+    raise ValueError("Expected a GPA6 profile driver")
+
+
+def plan_active(driver: Driver, edit: EditorWrite | BatchWrite) -> Plan:
+    """Apply the same reviewed edit contract to any qualified live loader."""
+    before, after = edit.baseline, edit.candidate
+    current, wanted = draft(driver, before), draft(driver, after)
+    current.validate()
+    wanted.validate()
+    include_globals = isinstance(edit, BatchWrite) and edit.edit_globals
+    if include_globals:
+        check_full_source(before, after)
+    lighting = isinstance(edit, EditorWrite) and edit.lighting
+    bind_mapping(current, wanted, review_unchanged=edit.save or not (lighting or include_globals))
+    if wanted.mapping.blob != after.block(5):
+        wanted.validate()
+        after = wanted.freeze()
+    triggers = rules.from_info(current.source).triggers(current.source["features_raw"])
     return plan_blocks(before, after, triggers=triggers, save=edit.save, allow_globals=include_globals)
 
 

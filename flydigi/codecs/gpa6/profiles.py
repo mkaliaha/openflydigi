@@ -4,14 +4,15 @@
 """Lossless GPA6 profile drafts and validation, independent of file encoding."""
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
 import copy
-from dataclasses import replace
 import hashlib
 from typing import Any, TypeVar, Union
 
 from ...domain.gpa6_profile import Snapshot, validate_source_fields
 from ...domain.settings import validate_global
 from . import blocks, inspection, migration, motors, profile, rules, wire
+from .feedback import HapticConfig
 from .issues import Issue
 
 Draft = TypeVar("Draft", bound="Gpa6Config")
@@ -24,7 +25,7 @@ def integer(value: object, low: int, high: int) -> bool:
     return type(value) is int and low <= value <= high
 
 
-class Gpa6Config:
+class Gpa6Config(ABC):
     """One working copy of the active GPA6 domains, independent of file scope.
 
     Keep the working slot separate from source metadata. A retained factory
@@ -42,6 +43,20 @@ class Gpa6Config:
         self.cfg_id = cfg_id
         self._global = None if global_data is None else bytearray(global_data)
 
+    @classmethod
+    @abstractmethod
+    def thaw(cls, value: Snapshot) -> Gpa6Config:
+        """Restore a private working copy of a review without authorizing edits."""
+
+    @classmethod
+    @abstractmethod
+    def from_active(cls: type[Draft], ram: dict[int, bytes], source: dict[str, Any]) -> Draft:
+        """Construct a validated draft from a complete device read."""
+
+    @abstractmethod
+    def validate(self) -> None:
+        """Validate this draft under its original loader and package constraints."""
+
     def active_slot(self) -> int:
         if type(self.cfg_id) is not int or self.cfg_id not in range(4):
             raise ValueError("A live GPA6 profile must have a slot in 0..3")
@@ -58,6 +73,32 @@ class Gpa6Config:
             raise ValueError("Editing requires a live capture with global settings")
         return self._global
 
+    def settings(self) -> dict[str, Any]:
+        return blocks.global_config(self.require_global(), self.source["format_versions"][0])
+
+    def feedback(self) -> HapticConfig:
+        """Decode actuator capabilities independently of the stored trigger mode."""
+        features = self.source["features_raw"]
+        build = rules.from_info(self.source)
+        return HapticConfig(self.mapping.blob, self.motors.blob, cfg_id=self.cfg_id,
+                            haptic_grip=bool(features & (1 << wire.FEATURES.index("haptic_grip"))),
+                            triggers=build.triggers(features))
+
+    def vibration(self, target: str) -> dict[str, Any]:
+        return self.feedback().vibration(target)
+
+    def set_vibration(self, target: str, *, enabled: bool | None = None, level: int | None = None) -> None:
+        view = self.feedback()
+        edit_layout = rules.from_info(self.source).edit_layout
+        if edit_layout and (level is not None or target == "grips" and enabled is not None):
+            # The rotary build requires new XMUL edits in 1.10. A trigger
+            # toggle alone changes the motor record and leaves XMUL intact.
+            if blocks.mapping_header(view.mapping.blob)["version"] != edit_layout:
+                view.mapping.blob[:] = migration.upgrade_to_110(view.mapping.blob)
+        view.set_vibration(target, enabled=enabled, level=level)
+        self.mapping.blob[:] = view.mapping.blob
+        self.motors.blob[:] = view.motors.blob
+
     def set_setting(self, name: str, value: bool | int) -> None:
         validate_global(name, value)
         _, region = blocks.global_field(name)
@@ -67,11 +108,8 @@ class Gpa6Config:
         return copy.deepcopy(self)
 
     def freeze(self) -> Snapshot:
-        snapshot = Snapshot.capture(self, captured_mapping=self._captured_mapping)
-        # Portable packages omit globals. Live edits always retain the evidence.
-        if self._global is not None and snapshot.global_data is None:
-            return replace(snapshot, values=((1, bytes(self._global)), *snapshot.values))
-        return snapshot
+        # Portable serialization can omit globals. A live review never does.
+        return Snapshot.capture(self, captured_mapping=self._captured_mapping, global_data=self._global)
 
     def matches_snapshot(self, other: Gpa6Config) -> bool:
         return self.freeze().same_baseline(other.freeze())
@@ -116,6 +154,17 @@ class ProfileConfig(Gpa6Config):
         return cls(value.block(5), value.block(4), value.block(6),
                    value.source(), name=value.name, cfg_id=value.slot, observed_global=value.global_data)
 
+    @classmethod
+    def from_active(cls, ram: dict[int, bytes], source: dict[str, Any]) -> ProfileConfig:
+        slot = source["slot"]
+        result = cls(ram[5], ram[4], ram[6], source, observed_global=ram[1],
+                     name=f"Profile {slot + 1}", cfg_id=slot)
+        result.validate()
+        return result
+
+    def validate(self) -> None:
+        validate(self)
+
     def describe(self) -> dict[str, Any]:
         blocks = self.blocks()
         return {"name": self.name, "source": copy.deepcopy(self.source),
@@ -147,6 +196,8 @@ def validate_domains(config: Gpa6Config) -> None:
     if any(not 1 <= len(data) <= wire.MAX_RAM_SIZE for data in values.values()):
         raise ValueError("invalid profile block size")
     profile.MappingConfig(values[5])
+    blocks.mapping_header(values[5], protocol_version=config.source["format_versions"][1],
+                          build=rules.from_info(config.source))
     blocks.lighting_config(values[4])
     motors.MotorConfig(values[6])
 
@@ -155,4 +206,3 @@ def validate(config: ProfileConfig) -> None:
     validate_source(config.source)
     validate_name(config.name)
     validate_domains(config)
-    blocks.mapping_header(config.mapping.blob, protocol_version=config.source["format_versions"][1])

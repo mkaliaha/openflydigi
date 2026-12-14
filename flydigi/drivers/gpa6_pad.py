@@ -13,12 +13,14 @@ from ..application.gpa6_profiles import BatchWrite, EditorWrite, plan_active, pl
 from ..application.restore import Preview
 from ..application.settings import SettingChange, plan_settings
 from ..codecs.gpa6 import rules
+from ..codecs.gpa6.profiles import Gpa6Config
 from ..domain.devices import Driver, Operation
 from ..domain.gpa6_profile import Package, Plan, RestoreScope, Snapshot
 from . import gpa6_write
-from .gpa6_capture import Capture, active_state, checked_global, ram, verified_uid
+from .gpa6_capture import Capture, active_state, checked_global, ram, source, verified_uid
+from .gpa6_editor import Gpa6Editor
 
-C = TypeVar("C", bound=gpa6_write.Configuration)
+C = TypeVar("C", bound=Gpa6Config)
 Check = Callable[[], None]
 
 
@@ -71,6 +73,8 @@ class Gpa6Pad(ABC, Generic[C]):
     """
 
     driver: Driver
+    config_type: type[C]
+    recovery_required: bool
 
     def __init__(self, ctrl: Any, uid: str) -> None:
         self.ctrl = ctrl
@@ -99,9 +103,10 @@ class Gpa6Pad(ABC, Generic[C]):
     def snapshot(self, *, operation: Operation | None = None) -> Capture:
         return gpa6_write.read_retry(self._capture, operation)
 
-    @abstractmethod
+    @final
     def from_snapshot(self, capture: Capture) -> C:
-        """Decode a checked live capture with this model's loader rules."""
+        """Only active reads may attach advice about the current slot."""
+        return self.config_type.from_active(ram(capture), source(capture))
 
     def _check_switch_review(self, baseline: Snapshot | None) -> None:
         """A restricted transport can additionally require a prior full review."""
@@ -113,9 +118,16 @@ class Gpa6Pad(ABC, Generic[C]):
         """Grant access to the selected transport for one explicit switch."""
 
     @abstractmethod
+    def _editor(self, *, check_cancelled: Check | None, dispatched: Event | None) -> Gpa6Editor:
+        """Grant the writer only its permitted transport and identity checks."""
+
+    @final
     def write_protocol(self, capture: Capture, *, check_cancelled: Check | None,
                        dispatched: Event | None) -> gpa6_write.WriteProtocol:
-        """Provide command permissions and the model's dispatch guards."""
+        # Retry only identification. Binding a stale capture and dispatching
+        # persistent commands remain outside the retry boundary.
+        editor = gpa6_write.read_retry(self._editor, check_cancelled=check_cancelled, dispatched=dispatched)
+        return editor.bind(capture, recovery_required=self.recovery_required)
 
     @final
     def read(self, *, verify_global: bool = False) -> C:

@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: MIT
 
 """Run the same profile commands through both installed GPA6 CLI adapters."""
+import argparse
 from collections import deque
 from io import StringIO
 import json
@@ -17,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from flydigi import mock, registry
 from flydigi.cli import apex6, vader5
-from flydigi.cli.common import Context
+from flydigi.cli.common import Context, Effect, resolve
 from flydigi.domain.devices import Driver
 from flydigi.drivers.gpa6_pad import Gpa6Pad
 from flydigi.storage.catalog import Catalog, Publisher
@@ -71,6 +72,46 @@ class ProfileCommands(unittest.TestCase):
             with self.subTest(args=args):
                 first, second = [parser.parse_args(args) for parser in parsers]
                 self.assertIs(first.handler, second.handler)
+
+    def test_shared_commands_do_not_build_unrelated_options(self):
+        declared = []
+        add = argparse.ArgumentParser.add_argument
+
+        def record(parser, *names, **options):
+            declared.extend(names)
+            return add(parser, *names, **options)
+
+        with patch.object(argparse.ArgumentParser, "add_argument", record):
+            parser = apex6.build_parser()
+            self.assertIn("gyro", parser.format_help())
+            self.assertIs(resolve(parser, parser.parse_args(["show"])), Effect.INSPECT)
+            self.assertNotIn("--mouse-window-radius", declared)
+            self.assertNotIn("--watch", declared)
+
+            # A reused parser must install each command's grammar once, even
+            # when help is requested before parsing an actual edit.
+            leaf = next(action for action in parser._actions
+                        if isinstance(action, argparse._SubParsersAction)).choices["gyro"]
+            self.assertIn("--mouse-window-radius", leaf.format_usage())
+            self.assertIn("--mouse-window-radius", leaf.format_help())
+            edit = parser.parse_args(["gyro", "--mouse-window-radius", "0"])
+            self.assertIs(resolve(parser, edit), Effect.WRITE)
+            self.assertIs(resolve(parser, parser.parse_args(["gyro"])), Effect.INSPECT)
+            self.assertEqual(declared.count("--mouse-window-radius"), 1)
+            self.assertNotIn("--watch", declared)
+
+    def test_extra_commands_and_renderer_flags_stay_scoped_to_apex(self):
+        args = ["fusion-play", "renderer", "--watch", "--from-slot", "3"]
+        parser = apex6.build_parser()
+        playback = parser.parse_args(args)
+        self.assertIs(resolve(parser, playback), Effect.LIVE)
+        self.assertEqual(playback.options, args[2:])
+        with patch.object(registry, "resolve_vader5", side_effect=AssertionError("unexpected probe")):
+            for command in (args, ["set-setting", "sleep_time", "20"], ["vibration-test"]):
+                context = Context(StringIO(), StringIO())
+                status = vader5.main(["--device", "mock:pad1", *command], context)
+                self.assertEqual(status, 2)
+                self.assertIn(command[0], context.stderr.getvalue())
 
     def test_repeated_selectors_cannot_replace_the_target_before_discovery(self):
         for pad in self.paired():
@@ -145,6 +186,26 @@ class ProfileCommands(unittest.TestCase):
                 self.invoke(*library, "remove", entry, offline=True)
                 self.assertEqual(json.loads(self.invoke(*library, "list", offline=True)), [])
             self.assertFalse(pad.history)
+
+    def test_preview_matches_the_verified_mixed_edit_on_both_builds(self):
+        self.edit.write_text(json.dumps({
+            "settings": {"sleep_time": 30},
+            "lighting": {"mode": 5, "config": {"brightness": 30, "speed": 42}},
+            "bindings": [{"source": "m1", "activators": [{"type": "simple", "target": "b"}]}],
+            "vibration": {"grips": {"level": 2}, "left": {"enabled": False}},
+        }))
+        for pad in self.paired():
+            with self.subTest(driver=self.driver):
+                preview = json.loads(self.invoke("show", "--preview", self.edit, "--from-slot", 1))
+                self.assertTrue(preview["preview"])
+                self.assertEqual(preview["vibration"]["grips"]["level"], 2)
+                self.assertFalse(self.mutations())
+                self.invoke("apply", self.edit, "--yes", "--from-slot", 1)
+                self.assertIn(0xa0, self.mutations())
+                self.assertIn(0xa4, self.mutations())
+                self.assertNotIn(0xa2, self.mutations())
+                self.assertNotIn(0xa7, self.mutations())
+                self.assertEqual(json.loads(self.invoke("show")), dict(preview, preview=False))
 
     def test_existing_recovery_or_lost_save_reply_never_replays_persistence(self):
         for pad in self.paired():

@@ -6,7 +6,6 @@ from PySide6.QtCore import QObject, Property, Signal
 from PySide6.QtQml import QmlElement
 
 from flydigi.application.gpa6_draft import require_trigger_edit
-from flydigi.application.gpa6_edit import apex_feedback
 from flydigi.codecs.gpa6 import feedback, wire
 
 QML_IMPORT_NAME = "OpenFlydigi"
@@ -135,7 +134,7 @@ class Apex6HapticsModel(QObject):
 
     def _config(self):
         package = self._profile.gpa6Config
-        return apex_feedback(package) if package is not None else None
+        return package.feedback() if package is not None else None
 
     def state(self, target):
         key = self._profile.generation

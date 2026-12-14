@@ -110,10 +110,10 @@ class ProfileModel(QObject):
         self._triggers = TriggerModel(self)
         self._sticks = StickModel(self)
         self._motion = MotionModel(self)
-        self.gpa6 = Gpa6Profile(self, ApexLayout, editable=lambda: self.gpa6Controller.editable)
+        self.gpa6 = Gpa6Profile(self, ApexLayout, driver=Driver.APEX6, editable=lambda: self.gpa6Controller.editable)
         self.gpa6.edited.connect(self.editsChanged)
         self.gpa6.edited.connect(self.dirtyChanged)
-        self._gpa6_controller = Gpa6Controller(self.gpa6, driver=Driver.APEX6)
+        self._gpa6_controller = Gpa6Controller(self.gpa6)
         self._gpa6_controller.bind(lambda: self.activeController is not None, self.dirtyChanged, self.cfgIdChanged, self.writingChanged,
                           available=self.gpa6Available)
         self._gpa6_controller.profileReplacing.connect(self.profileReplacing)

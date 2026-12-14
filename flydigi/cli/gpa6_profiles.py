@@ -13,34 +13,38 @@ import json
 import os
 from pathlib import Path
 import sys
-from typing import Any, Callable, ClassVar, Generic, TypeVar
+from typing import Any, ClassVar, Generic
 
-from ..application.gpa6_profiles import BatchWrite
+from .. import device, identity
+from ..application.gpa6_edit import Draft as C, edited
+from ..application.gpa6_profiles import BatchWrite, plan_active
 from ..application.restore import preview
 from ..application.settings import SettingChange, set_settings
 from ..codecs.gpa6 import rules
-from ..codecs.gpa6.profiles import Gpa6Config
 from ..codecs.gpa6.wire import ReloadRequired
 from ..domain.devices import Driver
 from ..domain.gpa6_profile import Snapshot
 from ..drivers.gpa6_pad import Gpa6Pad
 from ..drivers.settings import ProfileSettings
 from ..storage.catalog import Catalog, Publisher, reviewed_loader
-from .common import Context, Effect, register, resolve
+from .common import Command, Context, Effect, register, resolve, run
 from .gpa6_edits import read_edits, register_edits, show
 from .gpa6_options import check_guards, expected_slot, write_options, zero_based_guard
 from .library import backup_entry, register_library
 
-C = TypeVar("C", bound=Gpa6Config)
-Changes = dict[str, Any]
+
+def run_profiles(argv: list[str] | None, context: Context | None, command: Command, *,
+                 errors: tuple[type[Exception], ...] = ()) -> int:
+    return run(argv, context, command, interrupt=130,
+               errors=(device.DeviceNotFound, device.DeviceBusy, identity.WrongDevice, OSError, ValueError, *errors))
 
 
 @dataclass(frozen=True)
 class Invocation(ABC, Generic[C]):
     """Open lazily, after effect checks and external document decoding.
 
-    The adapters bind the permitted transport, configuration codec and
-    existing public output for each command. Offline files never select a pad.
+    The adapters bind the permitted transport and existing public output
+    for each command. Offline files never select a pad.
     """
     parser: argparse.ArgumentParser
     args: argparse.Namespace
@@ -60,15 +64,14 @@ class Invocation(ABC, Generic[C]):
     @abstractmethod
     def open_pad(self) -> Gpa6Pad[C]: ...
 
-    @abstractmethod
-    def edited_config(self, current: C, changes: Changes) -> C: ...
+    def batch(self, current: C, wanted: C, *, edit_globals: bool) -> BatchWrite:
+        return BatchWrite(current.freeze(), wanted.freeze(), save=self.save, edit_globals=edit_globals)
 
-    @abstractmethod
-    def vibration(self, config: C) -> Callable[[str], dict[str, Any]]: ...
-
-    def write_config(self, current: C, wanted: C, *, edit_globals: bool) -> C:
-        request = BatchWrite(current.freeze(), wanted.freeze(), save=self.save, edit_globals=edit_globals)
+    def write_config(self, request: BatchWrite) -> C:
         return self.pad.write_editor(request, publish_recovery=self.publish_recovery)
+
+    def save_current(self, current: C) -> C:
+        return self.write_config(self.batch(current, current, edit_globals=False))
 
     @abstractmethod
     def exported(self, snapshot: Snapshot, *, full: bool) -> None: ...
@@ -160,13 +163,24 @@ def report_verified(save: bool) -> None:
 def apply(job: Invocation[C]) -> int:
     changes = read_edits(job.args)
     current = job.active(verify_global=True)
-    wanted = current if changes is None else job.edited_config(current, changes)
-    if job.effect is Effect.INSPECT:
-        show(wanted.freeze(), preview=changes is not None, vibration=job.vibration(wanted))
-        return 0
     if changes is None:
-        raise ValueError("Expected an edit document")
-    before, after = current.freeze(), wanted.freeze()
+        if job.effect is not Effect.INSPECT:
+            raise ValueError("Expected an edit document")
+        show(current, preview=False)
+        return 0
+
+    # Preview the same qualified bytes that Apply will submit. The driver
+    # repeats qualification under its claim before publishing recovery.
+    wanted = edited(current, changes)
+    request = job.batch(current, wanted, edit_globals="settings" in changes)
+    plan = plan_active(job.driver, request)
+    if plan.wanted != request.candidate:
+        request = replace(request, candidate=plan.wanted)
+        wanted = type(current).thaw(plan.wanted)
+    if job.effect is Effect.INSPECT:
+        show(wanted, preview=True)
+        return 0
+    before, after = request.baseline, request.candidate
     if before.values == after.values and not job.save:
         print("Already matches. No changes sent.")
         return 0
@@ -179,7 +193,7 @@ def apply(job: Invocation[C]) -> int:
             raise ValueError("unconfirmed setting readback")
     else:
         # Keep a mixed edit under one baseline, backup and Save.
-        job.write_config(current, wanted, edit_globals="settings" in changes)
+        job.write_config(request)
     report_verified(job.save)
     return 0
 
@@ -188,7 +202,7 @@ def save(job: Invocation[C]) -> int:
     current = job.active()
     for issue in current.issues_for(rules.from_info(current.source)):
         print(issue.message, file=sys.stderr)
-    job.saved(job.write_config(current, current, edit_globals=False))
+    job.saved(job.save_current(current))
     return 0
 
 

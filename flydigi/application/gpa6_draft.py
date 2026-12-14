@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Sequence, Union
 
-from ..codecs.gpa6 import blocks, edits, migration, rules, wire
+from ..codecs.gpa6 import blocks, edits, inspection, migration, rules, wire
 from ..codecs.gpa6.feedback import HapticConfig
 from ..codecs.gpa6.profile import MappingConfig
 from ..codecs.gpa6.profiles import ProfileConfig
@@ -69,13 +69,8 @@ def supports_features(draft: Draft) -> bool:
 def feature_config(draft: Draft) -> MappingConfig:
     """Begin an edit needing the advertised writable layout, including old factory RAM."""
     version = draft.source["format_versions"][1]
-    if isinstance(draft, vader5.Config):
-        # This qualified loader can still have factory 1.8 data on protocol 110.
-        blocks.require_mapping_features(version)
-        candidate = draft.copy()
-        candidate.upgrade_mapping()
-        return candidate.mapping
-    return migration.mapping_feature_config(draft.mapping.blob, version, draft.cfg_id)
+    return migration.mapping_feature_config(draft.mapping.blob, version, draft.cfg_id,
+                                            build=rules.from_info(draft.source))
 
 
 def analog_config(draft: Draft) -> MappingConfig:
@@ -89,15 +84,24 @@ def checked_mapping(draft: Draft, mapping: MappingConfig, baseline: Draft | None
     """Try one proposed mapping on a private copy, retaining exact undo bytes."""
     candidate = draft.copy()
     candidate.mapping = mapping.copy()
-    if isinstance(candidate, vader5.Config):
+    build = rules.from_info(draft.source)
+    # A plain trigger-mode edit can leave an older factory mapping untouched.
+    # Convert actual mapping changes at edit time so both clients review the
+    # layout the writer will send. Undo still compares with the original RAM.
+    if baseline is not None and candidate.mapping.blob == baseline.mapping.blob:
+        return candidate, None
+    modern = supports_features(draft)
+    if modern:
         prior = migration.zone_migration_conflicts(draft.mapping)
         if prior:
             left = migration.zone_migration_conflicts(candidate.mapping)
-            if left and left < prior:
+            # A retained layout may still be edited in place while the
+            # same curve is being repaired. Never submit the unfinished draft.
+            if left and (left < prior or build.edit_layout is None and left == prior):
                 return candidate, Repair(zones=tuple(sorted(left)))
         candidate.upgrade_mapping()
         try:
-            vader5.validate(candidate)
+            candidate.validate()
         except vader5.MappingRefused as refusal:
             # Clearing the final zone conflict can reveal a different set of
             # activation issues. Subsequent edits must strictly improve it.
@@ -107,6 +111,12 @@ def checked_mapping(draft: Draft, mapping: MappingConfig, baseline: Draft | None
     if baseline is not None:
         migration.restore_draft_layout(candidate.mapping, baseline.mapping,
                                        rules=rules.from_info(baseline.source))
+    if modern and build.edit_layout is None:
+        # An older profile can contain an extra button bound to itself.
+        # Let the user repair it before submitting the converted layout.
+        issues = inspection.activation_issues(candidate.mapping.blob, rules=build)
+        if issues:
+            return candidate, Repair(detail=", ".join(dict.fromkeys(issue.message for issue in issues)))
     return candidate, None
 
 

@@ -4,11 +4,9 @@
 """Stage a set of Vader 5 Pro GPA6 edits on an independent, validated copy."""
 from __future__ import annotations
 
-from typing import Any
-
 from ..codecs.gpa6 import migration, rules
 from ..domain import vader5
-from .gpa6_edit import edit_draft
+from .gpa6_edit import edited as edited
 
 
 def adjust_strength(config: vader5.Config, baseline: vader5.Config, target: str, level: int) -> vader5.Config:
@@ -38,11 +36,3 @@ def adjust_strength(config: vader5.Config, baseline: vader5.Config, target: str,
 def keep_original_layout(result: vader5.Config, baseline: vader5.Config) -> None:
     """Undo a migration when the entire mapping has returned to its original contents."""
     migration.restore_draft_layout(result.mapping, baseline.mapping, rules=rules.from_info(baseline.source))
-
-
-def edited(config: vader5.Config, changes: dict[str, Any]) -> vader5.Config:
-    """Prepare every domain before any device I/O. See docs/reference/vader5-cli.md."""
-    result = config.copy()
-    edit_draft(result, config.mapping, changes, set_vibration=result.set_vibration)
-    vader5.check_compatible(config, result)
-    return result

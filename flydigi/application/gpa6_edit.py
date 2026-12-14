@@ -4,11 +4,13 @@
 """Validate and stage one GPA6 edit document before any controller mutation."""
 from __future__ import annotations
 
-from typing import Any, Callable, Collection, Iterator
+from typing import Any, Collection, Iterator, TypeVar
 
-from ..codecs.gpa6 import blocks, edits, migration, profiles, rules, wire
-from ..codecs.gpa6.feedback import HapticConfig
+from ..codecs.gpa6 import blocks, edits, migration, profiles, rules
 from ..codecs.gpa6.profile import MappingConfig
+from ..domain import vader5
+
+Draft = TypeVar("Draft", profiles.ProfileConfig, vader5.Config)
 
 _MAPPING = {"add_layer", "macros", "bindings", "timing", "curves", "zones", "gyro", "tilt_stick", "stick_mouse"}
 _CURVE = {"start", "end", "points"}
@@ -141,9 +143,8 @@ def _mapping(profile: MappingConfig, policy: edits.EditPolicy, changes: dict[str
         profile.set_motion_mapping("stick_mouse", changes["stick_mouse"])
 
 
-def edit_draft(result: profiles.Gpa6Config, baseline: MappingConfig, changes: dict[str, Any], *,
-               set_vibration: Callable[..., None]) -> None:
-    """Stage a complete document on a private copy with its own settings and motor adapters."""
+def _edit_draft(result: profiles.Gpa6Config, baseline: MappingConfig, changes: dict[str, Any]) -> None:
+    """Stage every requested change on one private copy."""
     build = rules.from_info(result.source)
     _fields("edit", changes, _MAPPING | {"settings", "lighting", "vibration"},
             nullable=("tilt_stick", "stick_mouse"))
@@ -194,29 +195,17 @@ def edit_draft(result: profiles.Gpa6Config, baseline: MappingConfig, changes: di
         _fields("vibration", changes["vibration"], {"grips", "left", "right"})
         for target, params in changes["vibration"].items():
             _fields(target, params, {"enabled", "level"})
-            set_vibration(target, **params)
+            result.set_vibration(target, **params)
     migration.restore_draft_layout(result.mapping, baseline, rules=build)
 
 
-def apex_feedback(config: profiles.ProfileConfig) -> HapticConfig:
-    """Evaluate levels and editable actuator modes from the original capture."""
-    features = config.source["features_raw"]
-    return HapticConfig(config.mapping.blob, config.motors.blob, cfg_id=config.cfg_id,
-                        haptic_grip=bool(features & (1 << wire.FEATURES.index("haptic_grip"))),
-                        trigger_haptic=bool(features & (1 << wire.FEATURES.index("trigger_haptic"))))
-
-
-def edited_apex(config: profiles.ProfileConfig, changes: dict[str, Any]) -> profiles.ProfileConfig:
-    """Keep global settings bound to the selected live slot, never a portable profile."""
+def edited(config: Draft, changes: dict[str, Any]) -> Draft:
+    """Edit a complete live capture. A portable profile has no settings authority."""
     config.require_global()
     result = config.copy()
-
-    def set_vibration(target: str, *, enabled: bool | None = None, level: int | None = None) -> None:
-        feedback = apex_feedback(result)
-        feedback.set_vibration(target, enabled=enabled, level=level)
-        result.mapping.blob[:] = feedback.mapping.blob
-        result.motors.blob[:] = feedback.motors.blob
-
-    edit_draft(result, config.mapping, changes, set_vibration=set_vibration)
-    profiles.validate(result)
+    _edit_draft(result, config.mapping, changes)
+    if isinstance(config, vader5.Config):
+        vader5.check_compatible(config, result)
+    else:
+        profiles.validate(result)
     return result

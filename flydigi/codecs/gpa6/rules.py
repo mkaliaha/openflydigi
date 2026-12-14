@@ -9,6 +9,14 @@ from enum import Enum
 from types import MappingProxyType
 from typing import Any, Mapping
 
+from .wire import FEATURES
+
+
+class Triggers(Enum):
+    UNAVAILABLE = "unavailable"
+    HAPTIC = "haptic"
+    VIBRATION = "vibration"
+
 
 class Loader(Enum):
     APEX = "Apex 6"
@@ -37,6 +45,16 @@ class BuildRules:
     # Full A3 reads and fingerprint queries preserve an in-progress A4
     # upload on these builds. See tools/firmware_acceptance/gpa6_profiles.py.
     verify_staged: bool = False
+    # This loader keeps older factory bytes for exact recovery but requires
+    # new local edits in the current layout, even on a vibration curve edit.
+    edit_layout: str | None = None
+    factory_mapping: tuple[int, str] | None = None
+
+    def triggers(self, flags: int) -> Triggers:
+        """Only the qualified binding or scene editor may change a trigger."""
+        if self.loader is Loader.VADER:
+            return Triggers.VIBRATION if flags & (1 << FEATURES.index("trigger_vibrate")) else Triggers.UNAVAILABLE
+        return Triggers.HAPTIC if flags & (1 << FEATURES.index("trigger_haptic")) else Triggers.UNAVAILABLE
 
     @property
     def measured(self) -> bool:
@@ -57,7 +75,8 @@ APEX_PRO_9086 = BuildRules(Loader.APEX, "tests/test_apex6_playback.py", 300,
                            verify_mapping_crc=True, verify_global_crc=True, retained_mapping=(110, "1.9"),
                            verify_staged=True)
 VADER_7228 = BuildRules(Loader.VADER, "docs/research/vader5.md", 300, TriggerSamples.SCALED,
-                        verify_mapping_crc=True, verify_global_crc=True, verify_staged=True)
+                        verify_mapping_crc=True, verify_global_crc=True, verify_staged=True,
+                        edit_layout="1.10", factory_mapping=(110, "1.8"))
 QUALIFIED_BUILDS = MappingProxyType({
     (150, 0x9068): APEX_PRO_9068,
     (150, 0x9086): APEX_PRO_9086,

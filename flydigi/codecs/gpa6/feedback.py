@@ -6,6 +6,7 @@ import math
 
 from .motors import MotorConfig, SIDES
 from .profile import MappingConfig
+from .rules import Triggers
 from .wire import ProtocolError
 
 GRIP_LEVELS = (0, 51, 102, 153, 204, 255)
@@ -83,17 +84,24 @@ def set_trigger_level(mapping, side, level):
 class HapticConfig:
     """Editable view for CLI and future GUI, with ordered cross-domain edits."""
 
-    def __init__(self, mapping_blob, motor_blob, *, haptic_grip=False, trigger_haptic=True, cfg_id=None):
+    def __init__(self, mapping_blob, motor_blob, *, haptic_grip=False, trigger_haptic=True,
+                 triggers=None, cfg_id=None):
         self.mapping = MappingConfig(mapping_blob, cfg_id)
         self.motors = MotorConfig(motor_blob)
         self.haptic_grip = bool(haptic_grip)
-        self.trigger_haptic = bool(trigger_haptic)
+        if triggers is None:
+            triggers = Triggers.HAPTIC if trigger_haptic else Triggers.UNAVAILABLE
+        self.triggers = triggers
         self.cfg_id = cfg_id
         self._steps = []
 
+    @property
+    def trigger_haptic(self):
+        return self.triggers is Triggers.HAPTIC
+
     def copy(self):
         return HapticConfig(self.mapping.blob, self.motors.blob, haptic_grip=self.haptic_grip,
-                            trigger_haptic=self.trigger_haptic, cfg_id=self.cfg_id)
+                            triggers=self.triggers, cfg_id=self.cfg_id)
 
     def vibration(self, target):
         if target == "grips":
@@ -124,7 +132,7 @@ class HapticConfig:
             self._steps.append((5, before, after, None))
 
     def _motor_step(self, side, mode, params=b""):
-        if not self.trigger_haptic:
+        if not self.trigger_haptic and not (self.triggers is Triggers.VIBRATION and mode in (0, 2)):
             raise ProtocolError("controller does not report trigger haptics")
         before = bytes(self.motors.blob)
         self.motors.set_trigger(side, mode, params)
@@ -142,26 +150,35 @@ class HapticConfig:
             raise ValueError("enabled must be boolean")
         if level is not None:
             _level(level)
-        self.vibration(target)  # validate before changing anything
+        current = self.vibration(target)
         if enabled is None and level is None:
             return
         if target == "grips":
-            current = self.vibration(target)
-            wanted_level = current["level"] if level is None else level
-            wanted_enable = (True if level is not None else current["enabled"]) if enabled is None else enabled
-            amplitude = (HAPTIC_GRIP_LEVELS if self.haptic_grip else GRIP_LEVELS)[wanted_level]
+            # A toggle on the vibration-only editor retains independent curves.
+            # The vendor haptic control applies the displayed paired preset.
+            curve = {}
+            if level is not None or self.triggers is not Triggers.VIBRATION:
+                levels = HAPTIC_GRIP_LEVELS if self.haptic_grip else GRIP_LEVELS
+                amplitude = levels[current["level"] if level is None else level]
+                curve = dict(start=(0, 0), end=(255, amplitude), points=[])
+            if enabled is None:
+                enabled = level is not None or current["enabled"]
+
             def change():
                 for side in SIDES:
-                    self.mapping._set_vibration_curve("grip", side, enabled=wanted_enable,
-                        start=(0, 0), end=(255, amplitude), points=[])
+                    self.mapping._set_vibration_curve("grip", side, enabled=enabled, **curve)
             self._mapping_step(change)
             return
-        if not self.trigger_haptic:
+        if self.triggers is Triggers.UNAVAILABLE:
             raise ProtocolError("controller does not report trigger haptics")
         if enabled is True:
-            if self.motors.trigger(target)["mode"] == 1:
+            if current["motor_mode"] == 1:
+                if not self.trigger_haptic:
+                    raise ProtocolError("cannot replace a scene on a vibration-only trigger")
                 self._motor_step(target, 0)
-            self._motor_step(target, 2, BIND_PARAMS)
+            # Do not replace an existing rotary binding's original parameters.
+            if current["motor_mode"] != 2 or self.trigger_haptic:
+                self._motor_step(target, 2, BIND_PARAMS)
         elif enabled is False:
             self._motor_step(target, 0)
         if level is not None:

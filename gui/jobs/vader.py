@@ -14,10 +14,10 @@ from flydigi.storage.catalog import Catalog
 
 from flydigi.runtime import gpa6_jobs as jobs
 from . import reports
-from flydigi.runtime.gpa6_sessions import run_request
+from flydigi.runtime.gpa6_sessions import Recovery, run_request
 from .base import Task
 from .executor import DeviceExecutor
-from .gpa6_profile import Recovery
+from .gpa6_profile import with_recovery
 from .requests import VaderRequest
 
 
@@ -70,7 +70,7 @@ def _vader_config(io, request):
             ready = partial(io.publish, reports.VaderRecordingReady(request))
             reply = run_request(jobs.Gpa6Request(Driver.VADER5, request.uid, operation),
                                 path=request.path, cancelled=request.cancelled, dispatched=request.dispatched,
-                                track=recovery.track, stop=request.stop, ready=ready)
+                                recovery=recovery, stop=request.stop, ready=ready)
             if isinstance(reply, jobs.Effect):
                 result = reply.steps
                 if action == "vibration":
@@ -92,7 +92,7 @@ def _vader_config(io, request):
             result = None
         reload_required = isinstance(exc, (gpa6.ReloadRequired, identity.WrongDevice))
         message = f"Vader 5 Pro {action} failed. {exc}"
-    return result, recovery.describe(message), reload_required
+    return result, with_recovery(message, recovery), reload_required
 
 
 @dataclass(frozen=True)

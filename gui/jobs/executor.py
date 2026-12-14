@@ -6,11 +6,13 @@ from __future__ import annotations
 
 from threading import Event
 
-from flydigi import blobs, device, gpa6, identity, settings
+from flydigi import blobs, device, identity
 from flydigi.application import legacy_profiles as profiles
 from flydigi.domain.devices import Driver, OperationCancelled
 from flydigi.drivers.legacy_sessions import LegacyProfiles
 from flydigi.runtime import controller
+from flydigi.runtime.gpa6_sessions import lost_connection, require_verified
+from flydigi.runtime.settings import settings_failure
 from ..apex6 import Backend as Apex6Backend
 from . import reports
 
@@ -134,8 +136,7 @@ class DeviceExecutor:
         self.publish(reports.Gpa6ReloadRequired(uid, slot))
 
     def _require_verified_gpa6(self, uid):
-        if uid in self._unverified_profiles:
-            raise gpa6.ReloadRequired("Profile state unverified. Reload the controller before writing.")
+        require_verified(uid, self._unverified_profiles)
 
     def _gpa6_target(self, selector):
         uid = controller.require_selection(selector, current=self._selector)
@@ -160,8 +161,7 @@ class DeviceExecutor:
         return self._cached_backend(binding, uid)
 
     def gpa6_failure(self, exc, *, probe=False):
-        cause = exc.__cause__ if isinstance(exc, gpa6.ReloadRequired) and exc.__cause__ else exc
-        if isinstance(cause, (OSError, device.DeviceNotFound, identity.WrongDevice)):
+        if lost_connection(exc):
             self._drop()
             self.publish(reports.PadUnavailable())
         elif probe:
@@ -169,10 +169,7 @@ class DeviceExecutor:
 
     def settings_failure(self, exc):
         """SettingsReply carries the disconnection, only a read may retry."""
-        cause = exc.__cause__ if isinstance(exc, gpa6.ReloadRequired) and exc.__cause__ else exc
-        transient = isinstance(cause, (OSError, device.DeviceNotFound, device.DeviceBusy,
-                                       blobs.ProtocolError, settings.SettingsError))
-        disconnected = transient or isinstance(cause, identity.WrongDevice)
+        transient, disconnected = settings_failure(exc)
         if disconnected:
             self._drop()
         return transient, disconnected

@@ -6,13 +6,11 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import hashlib
-import os
 from pathlib import Path
-import uuid
 
 from ..codecs.gpa6 import blocks
 from ..domain.settings import GLOBAL_VALUES, GlobalRecovery
-from . import packages
+from . import gpa6_packages, packages
 
 
 def publish_recovery(before: GlobalRecovery) -> Path:
@@ -38,11 +36,6 @@ def publish_recovery(before: GlobalRecovery) -> Path:
         "global_hex": raw.hex(),
         "global_sha256": hashlib.sha256(raw).hexdigest(),
     })
-    root = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
-    directory = root / "openflydigi/apex6/settings-recovery"
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    path = directory / (uuid.uuid4().hex + ".json")
-    packages.publish_bytes(path, content)
-    if packages.read(path, label="settings recovery") != content:
-        raise ValueError(f"Settings recovery copy did not verify at {path}")
+    path = gpa6_packages.recovery_path("apex6", kind="settings-recovery")
+    packages.publish_recovery(path, content, label="Settings recovery copy")
     return path

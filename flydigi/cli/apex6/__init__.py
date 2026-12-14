@@ -7,8 +7,8 @@ from __future__ import annotations
 
 import wave
 
-from ... import device, identity
-from ..common import Context, run
+from ..common import Context
+from ..gpa6_profiles import run_profiles
 from .parser import build_parser
 from .session import Invocation
 
@@ -18,6 +18,4 @@ def command(argv: list[str], context: Context) -> int:
 
 
 def main(argv: list[str] | None = None, context: Context | None = None) -> int:
-    return run(argv, context, command, interrupt=130,
-               errors=(OSError, ValueError, wave.Error, identity.WrongDevice,
-                       device.DeviceNotFound, device.DeviceBusy))
+    return run_profiles(argv, context, command, errors=(wave.Error,))

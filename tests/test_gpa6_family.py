@@ -14,12 +14,15 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from flydigi import gpa6, identity
-from flydigi.application.gpa6_draft import ProfileSession
+from flydigi.application.gpa6_draft import ProfileSession, checked_mapping, feature_config
+from flydigi.application.gpa6_edit import edited
 from flydigi.application.gpa6_profiles import BatchWrite, EditorWrite, plan_active
 from flydigi.application.settings import SettingChange, rebase_setting, reviewed_settings
+from flydigi.codecs.gpa6 import blocks, inspection, rules
 from flydigi.codecs.gpa6.blocks import global_field
 from flydigi.codecs.gpa6.lighting import LightingConfig
 from flydigi.codecs.gpa6.profiles import Gpa6Config, ProfileConfig
+from flydigi.domain import builds, vader5_profile
 from flydigi.domain.devices import Availability, Observation, Operation, Support, support
 from flydigi.drivers import apex_profiles, gpa6_capture, targets, vader5
 from flydigi.mock.apex6 import build_pad
@@ -67,6 +70,91 @@ class Gpa6FamilyTests(unittest.TestCase):
                 copy.cfg_id = None
                 with self.assertRaises(ValueError):
                     copy.active_slot()
+
+    def test_older_factory_layout_is_an_exception_only_on_its_qualified_build(self):
+        self.prepare(VARIANTS[2])
+        original = self.before.freeze()
+        raw = original.block(5)
+        build = rules.from_info(original.source())
+        self.assertEqual(inspection.describe(raw, protocol_version=110, rules=build)["version"], "1.8")
+        for other in (rules.APEX, rules.APEX_PRO_9086):
+            with self.assertRaises(gpa6.ProtocolError):
+                inspection.describe(raw, protocol_version=110, rules=other)
+        self.assertEqual(blocks.mapping_header(feature_config(self.before).blob)["version"], "1.10")
+        self.assertEqual(self.before.freeze(), original)
+        self.assertFalse(self.mutations())
+
+    def test_a_portable_profile_cannot_stand_in_for_a_live_review(self):
+        self.prepare(VARIANTS[2])
+        with self.assertRaisesRegex(ValueError, "portable"):
+            vader5_profile.Profile.from_active(self.before.blocks(), self.before.source)
+        self.assertFalse(self.mutations())
+
+    def test_an_incomplete_loader_cannot_authorize_an_edit(self):
+        self.prepare(VARIANTS[2])
+        original = self.before.freeze()
+        request = BatchWrite(original, original, save=True, edit_globals=False)
+        for layout in (None, "1.9", "1.11"):
+            revision = replace(rules.VADER_7228, edit_layout=layout)
+            table = {**rules.QUALIFIED_BUILDS, (130, 0x7228): revision}
+            with self.subTest(layout=layout), patch.object(rules, "QUALIFIED_BUILDS", table):
+                self.assertIsNone(builds.vader_for(130, 0x7228, 0x27))
+                with self.assertRaises(ValueError):
+                    plan_active(vader5.Gpa6Vader5.driver, request)
+        self.assertFalse(self.mutations())
+
+    def test_button_draft_matches_writable_layout_and_undo_restores_the_original_bytes(self):
+        for spec in (VARIANTS[1], VARIANTS[2]):
+            with self.subTest(spec=spec):
+                self.prepare(spec)
+                original = self.before.freeze()
+                self.assertNotEqual(blocks.mapping_header(original.block(5))["version"], "1.10")
+                mapping = self.before.mapping.copy()
+                prior = mapping.activators("m1")
+                mapping.set_activators("m1", [{"type": "simple", "target": "b"}])
+                draft, repair = checked_mapping(self.before, mapping, self.before)
+                self.assertIsNone(repair)
+                self.assertEqual(blocks.mapping_header(draft.mapping.blob)["version"], "1.10")
+                request = EditorWrite.for_profile(original, draft.freeze(), save=True)
+                family = vader5.Gpa6Vader5 if self.driver is vader5 else apex_profiles.Apex6
+                self.assertEqual(plan_active(family.driver, request).wanted.block(5), draft.mapping.blob)
+                reverted = draft.mapping.copy()
+                reverted.set_activators("m1", prior)
+                restored, repair = checked_mapping(draft, reverted, self.before)
+                self.assertIsNone(repair)
+                self.assertEqual(original, restored.freeze())
+                self.assertFalse(self.mutations())
+
+    def test_same_document_sets_feedback_without_implicit_motor_or_global_edits(self):
+        for spec in VARIANTS:
+            with self.subTest(spec=spec):
+                self.prepare(spec)
+                original = self.before.freeze()
+                draft = edited(self.before, {"vibration": {"grips": {"level": 3}}})
+                self.assertEqual(draft.vibration("grips")["level"], 3)
+                self.assertTrue(draft.vibration("grips")["enabled"])
+                for ram in (1, 4, 6):
+                    self.assertEqual(original.block(ram), draft.freeze().block(ram))
+                self.assertEqual(original, self.before.freeze())
+                self.assertFalse(self.mutations())
+
+    def test_binding_only_edits_retain_custom_curves_and_never_grant_scenes(self):
+        self.prepare(VARIANTS[2])
+        draft = self.before.copy()
+        draft.upgrade_mapping()
+        draft.mapping._set_vibration_curve("grip", "left", points=[(80, 30), (170, 190)])
+        draft.motors.set_trigger("left", 2, bytes((0, 64, 1)))
+        before = draft.freeze()
+        view = draft.feedback()
+        with self.assertRaises(gpa6.ProtocolError):
+            view.set_trigger_scene("left", "sword")
+        self.assertFalse(view.steps)
+        self.assertFalse(view.copy().trigger_haptic)
+        draft.set_vibration("left", enabled=True)
+        self.assertEqual(before, draft.freeze())
+        draft.set_vibration("grips", enabled=False)
+        self.assertEqual(draft.vibration("grips")["sides"]["left"]["curve"]["points"], [(80, 30), (170, 190)])
+        self.assertFalse(self.mutations())
 
     def test_live_capture_rejects_mislabeled_or_partial_blocks(self):
         for spec in VARIANTS:

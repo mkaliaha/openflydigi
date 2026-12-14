@@ -14,9 +14,9 @@ from ..domain.devices import Driver, Operation
 from ..domain.gpa6_profile import Snapshot
 from ..domain.settings import GlobalRecovery
 from ..codecs.gpa6.blocks import global_config
+from ..codecs.gpa6.profiles import Gpa6Config
 from . import apex_profiles
 from .gpa6_pad import Gpa6Pad
-from .gpa6_write import Configuration
 from .access import Handle, verify_handle
 
 
@@ -105,7 +105,7 @@ class ApexSettings:
         return SettingResult(target, changes, tuple(state.items()), None, published, global_data=observed)
 
 
-C = TypeVar("C", bound=Configuration)
+C = TypeVar("C", bound=Gpa6Config)
 
 
 class ProfileSettings(Generic[C]):
