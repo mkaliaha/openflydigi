@@ -2858,8 +2858,8 @@ def test_a_dock_effect_takes_its_own_defaults():
     check("applying is busy until the upload finishes", model.busy)
     check("and asks for this dock", wanted[0][0].selector == "uid:aa", str(wanted))
     check("with the mode chosen", wanted[0][1].mode == 5, str(wanted))
-    model.writeFinished(wanted[-1][0], True)
-    check("and stops being busy when it is done", not model.busy)
+    model.writeFinished(wanted[-1][0], False, None)
+    check("a rejected upload releases the busy state", not model.busy)
 
 
 # -- the dock's picture ---------------------------------------------------
@@ -3074,13 +3074,13 @@ def test_a_picture_is_applied_as_frames_rather_than_as_a_mode():
     # own `round` sends them to even. 50 ms is half a unit, a period of 3 their
     # way and 2 with Python's rounding -- a third too fast on the dock. And 50
     # needs no typing: a two-frame GIF at 40 and 60 ms averages to it.
-    model.writeFinished(wanted[-1][0], True)
+    model, _ = dock_model_with("gif")
     wanted.clear()
+    model.lightingRequested.connect(lambda sel, cfg: wanted.append((sel, cfg)))
     model.intervalMs = 50
     model.apply()
     check("a half-unit frame time rounds up, as theirs does",
           wanted[0][1].period == 3, wanted[0][1].period)
-    model.writeFinished(wanted[-1][0], True)
 
     # A still gets Space Station's own period of 1 rather than an interval.
     still, _ = dock_model_with("still")
@@ -4980,7 +4980,7 @@ def test_dock_requests_belong_to_one_selection():
     model.apply()
     model.failed(uploads[0], "late")
     model.progressReceived(uploads[0], 0.75)
-    model.writeFinished(uploads[0], True)
+    model.writeFinished(uploads[0], False, None)
     model.switchFinished(switches[0], False)
     check("old progress, errors and completion cannot finish a fresh request",
           model.busy and model.progress == 0 and not model.error and model.ledSync and len(reads) == 4)
@@ -4989,26 +4989,10 @@ def test_dock_requests_belong_to_one_selection():
     check("the new requests still receive replies", model.progress == 0.25 and not model.ledSync)
 
 
-def test_dock_reports_observe_the_latest_intent_and_picture():
+def test_dock_image_change_already_shows_the_new_picture():
     from PySide6.QtGui import QImage
 
     model = models.DockModel()
-    reads, uploads, switches = [], [], []
-    model.refreshRequested.connect(reads.append)
-    model.lightingRequested.connect(lambda request, lights: uploads.append(request))
-    model.switchRequested.connect(switches.append)
-    model.setSelector("uid:aa")
-    model.readFinished(reads[-1], dock_state(brightness=40))
-    model.brightness = 71
-    model.apply()
-    model.brightness = 40
-    model.writeFinished(uploads[-1], True)
-    model.ledSync = True
-    model.switchFinished(switches[-1], True)
-    model.readFinished(reads[-1], dock_state(brightness=71))
-    check("readback keeps a later revert and an acknowledged switch",
-          model.lightingDirty and model.brightness == 40 and model.ledSync)
-
     first_colour = []
     model.imageChanged.connect(lambda: first_colour.append(model.frameColours[0]))
     with tempfile.TemporaryDirectory() as folder:
@@ -5020,31 +5004,6 @@ def test_dock_reports_observe_the_latest_intent_and_picture():
             model.openImage(path)
         check("the first notification already samples the new picture",
               first_colour == ["#ff0000", "#00ff00"], str(first_colour))
-
-
-def test_dock_read_in_flight_cannot_undo_a_confirmed_upload():
-    model = models.DockModel()
-    reads, uploads, changes = [], [], []
-    model.refreshRequested.connect(reads.append)
-    model.lightingRequested.connect(lambda request, lights: uploads.append((request, lights)))
-    model.switchRequested.connect(changes.append)
-    model.setSelector("uid:aa")
-    model.readFinished(reads.pop(), dock_state("Pulse", 40))
-    model.reload()
-    model.brightness = 71
-    model.apply()
-    request, header = uploads.pop()
-    model.writeFinished(request, True, header)
-    model.readFinished(reads.pop(), dock_state("Pulse", 40, sleep=False))
-    check("an old LED header cannot rewind a newer upload",
-          model.brightness == 71 and not model.lightingDirty)
-    check("the same refresh can still update unrelated switches", not model.sleepWhenCharging)
-    model.ledSync = False
-    model.ledSync = True
-    model.ledSync = True
-    model.switchFinished(changes[0], True)
-    model.ledSync = True
-    check("a confirmed or pending value is not sent twice", len(changes) == 1)
 
 
 def test_dock_desktop_and_cli_send_the_same_complete_transfer():
@@ -5284,10 +5243,9 @@ def main():
                  test_dock_errors_never_disconnect_a_pad,
                  test_dock_reappearance_retires_pending_writes_and_requires_a_fresh_read,
                  test_dock_requests_belong_to_one_selection,
-                 test_dock_reports_observe_the_latest_intent_and_picture,
+                 test_dock_image_change_already_shows_the_new_picture,
                  test_dock_lost_switch_ack_triggers_one_read_without_replaying_the_write,
                  test_dock_switch_coalesces_until_the_first_reply,
-                 test_dock_read_in_flight_cannot_undo_a_confirmed_upload,
                  test_dock_desktop_and_cli_send_the_same_complete_transfer,
                  test_worker_reconnects_only_for_passive_reads,
                  test_settings_coalesce_and_only_the_matching_request_can_settle_an_edit,

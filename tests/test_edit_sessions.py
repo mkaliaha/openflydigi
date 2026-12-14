@@ -204,15 +204,19 @@ class DockSessionTests(unittest.TestCase):
 
     def test_old_status_and_duplicate_completion_cannot_replace_newer_intent(self):
         session = self.session
-        session.refresh()
+        session.switches_read({"led_sync": False})
+        self.assertIsNone(session.toggle("led_sync", False))
         first = session.toggle("led_sync", True)
+        self.assertIsNone(session.toggle("led_sync", True))
+        session.refresh()
         self.assertIsNone(session.toggle("led_sync", False))
         second = session.complete_switch(first, True)
         self.assertFalse(session.switch("led_sync"))
         self.assertTrue(second.previous)
         self.assertIsNone(session.complete_switch(first, False))
+        session.switches_read({"led_sync": True})
+        self.assertFalse(session.switch("led_sync"))
         session.complete_switch(second, False)
-        session.switches_read({"led_sync": False})
         self.assertTrue(session.switch("led_sync"))
         session.refresh()
         session.switches_read({"led_sync": False})
@@ -226,28 +230,16 @@ class DockSessionTests(unittest.TestCase):
             self.assertIsNot(request.selection, latest.selection)
             self.assertEqual(request.selector, latest.selector)
 
-    def test_confirmed_transfer_supersedes_only_the_lighting_part_of_an_older_read(self):
-        session = self.session
-        previous = session.refresh()
-        session.draft = newer = replace(self.initial, brightness=89)
-        request = session.start_upload()
-        session.finish_upload(request, True, newer)
-        session.lighting_read(self.initial, previous)
-        self.assertEqual(session.draft, newer)
-        session.lighting_read(self.initial, session.refresh())
-        self.assertEqual(session.draft, self.initial)
-
-    def test_ack_and_read_preserve_a_revert(self):
+    def test_confirmed_upload_preserves_a_revert(self):
         session = self.session
         session.draft = sent = replace(self.initial, brightness=80)
         request = session.start_upload()
         session.draft = self.initial
-        session.finish_upload(request, True)
-        session.lighting_read(sent)
+        session.finish_upload(request, True, sent)
         self.assertEqual(session.draft, self.initial)
         self.assertEqual(session.observed, sent)
         self.assertTrue(session.dirty)
-        self.assertFalse(DockSession(DockSelection("A"), self.initial).finish_upload(request, True))
+        self.assertFalse(DockSession(DockSelection("A"), self.initial).finish_upload(request, True, sent))
 
 
 if __name__ == "__main__":

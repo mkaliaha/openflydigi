@@ -31,6 +31,13 @@ Kirigami.ScrollablePage {
 
     // Which swatch the colour dialog is editing.
     property int editingColour: -1
+    Connections {
+        target: App.dock
+        function onSelectionChanged() {
+            page.editingColour = -1
+            colourDialog.close()
+        }
+    }
 
     // The wedge plays a chosen animation at the interval the dock will play it,
     // because a still frame of one says almost nothing and the upload is far

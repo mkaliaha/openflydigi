@@ -345,7 +345,7 @@ class DockModel(QObject):
                 int(lighting.get("brightness", fallback.brightness)),
                 int(lighting.get("period", fallback.period)),
                 int(lighting.get("direction", fallback.direction)),
-                tuple(tuple(c) for c in lighting.get("colours", fallback.colours))), request)
+                tuple(tuple(c) for c in lighting.get("colours", fallback.colours))))
         status = state.get("status")
         if status is None:
             self._docked, self._dock_battery = None, -1
@@ -375,16 +375,13 @@ class DockModel(QObject):
             self.busyChanged.emit()
 
     @Slot(object, bool, object)
-    def writeFinished(self, request, ok, observed=None):
+    def writeFinished(self, request, ok, observed):
         if not self.session.finish_upload(request, ok, observed):
             return
         self._progress = 0.0
         self.busyChanged.emit()
         if observed is not None:
             self._relit()
-        elif ok:
-            # An acknowledgement alone cannot confirm the applied header.
-            self.reload()
 
     # -- the switches ------------------------------------------------------
 

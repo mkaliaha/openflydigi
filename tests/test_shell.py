@@ -658,6 +658,95 @@ def test_the_sidebar_follows_the_selected_device(qt_app):
     app_object.shutdown()
 
 
+def test_dock_reload_follows_worker_order(qt_app):
+    from io import StringIO
+    from flydigi.cli import charger
+    from flydigi.cli.common import Context
+    from flydigi.drivers.dock import CD2
+
+    with isolated_pad_bus(dict(kind="dock")):
+        app = gui_app.App()
+        dock = mock.instance("mock:dock0")
+        editor = app.dock
+
+        def settle():
+            for _ in range(150):
+                pump(qt_app, 1)
+                if editor.present and not editor.busy and editor.session.read is None:
+                    return
+            raise AssertionError("Dock jobs did not finish")
+
+        # Let another client change both settings between the desktop's
+        # verified writes and the next read's claim, on the same mock bus.
+        inspect = CD2.inspect
+        before = []
+
+        def change_before_read(port):
+            before.append((dock.led.brightness, dock.settings[18]))
+            context = Context(stdout=StringIO(), stderr=StringIO())
+            for args in (["light", "wave-gradient", "--brightness", "88"], ["lighting-sync", "on"]):
+                if charger.main(args, context):
+                    raise AssertionError(context.stderr.getvalue())
+            return inspect(port)
+
+        try:
+            app.start()
+            settle()
+            editor.brightness = 71
+            with patch.object(CD2, "inspect", change_before_read):
+                editor.apply()
+                editor.ledSync = False
+                editor.reload()
+                settle()
+            check("Reload displays the new lighting and switch after both writes",
+                  before == [(71, False)] and editor.brightness == 88 and editor.ledSync
+                  and not editor.lightingDirty and not editor.error, editor.error)
+
+            editor.reload()
+            editor.brightness = 56
+            editor.apply()
+            editor.brightness = 88
+            settle()
+            check("Reload before Apply keeps a later revert against the verified upload",
+                  dock.led.brightness == 56 and editor.brightness == 88
+                  and editor.lightingDirty and not editor.error, editor.error)
+        finally:
+            app.shutdown()
+
+
+def test_dock_swatch_closes_when_discovery_replaces_the_dock(qt_app):
+    first, second = (dict(kind="dock", type=i) for i in (0, 1))
+    with isolated_pad_bus(first, second):
+        app, engine, window = load_shell(qt_app)
+        try:
+            window.show()
+            for _ in range(150):
+                pump(qt_app, 1)
+                if app.dock.present and window.property("openPageTitle") == "Dock":
+                    break
+            original = app.dock.uid
+            row = window.findChild(QObject, "dockColourRow")
+            swatch = next(item for item in row.property("contentItem").childItems()
+                          if item.objectName() == "dockColourSwatch0")
+            dialog = window.findChild(QObject, "dockColourDialog")
+            QMetaObject.invokeMethod(swatch, "click")
+            pump(qt_app, 4)
+            check("the first dock's swatch opens the colour dialog", dialog.property("visible"))
+
+            with open(os.environ[mock.ENV], "w") as bus:
+                json.dump({"hide_real": True, "devices": [dict(first, present=False), second]}, bus)
+            app.devices.refresh()
+            for _ in range(150):
+                pump(qt_app, 1)
+                if app.dock.present and app.dock.uid != original:
+                    break
+            check("the old swatch closes before the next dock can be edited",
+                  app.dock.present and app.dock.uid != original and app.dock.coloursUsed
+                  and not dialog.property("visible") and not app.dock.lightingDirty)
+        finally:
+            app.shutdown()
+
+
 def test_dock_lighting_notices(qt_app):
     # A sleeping pad can be absent from discovery. The dock has no pad ID.
     with isolated_pad_bus(dict(kind="dock", docked=True)):
@@ -3304,6 +3393,8 @@ def main():
                      test_profile_library_without_a_selected_pad,
                      test_profile_library_follows_the_selected_controller,
                      test_the_sidebar_follows_the_selected_device,
+                     test_dock_reload_follows_worker_order,
+                     test_dock_swatch_closes_when_discovery_replaces_the_dock,
                      test_dock_lighting_notices,
                      test_choosing_another_pad_does_not_move_the_page,
                      test_the_i18n_functions_are_installed,
