@@ -1,11 +1,12 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: MIT
 
-"""Apex 5 7.0.4.5 inline profiles, button remapping and macro playback."""
+"""Apex 5 7.0.4.5 inline profiles, macro playback and per-slot lighting."""
 
 from pathlib import Path
 import struct
 
+from flydigi import lighting
 from flydigi.application import legacy_profiles as profiles
 from flydigi.application.legacy_import import Backup
 from flydigi.codecs import legacy
@@ -29,8 +30,9 @@ class FirmwarePad(LegacyPad):
     handlers = {
         81: 0xbfa2, 82: 0xbfc8, 161: 0xc138, 162: 0xc212,
         163: 0xc244, 164: 0xc2a8, 165: 0xc2f2, 166: 0xc364,
+        167: 0xc3a8, 168: 0xc40e, 169: 0xc458,
     }
-    read_packets = {163: 42}
+    read_packets = {163: 42, 167: 19}
     stored_bytes = 840
     store_write, store_read = 0x19192, 0x18644
 
@@ -72,6 +74,66 @@ class FirmwarePad(LegacyPad):
             self.call(0x8f8a, INPUT, INPUT + 4)
             output.append(int.from_bytes(self.cpu.mem_read(INPUT, 4), "little"))
         return output
+
+
+def _slot_lighting(pad: FirmwarePad) -> None:
+    """Prove the selection side effects before exercising the guarded workflow."""
+    def seed(slot, colour):
+        pad.storage[f"fdg_buttons_config_{slot}".encode()] = bytes(pad.identity.blobs[slot])
+        lights = lighting.LedConfig(pad.identity.led_blob, slot)
+        lights.set_solid(colour)
+        pad.storage[f"fdg_rgb_config_{slot}".encode()] = bytes(lights.blob)
+        return lights
+
+    zero = seed(0, (255, 0, 0))
+    original = seed(SLOT, (0, 0, 255))
+
+    # Deliberately address another slot at the packet layer. Both a read
+    # and a write header can switch the active profile before a Save.
+    pad.check(profiles.read_status(pad.port).raw == SLOT, "unexpected initial slot")
+    pad.check(lighting.read_config(pad, 0).blob == zero.blob and profiles.read_status(pad.port).raw == 0,
+              "167 did not load slot zero and its lighting")
+    staged = original.copy()
+    staged.brightness = 42
+    lighting.write_config(pad, staged, old=original)
+    pad.check(profiles.read_status(pad.port).raw == SLOT, "168 did not select the addressed slot")
+
+    # A refresh must read both working copies without switching away.
+    # A separate slot-zero LED read here would discard both edits.
+    current = profiles.read_editor(pad.port)
+    pad.check(current.profile.raw == current.lighting.slot == SLOT and current.lighting.data == staged.blob,
+              "lost staged lighting on read")
+    edit = current.profile.draft()
+    edit.title = "Work"
+    pad.apply(current.profile.packed, legacy.pack_config(edit), save=False)
+    working = profiles.read_editor(pad.port)
+    pad.check(working.profile.title == "Work" and working.lighting == current.lighting,
+              "same-slot refresh did not preserve both working copies")
+
+    lighting.read_config(pad, 0)
+    pad.check(profiles.read_status(pad.port).raw == 0, "inactive lighting read did not switch profiles")
+    restored = profiles.read_editor(pad.port, select=SLOT)
+    pad.check(restored.profile.packed == current.profile.packed and restored.lighting.data == original.blob,
+              "expected a lighting selection to discard both unsaved edits")
+
+    before = restored.lighting
+    wanted = original.copy()
+    wanted.brightness = 66
+    result = profiles.apply_lighting(pad.port, before, bytes(wanted.blob), save=True)
+    pad.check(result.saved and result.packets == 1 and result.observed.data == wanted.blob,
+              "per-slot lighting Save failed")
+    pad.check(lighting.read_config(pad, 0).blob == zero.blob, "Save changed slot zero")
+
+    pad.commands.clear()
+    try:
+        profiles.apply_lighting(pad.port, result.observed, before.data, save=True)
+    except profiles.ProfileWriteRefused:
+        pad.check(set(pad.commands) == {161}, "stale lighting triggered a selection or write")
+    else:
+        raise AssertionError("A stale lighting edit switched profiles")
+    pad.check(lighting.read_config(pad, SLOT).blob == wanted.blob, "saved lighting lost on reload")
+    print("Apex 5 7.0.4.5: 167 and 168 select profiles, same-slot refresh preserves drafts, "
+          "switching discards them, per-slot lighting Save, stale edit refusal and reload passed")
 
 
 def run(image: Path) -> None:
@@ -129,3 +191,4 @@ def run(image: Path) -> None:
     pad.check(pad.tap(5, 2) == [b, 0] and not any(pad.tap(18, 150)), "original outputs not restored")
     print("Apex 5 7.0.4.5: 840-byte profile, 5-packet Apply, stale Save refusal, Save-only, "
           "B to X and timed M1 playback after reload, backup restore passed")
+    _slot_lighting(FirmwarePad(image))

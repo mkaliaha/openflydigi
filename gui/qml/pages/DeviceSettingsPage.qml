@@ -90,41 +90,12 @@ Kirigami.ScrollablePage {
                 background: null
                 contentItem: RowLayout {
                     Controls.Label { text: "Sleep after (minutes)"; Layout.fillWidth: true; wrapMode: Text.WordWrap }
-                    EditorSpinBox {
-                        id: sleepSpin
+                    SleepTimer {
                         objectName: "sleepMinutes"
-                        Accessible.name: "Sleep after (minutes)"
                         enabled: page.settingsReady
-                        immediate: true
-                        from: 0
                         to: App.settings.sleepMax
-                        // Other switches refresh the whole settings block while
-                        // an already submitted number is waiting to be sent.
-                        property int submitted: -1
-                        Binding on value {
-                            value: sleepSpin.submitted >= 0 ? sleepSpin.submitted : App.settings.sleepMinutes
-                            restoreMode: Binding.RestoreNone
-                        }
-                        onValueModified: if (enabled) {
-                            submitted = value
-                            sleepSettle.restart()
-                        }
-                        onEnabledChanged: if (!enabled) {
-                            sleepSettle.stop()
-                            submitted = -1
-                        }
-
-                        // Coalesce arrow repeats. Typing submits only on Return
-                        // or focus loss, and a pad change cancels pending writes.
-                        Timer {
-                            id: sleepSettle
-                            interval: 600
-                            onTriggered: {
-                                if (sleepSpin.enabled && sleepSpin.submitted !== App.settings.sleepMinutes)
-                                    App.settings.sleepMinutes = sleepSpin.submitted
-                                sleepSpin.submitted = -1
-                            }
-                        }
+                        minutes: App.settings.sleepMinutes
+                        onWriteRequested: wanted => App.settings.sleepMinutes = wanted
                     }
                 }
             }

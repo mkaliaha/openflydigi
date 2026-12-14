@@ -86,8 +86,23 @@ class Factory(Protocol):
 
 @dataclass(frozen=True)
 class Lighting:
-    slot: int  # -1 for global lights, exact bank ID for per-profile lights.
+    slot: int  # Exact bank ID, including Switch aliases.
     data: bytes
+
+
+@dataclass(frozen=True)
+class EditorSnapshot:
+    """Mapping, macros and lights verified together on one running bank."""
+    profile: ProfileSnapshot
+    lighting: Lighting
+
+    @property
+    def slot(self) -> int:
+        return legacy.logical_slot(self.profile.raw)
+
+    @property
+    def uid(self) -> str:
+        return self.profile.target.uid
 
 
 @dataclass(frozen=True)
@@ -105,13 +120,13 @@ class Claim(Protocol):
     def activate(self, slot: int) -> bool: ...
     def write_profile(self, edit: ProfileEdit, old: legacy.MappingConfig,
                       new: legacy.MappingConfig) -> WriteResult: ...
-    def reset_slot(self, slot: int, factory: Factory) -> tuple[legacy.MappingConfig, bool]: ...
+    def reset_slot(self, slot: int, factory: Factory, *, require_active: bool) -> tuple[legacy.MappingConfig, bool]: ...
     def reset_all(self) -> None: ...
-    def read_lighting(self, active: int) -> Lighting: ...
+    def read_lighting(self, raw: int) -> Lighting: ...
     def write_lighting(self, before: Lighting, data: bytes, save: bool) -> LightingResult: ...
     def status(self) -> Status: ...
     def require(self, raw: int) -> None: ...
-    def select(self, slot: int) -> legacy.MappingConfig: ...
+    def select(self, slot: int | None) -> legacy.MappingConfig: ...
     def replay(self, config: legacy.MappingConfig) -> tuple[str, ...]: ...
     def stage(self, slot: int, old: legacy.MappingConfig, new: legacy.MappingConfig) -> int: ...
     def commit_switch(self, destination: int, version: int) -> bool: ...
@@ -142,6 +157,22 @@ def select_and_read(port: Port, slot: int) -> ProfileSnapshot:
         config = session.select(slot)
         session.replay(config)
         return ProfileSnapshot(session.target, config.cfg_id, legacy.pack_config(config), config.title)
+
+
+def read_editor(port: Port, *, select: int | None = None) -> EditorSnapshot:
+    """Only a picker click supplies a destination. Reload follows the pad.
+
+    Both 163 and 167 can select their target. Resolve the running bank under
+    the same claim as the transfers and never combine different banks.
+    """
+    if select is not None:
+        _slot(select)
+    with port.claim(Operation.SWITCH) as session:
+        config = session.select(select)
+        session.replay(config)
+        lights = session.read_lighting(config.cfg_id)
+        profile = ProfileSnapshot(session.target, config.cfg_id, legacy.pack_config(config), config.title)
+        return EditorSnapshot(profile, lights)
 
 
 def _activate(session: Claim, slot: int) -> Activation:
@@ -226,11 +257,11 @@ def apply_profile(port: Port, edit: ProfileEdit) -> WriteResult:
         return session.write_profile(edit, old, new)
 
 
-def reset_profile(port: Port, slot: int, factory: Factory) -> ResetResult:
+def reset_profile(port: Port, slot: int, factory: Factory, *, require_active: bool = False) -> ResetResult:
     """Select and replace a single slot with the model's factory data."""
     _slot(slot, xinput=True)
     with port.claim(Operation.RESTORE) as session:
-        config, saved = session.reset_slot(slot, factory)
+        config, saved = session.reset_slot(slot, factory, require_active=require_active)
         session.replay(config)
         return ResetResult(config.cfg_id, legacy.pack_config(config), saved)
 
@@ -245,14 +276,17 @@ def reset_all_profiles(port: Port) -> ResetResult:
         return ResetResult(config.cfg_id, legacy.pack_config(config), True)
 
 
-def read_lighting(port: Port, active: int) -> Lighting:
+def read_lighting(port: Port, active: int, *, expected_raw: int | None = None) -> Lighting:
     with port.claim(Operation.INSPECT) as session:
-        return session.read_lighting(active)
+        observed = session.status()
+        if (active not in (observed.active, observed.raw)
+                or (expected_raw is not None and observed.raw != expected_raw)):
+            raise ProfileWriteRefused("Active profile changed. Reload from pad.")
+        return session.read_lighting(observed.raw)
 
 
 def apply_lighting(port: Port, before: Lighting, data: bytes, *, save: bool) -> LightingResult:
-    if before.slot != -1:
-        _slot(before.slot)
+    _slot(before.slot)
     if type(save) is not bool or not before.data or len(data) != len(before.data):
         raise ProfileWriteRefused("Missing or incompatible lighting. Reload before applying.")
     with port.claim(Operation.SAVE if save else Operation.EDIT) as session:

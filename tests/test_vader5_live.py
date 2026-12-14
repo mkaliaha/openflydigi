@@ -15,7 +15,7 @@ from unittest.mock import Mock, call, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from flydigi import evdev, evdev_rumble, gpa6, identity, macros, vader5_live
-from flydigi.drivers import feedback
+from flydigi.drivers import feedback, native_live
 from flydigi.mock.apex6 import FakeApex6, FakeVader5
 
 
@@ -125,7 +125,7 @@ class LiveTests(unittest.TestCase):
 
     def test_record_drops_capture_after_slot_or_controller_change(self):
         for field, value in (("slot", 0), ("uid", "02" * 13 + "000000")):
-            def capture(ctrl, seconds, should_stop):
+            def capture(ctrl, seconds, should_stop, ready):
                 setattr(ctrl, field, value)
                 return [dict(key="a", event=1, delay=0)]
             with self.subTest(field=field), patch.object(self.pad, field, getattr(self.pad, field)), \
@@ -136,13 +136,13 @@ class LiveTests(unittest.TestCase):
     def test_record_rejects_transient_slot_and_identity_changes_mid_capture(self):
         for field, value, error in (("slot", 1, gpa6.ReloadRequired),
                                     ("uid", "02" * 13 + "000000", identity.WrongDevice)):
-            def capture(ctrl, seconds, should_stop):
+            def capture(ctrl, seconds, should_stop, ready):
                 self.assertFalse(should_stop())
                 with patch.object(ctrl, field, value):
                     clock.monotonic.return_value += .1
                     should_stop()
                 return [dict(key="a", event=1, delay=0)]
-            with self.subTest(field=field), patch.object(vader5_live, "time") as clock, \
+            with self.subTest(field=field), patch.object(native_live, "time") as clock, \
                     patch.object(macros, "record_from_pad", capture), self.assertRaises(error):
                 clock.monotonic.return_value = 10
                 vader5_live.record(self.pad, **self.target)
@@ -150,7 +150,7 @@ class LiveTests(unittest.TestCase):
             self.assertEqual(self.pad.uid, self.target["expected_uid"])
 
     def test_record_limits_vendor_reads_and_honors_stop_between_checks(self):
-        def capture(ctrl, seconds, should_stop):
+        def capture(ctrl, seconds, should_stop, ready):
             self.assertFalse(should_stop())
             before = list(ctrl.history)
             for _ in range(100):
@@ -159,7 +159,7 @@ class LiveTests(unittest.TestCase):
             self.assertTrue(should_stop())
             self.assertEqual(list(ctrl.history), before)
             return []
-        with patch.object(vader5_live, "time") as clock, patch.object(macros, "record_from_pad", capture):
+        with patch.object(native_live, "time") as clock, patch.object(macros, "record_from_pad", capture):
             clock.monotonic.return_value = 10
             self.assertEqual(vader5_live.record(self.pad, **self.target), [])
 

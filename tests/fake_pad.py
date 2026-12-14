@@ -23,3 +23,14 @@ from flydigi.mock.pad import (       # noqa: F401  -- re-exported on purpose
     FakeScreenChip,
     blank_blob,
 )
+
+
+def editor_snapshot(blob, *, uid="", raw=0):
+    """Complete an editor refresh without a worker or a physical controller."""
+    from flydigi.application.legacy_profiles import EditorSnapshot, Lighting, ProfileSnapshot
+    from flydigi.codecs import legacy
+    from flydigi.domain.devices import Driver, Observation, ResolvedTarget
+    target = ResolvedTarget(Observation("pad", "mock:pad0", uid=uid), Driver.LEGACY, uid)
+    title = legacy.unpack_config(blob, raw).title
+    return EditorSnapshot(ProfileSnapshot(target, raw, bytes(blob), title),
+                          Lighting(raw, bytes(FakePad().led_blob)))

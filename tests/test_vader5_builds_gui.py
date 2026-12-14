@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""A synthetic build exercises qualification without broadening shipped support."""
+"""Vader active profile checks and a synthetic build outside shipped support."""
 from contextlib import ExitStack
 from dataclasses import replace
 from io import StringIO
@@ -28,21 +28,71 @@ from flydigi.application import vader5_edit
 from flydigi.application.restore import preview
 from flydigi.cli import vader5 as cli
 from flydigi.cli.common import Context
-from flydigi.codecs.gpa6 import rules
+from flydigi.codecs.gpa6 import blocks, rules
 from flydigi.domain import builds
 from flydigi.domain.devices import Driver, Operation, support
 from flydigi.domain.vader5_profile import Profile
 from flydigi.drivers import restore, vader5
 from flydigi.drivers.access import observation, verify_handle
 from flydigi.storage import vader5 as recovery
+from gui.app import App
 from gui.models.devices import DevicesModel
 from gui.models.vader5 import Vader5Model
+from test_apex6_gui import MockBusTests, until
 
 
 REVISION = (130, 0x7229)
 EVIDENCE = "tests/test_vader5_builds_gui.py (synthetic only)"
 HARDWARE = builds.VaderBuild(0x27, (22, 110, 10), EVIDENCE)
 PLAYBACK = replace(rules.VADER_7228, long_press_ms=450, evidence=EVIDENCE)
+
+
+class ActiveLightingTests(MockBusTests):
+    def test_poll_follows_the_running_slot_but_save_rechecks_lighting_missing_from_a1(self):
+        self.bus.write_text(json.dumps({"hide_real": True, "devices": [
+            {"code": "f5", "dialect": "gpa6", "firmware": "7.2.2.8"}]}))
+        pad = mock.instance("mock:pad0")
+        with patch.dict(os.environ, XDG_DATA_HOME=str(self.bus.parent)), ExitStack() as stack:
+            app = App()
+            stack.callback(app.shutdown)
+            app.navigation.activate()
+            app.start()
+            editor = app.vader5
+            until(lambda: editor.loaded and editor.editable and not app.selection.pending_selections)
+            app.selection.info_timer.stop()
+            app.selection.devices_timer.stop()
+            original = pad.ram(4)
+            pad.configs[2][4] = blocks.encode_lighting({"base": {"mode": 0}})
+            pad.change_profile(2)
+            app.selection.poll_pad()
+            until(lambda: not editor._checking and not editor.busy)
+            self.assertEqual(editor.slot, 3)
+            self.assertEqual(editor.nativeConfig.lighting, pad.ram(4))
+            self.assertNotEqual(editor.nativeConfig.lighting, original)
+            self.assertTrue({cmd for cmd, _ in pad.history} <= {1, 4, 7, 0xa1, 0xa3})
+
+            # A1 has no checksum for lighting. A hardware edit can therefore
+            # be invisible to the next poll even on the correct profile.
+            pad.configs[2][4] = original
+            pad.history.clear()
+            app.selection.poll_pad()
+            until(lambda: not editor._checking and not editor.busy)
+            self.assertEqual([cmd for cmd, _ in pad.history], [1, 4, 7, 0xa1])
+            editor.setLight("mode", 1)
+            editor.writeLighting(editor.revision, True)
+            until(lambda: not editor.busy)
+            self.assertTrue(editor.verifyRequired and editor.lightingDirty)
+            self.assertFalse(editor.editable)
+            self.assertEqual(pad.ram(4), original)
+
+            number = app.navigation.requestVaderReload()
+            self.assertTrue(number)
+            app.navigation.proceed(number)
+            until(lambda: not editor.busy)
+            self.assertTrue(editor.editable and not editor.dirty)
+            self.assertEqual(editor.slot, 3)
+            self.assertEqual(editor.nativeConfig.lighting, original)
+            self.assertTrue({cmd for cmd, _ in pad.history} <= {1, 4, 7, 0xa1, 0xa3})
 
 
 class BuildExtension(unittest.TestCase):

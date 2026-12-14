@@ -23,6 +23,8 @@ importable -- see gui/README.md for the runtime this expects.
 """
 import os
 import sys
+import tempfile
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -49,8 +51,11 @@ def main():
     # and a page that only lays out correctly under Basic would pass here and
     # fail in front of a user.
     QQuickStyle.setStyle("org.kde.desktop")
-    return QUICK_TEST_MAIN_WITH_SETUP(
-        "apex5", Setup, sys.argv, os.path.join(HERE, "qml"))
+    # Explicit GPA6 switches publish recovery entries. Standalone runs
+    # must keep mock profiles out of the user's real library too.
+    with tempfile.TemporaryDirectory() as data, patch.dict(os.environ, XDG_DATA_HOME=data):
+        return QUICK_TEST_MAIN_WITH_SETUP(
+            "apex5", Setup, sys.argv, os.path.join(HERE, "qml"))
 
 
 if __name__ == "__main__":

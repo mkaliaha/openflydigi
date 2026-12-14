@@ -11,13 +11,14 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from flydigi import evdev, evdev_rumble, gpa6
+from flydigi import evdev, evdev_rumble, gpa6, identity
 from flydigi.codecs.gpa6 import blocks, feedback, layout, profile
 from flydigi.drivers import feedback as haptics
 from test_apex6_editing import captured_pad
@@ -361,6 +362,61 @@ class HapticTests(unittest.TestCase):
                 self.assertGreaterEqual(output.play.call_count,2)
             self.assertFalse(test._worker.is_alive())
             output.close.assert_called_once()
+
+    def test_desktop_vibration_rechecks_before_each_hold_and_skips_active_queries(self):
+        for field, value, error in (("slot", 1, gpa6.ReloadRequired),
+                                    ("uid", "02" * 16, identity.WrongDevice)):
+            pad = captured_pad()
+            with self.subTest(field=field), vibration_handles() as (reader, output):
+                with haptics.ProfileVibrationTest(pad, expected_uid=pad.uid, expected_slot=pad.slot,
+                                                 stop=threading.Event()) as test:
+                    self.assertTrue(test.tick())
+                    pad.history.clear()
+                    self.assertTrue(test.tick())
+                    self.assertFalse(pad.history)
+                    reader.axis = lambda code: 0
+                    self.assertFalse(test.tick())
+                    output.stop.assert_called_once()
+                    self.assertEqual([cmd for cmd, _ in pad.history], [0xa1, 4])
+                    setattr(pad, field, value)
+                    reader.axis = lambda code: .3
+                    with self.assertRaises(error):
+                        test.tick()
+                    self.assertEqual(output.play.call_count, 2)
+                output.close.assert_called_once()
+
+    def test_desktop_vibration_rejects_stale_request_before_opening_gamepad(self):
+        pad = captured_pad()
+        with patch.object(evdev, "usb_device_of_hidraw") as usb, self.assertRaises(gpa6.ReloadRequired):
+            with haptics.ProfileVibrationTest(pad, expected_uid=pad.uid, expected_slot=(pad.slot + 1) % 4,
+                                             stop=threading.Event()):
+                self.fail("opened a different running profile")
+        usb.assert_not_called()
+
+    def test_desktop_vibration_cancels_during_pairing_or_before_first_effect(self):
+        for change in ("stop", "slot", "release"):
+            pad, stop = captured_pad(), threading.Event()
+            with self.subTest(change=change), vibration_handles() as (reader, output):
+                with haptics.ProfileVibrationTest(pad, expected_uid=pad.uid, expected_slot=pad.slot,
+                                                 stop=stop) as test:
+                    uid = test._protocol.uid
+
+                    def during_check():
+                        if change == "stop":
+                            stop.set()
+                        elif change == "release":
+                            reader.axis = lambda code: 0
+                        return uid()
+
+                    if change == "slot":
+                        pad.change_profile((pad.slot + 1) % 4)
+                        with self.assertRaises(gpa6.ReloadRequired):
+                            test.tick()
+                    else:
+                        with patch.object(test._protocol, "uid", during_check):
+                            self.assertFalse(test.tick())
+                output.play.assert_not_called()
+                output.close.assert_called_once()
 
     def test_background_output_error_reaches_owner_and_closes_resources(self):
         import threading

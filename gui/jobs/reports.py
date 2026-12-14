@@ -16,7 +16,7 @@ from flydigi.domain.native import EditResult, Snapshot
 
 if TYPE_CHECKING:
     from flydigi.application.restore import Preview
-    from flydigi.application.legacy_profiles import ResetResult, SwitchCopy, WriteResult
+    from flydigi.application.legacy_profiles import EditorSnapshot, ResetResult, SwitchCopy, WriteResult
     from .requests import ProfileWrite
     from flydigi.application.dock import Observation as DockObservation
     from flydigi.domain.dock import DockRequest, DockLights, SwitchRequest
@@ -208,6 +208,22 @@ class MacroRecorded:
 
 
 @dataclass(frozen=True)
+class NativeStatus:
+    state: tuple[int, ...]
+
+    def notify(self, port: DeviceWorker) -> None:
+        port.native_status.emit(self.state)
+
+
+@dataclass(frozen=True)
+class LegacyStatus:
+    raw: int
+
+    def notify(self, port: DeviceWorker) -> None:
+        port.legacy_status.emit(self.raw)
+
+
+@dataclass(frozen=True)
 class ActiveChanged:
     slot: int
 
@@ -318,12 +334,12 @@ class Apex6LightingLoaded:
 
 
 @dataclass(frozen=True)
-class Apex6CurrentProfileLoaded:
+class CurrentProfileLoaded:
     request: object
-    snapshot: Snapshot | None
+    snapshot: Snapshot | EditorSnapshot | None
 
     def notify(self, port: DeviceWorker) -> None:
-        port.apex6_current_profile_loaded.emit(self.request, self.snapshot)
+        port.current_profile_loaded.emit(self.request, self.snapshot)
 
 
 @dataclass(frozen=True)

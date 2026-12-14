@@ -368,11 +368,14 @@ def test_cli_preflight_leaves_the_running_profile_untouched():
 def test_cli_slot_change_during_write_skips_save_and_live_effects():
     pad = FakePad()
     pad.device_code = "k5"
+    before_target = bytes(pad.blobs[0])
     before_other = bytes(pad.blobs[1])
+    staged = []
     write = transfers.write_config
 
     def switch_after_write(*args, **kwargs):
         packets = write(*args, **kwargs)
+        staged.append(legacy.MappingConfig(pad.blobs[0]).title)
         pad.active = 1
         # The CLI replays effects when it initially reads slot 0. From here
         # on, a replay would hit slot 1.
@@ -385,8 +388,8 @@ def test_cli_slot_change_during_write_skips_save_and_live_effects():
         result = tool.main(["rename", "0", "Bench", "--save"], output)
     check("CLI refuses a save after a hardware profile switch",
           result == 1 and "Active profile changed" in output.stderr.getvalue())
-    check("CLI staged the addressed edit before the switch",
-          legacy.MappingConfig(pad.blobs[0]).title == "Bench")
+    check("CLI staged the addressed edit before the switch", staged == ["Bench"])
+    check("switching away dropped the unsaved edit", pad.blobs[0] == before_target)
     check("CLI leaves the newly active slot alone",
           pad.active == 1 and pad.blobs[1] == before_other and not pad.saved
           and not pad.live_effects)

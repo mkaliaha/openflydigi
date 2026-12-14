@@ -18,7 +18,7 @@ from .codecs.legacy.framing import PKG_SIZE, ProtocolError, checksummed as build
 from .codecs.legacy.layout import SWITCH_BANK, profile_slots
 
 
-def replies(ctrl, buf, wait, until=None):
+def replies(ctrl, buf, wait, until=None, *, before_retry=None):
     """Send and return reply bodies with the report-id byte stripped.
 
     `until` is passed straight through to `Controller.send`, and every caller
@@ -27,7 +27,10 @@ def replies(ctrl, buf, wait, until=None):
     streams input reports at about 970 Hz, so the cost is not just the delay but
     several hundred packets appended and tested in Python for one that mattered.
     """
-    return [r[1:] for r in ctrl.send(buf, wait=wait, until=until) if len(r) > 7]
+    options = {}
+    if before_retry is not None and getattr(ctrl, "unnumbered_legacy", False):
+        options["before_retry"] = before_retry
+    return [r[1:] for r in ctrl.send(buf, wait=wait, until=until, **options) if len(r) > 7]
 
 
 def answers(cmd_id, index=None):
@@ -78,7 +81,7 @@ def _whole_blob(cmd_id, pkg_size, valid_slots):
     return check
 
 
-def acked(ctrl, cmd_id, payload, wait, index=None):
+def acked(ctrl, cmd_id, payload, wait, index=None, *, before_retry=None):
     """Send one packet and stop as soon as its own answer arrives.
 
     The early exit is what a write costs or saves. `write_blob` acks every
@@ -87,11 +90,11 @@ def acked(ctrl, cmd_id, payload, wait, index=None):
     """
     return any(body[2] == cmd_id and (index is None or body[5] == index)
                for body in replies(ctrl, build(cmd_id, payload), wait,
-                                   answers(cmd_id, index)))
+                                   answers(cmd_id, index), before_retry=before_retry))
 
 
 def read_blob(ctrl, cmd_id, cfg_id, what, pkg_size=PKG_SIZE, wait=1.5, retries=3,
-              *, valid_slots=None):
+              *, valid_slots=None, before_retry=None):
     """Read one stored config as a flat byte string.
 
     The pad streams the packets back to back, each carrying (total, index,
@@ -103,12 +106,15 @@ def read_blob(ctrl, cmd_id, cfg_id, what, pkg_size=PKG_SIZE, wait=1.5, retries=3
     # Held across the retries as well as the stream: a retry that races another
     # process re-reads into the same half-full `chunks` problem it is retrying.
     with ctrl.claim():
-        for _ in range(retries):
+        for attempt in range(retries):
+            if attempt and before_retry is not None:
+                before_retry()
             runs = {}
             # Fresh per attempt: the predicate counts the packets it has seen,
             # and a retry starts that count again.
             for body in replies(ctrl, build(cmd_id, bytes([cfg_id, pkg_size])),
-                                wait, _whole_blob(cmd_id, pkg_size, valid_slots)):
+                                wait, _whole_blob(cmd_id, pkg_size, valid_slots),
+                                before_retry=before_retry):
                 header = _blob_header(body, cmd_id, pkg_size, valid_slots)
                 if header is None:
                     continue
@@ -132,7 +138,7 @@ def split(blob, pkg_size=PKG_SIZE):
 
 
 def write_blob(ctrl, start_cmd, pack_cmd, cfg_id, blob, old=None,
-               pkg_size=PKG_SIZE, wait=0.5, *, check_index=False):
+               pkg_size=PKG_SIZE, wait=0.5, *, check_index=False, before_run=None):
     """Write a config, sending only the packets that differ from `old`.
 
     Flydigi transfers contiguous runs of changed packets rather than the whole
@@ -164,8 +170,12 @@ def write_blob(ctrl, start_cmd, pack_cmd, cfg_id, blob, old=None,
     # got in between would be read as one of the packets promised.
     with ctrl.claim():
         for start, packets in runs:
+            # Recheck at run boundaries, never interleave probes with
+            # the numbered data packets promised by a header.
+            if before_run is not None:
+                before_run()
             header = bytes([cfg_id, start, len(packets), pkg_size])
-            if not acked(ctrl, start_cmd, header, wait):
+            if not acked(ctrl, start_cmd, header, wait, before_retry=before_run):
                 raise ProtocolError(f"pad rejected the write header at packet {start}")
             for offset, packet in enumerate(packets):
                 if not acked(ctrl, pack_cmd, bytes([offset]) + packet, wait,

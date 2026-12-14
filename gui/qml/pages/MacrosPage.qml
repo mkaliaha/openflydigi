@@ -28,7 +28,7 @@ Kirigami.ScrollablePage {
     objectName: "macrosPage"
     title: "Macros"
 
-    readonly property bool blocked: App.profile.apex6 ? App.profile.reloadRequired
+    readonly property bool blocked: App.profile.apex6 ? !App.profile.canApply
         : App.device.thirdParty || App.profile.macroWarning !== ""
 
     actions: [
@@ -529,7 +529,7 @@ Kirigami.ScrollablePage {
                       ? "Recording — play the sequence on the pad. Anything "
                         + "still held down is released at the end."
                       : App.profile.apex6
-                      ? "Record macro " + App.profile.nativeMacros.nextId + " in "
+                      ? "Record macro " + App.profile.nativeMacros.newId + " in "
                         + App.profile.nativeMacros.layerNames[App.profile.nativeMacros.layer]
                         + ". Record up to 32 steps, review them and choose Update macro."
                       : "Pick the key that will run it, press Start, then play "

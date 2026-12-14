@@ -10,8 +10,9 @@ from threading import Event
 from flydigi import factory_config
 from flydigi.application import legacy_profiles as profiles
 from flydigi.codecs import legacy
+from flydigi.domain.native import Snapshot
 
-from .requests import ProfileWrite
+from .requests import ApexSwitch, ProfileWrite
 from .requests import LegacyProfileWrite, LegacyReset, LegacySwitchCopy
 
 from . import reports
@@ -21,7 +22,7 @@ from .executor import DeviceExecutor
 
 @dataclass(frozen=True)
 class ReadProfile(Task):
-    """Read a single profile, leaving the pad on it.
+    """Read a single legacy profile, leaving the pad on it.
 
     Reading switches the pad, and that is the intended effect: opening a
     profile is how you switch to it, the way Space Station does it. The
@@ -33,7 +34,6 @@ class ReadProfile(Task):
     opened, never all four to fill a list.
     """
     cfg_id: int
-    recover: bool = False
     label = 'load profile'
 
     def reject(self, publish):
@@ -41,53 +41,56 @@ class ReadProfile(Task):
 
     def run(self, io: DeviceExecutor):
         cfg_id = self.cfg_id
-        def select_and_read(pad):
-            io._require_verified_native(pad.uid)
-            pad.load_profile(cfg_id)
-
-        if io.native(self, select_and_read, slot=cfg_id):
+        if io.native(self, lambda pad: self.reject(io.publish)):
+            return
+        if io._uid in io._unverified_profiles:
+            io.publish(reports.ProfileWriteRefused("Profile state unverified. Use Reload from pad."))
+            self.reject(io.publish)
             return
         io.publish(reports.Status(f"Reading profile {cfg_id + 1}…"))
 
         def work(ctrl):
-            return profiles.select_and_read(io.legacy_profiles(ctrl), cfg_id)
+            return profiles.read_editor(io.legacy_profiles(ctrl), select=cfg_id)
 
-        snapshot = io._attempt(work, f"reading profile {cfg_id + 1}")
-        if snapshot is None:
-            io.publish(reports.ProfileLoadFailed(cfg_id))
+        editor = io._attempt(work, f"reading profile {cfg_id + 1}")
+        if editor is None:
+            self.reject(io.publish)
             return
-        lights = None
-        if self.recover or snapshot.target.uid in io._unverified_profiles:
-            # Mapping and lighting share command 166. A failed transfer in
-            # either editor requires both baselines before releasing Save.
-            # An explicit retry after a failed read also replaces both drafts,
-            # even if this executor has never dispatched a write.
-            lights = io._attempt(
-                lambda ctrl: profiles.read_lighting(io.legacy_profiles(ctrl, snapshot.target.uid), cfg_id),
-                "checking lighting before re-enabling Save")
-            if lights is None:
-                io.publish(reports.ProfileLoadFailed(cfg_id))
-                return
-            io.check_cancelled()
-            io._unverified_profiles.discard(snapshot.target.uid)
+        io.check_cancelled()
+        snapshot, lights = editor.profile, editor.lighting
         io.publish(reports.ProfileLoaded(snapshot.raw, snapshot.packed, snapshot.title))
-        io.publish(reports.ActiveChanged(cfg_id))
-        if lights is not None:
-            io.publish(reports.LightingLoaded(lights.data, snapshot.target.uid, lights.slot))
-        elif io._code == "f5":
-            ReadLighting(cfg_id).run(io)
+        io.publish(reports.ActiveChanged(editor.slot))
+        io.publish(reports.LightingLoaded(lights.data, editor.uid, lights.slot))
         io.publish(reports.Status(f"Profile {cfg_id + 1} read"))
 
 
 @dataclass(frozen=True)
+class SwitchApexProfile(Task):
+    """An explicit A2 needs the reviewed outgoing profile and a recovery copy."""
+    request: ApexSwitch
+    label = 'switch profile'
+
+    def reject(self, publish):
+        publish(reports.CurrentProfileLoaded(self.request, None))
+
+    def run(self, io: DeviceExecutor):
+        def switch(pad):
+            io._require_verified_native(pad.uid)
+            pad.switch_profile(self.request)
+
+        if not io.native(self, switch, slot=self.request.baseline.slot):
+            self.reject(io.publish)
+
+
+@dataclass(frozen=True)
 class ReadCurrentProfile(Task):
-    """Read the current native profile without selecting a slot."""
+    """Resolve the live slot on the worker, never from cached picker state."""
     request: object
     label = 'load current profile'
     needs_ready = False
 
     def reject(self, publish):
-        publish(reports.Apex6CurrentProfileLoaded(self.request, None))
+        publish(reports.CurrentProfileLoaded(self.request, None))
 
     def run(self, io: DeviceExecutor):
         request = self.request
@@ -96,8 +99,16 @@ class ReadCurrentProfile(Task):
             io.check_cancelled()
             io._unverified_profiles.discard(pad.uid)
 
-        if not io.native(self, read):
-            self.reject(io.publish)
+        if io.native(self, read):
+            return
+
+        editor = io._attempt(lambda ctrl: profiles.read_editor(io.legacy_profiles(ctrl)),
+                             "reading the active profile and lighting")
+        if editor is not None:
+            # Command 166 commits both. Only a complete read lifts the guard.
+            io.check_cancelled()
+            io._unverified_profiles.discard(editor.uid)
+        io.publish(reports.CurrentProfileLoaded(request, editor))
 
 
 @dataclass(frozen=True)
@@ -120,7 +131,7 @@ class ResetProfile(Task):
             port = io.legacy_profiles(ctrl, request.uid)
             if request.all_slots:
                 return profiles.reset_all_profiles(port)
-            return profiles.reset_profile(port, request.cfg_id, factory_config)
+            return profiles.reset_profile(port, request.cfg_id, factory_config, require_active=True)
 
         result = io._attempt(work, f"restoring {scope}")
         if result is None or not result.saved:
@@ -128,8 +139,15 @@ class ResetProfile(Task):
         io.publish(reports.ProfileResetFinished(request, result))
         if result is None or not result.saved:
             return
-        if io._code == "f5":
-            ReadLighting(result.slot).run(io)
+        lights = io._attempt(
+            lambda ctrl: profiles.read_lighting(io.legacy_profiles(ctrl, request.uid),
+                                                result.slot, expected_raw=result.raw),
+            "checking lighting after reset")
+        if lights is None:
+            io._unverified_profiles.add(request.uid)
+            io.publish(reports.LegacyLightingUncertain(request.uid))
+            return
+        io.publish(reports.LightingLoaded(lights.data, request.uid, lights.slot))
         io.publish(reports.Status(f"Restored {scope} to factory"))
 
 
@@ -268,6 +286,7 @@ class WriteApexLighting(Task):
     save: bool
     uid: str
     slot: int
+    reviewed: Snapshot | None
     label = 'write lighting'
 
     def reject(self, publish):
@@ -277,6 +296,7 @@ class WriteApexLighting(Task):
         blob, previous, save, uid, slot = self.blob, self.previous, self.save, self.uid, self.slot
         if not io._profile_target_matches(uid):
             io.publish(reports.LightingWriteFailed(blob, uid, slot))
-        elif not io.native(self, lambda pad: pad.write_lighting(blob, previous, save, uid, slot), slot=slot):
+        elif not io.native(self, lambda pad: pad.write_lighting(blob, previous, save, uid, slot, self.reviewed),
+                           slot=slot):
             io.publish(reports.Failed("Controller changed; reload before writing Apex 6 lighting"))
             io.publish(reports.LightingWriteFailed(blob, uid, slot))

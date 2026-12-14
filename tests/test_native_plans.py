@@ -4,9 +4,12 @@
 
 """Native profile evidence, byte ownership and ordered journal contracts."""
 from collections import deque
+from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import replace
+from io import StringIO
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -17,6 +20,9 @@ from flydigi.application.apex_profiles import plan_edit, plan_profile
 from flydigi.codecs.gpa6 import blocks, profile, wire
 from flydigi.drivers import apex_profiles, journal
 from flydigi.drivers.native import ApexEditor
+from flydigi.domain.devices import OperationCancelled
+from flydigi.storage.apex6 import Library
+from tests.apex6_cli import invoke
 from test_apex6_backup import candidate, captured_pad
 from test_apex6_firmware import pad_for
 from flydigi.domain.native import Plan, Snapshot, Step
@@ -209,14 +215,168 @@ class NativePlans(unittest.TestCase):
             self.assertFalse(first)
             self.assertFalse(any(c in (0x53, 0xa0, 0xa4, 0xa7) for c, _ in pad.history))
 
+
+class ApexSwitchTests(unittest.TestCase):
+    def setUp(self):
+        self.reset_pad()
+        self.review = apex_profiles.read_config(self.pad).freeze()
+        self.copies = []
+
+    def reset_pad(self):
+        self.pad = pad_for(110)
+        self.pad.main_firmware = 0x9086
+        self.pad.history = deque()
+        return self.pad
+
+    def switch(self, slot=1, **options):
+        return apex_profiles.switch_slot(self.pad, slot, expected_uid=self.review.uid,
+                                          expected_config=self.review,
+                                          publish_recovery=options.pop("publish", self.copies.append),
+                                          **options)
+
+    def mutations(self):
+        return [cmd for cmd, _ in self.pad.history if cmd not in (1, 4, 7, 0xa1, 0xa3)]
+
+    def test_already_selected_still_requires_the_reviewed_outgoing_profile(self):
+        self.assertTrue(self.switch(0).freeze().same_baseline(self.review))
+        with self.assertRaises(wire.ReloadRequired):
+            self.switch(0, expected_slot=1)
+        self.pad.change_profile(1)
+        with self.assertRaises(wire.ReloadRequired):
+            self.switch(1)
+        self.pad.change_profile(0)
+        self.pad.maps[0][24] += 1
+        with self.assertRaises(wire.ReloadRequired):
+            self.switch(0)
+        self.assertFalse(self.copies or self.mutations())
+
+    def test_invalid_or_unreviewed_target_never_creates_a_copy_or_selects(self):
+        for invalid in (False, 1.0, -1, 4):
+            with self.assertRaises(ValueError):
+                self.switch(invalid)
+            with self.assertRaises(ValueError):
+                self.switch(expected_slot=invalid)
+        with patch.object(self.pad, "uid", "ff" * 16), self.assertRaises(identity.WrongDevice):
+            self.switch()
+        with patch.object(self.pad, "main_firmware", 0x9068), self.assertRaises(wire.ReloadRequired):
+            self.switch()
+        self.assertFalse(self.copies or self.mutations())
+
+    def test_publish_before_one_switch_and_return_verified_destination(self):
+        def publish(before):
+            self.assertFalse(self.mutations())
+            self.assertTrue(before.freeze().same_baseline(self.review))
+            self.copies.append(before)
+
+        selected = self.switch(publish=publish)
+        self.assertEqual(len(self.copies), 1)
+        self.assertEqual(selected.cfg_id, 1)
+        self.assertEqual(selected.blocks(), {ram: self.pad.ram(ram) for ram in (4, 5, 6)})
+        self.assertEqual(self.mutations(), [0xa2])
+
+    def test_publication_failure_or_cancelled_selection_does_not_dispatch(self):
+        def failed(_):
+            raise OSError("no space")
+
+        def cancelled():
+            raise OperationCancelled()
+
+        with self.assertRaises(OSError):
+            self.switch(publish=failed)
+        with self.assertRaises(OperationCancelled):
+            self.switch(check_cancelled=cancelled)
+        self.assertFalse(self.mutations())
+
+    def test_publication_cannot_authorize_concurrent_changes(self):
+        for field in ("lighting", "motors", "mapping", "settings", "slot", "uid", "firmware", "versions"):
+            with self.subTest(field=field):
+                pad = self.reset_pad()
+
+                def changed(_):
+                    if field == "lighting":
+                        pad.configs[0][4] = candidate(apex_profiles.read_config(pad)).lighting
+                    elif field == "motors":
+                        pad.maps[0][24] += 1
+                    elif field == "mapping":
+                        pad.configs[0][5] = profile.timing(pad.ram(5), long_ms=710)
+                    elif field == "settings":
+                        pad.global_data[5] += 1
+                    elif field == "slot":
+                        pad.change_profile(1)
+                    elif field == "uid":
+                        pad.uid = "ff" * 16
+                    elif field == "firmware":
+                        pad.main_firmware = 0x9068
+                    else:
+                        pad.versions = (22, 19, 10)
+
+                with self.assertRaises((identity.WrongDevice, wire.ReloadRequired)):
+                    self.switch(publish=changed)
+                self.assertFalse(self.mutations())
+
+    def test_local_remap_at_dispatch_or_changed_destination_is_uncertain(self):
+        for change in ("remap", "remap_after_ack", "firmware", "settings", "read_failure"):
+            with self.subTest(change=change):
+                pad = self.reset_pad()
+                if change == "remap_after_ack":
+                    pad.auto_advance = False
+                send = pad.send
+
+                def during_switch(packet, **kwargs):
+                    if packet[3] == 0xa2 and change == "remap":
+                        pad.configs[0][5] = profile.timing(pad.ram(5), long_ms=710)
+                    response = send(packet, **kwargs)
+                    if packet[3] == 0xa2:
+                        if change == "remap_after_ack":
+                            pad.configs[0][5] = profile.timing(pad.ram(5), long_ms=710)
+                            pad.run_tasks()
+                        elif change == "firmware":
+                            pad.main_firmware = 0x9068
+                        elif change == "settings":
+                            pad.global_data[5] += 1
+                        elif change == "read_failure":
+                            pad.faults[0xa3] = deque(["packet_error"])
+                    return response
+
+                with patch.object(pad, "send", during_switch), self.assertRaises(wire.ReloadRequired):
+                    self.switch()
+                self.assertEqual(self.mutations(), [0xa2])
+                self.assertEqual(pad.slot, 1)
+
     def test_slot_refusal_and_missing_ack_are_distinct_and_never_replayed(self):
         for fault, error in (("packet_error", wire.CommandRejected), ("drop", wire.ReloadRequired)):
-            pad = pad_for(110)
+            pad = self.reset_pad()
             pad.faults[0xa2] = deque([fault])
             with self.assertRaises(error):
-                apex_profiles.select_slot(pad, 1, expected_uid=pad.uid, expected_slot=0)
+                self.switch(expected_slot=0)
             self.assertEqual(sum(cmd == 0xa2 for cmd, _ in pad.history), 1)
             self.assertEqual(pad.slot, int(fault == "drop"))
+
+    def test_positive_ack_without_verified_activation_never_retries_or_reverses(self):
+        self.pad.auto_advance = False
+        with self.assertRaisesRegex(wire.ReloadRequired, "switch unconfirmed"):
+            self.switch()
+        self.assertEqual(self.pad.slot, 0)
+        self.pad.run_tasks()
+        self.assertEqual(self.pad.slot, 1)
+        self.assertEqual(self.mutations(), [0xa2])
+
+    def test_cli_optional_guard_and_verified_recovery_preserve_slot_numbering(self):
+        out, err = StringIO(), StringIO()
+        with tempfile.TemporaryDirectory() as directory, redirect_stdout(out), redirect_stderr(err):
+            args = ("--experimental", "slot", "2", "--directory", directory)
+            with self.assertRaises(wire.ReloadRequired):
+                invoke(self.pad, *args, "--from-slot", "2")
+            library = Library(directory)
+            self.assertFalse(library.list() or self.mutations())
+            self.assertEqual(invoke(self.pad, *args, "--from-slot", "1"), 0)
+            entry, = library.list()
+            self.assertEqual(library.get(entry["id"]).blocks(), self.review.blocks())
+            self.assertEqual(entry["source"]["slot"], 0)
+            self.assertIn("switch", entry["name"])
+            self.assertIn(str(library.path(entry["id"])), err.getvalue())
+        self.assertEqual(out.getvalue(), "Selected profile 2\n")
+        self.assertEqual(self.mutations(), [0xa2])
 
 
 if __name__ == "__main__":

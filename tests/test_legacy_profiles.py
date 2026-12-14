@@ -333,6 +333,25 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(rows[1].cfg_id, 1)
         self.assertEqual(self.pad.active, 6)
 
+    def test_reload_keeps_both_editors_on_the_exact_active_bank(self):
+        self.pad.active = 6
+        self.pad.led_slots[6][6] = 11
+        editor = profiles.read_editor(self.port)
+        self.assertEqual((editor.slot, editor.profile.raw, editor.lighting.slot), (2, 6, 6))
+        self.assertEqual(editor.lighting.data, self.pad.led_slots[6])
+        self.assertEqual(self.pad.active, 6)
+
+    def test_desktop_reset_and_lighting_refuse_an_alias_before_selection(self):
+        self.pad.active = 6
+        with patch.object(self.pad, "send", wraps=self.pad.send) as send:
+            with self.assertRaisesRegex(legacy.ProtocolError, "Active profile changed"):
+                profiles.reset_profile(self.port, 2, factory_config, require_active=True)
+            with self.assertRaisesRegex(profiles.ProfileWriteRefused, "Reload"):
+                profiles.read_lighting(self.port, 2, expected_raw=2)
+            self.assertLessEqual({call.args[0][3] for call in send.call_args_list}, {1, 4, 161})
+        self.assertEqual(self.pad.active, 6)
+        self.assertFalse(self.pad.saved)
+
     def test_inactive_apply_refuses_to_select_and_empty_diff_can_save(self):
         previous = bytes(self.pad.blobs[1])
         request = profiles.ProfileEdit(1, 1, previous, previous, True)

@@ -17,6 +17,7 @@ from ..application.apex_profiles import plan_feedback
 from ..codecs.gpa6.blocks import mapping_header
 from ..codecs.gpa6.feedback import HapticConfig
 from ..codecs.gpa6.motors import SIDES
+from . import native_live
 from .native import ApexEditor
 from .journal import write_profile_steps
 
@@ -145,13 +146,15 @@ class VibrationTest:
             raise error
         return self._active
 
-    def _tick_output(self):
+    def _pressed(self):
         from .. import evdev
         while select.select([self.reader], [], [], 0)[0]:
             if not self.reader.read():
                 break
-        pressed = any(self.reader.axis(code) > .2 for code in (evdev.ABS_Z, evdev.ABS_RZ))
-        active = pressed and self._enabled
+        return any(self.reader.axis(code) > .2 for code in (evdev.ABS_Z, evdev.ABS_RZ))
+
+    def _tick_output(self):
+        active = self._pressed() and self._enabled
         if active:
             # The web's dual-rumble request uses max(grip, trigger) on each
             # side, with either enabled trigger setting both request levels.
@@ -189,3 +192,39 @@ class VibrationTest:
             # stopping output. Inspect its final error only after the join.
             if exc_type is None and self._error is not None and self._error is not self._reported_error:
                 raise self._error
+
+
+class ProfileVibrationTest(VibrationTest):
+    """Apex desktop test bound to the reviewed profile on the device worker.
+
+    HID status queries were measured to rearm held rumble on Apex 6 Pro.
+    Verify before each hold and after release. Never block release on HID.
+    """
+
+    def __init__(self, ctrl, *, expected_uid, expected_slot, stop):
+        super().__init__(ctrl, expected_uid=expected_uid, stop=stop)
+        self._target = native_live.Target(expected_uid, expected_slot)
+
+    def _read_config(self):
+        config = super()._read_config()
+        self._target.check_slot(config.cfg_id)
+        return config
+
+    def _start_output(self, stack):
+        self._protocol = gpa6.Protocol(self.ctrl)
+        self._target.verify(self._protocol)
+        stack.callback(self.output.stop)
+
+    def tick(self):
+        self.ctrl.check_connected()
+        was_active = self._active
+        if not was_active:
+            if not self._pressed():
+                return False
+            self._target.verify(self._protocol)
+        if not self._requested_stop.is_set():
+            # Sample again in case the trigger was released during verification.
+            self._tick_output()
+        if was_active and not self._active:
+            self._target.verify(self._protocol)
+        return self._active

@@ -36,16 +36,11 @@ FormCard.FormCard {
         background: null
         contentItem: RowLayout {
             Controls.Label { text: "Sleep after (minutes)"; Layout.fillWidth: true; wrapMode: Text.WordWrap }
-            EditorSpinBox {
+            SleepTimer {
                 objectName: "vaderSleep"
-                immediate: true
-                from: 0
                 to: 255
-                Binding on value { value: root.globals.sleep_time ?? 0; restoreMode: Binding.RestoreNone }
-                onValueModified: {
-                    root.pad.writeSetting("sleep_time", value)
-                    value = root.globals.sleep_time ?? 0
-                }
+                minutes: root.globals.sleep_time ?? 0
+                onWriteRequested: wanted => root.pad.writeSetting("sleep_time", wanted)
             }
         }
     }

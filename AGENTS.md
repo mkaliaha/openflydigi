@@ -24,6 +24,9 @@ profile module and its generators have a separate license from most backend code
   [migration record](docs/development/architecture-progress.md). Keep
   domain and codec code pure. CLI and Qt share application operations.
   Verify the original full identity on the claimed handle before effects.
+  Keep GPA6 behavior consistent between Apex 6, Apex 6 Pro and Vader 5 Pro.
+  Share policy and tests for common features. Document the hardware or
+  firmware evidence for any differences and keep unverified capabilities gated.
   Register shipped commands and their launch dependencies in
   `flydigi/host/commands.py`. Keep file generation independent of probes and
   host changes. Exercise staged commands outside the checkout. Add tests to

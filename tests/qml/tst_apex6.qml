@@ -83,7 +83,7 @@ TestCase {
         verify(App.profile.dirty)
         mouseClick(findChild(page, "profileSlot" + target))
         prompt.customFooterActions[0].trigger()
-        tryCompare(App.profile, "loaded", true, 5000)
+        tryCompare(App.profile, "cfgId", target, 5000)
         compare(App.profile.cfgId, target)
         verify(!App.profile.dirty)
     }
@@ -110,6 +110,11 @@ TestCase {
         verify(!findChild(page, "resetAllButton").visible);
         let seen = Fixture.profileReads;
         mouseClick(findChild(page, "profileSlot2"));
+        let prompt = findChild(page, "discardProfileDialog");
+        tryCompare(prompt, "visible", true);
+        verify(prompt.subtitle.includes("recovery backup"));
+        compare(prompt.customFooterActions[0].text, "Switch profile");
+        prompt.customFooterActions[0].trigger();
         tryVerify(() => Fixture.profileReads > seen, 5000);
         compare(Fixture.nativeSlot, 2);
         compare(App.profile.cfgId, 2);
@@ -137,6 +142,7 @@ TestCase {
         compare(Fixture.nativeLighting.base.mode, 2);
         compare(Fixture.nativeLighting.base.config.brightness, 37);
         compare(Fixture.nativeLighting.base.config.speed, 61);
+        compare(findChild(page, "lightingSaveButton").text, "Save applied changes");
         mouseClick(findChild(page, "lightingSaveButton"));
         tryCompare(App.lighting, "saveNeeded", false, 5000);
         compare(Fixture.nativeSaveCount(), 1);

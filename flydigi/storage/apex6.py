@@ -98,9 +98,11 @@ class Library(packages.Library):
         packages.publish_bytes(self.path(entry_id), content)
         return entry_id
 
-    def publish_recovery(self, current: ProfileConfig) -> str:
+    def publish_recovery(self, current: ProfileConfig, *, operation: str = "restore") -> str:
         """The verified recovery entry stays portable and excludes global settings."""
-        entry = self.add(current, name=f"Before restore — profile {current.cfg_id + 1}")
+        if operation not in ("restore", "switch"):
+            raise ValueError("Unknown Apex recovery operation")
+        entry = self.add(current, name=f"Before {operation} — profile {current.cfg_id + 1}")
         recovered = self.get(entry)
         if recovered.source != current.source or recovered.blocks() != current.blocks():
             raise ValueError(f"Apex recovery backup did not verify at {self.path(entry)}")

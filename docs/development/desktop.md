@@ -104,9 +104,10 @@ closes any colour picker for the previous profile. Each lighting effect keeps
 its own palette, brightness and speed until Apply or replacement, so visiting
 Solid leaves an eight-colour Gradient intact. The swatches wrap at narrow widths.
 
-The sleep control checks the entire typed number on Return or focus loss.
-Arrow repeats are coalesced. Changing controllers cancels the pending write
-and binds the control to the new controller's minutes.
+The [shared sleep control](../../gui/qml/components/SleepTimer.qml) checks
+the entire typed number on Return or focus loss. It combines repeated steps
+into one write after 600 ms. Changing controllers or opening a discard
+prompt cancels the pending write.
 
 The worker reports ambiguous switch, Save and incomplete rollback outcomes
 against the original UUID and slot. The affected editor clears the running
@@ -114,6 +115,21 @@ marker and blocks both profile and lighting writes. Status polls cannot
 verify the contents. Reload reads the current slot without selecting it.
 Failed recovery reads retain local drafts. A checksummed A2 error response
 allows the user to retry the refused switch.
+
+On GPA6 controllers the desktop uses A1 as a change notification. With a
+clean editor, switching on the controller loads the running profile and
+lighting automatically. The application reads the active RAM without
+sending A2. A draft belongs to its original slot. An external switch
+blocks writes until Reload or a full verification of the original profile.
+A1 has no checksum for lighting or motors. Same-slot changes to those
+blocks can require Reload even when the running marker is current.
+
+An explicit GPA6 slot selection can flush the outgoing slot. Both desktop
+editors require confirmation and verify a recovery copy before A2. The Apex
+copy contains the outgoing mapping, lighting and motors. The switch also
+checks the global settings separately. The worker verifies the selected
+slot after A2. A lost acknowledgement blocks writes pending Reload and
+never causes a second selection or an automatic switch back.
 
 **Apex 6 Apply may persist without a separate save.** A mapping survived a
 slot switch and a controller/receiver restart on Pro firmware 9.0.6.8. To
@@ -126,7 +142,7 @@ This section covers legacy firmware. The [profile footer](../../gui/qml/componen
 
 | Action | Commands | Result |
 |---|---|---|
-| **Apply** | 164/165 for profile changes, 173/174 for v3.2 macro changes, 162 for changed Apex 5 macros | Updates working memory. Apex 5 discards unsaved edits on sleep or power loss. Vader 5 Pro can show updated macro bytes before the new triggers work. |
+| **Apply** | 164/165 for profile changes, 173/174 for v3.2 macro changes, 162 for changed Apex 5 macros | Updates working memory. Apex 5 discards unsaved edits on profile changes, sleep or power loss. Vader 5 Pro can show updated macro bytes before the new triggers work. |
 | **Apply and save** | Apply sequence followed by 166 | Commits the active configuration to flash and rebuilds the Vader 5 Pro playback table on [emulated 7.1.5.4](../protocol/profiles.md#vader-5-pro-firmware-replay). `drivers.legacy_profiles.save_config()` waits up to 2 seconds for the acknowledgement. |
 
 Both buttons require a ready pad and no profile write in progress.
@@ -164,8 +180,16 @@ A hardware switch can occur while the claim is held. The writer checks the
 active bank and slot between transfers and before committing. A switch may
 leave a partial edit in memory. The worker does not retry interrupted writes.
 
-Apex 5 lighting is global. Vader 5 Pro lighting belongs to the selected
-profile. The [Lighting page](../../gui/qml/pages/LightingPage.qml) serializes
+Both controllers store lighting per profile. On [emulated Apex 5
+7.0.4.5](../protocol/profiles.md#apex-5-firmware-replay), reading another
+slot's lighting selects that entire profile and drops memory-only changes.
+The desktop polls command 161 for the running marker. Only a deliberate
+selection supplies a destination to `read_editor`. Startup and Reload resolve
+the current bank under the claim and read the matching mapping and lighting.
+The worker checks the exact bank again before retrying selecting transfers.
+XInput and Switch banks can share a displayed profile number.
+
+The [Lighting page](../../gui/qml/pages/LightingPage.qml) serializes
 submissions, and changes made during a write stay in the draft. The worker
 checks the live lighting before writing and verifies the result. Command
 166 can also commit the running profile. For lighting saves the worker

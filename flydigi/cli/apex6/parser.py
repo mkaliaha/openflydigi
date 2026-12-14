@@ -163,8 +163,11 @@ def _edits(leaf):
     setting = leaf("set-setting", controller.set_setting, Effect.WRITE, help="apply and verify one global setting")
     setting.add_argument("name", choices=tuple(GLOBAL_VALUES))
     setting.add_argument("value", help="integer, or on/off for a switch")
-    slot = leaf("slot", controller.slot, Effect.SELECT, help="select a profile; unsaved RAM edits are retained")
+    slot = leaf("slot", controller.slot, Effect.SELECT, help="back up then switch profiles, which may save pending edits")
     slot.add_argument("number", type=int, choices=range(1, 5))
+    slot.add_argument("--from-slot", type=int, choices=range(1, 5),
+                      help="require this outgoing profile (1..4)")
+    slot.add_argument("--directory", help="library directory for the automatic recovery copy")
     leaf("save", profile.save, Effect.SAVE, help="save the active profile's current settings")
     remap = leaf("map", profile.remap, ProfileOptions(),
                  help="replace one button's activators with a simple button mapping", epilog=SOURCE_NOTE)

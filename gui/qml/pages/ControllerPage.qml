@@ -76,7 +76,7 @@ Kirigami.ScrollablePage {
                 objectName: "reloadRow"
                 enabled: !discard.busy
                 text: "Reload from pad"
-                description: "Re-reads device info, the open profile and the lighting"
+                description: "Read device info, the profile running on the pad and its lighting."
                 icon.name: "view-refresh"
                 onClicked: discard.request(-1)
             }
@@ -86,8 +86,22 @@ Kirigami.ScrollablePage {
             title: "Profiles"
         }
 
+        Kirigami.InlineMessage {
+            objectName: "profileMismatch"
+            Layout.fillWidth: true
+            Layout.leftMargin: Kirigami.Units.largeSpacing
+            Layout.rightMargin: Kirigami.Units.largeSpacing
+            visible: App.padReady && App.profile.loaded && App.profile.slots.active >= 0
+                     && App.profile.cfgId !== App.profile.slots.active
+            type: Kirigami.MessageType.Warning
+            text: "The pad is running Profile " + (App.profile.slots.active + 1)
+                + ". You’re editing Profile " + (App.profile.cfgId + 1)
+                + ". Choose Reload from pad to open the running profile, or switch back on the pad."
+        }
+
         FormCard.FormCard {
             Repeater {
+                objectName: "profileSlots"
                 model: App.profile.slots
 
                 // A plain RadioDelegate, not FormCard.FormRadioDelegate. The
@@ -111,6 +125,7 @@ Kirigami.ScrollablePage {
                     autoExclusive: false
                     checked: slotRow.isCurrent
                     enabled: App.padReady && !discard.busy && !App.profile.reloadRequired
+                             && (!App.profile.apex6 || App.profile.canApply)
                     onClicked: {
                         discard.request(slotRow.index)
                         checked = Qt.binding(() => slotRow.isCurrent)
@@ -237,7 +252,7 @@ Kirigami.ScrollablePage {
                                + "can read those back — only a Switch shows "
                                + "the result."
                 icon.name: "edit-copy"
-                enabled: App.padReady && App.profile.loaded && App.profile.canApply
+                enabled: App.padReady && App.profile.canEditXInputSlot
                          && !App.profile.dirty && !discard.busy
                 onClicked: App.profile.copyToSwitch()
             }
@@ -260,7 +275,7 @@ Kirigami.ScrollablePage {
                 description: "Restores mappings, sticks, triggers, macros, and the profile name. "
                              + page.resetLightingText
                 icon.name: "edit-undo"
-                enabled: App.padReady && App.profile.loaded && !discard.busy
+                enabled: App.padReady && App.profile.canEditXInputSlot && !discard.busy
                 onClicked: resetDialog.request()
             }
 

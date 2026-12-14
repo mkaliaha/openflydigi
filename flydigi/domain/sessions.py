@@ -214,7 +214,8 @@ class EditSession:
         elif self.recovery == Recovery.NORMAL:
             self.recovery = Recovery.VERIFY
 
-    def review_external(self, observed: Snapshot, *, verification: bool) -> Review:
+    def review_external(self, observed: Snapshot, *, verification: bool,
+                        independent: frozenset[int] = frozenset()) -> Review:
         """Decide how to project a complete read of a selected native slot.
 
         The original authority remains frozen on conflicts. Repeating the
@@ -231,13 +232,14 @@ class EditSession:
                 self.recovery = Recovery.NORMAL
                 self.active = self.slot
             return Review.KEEP
-        if not self.dirty:
+        if not self.dirty and not independent:
             return Review.REPLACE
         # A global or build change affects all domains. Reverification after
         # a failure requires the original controller, slot and full baseline.
         if (self.recovery != Recovery.NORMAL
                 or not replace(observed, values=prior.values).same_baseline(prior)
                 or observed.blocks().get(1) != prior.blocks().get(1)
+                or any(observed.block(ram) != prior.block(ram) for ram in independent)
                 or reconcile(prior, self.draft, observed, child_dirty=self.child_dirty).conflicting):
             self.failed(conflict=True)
             return Review.CONFLICT

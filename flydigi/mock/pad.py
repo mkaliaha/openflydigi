@@ -188,8 +188,9 @@ class FakePad:
         self.battery = battery
         self.charging = charging
         self.wired = wired
+        model = identity.code_for(device_type)
         if firmware is _MODEL_DEFAULT:
-            firmware = "7.1.5.4" if identity.code_for(device_type) == "f5" else DEFAULT_FIRMWARE
+            firmware = "7.1.5.4" if model == "f5" else DEFAULT_FIRMWARE
         self.firmware = firmware
         self.nickname_writes = []          # every name this pad was sent
         # The other six components, as an Apex 5 reports them: no dongle while
@@ -207,15 +208,14 @@ class FakePad:
         # unless a caller says otherwise. It is the one field here that changes
         # where a whole feature lives, so it is derived from the same table the
         # bus spec uses rather than defaulted per test.
-        self.proto = (MODEL_PROTO.get(identity.code_for(device_type), PROTO_V31)
-                      if proto is None else proto)
+        self.proto = MODEL_PROTO.get(model, PROTO_V31) if proto is None else proto
         self.blobs = {i: blank_blob(f"Profile {i + 1}", self.proto)
                       for i in range(slots)}
         # 7.1.5.4 sets version 1.0 and zero count when loading an empty store.
         self.macro_blobs = {i: self._empty_macros() for i in range(slots)}
         self._pending_macro_write = None
         # Lighting is a separate config with the same transfer shape.
-        leds = 10 if identity.code_for(device_type) == "f5" else 12
+        leds = 10 if model == "f5" else 12
         self.led_blob = bytearray(b"\xff" * (lighting.OFF_FRAMES + 10 * leds * 3))
         self.led_blob[lighting.OFF_VERSION] = 0x00
         self.led_blob[lighting.OFF_VERSION + 1] = 0x03
@@ -231,9 +231,12 @@ class FakePad:
         self.led_blob[lighting.OFF_LOOP_TIME] = 4
         for i in range(lighting.OFF_FRAMES, len(self.led_blob)):
             self.led_blob[i] = 0
+        # 167 and 168 select a whole profile on both Apex 5 7.0.4.5 and
+        # Vader 5 Pro 7.1.5.4. Changing slots drops unsaved changes.
+        self._paged_profiles = model in ("k5", "f5")
         # Slot zero stays in led_blob, which fixtures can replace on reset.
         self.led_slots = {}
-        if identity.code_for(device_type) == "f5":
+        if self._paged_profiles:
             self.led_slots = {i: self.led_blob.copy() for i in range(1, slots)}
         self._active = 0
         self._before_stage = None
@@ -264,6 +267,7 @@ class FakePad:
         # caller gets an exception, and nothing says the two happened together.
         self.fail_reads = False
         self._pending_write = None     # (cfg_id, start_index, count)
+        self._pending_led = None
 
         # -- live trigger effects -------------------------------------------
         # Kept per side, because a stored effect does nothing until one of
@@ -569,8 +573,8 @@ class FakePad:
     @active.setter
     def active(self, slot):
         if self._active != slot and self._before_stage is not None:
-            # 7.1.5.4 pages in the selected slot from flash. An unsaved
-            # mapping, recording or LED edit disappears on the way out.
+            # The selected slot loads from flash. An unsaved mapping,
+            # recording or LED edit disappears on the way out.
             old = self._active
             led = self.led_slots.get(old, self.led_blob)
             self.blobs[old][:], self.macro_blobs[old][:], led[:] = self._before_stage
@@ -578,7 +582,7 @@ class FakePad:
         self._active = slot
 
     def _stage(self, slot):
-        if self.led_slots:  # Vader 5 Pro
+        if self._paged_profiles:
             self.active = slot
             if self._before_stage is None:
                 self._before_stage = (bytes(self.blobs[slot]), bytes(self.macro_blobs[slot]),
@@ -661,17 +665,24 @@ class FakePad:
         return replies
 
     def _read_led(self, payload):
-        if self.led_slots:  # Vader 5 Pro 7.1.5.4 pages in the entire profile.
+        if self._paged_profiles:
+            if payload[0] not in self.blobs:
+                return []
             self.active = payload[0]
         blob = self.led_slots.get(payload[0], self.led_blob)
         return self._stream(lighting.CMD_READ, blob, payload[0], payload[1])
 
     def _write_start_led(self, payload):
+        if self._paged_profiles and payload[0] not in self.blobs:
+            self._pending_led = None
+            return []
         self._stage(payload[0])
         self._pending_led = (payload[0], payload[1])
         return [self._ack(lighting.CMD_WRITE_START)]
 
     def _write_pack_led(self, payload):
+        if self._pending_led is None:
+            return []
         slot, start = self._pending_led
         index = start + payload[0]
         chunk = payload[1:]

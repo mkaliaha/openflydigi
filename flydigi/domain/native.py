@@ -4,9 +4,10 @@
 """Immutable values shared by native editors, planners, drivers and package adapters."""
 from __future__ import annotations
 
+import binascii
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, NamedTuple, Protocol
+from typing import Any, NamedTuple, Protocol, Sequence
 
 
 class Profile(Protocol):
@@ -66,6 +67,19 @@ class Snapshot:
 
     def block(self, ram: int) -> bytes:
         return self.blocks()[ram]
+
+    def matches_active_state(self, state: Sequence[int], *, mapping_crc: bool = True) -> bool:
+        """A1 hints at changes to the running slot, XMUL and global settings.
+
+        A portable profile omits globals. Lighting and motors have no A1
+        fingerprint, so even a match cannot authorize a write.
+        """
+        if self.slot is None or state[0] != self.slot:
+            return False
+        blocks = self.blocks()
+        if mapping_crc and state[1 + self.slot] != int.from_bytes(blocks[5][2:4], "little"):
+            return False
+        return 1 not in blocks or state[5] == binascii.crc_hqx(b"XMUL" + blocks[1][2:], 0xffff)
 
     def same_baseline(self, other: Snapshot) -> bool:
         """Capture timestamps and a library label carry no write authority."""

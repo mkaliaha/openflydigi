@@ -41,6 +41,26 @@ including Apex 5 inline macros and adaptive triggers, a simulated 2401
 receiver and separate base and Pro motor capabilities. These results count
 as simulated coverage.
 
+### Quick profile switching
+
+A physical Apex 5 on 7.0.4.5 reported quick switching enabled and Profile 3
+running. During the smoke test the desktop had stayed on Profile 1 until
+the app restarted. The desktop regression
+tests reproduce the stale selection with simulated controllers.
+[Firmware replay](docs/protocol/profiles.md#apex-5-firmware-replay) corrected
+an assumption in the original architecture plan. Apex 5 stores lighting per
+profile. Reading slot 1 lighting can switch the entire controller to slot 1.
+The combined Reload and stale-write guards have mock and firmware coverage.
+Physical confirmation of the updated desktop behavior is pending.
+
+The [offscreen desktop tests](tests/test_shell.py) verified that Apex 6
+9.0.4.1, Apex 6 Pro 9.0.8.6 and Vader 5 Pro 7.2.2.8 mocks all follow a
+hardware switch automatically with a clean editor. The Controller page
+used A1 and A3 without sending a switch or Save. [Model tests](tests/test_apex6_gui.py)
+cover retained drafts, refusing stale saves through either editor and
+verifying a recovery copy before a manual switch. The new recording and
+vibration checks used simulated devices. Physical retests remain open.
+
 ### Vader 5 boundaries
 
 The legacy driver requires 7.1.x.x. On [GPA6 7.2.2.8](docs/research/vader5.md),

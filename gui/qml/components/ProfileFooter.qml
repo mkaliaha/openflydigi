@@ -61,8 +61,7 @@ Controls.ToolBar {
                 ? "Takes effect at once. The controller may retain applied changes without saving."
                 : App.profile.macros.experimental ? "Stages changes in memory. Use Apply and save for macro playback."
                 : !App.profile.canApply ? "Switch to the edited profile so it can be verified."
-                : "Takes effect at once. Confirmed on hardware: "
-                                   + "an applied change is lost when the pad sleeps."
+                : "Takes effect at once. Save before switching profiles or letting the pad sleep."
         }
 
         Controls.Button {
@@ -87,7 +86,8 @@ Controls.ToolBar {
 
             Controls.ToolTip.visible: hovered
             Controls.ToolTip.text: App.profile.reloadRequired ? App.profile.hint : App.profile.canSaveToFlash
-                ? "Also commits to flash, so it survives sleep and a power cycle."
+                ? (App.profile.apex6 ? "Queue a save of the entire running profile. Keep it active until the save finishes."
+                                     : "Also commits to flash, so it survives sleep and a power cycle.")
                 : "Switch the pad to this profile first — the pad commits "
                   + "whichever profile it is running, not the one shown here."
         }

@@ -20,6 +20,7 @@ class Selection(QObject):
     reconnect = Signal()
     retired = Signal()
     requestInfo = Signal()
+    requestProfileStatus = Signal()
     requestDevices = Signal()
     requestSettings = Signal()
     requestScreenUpload = Signal(list, int, bool, str, str)
@@ -62,6 +63,7 @@ class Selection(QObject):
     def connect_worker(self, worker):
         self.attached = True
         worker.set_pad_ready(self.ready)
+        self.requestProfileStatus.connect(worker.poll_profile_status)
         self.dispatchReady.connect(worker.set_pad_ready)
         self._settings.readRequested.connect(worker.settings_job)
         self._device.thirdPartyRequested.connect(worker.set_third_party)
@@ -173,8 +175,21 @@ class Selection(QObject):
             self._vader5.revalidate(slot_only=not explicit)
         elif self.requested_pad:
             self.requestInfo.emit()
+            if self.backend_key and self.backend_key[0] != "k6":
+                self.poll_profile()
         else:
             self.scan_devices(explicit=explicit)
+
+    def poll_profile(self):
+        # Avoid mapping and lighting transfers when only the running
+        # marker is needed. Native Vader owns its separate verification.
+        if (not self.polling or not self._window_visible or self.pending_selections
+                or self._devices.currentIsDock or self._screen.busy or self._xhaptics.running):
+            return
+        if self._vader5.available:
+            self._vader5.revalidate(slot_only=True)
+        elif self.ready and self.backend_key:
+            self.requestProfileStatus.emit()
 
     def resume_polling(self):
         """(Re)start the info poll at whichever interval the state calls for.

@@ -63,8 +63,7 @@ Kirigami.ScrollablePage {
                     if (App.lighting.dirty)
                         return "Unsaved changes.";
                     if (App.lighting.saveNeeded)
-                        return "Applied, but only to the pad's memory — it "
-                               + "will be lost when the pad sleeps.";
+                        return "In memory only. Save before switching profiles or letting the pad sleep.";
                     return "Matches what is on the pad.";
                 }
                 elide: Text.ElideRight
@@ -87,12 +86,15 @@ Kirigami.ScrollablePage {
                 objectName: "lightingSaveButton"
                 // Not "Apply & save": a bare ampersand is taken as a mnemonic
                 // and rendered as an underline on the next character.
-                text: "Apply and save"
+                text: App.lighting.apex6 && !App.lighting.dirty ? "Save applied changes" : "Apply and save"
                 icon.name: "document-save"
                 // Also enabled once something has been applied but not yet
                 // committed, or applying would make saving impossible.
-                enabled: (App.lighting.dirty || App.lighting.saveNeeded) && App.lighting.canWrite
+                enabled: (App.lighting.apex6 || App.lighting.dirty || App.lighting.saveNeeded) && App.lighting.canWrite
                 onClicked: App.lighting.write(true)
+                Controls.ToolTip.visible: hovered && App.lighting.apex6
+                Controls.ToolTip.text: "Save this lighting and the mapping and motor settings already on the pad. "
+                                       + "Unapplied profile edits stay in the editor."
             }
         }
     }
