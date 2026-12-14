@@ -230,10 +230,7 @@ class DeviceModel(QObject):
     @Slot(dict)
     def versionsReceived(self, versions):
         self._firmware = str(versions.get("main") or "")
-        minimum = motion.THIRD_PARTY_MIN_FIRMWARE.get(versions.get("code"))
-        self._third_party_available = versions.get(
-            "third_party_available",
-            minimum is not None and motion.version_at_least(self._firmware, minimum))
+        self._third_party_available = bool(versions.get("third_party_available", False))
         self.thirdPartyChanged.emit()
 
     # -- slots the worker's signals land on --------------------------------

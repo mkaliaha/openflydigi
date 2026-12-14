@@ -29,6 +29,7 @@
 - [Building, testing and releasing Linux packages](development/distribution.md)
 
 - [Architecture and host helper](development/architecture.md) · [Running the tests](development/testing.md) · [Mock desktop](../AGENTS.md#mock-desktop)
+- [Controller families](development/controller-families.md) · [Shared operations and firmware verification](development/family-convergence.md)
 - [Architecture review and reproductions](development/architecture-review.md) · [Proposed architecture and migration plan](development/architecture-plan.md) · [Implementation progress](development/architecture-progress.md) · [Unreleased changes](development/architecture-changes.md)
 - [Qt and QML](../gui/README.md) · [Desktop save behavior](development/desktop.md) · [Apex 6 integration](development/apex6.md)
 - [Game detection and routes](development/game-detection.md) · [DualSense and USB/IP](development/dualsense.md) · [xHaptics rendering and playback](development/xhaptics.md)

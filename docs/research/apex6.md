@@ -253,7 +253,7 @@ Center auto-adjust was checked by write, read-back and restoration.
 [Local mapping](#turbo-button-shortcuts-on-pro-firmware-9086) was later
 tested physically on 9.0.8.6. See [third-party takeover](#third-party-takeover-permission),
 [stick and trigger response](../protocol/gpa6.md#stick-and-trigger-response-editor) and
-[native feedback](../development/apex6.md#native-vibration-and-trigger-scenes) for separate checks.
+[native feedback](../development/apex6.md#gpa6-vibration-and-trigger-scenes) for separate checks.
 Diagnostic snapshots cannot be imported. Use [profile packages](../development/apex6.md#restorable-profile-packages-and-library)
 for restores.
 
@@ -770,7 +770,7 @@ routing still have separate validation requirements.
 
 ## Motor feedback
 
-[Vibration and scenes](../development/apex6.md#native-vibration-and-trigger-scenes)
+[Vibration and scenes](../development/apex6.md#gpa6-vibration-and-trigger-scenes)
 
 Hardware on Pro SKU 150 / firmware 9.0.6.8 verified **14 vibration cases** and
 **17 scene/transition cases**, including all twelve presets, both sides,

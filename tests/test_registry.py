@@ -369,14 +369,14 @@ def test_legacy_identity_after_interaction():
             check(f"{command} {args} rechecks identity after confirmation",
                   result and not (pad.reset_slots or pad.nickname_writes or pad.reads_answered))
 
-    def record(*_args):
+    def record(*_args, **_kwargs):
         replace()
         return [{"key": "a", "event": 1, "delay": 0}]
 
     pad.uid = first["uid"]
     with patch("flydigi.macros.record_from_pad", side_effect=record) as recorded:
         result = _cli("mapping", "--device", first["path"], "macro-record", "0", "m1", "--save")
-        check("the profile writer rechecks the UID after macro recording",
+        check("a changed UID discards the macro before writing",
               result and recorded.called and not pad.packets_received and not pad.saved)
 
     pad.uid = first["uid"]

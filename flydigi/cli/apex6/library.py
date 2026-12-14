@@ -7,7 +7,6 @@ import json
 import os
 
 from ...drivers import apex_profiles
-from ...storage.catalog import restore_loader
 from ..library import backup_entry, restore_profile
 from .session import Invocation
 
@@ -30,9 +29,10 @@ def restore(job: Invocation) -> int:
     catalog = job.catalog
     if args.command == "library":
         package = catalog.load_entry(args.id)
+    elif args.full:
+        package = catalog.load_backup(args.input)
     else:
-        scope = catalog.backup_scope if args.full else catalog.profile_scope
-        package = restore_loader(scope, allow_backup=args.profile_only)(args.input)
+        package = catalog.load_profile(args.input, extract=args.profile_only)
     ctrl, uid = job.device.handle, job.device.uid
     current = apex_profiles.read_config(ctrl, expected_uid=uid)
     if job.expected_slot is not None and current.cfg_id != job.expected_slot:

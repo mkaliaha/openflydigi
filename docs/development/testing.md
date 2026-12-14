@@ -18,7 +18,7 @@ suites in parallel on GitHub's test merge commit.
 | Suite | Coverage |
 | --- | --- |
 | `backend` | Each backend `tests/test_*.py` script, including mock controllers and the private D-Bus host helper |
-| `models` | Headless model tests and the native controller GUI scripts |
+| `models` | Headless model tests and the GPA6 controller GUI scripts |
 | `shell` | Offscreen Kirigami window, navigation and worker integration |
 | `qml` | QtQuickTest interaction tests |
 | `audio`, `voice` | Go tests and vet, including Silero inference through Fedora's ONNX Runtime in the voice build |
@@ -158,7 +158,7 @@ image. The test supplies different board flags, identities and RAM. It
 expects trigger-only output with neutral grip columns on the base board
 and checks the Pro's linear grip samples. The Fusion exercise uses
 mock RAM before the firmware loads and plays the edited bytes. A separate
-[paired profile replay](../../tools/firmware_acceptance/native_profiles.py)
+[paired profile replay](../../tools/firmware_acceptance/gpa6_profiles.py)
 runs the actual Pro command handlers on seeded RAM and the Vader dispatcher
 from boot. It compares all eight A0 fields, LGHT, XMUL, A2 and A7 before
 and after their storage tasks, plus selected motor commands. The test
@@ -167,7 +167,7 @@ physical restoration. The [full GPA6 replay](../research/vader5.md)
 runs as part of this check, without the optional web comparison.
 
 The local receipt also requires [direct mock comparisons](../../tools/firmware_acceptance/parity.py).
-Each native dispatcher and its mock receive matching requests, starting
+Each GPA6 dispatcher and its mock receive matching requests, starting
 from the same RAM. The comparisons cover replies, active bytes, deferred
 storage, 483 original XMUL fixtures and additional Vader gyro inputs.
 The [legacy checks](../../tools/firmware_acceptance/legacy_pad.py) exercise

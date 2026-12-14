@@ -29,15 +29,15 @@ no permission to write to a controller.
 Open the selected handle through the [bus](../../flydigi/drivers/bus.py)
 and registry. Keep the original identity through reconnect. Hold the claim
 from live verification through the last readback and any guarded recovery.
-The restricted Vader reader owns its native 2401 probe. Ordinary legacy
-handles retain the legacy command restrictions.
+The restricted Vader reader owns the GPA6 probe on the 2401 receiver.
+Ordinary legacy handles retain the legacy command restrictions.
 
 CLI and Qt submit [setting changes](../../flydigi/application/settings.py)
 in protocol units. The [drivers](../../flydigi/drivers/settings.py)
 verify the same target, dispatch once and report observed state. Legacy
 reads back individual settings. Apex verifies the global block and guards
 rollback. Vader requires the reviewed profile and recovery publication.
-The desktop verifies a [settings recovery record](../../flydigi/storage/native_settings.py)
+The desktop verifies a [settings recovery record](../../flydigi/storage/gpa6_settings.py)
 before an Apex global edit. An unverifiable rollback blocks all slots of
 that UUID until a full read validates global RAM too.
 Check retirement before dispatch. After dispatch, finish verification and
@@ -76,7 +76,7 @@ step result on the original device and bank. The outcome records source
 verification separately from acknowledgement of command 171. Recovery
 never saves the normalized source to flash.
 
-## Native profiles
+## GPA6 profiles
 
 [Gpa6Pad](../../flydigi/drivers/gpa6_pad.py) owns passive status, verified
 reads, selection, editor writes and the execution of validated plans.
@@ -111,13 +111,13 @@ exact model, firmware, flags and evidence for a Vader configuration.
 The driver checks the full UID and versions under claim. A matching file
 or playback rule alone cannot authorize a write.
 
-Define native action fields, model restrictions and individual playback
+Define GPA6 action fields, model restrictions and individual playback
 warnings in the [target catalog](../../flydigi/codecs/gpa6/targets.py).
 Keep interactions between multiple actions in the playback checks.
 For local edits, match surviving records before reusing positions so
 deleting one record cannot transfer its reserved bytes to another.
 
-[Immutable snapshots](../../flydigi/domain/native.py) retain their source
+[Immutable snapshots](../../flydigi/domain/gpa6_profile.py) retain their source
 and working slot separately. A [pure Apex plan](../../flydigi/application/apex_profiles.py)
 declares the required reads and orders changes to RAM and trigger modes.
 A narrow lighting edit on protocol 110 widens for Save so a required mapping
@@ -126,7 +126,7 @@ conversion and the lighting change share one rollback journal. The
 and the family’s loader restrictions. File publication stays in adapters.
 The caller supplies a recovery publisher wherever a fresh backup is required.
 
-The [Apex editor](../../flydigi/drivers/native.py) and [guarded Vader transport](../../flydigi/drivers/vader5.py)
+The [Apex editor](../../flydigi/drivers/gpa6_editor.py) and [guarded Vader transport](../../flydigi/drivers/vader5.py)
 recheck the build and UUID at dispatch, including staged data and recovery.
 The [journal](../../flydigi/drivers/journal.py) records an effect only after
 the last guard and before transmitting the command. Roll back only from
@@ -140,7 +140,7 @@ offers no atomic compare-and-write across domains.
 [Local file primitives](../../flydigi/storage/files.py) accept bounded
 regular files and portable JSON. [Packages](../../flydigi/storage/packages.py)
 add fingerprints and no-overwrite publication. Family codecs validate the
-contents. A [native preview](../../flydigi/application/restore.py) binds one
+contents. A [GPA6 restore preview](../../flydigi/application/restore.py) binds one
 package, restore scope, destination, converted plan and issue identities.
 [Restore](../../flydigi/drivers/restore.py) reopens the source under the
 claim, checks the verified live baseline, publishes recovery when needed
@@ -173,9 +173,17 @@ as one domain. Its variable-length sections can move during conversion.
 one pending request per switch and the lighting draft independently.
 
 [App](../../gui/app.py) assembles the views and
-[coordinators](../../gui/coordinators). The [job queue](../../gui/jobs)
-owns device operations and handle lifetime. The GUI filters progress and
-completion by generation and operation. Only matching returned bytes can
+[coordinators](../../gui/coordinators). Qt owns presentation, user input,
+pending UI state and delivery of results. The [inventory](../../flydigi/runtime/inventory.py)
+projects device capabilities. The [job queue](../../gui/jobs) schedules work
+and retires selections. [Controller bindings](../../flydigi/runtime/controller.py)
+and [GPA6 sessions](../../flydigi/runtime/gpa6_sessions.py) choose the permitted
+operations and connection lifetime. Device claims, firmware checks and
+wire formats stay in the backend.
+
+Each [library operation](../../flydigi/runtime/library.py) carries its original
+request through completion. The GUI filters progress and completion by
+generation and operation. Only matching returned bytes can
 advance a verified baseline. Controller and dock selections are independent.
 A passive poll cannot release an uncertain write. A pending staged write can
 be aborted on retirement. Once a mutation has been dispatched, verification
@@ -227,7 +235,7 @@ own transport resources and hold the session lock until cleanup finishes.
 owner. [Legacy feedback](../../flydigi/runtime/legacy_feedback.py) coalesces
 motor levels, expires PCM after 40 ms and preserves ordered trigger edges
 up to a limit of 32. On overload retain the last release and final valid
-state per side. Legacy reconnect can reapply effects. Native output needs
+state per side. Legacy reconnect can reapply effects. GPA6 output needs
 fresh reports for the newly verified handle.
 
 The [renderer protocol](../../flydigi/codecs/renderer.py) separates versioned

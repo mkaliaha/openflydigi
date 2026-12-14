@@ -60,7 +60,8 @@ class Selection(QObject):
         self.backend_key = None
         vader5.targetChanged.connect(self.vader_target_changed)
         device.connectedChanged.connect(self.connection_changed)
-        settings.observed.connect(self.settings_observed)
+        settings.screenObserved.connect(screen.statusReceived)
+        settings.transportObserved.connect(device.transportReceived)
         settings.failed.connect(self.settings_failed)
 
     def connect_worker(self, worker):
@@ -319,12 +320,6 @@ class Selection(QObject):
         self.info_timer.stop()
         self.devices_timer.stop()
         self.requestScreenUpload.emit(frames, interval, restore, f"uid:{uid}", code)
-
-    def settings_observed(self, state):
-        if state.get("apex6"):
-            self._device.transportReceived({"third_party": state["third_party"], "control_by": ""})
-        else:
-            self._screen.statusReceived(state)
 
     def settings_failed(self, message, disconnected):
         if disconnected:

@@ -3,24 +3,68 @@
 # SPDX-License-Identifier: MIT
 
 """Operation eligibility, incomplete evidence and verification on the live handle."""
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 import sys
+from threading import Event
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from flydigi import device, identity, registry
+from flydigi import device, gpa6, identity, macros, registry
+from flydigi.application.legacy_profiles import ProfileWriteRefused
 from flydigi.domain.devices import Availability, Driver, Operation, Probe, support
 from flydigi.drivers.access import observation, resolve_target, verify_handle
 from flydigi.drivers.settings import read_settings
 from flydigi.mock.apex6 import FakeApex6, FakeVader5
 from flydigi.mock.pad import FakePad
 from flydigi.mock.dock import FakeDock
+from flydigi.runtime import controller
 
 
 class Targets(unittest.TestCase):
+    def test_selected_binding_uses_one_identification_and_never_switches_protocol(self):
+        for pad, driver in ((FakePad(), Driver.LEGACY), (FakeApex6(), Driver.APEX6)):
+            with self.subTest(driver=driver), patch.object(registry, "find", return_value={
+                    "path": pad.path, "uid": pad.uid}), patch.object(registry, "open_pad", return_value=pad):
+                selector = "uid:" + pad.uid
+                binding = controller.open_selected(selector, skip_busy=False)
+                self.assertIs(binding.driver, driver)
+                self.assertEqual(binding.screen_uid(selector, driver), pad.uid)
+                if driver is Driver.APEX6:
+                    self.assertIs(binding.apex(pad.uid).ctrl, pad)
+                    with self.assertRaises(identity.WrongDevice):
+                        binding.legacy()
+                    self.assertEqual([cmd for cmd, _ in pad.history], [1, 4])
+                else:
+                    self.assertIs(binding.legacy(), pad)
+                    with self.assertRaises(ValueError):
+                        binding.apex(pad.uid)
+                with self.assertRaises(identity.WrongDevice):
+                    binding.check(pad, binding.code, None)
+                with self.assertRaises(identity.WrongDevice):
+                    binding.screen_uid("uid:" + "cc" * 16, driver)
+                pad.dialect = "unknown"
+                with self.assertRaises(identity.WrongDevice):
+                    binding.check(pad, binding.code, pad.uid)
+
+    def test_selected_binding_rejects_restricted_or_unverified_live_targets(self):
+        with patch.object(registry, "open_identified_pad") as opened:
+            for selector in ("", "uid:abcd", "uid:" + "00" * 16, "/dev/hidraw1"):
+                with self.assertRaises(device.DeviceNotFound):
+                    controller.open_selected(selector, skip_busy=False)
+            opened.assert_not_called()
+        vader = FakeVader5()
+        with self.assertRaises(identity.WrongDevice):
+            controller.attached(vader, None, vader.uid)
+        apex = FakeApex6()
+        injected = controller.attached(apex, None, None)
+        with self.assertRaises(ValueError):
+            injected.apex(apex.uid)
+        self.assertFalse(apex.history or vader.history)
+
     def observe(self, ctrl, deep=True):
         if isinstance(ctrl, FakeDock):
             return observation(registry.probe_dock(ctrl, registry.blank(ctrl.path, "dock"), deep))
@@ -73,11 +117,66 @@ class Targets(unittest.TestCase):
         self.assertNotEqual(ctrl.uid, selected)
         self.assertEqual(read_settings(ctrl, driver=Driver.APEX6, expected_uid=ctrl.uid)["sleep_time"], 47)
 
+    def test_settings_validate_the_payload_against_its_transport_slot(self):
+        ctrl = FakeApex6()
+        original = ctrl.ram
+        for tag, slot in ((8, ctrl.slot), (1, (ctrl.slot + 1) % 4)):
+            def wrong_prefix(ram):
+                data = original(ram)
+                return bytes((tag, slot)) + data[2:] if ram == 1 else data
+
+            with self.subTest(tag=tag, slot=slot), patch.object(ctrl, "ram", wrong_prefix):
+                with self.assertRaisesRegex(gpa6.ReloadRequired, "active slot"):
+                    read_settings(ctrl, driver=Driver.APEX6, expected_uid=ctrl.uid)
+
     def test_standalone_settings_cannot_widen_the_restricted_reader(self):
         pad = FakeVader5()
         with self.assertRaises(identity.WrongDevice):
             read_settings(pad, driver=Driver.VADER5, expected_uid=pad.uid)
         self.assertFalse(pad.history)
+
+    def test_legacy_recording_requires_the_original_controller_and_exact_bank(self):
+        for model in (128, 130):
+            pad = FakePad(device_type=model, slots=8)
+            selector = "uid:" + pad.uid
+            binding = controller.attached(pad, identity.code_for(model), pad.uid)
+
+            def record():
+                return controller.record(lambda: binding, selector, selector, 0,
+                                         10, Event(), Event(), lambda: None)
+
+            @contextmanager
+            def swap(field, value):
+                before = getattr(pad, field)
+                setattr(pad, field, value)
+                try:
+                    yield
+                finally:
+                    setattr(pad, field, before)
+
+            for field, value in (("uid", "cc" * 13), ("active", 4)):
+                with self.subTest(model=model, field=field), swap(field, value), \
+                        patch.object(macros, "record_from_pad") as capture:
+                    with self.assertRaises((device.DeviceNotFound, ProfileWriteRefused)):
+                        record()
+                    capture.assert_not_called()
+
+                def transient(ctrl, seconds, *, should_stop, ready):
+                    self.assertFalse(should_stop())
+                    ready()
+                    with swap(field, value):
+                        clock.monotonic.return_value += .1
+                        should_stop()
+                    return []
+
+                with self.subTest(model=model, field=field), patch.object(macros, "time") as clock, \
+                        patch.object(macros, "record_from_pad", transient):
+                    clock.monotonic.return_value = 10
+                    with self.assertRaises(ProfileWriteRefused):
+                        record()
+                self.assertEqual(pad.active, 0)
+                self.assertEqual(pad.uid, binding.uid)
+                self.assertFalse(pad.packets_received or pad.saved or pad.reads_answered)
 
     def test_driver_requires_the_same_live_identity(self):
         for ctrl, driver in ((FakePad(), Driver.LEGACY), (FakeApex6(), Driver.APEX6),

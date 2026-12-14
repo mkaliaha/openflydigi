@@ -40,7 +40,8 @@ def read_settings(ctrl: Handle, *, driver: Driver, expected_uid: str) -> dict:
         verify_handle(ctrl, expected_uid=expected_uid, driver=driver, operation=Operation.INSPECT)
         if driver is Driver.APEX6:
             protocol = gpa6.Protocol(ctrl)
-            state = global_config(protocol.read_ram(1), protocol.versions()[0])
+            slot, data = protocol.read_bank(1)
+            state = global_config(data, protocol.versions()[0], slot=slot)
         else:
             state = settings.read_status(ctrl)
         if identity.read_uid(ctrl) != expected_uid:
@@ -141,5 +142,5 @@ class ProfileSettings(Generic[C]):
                                              cancelled=self.cancelled, dispatched=self.dispatched)
         verified = result.freeze()
         data = verified.block(1)
-        fields = global_config(data, verified.source()["format_versions"][0])
+        fields = global_config(data, verified.source()["format_versions"][0], slot=verified.slot)
         return SettingResult(target, changes, tuple(fields.items()), result, published, self.save, data)

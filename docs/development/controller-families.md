@@ -1,9 +1,10 @@
 # Controller families
 
 The [desktop migration](gpa6-desktop.md) and [GPA6 session](gpa6-session.md)
-record the two follow-ups to this driver pass. The latest measurements
-and firmware checks are in the session record. Both desktop adapters
-now use one native editor, navigation flow and profile library.
+record the first follow-ups to this driver pass. The latest measurements
+and firmware checks are in [family convergence](family-convergence.md).
+Both desktop adapters
+now use one GPA6 editor, navigation flow and profile library.
 
 This continues the [architecture migration](architecture-progress.md) from
 `2b3255c`. Keep one implementation of each configuration operation per
@@ -46,7 +47,7 @@ Apex mock with an unknown global format also accepted a slot switch.
   lighting assumption is obsolete.
 - **Gpa6Pad** owns the active snapshot, guarded switch, write lifecycle,
   verification and recovery boundaries. Apex 6 includes base and Pro
-  capabilities. Native Vader keeps its restricted receiver and exact
+  capabilities. GPA6 Vader keeps its restricted receiver and exact
   qualification. Keep separate loaders, actuator rules and package scopes.
 - Preserve the original full identity, selection generation and caller
   intent. Never retry ambiguous mutations. A post-dispatch problem must
@@ -70,7 +71,7 @@ on the integrated branch. Firmware acceptance is local only.
 | Legacy cancellation and capabilities | Verified | Both models stopped before selecting reads on retirement. Shared trigger travel, separate force gates. 14 legacy cases and 35 shell checks. |
 | GPA6 family and switch | Verified | Both adapters reject stale or unsupported globals. Check all blocks after backup and check state and UID inside the final selection boundary. |
 | GPA6 writes and Save | Verified | 238 tests on the isolated index, including late state changes, the A4 abort path, rollback and ambiguous Save. An independent review caught a shortcut during the build query. A1 now follows that query. |
-| Desktop shortcut handling | Verified | 117 session and model tests, 18 shell checks. Follow clean shortcuts and recheck dirty drafts on return. Conflicts wait for explicit action. Repeated on all four native mock variants. |
+| Desktop shortcut handling | Verified | 117 session and model tests, 18 shell checks. Follow clean shortcuts and recheck dirty drafts on return. Conflicts wait for explicit action. Repeated on all four GPA6 mock variants. |
 | Settings recovery | Verified | 124 focused cases on the isolated index. A dropped A0 response followed by a failed rollback now locks every editor on the original UID. A complete read including valid global RAM is required. |
 | Desktop write policy | Verified | 148 tests and 62 shell checks. Rejected cross-editor changes and expired approvals across four variants. Lighting Apply preserves unrelated XMUL even when Save would require migration. |
 | Receiver polling | Verified | 84 checks. A peer replacing the selected UID receives no approval. A failed poll retires permission to discard drafts. |
@@ -110,7 +111,7 @@ synthetic base 149. The other fixtures were Apex 5 7.0.4.5, Vader 5 Pro
 | Phantom Blade Zero and GPA6 Vader 5 Pro | 37.9% | 21.8% | 37.9% |
 | Apex 6 Pro and GPA6 Vader 5 Pro | 43.5% | 21.8% | 39.0% |
 
-For Pro 150 and native Vader the drivers went from 58 shared lines out
+For Pro 150 and GPA6 Vader the drivers went from 58 shared lines out
 of 384 to 178 out of 456. They now share 75 of the 76 exercised lines
 in `Gpa6Pad` and all 42 in the journal. The GUI overlap changed little.
 At this checkpoint Apex coordinated separate profile and lighting

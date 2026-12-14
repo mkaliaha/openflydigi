@@ -25,7 +25,7 @@ class Editing(QObject):
         self._lighting = lighting
         lighting.controller = profile.gpa6Controller
         profile.gpa6.bind_lights(lighting)
-        profile.gpa6Controller.bind(lambda: selection.ready and profile.apex6 and not devices.currentIsDock,
+        profile.gpa6Controller.bind(lambda: selection.ready and profile.activeController is not None and not devices.currentIsDock,
                             selection.readyChanged, devices.currentChanged,
                             settings.changed, available=profile.gpa6Available, rescan=devices.refresh,
                             settings_pending=settings.writing_gpa6)
@@ -70,7 +70,7 @@ class Editing(QObject):
     @property
     def staged(self):
         # Only the legacy banks can lose RAM changes on a profile switch.
-        if self._profile.apex6:
+        if self._profile.activeController is not None:
             return False, False
         return self._profile.saveNeeded, self._lighting.saveNeeded
 
@@ -85,8 +85,9 @@ class Editing(QObject):
         for controller in (self._profile.gpa6Controller, self._vader5.gpa6Controller):
             controller.requested.connect(worker.gpa6_job)
             worker.gpa6_finished.connect(controller.finished)
-        library.requested.connect(worker.profile_library)
-        worker.library_finished.connect(library.finished)
+        for collection in (library, self._vader5.library):
+            collection.requested.connect(worker.profile_library)
+            worker.library_finished.connect(collection.receive)
         worker.library_restored.connect(library.restored)
         self._profile.loadRequested.connect(worker.load_profile)
         self._profile.loadCurrentRequested.connect(worker.load_current_profile)
@@ -95,8 +96,6 @@ class Editing(QObject):
         self._profile.resetRequested.connect(worker.reset_profile)
         self._profile.switchCopyRequested.connect(worker.copy_to_switch)
         self._lighting.writeRequested.connect(self.submit_legacy_lighting)
-        self._vader5.library.requested.connect(worker.vader_library)
-        worker.vader_library_finished.connect(self._vader5.library.finished)
         self._vader5.requested.connect(worker.vader_config)
         worker.vader_recording_ready.connect(self._vader5.recordingReady)
         worker.vader_config_finished.connect(self._vader5.finished)
@@ -109,7 +108,7 @@ class Editing(QObject):
         worker.profile_reset_finished.connect(self.profile_reset_finished)
         worker.switch_copy_finished.connect(self.switch_copy_finished)
         worker.profile_write_finished.connect(self.profile_write_finished)
-        worker.apex6_reload_required.connect(self.apex6_reload_required)
+        worker.gpa6_reload_required.connect(self.gpa6_reload_required)
         worker.lighting_loaded.connect(self.legacy_lighting_loaded)
         worker.lighting_written.connect(self.lighting_written)
         worker.lighting_write_failed.connect(self._lighting.writeFailed)
@@ -147,12 +146,13 @@ class Editing(QObject):
         if self.selection.polling and not self.selection.ready:
             self.selection.poll_pad(explicit=True)
             return
-        if self._profile.apex6 and not self.selection.ready:
+        owner = self._profile.activeController
+        if owner is not None and not self.selection.ready:
             # A standalone view can bind its handle before the first info reply.
             self.refresh_device()
             self.requestSettings.emit()
-        elif self._profile.apex6:
-            self._profile.gpa6Controller.reload(self._profile.generation)
+        elif owner is not None:
+            owner.reload(self._profile.generation)
         else:
             self.requestInfo.emit()
             self.read_the_rest(keep_edits=False)
@@ -165,13 +165,14 @@ class Editing(QObject):
 
     def read_the_rest(self, keep_edits):
         """A reconnect verifies retained edits. Only Reload may replace them."""
-        if self._profile.apex6:
+        owner = self._profile.activeController
+        if owner is not None:
             if keep_edits:
-                self._profile.gpa6Controller.refresh()
+                owner.refresh()
                 self.requestTransport.emit()
                 self.requestSettings.emit()
             else:
-                self._profile.gpa6Controller.reload(self._profile.generation)
+                owner.reload(self._profile.generation)
             return
         # Legacy mapping and lighting reads both select a slot. Resolve
         # the running bank in the worker just before reading either one.
@@ -187,7 +188,7 @@ class Editing(QObject):
     def clear_pad_editors(self, code, uid=""):
         self._profile.clear(uid)
         self._profile.modelCode = code
-        if self._profile.apex6:
+        if self._profile.activeController is not None:
             self._lighting.clearProfile()
         else:
             self._lighting.clear()
@@ -198,13 +199,13 @@ class Editing(QObject):
 
     def guard_lighting(self):
         profile = self._profile
-        if profile.apex6:
+        if profile.activeController is not None:
             return
         self._lighting.setProfileBlocked(profile.writing or profile.reloadRequired or profile.refreshing
                                          or (profile.loaded and profile.cfgId != profile.slots.active))
 
     def profile_loading(self):
-        if self._profile.apex6:
+        if self._profile.activeController is not None:
             return
         if self._profile.reloadRequired:
             self._lighting.setActive(-1)
@@ -215,8 +216,8 @@ class Editing(QObject):
         self._lighting_profile = slot
 
     @Slot(str, int)
-    def apex6_reload_required(self, uid, slot):
-        if self.selection.backend_key != ("k6", uid):
+    def gpa6_reload_required(self, uid, slot):
+        if self._profile.activeController is None or self.selection.backend_key != (self._profile.modelCode, uid):
             return
         if slot == -1:
             # Settings apply across profiles. An uncertain A0 revokes the
@@ -229,7 +230,7 @@ class Editing(QObject):
         # Passive observations must never start a selecting read. A Switch
         # bank can share a displayed number with an unrelated XInput slot.
         profile = self._profile
-        if not self.selection.ready or profile.apex6 or profile.reloadRequired or not profile.loaded:
+        if not self.selection.ready or profile.config is None or profile.reloadRequired:
             return
         slot = legacy.logical_slot(raw)
         if slot == profile.cfgId and profile.config.cfg_id != raw:
@@ -248,15 +249,15 @@ class Editing(QObject):
     def gpa6_status(self, state):
         # A connection info reply includes A1. Route it through the same
         # observation policy as a standalone GPA6 poll.
-        if self.selection.ready and self._profile.apex6:
-            owner = self._profile.gpa6Controller
+        owner = self._profile.activeController
+        if self.selection.ready and owner is not None:
             if not owner.loaded:
                 owner.refresh()
             else:
                 owner.status(state)
 
     def active_changed(self, slot):
-        if self.selection.ready and not self._profile.reloadRequired and not self._profile.apex6:
+        if self.selection.ready and not self._profile.reloadRequired and self._profile.activeController is None:
             self._lighting.setActive(slot)
             self._profile.setActive(slot)
 

@@ -730,7 +730,7 @@ from an older renderer as well.
 
 The [xHaptics page](../../gui/qml/pages/XHapticsPage.qml) appears for Apex 6
 controllers reporting haptic triggers or linear grips. The two capabilities
-are independent. Native Vibration and Triggers still edit controller settings.
+are independent. The Vibration and Triggers pages edit GPA6 settings.
 The Apex 5 Games page keeps its own IDs, preferences and routes.
 
 ### Manual playback

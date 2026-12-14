@@ -31,26 +31,8 @@ class Target:
 def capture(ctrl: Any, protocol: gpa6.Protocol, target: Target, *, stop: Event,
             seconds: float, ready: Callable[[], None] | None = None) -> list[dict[str, Any]] | None:
     """Record under the caller's claim. Reject stale input even on manual Stop."""
-    target.verify(protocol)
-    if stop.is_set():
-        return None
-    # evdev wakes at least every 50 ms, or much faster under input. Verify
-    # after pairing, then bound HID traffic independently of the input rate.
-    next_check = 0.0
-
-    def should_stop() -> bool:
-        nonlocal next_check
-        if stop.is_set():
-            return True
-        if time.monotonic() >= next_check:
-            target.verify(protocol)
-            next_check = time.monotonic() + .05
-        return stop.is_set()
-
-    steps = macros.record_from_pad(ctrl, seconds, should_stop=should_stop, ready=ready)
-    if steps is not None:
-        target.verify(protocol)
-    return steps
+    return macros.record_checked(ctrl, seconds, verify=lambda: target.verify(protocol),
+                                 stopped=stop.is_set, ready=ready)
 
 
 def record_apex(ctrl: Any, target: Target, *, stop: Event, seconds: float,

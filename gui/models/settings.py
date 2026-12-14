@@ -2,63 +2,27 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Device settings: the pad's own state, as opposed to a profile's.
+"""Controller settings, verified readback and optimistic Qt controls.
 
-Everything here survives switching profiles and belongs to the controller
-rather than to one of its four slots. That is the whole organising idea of the
-page, and it is why there is no apply/save footer: these commands take effect as
-they land and there is nothing to commit.
-
-**What is written is not what is shown.** Every write is followed by a read of
-the whole block, and the model takes its state from that read. The pad forces
-this rather than caution doing it: a command-19 reply echoes the value and never
-the sub-id, so an acknowledgement says "a setting was written" and nothing about
-which. The switch moves optimistically so the UI does not lag a second behind a
-click, and the read-back is what it settles on.
-
-Two of the ten features are not here. **Always-on display** and **status bar**
-are the same command and the same reply, but they are the screen's, and they are
-on the Screen page where someone looking for them will be. Two more are absent
-because the pad says so: motion debounce and audio come back unsupported on a
-k5, and `usable` is what hides them rather than a hard-coded list.
+The active target determines how a control is interpreted. Only its current
+request can settle an edit, even after selecting the same controller again.
 """
 from __future__ import annotations
 
-from ..jobs.requests import SettingsTarget, SettingsRequest, SettingsReply
+from ..jobs.requests import SettingsTarget, SettingsRequest
 
 from PySide6.QtCore import Property, QObject, Signal, Slot
 from PySide6.QtQml import QmlElement
 
 from flydigi import settings
-from flydigi.application.settings import SettingChange
+from flydigi.application.settings import PendingSettings, SettingChange
 from flydigi.domain.devices import SettingsRoute, selected_driver
-from ..apex6 import SETTING_FIELDS, settings_state
-from .gpa6_settings import Gpa6SettingsModel, REPORT_RATES, RESOLUTIONS, SettingsView
-
-PAGE_FIELDS = {field: name for name, field in SETTING_FIELDS.items()}
+from flydigi.domain.settings import SettingsControls
+from .gpa6_settings import Gpa6SettingsModel, SettingsView
 
 # See gui/models/device.py for what these two names do.
 QML_IMPORT_NAME = "OpenFlydigi"
 QML_IMPORT_MAJOR_VERSION = 1
-
-# The picker's order is by resolution; the wire's is the order Flydigi declared
-# the enum in, which puts 9- and 11-bit after 12. Sorting here rather than
-# renumbering there keeps the one thing that must not move -- the wire value --
-# exactly as the pad reports it.
-PRECISION_WIRE = tuple(value for value, _bits in sorted(
-    ((value, bits) for value, bits in enumerate(settings.PRECISION_BITS) if bits),
-    key=lambda pair: pair[1]))
-PRECISION_NAMES = [settings.precision_name(value) for value in PRECISION_WIRE]
-
-# Seven wire values, ascending, which runs from most to least sensitive. Space
-# Station collapses them into three choices; this does not, because the pad can
-# report any of the seven and a three-way picker could not show four of them.
-SENSITIVITY_WIRE = settings.SENSITIVITY_VALUES
-SENSITIVITY_NAMES = [settings.sensitivity_name(value) for value in SENSITIVITY_WIRE]
-
-# The switches this page owns, in the order they appear on it.
-SWITCHES = ("quick_switch", "stick_debounce", "auto_calibration",
-            "stick_rebound", "mapping_switch")
 
 # What each setting is called in a sentence. Here rather than in the QML because
 # both pages share one command block and report readback in the status bar.
@@ -110,6 +74,8 @@ class SettingsModel(QObject):
     readRequested = Signal(object)
     writeRequested = Signal(object)
     observed = Signal(dict)
+    screenObserved = Signal(dict)
+    transportObserved = Signal(dict)
     globalVerified = Signal(object, object)
     reviewStale = Signal(object)
     failed = Signal(str, bool)
@@ -118,7 +84,8 @@ class SettingsModel(QObject):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._state = {}
-        self._wanted = {}
+        self._controls = SettingsControls(SettingsRoute.COMMAND)
+        self._edits = PendingSettings(self._controls.route)
         self._pending = {}
         self._loaded = False
         self._recovery_required = False
@@ -143,15 +110,14 @@ class SettingsModel(QObject):
         controller.stateChanged.connect(self._gpa6_settings.sync)
 
     def writing_gpa6(self):
-        return self.apex6 and any(self._pending)
+        return self._controls.route is SettingsRoute.INDEPENDENT and any(self._pending)
 
     def _settings_view(self):
         if not self._target or self._target.driver.settings is not SettingsRoute.INDEPENDENT or not self.loaded:
             return SettingsView()
         return SettingsView(
             self._target.uid, self._can_edit(),
-            {field: self._state[name] for name, field in SETTING_FIELDS.items()},
-            {change.name: change.value for change in self._wanted.values()})
+            self._state.copy(), {key: edit.value for key, edit in self._edits.wanted.items()})
 
     def retire(self):
         if not self._target:
@@ -160,7 +126,7 @@ class SettingsModel(QObject):
         self._review = None
         self._target = None
         self._pending.clear()
-        self._wanted.clear()
+        self._edits.wanted.clear()
         self._loaded = False
         self._recovery_required = False
         self.changed.emit()
@@ -173,14 +139,24 @@ class SettingsModel(QObject):
         self._state = {}
         if uid:
             self._target = SettingsTarget(uid, driver)
+            self._controls = SettingsControls(driver.settings)
+            self._edits = PendingSettings(driver.settings)
         self.changed.emit()
 
-    @Property(bool, notify=changed)
-    def apex6(self):
-        return bool(self._state.get("apex6"))
-
     def _value(self, name, default=None):
-        return self._wanted[name].value if name in self._wanted else self._state.get(name, default)
+        field = self._controls.field(name)
+        edit = self._edits.wanted.get(field)
+        return edit.value if edit else self._state.get(field, default)
+
+    def _notify_observation(self):
+        target = self._target
+        transport = self._controls.transport(self._state)
+        if transport is not None:
+            self.transportObserved.emit(transport)
+        else:
+            self.screenObserved.emit(self._state)
+        if self._target is target:
+            self.observed.emit(self._state)
 
     @Slot()
     def refresh(self):
@@ -190,58 +166,32 @@ class SettingsModel(QObject):
             self._pending[""] = request
             self.readRequested.emit(request)
 
-    @Slot(int, bool)
-    def setScreenSetting(self, sub_id, value):
-        name = {settings.SUB_OFF_SCREEN: "always_on",
-                settings.SUB_STATUS_BAR: "status_bar_always_on"}.get(sub_id)
-        if name and not self.apex6:
+    @Slot(str, bool)
+    def setScreenSetting(self, name, value):
+        if name in settings.SCREEN_FEATURES:
             self._write(name, value)
 
     def _write(self, name, value):
-        if not self.loaded or not self._target:
+        field = self._controls.field(name)
+        if not field or not self.loaded or not self._target:
             return
-        if self.apex6:
-            if name in SETTING_FIELDS:
-                self.gpa6Settings.write(SETTING_FIELDS[name], value)
+        if self._controls.route is SettingsRoute.INDEPENDENT:
+            self.gpa6Settings.write(field, value)
         elif self._value(name) != value:
-            self._enqueue(SettingChange(self._target.uid, name, value))
+            self._enqueue(SettingChange(self._target.uid, field, value))
 
     def _enqueue(self, change):
-        name = PAGE_FIELDS[change.name] if self.apex6 else change.name
-        self._wanted[name] = change
-        # A0 verifies a whole RAM block. Only dispatch the next field once
-        # the previous readback has rebased the review. An empty key is a read.
-        if name not in self._pending and (not self.apex6 or not any(self._pending)):
-            self._submit(name, change)
+        if self._edits.offer(change, self._pending):
+            self._submit(change)
         self.changed.emit()
 
-    def _submit(self, name, change):
+    def _submit(self, change):
         self._sequence += 1
-        request = SettingsRequest(self._target, self._sequence, name, change, self._review)
-        self._pending[name] = request
-        if self.apex6:
+        request = SettingsRequest(self._target, self._sequence, change.name, change, self._review)
+        self._pending[change.name] = request
+        if self._controls.route is SettingsRoute.INDEPENDENT:
             self._cancel_probe()
         self.writeRequested.emit(request)
-
-    def _advance_gpa6(self, reply, wanted, *, reviewed):
-        """Continue a burst only after verifying and adopting the previous A0."""
-        request = reply.request
-        if not (reviewed and reply.confirmed and not reply.error
-                and reply.observed is not None and self.loaded and self._can_edit()):
-            self._wanted.clear()
-            return
-        if request.baseline is not None and (self._review is None
-                                             or self._review.global_data != reply.global_data):
-            self._wanted.clear()
-            return
-        if wanted != request.change:
-            self._wanted[request.name] = wanted
-        for field in tuple(self._wanted):
-            change = self._wanted[field]
-            if change.value != self._state.get(field):
-                self._submit(field, change)
-                return
-            del self._wanted[field]
 
     @Slot(object)
     def finished(self, reply):
@@ -255,26 +205,30 @@ class SettingsModel(QObject):
         fresh = request.sequence > self._last_observation and (not request.change or reviewed)
         if fresh and reply.observed is not None:
             self._last_observation = request.sequence
-            self._state = (settings_state(reply.observed) if self._target.driver.settings is SettingsRoute.INDEPENDENT
-                           else dict(reply.observed))
+            self._state = self._controls.observed(reply.observed)
             self._loaded = True
             if (request.change is not None and reply.confirmed and not reply.error
                     and reply.global_data is not None):
                 self.globalVerified.emit(request.change, reply.global_data)
                 if self._target is not request.target:
                     return
-            self.observed.emit(self._state)
+            self._notify_observation()
             if self._target is not request.target:
                 return
         if self._pending.get(name) is not request:
             return
         del self._pending[name]
-        wanted = self._wanted.pop(name, None)
         route = request.target.driver.settings
-        if request.change is not None and route is SettingsRoute.INDEPENDENT:
-            self._advance_gpa6(reply, wanted, reviewed=fresh)
-            if self._target is not request.target:
-                return
+        follow = None
+        if request.change is not None:
+            follow = self._edits.complete(
+                request.change, self._state, confirmed=reply.confirmed and not reply.error,
+                reviewed=fresh and reply.observed is not None and self.loaded and self._can_edit(),
+                baseline=request.baseline, current=self._review, observed=reply.global_data)
+            if follow:
+                self._submit(follow)
+                if self._target is not request.target:
+                    return
         if reply.error:
             if reply.review_stale and request.baseline is not None:
                 self.reviewStale.emit(request.baseline)
@@ -283,14 +237,12 @@ class SettingsModel(QObject):
             self.failed.emit(reply.error, reply.disconnected)
         elif request.change:
             if not reply.confirmed:
-                self.failed.emit(describe_setting(name, self._state) + " (change not confirmed)", False)
-            elif route is SettingsRoute.COMMAND and wanted != request.change and wanted.value != self._state.get(name):
-                # Multiple edits during one exchange collapse to the last one.
-                # Never schedule another write after uncertain verification.
-                self._wanted[name] = wanted
-                self._submit(name, wanted)
-            elif fresh:
-                message = "Controller setting verified" if self.apex6 else describe_setting(name, self._state)
+                message = (describe_setting(name, self._state) if route is SettingsRoute.COMMAND
+                           else "Controller setting")
+                self.failed.emit(message + " (change not confirmed)", False)
+            elif fresh and (not follow or route is SettingsRoute.INDEPENDENT):
+                message = (describe_setting(name, self._state) if route is SettingsRoute.COMMAND
+                           else "Controller setting verified")
                 if reply.recovery_path:
                     message += ". Recovery copy saved."
                 self.status.emit(message)
@@ -318,16 +270,19 @@ class SettingsModel(QObject):
                 or self._target.uid != snapshot.uid):
             return
         view = SettingsView.from_snapshot(snapshot, editable=True)
+        # A complete review supersedes prior passive reads, even when the
+        # reviewed values are unchanged. Keep pending writes bound to their own replies.
+        self._pending.pop("", None)
         self._review = snapshot
         was_loaded = self.loaded
         self._recovery_required = False
-        state = settings_state(view.values) if view.values else {}
+        state = view.values
         if was_loaded == bool(state) and self._state == state:
             return
         self._state = state
         self._loaded = bool(state)
         if state:
-            self.observed.emit(state)
+            self._notify_observation()
         self.changed.emit()
 
     def setRecoveryRequired(self, required):
@@ -352,7 +307,7 @@ class SettingsModel(QObject):
     def _usable(self, name):
         # Unread means unavailable, not unsupported: a page built before the
         # first reply would otherwise announce that the pad supports nothing.
-        return self._loaded and bool(self._state.get(f"{name}_usable"))
+        return self.loaded and self._controls.usable(name, self._state, debounce=self.stickDebounce)
 
     def _set_flag(self, name, value):
         self._write(name, bool(value))
@@ -398,7 +353,7 @@ class SettingsModel(QObject):
         invention here -- the page greys the row rather than leaving a switch
         that silently does nothing.
         """
-        return self._usable("auto_calibration") and (self.apex6 or self._flag("stick_debounce"))
+        return self._usable("auto_calibration")
 
     @Property(bool, notify=changed)
     def stickRebound(self):
@@ -437,7 +392,7 @@ class SettingsModel(QObject):
 
     @Property(int, notify=changed)
     def sleepMax(self):
-        return self.gpa6Settings.sleepMax if self.apex6 else settings.SLEEP_MAX_MINUTES
+        return self._controls.sleep_max
 
     @Property(str, notify=changed)
     def sleepText(self):
@@ -447,73 +402,56 @@ class SettingsModel(QObject):
 
     # -- the two stick numbers ---------------------------------------------
 
+    def _index(self, name):
+        values = self._controls.choices(name)
+        current = self._value(name)
+        return values.index(current) if current in values else -1
+
+    def _choose(self, name, index):
+        values = self._controls.choices(name)
+        if 0 <= index < len(values):
+            self._write(name, values[index])
+
     @Property("QStringList", notify=changed)
     def precisionNames(self):
-        return self.gpa6Settings.resolutionNames if self.apex6 else PRECISION_NAMES
-
-    def _precision_values(self):
-        return RESOLUTIONS if self.apex6 else PRECISION_WIRE
+        return [f"{bits}-bit" for bits in self._controls.precision_bits()]
 
     @Property(int, notify=changed)
     def precision(self):
-        """Index into `precisionNames`, or -1 for a value outside the enum."""
-        wire = int(self._value("precision", -1))
-        values = self._precision_values()
-        return values.index(wire) if wire in values else -1
+        return self._index("precision")
 
     @precision.setter
     def precision(self, index):
-        values = self._precision_values()
-        if not 0 <= int(index) < len(values) or self.precision == int(index):
-            return
-        self._write("precision", values[int(index)])
+        self._choose("precision", int(index))
 
-    @Property(list, constant=True)
+    @Property(list, notify=changed)
     def sensitivityNames(self):
-        return SENSITIVITY_NAMES
+        return [settings.sensitivity_name(value) for value in self._controls.choices("sensitivity")]
 
     @Property(int, notify=changed)
     def sensitivity(self):
-        wire = int(self._value("sensitivity", -1))
-        return SENSITIVITY_WIRE.index(wire) if wire in SENSITIVITY_WIRE else -1
+        return self._index("sensitivity")
 
     @sensitivity.setter
     def sensitivity(self, index):
-        if not 0 <= int(index) < len(SENSITIVITY_WIRE) or self.sensitivity == int(index):
-            return
-        self._write("sensitivity", SENSITIVITY_WIRE[int(index)])
+        self._choose("sensitivity", int(index))
 
-    @Property("QStringList", constant=True)
+    @Property("QStringList", notify=changed)
     def reportRateNames(self):
-        return self.gpa6Settings.rateNames
+        return [f"{rate} Hz" for rate in self._controls.choices("report_rate")]
 
     @Property(int, notify=changed)
     def reportRate(self):
-        value = self._value("report_rate")
-        return REPORT_RATES.index(value) if value in REPORT_RATES else -1
+        return self._index("report_rate")
 
     @reportRate.setter
     def reportRate(self, index):
-        if self.apex6:
-            self.gpa6Settings.choose("usb_report_rate_hz", int(index))
-
-    # -- report rate, which is shown and not offered -----------------------
+        self._choose("report_rate", int(index))
 
     @Property(str, notify=changed)
     def reportRateText(self):
-        """What the pad reports, in words. Read-only, and deliberately.
-
-        This pad answers 0, which is not in Flydigi's `{1000: 1, 500: 2, ...}`
-        map, so what a write would do to it has never been observed -- and both
-        its input endpoints already declare the 1 ms interval that is the
-        ceiling for a full-speed device. There is nothing to gain and a working
-        rate to lose. `tools/flydigi-settings report-rate --i-know` exists for
-        the bench; a control here would be an invitation.
-        """
-        if not self._loaded:
+        if not self.loaded:
             return ""
         value = int(self._value("report_rate", 0))
-        if self.apex6:
-            return f"{value} Hz"
-        rate = settings.report_rate_hz(value)
-        return f"{rate} Hz" if rate else f"default ({value})"
+        rate = self._controls.rate_hz(value)
+        return f"{rate} Hz" if rate is not None else f"default ({value})"

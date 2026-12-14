@@ -80,7 +80,9 @@ that fits your goal.
 | Full backup | `--full` | Original controller, firmware, formats, capabilities and slot. Includes global settings shared by all profiles. |
 
 Keep the files private. They include the source UUID. Use `restore --profile-only`
-to extract a portable profile from a full backup. A full restore refuses
+to extract a portable profile from a full backup. An entry in the selected
+library also restores as a portable profile when given by its file path.
+Only `--full` authorizes changes to controller-wide settings. A full restore refuses
 unsupported global or motor changes and any required layout conversion.
 The [Vader 5 Pro GPA6 tool](vader5-cli.md) defaults to a full backup and restore.
 The tools share edit syntax and library commands, but their packages are
@@ -255,7 +257,7 @@ and Shift 1 on every press. To alternate on release, use `layer-hold:1`
 with `pulse_release` or `timing_single`. With `layer-toggle:1`, single taps
 can re-enter Shift on every release and the editor refuses `pulse_release`.
 Shift layers have their own overrides and zones. An unassigned button
-uses its native default.
+uses its firmware default.
 Use consumer IDs 0–12 or 100–112. Keyboard usage 0
 needs a modifier. Bind Shift from Base to another layer. Keep simultaneous
 outputs within three keyboard usages and one consumer key, including
@@ -265,7 +267,7 @@ pulses and macro chords. See the [playback checks](../research/vader5.md#onboard
 instead writes an explicit no-button action. Reads need no experimental opt-in.
 
 Targets accept button names, `layer-hold:N`, `layer-toggle:N`, or a quoted JSON
-object using the [native action fields](../protocol/gpa6.md#richer-button-mappings).
+object using the [GPA6 action fields](../protocol/gpa6.md#richer-button-mappings).
 For example, `--action simple '{"type":"btn_keyboard","key_id":4,"modifier":2}'`
 encodes a HID keyboard target; firmware/connection-mode support for host keyboard
 and mouse output is not established by encoding it. `layer-add 1/2/3` creates an
@@ -291,16 +293,16 @@ tools/flydigi-apex6 --device uid:YOUR_UUID --experimental macro 5 --clear
 ~~~
 
 Each `--step` specifies the delay **before** the step in milliseconds, then
-`press`/`release` and a button name or native target JSON. The shared recorder
+`press`/`release` and a button name or GPA6 target JSON. The shared recorder
 format is also accepted through `--steps-file`: a JSON list of
 `{"delay":0,"event":1,"key":"a"}` entries, where event 1 means press and 0 means
 release. Use `target` instead of `key` for keyboard, mouse, consumer, trigger
 or stick targets. `select`/`thl`/`thr` retain their existing recorder meanings;
-`lt`/`rt` become native trigger targets. Home has no supported native target ID
+`lt`/`rt` become trigger targets. Home has no supported GPA6 target ID
 and is refused. Total duration must fit 65,535 ms; delays are not quantized.
 
 Playback modes are `press_once`, `press_loop_immediate`, `press_loop_wait` and
-`press_hold`. These native modes are separate from the legacy playback enums.
+`press_hold`. These GPA6 modes are separate from the legacy playback enums.
 On Pro 9.0.8.6, a 19 ms pulse can interrupt `press_hold` or
 `press_loop_immediate` before a delayed step plays. For stick movement,
 send a press with nonzero coordinates. A release always centers the stick.
@@ -344,7 +346,7 @@ tools/flydigi-apex6 --device uid:YOUR_UUID --experimental stick-zones right --mo
 `trigger-zones left/right` and `stick-zones left/right` read action zones in
 `--layer 0/1/2/3` (default 0). Repeated `--zone START STOP TARGET` replaces all
 zones for a trigger (up to four). A stick uses `--zone DIR START STOP TARGET`
-(up to eight total). Ranges use native 0–255 travel/radius units; direction
+(up to eight total). Travel and radius range from 0 to 255. Direction
 names are `up`, `down`, `left`, `right`, `up_left`, `up_right`, `down_left` and
 `down_right`. Targets use the button names and JSON syntax from `bind`.
 On XMUL 1.8 and 1.9, zones also accept `layer-hold:N` and `layer-toggle:N`.
@@ -424,7 +426,7 @@ tools/flydigi-apex6 --experimental --device uid:YOUR_UUID gyro off
 Targets are `off`, `left`, `right` and `mouse`. `--enable hold` activates while
 an assigned button is held; `toggle`/`click` toggles with a press. `--key2 none`
 clears the secondary button. LT/RT can activate gyro. Settings are profile-wide.
-Curves and mouse radius use native 0..255 values; `--clear-points` removes active
+Curves and mouse radius range from 0 to 255. `--clear-points` removes active
 midpoints. A target change selects the web's default curve for that target;
 explicit curve options in the same command override it. Selecting off or the
 same target retains the curve. The web's separate remembered-curve cache is not
@@ -545,7 +547,7 @@ and Pro 9.0.6.8 hardware write/read-back/restoration checks. Guided physical che
 also covered grip output, trigger binding, selected scene travel/frequency and
 mode transitions, with original settings restored. The desktop Vibration page
 edits grip and trigger feedback, and the Triggers page edits scenes. See the
-[native feedback findings](../development/apex6.md#native-vibration-and-trigger-scenes).
+[GPA6 feedback findings](../development/apex6.md#gpa6-vibration-and-trigger-scenes).
 
 ## Grip audio
 

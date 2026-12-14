@@ -111,7 +111,7 @@ class Vader5Model(QObject):
 
     def _selection(self):
         target = self._devices.selected_target(Driver.VADER5)
-        foreground = target is not None and self._devices.currentVader5Gpa6
+        foreground = target is not None and self._devices.current_driver is Driver.VADER5
         switched = self.loaded and self._devices.pad != "uid:" + self._session.uid
         same = target == self._target and not switched
         if same and foreground == self._foreground:
@@ -222,7 +222,7 @@ class Vader5Model(QObject):
 
     @Property(bool, notify=changed)
     def profileDirty(self):
-        return self.gpa6.profileDirty
+        return self.gpa6.profile_dirty
 
     @Property(bool, notify=changed)
     def lightingDirty(self):

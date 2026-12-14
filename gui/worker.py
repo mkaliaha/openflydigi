@@ -8,7 +8,7 @@ from itertools import count
 from threading import Event
 from PySide6.QtCore import QObject, QThread, Signal, Slot
 
-from flydigi.domain.devices import Connection, Driver, SettingsRoute
+from flydigi.domain.devices import Connection, SettingsRoute
 from flydigi.domain.dock import DockSelection
 from .jobs import controller, devices, dock, library, live, gpa6_profile, profiles, reports, vader
 from .jobs.base import Completion, Job, Progress, Target, Task
@@ -26,7 +26,7 @@ class DeviceWorker(QObject):
     info_changed = Signal(dict)          # battery, connection
     # Immutable GPA6 snapshot or legacy bytes (mapping and macro store).
     profile_loaded = Signal(int, object, str)  # raw slot, profile, title
-    library_finished = Signal(list, str)
+    library_finished = Signal(object, list, str)
     library_restored = Signal(str, object)  # selector and verified full profile
     profile_write_finished = Signal(object, object, bool)  # request, result, reload required
     vibration_test_finished = Signal()
@@ -54,12 +54,11 @@ class DeviceWorker(QObject):
     vader_snapshot_finished = Signal(str, str)  # original UUID, result
     vader_config_finished = Signal(object, object, str, bool)  # request, config or recording, message, reload required
     vader_recording_ready = Signal(object)  # original request, after pairing the input reader
-    vader_library_finished = Signal(list, str)
     pad_selected = Signal(str)           # earlier requests have finished
     pad_unavailable = Signal()           # the selected handle needs a fresh info read
     backend_changed = Signal(str, str)   # open controller's device code and UID
     current_profile_loaded = Signal(object, object)
-    apex6_reload_required = Signal(str, int)  # original UUID and requested slot
+    gpa6_reload_required = Signal(str, int)  # original UUID and requested slot
     profile_write_refused = Signal(str)  # stale request; the current pad is still connected
     profile_load_failed = Signal(int)
     dock_state = Signal(object, dict)
@@ -175,15 +174,11 @@ class DeviceWorker(QObject):
         self._submit(profiles.WriteLegacyLighting(blob, previous, save, uid, slot, reviewed), self._pad)
 
     @Slot(object)
-    def vader_library(self, request):
-        self._submit(library.LocalLibrary(Driver.VADER5, request), None)
-
-    @Slot(object)
     def profile_library(self, request):
-        if request.action in ("backup", "restore"):
-            self._submit(library.ApexLibrary(request), self._pad)
+        if request.requires_handle:
+            self._submit(library.SelectedLibrary(request), self._pad)
         else:
-            self._submit(library.LocalLibrary(Driver.APEX6, request), None)
+            self._submit(library.LocalLibrary(request), None)
 
     @Slot(object)
     def gpa6_job(self, job):

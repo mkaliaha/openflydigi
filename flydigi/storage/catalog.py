@@ -54,8 +54,17 @@ class Catalog:
         else:
             raise ValueError("Unsupported profile library format.")
 
+    def load_profile(self, path: Path | str, *, extract: bool = False) -> Package:
+        """An entry has the same portable scope whether addressed by ID or by path.
+
+        Restores used to publish portable emergency copies in the library.
+        Their replacements include settings. Never grant a settings restore
+        merely because the same path now names a complete recovery copy.
+        """
+        return restore_loader(self.profile_scope, allow_backup=extract or self.library.contains_path(path))(path)
+
     def load_entry(self, entry: str) -> Package:
-        return restore_loader(self.profile_scope, allow_backup=True)(self.library.path(entry))
+        return self.load_profile(self.library.path(entry))
 
     def require_entry(self, entry: str, package: Package) -> None:
         """A library restore can never authorize a controller-wide restore."""

@@ -61,6 +61,14 @@ class Merge:
     replaced: frozenset[int]
     conflicting: frozenset[int]
 
+    @property
+    def mapping_replaced(self) -> bool:
+        return 5 in self.replaced
+
+    @property
+    def lighting_replaced(self) -> bool:
+        return 4 in self.replaced
+
 
 def reconcile(baseline: Snapshot, draft: Snapshot, observed: Snapshot, *,
               submitted: Snapshot | None = None, written: tuple[int, ...] = (),

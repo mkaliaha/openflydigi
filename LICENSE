@@ -11,7 +11,8 @@ REUSE.toml for annotations. The complete texts are in LICENSES/.
                         tests/test_models.py, tests/test_qml.py,
                         tests/test_shell.py, tests/test_apex6*_gui.py,
                         tests/qml_harness.py and QML test sources
-    GPL-3.0-or-later    flydigi/runtime/gpa6_jobs.py and gpa6_sessions.py
+    GPL-3.0-or-later    flydigi/runtime/apex_telemetry.py, controller.py,
+                        gpa6_jobs.py, gpa6_sessions.py, inventory.py and library.py
     GPL-3.0-or-later    flydigi/factory_config.py, tools/gen-factory-config
                         and tools/mapping_bean.py
     CC0-1.0             PROTOCOL.md, docs/protocol/, docs/research/, udev/,

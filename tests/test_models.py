@@ -2384,8 +2384,8 @@ def test_the_third_party_gate_follows_firmware():
         check(f"{code} takeover gate at {version}",
               device.thirdPartyAvailable == expected and device.firmware == version)
 
-    device.versionsReceived({"main": "9.0.6.8"})
-    check("unknown model has no legacy switch", not device.thirdPartyAvailable)
+    device.versionsReceived({"code": "k5", "main": "9.0.6.8"})
+    check("the GUI cannot infer takeover support from a firmware string", not device.thirdPartyAvailable)
     device.versionsReceived({"code": "k5", "main": "9.0.6.8",
                              "third_party_available": False})
     check("explicit backend override takes precedence", not device.thirdPartyAvailable)
@@ -3624,19 +3624,21 @@ def test_the_screen_state_is_read_rather_than_assumed():
 
 
 def test_the_two_switches_are_different_sub_commands():
-    from flydigi import screen
+    from flydigi import settings
+    from gui.models import ScreenModel, SettingsModel
 
-    from gui.models import ScreenModel
-
-    model = ScreenModel()
-    asked = []
-    model.settingRequested.connect(lambda sub, value: asked.append((sub, value)))
-    model.setAlwaysOn(True)
-    model.setStatusBarAlwaysOn(False)
-    check("the display is sub-id 9",
-          asked[0] == (screen.SUB_OFF_SCREEN, True), str(asked))
-    check("the status bar is sub-id 8",
-          asked[1] == (screen.SUB_STATUS_BAR, False), str(asked))
+    screen, model = ScreenModel(), SettingsModel()
+    screen.settingRequested.connect(model.setScreenSetting)
+    writes = []
+    model.writeRequested.connect(writes.append)
+    load_settings(model, dict(always_on=False, status_bar_always_on=True))
+    screen.setAlwaysOn(True)
+    screen.setStatusBarAlwaysOn(False)
+    asked = [(request.change.name, request.change.value) for request in writes]
+    check("the screen submits the two display features by name",
+          asked == [("always_on", True), ("status_bar_always_on", False)], str(asked))
+    check("the backend retains the display and status bar sub-commands",
+          [settings.SUB_IDS[name] for name, _ in asked] == [9, 8])
 
 
 def load_settings(model, state, uid="01" * 13):
@@ -3950,7 +3952,7 @@ def counting_profile():
     """A loaded profile whose config counts its own decodes."""
     profile, _ = make_profile()
     counting = CountingConfig(bytes(profile.config.blob), profile.cfgId)
-    profile._replace(counting)
+    profile._editor.replace(counting)
     return profile, counting
 
 
@@ -4817,7 +4819,9 @@ def test_settings_coalesce_and_only_the_matching_request_can_settle_an_edit():
     model.writeRequested.connect(writes.append)
     model.readRequested.connect(reads.append)
     model.failed.connect(lambda *args: errors.append(args))
-    model.observed.connect(observed.append)
+    model.screenObserved.connect(observed.append)
+    transport = []
+    model.transportObserved.connect(transport.append)
     state = dict(quick_switch=True, quick_switch_usable=True, sleep_minutes=10,
                  report_rate=0, precision=2, sensitivity=17)
     load_settings(model, state)
@@ -4838,7 +4842,7 @@ def test_settings_coalesce_and_only_the_matching_request_can_settle_an_edit():
     model.finished(SettingsReply(old, error="wrong controller", disconnected=True))
     model.finished(SettingsReply(late, dict(state, sleep_minutes=20)))
     check("no old error or observation reaches any page",
-          not errors and len(observed) == 3 and model.sleepMinutes == 32)
+          not errors and not transport and len(observed) == 3 and model.sleepMinutes == 32)
     model.finished(SettingsReply(new, dict(state, sleep_minutes=30), confirmed=True))
     follow = writes[-1]
     check("only the latest value follows a successful write",

@@ -24,6 +24,7 @@ except ImportError:
 
 from test_apex6_gui import MockBusTests, mock, until
 from flydigi import registry
+from flydigi.domain.devices import Driver
 from flydigi.domain.sessions import EditSession
 from flydigi.drivers import apex_profiles, vader5
 from tests.fake_pad import FakePad, editor_snapshot
@@ -289,7 +290,7 @@ class LegacyTests(unittest.TestCase):
 
 class Devices(QObject):
     relayTargetChanged = Signal()
-    currentVader5Gpa6 = True
+    current_driver = Driver.VADER5
 
     def __init__(self, pad):
         super().__init__()

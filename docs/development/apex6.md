@@ -12,7 +12,7 @@ offline library and wired screen uploads.
 | Back up or restore a profile | [Profile packages and library](#restorable-profile-packages-and-library) |
 | Inspect active RAM without changing slots | [Diagnostic snapshots](#implemented-read-only-configuration-snapshots) |
 | Decode packets or check firmware compatibility | [Configuration formats](../protocol/gpa6.md#configuration-format-reference) and [XMUL 1.10](../protocol/gpa6.md#xmul-110-on-pro-firmware-9086) |
-| Configure motors or upload images | [Vibration and scenes](#native-vibration-and-trigger-scenes) and [screen uploads](../protocol/waveforms.md#screen-upload-compatibility-with-apex-5) |
+| Configure motors or upload images | [Vibration and scenes](#gpa6-vibration-and-trigger-scenes) and [screen uploads](../protocol/waveforms.md#screen-upload-compatibility-with-apex-5) |
 | Stream effects from a game | [USB DualSense integration](#implemented-usb-dualsense-integration) and [game results](game-detection.md#dualsense-mode) |
 | Check the evidence | [Reference versions](../research/apex6.md#evidence-and-versions) and [Pro hardware tests](../research/apex6.md#apex-6-pro-hardware-findings-2026-11-07) |
 
@@ -25,10 +25,12 @@ on the base model remains unverified.
 
 ## Desktop routing
 
-`gui/apex6.py` connects the native backend to the desktop worker and models.
+The [GPA6 job adapter](../../gui/jobs/gpa6_profile.py) connects the profile
+driver to the desktop worker. [Apex telemetry](../../gui/apex6.py) supplies
+status updates.
 The legacy allowlist (`identity.SUPPORTED`) contains only `k5` and `f5`.
 Legacy operations reject GPA6 handles, and the reconnect loop never replays
-native writes.
+GPA6 writes.
 
 The Controller page selects one of four resident slots. Its **Apex 6 profile
 library** backs up the active slot, imports and exports files, and restores
@@ -38,27 +40,27 @@ and binary backup controls are hidden for GPA6.
 The Device page exposes sleep, quick-switch, stick centre auto-adjust, local
 mapping/Turbo, 8–12-bit resolution, 125/250/500/1000 Hz stored report rate,
 XInput Home and third-party permission. Legacy-only debounce/sensitivity/display
-controls are hidden. Settings use verified native read-back, with failed writes
+controls are hidden. Settings use verified GPA6 readback, with failed writes
 restoring the model's optimistic controls.
 
-Lighting reuses the page, sliders and colour list with native Off, Solid,
+Lighting reuses the page, sliders and colour list with GPA6 Off, Solid,
 Breathing, Gradient, Streaming and Default modes, 0–100 brightness/speed,
 up to eight colours where supported, and the vibration-response flag. Loads
 retain exact original bytes until an edit. Writes carry the full UUID, slot and
 previous blob; a changed slot, UUID or lighting block refuses the write. A late
 acknowledgement confirms only the submitted bytes, preserving newer edits.
-Applying may persist without A7, which both native footers explain.
+Applying may persist without A7, which both GPA6 footers explain.
 
 Reconnect reads follow the actual active slot without reselecting a cached one.
 Unsent lighting edits are retained; an active-slot mismatch disables Apply.
 Explicit Reload discards those edits. Selecting another device clears caches,
 settings and pending profile reads; returning to Apex 5 restores its pages and
-protocol. Native selection does not redirect the legacy daemon preference.
+protocol. Selecting a GPA6 controller does not redirect the legacy daemon preference.
 
-`tests/test_apex6_gui.py` covers these flows and failure cases against the native
-fake controller. The shell suite checks sidebar gating and protocol switching;
+`tests/test_apex6_gui.py` covers these flows and failure cases against the GPA6
+mock controller. The shell suite checks sidebar gating and protocol switching;
 `tests/qml/tst_apex6.qml` exercises all three pages and fails on QML warnings.
-The [desktop test inventory](../../gui/README.md#tests) also covers the native profile editors.
+The [desktop test inventory](../../gui/README.md#tests) also covers the GPA6 profile editors.
 
 [Two-pad desktop acceptance](../research/apex6.md#two-pad-desktop-acceptance)
 
@@ -156,7 +158,7 @@ RAM blocks. Local evidence and recovery packages are under
 `work/apex6-backups-20261108/readback/` and `readback-2/`, including
 `readback-2/results.json`.
 
-## Native vibration and trigger scenes
+## GPA6 vibration and trigger scenes
 
 The backend, CLI and desktop implement the controls in the captured
 Space Station Basic and Pro feedback pages. The reference entry, vibration,
@@ -188,7 +190,7 @@ left/right; mode 0 off, mode 1 with ten scene bytes, mode 2 with binding bytes
 motor-RAM record. Editors reject selected records whose unknown mode or nonzero
 unused data cannot be restored through the supported commands. Other motor
 records and the rest of RAM 6 remain unchanged. This does not widen A4 writes
-to RAM 6 and does not change area-1 native streaming cleanup.
+to RAM 6 and does not change area-1 streaming cleanup.
 
 `codecs.gpa6.feedback.HapticConfig` composes the existing `codecs.gpa6.profile.MappingConfig`
 with lossless motor data. `vibration`/`set_vibration` and
@@ -464,7 +466,7 @@ active trigger effect could be verified.
 
 The attached Pro also advertised `FF_RUMBLE` and 16 effect slots on its
 XInput gamepad node. This was a read-only check. The relay selects stereo
-streaming from the Pro's native `haptic_grip` flag.
+streaming from the Pro's GPA6 `haptic_grip` flag.
 
 The base Apex 6 sends each rotary motor the stronger of its HID and
 audio-derived levels using evdev `FF_RUMBLE`. A 40 ms gap clears the audio

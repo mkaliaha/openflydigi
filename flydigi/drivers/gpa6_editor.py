@@ -199,7 +199,5 @@ def read_snapshot(protocol, uid, info, versions, *, schema, decode, recheck_info
 def checked_global(capture: dict) -> bytes:
     """A raw diagnostic capture can include undecodable blocks. A switch cannot."""
     data = bytes.fromhex(capture["blocks"]["global"]["data_hex"])
-    global_config(data, capture["format_versions"][0])
-    if data[:2] != bytes((1, capture["active_slot"])):
-        raise gpa6.ReloadRequired("Global settings do not belong to the active slot")
+    global_config(data, capture["format_versions"][0], slot=capture["active_slot"])
     return data[2:]

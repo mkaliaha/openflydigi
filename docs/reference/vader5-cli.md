@@ -221,13 +221,13 @@ For example, this removes both base-layer trigger lists before conversion.
   `y`, `lb`, `rb`, `back`, `start`, `ls`, `rs`, `up`, `down`, `left`, `right`,
   `c`, `z` or `m1`–`m6`. **C, Z and M1–M6 are inputs only.** Gamepad outputs
   stop at `right`, including turbo actions, zones and macro steps. Set
-  `"activators": null` to remove the override and restore the native default.
+  `"activators": null` to remove the override and restore the firmware default.
   Shift layers have their own remaps and zones. An empty Shift layer does
   not inherit them from Base. Empty lists and Disable (`none`) are refused.
 - Each binding takes 1–5 activators with a `type` and a `target`. Types are
   `simple`, `timing_single`, `timing_long`, `timing_double`, `pulse_press`,
   `pulse_release` and `toggle`. Use a button name or a
-  [native target object](../protocol/gpa6.md#richer-button-mappings).
+  [GPA6 target object](../protocol/gpa6.md#richer-button-mappings).
   Turbo intervals are 1–6553 units of 10 ms. Keyboard usage 255 requires
   a nonzero modifier mask. Host keyboard and mouse output
   depend on the connection mode and remain unverified.

@@ -290,6 +290,10 @@ class Protocol:
                     raise
 
     def read_ram(self, ram_id, *, expected=None):
+        """Return the raw bytes, including any block-specific header."""
+        return self.read_bank(ram_id, expected=expected)[1]
+
+    def read_bank(self, ram_id, *, expected=None):
         """Read a bounded RAM block, verifying every echo and its CRC32.
 
         Before/after fingerprints detect changes during the transfer. These
@@ -326,7 +330,7 @@ class Protocol:
                 raise ReloadRequired("RAM fingerprint changed during read")
             if zlib.crc32(data) != crc:
                 raise ProtocolError(f"RAM {ram_id} CRC32 mismatch")
-            return bytes(data)
+            return slot, bytes(data)
 
     def motor_map(self):
         """Native restore read (RVA 222dc0): A1, then 20-byte RAM 6 chunks.

@@ -104,6 +104,10 @@ class Snapshot:
     def global_data(self) -> bytes | None:
         return self.blocks().get(1)
 
+    @property
+    def lighting(self) -> bytes:
+        return self.block(4)
+
     def matches_active_state(self, state: Sequence[int], *, mapping_crc: bool = True,
                              global_crc: bool = True) -> bool:
         """A1 hints at changes to the running slot, XMUL and global settings.

@@ -5,12 +5,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from flydigi import blobs, effects, identity, motion
+from flydigi import blobs, identity, motion
 from flydigi.application import legacy_profiles as profiles
 from flydigi.application.settings import set_setting
-from flydigi.domain.devices import Driver, Operation, SettingsRoute
-from flydigi.drivers.access import verify_handle
+from flydigi.domain.devices import SettingsRoute
+from flydigi.drivers.legacy_sessions import read_versions
 from flydigi.drivers.settings import LegacySettings, read_settings
+from flydigi.runtime.controller import GameBinding
 from .requests import SettingsRequest, SettingsReply
 
 from . import reports
@@ -55,9 +56,10 @@ class ReadTransport(Task):
         state = io._attempt(motion.read_transport, "reading the transport state", retry=True)
         if state:
             io.publish(reports.TransportChanged(state))
-        versions = io._attempt(motion.read_versions, "reading the firmware version", retry=True)
+        versions = io._attempt(lambda ctrl: read_versions(ctrl, io._code),
+                               "reading the firmware version", retry=True)
         if versions:
-            io.publish(reports.VersionsChanged(dict(versions, code=io._code)))
+            io.publish(reports.VersionsChanged(versions))
 
 
 @dataclass(frozen=True)
@@ -115,19 +117,8 @@ class ChangeTakeover(Task):
         publish(reports.ThirdPartyWritten(False))
 
     def run(self, io: DeviceExecutor):
-        enabled = self.enabled
-        def work(ctrl):
-            with ctrl.claim():
-                target = verify_handle(ctrl, expected_uid=io._uid, driver=Driver.LEGACY,
-                                       operation=Operation.SETTING)
-                minimum = motion.THIRD_PARTY_MIN_FIRMWARE.get(target.observation.code)
-                if minimum is None or not motion.version_at_least(target.observation.firmware, minimum):
-                    raise identity.WrongDevice("This firmware does not support third-party control.")
-                io.check_cancelled()
-                motion.set_raw_data(ctrl, third_party=1 if enabled else 0)
-                return motion.read_transport(ctrl)
-
-        state = io._attempt(work, "changing third-party control")
+        state = io._attempt(lambda ctrl: io.legacy_profiles(ctrl).change_takeover(self.enabled),
+                            "changing third-party control")
         # Either way: the switch moved when it was clicked, and a failure it is
         # not told about leaves it claiming a handover that never happened.
         io.publish(reports.ThirdPartyWritten(bool(state)))
@@ -140,52 +131,17 @@ class ChangeTakeover(Task):
 
 
 @dataclass(frozen=True)
-class GameBinding:
-    name: str
-    left: str
-    right: str
-    mode: int
-    left_filter: int
-    right_filter: int
-    left_scale: int
-    right_scale: int
-
-    @classmethod
-    def capture(cls, game):
-        return cls(game.get("enGameName") or game.get("gameName") or "game",
-                   game.get("vibParams") or "", game.get("vibParamsRight") or "",
-                   game.get("vibType") or 0, game.get("vibFilter") or 0,
-                   game.get("vibFilterRight") or 0, game.get("pwmScal") or 0,
-                   game.get("pwmScalRight") or 0)
-
-    def fields(self):
-        return dict(vibParams=self.left, vibParamsRight=self.right, vibType=self.mode,
-                    vibFilter=self.left_filter, vibFilterRight=self.right_filter,
-                    pwmScal=self.left_scale, pwmScalRight=self.right_scale)
-
-
-@dataclass(frozen=True)
 class ApplyBinding(Task):
     """Write a game's rumble-to-trigger binding into the pad, where it stays."""
     game: GameBinding
 
     def run(self, io: DeviceExecutor):
-        game = self.game
-        def work(ctrl):
-            def guard():
-                verify_handle(ctrl, expected_uid=io._uid, driver=Driver.LEGACY,
-                              operation=Operation.LIVE)
-                io.check_cancelled()
-
-            with ctrl.claim():
-                return effects.apply_game(ctrl, game.fields(), guard=guard)
-
-        results = io._attempt(work, "applying the game's binding")
+        results = io._attempt(lambda ctrl: io.legacy_profiles(ctrl).apply_binding(self.game.fields()),
+                              "applying the game's binding")
         if results is None:
             return
         sides = ", ".join(side for side, ok in results if ok)
-        name = game.name
-        io.publish(reports.VibrationApplied(name, sides))
+        io.publish(reports.VibrationApplied(self.game.name, sides))
 
 
 @dataclass(frozen=True)

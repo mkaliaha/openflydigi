@@ -21,14 +21,13 @@ from ..jobs.requests import LegacyProfileWrite, LegacyReset, LegacySwitchCopy
 from PySide6.QtCore import Property, QObject, QUrl, Signal, Slot
 from PySide6.QtQml import QmlElement
 from flydigi.application.legacy_import import MacroChoice, separate_recording_warning
-from flydigi.application.legacy_profiles import EditorSnapshot
+from flydigi.application.legacy_profiles import EditorSnapshot, LegacyDraft
 from flydigi.codecs import legacy
-from flydigi.codecs.gpa6 import rules
+from flydigi.application.gpa6_draft import edit_policy
 from flydigi.codecs.legacy import keys as legacy_keys
 from flydigi.codecs.legacy import layout
-from flydigi.domain.devices import Driver
-from flydigi.domain.gpa6_profile import Snapshot
-from flydigi.domain.sessions import EditSession, Recovery, Review
+from flydigi.domain.devices import Driver, selected_driver
+from flydigi.domain.sessions import Recovery, Review
 from .gpa6_buttons import Gpa6ButtonsModel
 from .gpa6_analog import Gpa6AnalogModel
 from .gpa6_macros import Gpa6MacrosModel
@@ -91,14 +90,14 @@ class ProfileModel(QObject):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._legacy_session = EditSession()
+        self._legacy = LegacyDraft()
+        self._editor = self._legacy
         self._restoring = False
         self._files = ProfileFiles(self)
         self._files.finished.connect(self._finish_file)
         self._file_request = None
         self._macro_review = None
         self._review_id = 0
-        self._legacy_config = None
         self._current_read = None
         self._reload_revision = None
         self._reading_slot = None
@@ -114,7 +113,7 @@ class ProfileModel(QObject):
         self.gpa6 = Gpa6Profile(self, ApexLayout, editable=lambda: self.gpa6Controller.editable)
         self.gpa6.edited.connect(self._publish_dirty)
         self._gpa6_controller = Gpa6Controller(self.gpa6, driver=Driver.APEX6)
-        self._gpa6_controller.bind(lambda: self.apex6, self.dirtyChanged, self.cfgIdChanged, self.writingChanged,
+        self._gpa6_controller.bind(lambda: self.activeController is not None, self.dirtyChanged, self.cfgIdChanged, self.writingChanged,
                           available=self.gpa6Available)
         self._gpa6_controller.profileReplacing.connect(self.profileReplacing)
         self._gpa6_controller.snapshotChanged.connect(self._gpa6_read)
@@ -147,11 +146,11 @@ class ProfileModel(QObject):
 
     @property
     def _session(self):
-        return self.gpa6.session if self.apex6 else self._legacy_session
+        return self._editor.session
 
     @property
     def _edited(self):
-        return self.gpa6.gpa6Config if self.apex6 else self._legacy_config
+        return self._editor.current
 
     # -- which pad's buttons ------------------------------------------------
     #
@@ -191,15 +190,18 @@ class ProfileModel(QObject):
         code = code or "k5"
         if code == self._model_code:
             return
+        editors = {Driver.LEGACY: self._legacy, self.gpa6Controller.driver: self.gpa6}
+        self._editor = editors[selected_driver(code)]
         self._model_code = code
         self._keys.modelChanged()
         self._macros.modelChanged()
         self._motion.keyNamesChanged.emit()
         self.keysChanged.emit()
 
-    @Property(bool, notify=keysChanged)
-    def apex6(self):
-        return self._model_code == "k6"
+    @property
+    def activeController(self):
+        """The selected profile transaction owner, if this editor uses one."""
+        return self.gpa6Controller if self._editor is self.gpa6 else None
 
     def clear(self, uid=""):
         """A new controller has its own active slot, cache and pending reads."""
@@ -208,8 +210,8 @@ class ProfileModel(QObject):
         self._reload_revision = None
         self._reading_slot = None
         # clear() runs before the picker publishes the new family.
-        self._legacy_session.select(uid)
-        self._legacy_config = None
+        self._legacy.session.select(uid)
+        self._legacy.replace(None)
         self.gpa6Controller.retire(drained=True)
         self.gpa6.session.select(uid)
         self.gpa6.replace(None, reset=True)
@@ -234,7 +236,7 @@ class ProfileModel(QObject):
         return token if isinstance(token, (LegacyReset, LegacySwitchCopy)) else None
 
     def _snapshot(self):
-        return self._edited.freeze() if self.apex6 else legacy.pack_config(self._edited)
+        return self._editor.snapshot()
 
     @Slot(int)
     def loadFailed(self, cfg_id):
@@ -254,11 +256,11 @@ class ProfileModel(QObject):
         self._reading_slot = None
         self._reload_revision = None
         writing = self.writing
-        if self.apex6:
-            self.gpa6Controller.retire()
+        if self.activeController is not None:
+            self.activeController.retire()
         self._session.select(self._session.uid, retain=True)
         self._slots.setActive(-1)
-        if writing and not self.apex6:
+        if writing and self._editor is self._legacy:
             self._session.failed(dispatched=True)
             self.writingChanged.emit()
         self.cfgIdChanged.emit()
@@ -278,13 +280,13 @@ class ProfileModel(QObject):
     def verifyRequired(self):
         # A failed poll leaves automatic verification available. A known
         # conflict also allows Check again, but never a timer-driven read.
-        return self.apex6 and self._session.recovery in (Recovery.VERIFY, Recovery.CONFLICT)
+        return self.activeController is not None and self._session.recovery in (Recovery.VERIFY, Recovery.CONFLICT)
 
     @Slot()
     def checkAgain(self):
         """Only a matching active profile can reauthorize a retained draft."""
-        if self.apex6:
-            self.gpa6Controller.check_again()
+        if self.activeController is not None:
+            self.activeController.check_again()
 
     def requireReload(self, cfg_id):
         # A second picker click changes cfgId while the first A2 is still
@@ -298,15 +300,15 @@ class ProfileModel(QObject):
 
     @Property(bool, notify=cfgIdChanged)
     def refreshing(self):
-        return self.gpa6Controller.refreshing if self.apex6 else self._current_read is not None
+        return self.activeController.refreshing if self.activeController is not None else self._current_read is not None
 
     @property
     def gpa6Config(self):
-        return self._edited if self.apex6 else None
+        return self.gpa6.current if self._editor is self.gpa6 else None
 
     @Property(bool, notify=loadedChanged)
     def gpa6PlaybackLimits(self):
-        return self.gpa6Config is not None and rules.from_info(self.gpa6Config.source).measured
+        return self.gpa6Config is not None and edit_policy(self.gpa6Config).rules.measured
 
     def mappingFeatureConfig(self):
         return self.gpa6.mappingFeatureConfig()
@@ -348,7 +350,7 @@ class ProfileModel(QObject):
 
     @Property(bool, notify=writingChanged)
     def writing(self):
-        return self.gpa6Controller.writing if self.apex6 else self._session.pending is not None
+        return self.activeController.writing if self.activeController is not None else self._session.pending is not None
 
     @Property("QStringList", notify=keysChanged)
     def keyLabels(self):
@@ -363,7 +365,7 @@ class ProfileModel(QObject):
         """The open config, to read from. See `edited` for writing to it."""
         # Legacy sub-models are deliberately inert until each editor has a
         # GPA6 adapter. The complete package still lives in this model.
-        return None if self.apex6 else self._edited
+        return self._legacy.current if self._editor is self._legacy else None
 
     @property
     def generation(self):
@@ -388,20 +390,6 @@ class ProfileModel(QObject):
         """
         self._session.invalidate()
         return self.config
-
-    def _replace(self, config):
-        """Replace the entire profile, including child editor state.
-
-        The generation moves *before* any notification goes out, because the
-        emissions below reach QML synchronously: a binding that re-read during
-        `_open` would otherwise be served the previous profile's cached decode
-        as though it were current.
-        """
-        if self.apex6:
-            self.gpa6.replace(config)
-        else:
-            self._legacy_config = config
-            self._legacy_session.invalidate()
 
     @Property(ProfileListModel, constant=True)
     def slots(self):
@@ -451,22 +439,23 @@ class ProfileModel(QObject):
         -- but deriving it inside the getter meant every reader paid for it, and
         the readers are not few: `hint` consults it, `ProfileFooter` reads it
         three times, and the footer is on seven pages that are all alive at
-        once. `_recompute_dirty` does the comparison once, where the bytes move.
+        once. The editor updates its dirty state when the draft changes.
         """
-        return self.gpa6.profileDirty if self.apex6 else self._session.dirty
-
-    def _recompute_dirty(self):
-        if not self.apex6:
-            draft = self._snapshot() if self._edited is not None and self._session.slot >= 0 else None
-            self._session.edited(draft)
+        return self._editor.profile_dirty
 
     def setRestoreActive(self, active):
         self._restoring = active
         self.cfgIdChanged.emit()
 
     @property
+    def liveTarget(self):
+        if not self.canApply or self._session.baseline is None:
+            return None
+        return "uid:" + self._session.uid, self._session.raw
+
+    @property
     def reviewedSnapshot(self):
-        return self._session.baseline if self.apex6 else None
+        return self._session.baseline if self.activeController is not None else None
 
     @Property(bool, notify=cfgIdChanged)
     def canSaveToFlash(self):
@@ -485,7 +474,7 @@ class ProfileModel(QObject):
         # retained GPA6 draft. Only a complete read clears recovery.
         return (self._session.slot >= 0 and self._session.slot == self._session.active
                 and not self._restoring and not self.reloadRequired and not self.refreshing
-                and (not self.apex6 or self._session.recovery == Recovery.NORMAL) and self.loaded)
+                and self._editor.can_commit and self.loaded)
 
     @Property(bool, notify=cfgIdChanged)
     def canApply(self):
@@ -503,7 +492,7 @@ class ProfileModel(QObject):
 
     @Property(str, notify=loadedChanged)
     def separateRecordingWarning(self):
-        if self.apex6 or self.config is None:
+        if self.config is None:
             return ""
         return separate_recording_warning(self.modelCode, self.config)
 
@@ -521,16 +510,14 @@ class ProfileModel(QObject):
 
     @Property(str, notify=titleChanged)
     def title(self):
-        if self.apex6:
-            return f"Profile {self._session.slot + 1}" if self._edited else ""
-        return self._edited.title if self._edited else ""
+        if self.config is not None:
+            return self.config.title
+        return f"Profile {self._session.slot + 1}" if self.loaded else ""
 
     @title.setter
     def title(self, value):
-        if self.apex6:
-            return
         value = str(value)[:TITLE_MAX_CHARS]
-        if self._edited is None or self._edited.title == value:
+        if self.config is None or self.config.title == value:
             return
         self.edited().title = value
         self.titleChanged.emit()
@@ -542,7 +529,7 @@ class ProfileModel(QObject):
 
     @Property(str, notify=dirtyChanged)
     def hint(self):
-        if self.apex6:
+        if self._editor is self.gpa6:
             if self.verifyRequired:
                 return f"Check again with Profile {self.cfgId + 1} active, or discard and reload."
             return ("Reload from pad to verify the active profile." if self.reloadRequired else
@@ -578,8 +565,8 @@ class ProfileModel(QObject):
 
     @Slot(int)
     def select(self, cfg_id):
-        if self.apex6:
-            self.gpa6Controller.switch(cfg_id, self.generation)
+        if self.activeController is not None:
+            self.activeController.switch(cfg_id, self.generation)
             return
         if self._restoring or self.reloadRequired or self.writing:
             return
@@ -612,8 +599,8 @@ class ProfileModel(QObject):
         # A picker click must reach the pad to activate the chosen profile.
         # During a GPA6 refresh, the snapshot supplies the running slot,
         # which can change on the pad after the last status reply.
-        self._replace(None)
-        self._recompute_dirty()
+        self._legacy.replace(None)
+        self._legacy.mark_changed()
         self.loadedChanged.emit()
         # The title has just become "" -- without this the name field goes on
         # showing the profile the user has navigated away from.
@@ -631,15 +618,10 @@ class ProfileModel(QObject):
         self.loadCurrentRequested.emit(self._current_read)
 
     def _open(self, blob, raw):
-        if self.apex6:
-            self.gpa6.replace(blob)
-        else:
-            config = legacy.unpack_config(blob, raw)
-            self._session.opened(blob, self._session.slot, raw, contents=legacy.profile_contents(config))
-            self._replace(config)
+        self._editor.open(blob, raw)
         self.loadedChanged.emit()
         self.titleChanged.emit()
-        if not self.apex6:
+        if self._editor is self._legacy:
             for editor in (self._keys, self._macros, self._vibration, self._triggers, self._sticks, self._motion):
                 editor.refresh()
         self._publish_dirty()
@@ -647,8 +629,8 @@ class ProfileModel(QObject):
     @Slot()
     def forget(self, *, retain=False):
         """Refresh from the running slot. Never dispatch a cached selection."""
-        if self.apex6:
-            self.gpa6Controller.reload(self.generation)
+        if self.activeController is not None:
+            self.activeController.reload(self.generation)
             return
         if (self._restoring or self._maintenance_pending is not None
                 or self._current_read is not None or self._reading_slot is not None):
@@ -667,16 +649,12 @@ class ProfileModel(QObject):
 
     @Slot(int, object, str)
     def profileLoaded(self, raw, blob, title):
-        if isinstance(blob, Snapshot) != self.apex6:
+        cfg_id = self._editor.received_slot(raw, blob)
+        if cfg_id is None:
             return
-        if self.apex6 and (blob.slot != raw or (self._session.uid and blob.uid != self._session.uid)):
+        if self.writing or (self._current_read is not None and self._editor is self._legacy):
             return
-        # The picker shows 0–3 even when the response came from bank 4–7.
-        # The draft, staged edits and writes must retain that exact bank.
-        cfg_id = raw if self.apex6 else legacy.logical_slot(raw)
-        if self.writing or (self._current_read is not None and not self.apex6):
-            return
-        if self.reloadRequired and not self.apex6 and self._reading_slot != cfg_id:
+        if self.reloadRequired and self._editor is self._legacy and self._reading_slot != cfg_id:
             self._finish_read(cfg_id)
             return
         if cfg_id == self.cfgId:
@@ -689,7 +667,7 @@ class ProfileModel(QObject):
             self.cfgIdChanged.emit()
 
     def currentProfileLoaded(self, request, config, *, newer_lighting=False):
-        if request is None or request is not self._current_read or self.apex6:
+        if request is None or request is not self._current_read or self._editor is self.gpa6:
             return False
         self._current_read = None
         revision, self._reload_revision = self._reload_revision, None
@@ -721,7 +699,7 @@ class ProfileModel(QObject):
         # opening slot 0 by default would switch the pad away from the profile
         # in use and back again, for nothing.
         if self._session.slot < 0 and cfg_id >= 0 and self._maintenance_pending is None and not self.refreshing:
-            if self.apex6:
+            if self._editor is self.gpa6:
                 self._session.slot = cfg_id
                 self._slots.setCurrent(cfg_id)
             else:
@@ -736,10 +714,10 @@ class ProfileModel(QObject):
         and `hint` are notified by the same signal and both move without `dirty`
         moving -- `finishWrite` is exactly that case.
         """
-        if self.apex6:
+        if self._editor is self.gpa6:
             self.gpa6.markChanged()
         else:
-            self._recompute_dirty()
+            self._legacy.mark_changed()
             self._publish_dirty()
 
     def _publish_dirty(self):
@@ -768,7 +746,7 @@ class ProfileModel(QObject):
         if (self._edited is None or self._session.slot < 0 or self.writing or self._restoring
                 or self.reloadRequired or self.fileBusy or self.macroReviewId):
             return
-        if self.apex6 and self.gpa6.macros.draftDirty:
+        if self.activeController is not None and self.activeController.macroDraft:
             self.saveRefused.emit("Update or discard the draft on the Macros page before applying.")
             return
         # Refuse rather than commit the wrong slot -- see canSaveToFlash. The
@@ -784,10 +762,10 @@ class ProfileModel(QObject):
         if not self.canApply:
             self.saveRefused.emit("The active profile changed. Reload before applying edits.")
             return
-        previous = self._session.baseline or b""
-        if self.apex6:
-            self.gpa6Controller.write(lighting=False, save=bool(save), revision=self.generation)
+        if self.activeController is not None:
+            self.activeController.write(lighting=False, save=bool(save), revision=self.generation)
             return
+        previous = self._session.baseline or b""
         request = LegacyProfileWrite(self._session.slot, self._snapshot(), previous, bool(save),
                                      self._session.uid, self._session.active, self.config.cfg_id)
         self._session.submit(request, request.blob)
@@ -796,7 +774,7 @@ class ProfileModel(QObject):
         self.writeRequested.emit(request)
 
     def legacyBaseline(self, uid, raw):
-        if (self.apex6 or not self.loaded or self.reloadRequired
+        if (self._editor is self.gpa6 or not self.loaded or self.reloadRequired
                 or (self._session.uid, self._session.raw) != (uid, raw)):
             return None
         return self._session.baseline
@@ -824,16 +802,11 @@ class ProfileModel(QObject):
                 self.saveRefused.emit("Profile save unconfirmed. Reload the controller before writing.")
             result = None
         if result is not None:
-            submitted = legacy.unpack_config(result.verified or request.blob, request.raw)
-            # 166 changes the version in the live profile. Advance the
-            # baseline and the draft tag without replacing newer edits.
-            if result.data_version is not None:
-                submitted.data_version = result.data_version
-            self.edited().adopt_metadata(submitted)
-            packed = legacy.pack_config(submitted)
-            self._session.verified_bytes(packed, saved=result.saved, contents=legacy.profile_contents(submitted))
-            self._slots.setStored(request.cfg_id, packed, submitted.title)
-        self.markChanged()
+            packed, title = self._legacy.confirm(request.blob, request.raw, result)
+            self._slots.setStored(request.cfg_id, packed, title)
+            self._publish_dirty()
+        else:
+            self.markChanged()
         self.writingChanged.emit()
         return result is not None
 
@@ -846,7 +819,7 @@ class ProfileModel(QObject):
         describing. A slot id from QML could name a profile the user is not
         looking at.
         """
-        if self.apex6 or not self.canApply or self._edited is None:
+        if self.config is None or not self.canApply:
             return
         if self.config.cfg_id != self._session.slot:
             self.saveRefused.emit("Open the XInput profile before resetting it.")
@@ -862,7 +835,7 @@ class ProfileModel(QObject):
         here would be repeating Flydigi's own mistake, whose UI has a
         per-profile item wired to this and loses the other three.
         """
-        if not self.apex6:
+        if self._editor is self._legacy:
             self._request_reset(all_slots=True)
 
     def _request_reset(self, *, all_slots):
@@ -917,7 +890,7 @@ class ProfileModel(QObject):
         constraint behind it: 171 commits whatever the pad is *running*, so a
         slot id that was not the open one would copy the wrong profile.
         """
-        if (self.apex6 or self._session.slot < 0 or self._edited is None or self.writing
+        if (self.config is None or self._session.slot < 0 or self.writing
                 or self.reloadRequired or self.fileBusy or self.macroReviewId):
             return
         if not self.canApply or self.config.cfg_id != self._session.slot:
@@ -1039,7 +1012,7 @@ class ProfileModel(QObject):
                     self._review_id += 1
                     self._macro_review = replace(request, review=result.review)
                 else:
-                    self._replace(legacy.unpack_config(result.data, request.bank))
+                    self._legacy.replace(legacy.unpack_config(result.data, request.bank))
                     self.titleChanged.emit()
                     self._keys.refresh()
                     self._macros.refresh()

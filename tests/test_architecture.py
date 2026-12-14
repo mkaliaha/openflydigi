@@ -79,6 +79,27 @@ assert flydigi.device.Controller
                 if layer in layers and own != layer and not node.attr.startswith("__"):
                     self.assertFalse(node.attr.startswith("_"), (module, node.lineno, target, node.attr))
 
+    def test_gui_delegates_controller_access_and_firmware_policy(self):
+        # The worker may hold a handle and report errors. Only the backend
+        # can claim the device, inspect its framing or decide firmware gates.
+        private = {"dialect", "dirty_domains", "THIRD_PARTY_MIN_FIRMWARE"}
+        operations = {"claim", "read_ram", "write_ram", "read_uid", "verify_handle",
+                      "global_field", "version_at_least"}
+        for module, path in MODULES.items():
+            if not module.startswith("gui."):
+                continue
+            tree = ast.parse(path.read_bytes(), str(path))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Attribute):
+                    self.assertNotIn(node.attr, private | operations, (module, node.lineno, node.attr))
+                elif isinstance(node, ast.ImportFrom) and (node.module or "").startswith("flydigi"):
+                    for alias in node.names:
+                        self.assertNotIn(alias.name, private | operations, (module, node.lineno, alias.name))
+                elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                      and node.func.id in {"getattr", "hasattr"} and len(node.args) > 1
+                      and isinstance(node.args[1], ast.Constant)):
+                    self.assertNotIn(node.args[1].value, private, (module, node.lineno))
+
     def test_dependencies(self):
         graph = TopologicalSorter()
         for module, path in MODULES.items():

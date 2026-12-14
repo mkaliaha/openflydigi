@@ -120,10 +120,12 @@ def lighting_config(data):
             "vibration": bool(payload[end]) if len(payload) > end else False}
 
 
-def global_config(data, version):
+def global_config(data, version, *, slot=None):
     """Inspect the shared settings in the 80-byte v22/v25 global payload."""
     if version not in (22, 25) or len(data) != 82:
         raise wire.ProtocolError("unsupported global format version/length")
+    if slot is not None and data[:2] != bytes((1, slot)):
+        raise wire.ReloadRequired("Global settings do not belong to the active slot")
     p = data[2:82]  # web core tn strips the two-byte RAM prefix
     return {"display_name": p[7:39].split(b"\0", 1)[0].decode("utf-8", "replace"),
             "sleep_time": p[3], "quick_switch": p[4] == 1,

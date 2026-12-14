@@ -134,23 +134,22 @@ TestCase {
         verify(findChild(page, "screenPreviewPlaceholder").visible);
     }
 
-    function test_the_display_switch_sends_the_off_screen_sub_command() {
+    function test_the_display_switch_requests_the_always_on_setting() {
         let toggle = findChild(page, "screenAlwaysOn");
         verify(toggle.enabled, "the switch should be live once the state is read");
         let wanted = !App.screen.alwaysOn;
 
         App.screen.setAlwaysOn(wanted);
         compare(settingSpy.count, 1);
-        // Sub-id 9 is the always-on display, whatever the SDK calls the bit.
-        compare(settingSpy.signalArguments[0][0], 9);
+        compare(settingSpy.signalArguments[0][0], "always_on");
         compare(settingSpy.signalArguments[0][1], wanted);
         tryCompare(App.screen, "alwaysOn", wanted);
     }
 
-    function test_the_status_bar_switch_is_a_different_sub_command() {
+    function test_the_status_bar_switch_requests_its_own_setting() {
         App.screen.setStatusBarAlwaysOn(true);
         compare(settingSpy.count, 1);
-        compare(settingSpy.signalArguments[0][0], 8);
+        compare(settingSpy.signalArguments[0][0], "status_bar_always_on");
         tryCompare(App.screen, "statusBarAlwaysOn", true);
         // And it left the display alone, which shares the same command.
         verify(!App.screen.busy);

@@ -7,7 +7,7 @@ from copy import deepcopy
 from PySide6.QtCore import QObject, Property, Signal, Slot
 from PySide6.QtQml import QmlElement, QmlUncreatable
 
-from flydigi.codecs.gpa6 import edits, rules
+from flydigi.application.gpa6_draft import edit_policy
 
 from .mapping_editor import MappingEditor, TargetEditor
 
@@ -64,9 +64,7 @@ class TargetFields(QObject):
 
     @property
     def policy(self):
-        package = self._profile.gpa6Config
-        build = rules.from_info(package.source) if package is not None else rules.APEX
-        return edits.EditPolicy(build, edits.Mode.DRAFT)
+        return edit_policy(self._profile.gpa6Config)
 
     @property
     def playbackLimits(self):

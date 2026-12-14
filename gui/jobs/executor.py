@@ -6,10 +6,11 @@ from __future__ import annotations
 
 from threading import Event
 
-from flydigi import blobs, device, gpa6, identity, registry, settings
+from flydigi import blobs, device, gpa6, identity, settings
 from flydigi.application import legacy_profiles as profiles
-from flydigi.domain.devices import OperationCancelled
+from flydigi.domain.devices import Driver, OperationCancelled
 from flydigi.drivers.legacy_sessions import LegacyProfiles
+from flydigi.runtime import controller
 from ..apex6 import Backend as Apex6Backend
 from . import reports
 
@@ -22,6 +23,7 @@ class DeviceExecutor:
         self._sessions = {}
         self._session_error = ""
         self._ctrl = None
+        self._binding = None
         # The open pad's DeviceCode, learned by the identify read `_controller`
         # already pays for and cleared with the handle. What it gates is the
         # force-trigger family: 81 and 82 are for hardware a Vader has none of,
@@ -45,20 +47,23 @@ class DeviceExecutor:
         is not permission to send another generation's profile format.
         """
         if self._ctrl is None:
-            kind, _, uid = self._selector.partition(":")
-            if kind != "uid" or not uid:
-                raise device.DeviceNotFound("No controller selected")
-            ctrl, target = registry.open_identified_pad(
-                self._selector, *identity.SUPPORTED, "k6", expected_uid=uid,
-                skip_busy=bool(self._sessions or self._session_error))
-            self._code = target.observation.code
-            self._uid = target.uid
-            self._ctrl = ctrl
-            if self._code != "k6":
-                self.publish(reports.BackendChanged(self._code, uid))
+            binding = controller.open_selected(
+                self._selector, skip_busy=bool(self._sessions or self._session_error))
+            self._binding = binding
+            self._code, self._uid, self._ctrl = binding.code, binding.uid, binding.ctrl
+            if binding.driver is Driver.LEGACY:
+                self.publish(reports.BackendChanged(binding.code, binding.uid))
         return self._ctrl
 
+    def connection(self):
+        ctrl = self._controller()
+        if self._binding is None:
+            return controller.attached(ctrl, self._code, self._uid)
+        self._binding.check(ctrl, self._code, self._uid)
+        return self._binding
+
     def _drop(self):
+        self._binding = None
         self._code = None
         self._uid = None
         self._apex6_backend = None
@@ -73,9 +78,7 @@ class DeviceExecutor:
         """Reconnect once for reads. Avoid replaying a partially completed write."""
         for attempt in (1, 2):
             try:
-                ctrl = self._controller()
-                if getattr(ctrl, "dialect", None) == "gpa6":
-                    raise identity.WrongDevice("This editor is not yet available for Apex 6")
+                ctrl = self.connection().legacy()
                 self.check_cancelled()
                 return work(ctrl)
             except OperationCancelled:
@@ -117,7 +120,7 @@ class DeviceExecutor:
     def _profile_target_matches(self, uid):
         # Reject a known picker mismatch before opening anything. Both
         # writers also verify the UUID on the handle before any mutation.
-        if uid and (not self._selector or self._selector == f"uid:{uid}"):
+        if controller.matches_uid(self._selector, uid):
             if uid in self._unverified_profiles:
                 self.publish(reports.ProfileWriteRefused("Profile state unverified. Reload the controller before writing."))
                 return False
@@ -128,37 +131,33 @@ class DeviceExecutor:
     def _gpa6_uncertain(self, uid, slot):
         # The UI cannot revoke requests that already reached this thread.
         self._unverified_profiles.add(uid)
-        self.publish(reports.Apex6ReloadRequired(uid, slot))
+        self.publish(reports.Gpa6ReloadRequired(uid, slot))
 
     def _require_verified_gpa6(self, uid):
         if uid in self._unverified_profiles:
             raise gpa6.ReloadRequired("Profile state unverified. Reload the controller before writing.")
 
     def _gpa6_target(self, selector):
-        if not selector.startswith("uid:") or not selector[4:] or selector != self._selector:
-            raise ValueError("The selected controller changed.")
-        ctrl = self._controller()
-        if getattr(ctrl, "dialect", None) != "gpa6" or self._uid != selector[4:]:
-            raise ValueError("Select the original Apex 6 controller.")
-        return ctrl
+        uid = controller.require_selection(selector, current=self._selector)
+        return self.connection().apex(uid)
 
-    def _cached_backend(self, ctrl):
+    def _cached_backend(self, binding, uid=None):
         if self._apex6_backend is None:
-            self._apex6_backend = Apex6Backend(self, ctrl, self._uid)
-            self.publish(reports.BackendChanged("k6", self._apex6_backend.uid))
+            backend = Apex6Backend(self, binding.ctrl, binding.uid)
+            binding.check_peer(backend.pad, uid)
+            self._apex6_backend = backend
+            self.publish(reports.BackendChanged(binding.code, backend.uid))
+        else:
+            binding.check_peer(self._apex6_backend.pad, uid)
         return self._apex6_backend
 
     def editor_backend(self, uid):
         """Only lend the selected handle. A fixture may supply it without a picker."""
-        if self._selector and self._selector != f"uid:{uid}":
+        if not controller.matches_uid(self._selector, uid):
             raise ValueError("Controller changed. Reload before applying the profile.")
-        ctrl = self._controller()
-        if getattr(ctrl, "dialect", None) != "gpa6" or (self._uid and self._uid != uid):
-            raise ValueError("Select the original Apex 6 controller.")
-        backend = self._cached_backend(ctrl)
-        if backend.ctrl is not ctrl or backend.uid != uid:
-            raise identity.WrongDevice("Selected Apex 6 UUID changed.")
-        return backend
+        binding = self.connection()
+        binding.require_editor(uid)
+        return self._cached_backend(binding, uid)
 
     def gpa6_failure(self, exc, *, probe=False):
         cause = exc.__cause__ if isinstance(exc, gpa6.ReloadRequired) and exc.__cause__ else exc
@@ -181,10 +180,10 @@ class DeviceExecutor:
     def run_gpa6(self, task, run):
         """Try the explicit GPA6 handler. A failed GPA6 job never falls back to legacy."""
         try:
-            ctrl = self._controller()
-            if getattr(ctrl, "dialect", None) != "gpa6":
+            binding = self.connection()
+            if binding.driver is Driver.LEGACY:
                 return False
-            backend = self._cached_backend(ctrl)
+            backend = self._cached_backend(binding)
             self.check_cancelled()
             run(backend)
         except OperationCancelled:

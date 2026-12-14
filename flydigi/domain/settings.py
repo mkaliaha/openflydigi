@@ -5,6 +5,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Mapping
+
+from .devices import SettingsRoute
 
 
 @dataclass(frozen=True)
@@ -111,3 +114,68 @@ def validate_legacy(name: str, value: object) -> None:
 
 def validate_global(name: str, value: object) -> None:
     _validate(name, value, GLOBAL_VALUES)
+
+
+# Common controls use a different name or unit in the GPA6 global block.
+# Store observations and pending edits under their original names throughout.
+_GLOBAL_FIELDS = {
+    "sleep_minutes": "sleep_time",
+    "quick_switch": "quick_switch",
+    "auto_calibration": "stick_center_auto_adjust",
+    "mapping_switch": "local_mapping",
+    "precision": "stick_resolution",
+    "report_rate": "usb_report_rate_hz",
+    "xbox_home": "xinput_home",
+    "third_party": "allow_third_party",
+}
+_PRECISIONS = tuple(sorted(LEGACY_VALUES["precision"], key=lambda i: PRECISION_BITS[i] or 0))
+
+
+@dataclass(frozen=True)
+class SettingsControls:
+    """Map controls to a selected settings route, independent of readback content."""
+    route: SettingsRoute
+
+    def field(self, name: str) -> str | None:
+        if self.route is SettingsRoute.COMMAND:
+            return name if name in LEGACY_VALUES else None
+        return _GLOBAL_FIELDS.get(name)
+
+    @property
+    def sleep_max(self) -> int:
+        return SLEEP_MAX_MINUTES if self.route is SettingsRoute.COMMAND else GLOBAL_VALUES["sleep_time"][-1]
+
+    def choices(self, name: str) -> tuple[int, ...]:
+        if self.route is SettingsRoute.COMMAND:
+            # The legacy polling interval is read-only. Its default value is
+            # undocumented, and only the bench CLI can opt in to changing it.
+            return {"precision": _PRECISIONS, "sensitivity": SENSITIVITY_VALUES}.get(name, ())
+        if name in ("precision", "report_rate"):
+            return GLOBAL_VALUES[_GLOBAL_FIELDS[name]]
+        return ()
+
+    def precision_bits(self) -> tuple[int, ...]:
+        if self.route is SettingsRoute.COMMAND:
+            return tuple(PRECISION_BITS[i] or 0 for i in _PRECISIONS)
+        return self.choices("precision")
+
+    def rate_hz(self, value: int) -> int | None:
+        return REPORT_RATE_HZ.get(value) if self.route is SettingsRoute.COMMAND else value
+
+    def usable(self, name: str, state: Mapping[str, object], *, debounce: bool) -> bool:
+        if self.route is SettingsRoute.COMMAND:
+            # Turning off legacy stick debounce disables auto-calibration.
+            if name == "auto_calibration" and not debounce:
+                return False
+            return bool(state.get(name + "_usable"))
+        return self.field(name) in state
+
+    def observed(self, raw: Mapping[str, int | bool]) -> dict[str, int | bool]:
+        if self.route is SettingsRoute.COMMAND:
+            return dict(raw)
+        return {key: raw[key] for key in GLOBAL_VALUES}
+
+    def transport(self, state: Mapping[str, int | bool]) -> dict[str, object] | None:
+        if self.route is SettingsRoute.INDEPENDENT:
+            return {"third_party": state["allow_third_party"], "control_by": ""}
+        return None

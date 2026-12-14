@@ -7,8 +7,6 @@ from __future__ import annotations
 from PySide6.QtCore import QObject, Signal
 
 from flydigi.application import gpa6_draft
-from flydigi.codecs.gpa6 import rules
-from flydigi.domain.sessions import EditSession
 
 from .gpa6_analog import Gpa6AnalogModel
 from .gpa6_buttons import Gpa6ButtonsModel
@@ -30,7 +28,7 @@ class Gpa6Profile(QObject):
         self.layout = layout
         self.buttonLabels = layout.labels
         self._editable = editable
-        self.session = EditSession()
+        self.session = gpa6_draft.ProfileSession()
         self.gpa6Config = None
         self.lights = None
         self.mappingIssue = ""
@@ -67,12 +65,31 @@ class Gpa6Profile(QObject):
         return self.layout.thaw(snapshot) if snapshot is not None else None
 
     @property
-    def profileDirty(self):
-        return self.session.child_dirty or not self.session.dirty_domains.isdisjoint((5, 6))
+    def current(self):
+        return self.gpa6Config
+
+    @property
+    def can_commit(self):
+        return self.session.can_commit
+
+    def snapshot(self):
+        return self.current.freeze()
+
+    def received_slot(self, raw, value):
+        return self.session.received_slot(raw, value)
+
+    def open(self, snapshot, raw):
+        if self.received_slot(raw, snapshot) is None:
+            raise ValueError("The controller or profile changed. Reload before continuing.")
+        self.replace(snapshot)
+
+    @property
+    def profile_dirty(self):
+        return self.session.profile_dirty
 
     @property
     def lightingDirty(self):
-        return 4 in self.session.dirty_domains
+        return self.session.lighting_dirty
 
     @property
     def mappingFeaturesAvailable(self):
@@ -111,7 +128,7 @@ class Gpa6Profile(QObject):
             self._stage_mapping(config.mapping, motors=config.motors)
 
     def markChanged(self):
-        draft = self.gpa6Config.freeze() if self.gpa6Config is not None else None
+        draft = self.snapshot() if self.current is not None else None
         self.session.edited(draft, child_dirty=draft is not None and self.macros.draftDirty)
         self.edited.emit()
 
@@ -145,9 +162,7 @@ class Gpa6Profile(QObject):
         self.refresh(reset=reset, discard=True)
 
     def observe(self, state):
-        build = rules.from_info(self.session.baseline.source())
-        return self.session.observe_gpa6(
-            state, mapping_crc=build.verify_mapping_crc, global_crc=build.verify_global_crc)
+        return self.session.observe(state)
 
     def merge(self, observed, *, submitted=None, written=(), saved=None, before=None):
         """Preserve later edits, including the other editor and child drafts."""
@@ -161,15 +176,15 @@ class Gpa6Profile(QObject):
         self.gpa6Config = self.layout.thaw(merge.draft)
         if merge.conflicting:
             self.conflict.emit()
-        if 5 in merge.replaced:
+        if merge.mapping_replaced:
             self._discard_motion()
         if self.lights is not None:
-            if 4 in merge.replaced:
+            if merge.lighting_replaced:
                 self.lights.replaceProfile(self.gpa6Config.lighting)
             else:
                 # The submitted lighting may have been superseded while a
                 # write ran. Undo now targets the newly verified RAM 4.
-                self.lights.rebaseProfile(observed.block(4))
+                self.lights.rebaseProfile(observed.lighting)
         self.refresh()
         self.markChanged()
         return True
