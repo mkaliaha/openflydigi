@@ -7,4 +7,5 @@ set -euo pipefail
 # campaign in modules which have not moved yet.
 mypy --follow-imports=silent --check-untyped-defs --disallow-untyped-defs \
     flydigi/domain flydigi/application flydigi/storage \
-    flydigi/drivers/access.py flydigi/drivers/settings.py
+    flydigi/drivers/access.py flydigi/drivers/settings.py flydigi/drivers/legacy_sessions.py \
+    flydigi/host/commands.py flydigi/cli/common.py flydigi/cli/apex6/session.py

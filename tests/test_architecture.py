@@ -44,6 +44,7 @@ class ArchitectureTests(unittest.TestCase):
         subprocess.run([sys.executable, "-c", """
 import sys
 import flydigi.application.settings
+import flydigi.application.legacy_profiles
 import flydigi.domain.devices
 assert not any(mod in sys.modules for mod in (
     'flydigi.device', 'flydigi.mock', 'flydigi.registry', 'PySide6'))
@@ -65,14 +66,16 @@ assert flydigi.device.Controller
                     if source in {"device", "blobs", "charger"}:
                         self.assertNotIn(other, {"mock", "drivers", "registry"}, edge)
                     self.assertNotIn(root, {"gui", "PySide6", "PyQt6", "tools"}, edge)
+                    if root == "flydigi" and layer != "cli":
+                        self.assertNotEqual(other, "cli", edge)
+                    if root == "flydigi" and layer in {"domain", "codecs"}:
+                        self.assertIn(other, {"codecs", "domain"}, edge)
+                    if root == "flydigi" and layer == "application":
+                        self.assertIn(other, {"application", "domain", "codecs"}, edge)
                     if layer in {"domain", "codecs"}:
                         self.assertNotIn(root, {"argparse", "os", "pathlib", "subprocess", "fcntl"}, edge)
-                    if root == "flydigi" and layer in {"domain", "codecs", "application", "storage"}:
-                        self.assertNotIn(other, {"cli", "drivers", "mock", "runtime", "host"}, edge)
-                        if layer in {"domain", "codecs", "storage"}:
-                            self.assertNotIn(other, {"application", "registry", "device"}, edge)
-                        if layer in {"domain", "codecs"}:
-                            self.assertNotEqual(other, "storage", edge)
+                    if root == "flydigi" and layer == "storage":
+                        self.assertIn(other, {"storage", "domain", "codecs"}, edge)
                 if other in {"application", "domain", "codecs", "storage", "drivers"} and layer != other:
                     self.assertFalse((name or "").startswith("_"), (edge, name))
                 if root == "flydigi" and module != target:

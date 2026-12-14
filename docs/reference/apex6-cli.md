@@ -137,6 +137,10 @@ or an edit’s `--save` flag sends an explicit save request for the active slot.
 layer (0–3). Remapping replaces all activators for that button and preserves
 the other mappings, macros, zones, curves and metadata.
 
+An interrupted configuration command exits with status 130. The controller
+may have received the last request. Inspect the active configuration before
+trying again. Interrupting live playback still requests a normal stop.
+
 Adding `--save` to a mapping query such as `bind m1` or `gyro` saves the
 active profile using the same [conversion rules](#xmul-110-mappings) as
 `save`. A missing layer stops the command before any write.

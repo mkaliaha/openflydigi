@@ -10,7 +10,6 @@ import json
 import math
 import os
 from pathlib import Path
-import runpy
 import struct
 import subprocess
 import sys
@@ -23,7 +22,11 @@ import wave
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from flydigi import device, gpa6, gpa6_profile, identity, mapping, mock, registry, waveform, xhaptics, xhaptics_racing
+from flydigi.cli import apex6
+from flydigi.cli.common import Context
+from tests.apex6_cli import invoke
+from flydigi import device, gpa6, gpa6_profile, identity, mock, registry, waveform, xhaptics, xhaptics_racing
+from flydigi.drivers import legacy_profiles
 from flydigi.mock.apex6 import FakeApex6
 
 
@@ -267,7 +270,7 @@ class ProtocolTests(unittest.TestCase):
     def test_legacy_writes_refused(self):
         pad = FakeApex6()
         with self.assertRaises(ValueError):
-            mapping.apply_config(pad, 0)
+            legacy_profiles.apply_config(pad, 0)
         with self.assertRaises(ValueError):
             identity.write_nickname(pad, "unsafe")
         self.assertFalse(pad.history)
@@ -431,13 +434,11 @@ class RumbleTests(unittest.TestCase):
             os.fstat(fd)
 
     def test_cli_passes_only_the_reader_and_stops_on_worker_exit(self):
-        tool = runpy.run_path(str(ROOT / "tools/flydigi-apex6"))
         options = ["-stream", "silence", "-duration", "5s", "-fusion", "preset", "-profile", "grip"]
-        argv = ["flydigi-apex6", "--experimental", "fusion-preview", "renderer", *options]
-        with patch("sys.argv", argv), patch.dict(tool["main"].__globals__, open_selected=lambda _: (self.pad, self.pad.uid)), \
-                patch("subprocess.run") as run:
+        argv = ["--experimental", "fusion-preview", "renderer", *options]
+        with patch("subprocess.run") as run:
             run.return_value.returncode = 1
-            self.assertEqual(tool["main"](), 1)
+            self.assertEqual(invoke(self.pad, *argv), 1)
         fd, = run.call_args.kwargs["pass_fds"]
         self.assertNotEqual(fd, self.pad.fd)
         run.assert_called_once_with(["renderer", *options, "-rumble-fd", str(fd)], pass_fds=(fd,))
@@ -446,7 +447,6 @@ class RumbleTests(unittest.TestCase):
     def test_cli_fusion_game_profile(self):
         from flydigi import games, xhaptics_presets
 
-        tool = runpy.run_path(str(ROOT / "tools/flydigi-apex6"))
         with tempfile.TemporaryDirectory() as tmp, patch.object(games, "DATA_DIR", Path(tmp)), \
                 patch.dict(os.environ, XDG_CONFIG_HOME=tmp):
             preset = xhaptics_presets.directory() / "game_profiles/default.json"
@@ -469,12 +469,11 @@ class RumbleTests(unittest.TestCase):
                  ["-game-profile", str(custom), "-stream", "9", "-dsp-dir", str(preset.parents[1] / "dsp_profiles")]),
             ):
                 self.commands.clear()
-                argv = ["flydigi-apex6", "--experimental", "fusion-preview", *flags, "renderer"]
-                with self.subTest(flags=flags), patch("sys.argv", argv), \
-                        patch.dict(tool["main"].__globals__, open_selected=lambda _: (self.pad, self.pad.uid)), \
+                argv = ["--experimental", "fusion-preview", *flags, "renderer"]
+                with self.subTest(flags=flags), \
                         patch("subprocess.run") as run:
                     run.return_value.returncode = 0
-                    self.assertEqual(tool["main"](), 0)
+                    self.assertEqual(invoke(self.pad, *argv), 0)
                     fd, = run.call_args.kwargs["pass_fds"]
                     run.assert_called_once_with(["renderer", *expected, "-rumble-fd", str(fd)], pass_fds=(fd,))
                     self.assertEqual([c[5] for c in self.commands], [1, 3, 2])
@@ -482,14 +481,11 @@ class RumbleTests(unittest.TestCase):
     def test_cli_fusion_shortcut_and_missing_profile(self):
         from flydigi import games, xhaptics_presets
 
-        tool = runpy.run_path(str(ROOT / "tools/flydigi-apex6"))
-        argv = ["flydigi-apex6", "--experimental", "fusion-play", "--profile", "default", "--stream", "42"]
+        argv = ["--experimental", "fusion-play", "--profile", "default", "--stream", "42"]
         with tempfile.TemporaryDirectory() as tmp, patch.object(games, "DATA_DIR", Path(tmp)), \
-                patch.dict(os.environ, XDG_CONFIG_HOME=tmp), patch("sys.argv", argv), patch("sys.stderr", io.StringIO()), \
-                patch.dict(tool["main"].__globals__, open_selected=lambda _: (self.pad, self.pad.uid),
-                           __file__=str(Path(tmp) / "tools/flydigi-apex6")):
+                patch.dict(os.environ, XDG_CONFIG_HOME=tmp), patch("sys.stderr", io.StringIO()):
             with self.assertRaises(SystemExit):
-                tool["main"]()
+                invoke(self.pad, *argv, root=Path(tmp))
             self.assertFalse(self.commands)
             preset = xhaptics_presets.directory() / "game_profiles/default.json"
             preset.parent.mkdir(parents=True)
@@ -498,7 +494,7 @@ class RumbleTests(unittest.TestCase):
             renderer.parent.mkdir()
             renderer.symlink_to(sys.executable)
             with patch.object(xhaptics, "play", return_value=0) as play:
-                self.assertEqual(tool["main"](), 0)
+                self.assertEqual(invoke(self.pad, *argv, root=Path(tmp)), 0)
                 command = play.call_args.args[2]
                 self.assertEqual(command[:-2], [str(renderer), "-game-profile", str(preset), "-stream", "42"])
                 self.assertEqual(play.call_args.kwargs["trigger_profile"], "auto")
@@ -528,22 +524,20 @@ class RumbleTests(unittest.TestCase):
             os.fstat(fd)
 
     def test_cli_fusion_play_routes_grips_and_restores(self):
-        tool = runpy.run_path(str(ROOT / "tools/flydigi-apex6"))
         # Grips sleep, wake, then sleep again without sending idle packets.
         code = ("import os,struct,sys\nassert sys.argv[-1] == '-controls-stdin'\n"
                 "assert os.read(0, 3) == bytes([0, 0, 0])\n"
                 "for mask in (0,12,12,12,12,0):\n"
                 " os.write(1,struct.pack('<4sB24f', b'XH01', mask, *([0,.5,-.25]*8)))")
-        argv = ["flydigi-apex6", "--experimental", "fusion-play", "--no-triggers", sys.executable, "-c", code]
+        argv = ["--experimental", "fusion-play", "--no-triggers", sys.executable, "-c", code]
         original = self.pad.runtime.copy()
-        with patch("sys.argv", argv), patch.dict(tool["main"].__globals__, open_selected=lambda _: (self.pad, self.pad.uid)), \
-                patch("sys.stderr", io.StringIO()), patch.object(xhaptics, "controller_input") as source:
+        with patch("sys.stderr", io.StringIO()), patch.object(xhaptics, "controller_input") as source:
             axes = source.return_value.__enter__.return_value
             axes.fileno.return_value = self.pad.fd
             axes.axis.return_value = 0
             axes.pressed.return_value = False
             axes.axes = {}
-            self.assertEqual(tool["main"](), 0)
+            self.assertEqual(invoke(self.pad, *argv), 0)
         self.assertEqual([c[5] for c in self.commands], [1, 3, 2])
         self.assertEqual(self.pad.runtime, original)
         self.assertEqual(self.pad.frame_count, 4)
@@ -552,7 +546,7 @@ class RumbleTests(unittest.TestCase):
 
     def test_fusion_diagnostics_capture_and_restore(self):
         from flydigi import xhaptics_diagnostics as diag
-        tool = runpy.run_path(str(ROOT / "tools/flydigi-apex6"))
+
         sample = dict(input=.75, gripPeak=.5, triggerPeak=0, voice=True)
         code = ("import os,struct,sys\n"
                 "assert os.environ['OPENFLYDIGI_XHAPTICS_STATS'] == '1'\n"
@@ -560,17 +554,16 @@ class RumbleTests(unittest.TestCase):
                 f"print('XH_STATS {json.dumps(sample)}', file=sys.stderr)\n"
                 "os.write(1,struct.pack('<4sB24f', b'XH01', 12, *([0,.5,-.25]*8))*3)\n"
                 "print('Reloaded profile', file=sys.stderr)")
-        argv = ["flydigi-apex6", "--experimental", "fusion-play", "--diagnostics", "Auto",
+        argv = ["--experimental", "fusion-play", "--diagnostics", "Auto",
                 "--no-triggers", sys.executable, "-c", code]
         with tempfile.TemporaryDirectory() as state, patch.dict(os.environ, XDG_STATE_HOME=state), \
-                patch("sys.argv", argv), patch.dict(tool["main"].__globals__, open_selected=lambda _: (self.pad, self.pad.uid)), \
                 patch("sys.stderr", io.StringIO()) as stderr, patch.object(xhaptics, "controller_input") as source:
             axes = source.return_value.__enter__.return_value
             axes.fileno.return_value = self.pad.fd
             axes.axis.return_value = 0
             axes.pressed.return_value = False
             axes.axes = {}
-            self.assertEqual(tool["main"](), 0)
+            self.assertEqual(invoke(self.pad, *argv), 0)
             self.assertIn("Capturing test", stderr.getvalue())
             self.assertNotIn("XH_STATS", stderr.getvalue())
             data = diag.latest("uid:" + self.pad.uid)
@@ -606,7 +599,6 @@ class RumbleTests(unittest.TestCase):
                     self.assertIsNone(unavailable)
 
     def test_cli_fusion_defaults_and_overrides_by_capability(self):
-        tool = runpy.run_path(str(ROOT / "tools/flydigi-apex6"))
         for sku, features, options, preset, grips in (
                 (149, 0x77, [], "auto", False),
                 (150, 0xf7, [], "auto", True),
@@ -625,15 +617,14 @@ class RumbleTests(unittest.TestCase):
                         f"assert ('-no-grips' in sys.argv) == {not grips}\n"
                         f"assert os.read(0, {len(packet)}) == {packet!r}\n"
                         f"os.write(1,struct.pack('<4sB24f', b'XH01', {14 if grips else 2}, *([.25,.25,-.25]*8))*3)")
-                argv = ["flydigi-apex6", "--experimental", "fusion-play", *options,
+                argv = ["--experimental", "fusion-play", *options,
                         sys.executable, "-c", code, "-routing-profile", "default"]
                 original = self.pad.runtime.copy(), self.pad.trigger_runtime.copy()
-                with patch("sys.argv", argv), patch.dict(tool["main"].__globals__, open_selected=lambda _: (self.pad, self.pad.uid)), \
-                        patch("sys.stderr", io.StringIO()), patch.object(xhaptics, "controller_input") as source:
+                with patch("sys.stderr", io.StringIO()), patch.object(xhaptics, "controller_input") as source:
                     axes = source.return_value.__enter__.return_value
                     axes.fileno.return_value = self.pad.fd
                     axes.axis.side_effect = [0, 1]
-                    self.assertEqual(tool["main"](), 0)
+                    self.assertEqual(invoke(self.pad, *argv), 0)
                     source.assert_called_once_with(self.pad)
                 self.assertEqual([frame[4] for frame in self.pad.frames], [0x9d if grips else 0x85] * 3)
                 if not grips:
@@ -649,11 +640,10 @@ class RumbleTests(unittest.TestCase):
 
     def test_rotary_pad_rejects_grip_only_request_and_mismatched_renderer(self):
         self.pad.features = 0x77
-        tool = runpy.run_path(str(ROOT / "tools/flydigi-apex6"))
-        argv = ["flydigi-apex6", "--experimental", "fusion-play", "--no-triggers", "renderer"]
-        with patch("sys.argv", argv), patch.dict(tool["main"].__globals__, open_selected=lambda _: (self.pad, self.pad.uid)), \
-                self.assertRaises(identity.WrongDevice):
-            tool["main"]()
+
+        argv = ["--experimental", "fusion-play", "--no-triggers", "renderer"]
+        with self.assertRaises(identity.WrongDevice):
+            invoke(self.pad, *argv)
         session = xhaptics.FusionSession(self.pad, experimental=True, stream_triggers=True, stream_grips=False)
         worker = unittest.mock.Mock()
         worker.stdout.fileno.return_value = 1
@@ -664,16 +654,14 @@ class RumbleTests(unittest.TestCase):
         self.assertFalse(any(c in (0x53, 0x57) for c, _ in self.pad.history))
 
     def test_cli_fusion_play_failed_worker_never_switches_modes(self):
-        tool = runpy.run_path(str(ROOT / "tools/flydigi-apex6"))
-        argv = ["flydigi-apex6", "--experimental", "fusion-play", "--no-triggers", sys.executable, "-c", "exit(7)"]
-        with patch("sys.argv", argv), patch.dict(tool["main"].__globals__, open_selected=lambda _: (self.pad, self.pad.uid)), \
-                patch("sys.stderr", io.StringIO()), patch.object(xhaptics, "controller_input") as source:
+        argv = ["--experimental", "fusion-play", "--no-triggers", sys.executable, "-c", "exit(7)"]
+        with patch("sys.stderr", io.StringIO()), patch.object(xhaptics, "controller_input") as source:
             axes = source.return_value.__enter__.return_value
             axes.fileno.return_value = self.pad.fd
             axes.axis.return_value = 0
             axes.pressed.return_value = False
             axes.axes = {}
-            self.assertEqual(tool["main"](), 7)
+            self.assertEqual(invoke(self.pad, *argv), 7)
         self.assertEqual([c[5] for c in self.commands], [1, 3, 2])
         self.assertFalse(any(c in (0x53, 0x57) for c, _ in self.pad.history))
 
@@ -736,7 +724,7 @@ class RacingPlaybackTests(unittest.TestCase):
 
     def test_cli_racing_diagnostics_follow_controller_outputs(self):
         from flydigi import ds5_session, xhaptics_diagnostics as diag
-        tool = runpy.run_path(str(ROOT / "tools/flydigi-apex6"))
+
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             renderer = root / "bin/xhaptics-render"
@@ -750,14 +738,12 @@ class RacingPlaybackTests(unittest.TestCase):
             for kind, features, grips in ((149, 0x77, False), (150, 0xf7, True)):
                 pad = FakeApex6(kind, features=features)
                 selector = "uid:" + pad.uid
-                argv = ["flydigi-apex6", "--device", selector, "--experimental", "forza-play",
+                argv = ["--device", selector, "--experimental", "forza-play",
                         "--game", "3230", "--preset", "balanced", "--diagnostics", "Manual"]
-                with self.subTest(grips=grips), patch("sys.argv", argv), patch("sys.stderr", io.StringIO()), \
+                with self.subTest(grips=grips), patch("sys.stderr", io.StringIO()), \
                         patch.dict(os.environ, XDG_STATE_HOME=tmp, XDG_DATA_HOME=tmp), \
-                        patch.object(ds5_session, "_directory", return_value=root / "claims"), \
-                        patch.dict(tool["main"].__globals__, __file__=str(root / "tools/flydigi-apex6"),
-                                   open_selected=lambda _: (pad, pad.uid)):
-                    self.assertEqual(tool["main"](), 0)
+                        patch.object(ds5_session, "_directory", return_value=root / "claims"):
+                    self.assertEqual(invoke(pad, *argv, root=root), 0)
                     self.assertEqual([frame[4] for frame in pad.frames], [0x9d if grips else 0x85])
                     self.assertIn(f"Outputs · grips={grips} triggers=True", diag.latest(selector)["log"])
 
@@ -1426,15 +1412,14 @@ class IntegrationTests(unittest.TestCase):
                 self.assertEqual(protocols[3].motor_map()[1][1], 0)
 
     def test_cli_tone_succeeds_when_firmware_refuses_saved_mode_replay(self):
-        tool = runpy.run_path(str(ROOT / "tools/flydigi-apex6"))
         pad = FakeApex6()
         pad.faults[0x53] = deque([None] * 4 + ["packet_error"] * 4)
-        argv = ["flydigi-apex6", "--device", pad.path, "--experimental",
+        argv = ["--device", pad.path, "--experimental",
                 "tone", "--duration", "0.01", "--amplitude", "0"]
         stderr = io.StringIO()
-        with patch("sys.argv", argv), patch("sys.stderr", stderr), \
+        with patch("sys.stderr", stderr), \
                 patch("flydigi.registry.open_pad", return_value=pad):
-            self.assertEqual(tool["main"](), 0)
+            self.assertEqual(apex6.command(argv, Context()), 0)
         self.assertNotIn("cleanup", stderr.getvalue())
         self.assertEqual(pad.runtime, {16: (0, b""), 17: (0, b"")})
         self.assertIsNone(pad._grip_session)
@@ -1443,7 +1428,7 @@ class IntegrationTests(unittest.TestCase):
         for faults, reconnect in ((["write_error"], True), (["write_error", "drop"], True),
                                   (["write_error"], False)):
             with self.subTest(faults=faults, reconnect=reconnect):
-                tool = runpy.run_path(str(ROOT / "tools/flydigi-apex6"))
+
                 pad, clock, sessions = FakeApex6(), Clock(), []
                 original = pad.runtime.copy()
                 class Session(waveform.GripSession):
@@ -1462,18 +1447,18 @@ class IntegrationTests(unittest.TestCase):
                 def sleep(seconds):
                     clock.now += seconds
 
-                argv = ["flydigi-apex6", "--device", pad.path, "--experimental"]
+                argv = ["--device", pad.path, "--experimental"]
                 if reconnect:
                     argv.append("--reconnect")
                 argv.extend(["tone", "--duration", "0.05"])
                 stderr = io.StringIO()
-                with patch("sys.argv", argv), patch("sys.stderr", stderr), \
+                with patch("sys.stderr", stderr), \
                         patch("flydigi.registry.open_pad", return_value=pad), \
                         patch("flydigi.registry.find", return_value={"path": pad.path, "uid": pad.uid}) as find, \
                         patch("flydigi.waveform.GripSession", Session), \
                         patch("time.monotonic", clock), patch("time.sleep", sleep):
                     if reconnect:
-                        self.assertEqual(tool["main"](), 0)
+                        self.assertEqual(apex6.command(argv, Context()), 0)
                         self.assertEqual(len(sessions), 2)
                         self.assertEqual(sessions[-1].uid, pad.uid)
                         self.assertGreater(sessions[-1].sent, 0)
@@ -1481,21 +1466,20 @@ class IntegrationTests(unittest.TestCase):
                         self.assertIn("waiting for UUID " + pad.uid, stderr.getvalue())
                     else:
                         with self.assertRaises(OSError):
-                            tool["main"]()
+                            apex6.command(argv, Context())
                         find.assert_not_called()
                         self.assertEqual(len(sessions), 1)
                 self.assertEqual(pad.runtime, original)
                 self.assertIsNone(pad._grip_session)
 
     def test_selection_rechecks_uuid_after_node_reuse(self):
-        tool = runpy.run_path(str(ROOT / "tools/flydigi-apex6"))
         pad = FakeApex6(uid="bb" * 16)
         entry = {"path": pad.path, "uid": "aa" * 16}
         with patch("flydigi.registry.find", return_value=entry), \
                 patch("flydigi.registry.open_pad", return_value=pad), \
                 patch.object(pad, "close", wraps=pad.close) as close:
             with self.assertRaisesRegex(identity.WrongDevice, "UUID changed"):
-                tool["open_selected"]("uid:" + "aa" * 16)
+                registry.open_apex6("uid:" + "aa" * 16)
             close.assert_called_once_with()
         self.assertFalse(any(c == 0x53 for c, _ in pad.history))
 

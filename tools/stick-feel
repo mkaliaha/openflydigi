@@ -40,7 +40,8 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from flydigi import device, effects, evdev, identity, mapping, registry
+from flydigi import device, effects, evdev, identity, registry
+from flydigi.drivers import legacy_profiles as transfers
 
 # Below this the stick is at rest and the motors should be too, or the pad buzzes
 # continuously from centre noise and the dead zone cannot be felt at all.
@@ -115,11 +116,11 @@ def main():
         identity.require(ctrl)
     except identity.WrongDevice as exc:
         sys.exit(f"error: {exc}")
-    status = mapping.read_status(ctrl)
+    status = transfers.read_status(ctrl)
     if status is None:
         sys.exit("the pad did not answer -- press a button to wake it")
     cfg_id = status["active"]
-    original = mapping.read_config(ctrl, cfg_id)
+    original = transfers.select_and_read(ctrl, cfg_id)
 
     edited = original.copy()
     edited.set_stick(args.side, center=args.dead_zone)
@@ -132,13 +133,13 @@ def main():
         pulse(ctrl, 1)
         normal_peak = drive(ctrl, reader, codes, args.seconds)
 
-        mapping.write_config(ctrl, cfg_id, edited, old=original)
+        transfers.write_config(ctrl, cfg_id, edited, old=original)
         time.sleep(0.2)
         pulse(ctrl, 2)
         tested_peak = drive(ctrl, reader, codes, args.seconds)
     finally:
-        mapping.write_config(ctrl, cfg_id, original,
-                             old=mapping.read_config(ctrl, cfg_id))
+        transfers.write_config(ctrl, cfg_id, original,
+                             old=transfers.select_and_read(ctrl, cfg_id))
         effects.rumble(ctrl, 0, 0, wait=0.0)
         pulse(ctrl, 3)
         reader.close()

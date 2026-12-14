@@ -267,7 +267,9 @@ even when the editor shows two presses.
 
 ## Inspect an Apex 5
 
-**Save pending edits before running `list`.** It activates each slot in turn.
+**Save pending edits before running `list`.** It activates each slot in turn
+and tries to restore the initial selection. Selecting it again cannot recover
+unsaved working data.
 
 ~~~bash
 python3 tools/hid_probe.py
@@ -313,6 +315,14 @@ and is lost when the pad sleeps, changes profile, or powers off.
 For a Vader 5 Pro on 7.1.x.x, [check the backup limits](#vader-5-pro)
 before using this CLI. `tools/flydigi-mapping apply SLOT` switches profiles
 on both legacy models. It skips stored force-trigger engagement on Vader 5 Pro.
+
+`flydigi-mapping to-switch SLOT` selects the source. Save your work before
+using it. The desktop requires the reviewed source to be active already.
+The copy may need temporary changes to the running profile. The tool checks
+the original device, bank and bytes before undoing those changes. If source
+verification fails, reload the source and compare it with your backup before
+any Save. If the destination acknowledgement was lost, inspect the destination
+separately. A failure during cleanup does not undo a destination write.
 
 ## Factory reset
 

@@ -12,7 +12,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test_apex6_gui import QT, until
 import unittest
 
-from flydigi import gpa6_backup, gpa6_config, gpa6_haptics, gpa6_profile, mapping
+from flydigi import gpa6_backup, gpa6_config, gpa6_haptics, gpa6_profile
+from flydigi.codecs import legacy as legacy_codec
 from flydigi.mock.apex6 import FakeApex6
 from gui.app import App
 from gui.models.profile import ProfileModel
@@ -45,7 +46,7 @@ class FeedbackModelTests(unittest.TestCase):
         self.profile.clear()
         self.profile.modelCode = "k5"
         self.profile.setActive(0)
-        self.profile.profileLoaded(0, mapping.pack_config(mapping.MappingConfig(TestPad().blobs[0])), "Legacy")
+        self.profile.profileLoaded(0, legacy_codec.pack_config(legacy_codec.MappingConfig(TestPad().blobs[0])), "Legacy")
         before = self.profile._pack()
         for side in (self.editor.grips, self.editor.left, self.editor.right):
             self.assertFalse(side.editable)

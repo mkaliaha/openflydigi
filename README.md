@@ -186,5 +186,6 @@ license. The complete texts are in [LICENSES](LICENSES). See the
 | Repository metadata listed in `REUSE.toml`, including `packaging/onnxruntime/SHA256SUMS` | CC0-1.0 |
 
 The GUI imports the backend. The backend stays independent of Qt.
-`flydigi/mapping.py` imports the GPL-licensed factory profiles. See [LICENSE](LICENSE) for the
-file inventory and [NOTICE](NOTICE) for third-party attribution.
+The desktop and mapping CLI supply GPL-licensed factory profiles for single-slot
+resets. See [LICENSE](LICENSE) for the file inventory and [NOTICE](NOTICE)
+for third-party attribution.

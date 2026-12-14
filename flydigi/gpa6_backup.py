@@ -3,7 +3,7 @@
 
 """Lossless Apex 6 profile packages, guarded restoration and a local library.
 
-Like mapping.pack_config/unpack_config, one bytes value carries every profile
+Like codecs.legacy.pack_config/unpack_config, one bytes value carries every profile
 domain. This is an OpenFlydigi format, not the vendor's decoded JSON export or
 the diagnostic snapshot format. Globals are device settings, not profile data.
 """
@@ -32,7 +32,7 @@ def _integer(value, low, high):
 class ProfileConfig:
     """Reusable profile value with mapping, lighting and motor bytes intact.
 
-    cfg_id identifies the live capture/result, as in mapping.MappingConfig. Source
+    cfg_id identifies the live capture/result, as in codecs.legacy.MappingConfig. Source
     metadata always describes the capture and is never used to select a slot.
     """
 

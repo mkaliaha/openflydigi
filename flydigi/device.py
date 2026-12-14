@@ -38,6 +38,15 @@ from .codecs.legacy.framing import (
 
 VID = 0x37D7
 
+# On the unnumbered 2401 interface the receiver can suppress a duplicate
+# request. Retry only the known reads (including slot-addressed reads) and
+# the indexed transfer headers/data for mapping, lighting and macros.
+# A lost ACK can mean a command already took effect. Settings, restarts,
+# selection (162), flash commits (166/171), reset (175) and unknown commands
+# must go out once, even when the caller supplied a reply predicate.
+_RECEIVER_READS = frozenset((1, 2, 3, 4, 16, 161, 163, 167, 172))
+_RECEIVER_TRANSFERS = frozenset((164, 165, 168, 169, 173, 174))
+
 # Vendor collection: usage page 0xffa0. Identical on wired and dongle.
 VENDOR_DESC_PREFIX = b"\x06\xa0\xff"
 
@@ -328,9 +337,9 @@ class Controller:
         if len(buf) != PACKET_LEN or buf[:3] != bytes((REPORT_ID_OUT, MAGIC1, MAGIC2)):
             raise ValueError("Expected a 32-byte legacy vendor command")
         report = b"\0" + bytes(buf[1:])
-        # Space Station retries acknowledged commands, including each macro
-        # packet, up to three attempts. A fire-and-forget write runs once.
-        attempts = 3 if until is not None and wait > 0 else 1
+        command = report[3]
+        retryable = command in _RECEIVER_READS or command in _RECEIVER_TRANSFERS
+        attempts = 3 if retryable and until is not None and wait > 0 else 1
         with self.claim():
             for attempt in range(attempts):
                 replies = self._send_report(report, wait, until)
@@ -339,8 +348,8 @@ class Controller:
                 # PR #3 measured suppression of consecutive identical reads.
                 # A different read lets a retry through even across handles.
                 # Keep these probes out of write sequences.
-                if attempt == 0 and attempts > 1 and buf[3] in (1, 2, 3, 4, 16, 161, 163, 167, 172):
-                    separator = checksummed(1 if buf[3] == 16 else 16)
+                if attempt == 0 and attempts > 1 and command in _RECEIVER_READS:
+                    separator = checksummed(1 if command == 16 else 16)
                     self._send_report(b"\0" + separator[1:], 0.25, bool)
         return []
 

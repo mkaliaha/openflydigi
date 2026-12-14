@@ -63,7 +63,10 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from flydigi import device, evdev, identity, mapping, registry
+from flydigi import device, evdev, identity, registry
+from flydigi.codecs.legacy import layout
+from flydigi.domain import controls
+from flydigi.drivers import legacy_profiles as transfers
 
 # Below this the reading is centre noise rather than a deflection the user meant.
 NOISE_FLOOR = 0.02
@@ -257,18 +260,18 @@ def main():
         identity.require(ctrl)
     except identity.WrongDevice as exc:
         sys.exit(f"error: {exc}")
-    status = mapping.read_status(ctrl)
+    status = transfers.read_status(ctrl)
     if status is None:
         sys.exit("the pad did not answer -- press a button to wake it")
     cfg_id = status["active"]
 
     # Edit whichever profile is running, so the change takes effect where the
     # stick is actually being read from.
-    original = mapping.read_config(ctrl, cfg_id)
+    original = transfers.select_and_read(ctrl, cfg_id)
     edited = original.copy()
-    index = mapping.SIDES.index(args.side)
-    core = mapping.OFF_JOYSTICK_CURVE + index * mapping.CURVE_ENTRY
-    extra = mapping.OFF_JOYSTICK_EXTRA + index * mapping.JOYSTICK_EXTRA_ENTRY
+    index = controls.SIDES.index(args.side)
+    core = layout.OFF_JOYSTICK_CURVE + index * layout.CURVE_ENTRY
+    extra = layout.OFF_JOYSTICK_EXTRA + index * layout.JOYSTICK_EXTRA_ENTRY
 
     changes = []
     if args.raw_center is not None:
@@ -279,7 +282,7 @@ def main():
         edited.blob[extra + 11] = args.raw_edge & 0xFF
     if args.flat_bank:
         changes.append("bank -> all 50 (no output at any deflection)")
-        edited.set_joystick_shape(args.side, bank=[50] * mapping.BANK_POINTS)
+        edited.set_joystick_shape(args.side, bank=[50] * controls.BANK_POINTS)
     if args.circular:
         changes.append("isRound -> Circular")
         edited.set_joystick_shape(args.side, circular=True)
@@ -288,7 +291,7 @@ def main():
         edited.set_joystick_curve(args.side, point1=(0, 0), point2=(127, 0))
     if args.custom_type:
         changes.append("type -> Custom")
-        edited.set_joystick_curve(args.side, curve_type=mapping.CURVE_CUSTOM)
+        edited.set_joystick_curve(args.side, curve_type=controls.CURVE_CUSTOM)
 
     print(f"profile {cfg_id + 1}, {args.side} stick: " + "; ".join(changes)
           + " (applied only, never saved)")
@@ -300,14 +303,14 @@ def main():
               "part of the run -- the max is the reading that matters")
 
     try:
-        mapping.write_config(ctrl, cfg_id, edited, old=original)
+        transfers.write_config(ctrl, cfg_id, edited, old=original)
         time.sleep(0.3)
         report(*sweep(args.seconds, args.side))
     finally:
         # Put it back whatever happened. The pad would drop an unsaved config on
         # its next sleep anyway, but leaving someone's stick miscalibrated until
         # then is not a reasonable thing for a probe to do.
-        mapping.write_config(ctrl, cfg_id, original, old=edited)
+        transfers.write_config(ctrl, cfg_id, original, old=edited)
         print(f"\nrestored profile {cfg_id + 1} -- undid: " + "; ".join(changes))
         ctrl.close()
     return 0

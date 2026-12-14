@@ -515,7 +515,7 @@ def test_a_changed_macro_is_applied_and_a_remap_is_not(qt_app):
     played to the millisecond afterwards, so the write path sends one when the
     macro bytes move -- and not otherwise, since applying makes the pad
     audibly re-seat its trigger motors over a remap that never needed it."""
-    from flydigi import mapping
+    from flydigi.domain import controls
 
     pad = TestPad()
     app_object, _engine, _window = load_shell(qt_app, pad)
@@ -536,8 +536,8 @@ def test_a_changed_macro_is_applied_and_a_remap_is_not(qt_app):
 
     pad.switches.clear()
     profile.config.set_macro("m1", [
-        {"delay": 0, "key": "a", "event": mapping.MACRO_PRESS},
-        {"delay": 80, "key": "a", "event": mapping.MACRO_RELEASE}])
+        {"delay": 0, "key": "a", "event": controls.MACRO_PRESS},
+        {"delay": 80, "key": "a", "event": controls.MACRO_RELEASE}])
     profile.markChanged()
     profile.write(False)
     pump(qt_app)
@@ -752,8 +752,9 @@ def test_a_pad_that_was_there_all_along_is_read_once(qt_app):
 
     Startup and hotplug come down the same path on purpose -- the poll asks how
     the pad is doing, and the answer pulls the rest in -- so the thing to hold
-    is that going through it once asks the pad each question once. It caught the
-    real cost of joining them up: `reload` used to be kicked off by the window
+    is one passive status query before any profile selection. Subsequent
+    checks guard the selected bank and both live effects. This test caught
+    duplicate startup work when `reload` was kicked off by the window
     as well, and its info request arrived on the heels of the one that had just
     been answered.
 
@@ -761,7 +762,7 @@ def test_a_pad_that_was_there_all_along_is_read_once(qt_app):
     times before the first reply lands and slows it down again, and then the
     counts this is about are whatever the scheduler felt like.
     """
-    from flydigi import mapping
+    from flydigi.codecs.legacy import layout
 
     pad = TestPad()
     pad.active = 3
@@ -772,9 +773,16 @@ def test_a_pad_that_was_there_all_along_is_read_once(qt_app):
         check("the pad is there and says so", app_object.device.connected)
         check("its profile is read exactly once", pad.reads == [3],
               str(pad.reads))
-        check("and it is asked what it is running once, not twice",
-              pad.asked.count(mapping.CMD_STATUS) == 1,
-              str(pad.asked.count(mapping.CMD_STATUS)))
+        first_read = next((i for i, cmd in enumerate(pad.asked)
+                           if cmd == layout.CMD_READ), len(pad.asked))
+        check("startup polls the active slot once before selecting",
+              pad.asked[:first_read].count(layout.CMD_STATUS) == 1, str(pad.asked))
+        # Verify the selected bank after reading, before each command 81
+        # (including the delay before replay) and after completing both.
+        status = layout.CMD_STATUS
+        replay = [cmd for cmd in pad.asked[first_read:] if cmd in (status, 81)]
+        check("the remaining status checks guard the selected profile and its effects",
+              replay == [status, status, 81, status, 81, status], str(replay))
     finally:
         restore_intervals()
     app_object.shutdown()

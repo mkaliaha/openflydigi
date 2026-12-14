@@ -13,7 +13,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test_apex6_gui import QT, until
 from test_apex6_firmware import vector
 from test_apex6_gyro import replace_record, roll_record
-from flydigi import gpa6_backup, gpa6_config, gpa6_profile, mapping
+from flydigi import gpa6_backup, gpa6_config, gpa6_profile
+from flydigi.codecs import legacy as legacy_codec
+from flydigi.domain import controls
 from flydigi.mock.apex6 import FakeApex6
 from gui.app import App
 from gui.models.apex6_gyro import Apex6GyroModel, KEYS, ENABLE_TYPES
@@ -48,7 +50,7 @@ class GyroModelTests(unittest.TestCase):
         self.profile.clear()
         self.profile.modelCode = "k5"
         self.profile.setActive(0)
-        self.profile.profileLoaded(0, mapping.pack_config(mapping.MappingConfig(TestPad().blobs[0])), "Legacy")
+        self.profile.profileLoaded(0, legacy_codec.pack_config(legacy_codec.MappingConfig(TestPad().blobs[0])), "Legacy")
         before = self.profile._pack()
         self.assertFalse(self.editor.editable)
         self.editor.target, self.editor.key, self.editor.invertX = 2, 3, True
@@ -64,7 +66,7 @@ class GyroModelTests(unittest.TestCase):
                 args = case["args"]
                 if case["operation"] == "motion":
                     if "target" in args:
-                        self.editor.target = mapping.MOTION_TARGET_IDS[args["target"]]
+                        self.editor.target = controls.MOTION_TARGET_IDS[args["target"]]
                     if "keys" in args:
                         primary, secondary = ((args["keys"], None) if isinstance(args["keys"], str)
                                               else args["keys"])
@@ -77,7 +79,7 @@ class GyroModelTests(unittest.TestCase):
                             self.editor.key = KEYS.index(primary)
                             self.editor.secondKey = KEYS.index(secondary)
                     if "enable_type" in args:
-                        self.editor.enableType = ENABLE_TYPES.index(mapping.MOTION_ENABLE_TYPE_IDS[args["enable_type"]])
+                        self.editor.enableType = ENABLE_TYPES.index(controls.MOTION_ENABLE_TYPE_IDS[args["enable_type"]])
                     for field, prop in (("invert_x", "invertX"), ("invert_y", "invertY"),
                                         ("mouse_window_radius", "mouseRadius")):
                         if field in args:
@@ -148,11 +150,11 @@ class GyroModelTests(unittest.TestCase):
         tilt = self.profile.nativeTilt
         before = tilt.settings
         tilt.active = False
-        self.editor.target = mapping.MOTION_RIGHT_STICK
+        self.editor.target = controls.MOTION_RIGHT_STICK
         tilt.active = True
         self.assertFalse(tilt.active)
         self.assertIn("gyro", tilt.error)
-        self.editor.target = mapping.MOTION_OFF
+        self.editor.target = controls.MOTION_OFF
         tilt.active = True
         self.assertEqual(tilt.settings, before)
         tilt.active = False
@@ -167,12 +169,12 @@ class GyroModelTests(unittest.TestCase):
         self.package.mapping = replace_record(self.package.mapping, roll_record())
         self.load()
         generation = self.profile.generation
-        self.editor.target = mapping.MOTION_RIGHT_STICK
+        self.editor.target = controls.MOTION_RIGHT_STICK
         self.assertEqual(self.profile.generation, generation)
         self.assertFalse(self.profile.dirty)
-        self.editor.target = mapping.MOTION_OFF
+        self.editor.target = controls.MOTION_OFF
         self.assertTrue(self.profile.dirty)
-        self.editor.target = mapping.MOTION_RIGHT_STICK
+        self.editor.target = controls.MOTION_RIGHT_STICK
         self.assertEqual(self.editor.axes, "imu_z / imu_y")
         self.assertFalse(self.profile.dirty)
 

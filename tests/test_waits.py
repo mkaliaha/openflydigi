@@ -34,7 +34,9 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from flydigi import blobs, charger, device, effects, identity
-from flydigi import lighting, mapping, motion, settings
+from flydigi import lighting, motion, settings
+from flydigi.codecs.legacy import layout
+from flydigi.drivers import legacy_profiles as transfers
 from tests.fake_pad import FakePad
 
 PASSED = []
@@ -103,7 +105,7 @@ def test_the_harness_notices_a_read_with_no_predicate():
     at all -- and require that this does see the noise.
     """
     pad = Chatty()
-    pad.send(blobs.build(mapping.CMD_STATUS, b""), wait=0.3)
+    pad.send(blobs.build(layout.CMD_STATUS, b""), wait=0.3)
     check("a send with no predicate reads the whole stream",
           pad.noise_read == Chatty.NOISE_PACKETS, pad.noise_read)
 
@@ -115,7 +117,7 @@ def test_the_harness_notices_a_read_with_no_predicate():
 
 
 def test_the_profile_status_read_stops_at_the_answer():
-    _, status = quiet("mapping.read_status", mapping.read_status)
+    _, status = quiet("transfers.read_status", transfers.read_status)
     check("and still reads the status", status is not None and "active" in status)
 
 
@@ -141,7 +143,7 @@ def test_the_profile_read_stops_at_the_last_packet():
     the same one -- so its predicate counts indices against the `total` the pad
     states in each packet. That it stops at all is the thing worth asserting.
     """
-    _, config = quiet("mapping.read_config", mapping.read_config, 0)
+    _, config = quiet("transfers.select_and_read", transfers.select_and_read, 0)
     check("and still reads a whole config", len(config.blob) > 0)
 
 
@@ -193,9 +195,9 @@ def test_a_settings_write_stops_at_its_echo():
 
 
 def test_applying_and_saving_a_profile_stop_at_their_acks():
-    _, ok = quiet("mapping.apply_config", mapping.apply_config, 1)
+    _, ok = quiet("transfers.apply_config", transfers.apply_config, 1)
     check("and the switch was acknowledged", ok)
-    _, ok = quiet("mapping.save_config", mapping.save_config)
+    _, ok = quiet("transfers.save_config", transfers.save_config)
     check("and the save was acknowledged", ok)
 
 
@@ -206,10 +208,10 @@ def test_a_profile_write_stops_at_every_packet_ack():
     pays the whole timeout per packet rather than once for the exchange.
     """
     pad = Chatty()
-    config = mapping.read_config(pad, 0)
+    config = transfers.select_and_read(pad, 0)
     before = pad.noise_read
-    config.blob[mapping.OFF_KEY_TABLE] ^= 0xFF
-    sent = mapping.write_config(pad, 0, config)
+    config.blob[layout.OFF_KEY_TABLE] ^= 0xFF
+    sent = transfers.write_config(pad, 0, config)
     check("a config write reads no noise at all", pad.noise_read == before,
           pad.noise_read - before)
     check("and still sends the changed packets", sent > 0, sent)
@@ -222,7 +224,7 @@ def test_engaging_the_stored_effects_stops_at_each_ack():
     speaks; the delay is the reference's and not what this is measuring.
     """
     pad = Chatty()
-    config = mapping.read_config(pad, 0)
+    config = transfers.select_and_read(pad, 0)
     before = pad.noise_read
     results = effects.engage_stored(pad, config, wait=0)
     check("engaging the stored effects reads no noise",

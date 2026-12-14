@@ -26,6 +26,12 @@ Invalid arguments such as `sleep 61` return 2. Use `sleep never` or a value
 from 0 to 60 minutes. After lost readback, check `show` before deciding
 whether to send another command.
 
+`flydigi-screen` power and status bar switches and `flydigi-charger`
+switches also return 1 on an unconfirmed readback. Check the exit code
+of `flydigi-mapping` for unreadable slots in `list` and unconfirmed
+`apply`, `--save`, `reset`, `reset-all` or `to-switch`. For legacy profiles,
+see [selection, Save and Switch copy](../guides/controllers.md#back-up-and-edit-an-apex-5-profile).
+
 | Command | Purpose |
 |---|---|
 | `tools/apex5-setup` | Check and manage udev rules, user service, autostart, and desktop entry |

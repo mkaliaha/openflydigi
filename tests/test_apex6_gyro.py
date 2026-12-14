@@ -9,16 +9,16 @@ import io
 import json
 import os
 from pathlib import Path
-import runpy
 import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from flydigi import gpa6, gpa6_config, gpa6_gyro, gpa6_profile as profile, mapping, identity
+from tests.apex6_cli import invoke
+from flydigi import gpa6, gpa6_config, gpa6_gyro, gpa6_profile as profile, identity
+from flydigi.domain import controls
 from test_apex6_editing import captured_pad
 
 FIXTURE = json.loads((ROOT / 'tests/fixtures/apex6-gyro.json').read_text())
@@ -28,7 +28,7 @@ def roll_record():
     """Right stick with horizontal Roll and M1 held, as in Space Station 5.0.3.10."""
     raw = bytearray(gpa6_gyro.DEFAULT)
     raw[2] = 145
-    raw[12] = mapping.MOTION_RIGHT_STICK
+    raw[12] = controls.MOTION_RIGHT_STICK
     raw[14] = gpa6_gyro.key_id("m1")
     raw[21] = 3  # imu_z
     return bytes(raw)
@@ -58,12 +58,12 @@ class GyroTests(unittest.TestCase):
 
     def test_shared_ids_names_and_native_trigger_keys(self):
         c = self.config
-        c.set_motion(mapping.MOTION_RIGHT_STICK, mapping.MOTION_PRESS, ('select', 'lt'))
-        self.assertEqual(c.motion()['target'], mapping.MOTION_RIGHT_STICK)
+        c.set_motion(controls.MOTION_RIGHT_STICK, controls.MOTION_PRESS, ('select', 'lt'))
+        self.assertEqual(c.motion()['target'], controls.MOTION_RIGHT_STICK)
         self.assertEqual(c.motion()['keys'], ('back', 'lt'))
         self.assertEqual(c._motion_record()[0][13:17], bytes([0, 6, 0, 22]))
-        c.set_motion(enable_type=mapping.MOTION_CLICK, keys=('thl', 'thr'))
-        self.assertEqual(c.motion()['enable_type'], mapping.MOTION_CLICK)
+        c.set_motion(enable_type=controls.MOTION_CLICK, keys=('thl', 'thr'))
+        self.assertEqual(c.motion()['enable_type'], controls.MOTION_CLICK)
         self.assertEqual(c.motion()['keys'], ('ls', 'rs'))
         self.assertEqual(c._motion_record()[0][13:17], bytes([1, 8, 1, 9]))
         self.assertNotIn('sensitivity', c.motion())
@@ -102,7 +102,7 @@ class GyroTests(unittest.TestCase):
         self.assertEqual(after[17:23], raw[17:23])
         self.assertIsNone(c.motion()['enable_type'])
         c.set_motion(enable_type='hold')
-        self.assertEqual(c.motion()['enable_type'], mapping.MOTION_PRESS)
+        self.assertEqual(c.motion()['enable_type'], controls.MOTION_PRESS)
         self.assertEqual(c.motion()['activation_slots'][2]['key'], 'm4')
         c.set_motion(target='mouse')
         self.assertEqual(c._motion_record()[0][21:23], b'\x01\x02')
@@ -274,19 +274,17 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         value = json.loads(result.stdout)
         self.assertEqual(value['keys'], ['m4','lt'])
-        self.assertEqual(value['enable_type'], mapping.MOTION_CLICK)
+        self.assertEqual(value['enable_type'], controls.MOTION_CLICK)
         self.assertEqual(value['curve'], {'start':[0,0],'end':[200,240],'points':[[100,120]]})
         self.assertIn('save acknowledged', result.stderr)
 
     def test_invalid_composed_cli_edit_does_not_write_and_key2_edits_preserve_primary(self):
         pad = captured_pad()
-        main = runpy.run_path(str(ROOT / 'tools/flydigi-apex6'), run_name='gyro_cli_test')['main']
+
         def run(*args):
             output = io.StringIO()
-            with patch.dict(main.__globals__, {'open_selected':lambda _:(pad, pad.uid)}), \
-                    patch.object(sys,'argv',['flydigi-apex6','--experimental','gyro',*args]), \
-                    redirect_stdout(output), redirect_stderr(io.StringIO()):
-                status = main()
+            with redirect_stdout(output), redirect_stderr(io.StringIO()):
+                status = invoke(pad, "--experimental", "gyro", *args)
             return status, json.loads(output.getvalue()) if output.getvalue() else None
         before = pad.ram(5)
         with self.assertRaises(ValueError):

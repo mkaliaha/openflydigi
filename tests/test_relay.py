@@ -12,7 +12,6 @@ import json
 import os
 from pathlib import Path
 import queue
-import runpy
 import sys
 import tempfile
 import threading
@@ -326,8 +325,7 @@ def link_tests(results):
 
 def feedback_tests(results):
     """Run the actual worker while all device and kernel interfaces are fake."""
-    script = Path(__file__).resolve().parents[1] / "tools/flydigi-ds5-usbip"
-    serve = runpy.run_path(str(script))["serve_pad"]
+    from flydigi.cli.ds5_usbip import serve_pad as serve
     args = SimpleNamespace(dump=False, no_motion=True, gain=1.0, gate=0,
                            crossover=120, curve=1.0, motors=True, verify=False)
     failure = relay.DeviceBusy("claim failed")

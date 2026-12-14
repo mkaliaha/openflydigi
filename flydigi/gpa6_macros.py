@@ -9,7 +9,8 @@ Playback modes are native strings: they are not the legacy numeric macro types.
 """
 import struct
 
-from . import gpa6, mapping
+from . import gpa6
+from .domain import controls
 from .gpa6_actions import BUTTONS, decode_target, encode_target
 
 MODES = ("press_once", "press_loop_immediate", "press_loop_wait", "press_hold")
@@ -17,7 +18,7 @@ STICKS = ("simulate_joystick_left", "simulate_joystick_right")
 STICK_RELEASE_WARNING = ("Release centres the stick even with nonzero coordinates. "
                          "Choose Press to move it or set both coordinates to zero.")
 # Web Space Station limits: steps are per definition, slots are per layer.
-LIMITS = mapping.MacroLimits(slots=10, steps=32, tick_ms=1, interval_max=10000)
+LIMITS = controls.MacroLimits(slots=10, steps=32, tick_ms=1, interval_max=10000)
 TARGET_TYPES = ("btn_gamepad", "btn_keyboard", "btn_mouse", "btn_consumer",
                 "simulate_linear_left", "simulate_linear_right",
                 "simulate_joystick_left", "simulate_joystick_right")
@@ -37,7 +38,7 @@ def step_target(step):
             or ("key" in step) == ("target" in step)):
         raise ValueError("a macro step requires delay, event and either key or target")
     event = step.get("event")
-    if type(event) is not int or event not in (mapping.MACRO_PRESS, mapping.MACRO_RELEASE):
+    if type(event) is not int or event not in (controls.MACRO_PRESS, controls.MACRO_RELEASE):
         raise ValueError("macro event must be MACRO_PRESS (1) or MACRO_RELEASE (0)")
     if "target" in step:
         return step["target"]
@@ -46,7 +47,7 @@ def step_target(step):
         raise ValueError("macro key must be a button name")
     if key in ("lt", "rt"):
         return {"type": "simulate_linear_left" if key == "lt" else "simulate_linear_right",
-                "linear_value": 255 if event == mapping.MACRO_PRESS else 0}
+                "linear_value": 255 if event == controls.MACRO_PRESS else 0}
     return KEY_ALIASES.get(key, key)
 
 
@@ -57,7 +58,7 @@ def decode_record(raw, name=None):
         action = raw[offset]
         when = struct.unpack_from("<H", raw, offset + 5)[0]
         # Unknown events remain inspectable, without aliasing legacy HOLD.
-        event = (mapping.MACRO_PRESS if action == 0 else mapping.MACRO_RELEASE
+        event = (controls.MACRO_PRESS if action == 0 else controls.MACRO_RELEASE
                  if action == 1 else f"unknown:{action}")
         target = decode_target(raw[offset + 1:offset + 5])
         step = {"delay": when - last, "event": event}
@@ -72,12 +73,12 @@ def decode_record(raw, name=None):
 
 
 def nonzero_release(event, target):
-    return (event == mapping.MACRO_RELEASE and target["type"] in STICKS
+    return (event == controls.MACRO_RELEASE and target["type"] in STICKS
             and (target["axis_x"] != 0 or target["axis_y"] != 0))
 
 
 def is_press(event, target):
-    return (event == mapping.MACRO_PRESS and
+    return (event == controls.MACRO_PRESS and
             (target["type"] not in STICKS or target["axis_x"] != 0 or target["axis_y"] != 0))
 
 
@@ -140,7 +141,7 @@ def encode_record(macro_id, steps, mode, interval, previous=None, *, press_limit
             raise ValueError("target is not supported by the macro editor")
         stick = kind in STICKS
         linear = kind in ("simulate_linear_left", "simulate_linear_right")
-        event = bytes([0 if step["event"] == mapping.MACRO_PRESS else 1])
+        event = bytes([0 if step["event"] == controls.MACRO_PRESS else 1])
         pressed = is_press(step["event"], decoded)
         if press_limits and stick:
             matches = stored.get(event + raw[:3])

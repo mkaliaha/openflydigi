@@ -24,7 +24,9 @@ from threading import Event
 from PySide6.QtCore import Property, QObject, QThread, QTimer, Signal, Slot
 from PySide6.QtQml import QmlElement, QmlSingleton
 
-from flydigi import games, mapping
+from flydigi import games
+from flydigi.application.legacy_profiles import Destination
+from flydigi.codecs import legacy
 
 from .models import (DeviceModel, DevicesModel, DockModel, DsModeModel,
                      GameFilterModel, GameListModel, LightingModel,
@@ -125,6 +127,7 @@ class App(QObject):
         self._profile.loadedChanged.connect(self._draft_changed)
         self._lighting.dirtyChanged.connect(self._draft_changed)
         self._reset_lighting = None
+        self._reviewed_lighting_reload = False
         self._profile.resetRequested.connect(self._review_reset_lighting)
         self._lighting.dirtyChanged.connect(self._lighting_edited)
         self._games_view = GameFilterModel(self._games, self)
@@ -274,6 +277,7 @@ class App(QObject):
         worker.apex6_current_profile_loaded.connect(self._current_profile_loaded)
         worker.profile_load_failed.connect(self._profile.loadFailed)
         worker.profile_reset_finished.connect(self._profile_reset_finished)
+        worker.switch_copy_finished.connect(self._switch_copy_finished)
         worker.profile_write_finished.connect(self._profile_write_finished)
         worker.apex6_profile_written.connect(self._apex6_profile_written)
         worker.apex6_profile_write_failed.connect(self._profile.apex6WriteFailed)
@@ -287,6 +291,7 @@ class App(QObject):
         worker.lighting_loaded.connect(self._legacy_lighting_loaded)
         worker.lighting_written.connect(self._lighting_written)
         worker.lighting_write_failed.connect(self._lighting.writeFailed)
+        worker.legacy_lighting_uncertain.connect(self._legacy_lighting_uncertain)
         worker.apex6_lighting_loaded.connect(self._apex6_lighting_loaded)
         worker.apex6_lighting_written.connect(self._apex6_lighting_written)
         worker.vibration_applied.connect(self._vibration_applied)
@@ -674,8 +679,11 @@ class App(QObject):
         if self._polling and not self.padReady:
             self._poll_pad(explicit=True)
             return
-        if not self._profile.apex6 and not self._profile.reloadRequired:
-            self._lighting.clear(reloading=True)
+        if not self._profile.apex6:
+            if self._profile.reloadRequired:
+                self._reviewed_lighting_reload = True
+            else:
+                self._lighting.clear(reloading=True)
         self.requestInfo.emit()
         self._read_the_rest(keep_edits=False)
 
@@ -715,6 +723,12 @@ class App(QObject):
         self.requestSettings.emit()
         # Vader 5 Pro reads lighting with the profile. A separate slot-zero
         # read would discard staged macros on every other slot.
+        if self._profile.reloadRequired:
+            # A status poll or reconnect cannot confirm a previous Save.
+            # The worker reads both baselines on the explicit profile reload.
+            if not keep_edits:
+                self._profile.forget()
+            return
         if self._profile.modelCode != "f5" and not (keep_edits and (
                 self._lighting.dirty or self._lighting.writing)):
             self.requestLighting.emit()
@@ -921,7 +935,8 @@ class App(QObject):
             # Keep the draft but revoke its write target. The next verified
             # profile read must refresh lighting even on the same slot.
             self._lighting.setActive(-1)
-            self._lighting_profile = -1
+            if self._profile.apex6:
+                self._lighting_profile = -1
             return
         slot = self._profile.cfgId
         if slot != self._lighting_profile and (self._profile.apex6 or self._profile.modelCode == "f5"):
@@ -959,6 +974,7 @@ class App(QObject):
     def _lighting_edited(self):
         # A later edit was never included in the discard confirmation.
         self._reset_lighting = None
+        self._reviewed_lighting_reload = False
 
     @Slot(object, object)
     def _profile_reset_finished(self, request, result):
@@ -970,12 +986,18 @@ class App(QObject):
             presets = self._devices.capabilities.get("factory_lighting_slots", ())
             if request.all_slots or request.cfg_id in presets:
                 self._lighting.clear()
-        self._active_changed(result.cfg_id)
+        self._active_changed(result.slot)
+
+    @Slot(str)
+    def _legacy_lighting_uncertain(self, uid):
+        if self._backend_key == (self._profile.modelCode, uid):
+            self._profile.requireReload(self._profile.cfgId)
 
     def _legacy_lighting_loaded(self, blob, uid, slot):
         if (self._backend_key != (self._profile.modelCode, uid)
-                or self._lighting.dirty or self._lighting.writing
-                or (slot >= 0 and mapping.logical_slot(slot) != self._profile.cfgId)):
+                or self._profile.reloadRequired or self._lighting.writing
+                or (self._lighting.dirty and not self._reviewed_lighting_reload)
+                or (slot >= 0 and legacy.logical_slot(slot) != self._profile.cfgId)):
             return  # a newer selection or an edit preserved across reconnect
         self._lighting.configLoaded(blob, uid, slot)
 
@@ -1023,8 +1045,21 @@ class App(QObject):
         self._device.error = message
 
     @Slot(object, object)
-    def _profile_write_finished(self, request, result):
-        if not self._profile.finishWrite(request, result):
+    def _switch_copy_finished(self, request, result):
+        verified = result is not None and result.source_verified
+        if not self._profile.finishSwitchCopy(request, source_verified=verified) or result is None:
+            return
+        if not verified or result.destination is not Destination.ACKNOWLEDGED or result.issues:
+            source = "verified" if verified else "unconfirmed"
+            self._device.error = (f"Switch slot {result.slot}: {result.destination.value}. "
+                                  f"Running profile {source}. " + " ".join(result.issues)).rstrip()
+            return
+        note = f"; dropped: {', '.join(result.stripped)}" if result.stripped else ""
+        self._device.status = f"Profile {request.cfg_id + 1} copied to Switch slot {result.slot}{note}"
+
+    @Slot(object, object, bool)
+    def _profile_write_finished(self, request, result, reload_required):
+        if not self._profile.finishWrite(request, result, reload_required=reload_required):
             return
         where = "saved to flash" if result.saved else "in memory only"
         self._device.status = (

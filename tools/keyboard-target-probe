@@ -8,7 +8,7 @@
 
 This project has always said the keyboard half of Flydigi's remapping is
 host-side: `TARGET_KEYBOARD` is "a bare sentinel with no key code anywhere in
-the blob" (`flydigi/mapping.py`), Space Station's `KeyboardMouseInjectRunner`
+the blob" (`flydigi/codecs/legacy/keys.py`), Space Station's `KeyboardMouseInjectRunner`
 does the typing on Windows, and a Linux host therefore has nothing to act on.
 Every commit that touched the subject repeated it. **None of it was measured.**
 
@@ -70,7 +70,11 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from flydigi import device, evdev, identity, mapping, registry
+from flydigi import device, evdev, identity, registry
+from flydigi.codecs import legacy
+from flydigi.codecs.legacy import keys as legacy_keys
+from flydigi.codecs.legacy import layout
+from flydigi.drivers import legacy_profiles as transfers
 from flydigi.drivers import bus
 
 # The three nodes one pad publishes. `axes` is how they are told apart: only the
@@ -124,9 +128,9 @@ def parse_code(text):
             f"{text!r}: expected kind:value, e.g. hid:0x04")
     if kind == "padkey":
         name = value.strip().lower()
-        if name not in mapping.KEY_IDS:
+        if name not in legacy_keys.KEY_IDS:
             raise argparse.ArgumentTypeError(f"{value!r} is not a key on the pad")
-        return f"padkey:{name}", mapping.KEY_IDS[name]
+        return f"padkey:{name}", legacy_keys.KEY_IDS[name]
     if kind not in ("hid", "vk"):
         raise argparse.ArgumentTypeError(
             f"{kind!r}: expected hid, vk or padkey")
@@ -235,20 +239,20 @@ def poke(config, key, target, second=0, third=0):
     than the pad.
     """
     offset, _key_id = config._entry(key)
-    config.blob[offset : offset + mapping.KEY_ENTRY] = bytes(
+    config.blob[offset : offset + layout.KEY_ENTRY] = bytes(
         [target, second, third])
 
 
 def entry_of(config, key):
     """The three raw bytes of one key's entry, as stored."""
     offset, _key_id = config._entry(key)
-    return bytes(config.blob[offset : offset + mapping.KEY_ENTRY])
+    return bytes(config.blob[offset : offset + layout.KEY_ENTRY])
 
 
 def apply(ctrl, cfg_id, edited, previous):
     """Put an edited profile into working memory. Never saved."""
-    mapping.write_config(ctrl, cfg_id, edited, old=previous)
-    mapping.apply_config(ctrl, cfg_id)
+    transfers.write_config(ctrl, cfg_id, edited, old=previous)
+    transfers.apply_config(ctrl, cfg_id)
 
 
 def restore(ctrl, cfg_id, original, edited):
@@ -259,11 +263,11 @@ def restore(ctrl, cfg_id, original, edited):
     this probe's whole subject is that an ACK is not evidence. Only the key
     table is compared, because that is all this probe touches.
     """
-    sent = mapping.write_config(ctrl, cfg_id, original, old=edited)
-    mapping.apply_config(ctrl, cfg_id)
+    sent = transfers.write_config(ctrl, cfg_id, original, old=edited)
+    transfers.apply_config(ctrl, cfg_id)
     try:
-        back = mapping.read_config(ctrl, cfg_id)
-    except mapping.ProtocolError as exc:
+        back = transfers.select_and_read(ctrl, cfg_id)
+    except legacy.ProtocolError as exc:
         print(f"\nrestored profile {cfg_id + 1} ({sent} packets) but could not "
               f"read it back to check: {exc}")
         return
@@ -327,7 +331,7 @@ def verdict(control, bare, nonsense, nonsense_target):
     print("254 IS INERT ON THE PAD: A went on reporting as BTN_SOUTH with its "
           "target byte set to 254, so the firmware ignores the sentinel "
           "entirely and the typing can only ever have been host-side. This is "
-          "what flydigi/mapping.py has always claimed, now measured rather than "
+          "what flydigi/codecs/legacy/keys.py has always claimed, now measured rather than "
           "inherited from a decompile.")
 
 
@@ -382,11 +386,11 @@ def main():
               "the interesting outcome cannot be observed. That is itself worth "
               "recording -- the composite has been seen on this hardware before.")
 
-    status = mapping.read_status(ctrl)
+    status = transfers.read_status(ctrl)
     if status is None:
         sys.exit("the pad did not answer -- press a button to wake it")
     cfg_id = status["active"]
-    original = mapping.read_config(ctrl, cfg_id)
+    original = transfers.select_and_read(ctrl, cfg_id)
 
     for key in PROBE_KEYS:
         target, mode, frequency = original.mapping(key)
@@ -433,7 +437,7 @@ def main():
         edited = original.copy()
         previous = original
         try:
-            poke(edited, "a", mapping.TARGET_KEYBOARD)
+            poke(edited, "a", legacy_keys.TARGET_KEYBOARD)
             apply(ctrl, cfg_id, edited, previous)
             previous = edited.copy()
             bare = window(
@@ -458,13 +462,13 @@ def main():
                 f"a's entry is now {entry_of(edited, 'a').hex(' ')}. This is "
                 "the control for the window above.",
                 "A", args.seconds)
-            poke(edited, "a", mapping.TARGET_KEYBOARD)
+            poke(edited, "a", legacy_keys.TARGET_KEYBOARD)
 
             for label, value in args.code:
                 for position in (1, 2):
                     spare = [0, 0]
                     spare[position - 1] = value
-                    poke(edited, "m1", mapping.TARGET_KEYBOARD, *spare)
+                    poke(edited, "m1", legacy_keys.TARGET_KEYBOARD, *spare)
                     apply(ctrl, cfg_id, edited, previous)
                     previous = edited.copy()
                     window(

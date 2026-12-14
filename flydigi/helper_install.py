@@ -11,11 +11,11 @@ import shutil
 import tempfile
 
 from . import games
+from .host.commands import HOST_SCRIPTS
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE = Path.home() / ".local/lib/openflydigi"
 CURRENT = BASE / "current"
-TOOLS = ("openflydigi-host", "flydigid", "flydigi-monitor", "flydigi-forza", "flydigi-dsx", "flydigi-apex6")
 
 
 @contextmanager
@@ -69,7 +69,7 @@ def install():
         shutil.copytree(ROOT / "flydigi", directory / "flydigi",
                         ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
         (directory / "tools").mkdir()
-        for name in TOOLS:
+        for name in HOST_SCRIPTS:
             shutil.copy2(ROOT / "tools" / name, directory / "tools" / name)
         renderer = ROOT / "bin/xhaptics-render"
         if renderer.is_file():

@@ -54,8 +54,8 @@ for name in ("desktop.py", "host-action.py"):
     copy_file(recipe / name, runtime / name)
 copy_file(recipe / "AppRun", app / "AppRun")
 (runtime / "version").write_text(version + "\n")
-commands = [n for n in stage.COMMANDS if n != "fetch-configs"]
-(runtime / "commands").write_text("\n".join([*commands, "openflydigi-fetch-configs", "xhaptics-render"]) + "\n")
+commands = [item.installed for item in stage.inventory.COMMANDS]
+(runtime / "commands").write_text("\n".join([*commands, "xhaptics-render"]) + "\n")
 copy_file(ort / "lib/libonnxruntime.so.1.32.0", runtime / "bin/libonnxruntime.so.1")
 
 # Debian's Python locates its standard library relative to the executable.

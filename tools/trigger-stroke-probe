@@ -65,7 +65,11 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from flydigi import device, effects, evdev, identity, mapping, registry
+from flydigi import device, effects, evdev, identity, registry
+from flydigi.codecs import legacy
+from flydigi.codecs.legacy import layout
+from flydigi.domain import controls
+from flydigi.drivers import legacy_profiles as transfers
 
 # Which evdev axis each trigger reports on.
 AXES = {"left": evdev.ABS_Z, "right": evdev.ABS_RZ}
@@ -226,19 +230,19 @@ def restore(ctrl, cfg_id, original, edited):
     reports packets sent is not a write the pad kept -- the whole reason this
     probe exists is that an ACK is not evidence.
     """
-    sent = mapping.write_config(ctrl, cfg_id, original, old=edited)
-    mapping.apply_config(ctrl, cfg_id)
+    sent = transfers.write_config(ctrl, cfg_id, original, old=edited)
+    transfers.apply_config(ctrl, cfg_id)
     effects.clear_all(ctrl)
     try:
-        back = mapping.read_config(ctrl, cfg_id)
-    except mapping.ProtocolError as exc:
+        back = transfers.select_and_read(ctrl, cfg_id)
+    except legacy.ProtocolError as exc:
         print(f"\nrestored profile {cfg_id + 1} ({sent} packets) but could not "
               f"read it back to check: {exc}")
         return
     intact = all(
         back.trigger_effect(side) == original.trigger_effect(side)
         and back.trigger_curve(side) == original.trigger_curve(side)
-        for side in mapping.SIDES)
+        for side in controls.SIDES)
     if intact:
         print(f"\nrestored profile {cfg_id + 1}, triggers released "
               f"(read back and verified)")
@@ -247,7 +251,7 @@ def restore(ctrl, cfg_id, original, edited):
               + "; ".join(
                   f"{side} effect {back.trigger_effect(side)[0]}, window "
                   f"{back.trigger_curve(side)['zero']}..{back.trigger_curve(side)['end']}"
-                  for side in mapping.SIDES)
+                  for side in controls.SIDES)
               + ". Nothing was saved, so a sleep clears it -- but do not treat "
                 "this profile as untouched in the next run.")
 
@@ -372,21 +376,21 @@ def main():
         identity.require_capability(ctrl, "adaptive_triggers")
     except identity.WrongDevice as exc:
         sys.exit(f"error: {exc}")
-    status = mapping.read_status(ctrl)
+    status = transfers.read_status(ctrl)
     if status is None:
         sys.exit("the pad did not answer -- press a button to wake it")
     cfg_id = status["active"]
 
-    original = mapping.read_config(ctrl, cfg_id)
+    original = transfers.select_and_read(ctrl, cfg_id)
     edited = original.copy()
 
-    was = {side: edited.trigger_effect(side)[0] for side in mapping.SIDES}
+    was = {side: edited.trigger_effect(side)[0] for side in controls.SIDES}
     other_side = "right" if args.side == "left" else "left"
 
     if args.lock:
         stop = max(20, min(200, args.lock_at))
         params, _bind = effects.stored(effects.MODE_LOCK, {"start": stop})
-        for side in mapping.SIDES:
+        for side in controls.SIDES:
             edited.set_trigger_effect(side, effects.MODE_LOCK, params)
         # The control gets the factory window explicitly rather than whatever
         # was there, so the only difference between the two triggers is the one
@@ -401,8 +405,8 @@ def main():
               "at the lock, and overpowering it measures your grip instead")
         print("(applied only, never saved)")
         try:
-            mapping.write_config(ctrl, cfg_id, edited, old=original)
-            mapping.apply_config(ctrl, cfg_id)
+            transfers.write_config(ctrl, cfg_id, edited, old=original)
+            transfers.apply_config(ctrl, cfg_id)
             time.sleep(0.5)
             # The blob write alone engages nothing: Space Station follows every
             # applied-config read with a live command 81 per side, built from
@@ -430,7 +434,7 @@ def main():
 
     under = effects.MODE_RACE if args.under_race else effects.MODE_NORMAL
     race_params, _ = effects.stored(effects.MODE_RACE, {})
-    for side in mapping.SIDES:
+    for side in controls.SIDES:
         # Both sides to the same effect, so a stored Lock or Race left over from
         # an earlier session cannot masquerade as a travel window. Under
         # General, params=None leaves the parameter slots alone -- which is what
@@ -443,11 +447,11 @@ def main():
     if args.curve:
         before = edited.trigger_curve(args.side)
         edited.set_trigger_curve(args.side, zero=start, end=end)
-        where = (f"curve block at {mapping.OFF_TRIGGER_CURVE + mapping.SIDES.index(args.side) * mapping.CURVE_ENTRY}: "
+        where = (f"curve block at {layout.OFF_TRIGGER_CURVE + controls.SIDES.index(args.side) * layout.CURVE_ENTRY}: "
                  f"zero {before['zero']} -> {start}, end {before['end']} -> {end} "
                  "(points mirrored onto the window)")
     else:
-        base = mapping.OFF_FORCE_TRIGGER + mapping.SIDES.index(args.side) * 20
+        base = layout.OFF_FORCE_TRIGGER + controls.SIDES.index(args.side) * 20
         _mode, params = edited.trigger_effect(args.side)
         before = list(params[:2])
         params = list(params)
@@ -463,11 +467,11 @@ def main():
     print("(applied only, never saved)")
 
     try:
-        mapping.write_config(ctrl, cfg_id, edited, old=original)
+        transfers.write_config(ctrl, cfg_id, edited, old=original)
         # The key table lands as the packet arrives, but nothing here is a key.
         # Apply the profile so the firmware re-parses the blocks that are, which
         # is what Space Station's own write does a moment later.
-        mapping.apply_config(ctrl, cfg_id)
+        transfers.apply_config(ctrl, cfg_id)
         time.sleep(0.5)
         # Live effect state survives a config apply, so an effect left running
         # by an earlier session would still be on the triggers. Clearing both is

@@ -8,18 +8,19 @@ from contextlib import redirect_stdout, redirect_stderr
 import io
 import json
 import os
-import runpy
 from pathlib import Path
 import struct
 import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from flydigi import gpa6, gpa6_config, gpa6_macros, gpa6_profile as profile, macros, mapping
+from tests.apex6_cli import invoke
+from flydigi import gpa6, gpa6_config, gpa6_macros, gpa6_profile as profile, macros
+from flydigi.codecs.legacy import macros as legacy_macros
+from flydigi.domain import controls
 from test_apex6_editing import captured_pad
 
 FIXTURE = json.loads((ROOT / "tests/fixtures/apex6-macros.json").read_text())
@@ -30,8 +31,8 @@ def bare(blob):
 
 
 def pair(key="a", delay=73):
-    return [{"delay": 0, "event": mapping.MACRO_PRESS, "key": key},
-            {"delay": delay, "event": mapping.MACRO_RELEASE, "key": key}]
+    return [{"delay": 0, "event": controls.MACRO_PRESS, "key": key},
+            {"delay": delay, "event": controls.MACRO_RELEASE, "key": key}]
 
 
 def reference(macro_id):
@@ -190,7 +191,7 @@ class MacroTests(unittest.TestCase):
 
     def test_invalid_inputs_fail_atomically(self):
         bad = [dict(macro_id=True), dict(macro_id=256), dict(macro_id=5, layer=2),
-               dict(macro_id=5, layer=True), dict(macro_id=5, macro_type=mapping.MACRO_ONCE),
+               dict(macro_id=5, layer=True), dict(macro_id=5, macro_type=legacy_macros.MACRO_ONCE),
                dict(macro_id=5, interval=10001), dict(macro_id=5, interval=True),
                dict(macro_id=5, steps=pair() * 17), dict(macro_id=5, steps=pair(delay=65536)),
                dict(macro_id=5, steps=[{**pair()[0], "delay": 65535}, pair()[1]]),
@@ -436,13 +437,11 @@ class CommandTests(unittest.TestCase):
 
     def test_cli_copy_update_and_delete_preserve_source_and_clean_binding(self):
         pad = captured_pad()
-        main = runpy.run_path(str(ROOT / "tools/flydigi-apex6"), run_name="macro_cli_test")["main"]
+
         def run(*args):
             output = io.StringIO()
-            with patch.dict(main.__globals__, {"open_selected": lambda _: (pad, pad.uid)}), \
-                    patch.object(sys, "argv", ["flydigi-apex6", "--experimental", *args]), \
-                    redirect_stdout(output), redirect_stderr(io.StringIO()):
-                self.assertEqual(main(), 0)
+            with redirect_stdout(output), redirect_stderr(io.StringIO()):
+                self.assertEqual(invoke(pad, "--experimental", *args), 0)
             return json.loads(output.getvalue())
         original = run("macro", "5", "--step", "0", "press", "a", "--step", "73", "release", "a", "--name", "Source")
         copied = run("macro", "6", "--copy-from", "5", "--name", "Copy", "--bind", "m4")

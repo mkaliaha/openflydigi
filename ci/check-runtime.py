@@ -5,7 +5,6 @@
 """Check backend imports and packaged help on the minimum interpreter without Qt."""
 import os
 from pathlib import Path
-import runpy
 import subprocess
 import sys
 import tempfile
@@ -22,7 +21,9 @@ def main() -> None:
                           XDG_RUNTIME_DIR=home, FLYDIGI_MOCK_BUS=str(bus))
         from flydigi import profile_write, registry, gpa6_backup, vader5_backup  # noqa: F401
 
-        for name in runpy.run_path(str(ROOT / "packaging/stage.py"))["COMMANDS"]:
+        from flydigi.host.commands import SCRIPTS
+
+        for name in SCRIPTS:
             if name == "flydigi-run":  # Steam wrapper consumes the literal game name.
                 continue
             print(name, flush=True)

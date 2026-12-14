@@ -9,7 +9,8 @@ sections, metadata and reserved bytes keep their exact bytes.
 """
 import struct
 
-from . import gpa6, gpa6_gyro, gpa6_macros, mapping
+from . import gpa6, gpa6_gyro, gpa6_macros
+from .domain import controls
 from .gpa6_config import mapping_header, supports_mapping_features, unwrap_blob, wrap_blob
 from .gpa6_actions import ACTIVATORS, BUTTONS, decode_target, encode_target
 
@@ -130,7 +131,7 @@ def _layout(blob, *, zone_sections=None, macro_sections=None, modules=None):
             raise gpa6.ProtocolError("invalid XMUL 1.10 macro count or duplicate ID")
         if macro_sections is not None:
             macro_sections[layer_id] = records
-        for side in mapping.SIDES:
+        for side in controls.SIDES:
             zone_start = position
             present = take(1)[0]
             if present not in (0, 1):
@@ -144,7 +145,7 @@ def _layout(blob, *, zone_sections=None, macro_sections=None, modules=None):
                     _check_zone_targets(raw, count, 6, records)
             if zone_sections is not None:
                 zone_sections[(layer_id, "trigger", side)] = (zone_start, position)
-        for side in mapping.SIDES:
+        for side in controls.SIDES:
             zone_start = position
             present = take(1)[0]
             if present not in (0, 1):
@@ -224,7 +225,7 @@ def trigger_migration_conflicts(config):
     conflicts = set()
     if mapping_header(config.blob)["version"] == "1.10":
         return conflicts
-    for side in mapping.SIDES:
+    for side in controls.SIDES:
         layers = [layer for layer in config.layer_ids() if config.trigger_zones(side, layer=layer)]
         if layers:
             curve = config.response_curve("trigger", side)
@@ -371,7 +372,7 @@ def _pulse_warning(macro):
     # plays at its full length, unless another output is still held.
     elif (sum(step["delay"] for step in steps) > PULSE_MS
           or (macro["type"] == "press_hold" and
-              sum(1 if step["event"] == mapping.MACRO_PRESS else -1 for step in steps) > 0)):
+              sum(1 if step["event"] == controls.MACRO_PRESS else -1 for step in steps) > 0)):
         effect = "cuts the output short"
     else:
         return ""
@@ -447,7 +448,7 @@ def _output_intervals(action, definitions):
         if not isinstance(key, dict) or key["type"] not in ("btn_keyboard", "btn_consumer"):
             continue
         token = (key["type"], key.get("key_id", key.get("consumer_id")), key.get("modifier", 0))
-        if step["event"] == mapping.MACRO_PRESS:
+        if step["event"] == controls.MACRO_PRESS:
             down[token] = (tick, key)
         elif token in down:
             yield down.pop(token)[0], tick, key
@@ -579,7 +580,7 @@ def macro_playback_warnings(steps, *, mode=None):
             continue  # Opaque steps have their own validation and remain readable.
         target = decode_target(raw)
         warning = target_playback_warning(target)
-        if warning and step["event"] == mapping.MACRO_PRESS:
+        if warning and step["event"] == controls.MACRO_PRESS:
             warnings.append(f"Step {index}. {warning}")
         # A trigger release carries a different value. A stick returns to
         # centre on either a Release event or a centred Press.
@@ -588,10 +589,10 @@ def macro_playback_warnings(steps, *, mode=None):
         trigger = kind in ("simulate_linear_left", "simulate_linear_right")
         key = kind if stick or trigger else raw
         if trigger:
-            if step["event"] == mapping.MACRO_PRESS and not target["linear_value"]:
+            if step["event"] == controls.MACRO_PRESS and not target["linear_value"]:
                 warnings.append(f"Step {index}. A zero trigger press produces no movement at rest. "
                                 "Choose a nonzero trigger position to pull it.")
-            elif step["event"] == mapping.MACRO_RELEASE and target["linear_value"]:
+            elif step["event"] == controls.MACRO_RELEASE and target["linear_value"]:
                 warnings.append(f"Step {index}. Release ignores the trigger position and restores physical input.")
         if gpa6_macros.nonzero_release(step["event"], target):
             warnings.append(f"Step {index}. {gpa6_macros.STICK_RELEASE_WARNING}")
@@ -769,7 +770,7 @@ def zone_playback_warning(control, zone, angle_mode=None, *, curve=None, vader=F
 
 def _zone_playback_issues(config, *, vader, advice):
     for layer in config.layer_ids():
-        for side in mapping.SIDES:
+        for side in controls.SIDES:
             stick = config.stick_zones(side, layer=layer)
             for control, zones in (("trigger", config.trigger_zones(side, layer=layer)),
                                    ("stick", stick["zones"] if stick else [])):
@@ -839,12 +840,12 @@ def describe(blob, *, protocol_version=None, allow_disable=True, press_limits=Fa
             macros = {"decode_error": str(exc)}
         result["layers"].append({"id": layer_id, "overrides": mappings,
             "macros": macros,
-            "trigger_zones": {side: config.trigger_zones(side, layer=layer_id) for side in mapping.SIDES},
-            "stick_zones": {side: config.stick_zones(side, layer=layer_id) for side in mapping.SIDES}})
+            "trigger_zones": {side: config.trigger_zones(side, layer=layer_id) for side in controls.SIDES},
+            "stick_zones": {side: config.stick_zones(side, layer=layer_id) for side in controls.SIDES}})
     result["response"] = {}
     for control in ("stick", "trigger"):
         result["response"][control] = {}
-        for side in mapping.SIDES:
+        for side in controls.SIDES:
             try:
                 value = config.stick(side) if control == "stick" else config.trigger_curve(side)
             except gpa6.ProtocolError as exc:
@@ -1007,9 +1008,9 @@ def _point(value, maximum=255):
 
 
 def _kind(control, side):
-    if control not in ("stick", "trigger") or side not in mapping.SIDES:
+    if control not in ("stick", "trigger") or side not in controls.SIDES:
         raise ValueError("response control must be stick/trigger and side left/right")
-    return (1 if control == "stick" else 3) + mapping.SIDES.index(side)
+    return (1 if control == "stick" else 3) + controls.SIDES.index(side)
 
 
 def _decode_curve(raw):
@@ -1078,8 +1079,8 @@ def _preview_bank(curve):
     if any(a[0] > b[0] for a, b in zip(nodes, nodes[1:])):
         return []
     values = []
-    for index in range(mapping.BANK_POINTS):
-        x = 255 * index / (mapping.BANK_POINTS - 1)
+    for index in range(controls.BANK_POINTS):
+        x = 255 * index / (controls.BANK_POINTS - 1)
         y = nodes[0][1]
         for (x0, y0), (x1, y1) in zip(nodes, nodes[1:]):
             if x < x0:
@@ -1096,7 +1097,7 @@ def _preview_bank(curve):
 class MappingConfig:
     """An editable XMUL profile, with the legacy profile's UI-facing methods.
 
-    ``blob``, ``cfg_id`` and ``copy()`` follow mapping.MappingConfig. The stick
+    ``blob``, ``cfg_id`` and ``copy()`` follow codecs.legacy.MappingConfig. The stick
     facade uses its percentages, preset IDs and 0..127 relative control points;
     trigger travel uses 0..255. ``response_curve``/``set_response_curve`` expose
     exact absolute 0..255 coordinates for richer Apex 6 editors. Activators use
@@ -1105,8 +1106,7 @@ class MappingConfig:
     Macro methods share the existing delay/event conventions with native IDs,
     layers and playback modes. Response setters touch only the selected TLV.
     All setters are atomic.
-    This is not a legacy wire config:
-    submit it through gpa6_config.edit_ram, never mapping.write_config.
+    Submit native wire data through gpa6_config.edit_ram.
     """
 
     def __init__(self, blob, cfg_id=None):
@@ -1141,7 +1141,7 @@ class MappingConfig:
         if vader and len(self.blob) > len(expected):
             # On Vader, Off then On can materialize a missing full-strength grip.
             explicit = MappingConfig(expected)
-            for side in mapping.SIDES:
+            for side in controls.SIDES:
                 if self.vibration_curve("grip", side)["present"]:
                     explicit._set_vibration_curve("grip", side, explicit=True)
             expected = explicit.blob
@@ -1203,7 +1203,7 @@ class MappingConfig:
         if not isinstance(changes, dict) or changes.keys() - fields:
             raise ValueError(f"unknown {feature} settings")
         data, start, end = record
-        if tilt and start == end and self.motion()["target"] != mapping.MOTION_OFF:
+        if tilt and start == end and self.motion()["target"] != controls.MOTION_OFF:
             raise ValueError("Turn off the existing gyro mapping before enabling tilt to stick.")
         if start == end and restore_from is not None:
             data, start, end = restore_from._module_record(kind)
@@ -1301,12 +1301,12 @@ class MappingConfig:
         curve, flags = gpa6_gyro.offsets(raw)
         if target is not None:
             target = gpa6_gyro.target_id(target)
-            if target != raw[flags + 1] and target != mapping.MOTION_OFF:
+            if target != raw[flags + 1] and target != controls.MOTION_OFF:
                 if "tilt_stick" in self.mapping_features():
                     raise ValueError("Turn off tilt to stick before choosing a gyro target.")
-                end = (255, 51) if target == mapping.MOTION_MOUSE else (145, 255)
+                end = (255, 51) if target == controls.MOTION_MOUSE else (145, 255)
                 result[curve:curve + 11] = _patch_curve(raw[curve:curve + 11], start=(0, 0), end=end, points=[])
-                roll = target == mapping.MOTION_RIGHT_STICK and raw[flags + 10] == 3
+                roll = target == controls.MOTION_RIGHT_STICK and raw[flags + 10] == 3
                 result[flags + 10:flags + 12] = bytes([3 if roll else 1, 2])
             result[flags + 1] = target
         if keys is not None:
@@ -1604,7 +1604,7 @@ class MappingConfig:
         self.blob[:] = wrap_blob(result)
 
     def _zone_section(self, control, side, layer):
-        if control not in ("trigger", "stick") or side not in mapping.SIDES:
+        if control not in ("trigger", "stick") or side not in controls.SIDES:
             raise ValueError("zone control must be trigger/stick and side left/right")
         _integer(layer, 3, "layer")
         sections = {}
@@ -1743,9 +1743,9 @@ class MappingConfig:
         self.blob[:] = wrap_blob(data[:start] + replacement + data[stop:])
 
     def _vibration_record(self, control, side):
-        if control not in ("grip", "trigger") or side not in mapping.SIDES:
+        if control not in ("grip", "trigger") or side not in controls.SIDES:
             raise ValueError("vibration control must be grip/trigger and side left/right")
-        kind = (8 if control == "grip" else 6) + mapping.SIDES.index(side)
+        kind = (8 if control == "grip" else 6) + controls.SIDES.index(side)
         data, _, records = _layout(self.blob)
         matches = [(start, stop) for key, start, stop in records if key == kind]
         if len(matches) > 1:
@@ -1817,12 +1817,12 @@ class MappingConfig:
         span = end[0] - start[0]
         relative = [(round((x - start[0]) * 127 / span) if span > 0 else 0,
                      round(y * 127 / 255)) for x, y in points]
-        kind = mapping.CURVE_CUSTOM
+        kind = controls.CURVE_CUSTOM
         if start == (0, 0) and end == (255, 255):
             if all(x == y for x, y in points):
-                kind = mapping.CURVE_DEFAULT
+                kind = controls.CURVE_DEFAULT
             else:
-                for preset, nodes in mapping.STICK_PRESETS.items():
+                for preset, nodes in controls.STICK_PRESETS.items():
                     if nodes is not None and list(nodes) == relative:
                         kind = preset
                         break
@@ -1847,12 +1847,12 @@ class MappingConfig:
         curve = _decode_curve(raw)
         start, end, points = curve["start"], curve["end"], curve["points"]
         if curve_type is not None:
-            _integer(curve_type, mapping.CURVE_CUSTOM, "curve preset")
-            if curve_type != mapping.CURVE_CUSTOM:
+            _integer(curve_type, controls.CURVE_CUSTOM, "curve preset")
+            if curve_type != controls.CURVE_CUSTOM:
                 start, end = (0, 0), (255, 255)
-                points = ([] if curve_type == mapping.CURVE_DEFAULT else
+                points = ([] if curve_type == controls.CURVE_DEFAULT else
                           [tuple(round(v * 255 / 127) for v in p)
-                           for p in mapping.STICK_PRESETS[curve_type]])
+                           for p in controls.STICK_PRESETS[curve_type]])
         old_start, old_end = start, end
         if center is not None:
             _integer(center, 100, "center")
@@ -1871,7 +1871,7 @@ class MappingConfig:
                        if old_span > 0 else start[0], y) for x, y in points]
         if point1 is not None or point2 is not None:
             while len(points) < 2:
-                x, y = mapping.STICK_PRESETS[mapping.CURVE_DEFAULT][len(points)]
+                x, y = controls.STICK_PRESETS[controls.CURVE_DEFAULT][len(points)]
                 points.append((start[0] + round(x * span / 127), round(y * 255 / 127)))
             for index, value in enumerate((point1, point2)):
                 if value is not None:
@@ -1886,7 +1886,7 @@ class MappingConfig:
         curve = _decode_curve(raw)
         points = curve["points"]
         linear = curve["start"] == (0, 0) and curve["end"] == (255, 255) and all(x == y for x, y in points)
-        return {"type": mapping.CURVE_DEFAULT if linear else mapping.CURVE_CUSTOM,
+        return {"type": controls.CURVE_DEFAULT if linear else controls.CURVE_CUSTOM,
                 "zero": curve["start"][0], "end": curve["end"][0],
                 "point1": points[0] if points else curve["start"],
                 "point2": points[1] if len(points) > 1 else curve["end"],

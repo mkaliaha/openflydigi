@@ -7,7 +7,8 @@ from copy import deepcopy
 from PySide6.QtCore import QObject, Property, Signal, Slot
 from PySide6.QtQml import QmlElement
 
-from flydigi import gpa6, gpa6_actions as actions, gpa6_profile, mapping
+from flydigi import gpa6, gpa6_actions as actions, gpa6_profile
+from flydigi.domain import controls
 from .apex6_target import TargetFields, TARGET_LABELS
 from .profile_common import curve_nodes, move_coordinate, resize_midpoints
 
@@ -43,7 +44,7 @@ class Apex6AnalogModel(QObject):
         if key != self._cache_key:
             layers = config.layer_ids()
             result = dict(layers=layers, macros=[], zones=[], response=None, issue="", angle=None)
-            side = mapping.SIDES[self._side]
+            side = controls.SIDES[self._side]
             try:
                 response = config.stick(side) if self.isStick else config.trigger_curve(side)
                 curve = response["curve"]
@@ -205,7 +206,7 @@ class Apex6AnalogModel(QObject):
             return
         try:
             candidate = self._profile.mappingFeatureConfig()
-            candidate.set_zone_suspend(self._control, mapping.SIDES[self._side], (None, False, True)[index], layer=self._layer)
+            candidate.set_zone_suspend(self._control, controls.SIDES[self._side], (None, False, True)[index], layer=self._layer)
         except ValueError as exc:
             self._error = str(exc)
             self.changed.emit()
@@ -240,7 +241,7 @@ class Apex6AnalogModel(QObject):
         if not self.responseEditable or axis not in (0, 1) or index not in range(len(self.nodes)):
             return
         curve = move_coordinate(self._read()["response"]["curve"], index, axis, value)
-        self._edit(lambda c: c.set_response_curve(self._control, mapping.SIDES[self._side], **curve))
+        self._edit(lambda c: c.set_response_curve(self._control, controls.SIDES[self._side], **curve))
 
     @Property(int, notify=changed)
     def midpointCount(self):
@@ -251,7 +252,7 @@ class Apex6AnalogModel(QObject):
         if not self.responseEditable or value not in range(3) or value == self.midpointCount:
             return
         points = resize_midpoints(self._read()["response"]["curve"], value)
-        self._edit(lambda c: c.set_response_curve(self._control, mapping.SIDES[self._side], points=points))
+        self._edit(lambda c: c.set_response_curve(self._control, controls.SIDES[self._side], points=points))
 
     @Property("QStringList", constant=True)
     def presetNames(self):
@@ -261,7 +262,7 @@ class Apex6AnalogModel(QObject):
     def preset(self):
         response = self._read()["response"]
         kind = response["type"] if response else 0
-        return kind if self.isStick else int(kind != mapping.CURVE_DEFAULT)
+        return kind if self.isStick else int(kind != controls.CURVE_DEFAULT)
 
     @preset.setter
     def preset(self, value):
@@ -273,9 +274,9 @@ class Apex6AnalogModel(QObject):
             self.changed.emit()
             return
         if self.isStick:
-            self._edit(lambda c: c.set_stick(mapping.SIDES[self._side], curve_type=value))
+            self._edit(lambda c: c.set_stick(controls.SIDES[self._side], curve_type=value))
         else:
-            self._edit(lambda c: c.set_response_curve("trigger", mapping.SIDES[self._side],
+            self._edit(lambda c: c.set_response_curve("trigger", controls.SIDES[self._side],
                        start=(0, 0), end=(255, 255), points=[]))
 
     def _flag(self, name):
@@ -283,7 +284,7 @@ class Apex6AnalogModel(QObject):
 
     def _set_flag(self, name, value):
         if self.isStick and self.responseEditable:
-            self._edit(lambda c: c.set_stick(mapping.SIDES[self._side], **{name: value}))
+            self._edit(lambda c: c.set_stick(controls.SIDES[self._side], **{name: value}))
 
     @Property(bool, notify=changed)
     def circular(self):
@@ -381,7 +382,7 @@ class Apex6AnalogModel(QObject):
 
     def _set_zones(self, zones):
         self._edit(lambda c: getattr(c, "set_" + self._control + "_zones")(
-            mapping.SIDES[self._side], zones, layer=self._layer))
+            controls.SIDES[self._side], zones, layer=self._layer))
 
     def _change_entry(self, **changes):
         if self.editable and self._entry() is not None:
@@ -461,7 +462,7 @@ class Apex6AnalogModel(QObject):
     @angle.setter
     def angle(self, value):
         if self.isStick and self.angle >= 0 and value in range(3):
-            self._edit(lambda c: c.set_stick_zones(mapping.SIDES[self._side], layer=self._layer,
+            self._edit(lambda c: c.set_stick_zones(controls.SIDES[self._side], layer=self._layer,
                        angle_mode=gpa6_profile.ANGLE_MODES[value]))
 
     @Property("QStringList", notify=changed)

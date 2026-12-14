@@ -22,7 +22,9 @@ from PySide6.QtCore import Property, QLibrary, QObject, QUrl, Signal, Slot
 from PySide6.QtQml import QQmlComponent, QQmlEngine, qmlTypeId
 
 from flydigi import device as flydigi_device
-from flydigi import mapping, motion
+from flydigi import motion
+from flydigi.codecs import legacy
+from flydigi.codecs.legacy import layout
 from tests.fake_pad import blank_blob
 
 # Load-bearing: importing this runs the QmlElement decorators, which is what
@@ -135,9 +137,9 @@ class TestPad(FakePad):
             tag = self.holder.encode("ascii")[:20]
             body[11 : 11 + len(tag)] = tag
             return [bytes(body)]
-        if buf[3] == mapping.CMD_READ:
+        if buf[3] == layout.CMD_READ:
             self.reads.append(buf[5])
-        if buf[3] == mapping.CMD_APPLY:
+        if buf[3] == layout.CMD_APPLY:
             self.switches.append(buf[5])
         return super().send(buf, wait)
 
@@ -280,12 +282,12 @@ class PadProbe(QObject):
     @Slot(int, str, result=str)
     def targetOf(self, cfg_id, key):
         """What the pad now believes `key` sends, straight out of its blob."""
-        config = mapping.MappingConfig(self._pad.blobs[cfg_id])
+        config = legacy.MappingConfig(self._pad.blobs[cfg_id])
         return config.mapping(key)[0]
 
     @Slot(int, str, result=int)
     def turboOf(self, cfg_id, key):
-        config = mapping.MappingConfig(self._pad.blobs[cfg_id])
+        config = legacy.MappingConfig(self._pad.blobs[cfg_id])
         return config.mapping(key)[2]
 
     @Slot(int, str, result="QVariantList")
@@ -296,7 +298,7 @@ class PadProbe(QObject):
         whole point: the Macros page can only be trusted about what it wrote if
         something reads the bytes back independently of it.
         """
-        config = mapping.MappingConfig(self._pad.blobs[cfg_id])
+        config = legacy.MappingConfig(self._pad.blobs[cfg_id])
         macro = config.macro(key)
         if macro is None:
             return []
@@ -307,11 +309,11 @@ class PadProbe(QObject):
 
     @Slot(int, result=int)
     def macroCount(self, cfg_id):
-        return len(mapping.MappingConfig(self._pad.blobs[cfg_id]).macros())
+        return len(legacy.MappingConfig(self._pad.blobs[cfg_id]).macros())
 
     @Slot(int, result=str)
     def titleOf(self, cfg_id):
-        return mapping.MappingConfig(self._pad.blobs[cfg_id]).title
+        return legacy.MappingConfig(self._pad.blobs[cfg_id]).title
 
     @Slot(int, str, result="QVariantList")
     def bankOf(self, cfg_id, side):
@@ -320,17 +322,17 @@ class PadProbe(QObject):
         The only assertion that proves a stick edit did anything: the polyline
         the UI edits is not what the firmware reads.
         """
-        config = mapping.MappingConfig(self._pad.blobs[cfg_id])
+        config = legacy.MappingConfig(self._pad.blobs[cfg_id])
         return [int(v) for v in config.joystick_shape(side)["bank"]]
 
     @Slot(int, str, result=int)
     def centerOf(self, cfg_id, side):
-        config = mapping.MappingConfig(self._pad.blobs[cfg_id])
+        config = legacy.MappingConfig(self._pad.blobs[cfg_id])
         return config.joystick_curve(side)["center"]
 
     @Slot(int, str, result=bool)
     def circularOf(self, cfg_id, side):
-        config = mapping.MappingConfig(self._pad.blobs[cfg_id])
+        config = legacy.MappingConfig(self._pad.blobs[cfg_id])
         return bool(config.joystick_shape(side)["circular"])
 
     @Slot(int, result="QVariantMap")
@@ -341,7 +343,7 @@ class PadProbe(QObject):
         and the two enable keys are written together, and a case that checked
         only the one it moved would miss the others going with it.
         """
-        motion = mapping.MappingConfig(self._pad.blobs[cfg_id]).motion()
+        motion = legacy.MappingConfig(self._pad.blobs[cfg_id]).motion()
         return {"target": motion["target"], "useMode": motion["use_mode"],
                 "enableType": motion["enable_type"],
                 "key": motion["keys"][0] or "", "key2": motion["keys"][1] or "",
@@ -350,12 +352,12 @@ class PadProbe(QObject):
 
     @Slot(int, result=int)
     def remapCount(self, cfg_id):
-        return len(mapping.MappingConfig(self._pad.blobs[cfg_id]).remapped())
+        return len(legacy.MappingConfig(self._pad.blobs[cfg_id]).remapped())
 
     @Slot(int, str, str)
     def seedRemap(self, cfg_id, key, target):
         """Put a remap on the pad before the app reads it."""
-        config = mapping.MappingConfig(self._pad.blobs[cfg_id])
+        config = legacy.MappingConfig(self._pad.blobs[cfg_id])
         config.set_mapping(key, target)
         self._pad.blobs[cfg_id] = bytearray(config.blob)
 

@@ -5,11 +5,11 @@
 """Captured-wire regressions and transactional Apex 6 settings tests."""
 from collections import deque
 from contextlib import redirect_stderr, redirect_stdout
+import argparse
 import io
 import json
 import os
 from pathlib import Path
-import runpy
 import struct
 import subprocess
 import sys
@@ -20,6 +20,9 @@ import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from flydigi.cli import apex6
+from flydigi.cli.common import Context, Effect, resolve
+from tests.apex6_cli import invoke
 from flydigi import device, gpa6, gpa6_config as config, gpa6_profile as profile, identity, registry
 from flydigi.application.settings import SettingChange, set_setting
 from flydigi.drivers.settings import ApexSettings
@@ -365,6 +368,51 @@ class CommandTests(unittest.TestCase):
                               env={**os.environ, "FLYDIGI_MOCK_BUS": "pad:k6"},
                               capture_output=True, text=True)
 
+    def test_missing_handler_never_falls_through_to_playback(self):
+        parser = argparse.ArgumentParser()
+        parser.set_defaults(effect=Effect.LIVE, experimental=True)
+        output = Context(stdout=io.StringIO(), stderr=io.StringIO())
+        with patch.object(apex6, "build_parser", return_value=parser), \
+                patch.object(registry, "open_apex6") as opened:
+            self.assertEqual(apex6.main([], output), 2)
+        self.assertIn("missing command handler", output.stderr.getvalue())
+        opened.assert_not_called()
+
+    def test_every_save_and_even_zero_valued_edits_need_explicit_permission(self):
+        parser = apex6.build_parser()
+        selectors = [
+            ["light"], ["stick", "left"], ["trigger", "right"], ["vibration", "grips"],
+            ["gyro"], ["macro", "0"], ["trigger-scene"], ["stick-zones", "left"],
+            ["trigger-zones", "right"], ["zone-output", "trigger", "right"], ["bind", "a"],
+            ["tilt-stick"], ["stick-mouse"],
+        ]
+        for argv in selectors:
+            self.assertIs(resolve(parser, parser.parse_args(argv)), Effect.INSPECT)
+        saves = [[*argv, "--save"] for argv in selectors] + [
+            ["save"], ["map", "a", "b", "--save"], ["timing", "--long-ms", "500", "--save"],
+            ["restore", "file", "--save"], ["library", "restore", "name", "--save"],
+            ["layer-add", "1", "--save"],
+        ]
+        writes = [["light", "--brightness", "0"], ["trigger", "left", "--zero", "0"],
+                  ["macro", "0", "--name", ""], ["macro", "0", "--copy-from", "0"],
+                  ["gyro", "--mouse-window-radius", "0"], ["bind", "a", "--clear"]]
+        for effect, cases in ((Effect.SAVE, saves), (Effect.WRITE, writes)):
+            for argv in cases:
+                with self.subTest(argv=argv), patch.object(registry, "open_apex6") as opened:
+                    self.assertIs(resolve(parser, parser.parse_args(argv)), effect)
+                    output = Context(stdout=io.StringIO(), stderr=io.StringIO())
+                    self.assertEqual(apex6.main(argv, output), 2)
+                    self.assertEqual(output.stdout.getvalue(), "")
+                    self.assertIn("require --experimental", output.stderr.getvalue())
+                    opened.assert_not_called()
+
+    def test_tone_and_play_are_distinct_live_commands(self):
+        parser = apex6.build_parser()
+        for argv in (["tone"], ["play", "input.wav"]):
+            args = parser.parse_args(argv)
+            self.assertEqual(args.handler.__name__, argv[0])
+            self.assertIs(resolve(parser, args), Effect.LIVE)
+
     def test_writes_require_opt_in(self):
         for args in (("map", "m1", "b"), ("timing", "--long-ms", "600"),
                      ("set-setting", "sleep_time", "30"), ("slot", "2"),
@@ -374,7 +422,6 @@ class CommandTests(unittest.TestCase):
             self.assertIn("require --experimental", result.stderr)
 
     def test_setting_and_slot_do_not_adopt_another_uuid_after_opening(self):
-        main = runpy.run_path(str(ROOT / "tools/flydigi-apex6"))["main"]
         original = registry.open_identified_pad
 
         def replaced(*args, **kwargs):
@@ -385,36 +432,30 @@ class CommandTests(unittest.TestCase):
         for action in (("set-setting", "quick_switch", "off"), ("slot", "2")):
             pad = FakeApex6()
             for selector, error in (("", device.DeviceNotFound), (pad.path, identity.WrongDevice)):
-                args = ["flydigi-apex6", "--device", selector, "--experimental", *action]
+                args = ["--device", selector, "--experimental", *action]
                 with patch.object(registry, "open_identified_pad", side_effect=replaced), \
                         patch.object(registry, "open_pad", return_value=pad), \
-                        patch.object(sys, "argv", args), self.assertRaises(error):
-                    main()
+                        self.assertRaises(error):
+                    apex6.command(args, Context())
                 self.assertFalse(any(cmd in (0xa0, 0xa2) for cmd, _ in pad.history))
 
     def test_setting_command_prints_the_verified_global_block(self):
-        main = runpy.run_path(str(ROOT / "tools/flydigi-apex6"))["main"]
         pad, out = FakeApex6(), io.StringIO()
-        args = ["flydigi-apex6", "--experimental", "set-setting", "quick_switch", "off"]
-        with patch.dict(main.__globals__, {"open_selected": lambda _: (pad, pad.uid)}), \
-                patch.object(sys, "argv", args), redirect_stdout(out):
-            self.assertEqual(main(), 0)
+        args = ["--experimental", "set-setting", "quick_switch", "off"]
+        with redirect_stdout(out):
+            self.assertEqual(invoke(pad, *args), 0)
         self.assertEqual(json.loads(out.getvalue()), config.global_config(pad.global_data, 22))
         self.assertIs(json.loads(out.getvalue())["quick_switch"], False)
         self.assertEqual([cmd for cmd, _ in pad.history if cmd in (0xa0, 0xa7)], [0xa0])
 
     def test_slot_command_skips_current_slot_and_waits_for_a_delayed_selection(self):
-        main = runpy.run_path(str(ROOT / "tools/flydigi-apex6"))["main"]
         for number, readings, switches in (("1", [0], 0), ("2", [0, 0, 1], 1)):
             pad = FakeApex6()
-            with patch.dict(main.__globals__, {"open_selected": lambda _: (pad, pad.uid)}), \
-                    patch.object(sys, "argv", ["flydigi-apex6", "--experimental", "slot", number]), \
-                    patch.object(gpa6.Protocol, "slot", side_effect=readings), redirect_stdout(io.StringIO()):
-                self.assertEqual(main(), 0)
+            with patch.object(gpa6.Protocol, "slot", side_effect=readings), redirect_stdout(io.StringIO()):
+                self.assertEqual(invoke(pad, "--experimental", "slot", number), 0)
             self.assertEqual(sum(cmd == 0xa2 for cmd, _ in pad.history), switches)
 
     def test_light_save_refuses_a_profile_switch_after_read(self):
-        main = runpy.run_path(str(ROOT / "tools/flydigi-apex6"))["main"]
         pad = FakeApex6()
         read_ram = gpa6.Protocol.read_ram
         def switch_after_read(protocol, ram_id, **kwargs):
@@ -423,12 +464,10 @@ class CommandTests(unittest.TestCase):
             return data
 
         output, errors = io.StringIO(), io.StringIO()
-        with patch.dict(main.__globals__, {"open_selected": lambda _: (pad, pad.uid)}), \
-                patch.object(sys, "argv", ["flydigi-apex6", "--experimental", "light", "--save"]), \
-                patch.object(gpa6.Protocol, "read_ram", switch_after_read), \
+        with patch.object(gpa6.Protocol, "read_ram", switch_after_read), \
                 redirect_stdout(output), redirect_stderr(errors):
             with self.assertRaisesRegex(gpa6.ProtocolError, "active profile changed before save"):
-                main()
+                invoke(pad, "--experimental", "light", "--save")
         self.assertFalse(any(cmd in (0xa4, 0xa7) for cmd, _ in pad.history))
         self.assertEqual(output.getvalue(), "")
         self.assertNotIn("save acknowledged", errors.getvalue())

@@ -225,7 +225,7 @@ Putting a HID usage, Windows virtual key or pad key ID in either byte
 produced no keystroke. Flydigi's reader collapses values above 32 to
 identity, and `ControllerRepository` restores keyboard bindings from a
 host file. On Windows a filter driver emits the key. Linux gets only the
-suppression, so `mapping.normalise_for_switch` strips these targets.
+suppression, so `MappingConfig.normalise_for_switch` strips these targets.
 
 The legacy macro editor offers only `XINPUT_TARGETS` for step outputs.
 In both the v3.1 page and v3.2 store, `m_fdg_macro_step_struct_t` has

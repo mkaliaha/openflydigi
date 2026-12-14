@@ -404,7 +404,7 @@ def _motion_to_array(bean):
 
 
 def _macros_to_array(bean, proto):
-    """The v3.1 macro page at 230. Absent from v3.2 -- see `mapping.MacroStore`."""
+    """The v3.1 macro page at 230. Absent from v3.2 -- see `codecs.legacy.MacroStore`."""
     out = bytearray([FILL] * 538)
     slots = 10 if proto >= 770 else 5
     tick = 1 if proto >= 770 else 10

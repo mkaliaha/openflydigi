@@ -7,7 +7,6 @@ import io
 import json
 import os
 from pathlib import Path
-import runpy
 import sys
 import tempfile
 import unittest
@@ -45,7 +44,8 @@ class ProfileFixture(unittest.TestCase):
 class ProfileTests(ProfileFixture):
     def cli(self, *args):
         with patch("sys.argv", ["xhaptics-profiles", *args]), patch("sys.stdout", io.StringIO()) as out:
-            runpy.run_path(str(ROOT / "tools/xhaptics-profiles"), run_name="__main__")
+            from flydigi.cli.xhaptics_profiles import main
+            self.assertEqual(main(args), 0)
         if out.getvalue():
             return json.loads(out.getvalue())
 

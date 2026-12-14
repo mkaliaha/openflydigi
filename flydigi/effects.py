@@ -417,7 +417,7 @@ def rumble(ctrl, low, high, wait=0.1):
     return ctrl.send(buf, wait=wait)
 
 
-def engage_stored(ctrl, config, code=None, wait=0.5):
+def engage_stored(ctrl, config, code=None, wait=0.5, *, guard=None):
     """Send a profile's stored trigger effects to the pad as live commands.
 
     **`code` is the pad's DeviceCode, and passing it is how a pad without force
@@ -454,8 +454,8 @@ def engage_stored(ctrl, config, code=None, wait=0.5):
     trigger motors is audibly not instant.
 
     `config` is anything with `trigger_effect` and `trigger_bind` -- a
-    `MappingConfig` in practice. Nothing is imported from `mapping` here, so the
-    two modules stay independent.
+    `MappingConfig` in practice. The optional guard checks the live controller
+    and profile after the settling delay and before each side is dispatched.
 
     One command per trigger, never side 3: a command addressed to `Both` ACKs
     and does nothing at all.
@@ -468,6 +468,8 @@ def engage_stored(ctrl, config, code=None, wait=0.5):
         time.sleep(wait)
     results = []
     for name, side_id in (("left", SIDE_LEFT), ("right", SIDE_RIGHT)):
+        if guard is not None:
+            guard()
         mode, params = config.trigger_effect(name)
         mode = effect(mode).mode
         params = list(params) + [0] * max(0, 10 - len(params))

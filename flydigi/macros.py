@@ -4,9 +4,8 @@
 
 """Recording a macro by playing it on the pad.
 
-The steps a macro is made of live in the profile blob -- `flydigi/mapping.py`
-owns that layout. This is the other half: watching the pad and turning what
-someone presses into those steps.
+The legacy macro codec owns the profile and macro store layouts. This
+recorder watches the pad and turns button presses into macro steps.
 
 Input comes from the xpad evdev node, the same source every relay here uses.
 That is the whole button set a step may contain: a step's key has to be one a
@@ -27,7 +26,8 @@ how far -- `MacroActionEvent` is press, release or hold.
 import select
 import time
 
-from . import evdev, gpa6_macros, mapping
+from . import evdev, gpa6_macros
+from .domain import controls
 
 # evdev code -> ControllerKey name, for everything a step may carry.
 BUTTONS = {
@@ -104,7 +104,7 @@ class Recorder:
         if self.full or bool(self._down.get(key)) == bool(down):
             return
         self._down[key] = bool(down)
-        self._emit(key, mapping.MACRO_PRESS if down else mapping.MACRO_RELEASE,
+        self._emit(key, controls.MACRO_PRESS if down else controls.MACRO_RELEASE,
                    when, frame_us)
 
     def poll(self, timeout=0.1):
@@ -171,7 +171,7 @@ def describe(steps):
     """One line per step, for a CLI or a tooltip."""
     lines = []
     for step in steps:
-        event = mapping.MACRO_EVENTS.get(step["event"], step["event"])
+        event = controls.MACRO_EVENTS.get(step["event"], step["event"])
         lines.append(f"+{step['delay']:>5} ms  {event:<8} {step['key']}")
     return lines
 

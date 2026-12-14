@@ -12,14 +12,7 @@ import sys
 SOURCE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SOURCE))
 from flydigi import setup
-
-COMMANDS = (
-    "apex5-setup", "flydigi-apex6", "flydigi-auto", "flydigi-charger",
-    "flydigi-devices", "flydigi-ds5", "flydigi-ds5-usbip", "flydigi-dsx",
-    "flydigi-forza", "flydigi-haptics", "flydigi-mapping", "flydigi-monitor",
-    "flydigi-run", "flydigi-screen", "flydigi-settings", "flydigi-vader5", "flydigid",
-    "fetch-configs", "xhaptics-profiles",
-)
+from flydigi.host import commands as inventory
 
 
 def stage(dest):
@@ -43,12 +36,11 @@ def stage(dest):
         path.write_text(content)
         path.chmod(mode)
 
-    for name in (*COMMANDS, "openflydigi-host"):
+    for name in (*inventory.SCRIPTS, inventory.SERVICE):
         shutil.copyfile(SOURCE / "tools" / name, tree / "tools" / name)
         (tree / "tools" / name).chmod(0o755)
-    for name in COMMANDS:
-        public = "openflydigi-fetch-configs" if name == "fetch-configs" else name
-        write(commands / public, f'#!/bin/sh\nexec /usr/bin/python3 {runtime}/tools/{name} "$@"\n', 0o755)
+    for command in inventory.COMMANDS:
+        write(commands / command.installed, f'#!/bin/sh\nexec /usr/bin/python3 {runtime}/tools/{command.script} "$@"\n', 0o755)
     write(commands / "openflydigi",
           f'#!/bin/sh\ncd {runtime} || exit 1\nexec /usr/bin/python3 -m gui "$@"\n', 0o755)
     shutil.copyfile(SOURCE / "bin/xhaptics-render", tree / "bin/xhaptics-render")
@@ -60,7 +52,7 @@ def stage(dest):
     (tree / "udev" / setup.RULES_NAME).symlink_to(os.path.relpath(rules, runtime / "udev"))
     write(dest / setup.PACKAGE_DESKTOP.lstrip("/"), setup.desktop_text("/usr/bin/openflydigi"))
     python = "/usr/bin/python3"
-    helper = runtime / "tools/openflydigi-host"
+    helper = runtime / "tools" / inventory.SERVICE
     units = dest / "usr/lib/systemd/user"
     write(units / setup.SERVICE, setup.unit_text(python, runtime / "tools/flydigid"))
     write(units / setup.HELPER_SERVICE, setup.helper_unit_text(python, helper))

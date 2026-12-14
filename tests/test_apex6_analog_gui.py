@@ -11,7 +11,8 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test_apex6_gui import MockBusTests, QT, until
 from test_apex6_editing import captured_pad
-from flydigi import gpa6_actions as actions, gpa6_backup, gpa6_config, gpa6_profile, mapping, mock
+from flydigi import gpa6_actions as actions, gpa6_backup, gpa6_config, gpa6_profile, mock
+from flydigi.codecs import legacy as legacy_codec
 from flydigi.mock.apex6 import FakeApex6
 from gui.app import App
 from gui.models.profile import ProfileModel
@@ -51,9 +52,9 @@ class AnalogModelTests(unittest.TestCase):
         self.assertFalse(self.model.dirty)
         self.model.clear()
         self.model.modelCode = "k5"
-        legacy = mapping.MappingConfig(TestPad().blobs[0])
+        legacy = legacy_codec.MappingConfig(TestPad().blobs[0])
         self.model.setActive(0)
-        self.model.profileLoaded(0, mapping.pack_config(legacy), "Legacy")
+        self.model.profileLoaded(0, legacy_codec.pack_config(legacy), "Legacy")
         before = self.model._pack()
         for editor in (self.sticks, self.triggers):
             editor.setCoordinate(0, 0, 50)

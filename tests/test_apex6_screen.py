@@ -7,8 +7,6 @@ from collections import deque
 from contextlib import ExitStack
 import hashlib
 import io
-import importlib.machinery
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -311,9 +309,8 @@ class SelectionTests(unittest.TestCase):
 class CliTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        loader=importlib.machinery.SourceFileLoader("screen_cli",str(ROOT/"tools/flydigi-screen"))
-        cls.cli=importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name,loader))
-        loader.exec_module(cls.cli)
+        from flydigi.cli import screen
+        cls.cli = screen
 
     def run_cli(self,*args):
         with patch.object(sys,"argv",["flydigi-screen",*args]), \
@@ -336,7 +333,7 @@ class CliTests(unittest.TestCase):
             with patch.object(self.cli.registry,"open_pad",return_value=WiredPad()), \
                     patch.object(self.cli.screen_ota,"find_port",return_value=None), \
                     patch.object(self.cli.gpa6_screen,"upload_picture") as upload:
-                with self.assertRaises(SystemExit): self.run_cli("send",str(path),"--device","/dev/hidraw9")
+                self.assertEqual(self.run_cli("send",str(path),"--device","/dev/hidraw9"),1)
                 for options in [[],["--device","/dev/hidraw9","--via","hid"],
                                 ["--device","/dev/hidraw9","--i-know"],
                                 ["--device","/dev/hidraw9","--port","/dev/ttyACM8"]]:
@@ -354,7 +351,7 @@ class CliTests(unittest.TestCase):
             path.write_bytes(frames(1)[0])
             args = ("send", str(path))
             self.assertEqual(self.run_cli(*args, "--device", "uid:1234"), 1)
-            opened.return_value.send.assert_not_called()
+            opened.return_value.__enter__.return_value.send.assert_not_called()
             self.assertEqual(self.run_cli(*args, "--port", port, "--device", "uid:1234"), 1)
             self.assertEqual(self.run_cli(*args, "--port", "/dev/ttyACM7"), 1)
             link.assert_not_called()

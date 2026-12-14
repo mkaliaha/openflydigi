@@ -16,18 +16,21 @@ select a slot. Never replay it, a write or an operation with failed readback.
 from PySide6.QtCore import QObject, QThread, Signal, Slot
 
 import time
+from threading import Event
 
-from flydigi import (blobs, charger, device, ds5_session, effects, gpa6, gpa6_backup, gpa6_config, gpa6_haptics,
-                     gpa6_profile, gpa6_screen, host_client, identity, lighting, macros, mapping, motion,
-                     profile_write, registry, screen_ota, settings, vader5, vader5_backup,
+from flydigi import (blobs, charger, device, ds5_session, effects, factory_config, gpa6, gpa6_backup, gpa6_config, gpa6_haptics,
+                     gpa6_profile, gpa6_screen, host_client, identity, macros, motion,
+                     registry, screen_ota, settings, vader5, vader5_backup,
                      vader5_library, vader5_live)
 
+from flydigi.application import legacy_profiles as profiles
 from flydigi.application.settings import set_setting
+from flydigi.codecs import legacy
 from flydigi.domain.devices import Driver, Operation
 from flydigi.drivers.access import verify_handle
+from flydigi.drivers.legacy_sessions import LegacyProfiles
 from flydigi.drivers.settings import ApexSettings, LegacySettings, VaderSettings
 
-from .models.profile import LegacyResetResult
 from .models.settings import SettingsReply
 from .apex6 import Backend as Apex6Backend
 
@@ -37,13 +40,13 @@ class DeviceWorker(QObject):
 
     relay_sessions = Signal(object, str)
     info_changed = Signal(dict)          # battery, connection
-    # The blob is `mapping.pack_config`'s -- the profile, and its macro
+    # The blob is `legacy.pack_config`'s -- the profile, and its macro
     # store behind it where the pad has one. One value, because a signal
     # with two halves is a signal something reconnects with one.
     profile_loaded = Signal(int, bytes, str)   # cfg_id, packed config, title
     library_finished = Signal(list, str)
     library_restored = Signal(str, int)
-    profile_write_finished = Signal(object, object)  # LegacyProfileWrite, WriteResult or None
+    profile_write_finished = Signal(object, object, bool)  # request, result, reload required
     vibration_test_finished = Signal()
     vibration_applied = Signal(str, str)       # game name, sides applied
     transport_changed = Signal(dict)     # third-party flag + who holds the pad
@@ -55,10 +58,12 @@ class DeviceWorker(QObject):
     lighting_loaded = Signal(bytes, str, int)  # legacy lighting, UID, slot (-1 for global)
     lighting_written = Signal(int, bool, bytes, str, int)
     lighting_write_failed = Signal(bytes, str, int)
+    legacy_lighting_uncertain = Signal(str)  # UID of the affected controller
     macro_recording_ready = Signal(object)  # original request, after pairing the input reader
     macro_recorded = Signal(object, object, str)  # request, steps or None, error
     active_changed = Signal(int)
-    profile_reset_finished = Signal(object, object)  # LegacyReset, LegacyResetResult or None
+    switch_copy_finished = Signal(object, object)    # LegacySwitchCopy, SwitchCopy or None
+    profile_reset_finished = Signal(object, object)  # LegacyReset, ResetResult or None
     devices_changed = Signal(list)       # every device attached, probed
     scan_finished = Signal()             # also unblock discovery after a failed scan
     vader_snapshot_finished = Signal(str, str)  # original UUID, result
@@ -98,6 +103,10 @@ class DeviceWorker(QObject):
         self._uid = None
         # Discovery supplies a full UID. An empty picker cannot open a pad.
         self._selector = ""
+        # Command 166 also saves the running mapping when issued by lighting.
+        # Refuse even a queued request after an uncertain profile change,
+        # including across a reconnect, until a fresh read of that controller.
+        self._unverified_profiles = set()
         self._stopping = False
         self._apex6_backend = None
 
@@ -187,7 +196,7 @@ class DeviceWorker(QObject):
                 if getattr(ctrl, "dialect", None) == "gpa6":
                     raise identity.WrongDevice("This editor is not yet available for Apex 6")
                 return work(ctrl)
-            except profile_write.ProfileWriteRefused as exc:
+            except profiles.ProfileWriteRefused as exc:
                 self.profile_write_refused.emit(str(exc))
                 return None
             except identity.WrongDevice as exc:
@@ -579,22 +588,28 @@ class DeviceWorker(QObject):
         self.status.emit(f"Reading profile {cfg_id + 1}…")
 
         def work(ctrl):
-            config = mapping.read_config(ctrl, cfg_id)
-            # The read is what switches the pad, so this is Space Station's
-            # "after every applied-config read" case literally: the profile now
-            # running has trigger effects stored in it, and they do not start on
-            # their own. Opening a profile therefore engages its effects, which
-            # is what makes the Triggers page describe something real.
-            effects.engage_stored(ctrl, config, self._code)
-            return config
+            return profiles.select_and_read(LegacyProfiles(ctrl, self._uid), cfg_id)
 
-        config = self._attempt(work, f"reading profile {cfg_id + 1}")
-        if config is None:
+        snapshot = self._attempt(work, f"reading profile {cfg_id + 1}")
+        if snapshot is None:
             self.profile_load_failed.emit(cfg_id)
             return
-        self.profile_loaded.emit(cfg_id, mapping.pack_config(config), config.title)
+        lights = None
+        if snapshot.target.uid in self._unverified_profiles:
+            # Mapping and lighting share command 166. A failed transfer in
+            # either editor requires both baselines before releasing Save.
+            lights = self._attempt(
+                lambda ctrl: profiles.read_lighting(LegacyProfiles(ctrl, snapshot.target.uid), cfg_id),
+                "checking lighting before re-enabling Save")
+            if lights is None:
+                self.profile_load_failed.emit(cfg_id)
+                return
+            self._unverified_profiles.discard(snapshot.target.uid)
+        self.profile_loaded.emit(snapshot.raw, snapshot.packed, snapshot.title)
         self.active_changed.emit(cfg_id)
-        if self._code == "f5":
+        if lights is not None:
+            self.lighting_loaded.emit(lights.data, snapshot.target.uid, lights.slot)
+        elif self._code == "f5":
             self.load_lighting(cfg_id)
         self.status.emit(f"Profile {cfg_id + 1} read")
 
@@ -613,87 +628,38 @@ class DeviceWorker(QObject):
         self.status.emit(f"Restoring {scope} to factory…")
 
         def work(ctrl):
-            with ctrl.claim():
-                registry.verify_legacy(ctrl, expected_uid=request.uid)
-                if request.all_slots:
-                    if not mapping.reset_all_configs(ctrl):
-                        raise blobs.ProtocolError("No reset acknowledgement. Reload and verify the profiles.")
-                    status = mapping.read_status(ctrl)
-                    if status is None:
-                        raise blobs.ProtocolError("Active profile unavailable after reset")
-                    slot = status["active"]
-                    config = mapping.read_config(ctrl, status["raw_active"])
-                    saved = True
-                else:
-                    slot = request.cfg_id
-                    config, saved = mapping.reset_config(ctrl, slot)
-                effects.engage_stored(ctrl, config, self._code)
-                return LegacyResetResult(slot, mapping.pack_config(config), saved)
+            port = LegacyProfiles(ctrl, request.uid)
+            if request.all_slots:
+                return profiles.reset_all_profiles(port)
+            return profiles.reset_profile(port, request.cfg_id, factory_config)
 
         result = self._attempt(work, f"restoring {scope}")
+        if result is None or not result.saved:
+            self._unverified_profiles.add(request.uid)
         self.profile_reset_finished.emit(request, result)
-        if result is None:
+        if result is None or not result.saved:
             return
         if self._code == "f5":
-            self.load_lighting(result.cfg_id)
-        self.status.emit(f"Restored {scope} to factory"
-                         + ("" if result.saved else ", but the save was not acknowledged"))
+            self.load_lighting(result.slot)
+        self.status.emit(f"Restored {scope} to factory")
 
-    @Slot(int)
-    def copy_to_switch(self, cfg_id):
-        """Command 171: copy one profile into the matching Switch slot.
-
-        171 carries a version and a slot id and no blob at all: the pad copies
-        its own working memory into the slot named. So the profile has to be
-        read first -- reading is what makes it the running one -- and anything
-        a Switch cannot run has to be stripped *on the pad* rather than in a
-        copy here, because a copy here is not what gets committed.
-
-        That edit is then undone. It is working memory only -- no 166 anywhere
-        in this method, so the source profile's saved copy is never at risk --
-        but leaving someone's running profile silently normalised is a side
-        effect they did not ask for. Nothing made in this app can trigger it:
-        keyboard binding is host-side and unimplemented here, so `stripped` is
-        empty unless the profile came from Space Station.
-        """
-        target = mapping.switch_cfg_id(cfg_id)
-        self.status.emit(f"Copying profile {cfg_id + 1} to Switch slot {target}…")
+    @Slot(object)
+    def copy_to_switch(self, request):
+        if not self._profile_target_matches(request.uid):
+            self.switch_copy_finished.emit(request, None)
+            return
+        slot = request.cfg_id
+        target = legacy.switch_cfg_id(slot)
+        self.status.emit(f"Copying profile {slot + 1} to Switch slot {target}…")
 
         def work(ctrl):
-            with ctrl.claim():
-                status = mapping.read_status(ctrl)
-                if status is None or status["raw_active"] != cfg_id:
-                    raise profile_write.ProfileWriteRefused("Select the source XInput profile before copying.")
-                config = mapping.read_config(ctrl, cfg_id)
-                original = config.copy()
-                stripped = config.normalise_for_switch()
-                if stripped:
-                    mapping.write_config(ctrl, cfg_id, config, old=original)
-                version = mapping.next_data_version(config.data_version)
-                ok = mapping.save_switch_config(ctrl, target, version)
-                if stripped:
-                    # Put the running profile back. The stripped copy only had
-                    # to exist so that 171 had something to commit -- the pad
-                    # copies its own working memory and there is no blob in the
-                    # packet, so the edit could not be avoided. Writing the
-                    # original back is cheaper than the switch-away-and-back
-                    # that would page it in from flash, and it costs no audible
-                    # re-seat of the trigger motors.
-                    mapping.write_config(ctrl, cfg_id, original, old=config)
-                    config = original
-                effects.engage_stored(ctrl, config, self._code)
-                return ok, stripped
+            return profiles.copy_to_switch(LegacyProfiles(ctrl, request.uid), slot,
+                                           select_source=False, reviewed=request.reviewed)
 
-        result = self._attempt(work, f"copying profile {cfg_id + 1} to Switch", retry=False)
-        if result is None:
-            return
-        ok, stripped = result
-        if not ok:
-            self.status.emit("The pad did not acknowledge the Switch copy")
-            return
-        note = f"; dropped: {', '.join(stripped)}" if stripped else ""
-        self.status.emit(f"Profile {cfg_id + 1} copied to Switch slot "
-                         f"{target}{note}")
+        result = self._attempt(work, f"copying profile {slot + 1} to Switch")
+        if result is None or not result.source_verified:
+            self._unverified_profiles.add(request.uid)
+        self.switch_copy_finished.emit(request, result)
 
     @Slot()
     def refresh_transport(self):
@@ -739,14 +705,18 @@ class DeviceWorker(QObject):
         """Which profile the pad is actually on. Cheap and side-effect free."""
         if self._apex6("refresh_status"):
             return
-        status = self._attempt(mapping.read_status, "reading controller status", retry=True)
+        status = self._attempt(lambda ctrl: profiles.read_status(LegacyProfiles(ctrl, self._uid)),
+                               "reading controller status", retry=True)
         if status:
-            self.active_changed.emit(status["active"])
+            self.active_changed.emit(status.active)
 
     def _profile_target_matches(self, uid):
         # Reject a known picker mismatch before opening anything. Both
         # writers also verify the UUID on the handle before any mutation.
         if uid and (not self._selector or self._selector == f"uid:{uid}"):
+            if uid in self._unverified_profiles:
+                self.profile_write_refused.emit("Profile state unverified. Reload the controller before writing.")
+                return False
             return True
         self.profile_write_refused.emit("Controller changed. Reload before applying the profile.")
         return False
@@ -833,20 +803,23 @@ class DeviceWorker(QObject):
     def write_profile(self, request):
         """Apply a legacy draft to the pad and slot it was submitted for."""
         if not self._profile_target_matches(request.uid):
-            self.profile_write_finished.emit(request, None)
+            self.profile_write_finished.emit(request, None, request.uid in self._unverified_profiles)
             return
         cfg_id = request.cfg_id
         self.status.emit(f"Writing profile {cfg_id + 1}…")
+        dispatched = Event()
 
         def work(ctrl):
-            new = mapping.unpack_config(request.blob, cfg_id)
-            old = mapping.unpack_config(request.previous, cfg_id) if request.previous else None
-            return profile_write.write_profile(
-                ctrl, cfg_id, new, old, code=self._code, save=request.save,
-                expected_active=request.active, expected_uid=request.uid)
+            edit = profiles.ProfileEdit(cfg_id, request.active, request.previous, request.blob,
+                                        request.save, raw=request.raw)
+            port = LegacyProfiles(ctrl, request.uid, dispatched=dispatched)
+            return profiles.apply_profile(port, edit)
 
         result = self._attempt(work, f"writing profile {cfg_id + 1}", retry=False)
-        self.profile_write_finished.emit(request, result)
+        uncertain = dispatched.is_set() if result is None else request.save and not result.saved
+        if uncertain:
+            self._unverified_profiles.add(request.uid)
+        self.profile_write_finished.emit(request, result, uncertain)
 
     @Slot(str, object)
     def test_vibration(self, selector, stop):
@@ -877,12 +850,14 @@ class DeviceWorker(QObject):
 
     @Slot(int)
     def apply_profile(self, cfg_id):
-        ok = self._attempt(lambda ctrl: mapping.apply_config(ctrl, cfg_id),
-                           f"switching to profile {cfg_id + 1}")
-        if ok:
+        result = self._attempt(lambda ctrl: profiles.activate(LegacyProfiles(ctrl, self._uid), cfg_id),
+                               f"switching to profile {cfg_id + 1}")
+        if result is None:
+            return
+        if result.acknowledged:
             self.active_changed.emit(cfg_id)
             self.status.emit(f"Pad switched to profile {cfg_id + 1}")
-        elif ok is not None:
+        else:
             self.failed.emit("No reply to the switch -- the pad may be asleep")
 
     @Slot()
@@ -891,23 +866,11 @@ class DeviceWorker(QObject):
             return
 
         def work(ctrl):
-            with ctrl.claim():
-                # On Vader, even a lighting read selects the entire profile.
-                # A hardware switch since the mapping read takes precedence.
-                if self._code == "f5":
-                    status = mapping.read_status(ctrl)
-                    if status is None or status["active"] != slot:
-                        self.profile_write_refused.emit("Active profile unavailable or changed. Reload lighting.")
-                        return None
-                    raw_slot = status["raw_active"]
-                else:
-                    raw_slot = -1  # global lighting uses transfer ID zero
-                return lighting.read_config(ctrl, max(raw_slot, 0)), raw_slot
+            return profiles.read_lighting(LegacyProfiles(ctrl, self._uid), slot)
 
-        result = self._attempt(work, "reading the lighting config")
-        if result is not None:
-            config, raw_slot = result
-            self.lighting_loaded.emit(bytes(config.blob), self._uid, raw_slot)
+        lights = self._attempt(work, "reading the lighting config")
+        if lights is not None:
+            self.lighting_loaded.emit(lights.data, self._uid, lights.slot)
 
     @Slot(bytes, bytes, bool, str, int)
     def write_lighting(self, blob, previous, save, uid, slot):
@@ -915,60 +878,23 @@ class DeviceWorker(QObject):
             self.lighting_write_failed.emit(blob, uid, slot)
             return
         self.status.emit("Writing lighting…")
-        new = lighting.LedConfig(blob, max(slot, 0))
-
-        def check_slot(ctrl, expected):
-            status = mapping.read_status(ctrl)
-            if status is None or (expected >= 0 and status["raw_active"] != expected):
-                raise profile_write.ProfileWriteRefused(
-                    "Active profile unavailable or changed. Reload lighting.")
-            return status
+        dispatched = Event()
 
         def work(ctrl):
-            with ctrl.claim():
-                if ((self._code == "f5") != (slot >= 0) or self._uid != uid
-                        or identity.read_uid(ctrl) != uid):
-                    raise profile_write.ProfileWriteRefused(
-                        "Controller changed. Reload before applying lighting.")
-                # On Vader the bank is part of the transfer ID. Even a read
-                # with the wrong ID can page in a different working profile.
-                # On Apex 5 only the shared save command needs the active ID.
-                active = check_slot(ctrl, slot)["raw_active"] if slot >= 0 or save else -1
-                current = lighting.read_config(ctrl, new.cfg_id)
-                if current.blob != previous:
-                    raise profile_write.ProfileWriteRefused(
-                        "Lighting changed on the pad. Reload before applying.")
-                if active >= 0:
-                    check_slot(ctrl, active)
-                sent = lighting.write_config(ctrl, new, old=current)
-                if sent:
-                    if active >= 0:
-                        check_slot(ctrl, active)
-                    if lighting.read_config(ctrl, new.cfg_id).blob != blob:
-                        raise profile_write.ProfileWriteRefused(
-                            "Lighting readback differs from the edit. Reload before saving.")
-                saved = False
-                if save:
-                    # Command 166 also commits the running mapping. Preserve
-                    # its version. In the Switch bank 161 reports the wrong
-                    # tag, so read the raw slot's mapping without macros.
-                    status = check_slot(ctrl, active)
-                    version = status["versions"][status["active"]]
-                    if slot >= mapping.SWITCH_BANK:
-                        version = mapping.read_config(ctrl, slot, macros=False).data_version
-                        check_slot(ctrl, active)
-                    saved = mapping.save_config(ctrl, version)
-                    check_slot(ctrl, active)
-                    if saved and lighting.read_config(ctrl, new.cfg_id).blob != blob:
-                        raise profile_write.ProfileWriteRefused(
-                            "Lighting readback differs after Save. Reload and check the pad.")
-                return sent, saved
+            before = profiles.Lighting(slot, previous)
+            port = LegacyProfiles(ctrl, uid, dispatched=dispatched)
+            return profiles.apply_lighting(port, before, blob, save=save)
 
-        result = self._attempt(work, "writing lighting", retry=False)
-        if result is None:
+        result = self._attempt(work, "writing lighting")
+        if result is None or (save and not result.saved):
+            if dispatched.is_set():
+                self._unverified_profiles.add(uid)
+                self.legacy_lighting_uncertain.emit(uid)
+            if result is not None:
+                self.profile_write_refused.emit("Lighting save unconfirmed. Reload the controller before writing.")
             self.lighting_write_failed.emit(blob, uid, slot)
-        else:
-            self.lighting_written.emit(*result, blob, uid, slot)
+            return
+        self.lighting_written.emit(result.packets, result.saved, result.observed.data, uid, slot)
 
     @Slot(bytes, bytes, bool, str, int)
     def write_apex6_lighting(self, blob, previous, save, uid, slot):

@@ -7,7 +7,6 @@ from contextlib import redirect_stdout, redirect_stderr
 import io
 import json
 from pathlib import Path
-import runpy
 import struct
 import sys
 import tempfile
@@ -16,7 +15,9 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from flydigi import gpa6, gpa6_backup, gpa6_config as wire, gpa6_haptics, gpa6_profile as profile, mapping
+from tests.apex6_cli import invoke
+from flydigi import gpa6, gpa6_backup, gpa6_config as wire, gpa6_haptics, gpa6_profile as profile
+from flydigi.domain import controls
 from flydigi.mock.apex6 import FakeApex6
 
 VECTORS = json.loads((ROOT / "tests/fixtures/apex6-mapping-110.json").read_text())
@@ -41,11 +42,10 @@ def pad_for(protocol):
 
 
 def run_cli(pad, *args):
-    main = runpy.run_path(str(ROOT / "tools/flydigi-apex6"))["main"]
+
     out = io.StringIO()
-    with patch.dict(main.__globals__, {"open_selected": lambda _: (pad, pad.uid)}), \
-            patch.object(sys, "argv", ["flydigi-apex6", *args]), redirect_stdout(out), redirect_stderr(io.StringIO()):
-        status = main()
+    with redirect_stdout(out), redirect_stderr(io.StringIO()):
+        status = invoke(pad, *args)
     assert status == 0, out.getvalue()
     return out.getvalue().strip() if args[-1] == "save" else json.loads(out.getvalue())
 
@@ -146,7 +146,7 @@ class CodecTests(unittest.TestCase):
     def test_macro_names_and_steps_survive_migration(self):
         c = profile.MappingConfig(vector("legacy"))
         c.set_macro(2, [{"key": "a", "event": event, "delay": 12}
-                        for event in (mapping.MACRO_PRESS, mapping.MACRO_RELEASE)], name="Burst")
+                        for event in (controls.MACRO_PRESS, controls.MACRO_RELEASE)], name="Burst")
         before = c.macros()
         current = profile.mapping_feature_config(c.blob, 110)
         self.assertEqual(current.macros(), before)

@@ -203,6 +203,11 @@ reply can finish the pending write. After verification the submitted bytes
 and the acknowledged version tag become the baseline. Edits made while
 waiting remain available for the next Apply. Profile selection coalesces
 rapid clicks behind one outstanding read because each read selects a slot.
+These jobs use [shared legacy operations](../flydigi/application/legacy_profiles.py).
+The first status check identifies the active slot. Later status checks
+guard the selected bank, including after the trigger settling delay and
+before replaying each side. The desktop requires an already active,
+reviewed source for Switch copy. A CLI copy explicitly selects it.
 
 While a Vader write or slot switch is in progress, the app blocks quit
 and controller changes until verification or rollback finishes. Direct
@@ -585,7 +590,10 @@ Only passive worker reads opt into a reconnect attempt. A profile read can
 activate a slot. The desktop does not retry it or a mutation following
 failed readback. A factory reset owns a pending request through readback.
 A successful reply advances the verified slot and keeps later draft edits.
-An uncertain reset blocks a shared lighting Save until an explicit reload
-succeeds. The dock uses independent requests for reads, switch changes and
+An uncertain reset, profile write, lighting Save or Switch source blocks
+subsequent legacy writes on that UID. A new read must verify both profile
+and lighting before releasing the block. The raw hardware bank is part of
+the review even when the profiles in two banks contain identical bytes.
+The dock uses independent requests for reads, switch changes and
 lighting uploads. A late completion or error cannot update another dock
 or disconnect a controller.

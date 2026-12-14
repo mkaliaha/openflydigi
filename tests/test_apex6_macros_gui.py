@@ -16,7 +16,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test_apex6_gui import MockBusTests, QT, until
-from flydigi import evdev, gpa6_actions as actions, gpa6_backup, gpa6_config, gpa6_macros, gpa6_profile, macros, mapping, mock
+from flydigi import evdev, gpa6_actions as actions, gpa6_backup, gpa6_config, gpa6_macros, gpa6_profile, macros, mock
+from flydigi.codecs import legacy as legacy_codec
 from flydigi.mock.apex6 import FakeApex6
 from gui.app import App
 from gui.models.profile import ProfileModel
@@ -101,7 +102,7 @@ class MacroModelTests(unittest.TestCase):
         self.model.clear()
         self.model.modelCode = "k5"
         self.model.setActive(0)
-        self.model.profileLoaded(0, mapping.pack_config(mapping.MappingConfig(TestPad().blobs[0])), "Legacy")
+        self.model.profileLoaded(0, legacy_codec.pack_config(legacy_codec.MappingConfig(TestPad().blobs[0])), "Legacy")
         before = self.model._pack()
         self.editor.create(3)
         self.editor.addStep()

@@ -8,7 +8,6 @@ from collections import deque
 import json
 import os
 from pathlib import Path
-import runpy
 import struct
 import subprocess
 import sys
@@ -21,6 +20,7 @@ import zlib
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from tests.apex6_cli import invoke
 from flydigi import device, gpa6, gpa6_config as config, gpa6_profile, identity, waveform
 from flydigi.mock.apex6 import FakeApex6, FakeVader5
 
@@ -401,16 +401,12 @@ class SnapshotTests(unittest.TestCase):
             self.assertIn("already exists", result.stderr)
 
     def test_cli_interrupted_capture_does_not_publish_file(self):
-        module = runpy.run_path(str(ROOT / "tools/flydigi-apex6"))
-        main = module["main"]
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / "snapshot.json"
             self.pad.faults[0xa3] = deque([None, "drop", "drop", "drop"])
-            with patch.dict(main.__globals__, {"open_selected": lambda _: (self.pad, self.pad.uid)}), \
-                    patch.object(sys, "argv", ["flydigi-apex6", "snapshot", str(target)]), \
-                    patch.object(self.pad, "close") as close:
+            with patch.object(self.pad, "close") as close:
                 with self.assertRaises(gpa6.ReplyTimeout):
-                    main()
+                    invoke(self.pad, "snapshot", str(target))
                 close.assert_called_once()
             self.assertFalse(list(Path(directory).iterdir()))
 
