@@ -28,7 +28,7 @@ Kirigami.ScrollablePage {
     Dialogs.FileDialog {
         id: snapshotFile
         property string uid
-        title: "Save Vader 5 Pro diagnostics to a new file"
+        title: "Save controller diagnostics to a new file"
         fileMode: Dialogs.FileDialog.SaveFile
         nameFilters: ["JSON files (*.json)"]
         defaultSuffix: "json"
@@ -97,7 +97,8 @@ Kirigami.ScrollablePage {
                 required property string iconName
                 required property bool mock
                 required property bool supported
-                required property bool vader5Gpa6
+                required property bool configure
+                required property bool diagnostics
                 required property int battery
                 required property int batterySteps
                 required property bool charging
@@ -182,7 +183,7 @@ Kirigami.ScrollablePage {
                             wrapMode: Text.WordWrap
                             font: Kirigami.Theme.smallFont
                             color: Kirigami.Theme.negativeTextColor
-                            visible: card.error !== "" || (!card.supported && !card.vader5Gpa6)
+                            visible: card.error !== "" || !card.supported
                             text: card.error !== ""
                                 ? card.error
                                 : "This app does not drive it — writes are refused."
@@ -190,22 +191,22 @@ Kirigami.ScrollablePage {
 
                         Controls.Label {
                             Layout.fillWidth: true
-                            visible: card.vader5Gpa6
+                            visible: card.configure
                             wrapMode: Text.Wrap
                             text: "Experimental GPA6 configuration. Diagnostics include the controller ID "
                                 + "and active settings. Use Configure to create a restorable backup."
                         }
 
                         Controls.Button {
-                            objectName: "configureVader5"
-                            visible: card.vader5Gpa6
+                            objectName: "configureDevice"
+                            visible: card.configure
                             text: "Configure…"
                             onClicked: App.selectDevice(card.index, true)
                         }
 
                         Controls.Button {
-                            objectName: "exportVaderSnapshot"
-                            visible: card.vader5Gpa6
+                            objectName: "exportDeviceSnapshot"
+                            visible: card.diagnostics
                             enabled: card.uid !== "" && !App.devices.snapshotBusy
                             text: "Save diagnostics…"
                             onClicked: {

@@ -7,15 +7,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from threading import Event
 
-from flydigi import identity, macros
 from flydigi.application.screens import AfterUpload, Picture, panel_for, upload_screen
-from flydigi.domain.devices import Driver
 from flydigi.drivers.screens import ScreenTransport
-from flydigi.drivers.apex_profiles import Apex6
+from flydigi.runtime import controller
 
-from flydigi.runtime import gpa6_jobs as jobs
 from . import reports
-from flydigi.runtime.gpa6_sessions import ApexSession
 from .base import Task
 from .executor import DeviceExecutor
 
@@ -38,9 +34,7 @@ class TestFeedback(Task):
         try:
             if stop.is_set():
                 return
-            pad = Apex6(io._gpa6_target(selector), selector[4:])
-            request = jobs.Gpa6Request(Driver.APEX6, pad.uid, jobs.Vibration(self.slot))
-            jobs.dispatch(request, ApexSession(pad, stop=stop))
+            controller.vibrate(io._gpa6_target(selector), self.slot, stop)
         except Exception as exc:
             io.publish(reports.ProfileWriteRefused(f"Vibration test: {exc}"))
         finally:
@@ -66,23 +60,9 @@ class RecordMacro(Task):
         seconds, selector, stop = self.seconds, self.selector, self.stop
         steps, error = None, ""
         try:
-            if not selector or selector != io._selector:
-                raise identity.WrongDevice("The selected controller changed before recording.")
-            if not stop.is_set() and not io.stopping.is_set():
-                def ready():
-                    io.publish(reports.MacroRecordingReady(stop))
-
-                if self.slot >= 0:
-                    pad = Apex6(io._gpa6_target(selector), selector[4:])
-                    request = jobs.Gpa6Request(Driver.APEX6, pad.uid, jobs.Record(self.slot, seconds))
-                    steps = jobs.dispatch(request, ApexSession(pad, stop=stop, ready=ready)).steps
-                else:
-                    ctrl = io._controller()
-                    if getattr(ctrl, "dialect", None) == "gpa6":
-                        raise identity.WrongDevice("Reload the selected controller before recording.")
-                    steps = macros.record_from_pad(ctrl, seconds,
-                                                   should_stop=lambda: stop.is_set() or io.stopping.is_set(),
-                                                   ready=ready)
+            steps = controller.record(io.connection, io._selector, selector, self.slot, seconds,
+                                      stop, io.stopping,
+                                      ready=lambda: io.publish(reports.MacroRecordingReady(stop)))
         except Exception as exc:
             error = f"Could not record a macro: {exc}"
         io.publish(reports.MacroRecorded(stop, steps, error))
@@ -114,13 +94,12 @@ class UploadScreen(Task):
         try:
             spec = panel_for(code)
             picture = Picture(spec.driver, frames, interval, restore)
-            ctrl = io._controller()
-            if not io._uid or selector != "uid:" + io._uid:
-                raise identity.WrongDevice("The selected controller changed before screen upload.")
+            binding = io.connection()
+            uid = binding.screen_uid(selector, spec.driver)
             io.publish(reports.Status("Switching the screen into upgrade mode…"))
-            transport = ScreenTransport(ctrl, check_cancelled=io.check_cancelled,
+            transport = ScreenTransport(binding.ctrl, check_cancelled=io.check_cancelled,
                 found=lambda path: io.publish(reports.Status(f"Writing {len(frames)} frame(s) over {path}…")))
-            upload_screen(picture, io._uid, transport,
+            upload_screen(picture, uid, transport,
                           lambda sent, total: io.publish(reports.ScreenProgress(sent, total)))
         except Exception as exc:
             io._drop()

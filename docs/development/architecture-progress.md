@@ -20,9 +20,9 @@ Some ran before a phase's last fixes. For example, the CD2 fixture source
 | Phase | Snapshot | State | Deliverables and verification |
 |---|---|---|---|
 | 0 | `c90efb4` | Verified | Register omitted cases, check minimum Python and test inventory. Reproduce and fix selection, input validation, job lifetime, storage, session projection, Auto and feedback failures. Run all seven suites. |
-| 1 | `9d1bfc7` | Verified | Separate framing, bus and observation from authorization. Verify targets on the claimed handle. Compare legacy, Apex and native Vader settings across CLI and Qt including lost readback. |
+| 1 | `9d1bfc7` | Verified | Separate framing, bus and observation from authorization. Verify targets on the claimed handle. Compare legacy, Apex and GPA6 Vader settings across CLI and Qt including lost readback. |
 | 2 | `9878b95` | Verified | Importable command handlers, explicit effects and exit status, pure legacy edits and shared reads, reset, Apply, Save and guarded Switch copy. Check subprocess output and failure traces. |
-| 3 | `2e801cf` | Verified | Separate native codecs, issues, planning, execution and package storage. Compare byte-exact proposals, recovery, conflict and rollback paths. |
+| 3 | `2e801cf` | Verified | Separate GPA6 codecs, issues, planning, execution and package storage. Compare byte-exact proposals, recovery, conflict and rollback paths. |
 | 4 | `fcaab6b` | Verified | Plain edit sessions, scoped jobs, Qt coordinators, editor projections and discard behavior. Run pure, Qt, Kirigami and static checks. |
 | 5 | `4bd5bf0` | Verified | Verify locked preferences, reviewed packages, raw macro choice, screen handover and dock catalog and updates. |
 | 6 | `cde67ec` | Verified | Exercise Auto, relay and renderer ownership, control events, failure and timing contracts. Compare synthetic streams and run Go checks. |
@@ -33,7 +33,7 @@ Some ran before a phase's last fixes. For example, the CD2 fixture source
 Use isolated fakes and mock buses with real devices hidden. Exclude controller
 writes, host service changes and hardware acceptance from these runs.
 Record separately requested device checks below.
-In particular, keep base Apex 6 and native Vader qualification distinct
+In particular, keep base Apex 6 and GPA6 Vader qualification distinct
 from physical Pro testing. Never retry a whole mutation after ambiguous
 dispatch. Keep the previous file formats readable.
 
@@ -73,7 +73,7 @@ selection and whitespace checks passed. No physical behavior was inferred.
   factory and removed five deferred dependency edges. A pure settings import
   leaves the transport unloaded. Added a mypy job for migrated contracts.
 - Compared quick-switch intent, observed results, packets, recovery and mock
-  state across CLI and Qt for legacy, Apex 6 and native Vader. Tested a lost
+  state across CLI and Qt for legacy, Apex 6 and GPA6 Vader. Tested a lost
   verification reply and cancellation before dispatch and during recovery.
 - Review identified a second UUID read replacing the pinned Apex identity,
   retirement during a delayed claim and stale restart and slot operations.
@@ -94,7 +94,7 @@ version selection and a temporary Fedora installation all passed.
   help on the 19 public commands and nested Apex commands. Mapping help now
   calls out browsing and restoration. Subprocess tests hide all real devices.
 - Split legacy profile fields, motion, curves, motors, keys and macro storage
-  into pure codecs. The same vocabulary now serves native and legacy readers.
+  into pure codecs. The same vocabulary now serves GPA6 and legacy readers.
   Injected factory data and separated profile transfers from intent.
 - Shared the legacy read, Apply, Save, lighting, reset and Switch copy paths.
   Tested inactive selection, unchanged Save, lost replies, interrupted
@@ -105,7 +105,7 @@ version selection and a temporary Fedora installation all passed.
   distinguishes its initial poll from safety checks on the running bank.
 - Integration review reproduced a queued lighting Save committing an
   uncertain mapping, a switched bank with identical content, and an
-  interrupt just after native Save reporting success. Guarded the raw bank
+  interrupt just after GPA6 Save reporting success. Guarded the raw bank
   and subsequent jobs and added a separate interruption result.
 - Receiver-level tests counted actual simulated hidraw writes. On a missing
   acknowledgement, the unnumbered legacy transport could transmit command
@@ -119,14 +119,14 @@ and 181 QML passes. Repeated model and shell suites after the last changes
 to raw bank identity and uncertain Save handling. Also passed generated
 QML types and lint, Python 3.9, mypy (17 files), REUSE, actionlint, version
 selection, staged installation, focused operation checks and whitespace.
-Captured a local pre-migration comparison of 72 native CLI traces on the
+Captured a local pre-migration comparison of 72 GPA6 CLI traces on the
 existing simulated profiles, including Save timeouts and rejected edits.
 
 ### Phase 3
 
 - Separated lossless Apex and Vader codecs, immutable profile snapshots,
   qualified editing rules, package storage, operation planning and claimed
-  execution. Replaced the two deferred native imports. Removed the combined
+  execution. Replaced the two deferred GPA6 imports. Removed the combined
   modules after moving desktop, CLI, test and maintained replay callers.
 - Checked all 72 recorded Apex CLI cases, 39 lighting scenarios and 19
   Vader operations before adding dispatch reads. Compared six lighting
@@ -181,7 +181,7 @@ staged installation, test inventory and whitespace passed.
 - Screen framing, immutable encoder results and the Qt projection have
   separate owners. An unfinished gesture or an incomplete encode cannot
   send old or partial frames. The focused run passed 908 custom checks.
-  Dock editing, navigation and native sessions followed in the integrated
+  Dock editing, navigation and GPA6 sessions followed in the integrated
   review below.
 
 Independent review and integration found additional Phase 4 issues.
@@ -196,7 +196,7 @@ Independent review and integration found additional Phase 4 issues.
   token across callbacks. After LED start, drain the transfer. Reproduced
   with 487 mock packets and no real device access.
 - A failed ordinary reload could leave a subsequent recovery waiting for
-  lighting forever. Recovery now asks for both domains. A review of native
+  lighting forever. Recovery now asks for both domains. A review of GPA6
   reloads found a related race when the user edits lighting during the read.
   The final integration run includes the additional revision guard.
 - Restore confirmation now expires on dismissal and pins the destination.
@@ -311,7 +311,7 @@ The same workloads were repeated after extraction, including worker cleanup.
 Review reproduced and fixed additional failures in the integrated tree.
 A malformed second trigger can no longer leave the first one bound.
 A lost logging destination cannot interrupt Auto or relay cleanup. A slow
-DSP call cannot revive an expired level or deliver a native tick after
+DSP call cannot revive an expired level or deliver a GPA6 tick after
 disconnect. A synchronous stop, target change or shutdown cancels desktop
 startup. Conflicting capture records cannot reclassify a failed exit.
 A closed Horizon acknowledgment pipe still requires a complete last record.
@@ -394,7 +394,7 @@ test registration, REUSE, actionlint, version selection and whitespace
 checks passed.
 
 Physical acceptance is limited to the Phase 5 handover checks. The
-base Apex 6 and native Vader paths still rely on simulation or replay.
+base Apex 6 and GPA6 Vader paths still rely on simulation or replay.
 The Phase 6 overload timing result remains a limit. Package staging and
 the container installation leave full RPM, Debian and AppImage testing
 on target systems to the release process.

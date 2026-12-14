@@ -53,8 +53,9 @@ def bind_gpa6_views(app):
     apex["triggerScenes"] = ("Apex6TriggerScenesEditor", dict(editor=profile.gpa6Haptics))
     apex["vibration"] = ("Apex6VibrationEditor", dict(editor=profile.gpa6Haptics))
     profile.gpa6Controller.present(Gpa6View(
-        selected=lambda: (app.devices.currentCode or profile.modelCode) == "k6" and not app.devices.currentIsDock,
-        editable=lambda: profile.apex6 and not app.switchingPad,
+        selected=lambda: not app.devices.currentIsDock and (
+            app.devices.current_driver is profile.gpa6Controller.driver if app.devices.currentCode else profile.activeController is not None),
+        editable=lambda: profile.activeController is not None and not app.switchingPad,
         busy=lambda: profile.writing or lights.writing or profile.refreshing,
         restoring=lambda: app.apexLibrary.restoring,
         message=lambda: "",
@@ -71,7 +72,7 @@ def bind_gpa6_views(app):
     rotary["vibration"] = ("VaderVibration", dict(pad=pad))
     rotary["backups"] = ("VaderBackups", dict(pad=pad, controller=pad.gpa6Controller))
     pad.gpa6Controller.present(Gpa6View(
-        selected=lambda: app.devices.currentVader5Gpa6,
+        selected=lambda: app.devices.current_driver is pad.gpa6Controller.driver,
         restore=pad.restore,
         editable=lambda: pad.draftAvailable,
         busy=lambda: pad.busy or pad.writing,

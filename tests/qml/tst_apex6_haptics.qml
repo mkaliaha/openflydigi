@@ -175,7 +175,7 @@ TestCase {
         let feedback = createTemporaryObject(vibration, suite);
         waitForRendering(feedback);
         Fixture.useLegacy();
-        tryCompare(App.profile, "apex6", false, 5000);
+        tryCompare(App.profile.gpa6Controller, "active", false, 5000);
         tryCompare(App.profile, "loaded", true, 5000);
         tryCompare(App.lighting, "loaded", true, 5000);
         tryCompare(App.settings, "loaded", true, 5000);

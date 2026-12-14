@@ -5,7 +5,8 @@
 from dataclasses import dataclass
 
 from flydigi.application.restore import preview
-from ..jobs.requests import LibraryRequest
+from flydigi.domain.devices import Driver
+from flydigi.runtime.library import LibraryRequest
 
 from PySide6.QtCore import QObject, Property, QUrl, Signal, Slot
 
@@ -15,8 +16,11 @@ class LibraryModel(QObject):
     entriesChanged = Signal()
     requested = Signal(object)
 
-    def __init__(self, parent=None):
+    def __init__(self, driver, parent):
         super().__init__(parent)
+        self._driver = driver
+        self._pending = None
+        self._packages = {}
         self._entries = []
         self._busy = False
         self._message = ""
@@ -35,9 +39,10 @@ class LibraryModel(QObject):
 
     def _submit(self, action, **args):
         if not self._busy:
-            self._send(LibraryRequest(action=action, **args))
+            self._send(LibraryRequest(self._driver, action, **args))
 
     def _send(self, request):
+        self._pending = request
         self._busy = True
         if request.action != "list":
             self._message = ""
@@ -64,7 +69,13 @@ class LibraryModel(QObject):
     def backup(self, selector, slot, name):
         self._submit("backup", selector=selector, slot=slot, name=name.strip())
 
-    @Slot(list, str)
+    @Slot(object, list, str)
+    def receive(self, request, entries, message):
+        if request is not self._pending or request is None:
+            return
+        self._pending = None
+        self.finished(entries, message)
+
     def finished(self, entries, message):
         entries = self._rows(entries)
         if self._entries != entries:
@@ -76,7 +87,13 @@ class LibraryModel(QObject):
         self.changed.emit()
 
     def _rows(self, entries):
-        return entries
+        self._packages = {}
+        rows = []
+        for entry in entries:
+            row = dict(entry)
+            self._packages[row["id"]] = row.pop("package", None)
+            rows.append(row)
+        return rows
 
     @property
     def restoring(self):
@@ -97,8 +114,7 @@ class ApexLibraryModel(LibraryModel):
     """The prompt reviews a specific entry, destination and playback issues."""
 
     def __init__(self, parent=None):
-        super().__init__(parent)
-        self._packages = {}
+        super().__init__(Driver.APEX6, parent)
         self._review = None
         self._review_id = 0
         self._active = None
@@ -111,15 +127,6 @@ class ApexLibraryModel(LibraryModel):
     @property
     def restoring(self):
         return self._active is not None
-
-    def _rows(self, entries):
-        self._packages = {}
-        rows = []
-        for entry in entries:
-            row = dict(entry)
-            self._packages[row["id"]] = row.pop("package", None)
-            rows.append(row)
-        return rows
 
     def _destination(self, selector, slot):
         profile, lights = self._profile, self._lighting
@@ -149,7 +156,7 @@ class ApexLibraryModel(LibraryModel):
             self.changed.emit()
             return 0
         self._review_id += 1
-        request = LibraryRequest(action="restore", selector=selector, slot=slot, entry=entry, preview=reviewed)
+        request = LibraryRequest(self._driver, "restore", selector=selector, slot=slot, entry=entry, preview=reviewed)
         self._review = RestoreReview(request, self._profile.generation, self._lighting.revision)
         notes = ["The mapping will be converted to the destination format."] if reviewed.converted else []
         self._review_text = "\n".join(notes + [issue.message for issue in reviewed.issues])
@@ -203,7 +210,6 @@ class ApexLibraryModel(LibraryModel):
         # would leave a window for Save against the previous controller bytes.
         profile.profileLoaded(snapshot.slot, snapshot, snapshot.name)
 
-    @Slot(list, str)
     def finished(self, entries, message):
         if self._active is not None:
             if self._message:

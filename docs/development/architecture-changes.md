@@ -20,7 +20,7 @@ Existing backup locations, command names and slot numbering remain in use.
   0 through 60 minutes now returns 2. Use zero or `never` for no timeout.
 - The Apex 6 command refuses an ambiguous default and keeps the originally
   verified UUID through reconnect. Use an explicit selector with several
-  Apex 6 controllers. A legacy UID cannot select a native device by prefix.
+  Apex 6 controllers. A legacy UID cannot select a GPA6 device by prefix.
   Interrupting a configuration write now returns 130, even after the
   device may have received Save. Check the active state before retrying.
   Stopping live playback still returns success after normal cleanup.
@@ -29,7 +29,7 @@ Existing backup locations, command names and slot numbering remain in use.
   reset commands. The controller may already have acted on the first
   request. Known reads and indexed mapping, lighting and macro transfer
   packets retain their retries.
-- Native button, zone and macro edits retain reserved bytes with their
+- GPA6 button, zone and macro edits retain reserved bytes with their
   original actions when a preceding action is removed or moved. Restore
   checks the playback rules of the selected destination again before writing.
 - The desktop no longer retries a whole write when verification fails.
@@ -62,7 +62,7 @@ Existing backup locations, command names and slot numbering remain in use.
   still refer to recordings that are absent. Review the draft before Apply.
   Packed profiles include the recordings. The CLI keeps the live store for
   raw files.
-- Native restore previews include the exact file, destination, conversion
+- GPA6 restore previews include the exact file, destination, conversion
   and playback warnings. Replacing the source file requires a new review.
 
 - Confirmations expire when the selected device, slot, reviewed file or

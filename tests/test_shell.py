@@ -1329,7 +1329,7 @@ def test_apex6_pages_and_switching_back_to_apex5(qt_app):
         app.devices.select(1)
         pump(qt_app)
         check("Apex 5 model returns after switching", app.thread.worker.executor._ctrl is legacy
-              and not app.profile.apex6 and app.profile.loaded)
+              and app.profile.activeController is None and app.profile.loaded)
         check("Apex 5 lighting replaces GPA6 edits", not app.lighting.profileLighting and not app.lighting.dirty)
         check("Apex 5 sidebar returns", window.property("drawerSections").toVariant() == SECTIONS)
         window.openSection(ALL_SECTIONS.index("Buttons"))
@@ -1337,7 +1337,7 @@ def test_apex6_pages_and_switching_back_to_apex5(qt_app):
         pump(qt_app)
         check("switching to GPA6 keeps the shared Buttons page", window.property("openPageTitle") == "Buttons")
         check("GPA6 profile loads again", app.thread.worker.executor._ctrl is gpa6_pad
-              and app.profile.apex6 and app.profile.loaded)
+              and app.profile.activeController is not None and app.profile.loaded)
         window.openSection(ALL_SECTIONS.index("DualSense"))
         check("GPA6 DualSense works without adaptive triggers",
               not app.devices.capabilities.get("adaptive_triggers") and app.devices.relay_target().available)
@@ -1362,10 +1362,10 @@ def test_apex6_pages_and_switching_back_to_apex5(qt_app):
         cards = window.findChild(QObject, "deviceCards")
         rows = cards.childItems()
         offers = [card.property("uid") for card in rows
-                  if (button := card.findChild(QObject, "exportVaderSnapshot")) and button.isVisible()]
+                  if (button := card.findChild(QObject, "exportDeviceSnapshot")) and button.isVisible()]
         check("only the GPA6 Vader offers a diagnostic export", offers == [mock.instance("mock:pad3").uid])
         configure = next(button for card in rows
-                         if (button := card.findChild(QObject, "configureVader5")) and button.isVisible())
+                         if (button := card.findChild(QObject, "configureDevice")) and button.isVisible())
         QMetaObject.invokeMethod(configure, "click")
         pump(qt_app, rounds=10)
         check("Configure opens the Vader Controller page",
@@ -2701,7 +2701,7 @@ def test_vader5_controller_selection_guards_drafts(qt_app):
         check("a stale controller confirmation cannot clear a newer macro draft",
               not accept.property("enabled") and app.vader5.macros.draftDirty)
         invoke(dialog, "close")
-        click_card(other, "configureVader5")
+        click_card(other, "configureDevice")
         check("Configure waits before navigating to the other controller",
               dialog.property("visible") and app.devices.pad == first
               and window.property("openPageTitle") == "Devices" and app.vader5.macros.name == "New draft")

@@ -4,11 +4,15 @@
 """Local library management and active-slot requests for the Vader editor."""
 from PySide6.QtCore import Signal, Slot
 
+from flydigi.domain.devices import Driver
 from .library import LibraryModel
 
 
 class VaderLibraryModel(LibraryModel):
     deviceRequested = Signal(str, str)
+
+    def __init__(self, parent):
+        super().__init__(Driver.VADER5, parent)
 
     def reviewRestore(self, selector, slot, entry):
         self.restore(selector, slot, entry)

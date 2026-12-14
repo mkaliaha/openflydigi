@@ -19,7 +19,7 @@ Keep experimental firmware and all acceptance receipts outside Git and CI.
 | Recovery | Portable and full scopes, existing packages, identity and provenance | Verified |
 | Configuration and CLI | Common guarded settings and profile operations, recovery before effects | Verified |
 | Desktop and runtime | Common settings ownership, selection, operation and capability policy | Verified |
-| Review and integration | Independent reviews, archived PR suites, local images, package checks | In progress |
+| Review and integration | Independent reviews, archived PR suites, local images, package checks | Verified |
 
 ## Evidence
 
@@ -74,5 +74,82 @@ Keep experimental firmware and all acceptance receipts outside Git and CI.
   before device access. Tested 327 backend cases and four settings parity
   cases including recovery paths. Existing package and status schemas remain
   readable.
-- Next verify the GPA6 terminology pass across code, documentation and tests
-  and run the complete archive gates and local firmware acceptance.
+- GPA6 names the protocol and its editors. Separate concepts such as the
+  controller's normal output, platform file dialogs and the existing relay
+  status JSON key keep their own meaning. Hardware selection uses driver
+  evidence. The wire dialect is internal to the backend.
+- Controller settings now require the block tag and bank to agree with the
+  transfer, even on a standalone read. The catalog handles both paths and
+  entry IDs for automatic backups, preserving portable restore semantics.
+  External full files still require an explicit choice of scope.
+- The backend inventory resolves actions for each qualified controller.
+  A capability change on the same path forces requalification. Library work
+  carries the original request through a common reply channel so a late reply
+  cannot complete a different selection's operation.
+- Both [recording paths](../../flydigi/macros.py) check identity and the
+  exact running bank under the claim before, during and after capture.
+  A receiver can change peers without changing its input node. Simulated
+  peer swaps and bank aliases discarded the capture before it reached
+  the draft. A switch away and back between checks can still escape detection.
+- The legacy draft now adopts verified metadata and updates dirty state
+  before notifying views. A full GPA6 review retires older passive settings
+  reads. The [settings policy](../../flydigi/application/settings.py)
+  serializes edits that share a reviewed block. Selection and presentation
+  no longer depend on a model flag embedded in the returned values.
+- The [architecture test](../../tests/test_architecture.py) checks for
+  direct claims, wire access and firmware decisions in Qt. Profile and
+  settings integration checks covered both families and rejected stale
+  completions. A second review covered the remaining recording, library
+  and controller lifetime boundaries.
+
+## Integration checks
+
+At `a980c60` the archive passed all 70 backend scripts. The two optional
+monitor checks that need untracked game data ran separately with four
+local configurations. The 22 desktop model scripts passed 483 unit tests
+and 943 model checks. The shell passed 544 checks and two live-control
+scenarios on simulated pads. All 184 Qt Quick checks passed.
+
+Go audio, voice and staging passed, including installed command smoke
+tests outside the source tree. Python 3.9 runtime checks, mypy on 86
+files, QML lint with no warnings, REUSE, actionlint, package version
+checks and test inventory also passed.
+
+All seven local firmware stages passed on the code commit and on an
+annotated tag in a temporary repository with a different checkout.
+Missing and altered images, invalid revisions and CI invocations were
+rejected. The pinned builds were Apex 5 7.0.4.5, Apex 6 family 9.0.8.6
+with simulated base and Pro boards, and Vader 5 Pro 7.1.5.4 and 7.2.2.8.
+Images and receipts stay local. No physical device was used in this pass.
+
+## Repeated GPA6 measurement
+
+At `a980c60`, the [seven-action trace](gpa6-session.md#follow-up-measurement)
+on Apex 6 Pro 150 and Vader 5 Pro 130 gave identical line sets on two
+runs of each mock. The previous figures are from the session migration.
+Each row counts distinct executed Python lines in that scope. Startup,
+shutdown, QML, mock implementations and offline-only paths are excluded.
+
+| Scope | Shared | Pro only | Vader only | Prior overlap | Overlap |
+|---|---:|---:|---:|---:|---:|
+| GUI | 677 | 222 | 31 | 70.0% | 72.8% |
+| GUI without Reload | 667 | 128 | 31 | 76.1% | 80.8% |
+| GUI and backend | 1,999 | 533 | 345 | 64.1% | 69.5% |
+
+These traces include different hardware identification and telemetry work.
+They do not estimate code duplication across the entire repository.
+
+## Remaining distinctions
+
+| Boundary | Reason |
+|---|---|
+| Profile and macro storage | The legacy builds select a bank on read. GPA6 has independent RAM records and a staging protocol. The observed legacy layouts determine whether macros have their own store. |
+| GPA6 mapping, motor and panel capabilities | The qualified build, layout, controls and board features determine which functions can be offered. Matching configuration replies alone cannot qualify an actuator. |
+| Connection lifetime | A selected Apex handle can supply background status. The shared receiver requires a fresh, restricted claim for GPA6 Vader. This is a safety constraint until more transport evidence is available. |
+| Library directories, restore previews and CLI spellings | Existing files and automation must remain usable. A portable import cannot grant authority to overwrite controller-wide settings. These are compatibility and recovery choices. |
+
+The [firmware replay](testing.md#local-firmware-acceptance) exercises the
+configuration handlers and compares covered mock responses with them.
+Board identity, USB and radio delivery, storage and timing are simulated.
+Physical bootloader behavior, actuator feel and retained flash need
+separate hardware checks.

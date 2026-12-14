@@ -19,8 +19,8 @@ from flydigi.application import vader5_edit
 from flydigi.domain.devices import Driver
 from flydigi.drivers import apex_profiles, vader5
 from flydigi.storage import apex6, vader5 as backup, vader5_library
-from gui.jobs.library import LocalLibrary
-from gui.jobs.requests import LibraryRequest
+from flydigi.runtime.library import LibraryRequest
+from gui.models.library import ApexLibraryModel
 from gui.worker import DeviceWorker
 
 
@@ -39,18 +39,17 @@ class LocalLibraryTests(MockBusTests):
         self.worker = DeviceWorker()
         self.worker.set_pad_ready(False)
         self.replies = []
-        self.worker.library_finished.connect(lambda rows, msg: self.replies.append((0, rows, msg)))
-        self.worker.vader_library_finished.connect(lambda rows, msg: self.replies.append((1, rows, msg)))
+        self.worker.library_finished.connect(lambda *reply: self.replies.append(reply))
         self.submissions = []
         self.worker.submitted.connect(self.submissions.append)
 
     def perform(self, index, action, **args):
-        endpoint = (self.worker.profile_library, self.worker.vader_library)[index]
-        endpoint(LibraryRequest(action, **args))
+        request = LibraryRequest((Driver.APEX6, Driver.VADER5)[index], action, **args)
+        self.worker.profile_library(request)
         self.assertIsNone(self.submissions[-1].target)
         self.assertEqual(len(self.replies), 1)
-        family, rows, message = self.replies.pop()
-        self.assertEqual(family, index)
+        original, rows, message = self.replies.pop()
+        self.assertIs(original, request)
         return rows, message
 
     def test_one_local_task_sorts_both_formats_and_preserves_invalid_entries(self):
@@ -63,7 +62,7 @@ class LocalLibraryTests(MockBusTests):
                 self.assertEqual(message, "")
                 self.assertEqual([r["label"] for r in rows], ["alpha", "Invalid package · " + "3" * 32, "Zulu"])
                 self.assertIn("error", rows[1])
-                self.assertEqual("package" in rows[0], index == 0)
+                self.assertIn("package", rows[0])
                 rows, message = self.perform(index, "remove", entry=rows[1]["id"])
                 self.assertIn("removed", message.lower())
                 self.assertEqual([r["name"] for r in rows], ["alpha", "Zulu"])
@@ -72,7 +71,25 @@ class LocalLibraryTests(MockBusTests):
 
     def test_unsupported_format_never_defaults_to_a_gpa6_store(self):
         with self.assertRaises(ValueError):
-            LocalLibrary(Driver.LEGACY, LibraryRequest("list"))
+            LibraryRequest(Driver.LEGACY, "list")
+        with self.assertRaises(ValueError):
+            LibraryRequest(Driver.VADER5, "restore")
+
+    def test_only_the_original_submission_can_settle_the_library(self):
+        library = ApexLibraryModel()
+        sent = []
+        library.requested.connect(sent.append)
+        library.refresh()
+        original, = sent
+        for driver in (Driver.VADER5, Driver.APEX6):
+            library.receive(LibraryRequest(driver, "list"), [], "unrelated")
+            self.assertTrue(library.busy)
+            self.assertEqual(library.message, "")
+        library.receive(original, [], "ready")
+        self.assertFalse(library.busy)
+        self.assertEqual(library.message, "ready")
+        library.receive(original, [], "late")
+        self.assertEqual(library.message, "ready")
 
     def test_refresh_error_returns_to_the_requesting_library(self):
         for index, (store, _) in enumerate(self.sources):

@@ -393,6 +393,7 @@ class Fixture(QObject):
         app.thread.worker.profile_loaded.connect(self._count_profile_read)
         app.thread.worker.current_profile_loaded.connect(self._count_current_read)
         app.thread.worker.lighting_loaded.connect(self._count_lighting_read)
+        app.settings.screenObserved.connect(self._count_screen_read)
         app.settings.observed.connect(self._count_settings_read)
         app.profile.gpa6Controller.snapshotChanged.connect(self._count_gpa6_snapshot)
 
@@ -494,9 +495,10 @@ class Fixture(QObject):
         self._lighting_reads += 1
         self.changed.emit()
 
-    def _count_settings_read(self, state):
-        if not state.get("apex6"):
-            self._screen_reads += 1
+    def _count_screen_read(self, _state):
+        self._screen_reads += 1
+
+    def _count_settings_read(self, _state):
         self._settings_reads += 1
         self.changed.emit()
 

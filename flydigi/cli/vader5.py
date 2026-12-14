@@ -17,7 +17,7 @@ from flydigi.domain.devices import Driver
 from flydigi.domain.vader5 import Config
 from flydigi.drivers import restore as restores, vader5
 from flydigi.drivers.settings import ProfileSettings
-from flydigi.storage.catalog import Catalog, restore_loader, reviewed_loader
+from flydigi.storage.catalog import Catalog, reviewed_loader
 
 
 def build_parser():
@@ -81,8 +81,8 @@ def command(argv, context):
     catalog = Catalog(Driver.VADER5, getattr(args, "directory", None))
     prepared = None
     if args.command == "restore":
-        scope = catalog.profile_scope if args.profile_only else catalog.backup_scope
-        prepared = restore_loader(scope, allow_backup=args.profile_only)(args.file)
+        prepared = (catalog.load_profile(args.file, extract=True) if args.profile_only
+                    else catalog.load_backup(args.file))
     elif args.command == "library" and args.library_command == "restore":
         prepared = catalog.load_entry(args.id)
     elif args.command in ("apply", "show"):

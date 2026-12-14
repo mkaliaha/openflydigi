@@ -9,13 +9,15 @@ export still requires independent validation of the complete result.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Union
+from typing import Sequence, Union
 
-from ..codecs.gpa6 import blocks, migration, rules, wire
+from ..codecs.gpa6 import blocks, edits, migration, rules, wire
 from ..codecs.gpa6.feedback import HapticConfig
 from ..codecs.gpa6.profile import MappingConfig
 from ..codecs.gpa6.profiles import ProfileConfig
 from ..domain import vader5
+from ..domain.gpa6_profile import Snapshot
+from ..domain.sessions import EditSession, Observation, Recovery
 
 Draft = Union[ProfileConfig, vader5.Config]
 
@@ -26,6 +28,38 @@ class Repair:
     zones: tuple[tuple[str, str, int, str], ...] = ()
     buttons: tuple[str, ...] = ()
     detail: str = ""
+
+
+class ProfileSession(EditSession):
+    """Expose the editable domains and the qualified status comparison to a client."""
+
+    @property
+    def can_commit(self) -> bool:
+        return self.recovery is Recovery.NORMAL
+
+    def received_slot(self, raw: int, value: object) -> int | None:
+        if not isinstance(value, Snapshot) or value.slot != raw or self.uid and value.uid != self.uid:
+            return None
+        return value.slot
+
+    @property
+    def profile_dirty(self) -> bool:
+        return self.child_dirty or not self.dirty_domains.isdisjoint((5, 6))
+
+    @property
+    def lighting_dirty(self) -> bool:
+        return 4 in self.dirty_domains
+
+    def observe(self, state: Sequence[int]) -> Observation:
+        if not isinstance(self.baseline, Snapshot):
+            return Observation.IGNORE
+        build = rules.from_info(self.baseline.source())
+        return self.observe_gpa6(state, mapping_crc=build.verify_mapping_crc, global_crc=build.verify_global_crc)
+
+
+def edit_policy(draft: Draft | None) -> edits.EditPolicy:
+    build = rules.from_info(draft.source) if draft is not None else rules.APEX
+    return edits.EditPolicy(build, edits.Mode.DRAFT)
 
 
 def supports_features(draft: Draft) -> bool:

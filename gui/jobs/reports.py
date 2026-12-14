@@ -12,7 +12,6 @@ from dataclasses import dataclass
 from threading import Event
 from typing import TYPE_CHECKING, Protocol
 
-from flydigi.domain.devices import Driver
 from flydigi.domain.gpa6_profile import Snapshot
 
 if TYPE_CHECKING:
@@ -21,6 +20,7 @@ if TYPE_CHECKING:
     from flydigi.application.dock import Observation as DockObservation
     from flydigi.domain.dock import DockRequest, DockLights, SwitchRequest
     from .requests import LegacyProfileWrite, LegacyReset, LegacySwitchCopy
+    from flydigi.runtime.library import LibraryRequest
     from .requests import SettingsReply
     from .requests import Gpa6Job, VaderRequest
     from ..worker import DeviceWorker
@@ -59,17 +59,12 @@ class ProfileLoaded:
 
 @dataclass(frozen=True)
 class LibraryFinished:
-    driver: Driver
+    request: LibraryRequest
     entries: list
     message: str
 
     def notify(self, port: DeviceWorker) -> None:
-        if self.driver is Driver.APEX6:
-            port.library_finished.emit(self.entries, self.message)
-        elif self.driver is Driver.VADER5:
-            port.vader_library_finished.emit(self.entries, self.message)
-        else:
-            raise ValueError("Unsupported profile library format.")
+        port.library_finished.emit(self.request, self.entries, self.message)
 
 
 @dataclass(frozen=True)
@@ -342,12 +337,12 @@ class CurrentProfileLoaded:
 
 
 @dataclass(frozen=True)
-class Apex6ReloadRequired:
+class Gpa6ReloadRequired:
     uid: str
     slot: int
 
     def notify(self, port: DeviceWorker) -> None:
-        port.apex6_reload_required.emit(self.uid, self.slot)
+        port.gpa6_reload_required.emit(self.uid, self.slot)
 
 
 @dataclass(frozen=True)

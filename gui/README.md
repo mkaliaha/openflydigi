@@ -133,7 +133,7 @@ as nearby Python work. A single sample cannot identify the cause. See
 | `coordinators/` | Selection, editing, recordings, catalog refresh and relay ownership |
 | `navigation_policy.py`, `navigation.py` | Stable routes, selected editors and discard decisions |
 | `worker.py`, `jobs/` | GUI submission, one ordered device queue, feature tasks and reports |
-| `../flydigi/runtime/gpa6_jobs.py`, `../flydigi/runtime/gpa6_sessions.py` | Shared native commands and concrete handle lifetimes on the device thread |
+| `../flydigi/runtime/gpa6_jobs.py`, `../flydigi/runtime/gpa6_sessions.py` | Shared GPA6 commands and concrete handle lifetimes on the device thread |
 | `models/` | State shared by views |
 | `qml/` | Window, pages and reusable components |
 | `tray.py` | Desktop tray actions |
@@ -197,12 +197,12 @@ one delayed acquiring the claim. Only a matching reply can update the
 selection. A failed verification must never replay the edit.
 
 [Gpa6Controller](coordinators/gpa6.py) owns the shortcut, reload, switch,
-write and verification decisions for both native adapters. The
+write and verification decisions for both GPA6 adapters. The
 [Gpa6Profile](models/gpa6_profile.py) owns the draft and XMUL editors.
 [Layout rules](models/gpa6_layouts.py) provide the input labels, allowed
 actions, mapping conversions and optional haptic editor.
 
-Both adapters pass the same [NativeJob](jobs/requests.py) to the
+Both adapters pass the same [Gpa6Job](jobs/requests.py) to the
 [worker dispatcher](../flydigi/runtime/gpa6_jobs.py) for polls, reads, switches, profile,
 lighting and global edits. A live review includes global settings,
 lighting, mapping and motor records. Global settings write immediately.
@@ -217,10 +217,14 @@ the selected controller. [Local file tasks](jobs/library.py) preserve
 both on-disk directories and use the matching decoder. Opening a full
 Vader recovery file through Controller can also restore global settings.
 
-Recording and vibration testing use independent stop events. Losing or
-replacing the selected pad cancels pending requests and discards late
-replies. Opening the dock keeps a write to the same pad in progress and
-accepts its verified result, preserving drafts for other settings. A new node
+Recording and vibration testing use independent stop events. For both
+families, the [recorder](../flydigi/macros.py) checks the selected controller
+and running profile before capture, while polling and after Stop. A change
+between polls can go undetected if the original target returns before the
+next check. Losing or replacing the selected pad cancels pending requests
+and discards late replies. Opening the dock keeps a write to the same pad
+in progress and accepts its verified result, preserving drafts for other
+settings. A new node
 for the same UUID triggers an active-slot read even if no offline scan
 occurred. With a draft, the read must match the reviewed bytes and source
 metadata before editing can resume. **Check again** repeats a failed read
@@ -259,24 +263,25 @@ the window alone leaves independently running relays active.
 ## Apex 6 routing
 
 The worker opens `k6` explicitly and checks the selected UUID. It routes
-native operations through `apex6.py` and rejects GPA6 handles in the legacy
-`_attempt` path. Keep `identity.SUPPORTED` limited to the legacy devices.
-Do not retry native writes automatically or redirect an edit to a different
+profile operations through [the GPA6 job adapter](jobs/gpa6_profile.py)
+and rejects GPA6 handles in the legacy `_attempt` path. Keep
+`identity.SUPPORTED` limited to the legacy devices.
+Do not retry GPA6 writes automatically or redirect an edit to a different
 pad or slot after reconnecting.
 
-`ProfileModel` compares immutable `domain.native.Snapshot` values. Native
-editors work on copies of `codecs.gpa6.profiles.ProfileConfig`. Only the
+`Gpa6Controller` compares immutable [snapshots](../flydigi/domain/gpa6_profile.py).
+Apex 6 editors work on copies of `codecs.gpa6.profiles.ProfileConfig`. Only the
 matching worker reply can advance the baseline with verified bytes.
 After an unconfirmed Save the worker rejects queued mutations for the
-same UUID until it reads the full active profile. The legacy submodels receive no
-native config. Mapping changes refresh the native editors together so layer
+same UUID until it reads the full active profile. Legacy submodels never
+receive GPA6 data. Mapping changes refresh the editors together so layer
 and macro choices stay current. `TargetFields` supplies typed outputs and
 each Qt model provides its own notifications.
 
 The selected UUID owns the editor session. An explicit switch drains the
 old handle's worker replies and clears its editors. A disconnect cancels
 outstanding reads and retains unsent drafts for the same controller.
-`ProfileModel` coalesces current-profile reads and hands the worker an
+`Gpa6Controller` coalesces current-profile reads and hands the worker an
 identity token. The result carries the slot, mapping and lighting together.
 Only the matching request can install that snapshot. Picking another slot
 or controller retires the request, even on a later return to the same UUID.
@@ -287,20 +292,20 @@ or controller retires the request, even on a later return to the same UUID.
 up to five activators per button, typed output parameters and profile-wide
 press timings. Unknown activators and targets remain readable and unchanged
 until an explicit button reset.
-The native button table lacks Home and LT/RT sources. The Apex picker omits
+The GPA6 button table lacks Home and LT/RT sources. The Apex picker omits
 C/Z because the Apex has no physical C/Z buttons. Stored entries stay intact.
 Turbo intervals use 10 ms steps. Create macros in the selected layer before
 binding them to a button.
 
 `Gpa6AnalogModel` supplies Sticks and Triggers with exact response coordinates,
 stick flags/presets, and zone editing for each side/layer. Response points apply
-across all layers. The plot uses the native points directly and is labelled as a
+across all layers. The plot uses the stored points directly and is labelled as a
 preview. Unknown response records disable only response editing. Unsupported
 zones remain readable until explicitly cleared.
 
 ### Macros
 
-`Gpa6MacrosModel` edits native definitions by layer and ID, independently of
+`Gpa6MacrosModel` edits XMUL definitions by layer and ID, independently of
 button/zone bindings. It stages a complete draft so changing both halves of a
 press/release pair is possible before backend validation. **Update macro** copies
 only changed fields into the current mapping. Unsupported stored bodies can be
@@ -320,12 +325,12 @@ ended on a chord. Changing pads or reloading the profile cancels the recording.
 
 ### Vibration and triggers
 
-`Apex6HapticsModel` and its three `Apex6FeedbackModel` children adapt the native
+`Apex6HapticsModel` and its three `Apex6FeedbackModel` children adapt the GPA6
 `HapticConfig` without duplicating its codecs or transition rules. Grip controls
 apply to both motors, with strength tables selected by the captured capability
 flag. Trigger binding/strength and scenes remain independent per side. Scenes
 offer three travel levels and frequency for the four repeating presets. Returning
-to Normal from a scene resets response/Base zones through the backend. All native
+to Normal from a scene resets response/Base zones through the backend. All GPA6
 editors refresh together. Mapping and motor bytes enter the staged package before
 any notification, so a view never sees half an edit. Unsupported/non-restorable
 motor records disable their own controls. Zero trigger feedback strength is shown
@@ -333,7 +338,7 @@ explicitly, with a level-1 action that preserves the current mode.
 
 ### Gyro and firmware-dependent mappings
 
-`Gpa6GyroModel` uses the native mapping's motion methods for targets,
+`Gpa6GyroModel` uses the XMUL mapping's motion methods for targets,
 hold/toggle activation, primary and secondary keys (including LT/RT), inversion,
 mouse radius and exact response coordinates. Settings apply across all layers.
 Opening the editor preserves absent records, both supported layouts, reserved
@@ -358,7 +363,7 @@ mapping for these edits. See [XMUL firmware requirements](../docs/protocol/gpa6.
 
 ### Write transactions
 
-Both native profile adapters submit [EditorWrite](../flydigi/application/gpa6_profiles.py)
+Both GPA6 profile adapters submit [EditorWrite](../flydigi/application/gpa6_profiles.py)
 through the family driver. [Gpa6WriteDialog](qml/components/Gpa6WriteDialog.qml)
 uses a single-use navigation review for Apply and Save. Invalidate the
 review on an editor revision or target change, including a shortcut away
@@ -377,11 +382,11 @@ Persistent motor commands use GPA6 area 0. Area 1 is for streaming.
 On failure, the backend reverses journaled steps only when the current
 state still matches the expected bytes. A save failure leaves verified
 RAM in place because the flash result may be unknown. The app allows one
-pending native profile write, keeps edits on failure and ignores replies
+pending GPA6 profile write, keeps edits on failure and ignores replies
 for a different pad. Acknowledgements carry the submitted bytes so later
 edits remain dirty.
 
-`LightingModel` uses shared colour controls with native effect parameters.
+`LightingModel` uses shared colour controls with GPA6 effect parameters.
 Lighting submits only its own changes. **Save** queues the whole active slot.
 On protocol 110 a lighting save can also migrate the stored XMUL 1.9 mapping
 to 1.10. Apex 6 Pro 9.0.8.6 retains the unchanged 1.9 layout.
@@ -394,7 +399,7 @@ Simultaneous changes to the same domain keep the draft and require a reload.
 
 The [xHaptics page](../docs/development/xhaptics.md#desktop-handoff) manages
 host audio settings, manual playback and per-game Auto. The app owns the
-launcher independently of the QML page and native slots. The selected pad
+launcher independently of the QML page and profile slots. The selected pad
 must report haptic triggers or linear grips. Run
 `python3 tests/test_apex6_xhaptics_gui.py` for the offscreen editor tests.
 
@@ -402,8 +407,8 @@ The Apex 6 sidebar includes Controller, Device, Buttons, Macros, Sticks,
 Gyro, Vibration, Triggers, Lighting, xHaptics on supported pads and DualSense. Screen also requires
 `App.screen.reportedPanel`.
 
-Native Triggers exposes scenes and response/zones without depending on the legacy
-force-effect capability flag. Apex profile packages use `storage.apex6.Library`.
+On Apex 6 the Triggers page exposes scenes, response curves and zones
+independently of the legacy force-effect capability flag. Apex profile packages use `storage.apex6.Library`.
 Both screen families call `application.screens.upload_screen` with the submitting
 UID and immutable frames. The driver validates the USB handover under a claim.
 The Vibration page shares the CLI’s `drivers.feedback.VibrationTest` backend.
@@ -425,7 +430,7 @@ drawer. `next_section` keeps a visible route across pad changes and otherwise
 returns the device home. Devices and Setup are always reachable.
 
 [Navigation](navigation.py) supplies the selected controller to one
-[Gpa6Page](qml/pages/Gpa6Page.qml) for each of the nine native sections.
+[Gpa6Page](qml/pages/Gpa6Page.qml) for each of the nine GPA6 sections.
 Register a shared editor once in [the view bindings](coordinators/gpa6_views.py).
 Use a concrete component for an optional capability such as trigger scenes
 or a full-device backup. Shared mapping controls depend on
@@ -442,10 +447,10 @@ same review rules as closing the window.
 
 ### Status and controls
 
-The legacy Controller page gates the third-party control switch on the
-model code and main firmware. `DeviceModel.versionsReceived()` uses
-`motion.THIRD_PARTY_MIN_FIRMWARE` unless the backend supplies an explicit
-availability flag. Apex 6 exposes its native setting on the Device page.
+The Controller page shows the legacy takeover switch only when the backend
+reports `third_party_available`. The legacy driver checks the model and
+firmware again under the claim before changing the setting. Apex 6 exposes
+its GPA6 setting on the Device page.
 
 The drawer header combines battery, connection, active profile and the
 device picker. The picker shows a menu only when more than one device is listed.
@@ -505,7 +510,7 @@ module with a `@QmlElement` must define `QML_IMPORT_NAME = "OpenFlydigi"` and
 | `lighting.py` | `LightingModel` and `ColourListModel` stage effect parameters and colours. Legacy effects use up to five colours. |
 | `profile.py`, `profile_list.py`, `profile_files.py` | Project the edit session and slot contents. Queue scoped profile imports and exports on a separate thread pool. |
 | `legacy_controls.py`, `legacy_feedback.py` | Edit buttons, turbo, motion, sticks, triggers and vibration. |
-| `profile_common.py`, `gpa6_*.py`, `apex6_haptics.py` | Key labels, curve helpers and the [native editors](#apex-6-routing). |
+| `profile_common.py`, `gpa6_*.py`, `apex6_haptics.py` | Key labels, curve helpers and the [GPA6 editors](#apex-6-routing). |
 | `profile_catalog.py`, `library.py`, `vader5_library.py` | One QML library, local package collections and device-bound backup and restore reviews. |
 | `macros.py` | `MacroModel` and `MacroStepsModel` track legacy macros, recording and selected steps. |
 | `imaging.py`, `screen_draft.py`, `screen_encoding.py`, `screen.py` | Decode bounded source frames, edit a panel draft and publish the latest complete encode. A drag invalidates upload until the final framing has been encoded. |
@@ -519,10 +524,11 @@ module with a `@QmlElement` must define `QML_IMPORT_NAME = "OpenFlydigi"` and
   this boundary. QtGui image classes handle decoding and framing. A QML
   `Repeater` draws the dock preview. Convert Python RGB tuples to `#rrggbb`
   at the QML boundary.
-- `ProfileModel._recompute_dirty()` compares the packed profile with the
-  stored slot and includes any pending native macro draft. The `dirty`
-  getter returns this cached result. `saveNeeded` tracks whether a loaded
-  profile still lacks an explicit save acknowledgement.
+- `ProfileModel` binds the selected driver to one editor. `LegacyDraft`
+  tracks the packed profile and any separate macro store. `Gpa6Profile`
+  includes pending macro edits and tracks lighting separately. Both expose
+  cached draft state. `saveNeeded` tracks whether a loaded profile still
+  lacks an explicit save acknowledgement.
 - `canApply` and `canSaveToFlash` require the open slot to match the
   active slot. A legacy verification read would select an inactive slot,
   and command 166 commits the running profile without a slot ID.
@@ -531,7 +537,7 @@ module with a `@QmlElement` must define `QML_IMPORT_NAME = "OpenFlydigi"` and
 
 ```bash
 python3 tests/test_models.py           # headless, no engine
-python3 tests/test_apex6_gui.py         # native worker/model integration and failures
+python3 tests/test_apex6_gui.py         # GPA6 worker/model integration and failures
 python3 tests/test_apex6_firmware_gui.py # firmware compatibility and migration
 python3 tests/test_apex6_analog_gui.py  # response/zone fixtures and profile lifecycle
 python3 tests/test_apex6_macros_gui.py  # macro fixtures, drafts, bindings and transactions

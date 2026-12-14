@@ -40,11 +40,12 @@ class Recording(QObject):
     def vibrationTesting(self):
         return self._vibration_stop is not None
 
+    def _target(self):
+        target = self._profile.liveTarget
+        return target if target is not None and target[0] == self._selected_pad() else None
+
     def _gpa6_target(self):
-        snapshot = self._profile.reviewedSnapshot
-        if snapshot is None or not self._profile.canApply or self._selected_pad() != "uid:" + snapshot.uid:
-            return None
-        return "uid:" + snapshot.uid, snapshot.slot
+        return self._target() if self._profile.reviewedSnapshot is not None else None
 
     @Slot()
     def startVibrationTest(self):
@@ -81,7 +82,12 @@ class Recording(QObject):
 
     @Slot(float)
     def _record_legacy_macro(self, seconds):
-        self._start_macro_recording(seconds, self._profile.macros.recorded, self._selected_pad(), -1)
+        target = self._target() if self._profile.config is not None else None
+        if target is None:
+            self._profile.macros.recorded(None)
+            self._device.error = "Reload the selected profile before recording."
+            return
+        self._start_macro_recording(seconds, self._profile.macros.recorded, *target)
 
     @Slot()
     def recordGpa6Macro(self):

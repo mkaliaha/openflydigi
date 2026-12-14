@@ -83,6 +83,11 @@ class Library:
             raise ValueError("library ID must be 32 lowercase hexadecimal characters")
         return self.directory / (entry_id + ".json")
 
+    def contains_path(self, path: Path | str) -> bool:
+        """Recognize only a direct entry path in this library, without following aliases."""
+        source = Path(path).absolute()
+        return bool(_ENTRY.fullmatch(source.stem) and self.path(source.stem).absolute() == source)
+
     def entries(self) -> Iterator[tuple[str, Path]]:
         for path in sorted(self.directory.glob("*.json")):
             if _ENTRY.fullmatch(path.stem):

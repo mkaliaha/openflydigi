@@ -8,7 +8,6 @@ from PySide6.QtCore import Property, QObject, QUrl, Signal, Slot
 from PySide6.QtQml import QmlElement
 
 from flydigi.codecs import panel
-from flydigi import screen
 from flydigi.application.screens import LEGACY_MAX_FRAMES as MAX_FRAMES, OtaError, Picture, panel_status
 
 from .imaging import ZOOM_MAX, ZOOM_MIN, decode_image
@@ -29,7 +28,7 @@ class ScreenModel(QObject):
 
     changed = Signal()
     uploadRequested = Signal(list, int, bool)
-    settingRequested = Signal(int, bool)     # sub-id, value
+    settingRequested = Signal(str, bool)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -482,11 +481,11 @@ class ScreenModel(QObject):
 
     @Slot(bool)
     def setAlwaysOn(self, value):
-        self.settingRequested.emit(screen.SUB_OFF_SCREEN, bool(value))
+        self.settingRequested.emit("always_on", bool(value))
 
     @Slot(bool)
     def setStatusBarAlwaysOn(self, value):
-        self.settingRequested.emit(screen.SUB_STATUS_BAR, bool(value))
+        self.settingRequested.emit("status_bar_always_on", bool(value))
 
     # -- replies from the worker -------------------------------------------
 

@@ -18,7 +18,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test_apex6_gui import MockBusTests, QT, until
 from flydigi import evdev, macros, mock
 from flydigi.drivers import apex_profiles
-from flydigi.drivers import gpa6_live
 from flydigi.codecs.gpa6 import actions, targets, blocks, macros as gpa6_macros, profile as xmul
 from flydigi.codecs import legacy as legacy_codec
 from flydigi.mock.apex6 import FakeApex6
@@ -430,6 +429,23 @@ class SelectedRecordingTests(MockBusTests):
         editor.commit()
         self.assertEqual(self.app.profile.gpa6Config.mapping.macro(33)["steps"], pair)
 
+    def test_legacy_recording_drops_input_if_the_active_bank_changes_before_delivery(self):
+        self.select(0, self.legacy)
+        profile = self.app.profile
+        before = profile._snapshot()
+
+        def capture(ctrl, seconds, should_stop, ready):
+            ready()
+            ctrl.active = 1
+            return [dict(key="x", event=1, delay=0), dict(key="x", event=0, delay=50)]
+
+        with patch.object(macros, "record_from_pad", capture):
+            profile.macros.record(profile.padKeys.index("m1"))
+            until(lambda: not self.app.macroRecording)
+        self.assertIn("Reload", self.app.device.error)
+        self.assertEqual(self.legacy.active, 1)
+        self.assertEqual(profile._snapshot(), before)
+
     def test_gpa6_recording_drops_input_if_slot_changes_before_or_during_capture(self):
         self.select(1, self.gpa6_pad)
         self.gpa6_pad.change_profile(1)
@@ -453,7 +469,7 @@ class SelectedRecordingTests(MockBusTests):
 
     def test_gpa6_recording_drops_transient_controller_change(self):
         self.select(1, self.gpa6_pad)
-        with patch.object(gpa6_live, "time") as clock:
+        with patch.object(macros, "time") as clock:
             clock.monotonic.return_value = 10
 
             def capture(ctrl, seconds, should_stop, ready):
@@ -575,7 +591,7 @@ class SelectedRecordingTests(MockBusTests):
             self.app.devices.select(0)
             self.assertFalse(self.app.macroRecording)
             release.set()
-            until(lambda: self.app.padReady and self.app.profile.loaded and not self.app.profile.apex6)
+            until(lambda: self.app.padReady and self.app.profile.loaded and self.app.profile.activeController is None)
             self.assertFalse(self.app.profile.config.macros())
             self.select(1, self.gpa6_pad)
             self.assertFalse(self.app.profile.dirty)

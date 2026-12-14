@@ -233,7 +233,7 @@ class Gpa6Controller(QObject):
 
     @Property(bool, notify=changed)
     def profileDirty(self):
-        return self.profile.profileDirty
+        return self.profile.profile_dirty
 
     def can_write(self, *, lighting, save):
         if not self.ready:

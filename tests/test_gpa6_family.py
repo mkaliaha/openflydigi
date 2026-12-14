@@ -14,6 +14,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from flydigi import gpa6, identity
+from flydigi.application.gpa6_draft import ProfileSession
 from flydigi.application.gpa6_profiles import EditorWrite
 from flydigi.application.settings import SettingChange, rebase_setting, reviewed_settings
 from flydigi.codecs.gpa6.blocks import global_field
@@ -47,6 +48,21 @@ class Gpa6FamilyTests(unittest.TestCase):
 
     def mutations(self):
         return [cmd for cmd, _ in self.pad.history if cmd not in (1, 4, 7, 0xa1, 0xa3)]
+
+    def test_profile_session_rejects_foreign_or_misaddressed_replies(self):
+        for spec in VARIANTS:
+            with self.subTest(spec=spec):
+                self.prepare(spec)
+                session = ProfileSession()
+                session.select(self.uid)
+                source = self.before.freeze()
+                self.assertEqual(session.received_slot(source.slot, source), source.slot)
+                self.assertIsNone(session.received_slot(source.slot + 1, source))
+                self.assertIsNone(session.received_slot(source.slot, b"legacy"))
+                session.select("cc" * 16)
+                self.assertIsNone(session.received_slot(source.slot, source))
+                session.failed(dispatched=True)
+                self.assertFalse(session.can_commit)
 
     def test_bound_editor_requires_complete_one_shot_guard_even_before_begin(self):
         for spec in VARIANTS:

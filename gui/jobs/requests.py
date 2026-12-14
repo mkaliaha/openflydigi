@@ -16,17 +16,6 @@ from flydigi.domain.gpa6_profile import Snapshot
 from flydigi.runtime.gpa6_jobs import Gpa6Request, Poll, Read, Setting, Switch
 
 
-@dataclass(frozen=True)
-class LibraryRequest:
-    action: str
-    path: str = ""
-    entry: str = ""
-    name: str = ""
-    selector: str = ""
-    slot: int = -1
-    preview: Preview | None = None
-
-
 @dataclass(frozen=True, eq=False)
 class SettingsTarget:
     """A connection generation. Even A → B → A retires the first target."""
@@ -39,7 +28,7 @@ class SettingsTarget:
 class SettingsRequest:
     target: SettingsTarget
     sequence: int
-    name: str = ""  # Page field, empty for an explicit refresh.
+    name: str = ""  # Backend setting name, empty for an explicit refresh.
     change: SettingChange | None = None
     baseline: Snapshot | None = None
 

@@ -11,11 +11,12 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from flydigi import factory_config
+from flydigi import factory_config, identity
 from flydigi.codecs import legacy
 from flydigi.application import legacy_profiles as profiles
 from flydigi.application.legacy_import import Backup, MacroChoice
 from flydigi.domain import controls
+from flydigi.domain.devices import OperationCancelled
 from flydigi.drivers.legacy_sessions import LegacyProfiles
 from flydigi.mock.pad import FakePad
 
@@ -304,6 +305,61 @@ class ProfileTests(unittest.TestCase):
         self.addCleanup(delay.stop)
         self.pad = FakePad(slots=8)
         self.port = LegacyProfiles(self.pad, self.pad.uid)
+
+    def test_legacy_draft_keeps_later_edits_and_rejects_an_aliased_confirmation(self):
+        editor = profiles.LegacyDraft()
+        editor.session.select(self.pad.uid)
+        editor.session.browse(0)
+        packed = bytes(self.pad.blobs[4])
+        self.assertEqual(editor.received_slot(4, packed), 0)
+        self.assertIsNone(editor.received_slot(4, object()))
+        editor.open(packed, 4)
+        editor.current.title = "Submitted"
+        candidate = editor.snapshot()
+        editor.current.title = "Later"
+        result = profiles.WriteResult(1, saved=True, data_version=42)
+        with self.assertRaises(profiles.ProfileWriteRefused):
+            editor.confirm(candidate, 0, result)
+        self.assertEqual(editor.session.baseline, packed)
+        saved, title = editor.confirm(candidate, 4, result)
+        self.assertEqual(editor.session.draft, editor.snapshot())
+        self.assertEqual(title, "Submitted")
+        self.assertEqual(editor.current.title, "Later")
+        self.assertEqual(editor.current.data_version, 42)
+        self.assertEqual(editor.session.baseline, saved)
+        self.assertTrue(editor.profile_dirty)
+        editor.confirm(editor.snapshot(), 4, profiles.WriteResult(1, saved=True, data_version=43))
+        self.assertFalse(editor.profile_dirty)
+        self.assertEqual(editor.session.draft, editor.session.baseline)
+
+    def test_retirement_blocks_takeover_and_rechecks_before_each_binding_side(self):
+        for operation, expected in (("takeover", [1, 4]), ("binding", [1, 4, 82, 1, 4])):
+            with self.subTest(operation=operation), patch.object(self.pad, "send", wraps=self.pad.send) as send:
+                def check():
+                    if len(send.call_args_list) == len(expected):
+                        raise OperationCancelled("retired")
+
+                port = LegacyProfiles(self.pad, self.pad.uid, check_cancelled=check)
+                with self.assertRaises(OperationCancelled):
+                    if operation == "takeover":
+                        port.change_takeover(True)
+                    else:
+                        port.apply_binding({"vibParams": "16,16,16,16"})
+                self.assertEqual([call.args[0][3] for call in send.call_args_list], expected)
+
+    def test_takeover_checks_firmware_and_reads_back_under_one_claim(self):
+        for firmware, supported in (("7.0.2.9", False), ("7.0.3.0", True)):
+            pad = FakePad(firmware=firmware)
+            port = LegacyProfiles(pad, pad.uid)
+            with self.subTest(firmware=firmware), patch.object(pad, "send", wraps=pad.send) as send:
+                if supported:
+                    port.change_takeover(True)
+                else:
+                    with self.assertRaisesRegex(identity.WrongDevice, "third-party control"):
+                        port.change_takeover(True)
+                self.assertEqual([call.args[0][3] for call in send.call_args_list],
+                                 [1, 4, 17, 16] if supported else [1, 4])
+                self.assertEqual(pad.claims, 1)
 
     def test_passive_status_selecting_inspection_and_browsing_are_different(self):
         self.pad.active = 6

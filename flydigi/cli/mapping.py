@@ -555,9 +555,12 @@ def record_macro(job):
     if config.mapping(args.key)[0] == "macro":
         print(f"note: {args.key} already runs a macro, so pressing it "
               "now plays that one rather than recording it")
-    print(f"Recording for {args.seconds:g} s — play the sequence on "
-          "the pad now. Anything still held is released at the end.")
-    steps = macro_recorder.record_from_pad(job.port.ctrl, args.seconds)
+
+    def ready():
+        print(f"Recording for {args.seconds:g} s — play the sequence on "
+              "the pad now. Anything still held is released at the end.", flush=True)
+
+    steps = job.port.record(snapshot.raw, args.seconds, ready=ready)
     if not steps:
         raise ValueError("nothing was recorded. If another program has "
                          "taken the pad over, the evdev node stops reporting — "

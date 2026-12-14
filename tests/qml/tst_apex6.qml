@@ -27,7 +27,7 @@ TestCase {
         tryCompare(App.profile, "loaded", true, 5000);
         tryCompare(App.settings, "loaded", true, 5000);
         tryCompare(App.lighting, "loaded", true, 5000);
-        verify(App.profile.apex6);
+        verify(App.profile.gpa6Controller.active);
     }
 
     function cleanup() {
@@ -35,7 +35,7 @@ TestCase {
         tryCompare(App.profile, "loaded", true, 5000);
         tryCompare(App.settings, "loaded", true, 5000);
         tryCompare(App.lighting, "loaded", true, 5000);
-        verify(!App.profile.apex6);
+        verify(!App.profile.gpa6Controller.active);
     }
 
     function test_settings_write_gpa6_values() {

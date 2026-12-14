@@ -34,9 +34,8 @@ from PySide6.QtCore import (Property, QAbstractListModel, QModelIndex, QSettings
                             Signal, Slot)
 from PySide6.QtQml import QmlElement
 
-from flydigi import ds5_session, factory_config, identity, prefs, registry
-from flydigi.domain.devices import Driver, Operation, support
-from flydigi.drivers.access import observation
+from flydigi import ds5_session, prefs, registry
+from flydigi.runtime import inventory
 
 # See gui/models/device.py for what these two names do.
 QML_IMPORT_NAME = "OpenFlydigi"
@@ -48,7 +47,7 @@ ICONS = {registry.KIND_PAD: "input-gaming",
          registry.KIND_DOCK: "battery-full-charging"}
 
 
-def detail(entry):
+def detail(entry, facts):
     """The second line of a picker row: what it is, and what is wrong with it.
 
     Never the nickname, which is the first line. This is what distinguishes two
@@ -61,11 +60,11 @@ def detail(entry):
     parts.append(entry["path"])
     if entry.get("error"):
         parts.append(entry["error"])
-    elif entry.get("vader5_gpa6"):
+    elif facts.configure:
         parts.append("experimental GPA6 configuration")
-    elif entry.get("code") == "k6" and entry.get("dialect") == "gpa6":
+    elif facts.experimental:
         parts.append("experimental configuration")
-    elif not entry.get("supported"):
+    elif not facts.supported:
         parts.append("not driven by this app")
     return " · ".join(parts)
 
@@ -100,43 +99,8 @@ class DevicesModel(QAbstractListModel):
     ErrorRole = Qt.UserRole + 15
     CodeRole = Qt.UserRole + 16
     BatteryStepsRole = Qt.UserRole + 17
-    Vader5Gpa6Role = Qt.UserRole + 18
-
-    # Which roles each field of a probe entry feeds, so a poll that found one
-    # number different can say which number rather than replacing the row. The
-    # derived roles are the reason this is not one field to one role: a label
-    # falls back through four fields, a detail line reads six.
-    #
-    # A field that reaches no role at all is listed with an empty tuple, so
-    # that a field this table has never heard of is distinguishable from one it
-    # has decided about -- see `_moved_roles`, which treats the unknown as
-    # every role. `family` and `device_type` are identity the label never
-    # shows, `code` feeds `model` upstream in `flydigi/registry.py` and its own
-    # role here, since a pad's key list and its capabilities both depend on it,
-    # `info` is the raw reply the entry was built from, and `connect_type` is
-    # read from the pad's own model rather than from here.
-    FIELD_ROLES = {
-        "path": (PathRole, LabelRole, DetailRole, SelectorRole),
-        "kind": (KindRole, IconRole),
-        "product": (LabelRole, DetailRole, ModelRole),
-        "model": (LabelRole, DetailRole, ModelRole),
-        "nickname": (NicknameRole, LabelRole),
-        "uid": (UidRole, SelectorRole),
-        "mac": (SelectorRole,),
-        "mock": (MockRole, DetailRole),
-        "supported": (SupportedRole, DetailRole),
-        "vader5_gpa6": (Vader5Gpa6Role, DetailRole),
-        "error": (ErrorRole, DetailRole),
-        "battery": (BatteryRole,),
-        "battery_steps": (BatteryStepsRole,),
-        "charging": (ChargingRole,),
-        "firmware": (FirmwareRole,),
-        "family": (),
-        "device_type": (),
-        "code": (CodeRole,),
-        "connect_type": (),
-        "info": (),
-    }
+    ConfigureRole = Qt.UserRole + 18
+    DiagnosticsRole = Qt.UserRole + 19
 
     countChanged = Signal()
     currentChanged = Signal()
@@ -159,6 +123,7 @@ class DevicesModel(QAbstractListModel):
         self._entries = []
         # One decoded row per entry, keyed by role, plus the three tallies the
         # page and the sidebar bind to. Both are filled in by `_set_entries`.
+        self._facts = []
         self._rows = []
         self._pad_count = 0
         self._dock_count = 0
@@ -187,7 +152,7 @@ class DevicesModel(QAbstractListModel):
             self.KindRole: b"kind", self.PathRole: b"path",
             self.SelectorRole: b"selector", self.IconRole: b"iconName",
             self.MockRole: b"mock", self.SupportedRole: b"supported",
-            self.Vader5Gpa6Role: b"vader5Gpa6",
+            self.ConfigureRole: b"configure", self.DiagnosticsRole: b"diagnostics",
             self.BatteryRole: b"battery", self.ChargingRole: b"charging",
             self.BatteryStepsRole: b"batterySteps",
             self.FirmwareRole: b"firmware", self.NicknameRole: b"nickname",
@@ -198,19 +163,19 @@ class DevicesModel(QAbstractListModel):
     def rowCount(self, parent=QModelIndex()):
         return 0 if parent.isValid() else len(self._entries)
 
-    def _decode(self, entry):
+    def _decode(self, entry, facts):
         """One probe result, as the fields a delegate and a page will ask for."""
         return {
             self.LabelRole: registry.label(entry),
-            self.DetailRole: detail(entry),
+            self.DetailRole: detail(entry, facts),
             self.KindRole: entry["kind"],
             self.PathRole: entry["path"],
             self.SelectorRole: registry.key(entry),
             self.IconRole: ICONS.get(entry["kind"], "network-card"),
             self.MockRole: bool(entry.get("mock")),
-            self.Vader5Gpa6Role: bool(entry.get("vader5_gpa6")),
-            self.SupportedRole: bool(entry.get("supported") or
-                                     (entry.get("code") == "k6" and entry.get("dialect") == "gpa6")),
+            self.ConfigureRole: facts.configure,
+            self.DiagnosticsRole: facts.diagnostics,
+            self.SupportedRole: facts.supported,
             self.BatteryRole: (-1 if entry.get("battery") is None
                                else int(entry["battery"])),
             self.BatteryStepsRole: int(entry.get("battery_steps", 5)),
@@ -232,7 +197,8 @@ class DevicesModel(QAbstractListModel):
         """
         self._entries = entries
         self._inventory = registry.PadInventory(entries)
-        self._rows = [self._decode(entry) for entry in entries]
+        self._facts = [inventory.project(entry) for entry in entries]
+        self._rows = [self._decode(entry, facts) for entry, facts in zip(entries, self._facts)]
         self._pad_count = sum(1 for e in entries
                               if e["kind"] == registry.KIND_PAD)
         self._dock_count = sum(1 for e in entries
@@ -314,7 +280,7 @@ class DevicesModel(QAbstractListModel):
     def _current_view(self):
         """The picker properties sharing currentChanged, before a bus update."""
         return (self._current, self.currentKind, self.currentLabel, self.currentCode,
-                self.capabilities, self.currentVader5Gpa6)
+                self.capabilities, self.current_driver)
 
     def _same_devices(self, entries):
         """Whether this is the same devices in the same order as now.
@@ -346,35 +312,18 @@ class DevicesModel(QAbstractListModel):
         not something the bus does; a binding that quietly went stale would be
         very hard to see, and the comparison is three integers.
         """
-        previous = self._entries
+        previous = self._rows
         tallies = (self._pad_count, self._dock_count, self._has_mock)
         self._set_entries(entries)
-        for row, (was, now) in enumerate(zip(previous, entries)):
-            roles = self._moved_roles(was, now)
-            if not roles:
-                # Something moved in a field no role reads -- the raw info
-                # blob, most often. Nothing on screen is describing it.
-                continue
-            index = self.index(row, 0)
-            self.dataChanged.emit(index, index, sorted(roles))
+        # Compare what the view actually reads. New backend fields and derived
+        # actions need no second table telling Qt which input changed which role.
+        for row, (was, now) in enumerate(zip(previous, self._rows)):
+            roles = [role for role, value in now.items() if was[role] != value]
+            if roles:
+                index = self.index(row, 0)
+                self.dataChanged.emit(index, index, sorted(roles))
         if tallies != (self._pad_count, self._dock_count, self._has_mock):
             self.countChanged.emit()
-
-    def _moved_roles(self, was, now):
-        """Which roles differ between two readings of one device."""
-        roles = set()
-        for field in set(was) | set(now):
-            if was.get(field) == now.get(field):
-                continue
-            fed = self.FIELD_ROLES.get(field)
-            if fed is None:
-                # A field this model has never been told about. Reporting every
-                # role costs one row's worth of reads; reporting none would
-                # leave a delegate showing something the bus has stopped
-                # saying.
-                return set(self.roleNames())
-            roles.update(fed)
-        return roles
 
     def _reselect(self, previous_kind):
         pad_row = self._inventory.restore(self._pad, startup=self._first_scan)
@@ -405,7 +354,7 @@ class DevicesModel(QAbstractListModel):
         """Keep the pick through an unplug, never its authorization to write."""
         row = self._row_for(wanted, registry.KIND_DOCK)
         available = ""
-        if row >= 0 and support(observation(self._entries[row]), Operation.SETTING).available:
+        if row >= 0 and self._facts[row].dock_ready:
             available = wanted
         changed = wanted != self._dock
         self._dock = wanted
@@ -456,7 +405,7 @@ class DevicesModel(QAbstractListModel):
         row = self._row_for(selector, registry.KIND_PAD)
         # A unique relay row still offers Stop. _set_pad keeps it out of
         # the worker's write targets and the saved desktop preference.
-        if row >= 0 and (self._entries[row].get("relay_only") or self._inventory.target(row)):
+        if row >= 0 and (self._facts[row].owns_session or self._inventory.target(row)):
             return row
         return -1
 
@@ -551,10 +500,12 @@ class DevicesModel(QAbstractListModel):
     def currentIsDock(self):
         return self.currentKind == registry.KIND_DOCK
 
-    @Property(bool, notify=currentChanged)
-    def currentVader5Gpa6(self):
-        return (0 <= self._current < len(self._rows)
-                and self._rows[self._current][self.Vader5Gpa6Role])
+    @property
+    def current_driver(self):
+        """Driver for the visible row. Only selected_target can authorize a job."""
+        if 0 <= self._current < len(self._facts):
+            return self._facts[self._current].driver
+        return None
 
     @Property(str, notify=currentChanged)
     def currentCode(self):
@@ -582,14 +533,7 @@ class DevicesModel(QAbstractListModel):
         Workers always recheck eligibility before sending output.
         """
         row = self._row_for(self._pad, registry.KIND_PAD)
-        if row < 0 or self._rows[row][self.Vader5Gpa6Role]:
-            return {}
-        entry = self._entries[row]
-        caps = dict(identity.CAPABILITIES.get(entry.get("code"), {}))
-        caps.update(ds5_session.feedback_capabilities(entry))
-        presets = factory_config.FACTORY_LIGHTING.get(entry.get("device_type"), ())
-        caps["factory_lighting_slots"] = [i for i, preset in enumerate(presets) if preset is not None]
-        return caps
+        return dict(self._facts[row].capabilities) if row >= 0 else {}
 
     @Property(bool, notify=currentChanged)
     def adaptiveTriggers(self):
@@ -639,14 +583,14 @@ class DevicesModel(QAbstractListModel):
         if self._snapshot_pending:
             return
         row = self._row_for("uid:" + uid, registry.KIND_PAD)
-        target = self._inventory.target(row, Driver.VADER5)
-        if target is None:
-            self._snapshot_message = "Cannot identify the original Vader 5 Pro. Refresh the device list."
+        target = self._inventory.target(row)
+        if target is None or not self._facts[row].diagnostics:
+            self._snapshot_message = "Cannot identify the original controller. Refresh the device list."
         elif not url.toLocalFile():
             self._snapshot_message = "Choose a local file for the snapshot."
         else:
             self._snapshot_pending = uid
-            self._snapshot_message = f"Reading the active profile from Vader 5 Pro {uid}…"
+            self._snapshot_message = f"Reading the active profile from controller {uid}…"
             self.snapshotRequested.emit(target.observation.path, target.uid, url.toLocalFile())
         self.snapshotChanged.emit()
 
@@ -654,7 +598,7 @@ class DevicesModel(QAbstractListModel):
     def snapshotFinished(self, uid, message):
         if uid and uid == self._snapshot_pending:
             self._snapshot_pending = ""
-            self._snapshot_message = f"Vader 5 Pro {uid} · {message}"
+            self._snapshot_message = f"Controller {uid} · {message}"
             self.snapshotChanged.emit()
 
     @Slot(int)
@@ -672,9 +616,8 @@ class DevicesModel(QAbstractListModel):
         if changed:
             self.currentChanged.emit()
 
-    @Slot(int, result="QVariant")
     def entry(self, row):
-        """One row as a plain dict, for a details panel."""
+        """Copy the raw probe for Python callers. QML consumes the projected roles."""
         if 0 <= row < len(self._entries):
             return dict(self._entries[row])
         return {}

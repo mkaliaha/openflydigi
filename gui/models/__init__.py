@@ -47,8 +47,7 @@ from .macros import (MACRO_DEFAULT_INTERVAL, MACRO_STEP_EVENTS,
 from .profile import TITLE_MAX_CHARS, ProfileModel
 from .screen import FIT_MODES, MAX_FRAMES, ScreenModel
 from .gpa6_settings import Gpa6SettingsModel
-from .settings import (PRECISION_NAMES, PRECISION_WIRE, SENSITIVITY_NAMES,
-                       SENSITIVITY_WIRE, SettingsModel)
+from .settings import SettingsModel
 from .setup import SetupChecksModel, SetupModel
 
 __all__ = [
@@ -62,8 +61,8 @@ __all__ = [
     "DEFAULT_TARGET", "EFFECTS", "EFFECT_NAMES", "KEEP_CURRENT", "KEY_CLUSTERS",
     "KEY_LABELS", "MACRO_DEFAULT_INTERVAL", "MACRO_STEP_EVENTS",
     "MACRO_TYPES", "MOTION_ENABLE_TYPES", "motion_keys",
-    "MOTION_NO_KEY", "MOTION_TARGETS", "PRECISION_NAMES", "PRECISION_WIRE",
-    "RECORD_SECONDS", "ROUTE_NAMES", "SENSITIVITY_NAMES", "SENSITIVITY_WIRE",
+    "MOTION_NO_KEY", "MOTION_TARGETS",
+    "RECORD_SECONDS", "ROUTE_NAMES",
     "STEP_DELAY_MAX",
     "TARGETS",
     "TIER_LABELS", "TITLE_MAX_CHARS",

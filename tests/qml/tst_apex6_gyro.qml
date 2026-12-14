@@ -169,7 +169,7 @@ TestCase {
         compare(findChild(page, "gpa6GyroTarget").currentIndex, 2);
         compare(findChild(page, "gpa6GyroKey").currentIndex, keyIndex("M4"));
         Fixture.useLegacy();
-        tryCompare(App.profile, "apex6", false, 5000);
+        tryCompare(App.profile.gpa6Controller, "active", false, 5000);
         tryCompare(App.profile, "loaded", true, 5000);
         tryCompare(App.lighting, "loaded", true, 5000);
         tryCompare(App.settings, "loaded", true, 5000);

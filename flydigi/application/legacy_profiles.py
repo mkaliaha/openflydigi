@@ -10,6 +10,7 @@ from typing import ContextManager, Protocol
 
 from ..codecs import legacy
 from ..domain.devices import Operation, ResolvedTarget
+from ..domain.sessions import EditSession, Recovery
 
 
 class ProfileWriteRefused(Exception):
@@ -48,6 +49,63 @@ class WriteResult:
     data_version: int | None = None
     verified: bytes | None = None
     committed: EditorBaseline | None = None
+
+
+class LegacyDraft:
+    """One mutable view of a packed profile, including any separate macro store.
+
+    The session retains only immutable values. Replacing the view invalidates
+    consumers before they can inspect the next revision.
+    """
+
+    def __init__(self) -> None:
+        self.session = EditSession()
+        self.current: legacy.MappingConfig | None = None
+
+    @property
+    def profile_dirty(self) -> bool:
+        return self.session.dirty
+
+    @property
+    def can_commit(self) -> bool:
+        return self.session.recovery not in (Recovery.CONFLICT, Recovery.RELOAD)
+
+    @staticmethod
+    def received_slot(raw: int, value: object) -> int | None:
+        if not isinstance(value, (bytes, bytearray)):
+            return None
+        return legacy.logical_slot(raw)
+
+    def replace(self, config: legacy.MappingConfig | None) -> None:
+        self.current = config
+        self.session.invalidate()
+
+    def open(self, packed: bytes, raw: int) -> None:
+        config = legacy.unpack_config(packed, raw)
+        self.session.opened(bytes(packed), self.session.slot, raw, contents=legacy.profile_contents(config))
+        self.replace(config)
+
+    def snapshot(self) -> bytes:
+        if self.current is None:
+            raise ValueError("No open legacy profile.")
+        return legacy.pack_config(self.current)
+
+    def mark_changed(self) -> None:
+        self.session.edited(self.snapshot() if self.current is not None and self.session.slot >= 0 else None)
+
+    def confirm(self, submitted: bytes, raw: int, result: WriteResult) -> tuple[bytes, str]:
+        """Adopt only device metadata in the live draft so later local edits survive."""
+        if self.current is None or self.session.raw != raw:
+            raise ProfileWriteRefused("The open profile changed. Reload before continuing.")
+        verified = legacy.unpack_config(result.verified or submitted, raw)
+        if result.data_version is not None:
+            verified.data_version = result.data_version
+        self.session.invalidate()
+        self.current.adopt_metadata(verified)
+        packed = legacy.pack_config(verified)
+        self.session.verified_bytes(packed, saved=result.saved, contents=legacy.profile_contents(verified))
+        self.mark_changed()
+        return packed, verified.title
 
 
 @dataclass(frozen=True)

@@ -14,14 +14,14 @@ from the wire format.
 | Phase | Verification | State |
 |---|---|---|
 | Baseline | Replay the same seven actions through the selected desktop controller twice on each mock | Recorded |
-| Native jobs | Archived index passed 23 queue and dispatch tests plus 11 write tests | Verified |
-| Paired firmware evidence | Local archived replay of four pinned images and both native configuration paths | Verified |
+| GPA6 jobs | Archived index passed 23 queue and dispatch tests plus 11 write tests | Verified |
+| Paired firmware evidence | Local archived replay of four pinned images and both GPA6 configuration paths | Verified |
 | Session and lighting | 27 paired tests across three endpoints, including mixed drafts, late edits and lost replies | Verified |
 | Retire old routes | Migrated direct worker and Qt tests. 434 model tests and 936 checks passed. Fixed and retested two shell and two Qt Quick cases. | Verified |
-| Global settings | Both A0 routes use NativeJob with cancellation through dispatch. Verified both sleep controls and 77 typed sources. | Verified |
+| Global settings | Both A0 routes use `Gpa6Job` with cancellation through dispatch. Verified both sleep controls and 77 typed sources. | Verified |
 | Recheck A4 staging | Paired firmware A3 reads preserved a staged write on both builds. 53 archived guard and queue tests passed. | Verified |
 | Live global settings | Retain RAM 1 in the live review and keep it out of portable packages. 205 archived tests and paired driver replay with real A0, A2, A4 and A7 handlers. | Verified |
-| Native mock comparison | Compared raw replies, active bytes and storage with both native images. Tested 483 mappings on each and 448 additional gyro cases on Vader. | Verified |
+| GPA6 mock comparison | Compared raw replies, active bytes and storage with both GPA6 images. Tested 483 mappings on each and 448 additional gyro cases on Vader. | Verified |
 | Legacy transfer review | Ran the real UID, bank and data handlers on both legacy images. Qualified packet guards, replacement peers, lost acknowledgements and retry refusal. | Verified |
 | Settings review | Reproduced two overlapping foreground requests and stale independent reads. Added paired tests for both orderings and verified serialized edits and failure handling. | Verified |
 | Integration | Four local firmware images, 70 backend scripts, 466 model tests plus 936 checks, two live-control tests and 544 shell checks, 184 Qt Quick passes. Go audio, voice, staged launch, typing, Python 3.9, QML lint and packaging checks passed. | Verified |
@@ -57,7 +57,7 @@ from any of those counts.
 
 ## What the images establish
 
-- [Both native images](../../tools/firmware_acceptance/native_profiles.py)
+- [Both GPA6 images](../../tools/firmware_acceptance/gpa6_profiles.py)
   can persist RAM 1 during a slot change or Save. With the previous Pro
   driver an external Quick Switch change reached storage at Save. A
   stale sleep edit could also overwrite a newer value. The revised

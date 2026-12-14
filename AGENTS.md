@@ -34,8 +34,12 @@ profile module and its generators have a separate license from most backend code
   `ci/test-suites` and check new contracts with `ci/check-types`.
 - [GUI guide](gui/README.md) covers PySide6 models, the device worker,
   Kirigami pages, QML bindings, scrolling and tests. Keep blocking device I/O
-  off the GUI thread. Preserve the selected device and profile across async
-  operations. A late reply must never update a different pad.
+  off the GUI thread. Keep Qt focused on presentation, user input, pending
+  UI state and delivery of results. Consume backend capabilities and submit
+  operations on the reviewed target. Keep device claims, protocol selection,
+  firmware gates, wire formats and recovery rules in the backend. Use GPA6
+  consistently for that protocol. Preserve the selected device and profile
+  across async operations. A late reply must never update a different pad.
 - [Protocol](PROTOCOL.md) and [GPA6 reference](docs/protocol/gpa6.md)
   document wire formats and firmware gates. The [Apex 6 CLI guide](docs/reference/apex6-cli.md)
   covers backup, recovery and slot numbering. Use `tests/fake_pad.py`,

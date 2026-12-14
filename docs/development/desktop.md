@@ -45,7 +45,7 @@ discard. An ordinary poll cannot clear an unconfirmed mutation.
 ### Profile library
 
 [ProfileCatalog](../../gui/models/profile_catalog.py) supplies one dialog
-on Controller and Devices. The selected native controller determines the
+on Controller and Devices. The selected GPA6 controller determines the
 package format. Offline users can select a family for local operations.
 Changing format, selecting another controller or retiring a connection
 invalidates outstanding file dialogs and approvals. A late listing
@@ -129,12 +129,12 @@ for the destination. The worker rechecks the reviewed profile and warnings
 before restoring. An explicitly confirmed restore still permits recovery
 of a profile with playback warnings.
 
-The [native backend](../../gui/apex6.py) reads settings back immediately.
+The [GPA6 settings driver](../../flydigi/drivers/settings.py) reads settings back immediately.
 Profile and lighting writes check the UUID, slot and original bytes. Reconnect
 retains unsent edits. Both profile buttons require the active slot, a ready pad,
 no write in progress and no unfinished macro draft. **Apply** requires changes.
 **Save profile** is available even for an unchanged loaded profile.
-[Native GUI implementation](../../gui/README.md#apex-6-routing)
+[GPA6 GUI implementation](../../gui/README.md#apex-6-routing)
 
 Repeated clicks on Reload share an outstanding profile read. The slot,
 mapping and lighting come from one accepted snapshot. Replacing the lighting
@@ -273,7 +273,7 @@ maintained in [gui/README.md](../../gui/README.md#tests).
 - The Buttons page binds its list model only for a loaded legacy profile.
   Otherwise `KeyMapModel` would expose editable placeholder rows for every
   [model key](../../flydigi/codecs/legacy/keys.py), 23 on Apex 5 or 25 on Vader 5 Pro.
-  Apex 6 and GPA6 Vader use the native editor.
+  Apex 6 and GPA6 Vader share the XMUL editor.
 - `GameFilterModel.total` distinguishes an unavailable game list from a filter
   with no matches.
 - An item's own `visible` property does not prove that it is drawable when an

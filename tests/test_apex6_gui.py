@@ -112,7 +112,7 @@ class MockBusTests(unittest.TestCase):
         self.app.devices.select(row)
         until(lambda: self.app.thread.worker.executor._ctrl is pad and self.app.device.connected
               and self.app.settings.loaded and self.app.profile.loaded
-              and self.app.settings.apex6 == (getattr(pad, "dialect", None) == "gpa6"))
+              and self.app.settings._target.uid == pad.uid)
 
 
 class DeviceQueueTests(unittest.TestCase):
@@ -1684,6 +1684,39 @@ class VaderGpa6Tests(MockBusTests):
         self.assertTrue(self.app.lighting.dirty)
         self.assertTrue(self.app.padReady)
 
+    def test_device_actions_follow_the_complete_probe_even_in_place(self):
+        picker = self.picker
+        apex, vader, legacy = (picker.entry(i) for i in range(3))
+        actions = (picker.ConfigureRole, picker.DiagnosticsRole)
+
+        def offers(row):
+            return tuple(picker.data(picker.index(row, 0), role) for role in actions)
+
+        self.assertEqual(offers(0), (False, False))
+        self.assertEqual(offers(1), (True, True))
+        self.assertEqual(offers(2), (False, False))
+        changed = []
+        picker.dataChanged.connect(lambda top, _end, roles: changed.append((top.row(), set(roles))))
+        for invalid in (dict(vader5_gpa6=False), dict(format_versions=None), dict(error="Busy")):
+            with self.subTest(invalid=invalid):
+                changed.clear()
+                picker.devicesReceived([apex, dict(vader, **invalid), legacy])
+                self.assertEqual(offers(1), (False, False))
+                self.assertEqual(len(changed), 1)
+                self.assertEqual(changed[0][0], 1)
+                self.assertTrue(set(actions) <= changed[0][1])
+                picker.exportSnapshot(self.vader.uid, self.url)
+                self.assertFalse(picker.snapshotBusy)
+                picker.devicesReceived([apex, vader, legacy])
+                self.assertEqual(offers(1), (True, True))
+        shallow = registry.probe_pad(self.vader, registry.blank(self.vader.path, "pad"), deep=False)
+        picker.devicesReceived([apex, shallow, legacy])
+        self.assertEqual(offers(1), (False, False))
+        picker.select(1)
+        self.assertIsNone(picker.current_driver)
+        self.assertIsNone(picker.selected_target(Driver.VADER5))
+        self.assertFalse(self.output.exists())
+
     def test_dialog_requires_a_unique_snapshot_capable_uuid(self):
         original = self.picker.entry(1)
         requests = []
@@ -1723,7 +1756,7 @@ class VaderGpa6Tests(MockBusTests):
         self.select(2, legacy)
         self.picker.select(1)
         until(lambda: self.app.thread.worker.executor._ctrl is None and not self.app.profile.loaded)
-        self.assertTrue(self.picker.currentVader5Gpa6)
+        self.assertIs(self.picker.current_driver, Driver.VADER5)
         self.assertEqual(self.picker.capabilities, {})
         self.assertEqual(self.picker.relay_target(), ds5_session.RelayTarget())
         self.assertIsNone(prefs.Prefs().primary_pad())
@@ -1734,7 +1767,7 @@ class VaderGpa6Tests(MockBusTests):
         self.assertFalse(self.picker.snapshotBusy)
         self.assertFalse(self.output.exists())
         self.picker.devicesReceived(list(reversed(devices)))
-        self.assertTrue(self.picker.currentVader5Gpa6)
+        self.assertIs(self.picker.current_driver, Driver.VADER5)
         self.assertEqual(self.app.thread.worker.executor._selector, "")
         self.assertEqual({cmd for cmd, _ in self.vader.history}, {1, 4, 7})
 
@@ -1823,7 +1856,7 @@ class PickerStartupTests(MockBusTests):
                 until(lambda: self.app.lighting.loaded)
                 profile, picker = self.app.profile, self.app.devices
                 self.assertEqual(profile.modelCode, code)
-                self.assertFalse(profile.apex6)
+                self.assertIsNone(profile.activeController)
                 destination = "uid:" + picker.entry(1)["uid"]
                 prompts = []
                 self.app.confirmPadRequested.connect(lambda *args: prompts.append(args))
@@ -1881,8 +1914,8 @@ class PickerStartupTests(MockBusTests):
         # Check the handle and the device bytes independently of the picker's
         # cached row and the settings model's optimistic value.
         self.assertEqual(worker.executor._ctrl.uid, legacy.uid)
-        self.assertFalse(self.app.settings.apex6)
-        self.assertFalse(self.app.profile.apex6)
+        self.assertFalse(self.app.settings.gpa6Settings.values)
+        self.assertIsNone(self.app.profile.activeController)
         self.assertEqual(settings.read_status(legacy)["sleep_minutes"], 23)
         self.assertEqual(bytes(gpa6_pad.global_data), before)
 
@@ -1901,7 +1934,7 @@ class PickerStartupTests(MockBusTests):
         self.app.shutdown()
         self.launch()
         self.assertIs(self.app.thread.worker.executor._ctrl, gpa6_pad)
-        self.assertTrue(self.app.settings.apex6)
+        self.assertTrue(self.app.settings.gpa6Settings.values)
         self.assertEqual(self.app.devices.currentIndex, 1)
         self.assertEqual(prefs.Prefs().primary_pad(), "uid:" + legacy.uid)
         self.assertEqual(self.app.devices.daemonPadIndex, 1)
@@ -2247,7 +2280,7 @@ class DesktopBacklogTests(MockBusTests):
         profile.write(True)
         self.assertFalse(settings.gpa6Settings.editable)
         settings._enqueue(SettingChange(self.pad.uid, "quick_switch", not previous))
-        self.app.thread.worker.profile_library(approved)
+        self.library._send(approved)
         profile.loadRequested.emit(2)
         until(lambda: not profile.writing and "Reload" in self.library.message)
         self.assertIn("Reload", self.library.message)
@@ -2637,7 +2670,7 @@ class QueuedProfileTests(MockBusTests):
 
     def hold_apply(self, save):
         profile = self.app.profile
-        if profile.apex6:
+        if profile.activeController is not None:
             profile.gpa6Buttons.addAction()
             signal, writer = profile.gpa6Controller.requested, self.worker.gpa6_job
         else:
@@ -2837,12 +2870,12 @@ class QueuedProfileTests(MockBusTests):
             profile.select(slot)
         until(lambda: profile.loaded and profile.slots.active == 1)
         self.assertEqual(profile.cfgId, 1)
-        self.assertEqual(self.first.slot if profile.apex6 else self.first.active, 1)
+        self.assertEqual(self.first.slot if profile.activeController is not None else self.first.active, 1)
         for slot in (2, 1, 3):
             profile.select(slot)
         until(lambda: profile.loaded and profile.slots.active == 3)
         self.assertEqual(profile.cfgId, 3)
-        self.assertEqual(self.first.slot if profile.apex6 else self.first.active, 3)
+        self.assertEqual(self.first.slot if profile.activeController is not None else self.first.active, 3)
 
     def test_fast_selection_apex5(self):
         self.check_fast_selection("k5")
@@ -2925,8 +2958,8 @@ class QueuedProfileTests(MockBusTests):
         other = mock.instance("mock:pad1")
         self.select(1, other)
         until(lambda: lights.canWrite)
-        self.app.editing.apex6_reload_required(pad.uid, profile.cfgId)
-        self.app.editing.apex6_reload_required(other.uid, profile.cfgId + 1)
+        self.app.editing.gpa6_reload_required(pad.uid, profile.cfgId)
+        self.app.editing.gpa6_reload_required(other.uid, profile.cfgId + 1)
         self.assertTrue(profile.canApply and lights.canWrite)
 
     def test_first_explicit_reload_after_gpa6_conflict_reads_the_pad(self):
@@ -3341,7 +3374,7 @@ class FoundationTests(unittest.TestCase):
         QT.processEvents()
 
     def test_gpa6_startup_preserves_active_slot_and_legacy_gate(self):
-        self.assertTrue(self.app.profile.apex6)
+        self.assertIs(self.app.profile.activeController, self.app.profile.gpa6Controller)
         self.assertEqual(identity.SUPPORTED, ("k5", "f5"))
         self.assertEqual(self.app.device.batterySteps, 10)
         self.assertFalse(self.errors)
@@ -3361,6 +3394,41 @@ class FoundationTests(unittest.TestCase):
             self.pad.history.clear()
             operation()
             self.assertFalse(self.pad.history)
+
+    def test_full_review_retires_an_older_settings_poll_even_for_unchanged_values(self):
+        from gui.models import SettingsModel
+        from gui.jobs.requests import SettingsReply
+
+        snapshot = self.app.profile.reviewedSnapshot
+        model = SettingsModel()
+        model.bind("k6", snapshot.uid)
+        model.gpa6Snapshot(snapshot)
+        value = model.sleepMinutes
+        old = dict(model.gpa6Settings.values, sleep_time=value + 1)
+        requests = []
+        model.readRequested.connect(requests.append)
+        model.refresh()
+        model.gpa6Snapshot(snapshot)
+        model.finished(SettingsReply(requests.pop(), observed=old))
+        self.assertEqual(model.sleepMinutes, value)
+        model.refresh()
+        model.finished(SettingsReply(requests.pop(), observed=old))
+        self.assertEqual(model.sleepMinutes, value + 1)
+
+    def test_settings_transport_notifications_do_not_update_the_screen(self):
+        model = self.app.settings
+        screens, transport, observed = [], [], []
+        model.screenObserved.connect(screens.append)
+        model.transportObserved.connect(transport.append)
+        model.observed.connect(observed.append)
+        model.setScreenSetting("always_on", True)
+        model.thirdParty = not model.thirdParty
+        until(lambda: transport and not model.gpa6Settings.pending)
+        self.assertFalse(screens)
+        self.assertNotIn("apex6", observed[-1])
+        self.assertEqual(transport[-1], {"third_party": model.thirdParty, "control_by": ""})
+        self.assertEqual(self.app.device.thirdParty, model.thirdParty)
+        self.assertFalse(self.app.screen.loaded)
 
     def test_settings_use_gpa6_values_and_verified_readback(self):
         model = self.app.settings
@@ -3731,9 +3799,9 @@ class FoundationTests(unittest.TestCase):
         self.app.selection.backend_changed("k5", legacy.uid)
         self.app.reload()
         until(lambda: self.app.profile.loaded and self.app.lighting.loaded and self.app.settings.loaded)
-        self.assertFalse(self.app.profile.apex6)
+        self.assertIsNone(self.app.profile.activeController)
         self.assertFalse(self.app.lighting.profileLighting)
-        self.assertFalse(self.app.settings.apex6)
+        self.assertFalse(self.app.settings.gpa6Settings.values)
         self.assertFalse(self.app.lighting.dirty)
         self.app.profile.title = "Apex Five"
         self.app.profile.write(False)

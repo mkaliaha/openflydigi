@@ -147,6 +147,30 @@ def record(seconds, reader, clock=time.monotonic, should_stop=None, *, step_limi
     return recorder.finish()
 
 
+def record_checked(ctrl, seconds, *, verify, stopped, ready=None):
+    """Keep evdev input bound to the reviewed pad and profile under the HID claim."""
+    verify()
+    if stopped():
+        return None
+    # evdev wakes at least every 50 ms, or much faster under input. Verify
+    # after pairing, then bound HID traffic independently of the input rate.
+    next_check = 0.0
+
+    def should_stop() -> bool:
+        nonlocal next_check
+        if stopped():
+            return True
+        if time.monotonic() >= next_check:
+            verify()
+            next_check = time.monotonic() + .05
+        return stopped()
+
+    steps = record_from_pad(ctrl, seconds, should_stop=should_stop, ready=ready)
+    if steps is not None:
+        verify()
+    return steps
+
+
 def record_from_pad(ctrl, seconds, should_stop=None, *, ready=None):
     """Pair the selected open controller with its physical gamepad input."""
     root = evdev.usb_device_of_hidraw(ctrl.path)

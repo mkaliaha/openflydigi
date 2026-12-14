@@ -6,12 +6,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Generic, Protocol, TypeVar
+from typing import Collection, Generic, Mapping, Protocol, TypeVar
 
 from ..codecs.gpa6 import blocks
 from ..domain.gpa6_profile import Plan, Snapshot
 from ..domain.gpa6_plan import Triggers, plan_blocks
-from ..domain.devices import Driver, ResolvedTarget, valid_uid
+from ..domain.devices import Driver, ResolvedTarget, SettingsRoute, valid_uid
 from ..domain.settings import GLOBAL_VALUES, validate_global, validate_legacy
 
 Profile = TypeVar("Profile")
@@ -26,6 +26,49 @@ class SettingChange:
     uid: str
     name: str
     value: bool | int
+
+
+class PendingSettings:
+    """Keep the latest intent per field until the owning write completes.
+
+    Command settings can proceed independently. Every GPA6 edit changes
+    the same reviewed global block, so those edits must run one at a time.
+    """
+
+    def __init__(self, route: SettingsRoute) -> None:
+        if route is SettingsRoute.EDITOR:
+            raise ValueError("Profile-owned settings use the profile transaction")
+        self.route = route
+        self.wanted: dict[str, SettingChange] = {}
+
+    def offer(self, change: SettingChange, pending: Collection[str]) -> bool:
+        self.wanted[change.name] = change
+        if self.route is SettingsRoute.COMMAND:
+            return change.name not in pending
+        return not any(pending)  # The empty key represents a passive refresh.
+
+    def complete(self, change: SettingChange, state: Mapping[str, object], *,
+                 confirmed: bool, reviewed: bool, baseline: Snapshot | None,
+                 current: Snapshot | None, observed: bytes | None) -> SettingChange | None:
+        wanted = self.wanted.pop(change.name)
+        if self.route is SettingsRoute.COMMAND:
+            if confirmed and wanted != change and wanted.value != state.get(change.name):
+                self.wanted[change.name] = wanted
+                return wanted
+            return None
+
+        # A failed or superseded readback cannot authorize a second field.
+        if (not confirmed or not reviewed
+                or (baseline is not None and (current is None or current.global_data != observed))):
+            self.wanted.clear()
+            return None
+        if wanted != change:
+            self.wanted[change.name] = wanted
+        for field, edit in tuple(self.wanted.items()):
+            if edit.value != state.get(field):
+                return edit
+            del self.wanted[field]
+        return None
 
 
 @dataclass(frozen=True)
@@ -99,10 +142,10 @@ SETTINGS_BLOCKS = (1,)
 def reviewed_settings(snapshot: Snapshot) -> dict[str, int | bool]:
     """Only expose controls for a known format and the active slot's own settings."""
     data = snapshot.global_data
-    if data is None or snapshot.slot is None or data[:2] != bytes((1, snapshot.slot)):
+    if data is None or snapshot.slot is None:
         return {}
     try:
-        values = blocks.global_config(data, snapshot.source()["format_versions"][0])
+        values = blocks.global_config(data, snapshot.source()["format_versions"][0], slot=snapshot.slot)
     except ValueError:
         return {}
     return {key: values[key] for key in GLOBAL_VALUES}

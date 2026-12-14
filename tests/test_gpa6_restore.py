@@ -257,6 +257,20 @@ else:
                 full = catalog.load_backup(self.path)
                 self.assertTrue(full.contents.same_baseline(snapshot))
                 self.assertEqual(reviewed_loader(full)(full.path), full)
+                # Existing emergency restore commands may pass the full library path.
+                # This never authorizes globals, even with an otherwise valid backup.
+                copied = catalog.library.path("f" * 32)
+                copied.write_bytes(self.path.read_bytes())
+                portable = catalog.load_profile(copied)
+                self.assertEqual(portable, catalog.load_entry(copied.stem))
+                self.assertNotIn(1, portable.contents.blocks())
+                self.assertEqual(catalog.load_backup(copied).contents, full.contents)
+                outside = self.root / copied.name
+                outside.write_bytes(copied.read_bytes())
+                with self.assertRaises(ValueError):
+                    catalog.load_profile(outside)
+                self.assertEqual(catalog.load_profile(outside, extract=True).contents, portable.contents)
+                outside.unlink()
                 with self.assertRaises(ValueError):
                     catalog.require_entry(entry, replace(full, path=package.path))
                 self.path.unlink()
