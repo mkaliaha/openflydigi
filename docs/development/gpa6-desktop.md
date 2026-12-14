@@ -63,12 +63,11 @@ can replace those settings and requires its own explicit review.
 
 [Native jobs](../../gui/jobs/gpa6.py) enter one dispatcher.
 [Concrete sessions](../../gui/jobs/gpa6_sessions.py) bind the approved
-handle. Apex retains a selected handle, independent settings and lighting
-submissions, and a slot cache shared with the legacy desktop. GPA6 Vader
-requalifies a restricted receiver on every job and validates a four-block
-snapshot that includes global settings. Those adapters still differ in
-how they queue and publish results. The native draft, edit policies,
-shortcut decisions and write confirmations have one owner each.
+handle. Apex retains a selected handle and a slot cache shared with
+the legacy desktop. GPA6 Vader requalifies a restricted receiver on each
+job. The [session follow-up](gpa6-session.md) moved both adapters to one
+four-block review, including the settings that Save can persist. The
+measurements below describe the earlier desktop checkpoint.
 
 ## Observed sharing
 

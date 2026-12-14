@@ -98,8 +98,8 @@ The Pro entry defaults to versions 25/110/10. SKU 150 on 9.0.6.8 and
 SKU 152 on 9.0.4.1 use 22/19/10. Explicit `versions` and `features`
 override these defaults. The mock models [observed motor replies](../research/apex6.md#native-engine-restoration-investigation)
 for each combination. The generic `k6` entry retains synthetic behavior.
-For Vader, use `FakeVader5(auto_advance=False)` and `run_tasks()` to
-separate A2 or A7 acknowledgement from execution. The desktop mock
+On Vader 7.2.2.8 and Pro 9.0.8.6, use `auto_advance=False` and
+`run_tasks()` to separate A2 or A7 acknowledgement from execution. The desktop mock
 advances the tasks automatically. Mock profiles use synthetic data.
 Use `tools/replay-vader5` for actual loader and button output checks.
 
@@ -156,11 +156,24 @@ completed checks. Keep this receipt local. A later run does not reuse it.
 The K6 catalog responses for SKUs 149 and 150 identified the same main
 image. The test supplies different board flags, identities and RAM. It
 expects trigger-only output with neutral grip columns on the base board
-and checks the Pro's linear grip samples. The Apex mapping transfer uses
-mock RAM before the firmware loads and plays the edited bytes. The test
+and checks the Pro's linear grip samples. The Fusion exercise uses
+mock RAM before the firmware loads and plays the edited bytes. A separate
+[paired profile replay](../../tools/firmware_acceptance/native_profiles.py)
+runs the actual Pro command handlers on seeded RAM and the Vader dispatcher
+from boot. It compares all eight A0 fields, LGHT, XMUL, A2 and A7 before
+and after their storage tasks, plus selected motor commands. The test
 also checks known refusals of runtime motor replay. It cannot establish
 physical restoration. The [full GPA6 replay](../research/vader5.md)
 runs as part of this check, without the optional web comparison.
+
+The local receipt also requires [direct mock comparisons](../../tools/firmware_acceptance/parity.py).
+Each native dispatcher and its mock receive matching requests, starting
+from the same RAM. The comparisons cover replies, active bytes, deferred
+storage, 483 original XMUL fixtures and additional Vader gyro inputs.
+The [legacy checks](../../tools/firmware_acceptance/legacy_pad.py) exercise
+UID and status between packets, changed slots, missing headers and a
+replacement controller with a different simulated chip serial. Reproduce
+a disagreement in the image before changing a mock expectation.
 
 Board services, USB and radio delivery, button samples, storage and timing
 are simulated. Check physical feel, reconnects and retained settings

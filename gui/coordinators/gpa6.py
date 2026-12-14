@@ -4,11 +4,16 @@
 """GUI-thread commands and read completion for one native target."""
 from __future__ import annotations
 
+from dataclasses import replace
+
 from PySide6.QtCore import QObject, Property, Signal, Slot
 from PySide6.QtQml import QmlElement, QmlUncreatable
 
 from .gpa6_live import Gpa6Live
+from ..jobs.gpa6 import NativeRequest, Poll, Read, Setting, Switch
+from ..jobs.requests import NativeJob
 from flydigi.application.gpa6_profiles import EditorWrite
+from flydigi.codecs.gpa6.blocks import global_field
 from flydigi.domain.native import Snapshot
 from flydigi.domain.sessions import Observation, Recovery, Review
 
@@ -22,37 +27,47 @@ QML_IMPORT_MAJOR_VERSION = 1
 class Gpa6Controller(QObject):
     """Own actions from the first status hint through verified readback.
 
-    The port supplies connection-specific queueing and publishes the result
-    to the surrounding Qt shell. It cannot change which draft was approved.
+    Both layouts use the same pending submission, background probe and
+    settlement rules. Hardware binding supplies only the driver and path.
     """
 
     changed = Signal()
     profileReplacing = Signal()
     errorsChanged = Signal()
+    requested = Signal(object)
+    stateChanged = Signal()
+    snapshotChanged = Signal(object, object)
+    notice = Signal(str)
+    refreshDevice = Signal()
 
-    def __init__(self, profile, port):
+    def __init__(self, profile, *, driver, path=lambda: ""):
         super().__init__(profile)
         self.profile = profile
         self.session = profile.session
-        self.port = port
-        # A separate lighting session can predate the first full profile
-        # read. Its replies still need their own operation token.
-        self.lights = None
+        self._driver = driver
+        self._path = path
+        self._writing = None
+        self._publishing = False
+        self._queued_slot = None
         self._selected = lambda: True
         self._live = Gpa6Live(self)
         self._live.changed.connect(self.changed)
-        port.profileReplacing.connect(self.profileReplacing)
+        self.stateChanged.connect(self.changed)
+        profile.edited.connect(self.changed)
+        profile.conflict.connect(self._conflict)
         self._view = None
         for editor in (profile.buttons, profile.macros, profile.sticks, profile.triggers,
                        profile.gyro, profile.tilt, profile.mouse):
             editor.changed.connect(self.errorsChanged)
-        self._reload = self._rescan = None
+        self._rescan = None
+        self._available = lambda: True
+        self._settings_pending = lambda: False
 
-    def bind(self, selected, *signals, lights=None, reload=None, rescan=None):
+    def bind(self, selected, *signals, available=lambda: True, rescan=None, settings_pending=lambda: False):
+        self._settings_pending = settings_pending
         self._rescan = rescan
-        self._reload = reload
         self._selected = selected
-        self.lights = lights
+        self._available = available
         for signal in signals:
             signal.connect(self.changed)
 
@@ -85,11 +100,15 @@ class Gpa6Controller(QObject):
 
     @Property(bool, notify=changed)
     def editable(self):
-        return self.active and self.loaded and self._view.editable()
+        # A confirmed request freezes submitted bytes, not the next edit.
+        # A detached mutation, live effect or preview still owns its view.
+        return (self.active and self.loaded and self.session.recovery not in (Recovery.CONFLICT, Recovery.RELOAD)
+                and (not self.writing or self._writing is self.session.request)
+                and (self._view is None or self._view.editable()))
 
     @Property(bool, notify=changed)
     def busy(self):
-        return bool(self.live.running) or self._view.busy()
+        return bool(self.live.running) or self.occupied or self._view.busy()
 
     @property
     def restricted(self):
@@ -170,12 +189,18 @@ class Gpa6Controller(QObject):
 
     @Property(bool, notify=changed)
     def canReload(self):
-        return (self.active and not self.live.running and self.port.canReload and self._reload is not None
-                and (self.lights is None or not self.lights.writing))
+        return self.active and not self.live.running and not self.occupied and self._available()
 
     def reload(self, revision):
-        if self.revision == revision and self.canReload:
-            self._reload(revision)
+        if self.revision != revision or not self.canReload:
+            return
+        if not self._selected():
+            if self._rescan:
+                self._rescan()
+            return
+        self.refreshDevice.emit()
+        if self.revision == revision and self.canReload and self._selected():
+            self._submit(Read())
 
     @Property(int, notify=changed)
     def slot(self):
@@ -200,13 +225,13 @@ class Gpa6Controller(QObject):
     @property
     def ready(self):
         return (self.connected and not self.live.running
-                and self.session.recovery == Recovery.NORMAL and self.session.pending is None
+                and self.session.recovery == Recovery.NORMAL and not self.occupied
                 and self.session.slot >= 0 and self.session.active == self.session.slot
-                and isinstance(self.session.baseline, Snapshot) and self.port.nativeReady)
+                and isinstance(self.session.baseline, Snapshot) and self._available())
 
     @Property(bool, notify=changed)
     def lightingDirty(self):
-        return self.lights.dirty if self.lights is not None else self.profile.lightingDirty
+        return self.profile.lightingDirty
 
     @Property(bool, notify=changed)
     def profileDirty(self):
@@ -216,52 +241,250 @@ class Gpa6Controller(QObject):
         if not self.ready:
             return False
         if lighting:
-            return (self.lights is None or self.lights.canWrite) and (save or self.lightingDirty)
+            return save or self.lightingDirty
         return (not self.profile.macros.draftDirty and not self.profile.mappingIssue
                 and (save or self.profileDirty))
+
+    def setting_stale(self, baseline):
+        if baseline is self.session.baseline and not self.reloadRequired:
+            self._conflict()
+
+    def setting_verified(self, change, observed):
+        """Rebase an independent A0 only on an otherwise exact reviewed block."""
+        before = self.session.baseline
+        if (before is None or before.uid != change.uid or self.reloadRequired
+                or not self._selected() or 1 not in before.blocks()):
+            return
+        expected = bytearray(before.block(1))
+        _, field = global_field(change.name)
+        expected[field] = int(change.value).to_bytes(field.stop - field.start, "little")
+        if expected != observed:
+            self._conflict()
+            return
+        if observed == before.block(1):
+            return
+        self.cancel_probe()
+        values = tuple((ram, observed if ram == 1 else data) for ram, data in before.values)
+        self.written(replace(before, values=values), submitted=self.session.draft, written=(1,))
+        self.stateChanged.emit()
+
+    def submit_setting(self, change):
+        if self.ready and change.uid == self.session.uid:
+            self._submit(Setting(change, self.session.baseline))
 
     def write(self, *, lighting, save, revision):
         if revision != self.revision or not self.can_write(lighting=lighting, save=save):
             return
         before = self.session.baseline
         if lighting:
-            blob = self.lights.nativeBytes if self.lights is not None else self.profile.nativeConfig.lighting
-            edit = EditorWrite.for_lighting(before, blob, save=save)
+            edit = EditorWrite.for_lighting(before, self.profile.nativeConfig.lighting, save=save)
         else:
-            candidate = self.profile.nativeConfig.freeze()
-            if self.lights is None:
-                # The integrated lighting draft is independent even when
-                # Save will also commit previously applied RAM 4 changes.
-                candidate = EditorWrite.for_lighting(candidate, before.block(4), save=False).candidate
+            # Save also commits applied RAM 4. A local palette is independent
+            # and must never leak into a profile submission.
+            current = self.profile.nativeConfig.freeze()
+            candidate = EditorWrite.for_lighting(current, before.block(4), save=False).candidate
             edit = EditorWrite(before, candidate, lighting=False, save=save)
-        self.port.queueEdit(edit)
+        self._submit(edit)
+
+    @property
+    def writing(self):
+        return self._writing is not None
+
+    @property
+    def writingLighting(self):
+        return (self.writing and isinstance(self._writing.operation, EditorWrite)
+                and self._writing.operation.lighting)
+
+    @property
+    def profile_busy(self):
+        return self._publishing or self.writing or self.session.pending is not None
+
+    @property
+    def occupied(self):
+        return self.profile_busy or self._settings_pending()
+
+    @Property(bool, notify=changed)
+    def refreshing(self):
+        job = self.session.request
+        return isinstance(job, NativeJob) and isinstance(job.operation, (Read, Switch))
 
     def switch(self, slot, revision):
-        if (revision == self.revision and self.ready and type(slot) is int
-                and slot in range(4) and slot != self.session.slot):
-            self.port.queueSwitch(self.session.baseline, slot)
+        if revision != self.revision or type(slot) is not int or slot not in range(4):
+            return
+        if self.refreshing and self.writing:
+            self._queued_slot = slot
+        elif self.ready and slot != self.session.slot:
+            self._submit(Switch(self.session.baseline, slot))
+
+    def cancel_probe(self):
+        job = self.session.probe
+        if job is not None:
+            job.token.cancelled.set()
+            self.session.finish(job.token)
+
+    def retire(self, *, drained=False):
+        """Revoke this generation. A detached write still owes us settlement."""
+        self.cancel_probe()
+        self._queued_slot = None
+        job = self.session.request
+        if isinstance(job, NativeJob):
+            job.cancelled.set()
+            if job.mutates:
+                self.session.failed(dispatched=job.dispatched.is_set())
+            self.session.finish(job)
+        if drained:
+            # The selected-handle queue acknowledged the change of target.
+            # No previous handle can still be applying a transaction.
+            self._writing = None
+
+    def shutdown(self):
+        if self.writing:
+            self._writing.done.wait()
+            self.session.finish(self._writing)
+            self._writing = None
+        self.retire()
+
+    def _submit(self, operation, *, preserve=False, background=False):
+        if self.occupied or not self.session.uid or not self._selected():
+            return
+        self.cancel_probe()
+        request = NativeRequest(self._driver, self.session.uid, operation)
+        job = NativeJob(request, path=self._path(), preserve_edits=preserve, background=background)
+        if not background:
+            self.session.invalidate()
+        self.session.submit(job, job.candidate, background=background)
+        if job.mutates:
+            self._writing = job
+        # The worker must own the token before a synchronous state listener
+        # can close the window and wait for an outstanding mutation.
+        self.requested.emit(job)
+        if not background and job is self.session.request:
+            self.notice.emit("")
+            self.stateChanged.emit()
 
     def check_again(self):
-        if (not self.active or self.live.running or not self.verifyRequired
-                or self.session.baseline is None or self.session.pending is not None):
+        if not self.canReload or not self.verifyRequired or not self.loaded:
             return
         if self._selected():
-            self.port.queueVerification()
-        elif self._rescan is not None:
-            # Offline drafts have no handle. Only a reconnect can verify them.
+            self._verify()
+        elif self._rescan:
             self._rescan()
 
-    def status(self, state, *, lighting_dirty=False):
-        if self.session.baseline is None or self.session.pending is not None:
-            return
-        observation = self.profile.observe(state, lighting_dirty=lighting_dirty)
-        if observation == Observation.AWAY:
-            self.port.nativeAway()
-        elif observation == Observation.READ:
-            self.port.queueVerification()
+    def refresh(self):
+        """Read on attachment. Only explicit Reload can clear a lost commit."""
+        if self.canReload and self.session.recovery != Recovery.RELOAD:
+            self._submit(Read(), preserve=self.loaded)
 
-    def read(self, observed, *, preserve=False, verification=False, lighting_dirty=False,
-             revision=None, destination=None):
+    def revalidate(self, *, slot_only=False):
+        recovery = self.session.recovery
+        if not self.connected or self.occupied or recovery == Recovery.RELOAD:
+            return
+        if slot_only and recovery == Recovery.CONFLICT:
+            return
+        if recovery == Recovery.VERIFY or (not slot_only and self.verifyRequired):
+            self.refresh()
+            return
+        if not self.loaded:
+            if not slot_only:
+                self.refresh()
+            return
+        probe = self.session.probe
+        if probe and (slot_only or isinstance(probe.token.operation, Read)):
+            return
+        # A manual rescan can supersede an A1 poll. Neither can invalidate
+        # an unchanged draft or a confirmation using that revision.
+        self._submit(Poll() if slot_only else Read(), preserve=True, background=True)
+
+    def _verify(self):
+        owner = self.session.generation, self.revision
+        self.profileReplacing.emit()
+        if owner == (self.session.generation, self.revision):
+            self.refresh()
+
+    def status(self, state):
+        if not self.loaded or self.occupied:
+            return
+        observation = self.profile.observe(state)
+        if observation == Observation.AWAY:
+            self._away()
+        elif observation == Observation.READ:
+            self._verify()
+
+    def _away(self):
+        self.notice.emit("The active profile changed. Return to the edited profile to recheck your draft.")
+        self.stateChanged.emit()
+
+    def _conflict(self, context=""):
+        self.session.failed(conflict=True)
+        self.session.invalidate()
+        self.notice.emit((context + " The controller settings or active profile changed. Your edits have been kept.").strip())
+        self.stateChanged.emit()
+
+    @Slot(object, object, str, bool)
+    def finished(self, job, result, message="", reload_required=False):
+        """Only the exact submission may install data or revoke authority."""
+        if not isinstance(job, NativeJob):
+            return False
+        if job is self._writing and job is not self.session.request:
+            self._writing = None
+            if self.loaded and self.session.uid == job.uid:
+                self.session.failed(dispatched=job.dispatched.is_set())
+            self.stateChanged.emit()
+            self.refresh()
+            return False
+        submitted = self.session.finish(job)
+        if submitted is None:
+            return False
+        op = job.operation
+        if isinstance(op, Poll) and result is not None and not reload_required:
+            self.status(result)
+            return True
+        if (job.background and not reload_required
+                and (result is None or result.same_baseline(self.session.baseline))):
+            return True
+        queued, self._queued_slot = self._queued_slot, None
+        newer = self.revision != submitted.revision
+        self._publishing = True
+        try:
+            if reload_required or not isinstance(result, Snapshot):
+                if self.loaded and (reload_required or isinstance(op, Read)):
+                    self.session.failed(dispatched=job.dispatched.is_set(),
+                                        conflict=job.mutates or (isinstance(op, Read) and not job.preserve_edits),
+                                        verification=job.preserve_edits)
+                    self.session.invalidate()
+                accepted = False
+            elif newer and isinstance(op, Read) and job.preserve_edits and not job.background:
+                # The read started before this edit. A fresh comparison
+                # is still needed before giving either editor authority.
+                self.session.failed()
+                accepted = False
+            elif isinstance(op, Setting):
+                accepted = self.written(result, submitted=submitted.candidate, written=(1,))
+            elif isinstance(op, EditorWrite):
+                accepted = self.written(result, submitted=submitted.candidate,
+                                        written=(4,) if op.lighting else (5, 6), saved=op.save,
+                                        before=submitted.baseline)
+            else:
+                accepted = self.read(result, preserve=job.preserve_edits,
+                                     verification=job.preserve_edits and not job.background,
+                                     revision=None if job.background else submitted.revision,
+                                     destination=op.destination if isinstance(op, Switch) else None)
+        finally:
+            self._publishing = False
+            if self._writing is job:
+                self._writing = None
+        if submitted.generation != self.session.generation:
+            self.stateChanged.emit()
+            return False
+        if message and (accepted or result is None):
+            self.notice.emit(message)
+        if queued is not None and not newer and self.ready:
+            self.switch(queued, self.revision)
+        self.stateChanged.emit()
+        return accepted
+
+    def read(self, observed, *, preserve=False, verification=False,
+             revision=None, destination=None, context=""):
         """Install a full read, or compare it against the retained draft.
 
         Only the exact switch destination or the still-current read can
@@ -270,27 +493,26 @@ class Gpa6Controller(QObject):
         if (not isinstance(observed, Snapshot) or observed.uid != self.session.uid
                 or (destination is not None and observed.slot != destination)
                 or (revision is not None and revision != self.revision)):
-            self.port.nativeConflict()
+            self._conflict()
             return False
         decision = Review.REPLACE
         if preserve:
-            decision = self.session.review_external(
-                observed, verification=verification,
-                independent=frozenset({4}) if lighting_dirty else frozenset())
+            decision = self.session.review_external(observed, verification=verification)
         if decision == Review.AWAY:
-            self.port.nativeAway()
+            self._away()
             return False
         if decision == Review.CONFLICT:
-            self.port.nativeConflict()
+            self._conflict(context)
             return False
+        generation = self.session.generation
         if decision != Review.KEEP:
             # Cancel gestures before changing any bytes. Synchronous Qt
             # slots can retire the connection or mutate the outgoing draft.
-            owner = self.session.generation, self.revision
-            self.port.profileReplacing.emit()
+            owner = generation, self.revision
+            self.profileReplacing.emit()
             if owner != (self.session.generation, self.revision):
                 if owner[0] == self.session.generation:
-                    self.port.nativeConflict()
+                    self._conflict()
                 return False
             if decision == Review.MERGE:
                 if not self.profile.merge(observed):
@@ -299,12 +521,21 @@ class Gpa6Controller(QObject):
                 changed_slot = self.session.slot != observed.slot
                 self.session.active = observed.slot
                 self.profile.replace(observed, reset=changed_slot)
-        self.port.nativeRead(observed, decision)
-        return True
+        return self._publish_snapshot(generation, observed, decision)
 
     def written(self, observed, *, submitted, written, saved=None, before=None):
+        generation = self.session.generation
         if not self.profile.merge(observed, submitted=submitted, written=written, saved=saved, before=before):
-            self.port.nativeConflict()
+            self._conflict()
             return False
-        self.port.nativeRead(observed, Review.MERGE)
+        return self._publish_snapshot(generation, observed, Review.MERGE)
+
+    def _publish_snapshot(self, generation, observed, decision):
+        # Child editors notify synchronously as they install the new bytes.
+        # A listener can retire the connection even if the draft survives.
+        # KEEP deliberately retains the original, already matching baseline.
+        if (generation != self.session.generation
+                or (decision != Review.KEEP and self.session.baseline is not observed)):
+            return False
+        self.snapshotChanged.emit(self.session.baseline, decision)
         return True

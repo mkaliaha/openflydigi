@@ -48,7 +48,9 @@ backend tests/test_gpa6_write.py
 models tests/test_gpa6_desktop_gui.py
 models tests/test_gpa6_jobs_gui.py
 models tests/test_gpa6_lighting_gui.py
+models tests/test_gpa6_session.py
 models tests/test_gpa6_session_gui.py
+models tests/test_native_job.py
 models tests/test_gpa6_settings_editor_gui.py
 backend tests/test_gpa6_settings.py
 models tests/test_gpa6_settings_gui.py

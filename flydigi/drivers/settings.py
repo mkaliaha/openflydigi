@@ -11,6 +11,7 @@ from typing import Callable
 from .. import settings
 from ..application.settings import SettingCancelled, SettingChange, SettingResult
 from ..domain.devices import Driver, Operation
+from ..domain.native import Snapshot
 from ..domain.settings import GlobalRecovery
 from ..domain.vader5 import Config
 from . import apex_profiles, vader5
@@ -44,9 +45,13 @@ class ApexSettings:
     driver = Driver.APEX6
 
     def __init__(self, ctrl: Handle, *, cancelled: Event | None = None,
+                 dispatched: Event | None = None,
+                 baseline: Snapshot | None = None,
                  publish_recovery: Callable[[GlobalRecovery], Path] | None = None) -> None:
         self.ctrl = ctrl
         self.cancelled = cancelled
+        self.dispatched = dispatched
+        self.baseline = baseline
         self.publish_recovery = publish_recovery
 
     def execute(self, changes: tuple[SettingChange, ...]) -> SettingResult[None]:
@@ -64,10 +69,11 @@ class ApexSettings:
             _check_selection(self.cancelled)
             # The editor compares the entire global block and guards rollback
             # against concurrent changes, including on a lost A0 reply.
-            state = apex_profiles.set_setting(
+            state, observed = apex_profiles.write_global(
                 self.ctrl, change.name, change.value, expected_uid=target.uid,
-                check_cancelled=lambda: _check_selection(self.cancelled), publish_recovery=publish)
-        return SettingResult(target, changes, tuple(state.items()), None, published)
+                check_cancelled=lambda: _check_selection(self.cancelled), dispatched=self.dispatched,
+                publish_recovery=publish, baseline=self.baseline)
+        return SettingResult(target, changes, tuple(state.items()), None, published, global_data=observed)
 
 
 class VaderSettings:

@@ -38,6 +38,7 @@ class SettingResult(Generic[Profile]):
     profile: Profile
     recovery_path: Path | None = None
     save_acknowledged: bool = False
+    global_data: bytes | None = None
 
     @property
     def observed(self) -> dict[str, bool | int | str]:

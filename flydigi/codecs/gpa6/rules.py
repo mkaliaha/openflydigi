@@ -34,6 +34,9 @@ class BuildRules:
     verify_mapping_crc: bool = False
     retained_mapping: tuple[int, str] | None = None  # advertised protocol, stored XMUL
     verify_global_crc: bool = False
+    # Full A3 reads and fingerprint queries preserve an in-progress A4
+    # upload on these builds. See tools/firmware_acceptance/native_profiles.py.
+    verify_staged: bool = False
 
     @property
     def measured(self) -> bool:
@@ -51,9 +54,10 @@ class BuildRules:
 APEX = BuildRules(Loader.APEX, "docs/protocol/gpa6.md")
 APEX_PRO_9068 = BuildRules(Loader.APEX, "docs/research/apex6.md", verify_mapping_crc=True, verify_global_crc=True)
 APEX_PRO_9086 = BuildRules(Loader.APEX, "tests/test_apex6_playback.py", 300,
-                           verify_mapping_crc=True, verify_global_crc=True, retained_mapping=(110, "1.9"))
+                           verify_mapping_crc=True, verify_global_crc=True, retained_mapping=(110, "1.9"),
+                           verify_staged=True)
 VADER_7228 = BuildRules(Loader.VADER, "docs/research/vader5.md", 300, TriggerSamples.SCALED,
-                        verify_mapping_crc=True, verify_global_crc=True)
+                        verify_mapping_crc=True, verify_global_crc=True, verify_staged=True)
 QUALIFIED_BUILDS = MappingProxyType({
     (150, 0x9068): APEX_PRO_9068,
     (150, 0x9086): APEX_PRO_9086,

@@ -49,6 +49,7 @@ def _from_snapshot(snapshot, name=None):
                   captured_at=snapshot["captured_at"], format_versions=snapshot["format_versions"])
     blobs = {name: bytes.fromhex(snapshot["blocks"][name]["data_hex"]) for name in DOMAINS}
     config = ProfileConfig(blobs["mapping"], blobs["lighting"], blobs["motors"], source,
+                           observed_global=bytes.fromhex(snapshot["blocks"]["global"]["data_hex"]),
                            name=name or f"Profile {snapshot['active_slot'] + 1}", cfg_id=snapshot["active_slot"])
     validate(config)
     return config
@@ -78,10 +79,10 @@ def read_config(ctrl, *, name=None, expected_uid=None, verify_global=False):
 
 
 def _write_protocol(ctrl, capture, *, check_cancelled, cancelled, dispatched):
-    if cancelled is not None or dispatched is not None:
+    if cancelled is not None:
         raise TypeError("Apex cancellation requires the selection callback")
     uid, slot = capture["uid"], capture["active_slot"]
-    protocol = _read_retry(ApexEditor, ctrl, uid, check_cancelled=check_cancelled)
+    protocol = _read_retry(ApexEditor, ctrl, uid, check_cancelled=check_cancelled, dispatched=dispatched)
     protocol.expected_slot = slot
     if not protocol.matches_capture(capture):
         raise gpa6.ReloadRequired("Apex controller or configuration formats changed before write")
@@ -270,13 +271,20 @@ def save_feedback(ctrl, transform, *, expected_uid):
         return haptics(pad._execute(capture, plan))
 
 
-def set_setting(ctrl, name, value, *, expected_uid=None, check_cancelled=None,
-                publish_recovery: Callable[[GlobalRecovery], None] | None = None):
+def set_setting(ctrl, name, value, **options):
+    """Public convenience API for callers that only need the decoded fields."""
+    fields, _ = write_global(ctrl, name, value, **options)
+    return fields
+
+
+def write_global(ctrl, name, value, *, expected_uid=None, check_cancelled=None, dispatched=None,
+                 baseline: Snapshot | None = None,
+                 publish_recovery: Callable[[GlobalRecovery], None] | None = None):
     """Apply one global field and verify all other global bytes are preserved."""
     validate_global(name, value)
     field, region = global_field(name)
     with ctrl.claim(timeout=0):
-        protocol = ApexEditor(ctrl, expected_uid, check_cancelled=check_cancelled)
+        protocol = ApexEditor(ctrl, expected_uid, check_cancelled=check_cancelled, dispatched=dispatched)
         uid = protocol.selected_uid
         version = protocol.formats[0]
         before = protocol.read_ram(1)
@@ -286,6 +294,15 @@ def set_setting(ctrl, name, value, *, expected_uid=None, check_cancelled=None,
         if before[0] != 1 or before[1] not in range(4):
             raise gpa6.ReloadRequired("Invalid global settings prefix. Reload before continuing.")
         protocol.expected_slot = before[1]
+        if baseline is not None:
+            # Even an edit of this same field can race the page. Check
+            # opaque bytes too, before accepting a no-op or publishing.
+            source = baseline.source()
+            if (baseline.uid != uid or baseline.slot != protocol.expected_slot
+                    or baseline.blocks().get(1) != before
+                    or tuple(source["format_versions"]) != protocol.formats
+                    or (source["device_type"], source["features_raw"], tuple(source["firmware"])) != protocol.build):
+                raise gpa6.ReloadRequired("Controller settings changed since review. Reload before writing.")
 
         def verify(data):
             blocks = {1: data}
@@ -295,7 +312,7 @@ def set_setting(ctrl, name, value, *, expected_uid=None, check_cancelled=None,
 
         verify(before)
         if old == encoded:
-            return decoded
+            return decoded, before
         if check_cancelled is not None:
             check_cancelled()
         if publish_recovery is not None:
@@ -305,11 +322,11 @@ def set_setting(ctrl, name, value, *, expected_uid=None, check_cancelled=None,
         wanted[region] = encoded
         # A retired selection can still cancel a pending write. After the
         # first A0, finish verification and any guarded rollback unconditionally.
-        dispatched = False
+        sent = False
 
         def committing():
-            nonlocal dispatched
-            dispatched = True
+            nonlocal sent
+            sent = True
 
         try:
             # A local recovery publication can outlive the controller or a
@@ -320,9 +337,9 @@ def set_setting(ctrl, name, value, *, expected_uid=None, check_cancelled=None,
             verify(after)
             if after != wanted:
                 raise gpa6.ProtocolError("settings read-back differs from the requested field edit")
-            return global_config(after, version)
+            return global_config(after, version), after
         except BaseException as exc:
-            if not dispatched:
+            if not sent:
                 raise
             try:
                 if protocol.uid() != uid:

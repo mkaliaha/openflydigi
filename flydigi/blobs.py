@@ -18,7 +18,7 @@ from .codecs.legacy.framing import PKG_SIZE, ProtocolError, checksummed as build
 from .codecs.legacy.layout import SWITCH_BANK, profile_slots
 
 
-def replies(ctrl, buf, wait, until=None, *, before_retry=None):
+def replies(ctrl, buf, wait, until=None, *, before_retry=None, single_attempt=False):
     """Send and return reply bodies with the report-id byte stripped.
 
     `until` is passed straight through to `Controller.send`, and every caller
@@ -28,8 +28,11 @@ def replies(ctrl, buf, wait, until=None, *, before_retry=None):
     several hundred packets appended and tested in Python for one that mattered.
     """
     options = {}
-    if before_retry is not None and getattr(ctrl, "unnumbered_legacy", False):
-        options["before_retry"] = before_retry
+    if getattr(ctrl, "unnumbered_legacy", False):
+        if before_retry is not None:
+            options["before_retry"] = before_retry
+        if single_attempt:
+            options["single_attempt"] = True
     return [r[1:] for r in ctrl.send(buf, wait=wait, until=until, **options) if len(r) > 7]
 
 
@@ -138,7 +141,8 @@ def split(blob, pkg_size=PKG_SIZE):
 
 
 def write_blob(ctrl, start_cmd, pack_cmd, cfg_id, blob, old=None,
-               pkg_size=PKG_SIZE, wait=0.5, *, check_index=False, before_run=None):
+               pkg_size=PKG_SIZE, wait=0.5, *, check_index=False, before_run=None,
+               before_packet=None):
     """Write a config, sending only the packets that differ from `old`.
 
     Flydigi transfers contiguous runs of changed packets rather than the whole
@@ -165,21 +169,21 @@ def write_blob(ctrl, start_cmd, pack_cmd, cfg_id, blob, old=None,
         runs.append((run_start, new_packets[run_start:]))
 
     sent = 0
-    # A header announces how many packets follow, so this is a sequence the pad
-    # is tracking, not a series of independent commands. Anything of ours that
-    # got in between would be read as one of the packets promised.
+    # Keep one claim throughout the run. Only explicitly qualified status
+    # checks may be interleaved with the packets promised by a header.
     with ctrl.claim():
         for start, packets in runs:
-            # Recheck at run boundaries, never interleave probes with
-            # the numbered data packets promised by a header.
             if before_run is not None:
                 before_run()
             header = bytes([cfg_id, start, len(packets), pkg_size])
-            if not acked(ctrl, start_cmd, header, wait, before_retry=before_run):
+            # A missing header ACK can mean the run has already begun.
+            if not acked(ctrl, start_cmd, header, wait, before_retry=before_packet or before_run):
                 raise ProtocolError(f"pad rejected the write header at packet {start}")
             for offset, packet in enumerate(packets):
+                if before_packet is not None:
+                    before_packet()
                 if not acked(ctrl, pack_cmd, bytes([offset]) + packet, wait,
-                             offset if check_index else None):
+                             offset if check_index else None, before_retry=before_packet):
                     raise ProtocolError(f"pad rejected packet {start + offset}")
                 sent += 1
     return sent

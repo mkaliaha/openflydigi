@@ -100,6 +100,7 @@ class App(QObject):
         self._profile.native.live.bind_recording(self.recording)
         self._vader5.native.live.bind_editor(self._vader5)
         controllers = bind_native_views(self)
+        self.selection.controllers = controllers
         self._library = ProfileCatalog(self._devices, (
             Collection("Apex 6", self._profile.native, self.apexLibrary),
             Collection("Vader 5 Pro", self._vader5.native, self._vader5.library,

@@ -116,13 +116,18 @@ TestCase {
         compare(prompt.customFooterActions[0].text, "Switch profile");
         prompt.customFooterActions[0].trigger();
         tryVerify(() => Fixture.profileReads > seen, 5000);
+        // Switching can complete before the modal finishes closing.
+        tryCompare(prompt, "visible", false);
         compare(Fixture.nativeSlot, 2);
         compare(App.profile.cfgId, 2);
         let save = findChild(page, "saveButton");
         compare(save.text, "Save profile");
         verify(save.enabled);
         mouseClick(save);
-        findChild(page, "nativeWriteDialog").customFooterActions[0].trigger();
+        let write = findChild(page, "nativeWriteDialog");
+        tryCompare(write, "visible", true);
+        verify(write.customFooterActions[0].enabled);
+        write.customFooterActions[0].trigger();
         tryVerify(() => Fixture.nativeSaveCount() === 1, 5000);
     }
 
@@ -145,7 +150,10 @@ TestCase {
         compare(Fixture.nativeLighting.base.config.brightness, 37);
         compare(Fixture.nativeLighting.base.config.speed, 61);
         compare(findChild(page, "lightingSaveButton").text, "Save applied changes");
+        // A fast mock can finish before the modal Apply dialog has closed.
+        tryCompare(findChild(page, "nativeWriteDialog"), "visible", false);
         mouseClick(findChild(page, "lightingSaveButton"));
+        verify(findChild(page, "nativeWriteDialog").review > 0);
         findChild(page, "nativeWriteDialog").customFooterActions[0].trigger();
         tryCompare(App.lighting, "saveNeeded", false, 5000);
         compare(Fixture.nativeSaveCount(), 1);
@@ -343,9 +351,13 @@ TestCase {
         compare(Fixture.nativeActions(0, "m4")[0].target.type, "layer_hold");
         compare(Fixture.nativeActions(0, "m4")[0].target.layer_id, 1);
         compare(Fixture.nativeActions(1, "a")[0].target.id, "y");
+        // A fast mock can finish before the modal Apply dialog has closed.
+        tryCompare(findChild(page, "nativeWriteDialog"), "visible", false);
         mouseClick(findChild(page, "saveButton"));
+        verify(findChild(page, "nativeWriteDialog").review > 0);
         findChild(page, "nativeWriteDialog").customFooterActions[0].trigger();
-        tryVerify(() => Fixture.nativeSaveCount() === 1, 5000);
+        tryCompare(App.profile, "writing", false, 5000);
+        compare(Fixture.nativeSaveCount(), 1);
     }
 
     function test_buttons_action_parameters_and_press_timing() {

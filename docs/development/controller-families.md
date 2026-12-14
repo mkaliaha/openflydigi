@@ -1,8 +1,9 @@
 # Controller families
 
-The [GPA6 desktop migration](gpa6-desktop.md) records the follow-up
-to this driver pass. The desktop now shares one native editor, navigation
-flow and profile library. Its measurements supersede the GUI figures below.
+The [desktop migration](gpa6-desktop.md) and [GPA6 session](gpa6-session.md)
+record the two follow-ups to this driver pass. The latest measurements
+and firmware checks are in the session record. Both desktop adapters
+now use one native editor, navigation flow and profile library.
 
 This continues the [architecture migration](architecture-progress.md) from
 `2b3255c`. Keep one implementation of each configuration operation per
@@ -112,9 +113,8 @@ synthetic base 149. The other fixtures were Apex 5 7.0.4.5, Vader 5 Pro
 For Pro 150 and native Vader the drivers went from 58 shared lines out
 of 384 to 178 out of 456. They now share 75 of the 76 exercised lines
 in `Gpa6Pad` and all 42 in the journal. The GUI overlap changed little.
-Apex retains an open handle and coordinates separate profile and lighting
-models. Vader requalifies a shared receiver on each job and maintains
-one four-block draft. The [edit session](../../flydigi/domain/sessions.py)
+At this checkpoint Apex coordinated separate profile and lighting
+models. Only Vader maintained one four-block draft. The [edit session](../../flydigi/domain/sessions.py)
 and [navigation reviews](../../gui/navigation.py) own common decisions.
 The trace calls the editors directly and excludes QML confirmations.
 

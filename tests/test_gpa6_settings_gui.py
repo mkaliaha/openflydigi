@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tests.test_apex6_gui import MockBusTests, mock, until
 from flydigi.storage import packages
+from gui.jobs.gpa6 import Read
 
 
 class SettingsQueueTests(MockBusTests):
@@ -85,10 +86,12 @@ class SettingsQueueTests(MockBusTests):
             return b"\x01\x02" + data[2:] if number == 1 else data
 
         complete = []
-        worker.current_profile_loaded.connect(lambda *args: complete.append(args))
+        worker.native_finished.connect(
+            lambda job, observed, *_: complete.append(observed) if isinstance(job.operation, Read) else None)
         with patch.object(self.pad, "ram", wrong_slot):
             self.app.reload()
             until(lambda: complete)
+        self.assertEqual(complete, [None])
         self.assertTrue(self.app.profile.reloadRequired)
         self.assertIn(self.pad.uid, worker.executor._unverified_profiles)
         self.app.reload()

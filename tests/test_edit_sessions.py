@@ -131,6 +131,11 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(editor.observe_native((1, *status[1:]), mapping_crc=False), Observation.READ)
         self.assertEqual(editor.baseline, native())
 
+        live = replace(native(), values=((1, b"\x01\0global"), *native().values))
+        editor.opened(live, 0, 0)
+        self.assertEqual(editor.observe_native(status, mapping_crc=False, global_crc=False), Observation.IGNORE)
+        self.assertEqual(editor.observe_native(status, mapping_crc=False), Observation.READ)
+
     def test_draft_switch_back_verifies_all_blocks_even_when_a1_matches(self):
         for owner in ("profile", "child", "independent"):
             with self.subTest(owner=owner):

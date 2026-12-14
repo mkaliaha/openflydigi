@@ -12,14 +12,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test_apex6_gui import QT, until
 import unittest
 
-from flydigi.domain.native import EditResult
+from flydigi import gpa6
+from flydigi.application.gpa6_profiles import EditorWrite
+from flydigi.domain.devices import Driver
 from flydigi.drivers import apex_profiles
 from flydigi.codecs.gpa6 import blocks, feedback, layout as native_layout, profile as xmul
 from flydigi.codecs.gpa6.profiles import ProfileConfig
 from flydigi.codecs import legacy as legacy_codec
 from flydigi.mock.apex6 import FakeApex6
 from gui.app import App
-from gui.jobs.requests import ProfileWrite
+from gui.jobs.gpa6 import NativeRequest
+from gui.jobs.requests import NativeJob
+from gui.models.lighting import LightingModel
 from gui.models.profile import ProfileModel
 from tests.qml_harness import TestPad
 
@@ -164,21 +168,28 @@ class FeedbackModelTests(unittest.TestCase):
         self.assertTrue(self.editor.grips.editable)
 
     def test_late_ack_and_lighting_reply_do_not_confirm_new_motor_edits(self):
+        lights = LightingModel()
+        lights.controller = self.profile.native
+        self.profile.gpa6.bind_lights(lights)
         self.editor.left.scene = 5
         self.profile.write(False)
-        request = self.profile._native_pending
+        request = self.profile.native.session.request
         self.editor.right.scene = 8
-        self.assertTrue(self.profile.apex6Written(request, request.candidate))
+        self.assertTrue(self.profile.native.finished(request, request.candidate))
         self.assertTrue(self.profile.dirty)
-        current = self.profile.nativeConfig
-        result = EditResult(current.lighting, request.baseline.slot, False)
-        self.profile.apex6LightingWritten(result, current.source["uid"])
+        lights.effect = 4
+        lights.brightness = 75
+        lights.write(False)
+        lighting = self.profile.native.session.request
+        self.assertTrue(lighting.operation.lighting)
+        self.assertTrue(self.profile.native.finished(lighting, lighting.candidate))
+        self.assertFalse(lights.dirty)
         self.assertTrue(self.profile.dirty)
         stored = ProfileConfig.thaw(self.profile.slots.stored(request.baseline.slot))
-        self.assertNotEqual(stored.motors.blob, current.motors.blob)
+        self.assertNotEqual(stored.motors.blob, self.profile.nativeConfig.motors.blob)
         self.profile.clear()
         self.assertFalse(self.editor.left.editable)
-        self.assertFalse(self.profile.apex6Written(request, request.candidate))
+        self.assertFalse(self.profile.native.finished(request, request.candidate))
 
 
 class FeedbackWorkerTests(unittest.TestCase):
@@ -315,8 +326,13 @@ class FeedbackWorkerTests(unittest.TestCase):
                         "color": {"r": 1, "g": 2, "b": 3}, "brightness": 50}}, "vibration": False})
                 self.pad.history.clear()
                 self.errors.clear()
-                self.worker.write_apex6_profile(ProfileWrite(old, config.freeze(), False))
-                until(lambda: bool(self.errors))
+                if domain == "lighting":
+                    with self.assertRaisesRegex(gpa6.ProtocolError, "outside the reviewed editor"):
+                        EditorWrite(old, config.freeze(), lighting=False, save=False)
+                else:
+                    edit = EditorWrite(old, config.freeze(), lighting=False, save=False)
+                    self.worker.native_job(NativeJob(NativeRequest(Driver.APEX6, old.uid, edit)))
+                    until(lambda: bool(self.errors))
                 self.assertFalse(any(cmd in (0x53, 0xa4, 0xa7) for cmd, _ in self.pad.history))
 
 

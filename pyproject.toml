@@ -144,6 +144,7 @@ files = [
     "gui/jobs/gpa6_sessions.py",
     "gui/jobs/library.py",
     "gui/jobs/live.py",
+    "gui/jobs/native.py",
     "gui/jobs/profiles.py",
     "gui/jobs/reports.py",
     "gui/jobs/requests.py",

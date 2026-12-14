@@ -394,8 +394,11 @@ class Fixture(QObject):
         app.thread.worker.current_profile_loaded.connect(self._count_current_read)
         app.thread.worker.lighting_loaded.connect(self._count_lighting_read)
         app.settings.observed.connect(self._count_settings_read)
-        app.thread.worker.apex6_lighting_loaded.connect(self._count_lighting_read)
-        app.thread.worker.apex6_lighting_written.connect(self._count_lighting_read)
+        app.profile.native.snapshotChanged.connect(self._count_native_snapshot)
+
+    def _count_native_snapshot(self, snapshot, decision):
+        self._count_profile_read()
+        self._count_lighting_read()
 
     @Slot()
     @Slot(bool)

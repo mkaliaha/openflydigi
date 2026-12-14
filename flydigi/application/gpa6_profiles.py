@@ -22,6 +22,8 @@ class EditorWrite:
         if type(self.save) is not bool or type(self.lighting) is not bool:
             raise ValueError("Expected a lighting flag and a save flag")
         before, after = self.baseline, self.candidate
+        if not isinstance(before, Snapshot) or not isinstance(after, Snapshot):
+            raise ProtocolError("A complete reviewed profile is required before editing")
         source = before.source()
         if (type(before.slot) is not int or before.slot not in range(4)
                 or (source.get("uid"), source.get("slot")) != (before.uid, before.slot)

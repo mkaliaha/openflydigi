@@ -37,8 +37,8 @@ class NativeSettingsTests(MockBusTests):
         if code == "k6":
             owner.writeRequested.connect(lambda request: self.sent.append(request.change))
         else:
-            owner.requested.connect(lambda request: self.sent.append(request.setting)
-                                    if request.action == "setting" else None)
+            owner.native.requested.connect(lambda request: self.sent.append(request.setting)
+                                           if request.action == "setting" else None)
         self.editor = owner.nativeSettings
         self.assertTrue(self.editor.editable)
 
@@ -90,6 +90,25 @@ class NativeSettingsTests(MockBusTests):
 
     def test_vader(self):
         self.exercise("f5")
+
+    def test_apex_serializes_distinct_fields_on_verified_review(self):
+        self.start("k6")
+        editor = self.editor
+        before = editor.values
+        editor.write("sleep_time", 21)
+        editor.write("quick_switch", not before["quick_switch"])
+        self.assertEqual(len(self.sent), 1)
+        until(lambda: not editor.pending)
+        self.assertEqual([change.name for change in self.sent], ["sleep_time", "quick_switch"])
+        verified = {**before, "sleep_time": 21, "quick_switch": not before["quick_switch"]}
+        self.assertEqual(editor.values, verified)
+
+        self.pad.faults[0xa0] = deque(["packet_error"])
+        editor.write("sleep_time", 23)
+        editor.write("quick_switch", before["quick_switch"])
+        until(lambda: not editor.pending)
+        self.assertEqual(len(self.sent), 3)
+        self.assertEqual(editor.values, verified)
 
     def test_apex_coalesces_later_edits_and_retires_pending_with_target(self):
         self.start("k6")

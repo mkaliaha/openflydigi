@@ -28,7 +28,7 @@ class FirmwarePad(LegacyPad):
 
     path = "offline:apex5-7045"
     handlers = {
-        81: 0xbfa2, 82: 0xbfc8, 161: 0xc138, 162: 0xc212,
+        4: 0xba0e, 81: 0xbfa2, 82: 0xbfc8, 161: 0xc138, 162: 0xc212,
         163: 0xc244, 164: 0xc2a8, 165: 0xc2f2, 166: 0xc364,
         167: 0xc3a8, 168: 0xc40e, 169: 0xc458,
     }
@@ -128,7 +128,7 @@ def _slot_lighting(pad: FirmwarePad) -> None:
     try:
         profiles.apply_lighting(pad.port, result.observed, before.data, save=True)
     except profiles.ProfileWriteRefused:
-        pad.check(set(pad.commands) == {161}, "stale lighting triggered a selection or write")
+        pad.check(set(pad.commands) == {4, 161}, "stale lighting triggered a selection or write")
     else:
         raise AssertionError("A stale lighting edit switched profiles")
     pad.check(lighting.read_config(pad, SLOT).blob == wanted.blob, "saved lighting lost on reload")
@@ -192,3 +192,4 @@ def run(image: Path) -> None:
     print("Apex 5 7.0.4.5: 840-byte profile, 5-packet Apply, stale Save refusal, Save-only, "
           "B to X and timed M1 playback after reload, backup restore passed")
     _slot_lighting(FirmwarePad(image))
+    FirmwarePad(image).verify_transfers(FirmwarePad(image))

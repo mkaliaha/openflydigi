@@ -737,6 +737,34 @@ the Macros page does not hard-code the v3.1 values. The desktop app carries a pr
 through `legacy.pack_config`, including in app-created backup files. The CLI's `backup` command is
 the documented exception: it still writes only the bare profile blob.
 
+### Legacy transfer destinations
+
+The [paired legacy replay](../../tools/firmware_acceptance/legacy_pad.py)
+runs the configuration and UID handlers from Apex 5 7.0.4.5 and Vader 5
+Pro 7.1.5.4. Both images write each data packet to the working slot
+active when it arrives. Switching with 162 after a header redirects
+subsequent data. This applies to mapping (164/165), lighting (168/169)
+and the Vader macro store (173/174).
+
+The start index defaults to zero. A header sets a common index shared
+across the transfer types, which survives completion and slot selection.
+A fresh controller can accept a data packet without seeing its header.
+A previous header's packet count did not limit the tested offsets. A
+staged mapping tag appears in 163, while 161 reports the saved slot tag.
+
+Hold one claim across the entire transfer. On these two builds the
+[driver](../../flydigi/drivers/legacy_profiles.py) also checks UID (4)
+and raw bank (161) before every data packet and receiver retry. These
+reads preserved the working data and transfer index in replay. Command 4
+uses the actual controller code with a simulated chip serial. The tests
+include a replacement peer with the same active bank. A missing status
+reply cannot authorize a retry on another peer or a subsequent Save.
+
+Other builds keep checks at run boundaries. The host cannot make the last
+check and the next command atomic. A shortcut or a receiver switching
+peers during that interval can still redirect a packet. Stop on any
+uncertainty and reload the intended pad before continuing.
+
 ### Apex 5 firmware replay
 
 The Flydigi PC firmware catalog returned the [Apex 5 main image
@@ -747,8 +775,8 @@ for `device_code=k5`, `device_id=128`, `app_version=4.2.3.1` and
 Keep it locally as `k5-7045.bin` for [firmware acceptance](../development/testing.md#local-firmware-acceptance).
 
 The [profile exercise](../../tools/firmware_acceptance/apex5.py) loads
-the image at `0x08005000` and calls the handlers for commands 161–169.
-It supplies a synthetic identity, profile, button samples and storage.
+the image at `0x08005000` and calls the handlers for commands 4 and 161–169.
+It supplies command 1, chip serial, profile, button samples and storage.
 Command 163 returns 42 packets for one 840-byte v3.1 profile. Applying
 B → X and an inline M1 macro changes five packets. The application rejects
 a Save based on the old bytes even though the version has not changed.

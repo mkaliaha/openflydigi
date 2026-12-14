@@ -10,9 +10,7 @@ from threading import Event
 from flydigi import factory_config
 from flydigi.application import legacy_profiles as profiles
 from flydigi.codecs import legacy
-from flydigi.domain.native import Snapshot
 
-from .requests import ApexSwitch, ProfileWrite
 from .requests import LegacyProfileWrite, LegacyReset, LegacySwitchCopy
 
 from . import reports
@@ -65,24 +63,6 @@ class ReadProfile(Task):
 
 
 @dataclass(frozen=True)
-class SwitchApexProfile(Task):
-    """An explicit A2 needs the reviewed outgoing profile and a recovery copy."""
-    request: ApexSwitch
-    label = 'switch profile'
-
-    def reject(self, publish):
-        publish(reports.CurrentProfileLoaded(self.request, None))
-
-    def run(self, io: DeviceExecutor):
-        def switch(pad):
-            io._require_verified_native(pad.uid)
-            pad.switch_profile(self.request)
-
-        if not io.native(self, switch, slot=self.request.baseline.slot):
-            self.reject(io.publish)
-
-
-@dataclass(frozen=True)
 class ReadCurrentProfile(Task):
     """Resolve the live slot on the worker, never from cached picker state."""
     request: object
@@ -94,14 +74,8 @@ class ReadCurrentProfile(Task):
 
     def run(self, io: DeviceExecutor):
         request = self.request
-        def read(pad):
-            pad.load_current_profile(request, verify_global=pad.uid in io._unverified_profiles)
-            io.check_cancelled()
-            io._unverified_profiles.discard(pad.uid)
-
-        if io.native(self, read):
+        if io.native(self, lambda pad: self.reject(io.publish)):
             return
-
         editor = io._attempt(lambda ctrl: profiles.read_editor(io.legacy_profiles(ctrl)),
                              "reading the active profile and lighting")
         if editor is not None:
@@ -217,23 +191,6 @@ class WriteLegacyProfile(Task):
 
 
 @dataclass(frozen=True)
-class WriteApexProfile(Task):
-    request: ProfileWrite
-    label = 'write profile'
-
-    def reject(self, publish):
-        publish(reports.Apex6ProfileWriteFailed(self.request))
-
-    def run(self, io: DeviceExecutor):
-        request = self.request
-        if not io._profile_target_matches(request.baseline.uid):
-            io.publish(reports.Apex6ProfileWriteFailed(request))
-        elif not io.native(self, lambda pad: pad.write_profile(request), slot=request.baseline.slot):
-            io.publish(reports.ProfileWriteRefused("Controller changed. Reload before applying the profile."))
-            io.publish(reports.Apex6ProfileWriteFailed(request))
-
-
-@dataclass(frozen=True)
 class ReadLighting(Task):
     slot: int
     label = 'load lighting'
@@ -241,7 +198,7 @@ class ReadLighting(Task):
 
     def run(self, io: DeviceExecutor):
         slot = self.slot
-        if io.native(self, lambda pad: pad.load_lighting()):
+        if io.native(self, lambda pad: self.reject(io.publish)):
             return
 
         def work(ctrl):
@@ -294,26 +251,3 @@ class WriteLegacyLighting(Task):
         committed = result.committed if save else None
         data = committed.lighting if committed is not None else result.observed.data
         io.publish(reports.LightingWritten(result.packets, result.saved, data, uid, slot, committed))
-
-
-@dataclass(frozen=True)
-class WriteApexLighting(Task):
-    blob: bytes
-    previous: bytes
-    save: bool
-    uid: str
-    slot: int
-    reviewed: Snapshot | None
-    label = 'write lighting'
-
-    def reject(self, publish):
-        publish(reports.LightingWriteFailed(self.blob, self.uid, self.slot))
-
-    def run(self, io: DeviceExecutor):
-        blob, previous, save, uid, slot = self.blob, self.previous, self.save, self.uid, self.slot
-        if not io._profile_target_matches(uid):
-            io.publish(reports.LightingWriteFailed(blob, uid, slot))
-        elif not io.native(self, lambda pad: pad.write_lighting(blob, previous, save, uid, slot, self.reviewed),
-                           slot=slot):
-            io.publish(reports.Failed("Controller changed; reload before writing Apex 6 lighting"))
-            io.publish(reports.LightingWriteFailed(blob, uid, slot))

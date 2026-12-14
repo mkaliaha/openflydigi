@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from .. import identity, gpa6
 from ..codecs.gpa6 import rules
 from ..codecs.gpa6.blocks import RAM_BLOCKS, global_config
-from .gpa6_write import check_active, check_ram
+from .gpa6_write import MutationGate, check_active, check_ram
 
 
 class ApexEditor(gpa6.Protocol):
@@ -19,8 +19,8 @@ class ApexEditor(gpa6.Protocol):
     independent session and transport lifetimes.
     """
 
-    def __init__(self, ctrl, expected_uid, *, check_cancelled=None):
-        self._check_cancelled = check_cancelled
+    def __init__(self, ctrl, expected_uid, *, check_cancelled=None, dispatched=None):
+        self._gate = MutationGate(check_cancelled, dispatched)
         info = identity.require(ctrl, "k6")["info"]
         super().__init__(ctrl)
         self.selected_uid = self.uid()
@@ -35,14 +35,23 @@ class ApexEditor(gpa6.Protocol):
     def arm_step_guard(self, blocks, record=None):
         """Guard the start of one operation and record only the mutation.
 
-        In particular, A4 staging is abortable. Apex has no evidence for
-        issuing A3 during staging, so consume the guard at Begin, then use
-        the usual UUID, build, active slot and mapping checks at commit.
+        Consume the initial fingerprints at Begin. A separate commit
+        guard can check them again without blocking a later A4 abort.
         """
         self._expected_blocks = blocks
         self._read_fingerprints = blocks is not None
         self._state = None
-        self._record = record
+        self._gate.arm(record)
+
+    def check_commit(self, ram_id, expected):
+        if self.rules.verify_staged:
+            if self._expected_blocks is not None:
+                # Another edit can land during the staged full comparison.
+                check_ram(self, self.expected_slot, self._expected_blocks)
+            elif self.ram_info(ram_id) != expected:
+                # A narrow Apply guards only the block it is replacing.
+                raise gpa6.ReloadRequired(f"{RAM_BLOCKS[ram_id]} changed before commit")
+        return super().check_commit(ram_id, expected)
 
     def check_dispatch(self, *, staging=False):
         # Both Begin and Commit have a fresh A1. Chunks need no additional
@@ -55,15 +64,7 @@ class ApexEditor(gpa6.Protocol):
                 raise gpa6.ProtocolError("Missing active profile check before mutation")
             if not staging:
                 self._expected_blocks = None
-        if self._check_cancelled is not None:
-            self._check_cancelled()
-            if not staging:
-                # From now on finish verification and any guarded rollback
-                # as one unit, including subsequent journal steps.
-                self._check_cancelled = None
-        if not staging and self._record is not None:
-            self._record()
-            self._record = None
+        self._gate.before_send(staging=staging)
 
     @staticmethod
     def _build(info):

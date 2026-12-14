@@ -187,9 +187,9 @@ class BuildExtension(unittest.TestCase):
         edits.write_text(json.dumps({"timing": {"long_ms": 335}}))
         self.assertIn("450 ms", self.command("show", "--preview", edits, status=1))
         pending = []
-        self.editor.requested.connect(pending.append)
+        self.editor.native.requested.connect(pending.append)
         self.editor.reload(self.editor.revision)
-        self.editor.finished(pending.pop(), self.read().freeze(), "")
+        self.editor.native.finished(pending.pop(), self.read().freeze(), "")
         self.assertTrue(self.editor.loaded)
         self.assertEqual(self.editor.buttons.fixedLongPress, 450)
         self.assertEqual(self.editor.buttons.longPress, 300)  # stored bytes did not change

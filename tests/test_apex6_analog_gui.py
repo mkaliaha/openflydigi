@@ -266,9 +266,9 @@ class AnalogModelTests(unittest.TestCase):
     def test_late_write_keeps_newer_analog_edits_and_clear_resets_selection(self):
         self.sticks.setCoordinate(0, 0, 15)
         self.model.write(False)
-        request = self.model._native_pending
+        request = self.model.native.session.request
         self.triggers.addZone()
-        self.assertTrue(self.model.apex6Written(request, request.candidate))
+        self.assertTrue(self.model.native.finished(request, request.candidate))
         self.assertTrue(self.model.dirty)
         self.assertTrue(self.triggers.zoneNames)
         self.sticks.side, self.sticks.layer = 1, 3

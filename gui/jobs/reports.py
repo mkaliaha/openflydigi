@@ -13,17 +13,16 @@ from threading import Event
 from typing import TYPE_CHECKING, Protocol
 
 from flydigi.domain.devices import Driver
-from flydigi.domain.native import EditResult, Snapshot
+from flydigi.domain.native import Snapshot
 
 if TYPE_CHECKING:
     from flydigi.application.restore import Preview
     from flydigi.application.legacy_profiles import EditorBaseline, EditorSnapshot, ResetResult, SwitchCopy, WriteResult
-    from .requests import ProfileWrite
     from flydigi.application.dock import Observation as DockObservation
     from flydigi.domain.dock import DockRequest, DockLights, SwitchRequest
     from .requests import LegacyProfileWrite, LegacyReset, LegacySwitchCopy
     from .requests import SettingsReply
-    from .requests import VaderRequest
+    from .requests import NativeJob, VaderRequest
     from ..worker import DeviceWorker
 
 
@@ -216,6 +215,17 @@ class MacroRecorded:
 
 
 @dataclass(frozen=True)
+class NativeFinished:
+    job: NativeJob
+    observed: Snapshot | tuple[int, ...] | None
+    message: str
+    reload_required: bool
+
+    def notify(self, port: DeviceWorker) -> None:
+        port.native_finished.emit(self.job, self.observed, self.message, self.reload_required)
+
+
+@dataclass(frozen=True)
 class NativeStatus:
     state: tuple[int, ...]
 
@@ -283,7 +293,7 @@ class VaderSnapshotFinished:
 @dataclass(frozen=True)
 class VaderConfigFinished:
     request: VaderRequest
-    observed: Snapshot | Preview | list | tuple[int, ...] | None
+    observed: Snapshot | Preview | list | None
     message: str
     reload: bool
 
@@ -323,48 +333,12 @@ class BackendChanged:
 
 
 @dataclass(frozen=True)
-class Apex6LightingLoaded:
-    data: bytes
-    uid: str
-    slot: int
-
-    def notify(self, port: DeviceWorker) -> None:
-        port.apex6_lighting_loaded.emit(self.data, self.uid, self.slot)
-
-
-@dataclass(frozen=True)
 class CurrentProfileLoaded:
     request: object
-    snapshot: Snapshot | EditorSnapshot | None
+    snapshot: EditorSnapshot | None
 
     def notify(self, port: DeviceWorker) -> None:
         port.current_profile_loaded.emit(self.request, self.snapshot)
-
-
-@dataclass(frozen=True)
-class Apex6LightingWritten:
-    result: EditResult
-    uid: str
-
-    def notify(self, port: DeviceWorker) -> None:
-        port.apex6_lighting_written.emit(self.result, self.uid)
-
-
-@dataclass(frozen=True)
-class Apex6ProfileWritten:
-    request: ProfileWrite
-    snapshot: Snapshot
-
-    def notify(self, port: DeviceWorker) -> None:
-        port.apex6_profile_written.emit(self.request, self.snapshot)
-
-
-@dataclass(frozen=True)
-class Apex6ProfileWriteFailed:
-    request: ProfileWrite
-
-    def notify(self, port: DeviceWorker) -> None:
-        port.apex6_profile_write_failed.emit(self.request)
 
 
 @dataclass(frozen=True)

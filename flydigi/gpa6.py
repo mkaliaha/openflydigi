@@ -392,6 +392,10 @@ class Protocol:
         on the original caller still being active.
         """
 
+    def check_commit(self, ram_id, expected):
+        """A4 editors may recheck the original RAM before the final dispatch."""
+        return self.check_destination("before commit")
+
     def set_global(self, field, data, *, on_dispatch=None):
         if not 0 <= field <= 255 or not 1 <= len(data) <= 26:
             raise ValueError("invalid global field or data length")
@@ -502,9 +506,9 @@ class Protocol:
                         raise ProtocolError("A4 chunk offset mismatch")
                 if before_commit is not None:
                     before_commit()
-                    self.check_destination()
-                else:
-                    state = self.check_destination("before commit") or self.config_state()
+                state = self.check_commit(ram_id, before)
+                if before_commit is None:
+                    state = state or self.config_state()
                     if state[0] != slot:
                         raise ReloadRequired("active profile changed before commit")
                     check_mapping_crc(state, previous_mapping, "before commit")

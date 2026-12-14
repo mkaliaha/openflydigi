@@ -7,7 +7,7 @@ import zlib
 
 from .. import gpa6
 from ..domain.devices import OperationCancelled
-from ..codecs.gpa6.blocks import global_field
+from ..codecs.gpa6.blocks import RAM_BLOCKS, global_field
 from ..codecs.gpa6.motors import MotorConfig, SIDES
 
 
@@ -88,8 +88,10 @@ def write_profile_steps(protocol, slot, initial, steps, *, check_identity, read_
         return state
 
     def verify(expected):
-        if read_state() != expected:
-            raise gpa6.ReloadRequired("concurrent or partial profile change during configuration write")
+        observed = read_state()
+        changed = [RAM_BLOCKS[ram] for ram, value in expected.items() if observed[ram] != value]
+        if changed:
+            raise gpa6.ReloadRequired(f"{', '.join(changed)} changed during configuration write")
 
     def write(ram, selector, prior, after, *, rollback=False):
         def record():
@@ -109,8 +111,8 @@ def write_profile_steps(protocol, slot, initial, steps, *, check_identity, read_
             protocol.configure_trigger(SIDES.index(selector), trigger["mode"], trigger["params"],
                                        on_dispatch=on_dispatch)
         else:
-            # Vader accepts A3 reads during the staging window. Avoid assuming
-            # that property of other firmware with the same command IDs.
+            # Only measured builds can guarantee A3 preserves A4 staging.
+            # Keep the final dispatch guard after the full comparison.
             protocol.write_ram(ram, new, expected=(slot, len(old), zlib.crc32(old)),
                                before_commit=(lambda: verify(prior)) if verify_staged else None,
                                previous_mapping=prior.get(5),

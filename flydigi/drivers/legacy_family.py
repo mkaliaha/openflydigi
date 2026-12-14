@@ -44,22 +44,27 @@ class LegacyPad(ABC):
         if identity.read_uid(self.ctrl) != self.target.uid:
             raise ProfileWriteRefused("Controller changed. Reload the selected profile.")
 
-    def status(self) -> Status:
-        state = packets.read_status(self.ctrl)
+    def status(self, *, guarded: bool = False) -> Status:
+        state = packets.read_status(self.ctrl, single_attempt=guarded)
         if state is None:
             raise ProfileWriteRefused("Active profile unavailable.")
         return Status(state["raw_active"], tuple(state["versions"]))
 
     def require(self, raw: int) -> None:
         self._identity()
-        if self.status().raw != raw:
+        if self.status(guarded=True).raw != raw:
             raise ProfileWriteRefused("Active profile changed. Use Reload from pad before continuing.")
+
+    def _packet_guard(self, raw: int) -> Callable[[], None] | None:
+        obs = self.target.observation
+        return packets.packet_guard(self.ctrl, raw, self.target.uid, obs.device_type, obs.firmware,
+                                    refusal=ProfileWriteRefused)
 
     def select(self, slot: int | None) -> legacy.MappingConfig:
         self._identity()
         # 163 selects its argument. For Reload, make 161 the last exchange
         # before dispatch and preserve even a bank hidden by the picker.
-        raw = self.status().raw if slot is None else slot
+        raw = self.status(guarded=True).raw if slot is None else slot
         if self.check_cancelled is not None:
             self.check_cancelled()
 
@@ -99,7 +104,8 @@ class LegacyPad(ABC):
             new = new.copy()
             new.macro_store.blob[MACRO_STORE_DATA_BYTES:] = old.macro_store.blob[MACRO_STORE_DATA_BYTES:]
         self._dispatch()
-        return packets.write_config(self.ctrl, slot, new, old=old, before_run=lambda: self.require(slot))
+        return packets.write_config(self.ctrl, slot, new, old=old, before_run=lambda: self.require(slot),
+                                    before_packet=self._packet_guard(slot))
 
     def commit_switch(self, destination: int, version: int) -> bool:
         self._dispatch()
@@ -118,7 +124,7 @@ class LegacyPad(ABC):
 
     def _selected(self, slot: int) -> int:
         self._identity()
-        observed = self.status()
+        observed = self.status(guarded=True)
         if slot not in (observed.raw, observed.active):
             raise ProfileWriteRefused("Active profile changed. Reload before continuing.")
         return observed.raw
@@ -185,7 +191,8 @@ class LegacyPad(ABC):
     def _stage_lighting(self, raw: int, before: bytes, data: bytes) -> int:
         return lighting.write_config(self.ctrl, lighting.LedConfig(data, raw),
                                      old=lighting.LedConfig(before, raw),
-                                     before_run=lambda: self.require(raw))
+                                     before_run=lambda: self.require(raw),
+                                     before_packet=self._packet_guard(raw))
 
     def _write(self, raw: int, before: legacy.MappingConfig, candidate: legacy.MappingConfig | None,
                lights: bytes | None, changed_lights: bytes | None, *, save: bool) -> WriteResult:
@@ -204,7 +211,8 @@ class LegacyPad(ABC):
             candidate.adopt_metadata(current)
             self._begin(raw)
             count = packets.write_config(self.ctrl, raw, candidate, old=current,
-                                         before_run=lambda: self.require(raw))
+                                         before_run=lambda: self.require(raw),
+                                         before_packet=self._packet_guard(raw))
             self.require(raw)
             if count:
                 reapplied = self.reactivate_macros(raw, current, candidate)
@@ -249,7 +257,7 @@ class LegacyPad(ABC):
     def write_profile(self, edit: ProfileEdit, old: legacy.MappingConfig,
                       new: legacy.MappingConfig) -> WriteResult:
         self._identity()
-        state = self.status()
+        state = self.status(guarded=True)
         if (state.active != edit.active or (edit.raw is not None and state.raw != edit.raw)
                 or edit.slot not in (state.raw, state.active)):
             raise ProfileWriteRefused("Active profile changed. Reload before applying.")

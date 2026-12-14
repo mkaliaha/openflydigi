@@ -213,13 +213,17 @@ class _WriteTransport(ReadOnly):
         super().__init__(ctrl)
         self.check = check
         self.require_identity = require_identity
-        self.cancelled = cancelled
-        self.dispatched = dispatched
+
+        def check_cancelled():
+            if cancelled is not None and cancelled.is_set():
+                raise gpa6.ProtocolError("Vader write cancelled before transmission")
+
+        self.gate = gpa6_write.MutationGate(check_cancelled, dispatched)
         self.expect(None)
 
     def expect(self, blocks, record=None):
         self.expected = blocks
-        self.record = record
+        self.gate.arm(record)
         self.a4_begin_sent = False
 
     def send(self, report, wait, until=None):
@@ -231,33 +235,21 @@ class _WriteTransport(ReadOnly):
         # Recheck at begin, commit and abort, even if an A4 transfer lost
         # its ACK. Offset-addressed data chunks only fill the staging buffer.
         expected = None
-        if command == 0xa4 and report[5] == 3:
+        abort = command == 0xa4 and report[5] == 3
+        if abort:
             # A conflicting remap must not prevent discarding staged bytes.
             self.check()
         elif command != 0xa4 or report[5] != 1:
             if self.expected is None:
                 raise gpa6.ProtocolError("missing pre-write Vader configuration")
             expected = self.expected
-            self.check(expected)
+            self.check(expected, staged=command == 0xa4 and report[5] == 2)
         # Another receiver peer can expose identical fingerprints. Finish
         # every dispatch check with this handle's build and full UID, even
         # for a chunk retry, a guarded reversal or staging cleanup.
         self.require_identity(expected)
-        # The desktop selection can change while verifying the recovery file
-        # and reading the pad. Once started, finish or roll back on this handle.
-        if self.cancelled is not None:
-            if self.cancelled.is_set():
-                raise gpa6.ProtocolError("Vader write cancelled before transmission")
-            self.cancelled = None
-        # A4 begin, chunks and abort only affect the staging buffer. Journal
-        # and mark the first possible mutation even if its reply is lost.
-        if command != 0xa4 or report[5] == 2:
-            if self.dispatched is not None:
-                self.dispatched.set()
-                self.dispatched = None
-            if self.record is not None:
-                self.record()
-                self.record = None
+        if not abort:
+            self.gate.before_send(staging=command == 0xa4 and report[5] in (0, 1))
         if command == 0xa4 and report[5] == 0:
             self.a4_begin_sent = True
         return self._send(report, wait=wait, until=until)
@@ -292,13 +284,13 @@ def _write_protocol(ctrl, capture, *, check_cancelled, cancelled, dispatched):
         if reader.uid() != source["uid"]:
             raise identity.WrongDevice("Vader identity changed during write")
 
-    def check(blocks=None):
+    def check(blocks=None, *, staged=False):
         require_identity()
         state = check_state()
         # Keep the versions check between this A1 and Save's own slot query.
         if reader.versions() != tuple(capture["format_versions"]):
             raise gpa6.ReloadRequired("Vader configuration formats changed during write")
-        if blocks is not None:
+        if blocks is not None and (not staged or build.verify_staged):
             gpa6_write.check_ram(reader, slot, blocks)
         return state
 
@@ -306,7 +298,7 @@ def _write_protocol(ctrl, capture, *, check_cancelled, cancelled, dispatched):
     return gpa6_write.WriteProtocol(
         gpa6.Protocol(transport), check, reader.read_ram,
         build=build,
-        verify_staged=True, recovery_required=True, arm_step_guard=transport.expect)
+        recovery_required=True, arm_step_guard=transport.expect)
 
 
 def write_config(ctrl, config: Config, *, expected_uid: str, expected_slot: int, expected_config: Config,

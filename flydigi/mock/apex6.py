@@ -6,11 +6,11 @@
 
 The wire decoder is independent of the production encoder. Area 1 is assumed
 volatile; area-0 trigger writes update RAM 6 and clear unused record bytes,
-as measured on Pro 9.0.6.8. Pro 9.0.8.6 retains active overrides across
+as measured on Pro 9.0.6.8. Pro 9.0.8.6 and Vader 7.2.2.8 retain overrides across
 profile switches. Other models reload the selected profile's motor modes.
 Grip and trigger waveform channels require their respective runtime setup.
-Known Pro versions reproduce observed runtime refusals. Only Pro 9.0.8.6
-models Mode 0 reloading the saved motor records. No claim is made about
+On these two builds Mode 0 reloads the saved motor records. The dispatcher
+can accept commands outside the driver's policy. No claim is made about
 actuator response, receiver timing or selector routing.
 """
 from collections import deque
@@ -20,6 +20,7 @@ import struct
 import threading
 import zlib
 
+from ..codecs.gpa6 import blocks, layout as xmul
 from ..device import DeviceBusy
 from ..gpa6 import ReportLayout
 
@@ -122,6 +123,15 @@ class FakeApex6:
         return (self.device_type, self.main_firmware) == (150, 0x9086)
 
     @property
+    def _vader7228(self):
+        return (self.device_type, self.main_firmware) == (130, 0x7228)
+
+    @property
+    def _paired_dispatcher(self):
+        """The two exact builds checked by tools/firmware_acceptance/parity.py."""
+        return self._pro9086 or self._vader7228
+
+    @property
     def _queued_profiles(self):
         return self._pro9086
 
@@ -205,10 +215,78 @@ class FakeApex6:
 
     def _commit_ram(self, ram_id, data):
         self.configs[self.slot][ram_id] = data
-        # Keep the conservative persistence default. Manual Pro 9.0.8.6
-        # tests stay before deferred storage until a switch or Save runs.
-        if not self._pro9086 or self.auto_advance:
+        # A4 alone queues no storage task on Pro 9.0.8.6. Keep the
+        # conservative immediate persistence assumption on older builds.
+        if not self._pro9086:
             self.stored_configs[self.slot][ram_id] = data
+
+    def _transfer_reply(self, payload):
+        operation = payload[0]
+        if operation == 3:
+            self.transfer = None
+            return bytes([3, 0, 0, self.slot]) + bytes(6)
+        if operation == 0:
+            ram_id = payload[1]
+            length, crc = struct.unpack("<HI", payload[2:])
+            if ram_id not in (4, 5) or not 1 <= length <= 4096:
+                raise ValueError("invalid RAM write target/length")
+            self.transfer = (ram_id, self.slot, length, crc, bytearray())
+            return struct.pack("<4BHI", 0, 0, ram_id, self.slot, length, crc)
+        if self.transfer is None:
+            if self._paired_dispatcher and operation in (1, 2):
+                # Includes a late commit after abort or refusal.
+                return bytes([0, 0, 2]) + bytes(7)
+            raise ValueError("RAM write has not begun")
+
+        ram_id, slot, length, crc, content = self.transfer
+        slot = self._transfer_slot(slot)
+        if operation == 1:
+            offset, count = struct.unpack("<HB", payload[1:4])
+            end = offset + count
+            if count > 16 or len(payload) != count + 4:
+                raise ValueError("invalid RAM chunk")
+            if self._paired_dispatcher:
+                # Offsets address a zeroed staging buffer. The receipt
+                # carries the highest byte reached, even after a retry.
+                if end > length:
+                    self.transfer = None
+                    return struct.pack("<4BHI", 1, 2, ram_id, slot, len(content), 0)
+                if end > len(content):
+                    content.extend(bytes(end - len(content)))
+                content[offset:end] = payload[4:]
+            elif not count or end > length:
+                raise ValueError("invalid RAM chunk")
+            elif offset == len(content):
+                content.extend(payload[4:])
+            elif end != len(content) or content[offset:] != payload[4:]:
+                raise ValueError("conflicting or out-of-order RAM chunk")
+            return struct.pack("<4BHI", 1, 0, ram_id, slot, len(content), 0)
+        if operation != 2:
+            raise ValueError("unsupported RAM write operation")
+
+        # A commit consumes staging even when refused. Its receipt describes
+        # the received bytes, before any firmware conversion of the mapping.
+        self.transfer = None
+        received = len(content), zlib.crc32(content)
+        if struct.unpack("<HI", payload[1:]) != received or (length, crc) != received:
+            if not self._paired_dispatcher:
+                raise ValueError("RAM commit length/CRC mismatch")
+            candidate = None
+        elif self._paired_dispatcher and ram_id == 5:
+            candidate = self._import_mapping(bytes(content))
+        else:
+            candidate = bytes(content)
+        if candidate is not None:
+            self._commit_ram(ram_id, candidate)
+        status = 4 if candidate is None else 0
+        return struct.pack("<4BHI", 2, status, ram_id, slot, *received)
+
+    def _import_mapping(self, blob):
+        # The XMUL envelope is checked at A4 commit. Lighting is opaque.
+        if (blob[4:8] != b"XMUL" or struct.unpack_from("<HH", blob) !=
+                (len(blob), binascii.crc_hqx(blob[4:], 0xffff))):
+            return None
+        return _vader_mapping(blob) if self._vader7228 else blob
 
     def ram(self, ram_id):
         if ram_id == 1:
@@ -229,7 +307,7 @@ class FakeApex6:
     def _a3_data(self, ram_id, *, refresh):
         # These dispatchers cache one block across chunks. A switch changes
         # the slot in the reply header while the cached bytes stay intact.
-        if not self._pro9086 and (self.device_type, self.main_firmware) != (130, 0x7228):
+        if not self._paired_dispatcher:
             return self.ram(ram_id)
         cached_id, data = self._a3_snapshot
         if refresh or cached_id != ram_id:
@@ -268,13 +346,13 @@ class FakeApex6:
         area, target, mode = payload[:3]
         params = payload[3:]
         model = self.device_type, self.main_firmware
-        pro9086 = self._pro9086
+        measured = self._paired_dispatcher
         trigger = target <= 2
-        # The 9.0.8.6 runtime handler rejects these saved modes before
+        # Both runtime handlers reject these saved modes before
         # touching the overrides, including requests addressing both sides.
         # Older evidence covers the individual replay commands only.
         if area == 1:
-            if pro9086 and (mode == 1 or (trigger and mode == 2)):
+            if measured and (mode == 1 or (mode == 2 and (trigger or self._vader7228))):
                 return self._packet_error(0x53)
             if model in ((150, 0x9068), (152, 0x9041)) and target in (16, 17) and mode == 1:
                 return self._packet_error(0x53)
@@ -283,27 +361,28 @@ class FakeApex6:
 
         if trigger:
             if mode == 3:
-                valid = area == 1 and len(params) == 2 and self.features & 0x10
+                valid = area == 1 and len(params) == 2 and (self._vader7228 or self.features & 0x10)
             elif mode == 4:
-                valid = (area == 1 and (target != 2 or pro9086)
-                         and len(params) == 4 and params[0] in (0, 1) and self.features & 0x10)
+                valid = (area == 1 and (target != 2 or measured) and len(params) == 4
+                         and params[0] in (0, 1) and (self._vader7228 or self.features & 0x10))
             else:
                 valid = mode < 3 and len(params) == (0, 10, 3)[mode]
         else:
-            valid = area == 1 and ((mode == 0 and not params)
+            valid = (area == 1 or measured) and ((mode == 0 and not params)
                     or (mode == 1 and len(params) == 1)
-                    or (mode == 2 and params == b"\x40\x00" and self.features & 128))
+                    or (area == 1 and mode == 2 and self.features & 128
+                        and (len(params) == 2 if measured else params == b"\x40\x00")))
         if not valid:
-            return self._reply(0x53, b"\x01")
+            return self._packet_error(0x53) if measured else self._reply(0x53, b"\x01")
 
         runtime = self.trigger_runtime if trigger else self.runtime
         for side in {2: (0, 1), 18: (16, 17)}.get(target, (target,)):
             if area == 0:
-                offset = 1 + side * 11
-                self.maps[self.slot][offset:offset + 11] = bytes([mode]) + params.ljust(10, b"\0")
+                offset, size = (1 + side * 11, 11) if trigger else (23 + (side - 16) * 2, 2)
+                self.maps[self.slot][offset:offset + size] = bytes([mode]) + params.ljust(size - 1, b"\0")
                 if side in self._overrides:
                     continue  # An active override lasts until the runtime stop.
-            elif pro9086:
+            elif measured:
                 if mode == 0:
                     self._overrides.pop(side, None)
                     runtime[side] = self._saved_motor(side)
@@ -403,43 +482,7 @@ class FakeApex6:
                 self._save_slot(payload[1])
                 reply = self._reply(command, b"\0")
             elif command == 0xa4:
-                operation = payload[0]
-                if operation == 3:
-                    self.transfer = None
-                    ack = bytes([3, 0, 0, self.slot]) + bytes(6)
-                elif operation == 0:
-                    ram_id = payload[1]
-                    length, crc = struct.unpack("<HI", payload[2:])
-                    if ram_id not in (4, 5) or not 1 <= length <= 4096:
-                        raise ValueError("invalid RAM write target/length")
-                    self.transfer = (ram_id, self.slot, length, crc, bytearray())
-                    ack = struct.pack("<4BHI", 0, 0, ram_id, self.slot, length, crc)
-                else:
-                    if self.transfer is None:
-                        raise ValueError("RAM write has not begun")
-                    ram_id, slot, length, crc, content = self.transfer
-                    slot = self._transfer_slot(slot)
-                    if operation == 1:
-                        offset, count = struct.unpack("<HB", payload[1:4])
-                        if not 1 <= count <= 16 or len(payload) != count + 4:
-                            raise ValueError("invalid RAM chunk")
-                        if offset == len(content):
-                            content.extend(payload[4:])
-                        elif offset + count != len(content) or content[offset:] != payload[4:]:
-                            raise ValueError("conflicting or out-of-order RAM chunk")
-                        if len(content) > length:
-                            raise ValueError("RAM chunk exceeds target length")
-                        ack = struct.pack("<4BHI", 1, 0, ram_id, slot, len(content), 0)
-                    elif operation == 2:
-                        if (struct.unpack("<HI", payload[1:]) != (length, crc)
-                                or len(content) != length or zlib.crc32(content) != crc):
-                            raise ValueError("RAM commit length/CRC mismatch")
-                        self._commit_ram(ram_id, bytes(content))
-                        self.transfer = None
-                        ack = struct.pack("<4BHI", 2, 0, ram_id, slot, length, crc)
-                    else:
-                        raise ValueError("unsupported RAM write operation")
-                reply = self._reply(command, ack, v21=True)
+                reply = self._reply(command, self._transfer_reply(payload), v21=True)
             elif command == 0xa3:
                 if len(payload) < 2 or payload[1] not in (1, 4, 5, 6):
                     raise ValueError("unsupported RAM read")
@@ -503,6 +546,41 @@ class FakeApex6:
                 # A dropped or malformed reply cannot undo a queued command.
                 if self.auto_advance and (self._pending_slots or self._pending_save):
                     self.run_tasks()
+
+
+def _vader_mapping(blob):
+    """Model the Vader 7.2.2.8 A4 import of XMUL 1.8/1.9, independent
+    of the editor's deliberate conversion to 1.10. None means status 4.
+    """
+    if len(blob) < 12:
+        return None
+    if struct.unpack_from("<I", blob, 8)[0] not in (8, 9):
+        return blob
+    try:
+        parsed = xmul.parse(blob)
+    except ValueError:
+        return None
+    if (any(layer.number != index for index, layer in enumerate(parsed.layers))
+            or xmul.legacy_extension_error(parsed.extensions)):
+        return None
+    for kind, start, stop in parsed.extensions:
+        motion = parsed.data[start + 2:stop]
+        if kind != 5 or len(motion) != 24 or motion[12] != 1:
+            continue
+        # Only left-stick gyro causes this conversion. The old record
+        # numbers IMU axes from one and uses different inversion signs.
+        x, y = motion[21:23]
+        keys = [motion[i:i + 2] for i in range(13, 21, 2) if motion[i + 1] != 255]
+        if not (1 <= x <= 3 and 1 <= y <= 3) or len(keys) > 2:
+            return None
+        inversion = motion[11] ^ int(x != 1) ^ (2 * int(y == 1))
+        tilt = (bytes((x - 1, y - 1, 0, inversion)) + motion[:9] + bytes([len(keys)])
+                + b"".join(keys) + b"\0\xff" * (2 - len(keys)))
+        data = bytearray(parsed.data)
+        data[4] = 10
+        data[start:stop] = bytes((33, len(tilt))) + tilt
+        return blocks.wrap_blob(data)
+    return blob
 
 
 def _vader5_extensions():
@@ -580,7 +658,8 @@ class FakeVader5(FakeApex6):
     def send(self, report, wait=0.3, until=None):
         if report[3] not in (1, 4, 7, 0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa7, 0x53):
             raise AssertionError("unexpected configuration command on Vader")
-        if report[3] == 0x53 and (report[5] != 0 or report[6] > 1 or report[7] not in (0, 2)):
+        if (not self._vader7228 and report[3] == 0x53 and
+                (report[5] != 0 or report[6] > 1 or report[7] not in (0, 2))):
             raise AssertionError("unexpected motor command on Vader")
         return super().send(report, wait, until)
 

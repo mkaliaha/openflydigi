@@ -233,7 +233,7 @@ class EditSession:
         self.recovery = Recovery.AWAY
         self.invalidate()
 
-    def observe_native(self, state: Sequence[int], *, mapping_crc: bool = True,
+    def observe_native(self, state: Sequence[int], *, mapping_crc: bool = True, global_crc: bool = True,
                        independent: frozenset[int] = frozenset()) -> Observation:
         """A1 is a read hint. It cannot grant write authority.
 
@@ -251,7 +251,7 @@ class EditSession:
             self._away(slot)
             return Observation.AWAY
         if (self.recovery == Recovery.NORMAL and slot == self.active
-                and prior.matches_active_state(state, mapping_crc=mapping_crc)):
+                and prior.matches_active_state(state, mapping_crc=mapping_crc, global_crc=global_crc)):
             return Observation.IGNORE
         return Observation.READ
 

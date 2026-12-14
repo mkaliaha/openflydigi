@@ -19,8 +19,11 @@ by the same cfgId and moved by three commands of exactly the same shape:
     read   172  [cfgId, pkgSize]              -> multi-packet reply
     write  173  [cfgId, startIdx, nPkts, pkgSize] then 174 [pktNum, data...]
 """
+from __future__ import annotations
+
 import random
 import struct
+from typing import Any, Callable
 
 from .. import blobs, identity, lighting
 from ..domain.devices import Driver, valid_uid
@@ -34,7 +37,7 @@ from ..codecs.legacy.layout import (
 from ..codecs.legacy.macros import MACRO_STORE_SIZES
 
 
-def read_status(ctrl, wait=1.0, slots=4):
+def read_status(ctrl, wait=1.0, slots=4, *, single_attempt=False):
     """Which profile is active, and a version id for each.
 
     Cheap, and unlike `select_and_read` it has no side effect -- worth preferring
@@ -43,7 +46,7 @@ def read_status(ctrl, wait=1.0, slots=4):
     this tag. 0xFFFF means the slot has never been written.
     """
     for body in blobs.replies(ctrl, build(CMD_STATUS, b""), wait,
-                              blobs.answers(CMD_STATUS)):
+                              blobs.answers(CMD_STATUS), single_attempt=single_attempt):
         if body[2] != CMD_STATUS:
             continue
         raw = body[5]
@@ -55,6 +58,26 @@ def read_status(ctrl, wait=1.0, slots=4):
         versions = [(body[7 + 2 * i] << 8) | body[6 + 2 * i] for i in range(slots)]
         return {"active": active, "raw_active": raw, "versions": versions}
     return None
+
+
+def packet_guard(ctrl: Any, raw: int, uid: str, device_type: int | None, firmware: str | None,
+                 *, refusal: type[Exception] = ProtocolError) -> Callable[[], None] | None:
+    """Recheck UID and raw bank on builds verified to accept 4 and 161 mid-run.
+
+    Numbered packets carry no destination. Even a replacement controller
+    that never saw the header can accept the data into its active profile.
+    """
+    if (device_type, firmware) not in ((128, "7.0.4.5"), (130, "7.1.5.4")):
+        return None
+
+    def check() -> None:
+        if identity.read_uid(ctrl, single_attempt=True) != uid:
+            raise refusal("Controller unavailable or changed during transfer. Reload before continuing.")
+        status = read_status(ctrl, single_attempt=True)
+        if status is None or status["raw_active"] != raw:
+            raise refusal("Active profile unavailable or changed during transfer. Reload before continuing.")
+
+    return check
 
 
 def select_and_read(ctrl, cfg_id, wait=1.5, retries=3, macros=True, *, guard=None):
@@ -148,12 +171,11 @@ def save_config(ctrl, version=0, wait=2.0):
 
 
 def _require_uid(ctrl, expected_uid):
-    if expected_uid is not None and (not valid_uid(expected_uid, Driver.LEGACY)
-                                     or identity.read_uid(ctrl) != expected_uid):
+    if not valid_uid(expected_uid, Driver.LEGACY) or identity.read_uid(ctrl) != expected_uid:
         raise ProtocolError("Controller changed during factory reset.")
 
 
-def reset_config(ctrl, cfg_id, wait=0.5, *, factory, expected_uid=None, check_cancelled=None,
+def reset_config(ctrl, cfg_id, wait=0.5, *, factory, expected_uid, check_cancelled=None,
                  require_active=False):
     """Restore **one** profile to factory. Returns (config, saved_to_flash).
 
@@ -188,7 +210,7 @@ def reset_config(ctrl, cfg_id, wait=0.5, *, factory, expected_uid=None, check_ca
 
         def guard():
             _require_uid(ctrl, expected_uid)
-            status = read_status(ctrl)
+            status = read_status(ctrl, single_attempt=True)
             if (status is None or status["active"] != logical_slot(cfg_id)
                     or (require_active and status["raw_active"] != cfg_id)):
                 raise ProtocolError("Active profile changed during factory reset.")
@@ -212,7 +234,8 @@ def reset_config(ctrl, cfg_id, wait=0.5, *, factory, expected_uid=None, check_ca
             if guard() != raw:
                 raise ProtocolError("Active bank changed during factory reset.")
 
-        write_config(ctrl, raw, restored, old=current, wait=wait, rgb=rgb, before_run=require_selected)
+        write_config(ctrl, raw, restored, old=current, wait=wait, rgb=rgb, before_run=require_selected,
+                     before_packet=packet_guard(ctrl, raw, expected_uid, found["device_type"], found["firmware"]))
         version = next_data_version(current.data_version)
         require_selected()
         saved = save_config(ctrl, version)
@@ -273,7 +296,8 @@ def save_switch_config(ctrl, cfg_id, version, wait=10.0):
     return False
 
 
-def write_config(ctrl, cfg_id, config, old=None, wait=0.5, *, rgb=None, before_run=None):
+def write_config(ctrl, cfg_id, config, old=None, wait=0.5, *, rgb=None, before_run=None,
+                 before_packet=None):
     """Write a config to the pad, sending only the packets that changed.
 
     Flydigi diffs against the previously read config and transfers contiguous
@@ -285,14 +309,16 @@ def write_config(ctrl, cfg_id, config, old=None, wait=0.5, *, rgb=None, before_r
     """
     sent = blobs.write_blob(ctrl, CMD_WRITE_START, CMD_WRITE_PACK, cfg_id,
                             config.blob, old.blob if old is not None else None,
-                            wait=wait, before_run=before_run)
+                            wait=wait, before_run=before_run, before_packet=before_packet)
     # Space Station's single-slot reset writes mapping, full RGB, then macros.
     if rgb is not None:
-        sent += lighting.write_config(ctrl, lighting.LedConfig(rgb, cfg_id), wait=wait, before_run=before_run)
+        sent += lighting.write_config(ctrl, lighting.LedConfig(rgb, cfg_id), wait=wait,
+                                      before_run=before_run, before_packet=before_packet)
     if config.macro_store is not None:
         sent += write_macro_store(
             ctrl, cfg_id, config.macro_store,
-            old=old.macro_store if old is not None else None, wait=wait, before_run=before_run)
+            old=old.macro_store if old is not None else None, wait=wait,
+            before_run=before_run, before_packet=before_packet)
     return sent
 
 
@@ -312,9 +338,10 @@ def select_and_read_macros(ctrl, cfg_id, wait=1.5, retries=3, *, guard=None):
     return MacroStore(blob, cfg_id)
 
 
-def write_macro_store(ctrl, cfg_id, store, old=None, wait=0.5, *, before_run=None):
+def write_macro_store(ctrl, cfg_id, store, old=None, wait=0.5, *, before_run=None, before_packet=None):
     """Stage changed packets with 173/174. Save (166) rebuilds playback on 7.1.5.4."""
     return blobs.write_blob(ctrl, CMD_WRITE_MACROS_START, CMD_WRITE_MACROS_PACK,
                             cfg_id, store.blob,
                             old.blob if old is not None else None, wait=wait,
-                            check_index=store.firmware_layout, before_run=before_run)
+                            check_index=store.firmware_layout, before_run=before_run,
+                            before_packet=before_packet)

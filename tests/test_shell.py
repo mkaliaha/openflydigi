@@ -1330,7 +1330,7 @@ def test_apex6_pages_and_switching_back_to_apex5(qt_app):
         pump(qt_app)
         check("Apex 5 model returns after switching", app.thread.worker.executor._ctrl is legacy
               and not app.profile.apex6 and app.profile.loaded)
-        check("Apex 5 lighting replaces native edits", not app.lighting.apex6 and not app.lighting.dirty)
+        check("Apex 5 lighting replaces native edits", not app.lighting.usesNative and not app.lighting.dirty)
         check("Apex 5 sidebar returns", window.property("drawerSections").toVariant() == SECTIONS)
         window.openSection(ALL_SECTIONS.index("Buttons"))
         app.devices.select(0)
@@ -1559,7 +1559,7 @@ def test_sleep_input_follows_selected_apex(qt_app):
 
 
 def test_native_colour_dialog_belongs_to_the_loaded_profile(qt_app):
-    from gui import apex6
+    from flydigi.drivers.apex_profiles import Apex6
 
     with isolated_pad_bus(dict(code="k6", device_type=150, firmware="9.0.8.6")):
         pad = mock.instance("mock:pad0")
@@ -1590,14 +1590,14 @@ def test_native_colour_dialog_belongs_to_the_loaded_profile(qt_app):
         # Status still names profile 1 when the user switches on the pad.
         # The previous lighting must stay read-only until the full read lands.
         entered, resume = Event(), Event()
-        read = apex6.Backend.load_current_profile
+        read = Apex6.read
 
-        def delayed(backend, request, **options):
+        def delayed(backend, **options):
             entered.set()
             resume.wait(4)
-            read(backend, request, **options)
+            return read(backend, **options)
 
-        with patch.object(apex6.Backend, "load_current_profile", delayed):
+        with patch.object(Apex6, "read", delayed):
             try:
                 app.devices.devicesReceived([original])
                 deadline = time.monotonic() + 3
@@ -1637,8 +1637,8 @@ def test_vader5_sleep_input(qt_app):
         field = sleep_field()
         initial = vader.settings["sleep_time"]
         requested = []
-        vader.requested.connect(lambda req: requested.append(req.setting.value)
-                                if req.action == "setting" else None)
+        vader.native.requested.connect(lambda req: requested.append(req.setting.value)
+                                       if req.action == "setting" else None)
         resume = Event()
         save = vader_packages.publish_recovery
 
@@ -1932,14 +1932,14 @@ def test_apex6_apply_keeps_the_next_typed_value(qt_app):
         page = window.property("openPage")
         field = page.findChild(QObject, "nativeDoublePress")
         backend = app.thread.worker.executor._apex6_backend
-        write = backend.write_profile
+        write = backend.pad.write_editor
         resume = Event()
 
-        def delayed(*args):
+        def delayed(*args, **kwargs):
             resume.wait(5)
-            return write(*args)
+            return write(*args, **kwargs)
 
-        with patch.object(backend, "write_profile", delayed):
+        with patch.object(backend.pad, "write_editor", delayed):
             try:
                 app.profile.write(False)
                 type_number(window, field, 37)
@@ -2434,10 +2434,7 @@ def test_native_picker_selection(qt_app):
                     selection("nativeZone", 1, model.zoneNames[1])
                     invoke("nativeRemoveZone")
                     check("Remove leaves the first zone untouched", len(model.zoneNames) == 1 and model.start == 64)
-                if vader:
-                    profile.reload(profile.revision)
-                else:
-                    profile.reloadActive(0)
+                profile.native.reload(profile.native.revision)
             app.shutdown()
 
 

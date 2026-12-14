@@ -14,6 +14,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from flydigi import gpa6, identity
 from flydigi.application.gpa6_profiles import EditorWrite
+from flydigi.codecs.gpa6.blocks import global_field
+from flydigi.codecs.gpa6.lighting import LightingConfig
 from flydigi.domain.devices import Availability, Observation, Operation, support
 from flydigi.drivers import apex_profiles, vader5
 from flydigi.mock.apex6 import build_pad
@@ -43,6 +45,60 @@ class NativeFamilyTests(unittest.TestCase):
 
     def mutations(self):
         return [cmd for cmd, _ in self.pad.history if cmd not in (1, 4, 7, 0xa1, 0xa3)]
+
+    def external_setting_change(self):
+        """A different client edits only RAM 1, on this pad and this slot."""
+        expected = bytearray(self.pad.ram(1))
+        field, region = global_field("quick_switch")
+        expected[region.start] ^= 1
+        with self.pad.claim():
+            gpa6.Protocol(self.pad).set_global(field, expected[region])
+        self.assertEqual(self.pad.ram(1), expected)
+        self.assertEqual((self.pad.uid, self.pad.slot), (self.uid, self.before.cfg_id))
+        self.pad.history.clear()  # Count only commands sent by the reviewed operation.
+
+    def test_live_review_retains_immutable_global_bytes(self):
+        for spec in VARIANTS:
+            with self.subTest(spec=spec):
+                self.prepare(spec)
+                before = self.before.freeze()
+                original = self.pad.ram(1)
+                captured = before.blocks()
+                self.assertIn(1, captured.keys())
+                self.assertIsInstance(captured[1], bytes)
+                self.assertEqual(captured[1], original)
+                self.external_setting_change()
+                captured[1] = self.pad.ram(1)
+                self.assertEqual(before.block(1), original)
+                current = self.driver.read_config(self.pad, expected_uid=self.uid).freeze()
+                self.assertEqual(current.block(1), self.pad.ram(1))
+                self.assertFalse(before.same_baseline(current))
+
+    def test_external_setting_invalidates_review_before_recovery_or_mutation(self):
+        for spec in VARIANTS:
+            for operation in ("profile save", "lighting save", "switch", "same slot"):
+                with self.subTest(spec=spec, operation=operation):
+                    self.prepare(spec)
+                    pad_type = vader5.Gpa6Vader5 if self.driver is vader5 else apex_profiles.Apex6
+                    pad = pad_type(self.pad, self.uid)
+                    before = self.before.freeze()
+                    edit = None
+                    if operation == "profile save":
+                        edit = EditorWrite(before, before, lighting=False, save=True)
+                    elif operation == "lighting save":
+                        lights = LightingConfig(before.block(4))
+                        lights.mode = 2
+                        edit = EditorWrite.for_lighting(before, lights.encode(), save=True)
+                        self.assertNotEqual(edit.candidate.block(4), before.block(4))
+                    self.external_setting_change()
+                    with self.assertRaises(gpa6.ReloadRequired):
+                        if edit is None:
+                            pad.switch(1 if operation == "switch" else before.slot, expected_config=before,
+                                       publish_recovery=self.copies.append)
+                        else:
+                            pad.write_editor(edit, publish_recovery=self.copies.append)
+                    self.assertFalse(self.copies)
+                    self.assertFalse(self.mutations())
 
     def test_passive_poll_rejects_replaced_peer_after_a1(self):
         state = gpa6.Protocol.config_state
@@ -179,7 +235,6 @@ class NativeFamilyTests(unittest.TestCase):
                         if field == "uid":
                             self.pad.uid = "bb" * 13 + "000000"
                         else:
-                            from flydigi.codecs.gpa6.lighting import LightingConfig
                             other = LightingConfig(self.pad.ram(4))
                             other.mode = 2
                             self.pad.configs[0][4] = other.encode()

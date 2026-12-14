@@ -231,8 +231,12 @@ still contains our exact candidate bytes. An external edit is not overwritten.
 A7 is explicit and addresses the current profile as a whole, but **A4 edits can
 already persist without it**: the user restarted the controller and receiver,
 and an A-to-B edit made without A7 was still present. Exact flash-write timing
-is not established. The Apex mock conservatively models persistence at A4
-commit by default. A lost A7 ACK leaves flash persistence unconfirmed.
+is not established. The generic Apex mock conservatively models persistence
+at A4 commit. On the [9.0.8.6 Pro replay](../../tools/firmware_acceptance/parity.py),
+A4 and idle tasks alone issued no storage writes. Processing A2 persisted
+the outgoing slot and A7 persisted the active one, even when the request
+named another slot. The mock for this exact build follows those tasks.
+A lost A7 ACK leaves flash persistence unconfirmed.
 Unplugging or a third-party writer can still prevent restoration.
 
 All eight implemented global fields passed temporary write/read-back/restoration

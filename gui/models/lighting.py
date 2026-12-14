@@ -198,7 +198,7 @@ class LightingEditor(QObject):
         self._native = None
         self._legacy = None
         self._effect_index = 0
-        self._apex6 = False
+        self._uses_native = False
         self._palette_revision = 0
         self._colours = ColourListModel(self)
         self._colours.changed.connect(self._colours_changed)
@@ -216,8 +216,8 @@ class LightingEditor(QObject):
         return self._edited is not None
 
     @Property(bool, notify=backendChanged)
-    def apex6(self):
-        return self._apex6
+    def usesNative(self):
+        return self._uses_native
 
     @Property(bool, constant=True)
     def hasGripSync(self):
@@ -291,12 +291,16 @@ class LightingEditor(QObject):
         self._colours.setAllowed(self._native.colour_limit)
 
     def replaceNative(self, blob):
-        self._apex6 = True
+        self._uses_native = True
         self._legacy = None
         self._native = Gpa6LightingDraft(blob, allow_sync=self._allow_sync) if blob is not None else None
         if self._native:
             self._show_palette()
         self._notify_loaded()
+
+    def rebaseNative(self, blob):
+        if self._native is not None:
+            self._native.rebase(blob)
 
     def _notify_loaded(self):
         self.invalidatePicker()
@@ -306,7 +310,7 @@ class LightingEditor(QObject):
 
     @Property("QStringList", notify=backendChanged)
     def effectNames(self):
-        return list(LIGHT_EFFECTS if self._apex6 else EFFECT_NAMES)
+        return list(LIGHT_EFFECTS if self._uses_native else EFFECT_NAMES)
 
     @Property(int, notify=effectChanged)
     def effect(self):
@@ -330,11 +334,11 @@ class LightingEditor(QObject):
 
     @Property(bool, notify=effectChanged)
     def hasBrightness(self):
-        return not self._apex6 or self.effect != 0
+        return not self._uses_native or self.effect != 0
 
     @Property(bool, notify=effectChanged)
     def hasSpeed(self):
-        return not self._apex6 or self.effect in (2, 3, 4, 5)
+        return not self._uses_native or self.effect in (2, 3, 4, 5)
 
     @Property(int, notify=brightnessChanged)
     def brightness(self):
@@ -355,18 +359,18 @@ class LightingEditor(QObject):
 
     @Property(int, notify=backendChanged)
     def brightnessMax(self):
-        return 100 if self._apex6 else lighting.BRIGHTNESS_MAX
+        return 100 if self._uses_native else lighting.BRIGHTNESS_MAX
 
     @Property(int, notify=cycleTimeChanged)
     def cycleTime(self):
         """As stored on legacy controllers. Bigger is slower."""
-        if self._apex6:
+        if self._uses_native:
             return 100 - self.speed
         return self._legacy.cycle_time if self._legacy else CYCLE_MIN
 
     @cycleTime.setter
     def cycleTime(self, value):
-        if self._apex6:
+        if self._uses_native:
             self.speed = 100 - int(value)
             return
         value = max(CYCLE_MIN, min(CYCLE_MAX, int(value)))
@@ -378,13 +382,13 @@ class LightingEditor(QObject):
 
     @Property(int, notify=cycleTimeChanged)
     def speed(self):
-        if self._apex6:
+        if self._uses_native:
             return self._edited.speed if self._edited else 50
         return invert_cycle(self.cycleTime)
 
     @speed.setter
     def speed(self, value):
-        if self._apex6:
+        if self._uses_native:
             value = max(0, min(100, int(value)))
             if value != self.speed and self.loaded and self._edit_native("speed", value):
                 self.cycleTimeChanged.emit()
@@ -393,11 +397,11 @@ class LightingEditor(QObject):
 
     @Property(int, notify=backendChanged)
     def speedMin(self):
-        return 0 if self._apex6 else CYCLE_MIN
+        return 0 if self._uses_native else CYCLE_MIN
 
     @Property(int, notify=backendChanged)
     def speedMax(self):
-        return 100 if self._apex6 else CYCLE_MAX
+        return 100 if self._uses_native else CYCLE_MAX
 
     @Property(bool, notify=gripSyncChanged)
     def gripSync(self):
@@ -420,7 +424,7 @@ class LightingEditor(QObject):
 
 @QmlElement
 class LightingModel(LightingEditor):
-    """Own Apex and legacy lighting submissions and their verified replies."""
+    """Project native profile lighting, or own a legacy LED byte session."""
 
     dirtyChanged = Signal()
     infoChanged = Signal()
@@ -428,25 +432,55 @@ class LightingModel(LightingEditor):
 
     # Legacy lighting shares the exact bank ID with the profile.
     writeRequested = Signal(bytes, bytes, bool, str, int)
-    apex6WriteRequested = Signal(bytes, bytes, bool, str, int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._session = EditSession(byte_domain=4)
+        self._local = EditSession(byte_domain=4)
         self._reload_revision = None
         self.edited.connect(self._mark)
         self.backendChanged.connect(self.writeStateChanged)
         self._info = ""
         self._profile_blocked = False
-        self.controller = None
+        self._controller = None
+        self._native_flags = (False, False)
         self._restoring = False
+
+    @property
+    def controller(self):
+        return self._controller
+
+    @controller.setter
+    def controller(self, controller):
+        self._controller = controller
+        controller.changed.connect(self._project_native)
+
+    @property
+    def _integrated(self):
+        return self._uses_native and self.controller is not None
+
+    @property
+    def _session(self):
+        return self.controller.profile.session if self._integrated else self._local
+
+    def _project_native(self):
+        if not self._integrated:
+            return
+        # Controller changes include mapping edits and read/write progress.
+        # Only forward changes that affect the lighting draft's indicators.
+        self.writeStateChanged.emit()
+        flags = self.dirty, self.saveNeeded
+        if self._native_flags != flags:
+            self._native_flags = flags
+            self.dirtyChanged.emit()
 
     @Property(bool, notify=writeStateChanged)
     def writing(self):
-        return self._session.pending is not None
+        return self.controller.writingLighting if self._integrated else self._local.pending is not None
 
     @Property(bool, notify=writeStateChanged)
     def canWrite(self):
+        if self._uses_native:
+            return self._integrated and self.loaded and not self._restoring and self.controller.ready
         # A legacy reply carries the raw bank ID. The picker shows 0–3.
         return (self.loaded and not self.writing and not self._profile_blocked and not self._restoring
                 and (self._session.slot < 0 or self._session.slot == self._session.active))
@@ -467,11 +501,12 @@ class LightingModel(LightingEditor):
             self.backendChanged.emit()
 
     def setActive(self, slot):
-        self._session.active = slot
-        self.backendChanged.emit()
+        if not self._integrated:
+            self._local.active = slot
+            self.backendChanged.emit()
 
     def legacyBaseline(self, uid, raw):
-        if (self._apex6 or not self.loaded
+        if (self._uses_native or not self.loaded
                 or (self._session.uid, self._session.raw) != (uid, raw)):
             return None
         return self._session.baseline
@@ -479,12 +514,6 @@ class LightingModel(LightingEditor):
     def legacyProfileSaved(self, committed):
         if self.legacyBaseline(committed.uid, committed.raw) == committed.lighting:
             self._session.verified_bytes(committed.lighting, saved=True)
-            self.dirtyChanged.emit()
-
-    def profileSaved(self, slot):
-        if self._apex6 and slot == self._session.raw:
-            self._session.saved = True
-            self._session.staged.pop(slot, None)
             self.dirtyChanged.emit()
 
     @property
@@ -498,17 +527,18 @@ class LightingModel(LightingEditor):
     def cancelSelection(self):
         self.cancelReload()
         self.invalidatePicker()
-        self._session.select(self._session.uid, retain=True)
+        if not self._integrated:
+            self._local.select(self._local.uid, retain=True)
         self.backendChanged.emit()
 
-    def clear(self, apex6=False, *, reloading=False):
-        if reloading and self._apex6 == apex6 and self.loaded:
+    def clear(self, native=False, *, reloading=False):
+        if reloading and self._uses_native == native and self.loaded:
             # Keep the draft and palettes until the replacement arrives.
             self._reload_revision = self._session.revision
             return
         self._reload_revision = None
-        self._session.select("")
-        self._apex6 = apex6
+        self._local.select("")
+        self._uses_native = native
         self._native = self._legacy = None
         self._effect_index = 0
         self._info = ""
@@ -516,33 +546,21 @@ class LightingModel(LightingEditor):
         self.infoChanged.emit()
         self.dirtyChanged.emit()
 
-    def _open(self, blob, uid, slot, *, apex6):
-        active = self._session.active
-        if self._session.uid != uid or apex6 != self._apex6:
-            self._session.select(uid)
-            self._session.active = active
+    def _open_legacy(self, blob, uid, slot):
+        active = self._local.active
+        if self._local.uid != uid or self._uses_native:
+            self._local.select(uid)
+            self._local.active = active
         self._reload_revision = None
-        self._apex6 = apex6
+        self._uses_native = False
         raw = bytes(blob)
-        displayed = legacy.logical_slot(slot) if not apex6 and slot >= 0 else slot
-        self._session.opened(raw, displayed, slot, contents=raw)
+        displayed = legacy.logical_slot(slot) if slot >= 0 else slot
+        self._local.opened(raw, displayed, slot, contents=raw)
 
     @Property(bool, notify=dirtyChanged)
     def dirty(self):
-        """Whether the edited config differs from what the pad last gave us.
-
-        **A field, and it used to be a copy of the whole blob per read.** The
-        LED blob is header plus every frame -- 380 bytes on this pad, 10 frames
-        of 12 LEDs -- so deriving this in the getter meant allocating and
-        comparing all of it once per binding that asked. The page has three
-        such bindings -- the hint line, the Apply button and the Save button --
-        and `dirtyChanged` re-runs the lot.
-
-        Derived state is still the right design, so nothing has to remember to
-        set a flag; what moved is *where* it is derived. `_mark` is the one
-        place that does it, and see there for why that cannot go stale.
-        """
-        return self._session.dirty
+        """Only edits to RAM 4 count, even when other profile domains are dirty."""
+        return self.controller.profile.lightingDirty if self._integrated else self._local.dirty
 
     @Property(bool, notify=dirtyChanged)
     def saveNeeded(self):
@@ -561,7 +579,7 @@ class LightingModel(LightingEditor):
 
     @Slot(bytes, str, int)
     def configLoaded(self, blob, uid="", slot=-1):
-        self._open(blob, uid, slot, apex6=False)
+        self._open_legacy(blob, uid, slot)
         self._native = None
         self._legacy = lighting.LedConfig(bytearray(blob), max(slot, 0))
         self._effect_index = 0
@@ -576,19 +594,14 @@ class LightingModel(LightingEditor):
         self.infoChanged.emit()
         self.dirtyChanged.emit()
 
-    @Slot(bytes, str, int)
-    def apex6ConfigLoaded(self, blob, uid, slot):
-        # A reconnect cannot discard edits. Explicit Reload covers only
-        # the revision reviewed when that action was requested.
-        if (self._apex6 and self.loaded and (uid, slot) == (self._session.uid, self._session.raw)
-                and (self.writing or (not self.reloadPending
-                     and (self.dirty or self._session.baseline == blob)))):
-            return
-        self._open(blob, uid, slot, apex6=True)
-        self._info = "Lighting belongs to this profile. Applied changes may persist without an explicit save."
-        self.replaceNative(blob)
+    def replaceNative(self, blob):
+        self._reload_revision = None
+        self._info = ("Lighting belongs to this profile. Applied changes may persist without an explicit save."
+                      if blob is not None else "")
+        super().replaceNative(blob)
         self.infoChanged.emit()
-        self.dirtyChanged.emit()
+        if not self._integrated:
+            self.dirtyChanged.emit()
 
     def _first_lit(self):
         for frame in range(self._edited.frames):
@@ -597,42 +610,30 @@ class LightingModel(LightingEditor):
                     return led
         return None
 
-    @property
-    def nativeBytes(self):
-        return bytes(self._native.current.blob)
-
     def _mark(self, blob):
-        self._session.edited(blob)
-        self.dirtyChanged.emit()
+        if not self._uses_native:
+            self._local.edited(blob)
+            self.dirtyChanged.emit()
 
     @Slot(bool)
     def write(self, save):
         if not self.canWrite:
             return
-        if self._apex6 and self.controller is not None:
+        if self._integrated:
             self.controller.write(lighting=True, save=bool(save), revision=self.controller.revision)
             return
-        self._submit(save)
-
-    def submitNative(self, edit):
-        # Independent passive lighting reads may predate the full snapshot.
-        # The worker checks both baselines before making any change.
-        self._submit(edit.save, candidate=edit.candidate.block(4))
-
-    def _submit(self, save, candidate=None):
         # A second diff against the same baseline could omit bytes reverted
         # while this request is in flight. Editing remains available.
-        job = self._session.submit(object(), bytes(self._edited.blob) if candidate is None else candidate)
+        job = self._local.submit(object(), bytes(self._edited.blob))
         self.backendChanged.emit()
-        signal = self.apex6WriteRequested if self._apex6 else self.writeRequested
-        signal.emit(job.candidate, job.baseline, bool(save), job.uid, job.raw)
+        self.writeRequested.emit(job.candidate, job.baseline, bool(save), job.uid, job.raw)
 
     def _finish(self, blob, uid, slot):
         # The worker port filters by operation ID before emitting its Qt
         # signal. Check the returned data and target independently here.
-        job = self._session.pending
+        job = self._local.pending
         if job is not None and (blob, uid, slot) == (job.candidate, job.uid, job.raw):
-            return self._session.finish(job.token)
+            return self._local.finish(job.token)
         return None
 
     @Slot(bytes, str, int)
@@ -645,12 +646,7 @@ class LightingModel(LightingEditor):
         """Only confirm the submitted bytes. Later edits remain dirty."""
         if self._finish(blob, uid, slot) is None:
             return False
-        self._session.verified_bytes(bytes(blob), saved=bool(saved))
-        if self._native and self._native.verified(blob):
-            self._show_palette()
-            self.invalidatePicker()
-            self.brightnessChanged.emit()
-            self.cycleTimeChanged.emit()
+        self._local.verified_bytes(bytes(blob), saved=bool(saved))
         self.dirtyChanged.emit()
         self.backendChanged.emit()
         return True

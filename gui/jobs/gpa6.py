@@ -89,6 +89,7 @@ class Observation:
     fields: tuple[tuple[str, bool | int | str], ...]
     confirmed: bool
     snapshot: Snapshot | None
+    global_data: bytes | None = None
 
 
 @dataclass(frozen=True)
@@ -117,6 +118,7 @@ class Session(ABC):
     publish_recovery: Publish | None = None
     stop: Event | None = None
     ready: Callable[[], None] | None = None
+    verify_global: bool = False
 
     def check(self) -> None:
         if self.check_cancelled is not None:
@@ -168,19 +170,19 @@ def dispatch(request: NativeRequest, session: Session) -> Result:
     if isinstance(op, Poll):
         return Status(pad.status())
     if isinstance(op, Read):
-        return Profile(pad.read(verify_global=op.verify_global).freeze())
+        return Profile(pad.read(verify_global=op.verify_global or session.verify_global).freeze())
     if isinstance(op, (Record, Vibration)):
         return _effect(op, session)
 
-    # Only settings with a separate global recovery record may bypass
-    # the complete reviewed profile. They cannot save a profile.
+    # Standalone settings with a separate recovery file need no open
+    # profile. A live review must follow the edit all the way to A0.
     if not isinstance(op, (EditorWrite, Switch, Setting, Restore)):
         raise ValueError("Unknown GPA6 operation")
     before = op.baseline
-    if isinstance(op, Setting) and session.independent_settings:
-        if before is not None or op.save:
-            raise ValueError("Independent global settings cannot commit a profile")
-    elif not isinstance(before, Snapshot) or before.uid != uid:
+    if isinstance(op, Setting) and op.save:
+        raise ValueError("A desktop setting cannot commit a profile")
+    standalone = isinstance(op, Setting) and session.independent_settings and before is None
+    if not standalone and (not isinstance(before, Snapshot) or before.uid != uid):
         raise identity.WrongDevice("The reviewed profile belongs to another controller.")
     if isinstance(op, Setting) and op.change.uid != uid:
         raise identity.WrongDevice("The settings edit belongs to another controller.")
@@ -202,5 +204,5 @@ def dispatch(request: NativeRequest, session: Session) -> Result:
     else:
         result = set_setting(op.change, session.settings(op, publish))
         return Observation(result.fields, result.confirmed,
-                           result.profile.freeze() if result.profile is not None else None)
+                           result.profile.freeze() if result.profile is not None else None, result.global_data)
     return Profile(verified.freeze())

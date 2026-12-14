@@ -303,16 +303,16 @@ class GyroModelTests(unittest.TestCase):
     def test_late_ack_keeps_new_edits_and_unrelated_mapping_edit_refreshes(self):
         self.editor.target = 2
         self.profile.write(False)
-        request = self.profile._native_pending
+        request = self.profile.native.session.request
         self.editor.invertX = True
-        self.assertTrue(self.profile.apex6Written(request, request.candidate))
+        self.assertTrue(self.profile.native.finished(request, request.candidate))
         self.assertTrue(self.profile.dirty)
         self.profile.nativeButtons.addAction()
         self.assertTrue(self.editor.invertX)
         self.assertEqual(self.editor.target, 2)
         self.profile.clear()
         self.assertFalse(self.editor.editable)
-        self.assertFalse(self.profile.apex6Written(request, request.candidate))
+        self.assertFalse(self.profile.native.finished(request, request.candidate))
 
 
 class GyroWorkerTests(unittest.TestCase):

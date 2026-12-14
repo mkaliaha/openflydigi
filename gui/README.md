@@ -202,13 +202,16 @@ write and verification decisions for both native adapters. The
 [Layout rules](models/gpa6_layouts.py) provide the input labels, allowed
 actions, mapping conversions and optional haptic editor.
 
-On Vader 5 Pro 7.2.2.8 the [restricted adapter](models/vader5.py) keeps
-the global settings with the profile. The worker
-opens a fresh handle for each device operation. The [backend](../flydigi/drivers/vader5.py)
-checks the firmware, UUID, active slot and reviewed bytes before writing.
-`VaderRequest` carries copies of the baseline and proposed configuration.
-Global settings write immediately. Lighting and profile writes preserve
-each other’s drafts. Only an explicit slot selection can switch profiles.
+Both adapters pass the same [NativeJob](jobs/requests.py) to the
+[worker dispatcher](jobs/gpa6.py) for polls, reads, switches, profile,
+lighting and global edits. A live review includes global settings,
+lighting, mapping and motor records. Global settings write immediately.
+A burst of edits on the selected Apex handle uses the previous verified
+readback for each subsequent field. A foreground read or write excludes
+another transaction. The [restricted receiver](models/vader5.py) opens
+a fresh handle and rechecks the firmware and UUID on each device job.
+Lighting and profile writes preserve each other’s drafts. Only an explicit
+slot selection can switch profiles.
 The [profile library](models/profile_catalog.py) shows the format for
 the selected controller. [Local file tasks](jobs/library.py) preserve
 both on-disk directories and use the matching decoder. Opening a full
@@ -382,8 +385,8 @@ edits remain dirty.
 Lighting submits only its own changes. **Save** queues the whole active slot.
 On protocol 110 a lighting save can also migrate the stored XMUL 1.9 mapping
 to 1.10. Apex 6 Pro 9.0.8.6 retains the unchanged 1.9 layout.
-`ProfileModel.apex6LightingWritten()` uses the worker's verified profile
-to reflect verified conversions without confirming unsent mapping or motor edits.
+`Gpa6Controller.written()` merges the verified profile with the submitted
+draft. A conversion leaves unsent mapping or motor edits dirty.
 Save verifies the entire previously reviewed profile before committing it.
 Simultaneous changes to the same domain keep the draft and require a reload.
 

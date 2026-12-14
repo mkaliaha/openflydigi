@@ -29,13 +29,14 @@ class ApexSession(Session):
 
     def require_lifetime(self, op: Mutation) -> None:
         if isinstance(op, Setting):
-            if self.cancelled is None or self.dispatched is not None or self.check_cancelled is not None:
-                raise ValueError("Apex settings require only the settings target's retirement signal")
-        elif self.check_cancelled is None or self.cancelled is not None or self.dispatched is not None:
+            if self.cancelled is None or self.dispatched is None or self.check_cancelled is not None:
+                raise ValueError("Apex settings require the target's retirement and dispatch signals")
+        elif self.check_cancelled is None or self.cancelled is not None or (isinstance(op, Restore) and self.dispatched is not None):
             raise ValueError("Expected the selected Apex handle's cancellation check")
 
     def settings(self, op: Setting, publish: Publish) -> ApexSettings:
-        return ApexSettings(self.pad.ctrl, cancelled=self.cancelled, publish_recovery=publish)
+        return ApexSettings(self.pad.ctrl, baseline=op.baseline, cancelled=self.cancelled, dispatched=self.dispatched,
+                            publish_recovery=publish)
 
     def restore(self, op: Restore, publish: Publish) -> Snapshot:
         return restore.apex(self.pad.ctrl, op.review, load=apex_packages.load_package,
