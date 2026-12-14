@@ -25,7 +25,7 @@ from flydigi import device as flydigi_device
 from flydigi import motion, registry
 from flydigi.codecs import legacy
 from flydigi.codecs.legacy import layout
-from tests.fake_pad import blank_blob
+from tests.fake_pad import bind_worker, blank_blob
 
 # Load-bearing: importing this runs the QmlElement decorators, which is what
 # puts the OpenFlydigi module into the QML type system. Without it the test files
@@ -408,7 +408,7 @@ class Fixture(QObject):
         self._gpa6_pad = FakeApex6(versions=(25, 110, 10)) if updated else FakeApex6()
         worker = self._app.thread.worker
         worker.executor._drop()
-        worker.executor._controller = lambda: self._gpa6_pad
+        worker.executor._controller = lambda: bind_worker(worker, self._gpa6_pad)
         install_pad(self._app, self._gpa6_pad)
         self._app.selection.backend_key = None
         self._app.selection.backend_changed("k6", self._gpa6_pad.uid)
@@ -673,13 +673,7 @@ class Setup(QObject):
         worker = app.thread.worker
         worker.executor._drop()
 
-        def open_legacy():
-            # Mirror the model code set on each verified open, including after _drop().
-            worker.executor._code = "k5"
-            worker.executor._uid = pad.uid
-            return pad
-
-        worker.executor._controller = open_legacy
+        worker.executor._controller = lambda: bind_worker(worker, pad)
         app.selection.backend_changed("k5", pad.uid)
         # Standalone pages do not start the shell's poll. Read the fixture's
         # info so their controls see the same ready state as the open window.

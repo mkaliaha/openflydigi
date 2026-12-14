@@ -70,6 +70,7 @@ from flydigi.codecs.gpa6 import blocks, migration, profile as xmul
 from gui import app as gui_app
 from gui.coordinators import selection as polling
 from gui import main as gui_main
+from tests.fake_pad import bind_worker
 from tests.qml_harness import TestPad
 
 PASSED = []
@@ -162,11 +163,9 @@ def load_shell(qt_app, pad=None, controller=None):
             # then exercises the worker's ordinary handle cleanup.
             handle = controller() if controller else pad
             if worker.executor._ctrl is not handle:
+                bind_worker(worker, handle)
                 worker.backend_changed.emit("k5", handle.uid)
-            worker.executor._code = "k5"
-            worker.executor._uid = handle.uid
-            worker.executor._ctrl = handle
-            return worker.executor._ctrl
+            return handle
 
         worker.executor._controller = open_fixture
         app_object.beginPolling()
@@ -469,6 +468,12 @@ def test_apex_switch_cancels_gestures_started_during_backup(qt_app):
             pump(qt_app, 10)
             with patch.object(Library, "publish_recovery", delayed):
                 app.navigation.proceed(app.navigation.requestProfile(1))
+                page = window.property("openPage")
+                slots = page.findChild(QObject, "profileSlots")
+                rows = [row for row in slots.parentItem().childItems()
+                        if row.objectName() in {f"profileSlot{i}" for i in range(4)}]
+                check("the GPA6 picker cannot queue a second switch during backup",
+                      len(rows) == 4 and all(not row.isEnabled() for row in rows))
                 window.openSection(ALL_SECTIONS.index("Vibration"))
                 pump(qt_app, 10)
                 slider = window.findChild(QObject, "gpa6FeedbackLevel_gripsSlider")
@@ -483,6 +488,11 @@ def test_apex_switch_cancels_gestures_started_during_backup(qt_app):
                                scene_point(slider, 0.25))
             check("a drag cannot carry over to the newly selected Apex profile",
                   app.profile.cfgId == 1 and not app.profile.dirty and app.profile.canApply)
+            review = app.navigation.requestProfile(2)
+            check("another GPA6 switch requires fresh approval", review and app.profile.cfgId == 1)
+            app.navigation.proceed(review)
+            pump(qt_app, 20)
+            check("the newly approved switch reaches its own destination", app.profile.cfgId == 2)
         finally:
             resume.set()
             app.shutdown()
@@ -689,8 +699,7 @@ def test_the_sidebar_follows_the_selected_device(qt_app):
     The bus here is the mock one (see the top of this file), which is the only
     way this runs at all: it needs two pads and a dock.
     """
-    pad = TestPad()
-    app_object, engine, window = load_shell(qt_app, pad)
+    app_object, engine, window = load_shell(qt_app)
     pump(qt_app, rounds=40)
 
     devices = app_object.devices
@@ -730,9 +739,10 @@ def test_the_sidebar_follows_the_selected_device(qt_app):
     # off the worker's own reply rather than off the picker's signal -- see
     # `worker.select_pad` -- because a request queued from here would arrive
     # ahead of the switch and read the pad that was just switched away from.
-    check("the worker was told which pad to open",
-          app_object.thread.worker.executor._selector == devices.pad,
-          f"{app_object.thread.worker.executor._selector} vs {devices.pad}")
+    io = app_object.thread.worker.executor
+    check("the worker opened the selected pad",
+          io._selector == devices.pad and io._ctrl is mock.instance("mock:pad1"),
+          f"{io._selector} vs {devices.pad}")
     app_object.shutdown()
 
 

@@ -44,7 +44,6 @@ class Gpa6Controller(QObject):
         self._path = path
         self._writing = None
         self._publishing = False
-        self._queued_slot = None
         self._selected = lambda: True
         self._live = Gpa6Live(self)
         self._live.changed.connect(self.changed)
@@ -326,9 +325,7 @@ class Gpa6Controller(QObject):
     def switch(self, slot, revision):
         if revision != self.revision or type(slot) is not int or slot not in range(4):
             return
-        if self.refreshing and self.writing:
-            self._queued_slot = slot
-        elif self.ready and slot != self.session.slot:
+        if self.ready and slot != self.session.slot:
             self._submit(Switch(self.session.baseline, slot))
 
     def cancel_probe(self):
@@ -340,7 +337,6 @@ class Gpa6Controller(QObject):
     def retire(self, *, drained=False):
         """Revoke this generation. A detached write still owes us settlement."""
         self.cancel_probe()
-        self._queued_slot = None
         job = self.session.request
         if isinstance(job, Gpa6Job):
             job.cancelled.set()
@@ -458,7 +454,6 @@ class Gpa6Controller(QObject):
         if (job.background and not reload_required
                 and (result is None or result.same_baseline(self.session.baseline))):
             return True
-        queued, self._queued_slot = self._queued_slot, None
         newer = self.revision != submitted.revision
         self._publishing = True
         try:
@@ -494,8 +489,6 @@ class Gpa6Controller(QObject):
             return False
         if message and (accepted or result is None):
             self.notice.emit(message)
-        if queued is not None and not newer and self.ready:
-            self.switch(queued, self.revision)
         self.stateChanged.emit()
         return accepted
 

@@ -57,13 +57,10 @@ class Targets(unittest.TestCase):
                     controller.open_selected(selector, skip_busy=False)
             opened.assert_not_called()
         vader = FakeVader5()
-        with self.assertRaises(identity.WrongDevice):
-            controller.attached(vader, None, vader.uid)
-        apex = FakeApex6()
-        injected = controller.attached(apex, None, None)
-        with self.assertRaises(ValueError):
-            injected.apex(apex.uid)
-        self.assertFalse(apex.history or vader.history)
+        with patch.object(registry, "find", return_value={"path": vader.path, "uid": vader.uid}), \
+                patch.object(registry, "open_pad", return_value=vader), self.assertRaises(identity.WrongDevice):
+            controller.open_selected("uid:" + vader.uid, skip_busy=False)
+        self.assertEqual([cmd for cmd, _ in vader.history], [1])
 
     def observe(self, ctrl, deep=True):
         if isinstance(ctrl, FakeDock):
@@ -139,7 +136,7 @@ class Targets(unittest.TestCase):
         for model in (128, 130):
             pad = FakePad(device_type=model, slots=8)
             selector = "uid:" + pad.uid
-            binding = controller.attached(pad, identity.code_for(model), pad.uid)
+            binding = controller.Binding(pad, Driver.LEGACY, identity.code_for(model), pad.uid)
 
             def record():
                 return controller.record(lambda: binding, selector, selector, 0,
@@ -161,7 +158,7 @@ class Targets(unittest.TestCase):
                         record()
                     capture.assert_not_called()
 
-                def transient(ctrl, seconds, *, should_stop, ready):
+                def transient(ctrl, seconds, *, should_stop, ready, step_limit):
                     self.assertFalse(should_stop())
                     ready()
                     with swap(field, value):

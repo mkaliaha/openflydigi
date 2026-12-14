@@ -23,6 +23,7 @@ from flydigi.codecs import legacy as legacy_codec
 from flydigi.mock.apex6 import FakeApex6
 from gui.app import App
 from gui.models.profile import ProfileModel
+from tests.fake_pad import bind_worker
 from tests.qml_harness import TestPad
 
 CASES = json.loads((Path(__file__).parent / "fixtures/apex6-macros.json").read_text())["cases"]
@@ -434,7 +435,7 @@ class SelectedRecordingTests(MockBusTests):
         profile = self.app.profile
         before = profile._snapshot()
 
-        def capture(ctrl, seconds, should_stop, ready):
+        def capture(ctrl, seconds, should_stop, ready, step_limit):
             ready()
             ctrl.active = 1
             return [dict(key="x", event=1, delay=0), dict(key="x", event=0, delay=50)]
@@ -455,7 +456,7 @@ class SelectedRecordingTests(MockBusTests):
             capture.assert_not_called()
         self.gpa6_pad.change_profile(0)
 
-        def capture(ctrl, seconds, should_stop, ready):
+        def capture(ctrl, seconds, should_stop, ready, step_limit):
             ready()
             ctrl.change_profile(1)
             return [dict(key="x", event=1, delay=0), dict(key="x", event=0, delay=50)]
@@ -472,7 +473,7 @@ class SelectedRecordingTests(MockBusTests):
         with patch.object(macros, "time") as clock:
             clock.monotonic.return_value = 10
 
-            def capture(ctrl, seconds, should_stop, ready):
+            def capture(ctrl, seconds, should_stop, ready, step_limit):
                 should_stop()
                 ready()
                 with patch.object(ctrl, "uid", "03" * 16):
@@ -488,7 +489,7 @@ class SelectedRecordingTests(MockBusTests):
 
     def test_selected_pad_supplies_each_recording_and_gpa6_stop_stages_a_draft(self):
         entered = threading.Event()
-        def capture(ctrl, seconds, should_stop, ready):
+        def capture(ctrl, seconds, should_stop, ready, step_limit):
             ready()
             if ctrl is self.gpa6_pad:
                 entered.set()
@@ -578,7 +579,7 @@ class SelectedRecordingTests(MockBusTests):
 
     def test_switching_pads_discards_in_flight_capture(self):
         entered, release = threading.Event(), threading.Event()
-        def capture(ctrl, seconds, should_stop, ready):
+        def capture(ctrl, seconds, should_stop, ready, step_limit):
             entered.set()
             release.wait(2)
             ready()
@@ -603,7 +604,7 @@ class MacroWorkerTests(unittest.TestCase):
         self.pad = FakeApex6()
         self.app = App()
         self.app.start(False)
-        self.app.thread.worker.executor._controller = lambda: self.pad
+        bind_worker(self.app.thread.worker, self.pad)
         self.errors = []
         self.app.thread.worker.failed.connect(self.errors.append)
         self.app.reload()

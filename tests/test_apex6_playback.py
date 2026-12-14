@@ -112,7 +112,8 @@ class PlaybackTests(unittest.TestCase):
         # Repairing just Toggle must preserve the remaining Double press issue.
         self.assertFalse(playback.button_edit_error(actions[:-1], previous=actions))
 
-    def test_unknown_macro_events_do_not_count_as_the_same_partial_repair(self):
+    def test_inspector_distinguishes_unsupported_macro_event_numbers(self):
+        # Codec diagnostics only. Neither event can enter the active editor.
         config = self.current.mapping
         config.set_macro(1, [dict(delay=0, key="x", event=1)], "press_hold")
         parsed = layout.parse(config.blob)

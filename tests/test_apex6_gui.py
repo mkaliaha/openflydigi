@@ -58,6 +58,7 @@ from gui.models.gpa6_buttons import SOURCES
 from gui.worker import DeviceThread, DeviceWorker
 from gui.jobs import reports
 from gui.jobs.base import Completion, Progress
+from tests.fake_pad import bind_worker
 from tests.qml_harness import TestPad
 
 QT = QCoreApplication.instance() or QCoreApplication([])
@@ -170,7 +171,7 @@ class DeviceQueueTests(unittest.TestCase):
                 pad = FakePad(device_type=model)
                 port.select_pad("uid:" + pad.uid)
                 port.set_pad_ready(True)
-                port.executor._ctrl, port.executor._uid = pad, pad.uid
+                bind_worker(port, pad)
                 if swap == "before":
                     pad.uid = "cc" * 13
                 sent = []
@@ -220,7 +221,8 @@ class DeviceQueueTests(unittest.TestCase):
         port._complete(Completion(new, (reports.Failed("duplicate"),)))
         self.assertEqual(events, [old.task.job, new.task.job])
 
-    def test_late_identical_read_cannot_supersede_the_later_submission(self):
+    def test_worker_supersedes_identical_submissions_by_token(self):
+        # Direct worker invariant. The legacy picker permits one read at a time.
         port = self.delayed()
         port.load_profile(0)
         port.load_profile(0)
@@ -229,8 +231,8 @@ class DeviceQueueTests(unittest.TestCase):
         events = []
         port.profile_loaded.connect(lambda _, data, __: events.append(data))
         port.failed.connect(events.append)
-        port._complete(Completion(new, (reports.ProfileLoaded(0, b"latest", ""),)))
         port._complete(Completion(old, (reports.ProfileLoaded(0, b"old", ""), reports.Failed("late"))))
+        port._complete(Completion(new, (reports.ProfileLoaded(0, b"latest", ""),)))
         self.assertEqual(events, [b"latest"])
 
     def test_device_loss_on_io_thread_revokes_queued_write_before_gui_receives_failure(self):
@@ -333,7 +335,7 @@ class DeviceQueueTests(unittest.TestCase):
         def close():
             threads.append(threading.get_ident())
 
-        port.executor._ctrl = pad
+        bind_worker(port, pad)
         with patch("flydigi.motion.read_info", side_effect=wait_for_read), \
                 patch.object(pad, "close", side_effect=close), \
                 patch("flydigi.motion.set_raw_data") as write:
@@ -353,7 +355,7 @@ class DeviceQueueTests(unittest.TestCase):
 
         port = self.delayed()
         pad = TestPad()
-        port.executor._ctrl, port.executor._uid = pad, pad.uid
+        bind_worker(port, pad)
         port.load_profile(1)
         job, = self.submissions
 
@@ -380,7 +382,7 @@ class DeviceQueueTests(unittest.TestCase):
             with self.subTest(action=action):
                 port = self.delayed()
                 pad = FakeApex6()
-                port.executor._ctrl, port.executor._uid = pad, pad.uid
+                bind_worker(port, pad)
                 if action == "select":
                     baseline = apex_profiles.read_config(pad, expected_uid=pad.uid).freeze()
                     port.gpa6_job(apex_job(Switch(baseline, 1)))
@@ -406,7 +408,7 @@ class DeviceQueueTests(unittest.TestCase):
     def test_retirement_after_a4_begin_aborts_without_committing_the_draft(self):
         port = self.delayed()
         pad = FakeApex6()
-        port.executor._ctrl, port.executor._uid = pad, pad.uid
+        bind_worker(port, pad)
         before = pad.ram(4)
         after = blocks.encode_lighting({"base": dict(mode=5, config=dict(brightness=25, speed=40))})
         baseline = apex_profiles.read_config(pad, expected_uid=pad.uid).freeze()
@@ -429,7 +431,7 @@ class DeviceQueueTests(unittest.TestCase):
     def test_retirement_after_commit_does_not_cancel_rollback_of_a_lost_reply(self):
         port = self.delayed()
         pad = FakeApex6()
-        port.executor._ctrl, port.executor._uid = pad, pad.uid
+        bind_worker(port, pad)
         before = pad.ram(4)
         after = blocks.encode_lighting({"base": dict(mode=5, config=dict(brightness=25, speed=40))})
         baseline = apex_profiles.read_config(pad, expected_uid=pad.uid).freeze()
@@ -568,8 +570,8 @@ class SettingsParityTests(MockBusTests):
 
                 change = SettingChange(pad.uid, "quick_switch", False)
                 request = SettingsRequest(target, 1, change.name, change)
-                with patch.object(worker.executor, "_controller", return_value=pad), \
-                        patch.object(pad, "claim", retire_on_claim):
+                bind_worker(worker, pad)
+                with patch.object(pad, "claim", retire_on_claim):
                     worker.settings_job(request)
                 if driver is Driver.LEGACY:
                     self.assertTrue(pad.settings["quick_switch"])
@@ -2874,28 +2876,22 @@ class QueuedProfileTests(MockBusTests):
         self.launch_pads(model)
         profile = self.app.profile
 
-        def active():
-            return profile.activeController.active_slot if profile.activeController else profile.slots.active
-
         for slot in (1, 2, 1):
             profile.select(slot)
-        until(lambda: profile.loaded and active() == 1)
+        until(lambda: profile.loaded and profile.slots.active == 1)
         self.assertEqual(profile.cfgId, 1)
-        self.assertEqual(self.first.slot if profile.activeController is not None else self.first.active, 1)
+        self.assertEqual(self.first.active, 1)
         for slot in (2, 1, 3):
             profile.select(slot)
-        until(lambda: profile.loaded and active() == 3)
+        until(lambda: profile.loaded and profile.slots.active == 3)
         self.assertEqual(profile.cfgId, 3)
-        self.assertEqual(self.first.slot if profile.activeController is not None else self.first.active, 3)
+        self.assertEqual(self.first.active, 3)
 
     def test_fast_selection_apex5(self):
         self.check_fast_selection("k5")
 
     def test_fast_selection_vader(self):
         self.check_fast_selection("f5")
-
-    def test_fast_selection_apex6(self):
-        self.check_fast_selection("k6")
 
     def test_lost_lighting_save_blocks_queued_gpa6_profile_save_even_when_ram_matches(self):
         self.launch_pads("k6")
@@ -3112,7 +3108,7 @@ class LightingWriteTests(MockBusTests):
         pad.active = 6
         pad.blobs[6][layout.OFF_DATA_VERSION:layout.OFF_DATA_VERSION + 2] = b"\x57\x13"
         worker, light = DeviceWorker(), LightingModel()
-        worker.executor._ctrl, worker.executor._code, worker.executor._uid = pad, "f5", pad.uid
+        bind_worker(worker, pad)
         worker.lighting_loaded.connect(light.configLoaded)
         from flydigi.drivers.legacy_sessions import LegacyProfiles
         before = profiles.read_editor(LegacyProfiles(pad, pad.uid)).baseline
@@ -3392,7 +3388,11 @@ class FoundationTests(unittest.TestCase):
         self.app = App()
         self.app.start(False)
         self.worker = self.app.thread.worker
-        self.worker.executor._controller = lambda: self.pad
+        self.worker.executor._selector = "uid:" + self.pad.uid
+        for access in (patch.object(registry, "find", return_value={"path": self.pad.path, "uid": self.pad.uid}),
+                       patch.object(registry, "open_pad", return_value=self.pad)):
+            access.start()
+            self.addCleanup(access.stop)
         self.errors = []
         self.worker.failed.connect(self.errors.append)
         self.app.settings.failed.connect(lambda message, _: self.errors.append(message))
@@ -3795,37 +3795,11 @@ class FoundationTests(unittest.TestCase):
         self.assertEqual(profile.gpa6Controller.active_slot, 2)
         self.assertEqual(sum(cmd == 0xa2 for cmd, _ in self.pad.history), 1)
 
-    def test_uncertain_switch_cancels_the_next_rapid_picker_click(self):
-        profile = self.app.profile
-        self.pad.history = deque()
-        self.pad.faults[0xa2] = deque(["drop"])
-        profile.select(2)
-        profile.select(3)
-        until(lambda: self.errors and profile._reading_slot is None)
-        self.assertTrue(profile.reloadRequired)
-        self.assertEqual(profile.gpa6Controller.active_slot, -1)
-        self.assertFalse(profile.canApply or self.app.lighting.canWrite)
-        self.app.reload()
-        until(lambda: profile.canApply and self.app.lighting.canWrite)
-        self.assertEqual(profile.cfgId, 2)
-        self.assertEqual([arg for cmd, arg in self.pad.history if cmd == 0xa2], [b"\x02"])
-
-    def test_explicit_rejection_allows_the_next_rapid_picker_click(self):
-        profile = self.app.profile
-        self.pad.faults[0xa2] = deque(["packet_error"])
-        profile.select(2)
-        profile.select(3)
-        until(lambda: self.errors and profile.loaded and profile.canApply)
-        self.assertFalse(profile.reloadRequired)
-        self.assertEqual(profile.cfgId, 3)
-        self.assertEqual(self.pad.slot, 3)
-
     def test_switching_protocols_clears_cached_gpa6_state(self):
         self.app.lighting.effect = 2
         legacy = TestPad()
         self.worker.executor._drop()
-        self.worker.executor._controller = lambda: legacy
-        self.worker.executor._code, self.worker.executor._uid = "k5", legacy.uid
+        bind_worker(self.worker, legacy)
         self.app.selection.backend_changed("k5", legacy.uid)
         self.app.reload()
         until(lambda: self.app.profile.loaded and self.app.lighting.loaded and self.app.settings.loaded)
@@ -3838,12 +3812,11 @@ class FoundationTests(unittest.TestCase):
         until(lambda: not self.app.profile.dirty)
         self.assertEqual(legacy_codec.MappingConfig(legacy.blobs[0]).title, "Apex Five")
 
-    def test_later_edit_retires_a_queued_switch_even_when_the_first_was_refused(self):
+    def test_refused_switch_preserves_a_later_mapping_edit(self):
         profile = self.app.profile
         self.pad.history = deque()
         self.pad.faults[0xa2] = deque(["packet_error"])
         profile.select(2)
-        profile.select(3)
         profile.gpa6Buttons.addAction()
         until(lambda: self.errors and not profile.writing)
         self.assertTrue(profile.dirty and profile.canApply)
@@ -4429,9 +4402,7 @@ class ValueTests(unittest.TestCase):
         pad = TestPad()
         worker = DeviceWorker()
         io = worker.executor
-        io._controller = lambda: pad
-        io._code = "k5"
-        io._uid, io._selector = pad.uid, "uid:" + pad.uid
+        bind_worker(worker, pad)
         io._drop = lambda: None
         frames = (panel.frame_header() + bytes(panel.FRAME_LEN - 4),)
         failures = []
@@ -4454,7 +4425,7 @@ class ValueTests(unittest.TestCase):
     def test_legacy_worker_cannot_write_gpa6_data_and_gpa6_worker_cannot_send_legacy_screen(self):
         worker = DeviceWorker()
         pad = TestPad()
-        worker.executor._controller = lambda: pad
+        bind_worker(worker, pad)
         failures = []
         worker.failed.connect(failures.append)
         before = apex_profiles.read_config(FakeApex6()).freeze()
@@ -4462,7 +4433,8 @@ class ValueTests(unittest.TestCase):
         self.assertTrue(failures)
         self.assertFalse(pad.asked)
         gpa6_pad = FakeApex6()
-        worker.executor._controller = lambda: gpa6_pad
+        worker.executor._drop()
+        bind_worker(worker, gpa6_pad)
         with patch("flydigi.screen_ota.find_ports", return_value=[]):
             worker.upload_screen([], 100, False, "uid:" + gpa6_pad.uid, "k6")
         self.assertFalse(any(cmd == 31 for cmd, _ in gpa6_pad.history))

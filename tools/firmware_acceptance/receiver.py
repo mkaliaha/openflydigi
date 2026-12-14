@@ -11,11 +11,13 @@ from contextlib import contextmanager
 from io import BytesIO
 import os
 from pathlib import Path
+import struct
 from tempfile import TemporaryDirectory
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from flydigi import device, registry
+from flydigi import device, evdev, registry, vader5_live
 from flydigi.application import vader5_edit
 from flydigi.application.restore import preview
 from flydigi.domain.devices import Driver
@@ -79,6 +81,24 @@ class Receiver:
             yield
 
 
+def check_recording(ctrl, uid, slot):
+    """Deliver 17 X taps via synthetic evdev input on the qualified receiver."""
+    read_fd, write_fd = os.pipe()
+    try:
+        for i in range(34):
+            stamp = divmod(i * 75000, 1000000)
+            os.write(write_fd, struct.pack(evdev._EVENT_FMT, *stamp, evdev.EV_KEY, evdev.BTN_X, 1 - i % 2))
+            os.write(write_fd, struct.pack(evdev._EVENT_FMT, *stamp, evdev.EV_SYN, evdev.SYN_REPORT, 0))
+        with patch.object(evdev, "usb_device_of_hidraw", return_value="/usb/receiver"), \
+                patch.object(evdev, "find_device", return_value=(f"/proc/self/fd/{read_fd}", "gamepad")), \
+                patch.object(evdev, "input_belongs_to", return_value=True):
+            steps = vader5_live.record(ctrl, expected_uid=uid, expected_slot=slot, stop=Event(), seconds=.5)
+        assert [(s["key"], s["event"]) for s in steps] == [("x", 1), ("x", 0)] * 16
+    finally:
+        os.close(read_fd)
+        os.close(write_fd)
+
+
 def run(firmware) -> None:
     """Compare numbered and unnumbered GPA6 snapshots, then save and restore all four RAM blocks."""
     if not __debug__:
@@ -95,6 +115,7 @@ def run(firmware) -> None:
             assert ctrl.unnumbered_legacy and ctrl.dialect == "legacy"
             assert vader5.snapshot(ctrl, expected_uid=uid)["blocks"] == direct["blocks"]
             original = vader5.read_config(ctrl, expected_uid=uid)
+            check_recording(ctrl, uid, original.cfg_id)
             assert not firmware.store
             wanted = vader5_edit.edited(original, {
                 "settings": {"sleep_time": 42}, "lighting": {"mode": 0},

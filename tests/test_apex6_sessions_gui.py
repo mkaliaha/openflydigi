@@ -383,6 +383,7 @@ class ReloadTests(MockBusTests):
         self.profile, self.lights = self.app.profile, self.app.lighting
 
     def test_gpa6_recovery_cannot_drop_later_lighting_edits(self):
+        # Inject late model input. The page disables lighting during a read.
         self.lights.effect = 2
         self.profile.requireReload(0)
         self.profile.gpa6Controller.reload(self.profile.generation)
@@ -396,6 +397,7 @@ class ReloadTests(MockBusTests):
         self.assertFalse(self.profile.reloadRequired or self.lights.dirty)
 
     def test_reverting_lights_during_reload_is_still_a_newer_edit(self):
+        # As above, exercise revision ownership below the page's input gate.
         original = self.lights.effect
         self.lights.effect = 2
         self.profile.requireReload(0)
@@ -476,6 +478,7 @@ class RestoreTests(MockBusTests):
         self.assertFalse({0xa4, 0xa7, 0x53}.intersection(cmd for cmd, _ in self.pad.history))
 
     def test_restore_blocks_save_and_preserves_a_newer_lighting_draft(self):
+        # Direct model calls exercise ownership while the editor page is absent.
         entered, release = Event(), Event()
         dispatch = apex_profiles.Apex6.restore
 

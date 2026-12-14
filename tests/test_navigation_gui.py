@@ -24,8 +24,8 @@ class NavigationReviewTests(MockBusTests):
         return mock.instance("mock:pad0")
 
     def on_release(self, action):
-        # Signal delivery is synchronous. Run once after consent is consumed,
-        # before the controller or any editor can receive the action.
+        # Inject a synchronous subscriber to check ownership after consent.
+        # The shipped page does not itself switch pads from this signal.
         def released():
             if not self.nav.validReview:
                 self.nav.reviewChanged.disconnect(released)

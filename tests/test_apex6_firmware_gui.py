@@ -6,6 +6,7 @@
 import unittest
 
 from test_apex6_gui import QT
+from tests.fake_pad import bind_worker
 from test_apex6_firmware import pad_for, run_cli, vector
 from flydigi import gpa6
 from flydigi.drivers import apex_profiles
@@ -32,7 +33,7 @@ class Desktop(unittest.TestCase):
         self.sent = []
         self.model.gpa6Controller.requested.connect(self.sent.append)
         self.worker = DeviceWorker()
-        self.worker.executor._controller = lambda: pad
+        bind_worker(self.worker, pad)
         self.replies = []
         self.worker.gpa6_finished.connect(lambda *args: self.replies.append(args))
 

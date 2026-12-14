@@ -48,10 +48,12 @@ TestCase {
         verify(findChild(page, "autoCalibrationToggle").enabled);
         let toggle = findChild(page, "quickSwitchToggle");
         let seen = Fixture.settingsReads;
-        toggle.toggle();
-        toggle.toggled();
+        mouseClick(toggle);
+        verify(!toggle.enabled);
+        verify(findChild(page, "mappingSwitchToggle").enabled);
         tryVerify(() => Fixture.settingsReads > seen, 5000);
         tryVerify(() => Fixture.gpa6Settings.quick_switch === false, 5000);
+        tryCompare(toggle, "enabled", true, 5000);
         let resolution = findChild(page, "precisionCombo");
         seen = Fixture.settingsReads;
         resolution.currentIndex = 1;

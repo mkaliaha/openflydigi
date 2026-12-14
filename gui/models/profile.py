@@ -285,8 +285,8 @@ class ProfileModel(QObject):
             self.activeController.check_again()
 
     def requireReload(self, cfg_id):
-        # A second picker click changes cfgId while the first A2 is still
-        # outstanding. An uncertain reply must cancel the queued switch too.
+        # A legacy picker click can change cfgId while the first selecting
+        # read is outstanding. An uncertain reply cancels the follow-up.
         if cfg_id not in (self._session.slot, self._reading_slot):
             return False
         self._session.failed(dispatched=True)

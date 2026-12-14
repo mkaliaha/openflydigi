@@ -22,6 +22,7 @@ from gui.app import App
 from gui.models.gpa6_gyro import Gpa6GyroModel, KEYS, ENABLE_TYPES
 from gui.models.profile import ProfileModel
 from gui.models.vader5 import SOURCES as VADER_SOURCES
+from tests.fake_pad import bind_worker
 from tests.qml_harness import TestPad
 
 FIXTURE = json.loads((Path(__file__).parent / "fixtures/apex6-gyro.json").read_text())
@@ -321,7 +322,7 @@ class GyroWorkerTests(unittest.TestCase):
         self.app = App()
         self.app.start(False)
         self.worker = self.app.thread.worker
-        self.worker.executor._controller = lambda: self.pad
+        bind_worker(self.worker, self.pad)
         self.errors = []
         self.worker.failed.connect(self.errors.append)
         self.app.reload()

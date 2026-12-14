@@ -59,8 +59,6 @@ class DeviceExecutor:
 
     def connection(self):
         ctrl = self._controller()
-        if self._binding is None:
-            return controller.attached(ctrl, self._code, self._uid)
         self._binding.check(ctrl, self._code, self._uid)
         return self._binding
 
@@ -153,7 +151,7 @@ class DeviceExecutor:
         return self._apex6_backend
 
     def editor_backend(self, uid):
-        """Only lend the selected handle. A fixture may supply it without a picker."""
+        """Only lend the selected handle."""
         if not controller.matches_uid(self._selector, uid):
             raise ValueError("Controller changed. Reload before applying the profile.")
         binding = self.connection()

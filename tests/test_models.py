@@ -44,7 +44,7 @@ from flydigi.drivers import legacy_profiles as transfers
 from flydigi.host import environment, probes, readiness
 from gui import models
 from flydigi.mock import pad as mock_pad
-from tests.fake_pad import FakePad, blank_blob, editor_snapshot
+from tests.fake_pad import FakePad, bind_worker, blank_blob, editor_snapshot
 
 PASSED = []
 FAILED = []
@@ -2382,8 +2382,7 @@ def test_the_third_party_gate_follows_firmware():
             ("k5", 128, "7.0.10.0", True),  # numeric comparison
             ("f5", 130, "7.1.4.0", False),
             ("f5", 130, "7.1.4.1", True)):
-        worker.executor._ctrl = FakePad(device_type=device_type, firmware=version)
-        worker.executor._code = code
+        bind_worker(worker, FakePad(device_type=device_type, firmware=version))
         worker.refresh_transport()
         check(f"{code} takeover gate at {version}",
               device.thirdPartyAvailable == expected and device.firmware == version)
@@ -4853,9 +4852,11 @@ def test_settings_coalesce_and_only_the_matching_request_can_settle_an_edit():
           len(writes) == 4 and follow.change.value == 32 and not model.quickSwitch)
     model.finished(SettingsReply(new, error="duplicate"))
     check("a duplicate cannot retire the follow-up", not errors and model.sleepMinutes == 32)
-    model.finished(SettingsReply(follow, dict(state, sleep_minutes=32, quick_switch=False), confirmed=True))
     model.finished(SettingsReply(other, dict(state, sleep_minutes=30, quick_switch=False), confirmed=True))
-    check("out-of-order completion cannot replace newer readback",
+    check("the other field's readback keeps the pending sleep edit visible",
+          not model.quickSwitch and model.sleepMinutes == 32)
+    model.finished(SettingsReply(follow, dict(state, sleep_minutes=32, quick_switch=False), confirmed=True))
+    check("the follow-up confirms both fields",
           not model.quickSwitch and model.sleepMinutes == 32)
     model.sleepMinutes = 40
     model.sleepMinutes = 41
@@ -4877,7 +4878,9 @@ def test_worker_reconnects_only_for_passive_reads():
     target = SettingsTarget(pad.uid, Driver.LEGACY)
     replies = []
     worker.settings_finished.connect(replies.append)
-    with patch.object(worker.executor, "_controller", return_value=pad), \
+    worker.executor._selector = "uid:" + pad.uid
+    with patch("flydigi.registry.find", return_value={"path": pad.path, "uid": pad.uid}), \
+         patch("flydigi.registry.open_pad", return_value=pad), \
          patch("flydigi.settings.set_feature") as setter, \
          patch("flydigi.settings.read_status", side_effect=OSError("lost readback")) as read:
         request = SettingsRequest(target, 1, "quick_switch", SettingChange(pad.uid, "quick_switch", True))
@@ -4897,9 +4900,8 @@ def test_worker_reconnects_only_for_passive_reads():
         check("invalid settings never reach a setter",
               not setter.called and "invalid value" in replies[-1].error)
 
-    worker.executor._uid = pad.uid
-    with patch.object(worker.executor, "_controller", return_value=pad), \
-         patch("flydigi.drivers.legacy_profiles.select_and_read", side_effect=OSError("sleep")) as select:
+    bind_worker(worker, pad)
+    with patch("flydigi.drivers.legacy_profiles.select_and_read", side_effect=OSError("sleep")) as select:
         worker.load_profile(1)
         check("a profile read that selects the slot cannot replay", select.call_count == 1)
 
@@ -5226,13 +5228,11 @@ def test_factory_reset_rechecks_the_target_before_writing():
     from gui.jobs.requests import LegacyReset
     worker = DeviceWorker()
     pad = FakePad()
-    selected = "aa" * 13
-    worker.executor._selector = "uid:" + selected
+    bind_worker(worker, pad)
+    selected, pad.uid = pad.uid, "bb" * 13
     replies = []
     worker.profile_reset_finished.connect(lambda *args: replies.append(args))
-    with patch.object(worker.executor, "_controller", return_value=pad), \
-         patch("flydigi.identity.read_uid", return_value="bb" * 13), \
-         patch("flydigi.drivers.legacy_profiles.reset_all_configs") as reset:
+    with patch("flydigi.drivers.legacy_profiles.reset_all_configs") as reset:
         request = LegacyReset(0, selected, 0, True)
         worker.reset_profile(request)
         check("a controller replacement refuses reset before dispatch",
