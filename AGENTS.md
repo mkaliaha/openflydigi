@@ -21,7 +21,7 @@ profile module and its generators have a separate license from most backend code
   `gui/`. Thin entry points live in `tools/`. Keep the existing SPDX headers
   and follow [the licensing boundaries](LICENSE) for new files.
 - Follow the [architecture](docs/development/architecture.md) and
-  [migration record](docs/development/architecture-progress.md). Keep
+  [dependency checks](docs/development/testing.md#architecture-checks). Keep
   domain and codec code pure. CLI and Qt share application operations.
   Verify the original full identity on the claimed handle before effects.
   Keep behavior consistent within each [controller family](docs/development/controller-families.md).

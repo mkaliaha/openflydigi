@@ -4,295 +4,244 @@
 
 ## Common workflows
 
-Use the selector from `tools/flydigi-devices list` when several pads are attached.
-The settings and profile formats depend on the model.
+Find the firmware and full controller ID in **Devices** or with
+`tools/flydigi-devices list`. Use the [same selector](setup.md#select-a-device)
+on each command. Legacy writes and reads that activate a profile require a
+verified controller ID. If identification fails, check `flydigi-settings show`
+or `flydigi-screen status` before trying again.
 
-| Workflow | Apex 5 | Apex 6 / Apex 6 Pro |
+| Controller | Back up before editing | What to watch for |
 |---|---|---|
-| Read settings | `tools/flydigi-settings --device uid:YOUR_UID show` | `tools/flydigi-apex6 --device uid:YOUR_UUID settings` |
-| Back up a profile | `tools/flydigi-mapping --device uid:YOUR_UID backup 0 profile0.bin` activates and reads slot 0. Save pending edits first. | Controller → Profile library → Back up active slot, or `tools/flydigi-apex6 --device uid:YOUR_UUID backup profile.json` |
-| Try a profile change | Apply changes in working memory. Save to keep the edit after a slot switch or power loss. | An applied mapping survived both a slot switch and a restart on Pro firmware 9.0.6.8. To undo a trial, reapply the original values or restore the saved profile package to its original slot. |
-| Display upload | Screen page or `tools/flydigi-screen`, over USB | Screen page over USB, or [CLI upload](apex6.md#apex-6-screen-uploads) with `--experimental-apex6 --device uid:YOUR_UUID` |
-
-The [Apex 6 guide](apex6.md) covers native desktop editors, profile restoration
-and the local profile library. See [Apex 6 DualSense setup](gaming.md#apex-6-and-apex-6-pro-virtual-dualsense)
-for the experimental USB relay.
+| [Apex 5](#back-up-and-edit-an-apex-5-profile) | `tools/flydigi-mapping --device uid:YOUR_UID backup 0 profile0.bin` | Reading slot 0 activates it. Save pending changes first. |
+| [Vader 5 Pro 7.1.x.x](#legacy-71xx) | Desktop backup or `tools/flydigi-mapping --device uid:YOUR_UID backup 0 profile0.bin --packed` | A raw backup omits the separate macro store. |
+| [Vader 5 Pro 7.2.2.8](#gpa6-7228) | **Controller → Back up from pad…** | Full recovery includes settings shared by all profiles. |
+| [Apex 6 and Pro](apex6.md) | **Controller → Profile library → Back up active slot** or [CLI backup](apex6.md#apex-6-command-line) with `--full` | Library restores keep the destination’s global settings. A full restore replaces them. |
 
 ## Apex 6 and Vader 5 Pro in the desktop app
 
-This comparison covers [Apex 6 and Apex 6 Pro](apex6.md) and **Vader 5 Pro
-7.2.2.8, DeviceType 130**. For a Vader on 7.1.x.x, see the
-[legacy instructions](#vader-5-pro).
+These controls apply to **Apex 6**, **Apex 6 Pro** and **Vader 5 Pro
+7.2.2.8 (DeviceType 130)**. Choose the pad in **Devices**, then open
+**Controller** to see which of its four profiles is active.
+**Switching profiles can make applied changes permanent, even without Save.**
 
-Select the controller in **Devices**. All three models use the same sidebar
-sections for configuration. On **Controller**, choose one of four profiles
-or open **Profile library**. **Switching profiles can make an
-applied change permanent, even without Save.** Back up before experimenting.
+### Apply, save and switch profiles
 
-If you switch on the pad, the app automatically opens the running profile
-and its lighting when there are no unapplied edits. **Controller** checks
-every two seconds while visible. With edits in progress, the app keeps
-them on the original profile and blocks writes. Choose **Reload from pad**
-to start over, or switch back and let the app verify the original profile.
-If it offers **Check again**, use it with the original profile running.
-Changes to lighting or vibration within the same profile can require
-an explicit Reload.
+- **Device** changes settings immediately across all four profiles.
+- **Apply** writes the current editor’s changes. Mappings and vibration go
+  together. **Lighting** has its own Apply button.
+- **Save profile** and the save actions in **Lighting** also queue a save
+  of the whole running profile, including earlier applied changes. This
+  can persist controller settings. Unapplied changes in the other editor
+  stay in the app. Check the controller and slot before confirming.
+- **Switching in the app** verifies a backup of the outgoing profile first.
+  **Switching on the pad** skips that backup. The Controller page checks
+  the active slot every two seconds while visible. With no pending edits,
+  the editor follows the new profile and its lighting. Changes within the
+  same slot may require **Reload from pad**.
 
-When you select a different profile in the app, confirm the switch.
-The app backs up the outgoing profile and verifies the copy before
-switching. A switch made on the controller bypasses that backup.
+| If you see… | What to do |
+|---|---|
+| A different slot running with a draft open | Switch back on the pad. Use **Check again** if offered. Writes stay locked until the original controller, slot and settings match. |
+| A request to discard profile, lighting or macro edits | Cancel to keep editing. Opening a dock preserves the draft. Let a write finish before changing controllers or quitting. |
+| An unconfirmed write, switch or Save | Note any drafts you want to recreate. Choose **Reload from pad** and review the active profile. A failed read keeps the drafts. After an uncertain Save, reconnect and check what persisted before retrying. |
+| A restore preview that no longer matches the file or destination | Cancel, reload and open the preview again. Keep the file in place until the restore finishes. |
 
-- Check the controller and slot in the **Apply** or **Save** prompt.
-  Save queues the entire running profile, including earlier changes you
-  already applied. It can also persist controller settings. Changes still
-  in the other editor stay in the app.
-- **Device** writes each change immediately across all four profiles.
-  **Lighting** has its own Apply button. The other editors apply mappings
-  and vibration together. An unapplied edit stays in its own editor.
-- **Buttons**, **Macros**, **Sticks**, **Triggers** and **Gyro** share the
-  Shift, macro, response curve, action zone and motion editors. Tilt to
-  stick, stick to mouse and zone output suppression require protocol 110.
-  Vader 7.2.2.8 reports 110. On Apex, availability depends on firmware.
-- **Record a macro** captures input from the selected Linux gamepad.
-  Choose a free **New macro ID** first. Wait until the button
-  says **Stop recording** before playing the sequence. Stay on the same
-  profile while recording. A detected profile or controller change
-  discards the capture.
-  Review the draft, choose **Update macro** and assign it to a button.
-  **Vibration** offers a ten-second rumble test with the settings on the
-  controller. Hold either trigger past 20% and release both to stop rumble.
-  A detected controller or slot change stops the test. On Apex 6, status
-  reads [interrupt held rumble](../research/apex6.md#native-engine-restoration-investigation),
-  so the app checks before each hold and after release. Vader checks
-  throughout the hold. Release both triggers before changing profiles.
-- Open **Profile library** from **Controller** or **Devices**. The list
-  follows the selected pad and includes profiles from other pads in the
-  same family. Apex 6 and Pro share a format. GPA6 Vader has its own.
-  With no compatible pad selected, choose a family to import, export or
-  remove profiles. Existing backups stay in their original folders.
-- To copy a profile, back up the active slot, switch to the destination
-  and review **Restore selected profile…**. The app checks compatibility
-  with the destination firmware and keeps its controller-wide settings.
-- When a controller has unapplied profile edits, lighting changes or a macro
-  draft, the app asks before switching controllers. Cancel to keep editing.
-  Opening the dock keeps the controller draft. Wait for a Vader write to
-  finish before quitting or switching to a different controller.
-- If the app cannot verify your draft when the original slot returns,
-  **Check again** repeats the read. The draft stays locked if the original
-  controller or reviewed bytes differ. To start over, reload and confirm
-  discarding the edits.
-- If a profile switch or Save is unconfirmed, use **Reload from pad** before
-  editing again. Note any drafts you want to recreate before confirming
-  reload. A failed recovery read keeps those drafts. After an uncertain
-  Save, reconnect and check what persisted before deciding to save again.
+### Copy a profile
 
-On **Vader 5 Pro 7.2.2.8** and **Apex 6 Pro SKU 150, 9.0.8.6**, long
-press takes 300 ms even if the profile stores a different value. For each
-button in a layer, use at most one Toggle and one of each timed action.
-Two Toggles can leave a button held. Remove the extra Toggle before
-changing the target. For a chord, add a **While held** action for each
-output. Allow for at most two Turbo buttons, four macros, three keyboard
-usages and one consumer key at a time, including outputs inside macros.
-Separate repeated taps with a delay after release or they can merge into
-one hold. New trigger bindings start at full pressure (255). An explicit
-zero can cancel a physical pull. In a macro, set the position on Press.
-Release ignores it.
-Stick Release centers the stick. You can move or copy an existing Release
-with stored coordinates. Use Press to set a new position.
+Open **Profile library** from **Controller** or **Devices**. Choose
+**Back up active slot**, switch to the destination and review **Restore
+selected profile…**. Check any format conversion and playback warnings.
+Apex 6 and Pro share a library, but transfers require a compatible model
+and firmware. GPA6 Vader has its own library. With no pad selected, choose
+a family to import, export or remove saved profiles.
 
-Bind Shift actions on Base and select an existing Shift layer. Choose
-**While held → Hold Shift layer** for a temporary change or **While held →
-Toggle Shift layer** to alternate on each press. Repeating **Long press**
-or **Double press** with Toggle Shift can select the same layer again.
-Tap once briefly to return to Base. An immediate Shift can interrupt
-other actions on that button or leave a Toggle active. For example, use
-**Single press → X** with **Long press → Hold Shift layer** to tap for X
-and hold for Shift. A Shift layer uses the
-controller's native button defaults where it has no override. Add any
-Base remaps or zones you also want in that layer explicitly. To run
-a delayed macro, use **While held** or **Once on press**. A 19 ms pulse
-can cut off a macro that depends on a held input.
+Library operations use the profile only, even when you import a full
+backup. Keep the original file for [full recovery](#gpa6-recovery-files).
 
-If Start and End have the same input value, the controller bypasses the
-curve. To create a step, keep the input window open and put two midpoints
-at the same input. Try several full pulls and releases. If a trigger zone
-only works once, widen it or reduce the jump in the curve.
-
-**Tilt to stick** starts with firmware-default activation. If you select
-**Choose buttons**, assign at least one button. Clearing the last button
-prevents tilt from activating until you assign one or restore the default.
+### Controls by model
 
 | Feature | Apex 6 and Apex 6 Pro | Vader 5 Pro on GPA6 |
 |---|---|---|
 | Extra inputs | M1–M4, LM and RM | C, Z and M1–M6 |
-| Disable a button | **Disabled** is available for ordinary gamepad actions on protocol 110. | The firmware rejects Disable. **Reset this button** removes the selected layer's override and restores the native default. |
+| Disable a button | **Disabled** is available for ordinary gamepad actions on XMUL 1.10. | The firmware rejects Disable. **Reset this button** restores the native default for the selected layer. |
 | Feedback | Trigger scenes, travel and frequency. The base model uses rotary grips and the Pro uses linear grips. | Rotary grips and independent trigger vibration. The firmware advertises trigger vibration only. |
 | Lighting and display | **Vibration light effect** and wired **Screen** uploads on pads with a display. | Six base effects. The editor preserves the light sync flag. The controller has no display. |
-| Recovery | Profile copies contain mapping, lighting and motors. Global settings have separate recovery records. | A full recovery copy includes global settings and restores to the original controller and slot. |
-| Virtual DualSense | [USB DualSense mode](gaming.md#apex-6-and-apex-6-pro-virtual-dualsense) is available. | The relay is unavailable. **Allow third-party control** only changes a permission on the pad. |
+| Virtual DualSense | [USB DualSense mode](gaming.md#apex-6-and-apex-6-pro-virtual-dualsense) | Unavailable. **Allow third-party control** only changes a permission on the pad. |
 
-See the [Apex hardware results](../../PROGRESS.md#apex-6-validation) and
-[Vader firmware replay](../research/vader5.md#guarded-configuration).
+**Tilt to stick**, **Stick to mouse** and zone output suppression require
+XMUL 1.10 (protocol 110). Vader 7.2.2.8 reports 110. On Apex, check the
+firmware. **Tilt to stick** uses the firmware default until you select
+**Choose buttons**. Assign at least one button or restore the default
+to activate tilt.
+
+**Macros → Record a macro** uses the selected Linux gamepad. Choose a free
+**New macro ID**, select **Start recording** and wait for **Stop** before
+playing the sequence. A detected controller or slot change discards the
+capture. Review the draft, choose **Update macro** and assign it to a button.
+
+**Vibration → Test vibration for 10 seconds** uses the settings on the pad.
+Hold either trigger past 20% for rumble. Release both to stop the motors
+before changing profiles. Vader checks the slot throughout the hold. On
+Apex 6, [status reads interrupt rumble](../research/apex6.md#native-engine-restoration-investigation),
+so the app checks before each hold and after release. A detected controller
+or slot change stops the test. See the [Apex hardware results](../../PROGRESS.md#apex-6-validation)
+and [Vader firmware replay](../research/vader5.md#guarded-configuration).
 Vader recording and vibration tests used simulated Linux input and output.
-Physical testing is still pending.
+
+### Button actions, Shift and zones
+
+On **Vader 5 Pro 7.2.2.8** and **Apex 6 Pro SKU 150, 9.0.8.6**, long
+press takes 300 ms regardless of the stored value. For each button in a
+layer, use at most one Toggle and one of each timed action. Two Toggles can
+leave a button held. Remove the extra Toggle before changing the target.
+
+- **Chords and macros.** Add a **While held** action per output. Allow at
+  most two Turbo buttons, four macros, three keyboard usages and one
+  consumer key at a time, including macro outputs. Put a delay after release
+  to separate repeated taps. Use **While held** or **Once on press** for a
+  delayed macro. A 19 ms pulse can cut off macros that depend on a held input.
+- **Analog outputs.** New trigger bindings start at full pressure (255).
+  Zero can cancel a physical pull. In a macro, set trigger or stick position
+  on Press. Release ignores stored coordinates and centers the stick. You
+  can move or copy an existing Release with coordinates.
+- **Shift.** Bind an existing layer on Base. Use **While held → Hold Shift
+  layer** for a temporary change or **While held → Toggle Shift layer** to
+  alternate. Repeating **Long press** or **Double press** with Toggle Shift
+  can select the same layer again. Tap once briefly to return to Base.
+  An immediate Shift can interrupt other actions or leave a Toggle active.
+  Try **Single press → X** with **Long press → Hold Shift layer** to tap for X
+  and hold for Shift. Each layer starts from native button defaults. Add
+  any desired Base remaps or zones explicitly.
+- **Response curves.** Equal Start and End inputs bypass the curve. For a
+  step, keep the input window open and put two midpoints at the same input.
+  If a trigger zone works only once, widen it or reduce the jump in the
+  curve. Test several full pulls and releases.
 
 ### GPA6 recovery files
 
-The desktop verifies a private copy before writing from a profile or
-lighting editor. If the copy fails, the app stops before sending changes.
-Keep these files private because they contain the controller ID. Paths
-below are relative to `$XDG_DATA_HOME/openflydigi`, normally
-`~/.local/share/openflydigi`.
+The app verifies a recovery copy before writing. If verification fails,
+it stops before sending changes. Keep these files private because they
+contain the controller ID. Paths below are relative to
+`$XDG_DATA_HOME/openflydigi`, normally `~/.local/share/openflydigi`.
 
-| Controller and action | Where to find the previous values | How to recover |
+| Controller | Profile, lighting or device setting edits | Switch or restore |
 |---|---|---|
-| Apex 6 or Pro profile and lighting edits | `apex6/recovery/` | Import the JSON in **Profile library** with Apex 6 selected and review the destination before restoring. |
-| Apex 6 or Pro switch or restore | Profile library (Apex 6) | Select the outgoing profile backup and restore it to the original slot. |
-| Apex 6 or Pro device setting | `apex6/settings-recovery/` | Find the changed field under `setting`. Re-enter its old value from `settings` on **Device**. These records are for manual recovery. |
-| GPA6 Vader profile, lighting, setting, switch or restore | `vader5/recovery/` | Select the original controller and slot, then use **Controller → Restore…**. This also restores global settings. |
+| Apex 6 or Pro | `apex6/recovery/` | `apex6/profiles/` (**Before switch** or **Before restore**) |
+| GPA6 Vader | `vader5/recovery/` | `vader5/recovery/` |
 
-An unchanged Apex device setting and the Apex settings CLI create no
-automatic recovery file. If the app cannot verify a settings rollback,
-reload the controller before editing again. The lock covers every slot.
+- **Profile only.** Import the JSON in **Profile library** or select the
+  existing recovery entry. Restore to the intended slot.
+- **Profile and global settings.** Use the original full backup on the
+  original controller, firmware and slot. On Apex use
+  [`restore --full`](../reference/apex6-cli.md#back-up-and-restore).
+  On Vader choose **Controller → Restore…** and confirm the scope.
+- For a settings-only record in `apex6/settings-recovery/`, find the field
+  under `setting` and re-enter its old value from `settings` on **Device**.
+  If the app cannot verify a settings rollback, reload the controller before
+  editing any slot.
 
 ## Vader 5 Pro
 
-**Check the controller firmware in Devices or with `tools/flydigi-devices list`.**
-The main chip version determines which driver to use. Unknown firmware
-and device combinations stop at identification.
+Check the **controller firmware** in **Devices** or with
+`tools/flydigi-devices list`. The two drivers use different profile formats.
+Unknown firmware and device combinations stop at identification. Neither
+driver supports a display or DualSense emulation.
 
-**On 7.2.2.8 (GPA6), DeviceType 130**, support is experimental. Use a spare
-profile and keep a full backup. Selecting the pad reads only its active slot.
+### GPA6 7.2.2.8
 
-1. Open **Controller → Back up from pad…** and choose a new filename.
-   This captures the active profile, including macros, lighting and motor
-   data, plus controller-wide settings. It includes pending changes on the
-   pad and the full controller ID. Keep the file private.
-2. On **Controller**, select a profile and confirm the switch. Switching
-   can save the outgoing profile and discards unapplied drafts in the app.
-   Avoid remapping buttons on the pad during the switch. If the app
-   reports a concurrent change, choose **Reload** and check the active
-   slot. The outgoing profile may include a remap made after the backup.
-   The editor follows a switch on the pad automatically when clean.
-3. Edit the profile from the sidebar. C, Z and M1–M6 can trigger actions.
-   They cannot be gamepad outputs. **Apply** writes and verifies RAM.
-   **Apply and save** also requests persistence of the entire active profile
-   and global settings. Use **Save** for changes already applied.
-4. To copy a profile, use **Profile library → Back up active slot**,
-   switch to the destination and choose **Restore selected profile…**.
-   Importing a full backup into the library extracts only its profile.
-5. For full recovery, return to the original controller, firmware and slot.
-   Choose **Controller → Restore…**, review the source and confirm. This
-   also replaces global settings. Use **Save** to request persistence.
-   Check actual playback, reconnect and reload. A matching read alone
-   cannot show that the firmware activated a mapping.
+**Experimental, DeviceType 130.** Tests cover [firmware emulation](../research/vader5.md#guarded-configuration).
+OpenFlydigi still needs physical USB, receiver, playback and reconnect tests.
+With [RF firmware 1.0.4.8](../research/vader5.md#wireless-input), held buttons
+can register extra presses over 2.4 GHz. Try a USB cable if this happens.
+Use a spare profile and keep a full backup. Selecting the pad reads only its
+active slot.
 
-Leave the backup file in place until the restore finishes. If you edit or
-replace the file, change the destination, or switch slots after opening the
-preview, cancel it and review the current profile again. Check the scope in
-the prompt. A library copy keeps the destination’s global settings, while a
-full restore includes them.
-
-**Start trigger zones at 6–250 with the default response.** Lower starts
-can leave a button held after release. On an inverted Vader trigger,
-place the zone below the resting output. With a response falling from
-255 to 0, a 0–180 zone stays active at full squeeze and releases on
-return. A 64–180 zone also releases at full squeeze.
-Stick zones can start at 0–250. Select **8 directions**
-to use diagonals. If a stored zone has a warning, edit the start value
-or clear the zone and add a replacement.
-
-If an older profile combines custom trigger curves and action zones,
-the vendor migration rule requires a repair. In **Triggers**, clear
-the affected zones or reset the corresponding response curves. Clear
-zones that have equal start and end values or Shift targets. The app
-keeps partial repairs in the draft and identifies any remaining side and
-layer. Apply and Save become available once the profile can migrate.
+1. Choose **Controller → Back up from pad…** and a new filename. This
+   captures the active profile, macros, lighting, motors and controller-wide
+   settings, including changes already on the pad. Keep the file private.
+2. Select a profile and confirm the switch. Avoid remapping buttons on the
+   pad during the switch. It can save a remap made after the backup.
+   If a change is reported, choose **Reload from pad** and check the slot.
+3. C, Z and M1–M6 can trigger actions but cannot be gamepad outputs.
+   Use [Apply or Save profile](#apply-save-and-switch-profiles). Check actual
+   playback, reconnect and reload. A matching read alone cannot establish
+   that the firmware activated a mapping.
+4. To keep global settings, [copy just the profile](#copy-a-profile).
+   To replace them, use [full recovery](#gpa6-recovery-files).
 
 The [Vader GPA6 CLI](../reference/vader5-cli.md) uses the same backup files
-and numbers slots 1–4. **Devices → Save diagnostics…** remains available
-even for some unsupported data. Its diagnostic snapshot cannot be restored.
-[Issue #13](https://github.com/mkaliaha/openflydigi/issues/13) tracks
-receiver, wired USB, physical playback and reconnect testing.
+and numbers slots 1–4. **Devices → Save diagnostics…** can work even with
+unsupported data. Its snapshot cannot be restored.
 
-**On 7.1.x.x**, select the receiver in **Devices**. A profile read can
-change the active slot. Lighting follows the open profile in the desktop
-app. Save any changes you want to keep before switching profiles.
-Use the desktop app or `backup --packed` to include the v3.2 macro
-store. This [packed backup](../protocol/profiles.md#reading-editing-and-backups)
-contains the 840-byte profile and, on firmware 7.1.5.4, a 1,660-byte
-macro transfer. Both interfaces also accept older 2,460-byte packed backups.
-Apex 5 and Vader 5 Pro backups use different profile formats, even when
-both files are 840 bytes long. Restore a backup to a matching profile format.
+**Trigger and stick zones.** Start trigger zones at 6–250 with the default
+response. Lower starts can leave a button held after release. With an
+inverted response from 255 to 0, a 0–180 zone stays active at full squeeze
+and releases on return. A 64–180 zone also releases at full squeeze.
+Stick zones can start at 0–250. Select **8 directions** for diagonals.
 
-Choose a fresh filename and the [same controller](setup.md#select-a-device)
-for both commands. The first command activates slot 0 and saves a backup.
-Run the second only to restore it, replacing the slot’s recordings and
-saving the active profile to flash.
+To migrate a profile that combines custom trigger curves and action zones,
+clear the affected zones in **Triggers** or reset the corresponding response
+curves. Clear zones with equal start and end values or Shift targets. The
+app keeps partial repairs in the draft and identifies the remaining side
+and layer. Apply and Save become available once the profile can migrate.
+
+### Legacy 7.1.x.x
+
+Select the receiver in **Devices**. Save pending changes first. Reading
+a profile can activate its slot. Lighting follows the open profile.
+**Triggers** edits the [travel window](../protocol/profiles.md#trigger-travel-at-offset-123-j3).
+Trigger vibration settings require GPA6.
+
+**Back up v3.2 macros with the desktop app or `backup --packed`.** The
+[packed format](../protocol/profiles.md#reading-editing-and-backups)
+includes the 840-byte profile and a separate macro store (1,660 bytes on
+7.1.5.4). Both interfaces accept 2,460-byte packed backups too. Apex 5 and
+Vader profiles are incompatible even when both files are 840 bytes long.
+
+Choose a new filename. This command activates slot 0 and saves a backup.
 
 ~~~bash
 tools/flydigi-mapping --device uid:YOUR_UID backup 0 profile0.bin --packed
+~~~
+
+Use the [same controller](setup.md#select-a-device) for restore. This
+command replaces the slot’s recordings and saves the profile to flash.
+Review the controller, slot and both macro lists before typing `replace`.
+**An empty incoming store erases all recordings in that slot.**
+
+~~~bash
 tools/flydigi-mapping --device uid:YOUR_UID restore 0 profile0.bin --save
 ~~~
 
-Review the controller, slot and current and incoming macros. Type `replace`
-to continue. Even an empty incoming store replaces all recordings. For
-scripts, `--replace-macros` skips the prompt. Without `--save`, restore
-only stages the changes in memory.
-
-**A raw CLI backup has no separate macro store.** Without `--packed` the
-CLI saves the 840-byte profile and keeps the slot’s live macros on restore.
-If a Vader reports v3.1, the CLI warns that a profile-only backup may omit
-[onboard recordings](../protocol/profiles.md#checking-an-empty-macros-page)
+For scripts, `--replace-macros` skips the packed restore prompt. Without
+`--save`, restore stages the changes in memory. On v3.1 the CLI warns that
+a profile-only backup may omit [onboard recordings](../protocol/profiles.md#checking-an-empty-macros-page)
 and refuses to label it a packed backup.
 
-When you open a bare v3.2 file with **Restore from a file** in the
-desktop app, choose how to prepare the draft.
+| Restoring a raw v3.2 profile | Effect on separate recordings |
+|---|---|
+| CLI or desktop **Keep current macros** | Keeps the slot’s recordings. The desktop uses its last read or verified Apply, excluding discarded local edits. |
+| Desktop **Clear macros** | Applying the draft removes every recording, including ones the editor cannot display. |
+| Desktop **Cancel** | Leaves the draft unchanged. |
 
-- **Keep current macros** uses the recordings last read from the selected
-  slot or verified after Apply. Any local macro edits you agreed to discard
-  are excluded.
-- **Clear macros** prepares an empty macro store. Applying this draft removes
-  every recording in the slot, including any the editor cannot display.
-- **Cancel** leaves the draft unchanged.
+Raw files omit the macro store. Check **Buttons** and **Macros** before
+applying a draft because a restored binding can refer to a missing
+recording. Packed files supply their own recordings.
 
-Both choices restore the button mappings from the file. A button assigned
-to a missing recording may do nothing. Check **Buttons** and **Macros**
-before applying the draft. A packed desktop backup supplies its own
-recordings and skips this choice.
-[Check receiver support](../../PROGRESS.md#vader-5-boundaries) before making changes.
+**Use Apply and save for macro playback.** In [7.1.5.4 replay](../protocol/profiles.md#vader-5-pro-firmware-replay)
+Apply alone staged the bytes in memory. Keep the slot active until Save
+finishes. Back up before re-recording a button on the pad. Replacing one
+recording on the pad can make another unavailable. If the editor reports
+read-only recordings, save a desktop backup. Duplicate pointers can
+prevent the app from safely rebuilding the table.
 
-**Use Apply and save for macro playback.** On [emulated firmware 7.1.5.4](../protocol/profiles.md#vader-5-pro-firmware-replay),
-Apply alone stages the bytes in memory. Keep the edited profile active
-until the save finishes. **Back up before re-recording a button on the
-controller.** In an offline test, replacing the first of three recordings
-on the controller made the third one unavailable. Replacing it in the
-editor preserved both other recordings.
-
-If the Macros page warns that recordings are read-only, save a desktop
-backup before doing anything else. Some firmware-generated tables have
-duplicate pointers. The app shows each readable recording once and blocks
-edits that would rebuild the table and risk losing another recording.
-
-Physical verification is still pending. Use a spare profile for this check.
-
-1. Note the controller and receiver firmware, connection and active slot.
-   Save a desktop backup before changing anything.
-2. Use [Turbo button shortcuts](#turbo-button-shortcuts-on-apex-5-and-vader-5-pro)
-   to record a short sequence on an unused paddle. Reload the slot and
-   check the trigger in **Buttons** and the steps in **Macros**.
-3. Build a different sequence on another free button. Use **Apply and save**,
-   check both sequences in a gamepad tester and reload from the controller.
-4. Switch away and back, then reconnect. Check both sequences, their timing
-   and an unrelated binding. Keep the original backup for recovery.
-
-The Vader 5 Pro has trigger motors instead of force triggers and has no display.
-On legacy firmware, **Triggers** edits the [travel window](../protocol/profiles.md#trigger-travel-at-offset-123-j3)
-in the profile. This uses the vendor layout and still needs a physical Vader test.
-Only the GPA6 editor offers trigger vibration settings. Neither driver offers a DualSense relay.
-[@zetlaska’s receiver measurements](https://github.com/mkaliaha/openflydigi/pull/3)
-used controller firmware 7.1.4.4 and receiver firmware 0.4.6.7. A single-profile
-restore previously stalled during macro transfer and needs a separate hardware retest.
+**Hardware limits.** [Receiver reads](https://github.com/mkaliaha/openflydigi/pull/3)
+were verified on controller 7.1.4.4 and receiver 0.4.6.7. A single-profile
+restore stalled during macro transfer. [Writes, trigger travel and recovery
+need hardware verification](../../PROGRESS.md#vader-5-boundaries). Use a
+spare profile. After saving, test the [onboard](#turbo-button-shortcuts-on-apex-5-and-vader-5-pro)
+and edited sequences, their timing and an unrelated binding. Repeat after
+a slot switch and reconnect.
 
 ## Local mapping on Vader 5 Pro 7.2.2.8
 
@@ -317,9 +266,9 @@ a restorable backup before writing or switching profiles.
 
 ## Turbo button shortcuts on Apex 5 and Vader 5 Pro
 
-For Vader, these instructions apply to legacy 7.1.x.x only.
+For Vader, these instructions apply to [legacy 7.1.x.x](#legacy-71xx) only.
 Finish pending profile edits first. Turn on **Device → Turbo button shortcuts**
-(called **Mapping switch** in beta 1, or `mapping-switch` in the CLI).
+(`mapping-switch` in the CLI).
 For rapid fire, press **Turbo + B** to repeat B while held. Press the same
 combination again to turn it off.
 
@@ -358,8 +307,9 @@ tools/flydigi-settings show
 tools/flydigi-mapping list
 ~~~
 
-Each profile read re-seats the Apex 5 trigger motors.
-Use `flydigi-devices show` to inspect identity without switching slots.
+Each profile read re-seats the Apex 5 trigger motors. Use
+`flydigi-devices show` to inspect identity without switching slots.
+`flydigi-mapping list` returns 1 for any unreadable slot.
 
 ## Back up and edit an Apex 5 profile
 
@@ -392,7 +342,7 @@ tools/flydigi-mapping gyro 0 right --key m1 --sensitivity 60 --save
 `--save` commits the change to flash. Without it, the change is working memory
 and is lost when the pad sleeps, changes profile, or powers off.
 
-For a Vader 5 Pro on 7.1.x.x, [check the backup limits](#vader-5-pro)
+For a Vader 5 Pro on 7.1.x.x, [check the backup limits](#legacy-71xx)
 before using this CLI. `tools/flydigi-mapping apply SLOT` switches profiles
 on both legacy models. It skips stored force-trigger engagement on Vader 5 Pro.
 
@@ -404,15 +354,20 @@ verification fails, reload the source and compare it with your backup before
 any Save. If the destination acknowledgement was lost, inspect the destination
 separately. A failure during cleanup does not undo a destination write.
 
+**If a write is unconfirmed**, read the controller before retrying.
+Activation, Save, reset and Switch copy can return 1 even if the command
+reached the pad. In the desktop app, note pending edits and use **Reload
+from pad** to read the profile and lighting together. A failed read keeps
+your draft.
+
 ## Factory reset
 
 These reset commands apply to Apex 5 and legacy Vader 5 Pro 7.1.x.x.
 On GPA6 controllers use a [profile backup](#apex-6-and-vader-5-pro-in-the-desktop-app)
 for recovery.
 
-Restoring a backup writes your saved configuration. A factory reset replaces
-it with defaults. Both reset commands ask for confirmation unless explicitly
-bypassed.
+Both reset commands replace your edits with defaults and ask for confirmation
+unless explicitly bypassed.
 
 To reset one slot to its factory profile, run `tools/flydigi-mapping reset 0`.
 On Vader 5 Pro, this writes the v3.2 factory profile and clears that slot’s
@@ -424,9 +379,8 @@ for profiles 1, 2, and 4 (CLI slots 0, 1, and 3).
 Space Station 4.2.3.1 supplies no RGB preset for profile 3, so its lighting is
 preserved. A single-slot Apex 5 reset also preserves the separate RGB settings.
 
-**Resetting all slots cannot be undone.** The command
-`tools/flydigi-mapping reset-all` sends command 175, resets all four XInput
-profiles and removes their names.
+**Resetting all slots cannot be undone.** `tools/flydigi-mapping reset-all`
+resets all four XInput profiles and removes their names.
 
 ## Apex 5 device settings
 
@@ -507,12 +461,17 @@ check the selected dock's UID. The dock cannot return the stored frames.
 If a transfer stops partway through, select the dock again and upload the
 whole effect to replace any partial animation.
 
-Switch changes apply immediately. Turning on **Sleep while docked** makes
+Switch changes apply immediately. If the dock refuses a change, the app
+shows the last confirmed state. Use **Reload from dock** to check it
+without losing unrelated lighting edits. The CLI returns 1 for an
+unconfirmed switch change.
+
+Turning on **Sleep while docked** makes
 both devices go dark while charging. **Power display** controls the pad’s
 light strip during the charging animation even with **Lighting sync** off.
 Other dock effects need **Lighting sync** to appear on the pad.
 
 After you turn off **Sleep while docked**, an **Apex 6 Pro** may return
 to its own lighting effect. Toggle **Power display** off and back on for
-the charging animation, or **Lighting sync** for other effects. The Apex 5
-resumed syncing on its own in the same test.
+the charging animation, or **Lighting sync** for other effects. The tested
+Apex 5 resumed syncing automatically.

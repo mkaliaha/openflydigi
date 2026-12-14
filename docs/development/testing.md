@@ -37,8 +37,8 @@ simulate replacements and lost replies between individual packets.
 Staging runs for packaging, shipped runtime or launcher changes, udev rules,
 license files, project metadata and CI changes. The staging check builds its
 renderer and installs the tree in temporary directories, preserving any local
-voice-enabled build. The RPM, DEB
-and AppImage builds, Arch VM tests and artifact uploads run on release tags
+voice-enabled build. The RPM, DEB and AppImage builds, Arch VM tests and
+artifact uploads run on release tags
 such as `v1.2.3` and `v1.2.3-beta.1`. To test packages for an open pull
 request on demand, use [Build PR packages](distribution.md#build-pr-packages).
 This manual run is independent of **PR checks**.
@@ -167,10 +167,19 @@ also checks known refusals of runtime motor replay. It cannot establish
 physical restoration. The [full GPA6 replay](../research/vader5.md)
 runs as part of this check, without the optional web comparison.
 
+The application stages lighting before mapping. The paired replay also
+tests the reverse order. For each of 12 lighting inputs and three timing
+edits on both builds, the two orders produced identical RAM, A1 status
+and emulated storage after Save and a round trip through slot 2. Portable
+restore reverted lighting and kept the changed sleep time. Full restore
+reverted both. Each recovery package matched the four outgoing blocks.
+
 The local receipt also requires [direct mock comparisons](../../tools/firmware_acceptance/parity.py).
 Each GPA6 dispatcher and its mock receive matching requests, starting
 from the same RAM. The comparisons cover replies, active bytes, deferred
-storage, 483 original XMUL fixtures and additional Vader gyro inputs.
+storage, [483 original XMUL fixtures](../research/vader5.md#mapping-inventory)
+and 448 additional Vader gyro inputs. Check both the stored bytes and
+whether the mapping actually activates.
 The [legacy checks](../../tools/firmware_acceptance/legacy_pad.py) exercise
 UID and status between packets, changed slots, missing headers and a
 replacement controller with a different simulated chip serial. Reproduce

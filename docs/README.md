@@ -26,13 +26,14 @@
 
 ## Development
 
-- [Building, testing and releasing Linux packages](development/distribution.md)
-
-- [Architecture and host helper](development/architecture.md) · [Running the tests](development/testing.md) · [Mock desktop](../AGENTS.md#mock-desktop)
-- [Controller families](development/controller-families.md) · [Shared operations and firmware verification](development/family-convergence.md)
-- [Architecture review and reproductions](development/architecture-review.md) · [Proposed architecture and migration plan](development/architecture-plan.md) · [Implementation progress](development/architecture-progress.md) · [Unreleased changes](development/architecture-changes.md)
-- [Qt and QML](../gui/README.md) · [Desktop save behavior](development/desktop.md) · [Apex 6 integration](development/apex6.md)
-- [Game detection and routes](development/game-detection.md) · [DualSense and USB/IP](development/dualsense.md) · [xHaptics rendering and playback](development/xhaptics.md)
+| Task | Start here |
+|---|---|
+| Trace a command from the CLI or desktop to a device | [Architecture](development/architecture.md) · [Controller families](development/controller-families.md) |
+| Work on the desktop | [Qt and QML](../gui/README.md) · [Desktop save behavior](development/desktop.md) · [Mock desktop](../AGENTS.md#mock-desktop) |
+| Work on Apex 6 or Vader GPA6 profiles | [GPA6 editors](development/gpa6-desktop.md) · [GPA6 transactions](development/gpa6-session.md) · [Apex 6 integration](development/apex6.md) |
+| Trace live game feedback | [Game detection and routes](development/game-detection.md) · [DualSense and USB/IP](development/dualsense.md) · [xHaptics rendering and playback](development/xhaptics.md) |
+| Verify a change | [Test suites](development/testing.md) · [Local firmware acceptance](development/testing.md#local-firmware-acceptance) |
+| Install or release packages | [Host helper API](development/architecture.md#host-helper-api) · [Linux packaging and releases](development/distribution.md) |
 
 ## Research
 

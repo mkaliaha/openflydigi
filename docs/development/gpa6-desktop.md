@@ -1,117 +1,103 @@
-# GPA6 desktop migration
+# GPA6 desktop editors
 
-The [controller family pass](controller-families.md) put the GPA6
-transactions in one driver. At `8d833bb` the desktop still maintained
-separate mutable profile editors and operation lifecycles. The same
-shortcut, reload, switch, mapping Save and lighting Save trace on Apex 6
-Pro and GPA6 Vader exercised 258 common GUI Python lines, 695 Apex-only
-and 233 Vader-only. The main sources were the two profile models, the
-lighting editor and the queue adapters.
+The Apex 6 family (149, 150 and 152) and Vader 5 Pro (130 on 7.2.2.8)
+share nine editor sections. Follow a change from the
+[QML shell](../../gui/README.md#the-qml-shell) through the controls below
+to the [GPA6 transaction](gpa6-session.md) that verifies it on the pad.
+For user instructions see the [desktop comparison](../guides/controllers.md#apex-6-and-vader-5-pro-in-the-desktop-app).
 
-## Contract
+## Adding a control
 
-Use one GPA6 profile model to own XMUL editors, drafts, conflict
-decisions and verified results. Route commands through the selected
-GPA6 controller with the same operation and worker contracts. Isolate
-legacy slot selection, staging and raw banks from GPA6 editing.
-Keep the full UUID, original slot, revision and connection generation
-through queueing and completion. A read cannot grant permission to retry
-an uncertain write. Keep recovery publication, restricted receiver access,
-package scopes, loader constraints and actuator permissions intact.
+1. Register the section in [navigation policy](../../gui/navigation_policy.py).
+   Sections marked `editor` use [Gpa6Page](../../gui/qml/pages/Gpa6Page.qml)
+   when the selected driver exposes the profile editor.
+2. Bind shared components in [gpa6_views.py](../../gui/coordinators/gpa6_views.py).
+   Declare their inputs as required properties. A page awaiting destruction
+   retains its original controller even after another pad takes its place.
+3. Put physical inputs, labels and the choice of feedback editor in
+   [gpa6_layouts.py](../../gui/models/gpa6_layouts.py). Bind optional components
+   such as Apex trigger scenes and Vader full recovery per adapter.
+   Keep firmware gates in the [backend](controller-families.md).
+4. Stage edits in [Gpa6Profile](../../gui/models/gpa6_profile.py). Its
+   [ProfileSession](../../flydigi/application/gpa6_draft.py) tracks the
+   baseline, draft and revisions. Publish complete changes before sending
+   notifications so all views see the same mapping, lighting and motor state.
+5. Route reads, writes and recovery through
+   [Gpa6Controller](../../gui/coordinators/gpa6.py). Use
+   [Gpa6Live](../../gui/coordinators/gpa6_live.py) for recording and vibration
+   tests. Leaving the page or hiding the window requests a stop.
 
-Review the change using the same operations on SKU 149, 150, 152 and
-Vader 130 with firmware 7.2.2.8, plus both legacy fixtures. Record
-the number of exclusive lines as well as common paths. The trace uses
-the real Qt models with mock controllers. It excludes QML, startup,
-shutdown and mock code. Adding common activity alone can raise the ratio.
-Use ownership of behavior and the failure cases as the acceptance tests.
+## Mapping controls
 
-## Progress
+| Editor | Scope and constraints |
+|---|---|
+| [Buttons](../../gui/models/gpa6_buttons.py) | Up to five activators per button, typed outputs and profile-wide press timings. Turbo intervals use 10 ms steps. Leave unknown records intact until explicit reset. |
+| [Sticks and Triggers](../../gui/models/gpa6_analog.py) | Response points apply across layers. Zones belong to one side and layer. Draw stored coordinates directly. Unknown curves disable only curve editing. Preserve unsupported zones until explicitly cleared. |
+| [Macros](../../gui/models/gpa6_macros.py) | A definition belongs to a layer and ID. Copying produces an unbound definition. Deleting clears references in the same layer. |
+| [Gyro](../../gui/models/gpa6_gyro.py) | Global to all layers. Require IMU support and a known record. Preserve absent fields, reserved bytes and additional activation slots. Show mixed activation modes explicitly. |
+| [Tilt to stick and Stick to mouse](../../gui/models/gpa6_motion_mapping.py) | Check the device's reported mapping protocol. Protocol 110 permits these edits on a loaded 1.9 profile by preparing an [XMUL 1.10 mapping](../protocol/gpa6.md#xmul-110-on-pro-firmware-9086). |
 
-| Phase | State | Evidence |
-|---|---|---|
-| Baseline | Verified | Two matching runs on six fixtures. Backup branch `backup/pre-gpa6-desktop-8d833bb`. |
-| Profile editor and draft ownership | Verified | 309 tests on the isolated index. One XMUL graph, shared session and merge, firmware-specific mapping repair. |
-| Worker and request contracts | Verified | 244 Qt tests, 34 identity and 936 model checks. Review tightened malformed Apex settings lifetime rejection, 19 dispatch and integration tests passed on the revision. |
-| Lighting and settings | Verified | 56 lighting and 53 settings tests in isolated commits, 936 model checks on each. Cross-review, delayed replies, stale selection and zero-warning QML lint passed. |
-| Coordination and navigation | Verified | 331 Qt cases, 936 model checks on the controller change. Neutral navigation passed 38 model cases and 60 shell assertions. Review added stale selection, dock and same-slot reload coverage. |
-| One GPA6 page | Verified | Nine shared sections, one picker, one recovery flow, common recording and vibration controls. Separate full-recovery and actuator components. 528 shell assertions and 184 Qt Quick checks. |
-| Shared control boundaries | Verified | Independent review found an offline verification failure and live vibration action gates. Added unplug and reconnect tests and held the worker during vibration. 217 model cases plus two live-control scenarios passed. Input and navigation checks added 68 and 123 shell assertions. |
-| Worker bindings | Verified | The shared dispatcher checks the exact driver, pad class, UUID and operation. Typed sessions supply concrete settings, recovery and live ports. 165 focused tests, 34 identity checks and 77 typed files. |
-| Profile library | Verified | One dialog and one local file task. 44 isolated worker and review tests. The new catalog passed 50 integration cases and 936 model assertions. Independent review replayed stale prompts across five controller changes. |
-| Independent review and integration | Verified | All seven suites passed at `270ea83`. The library stays open on Devices during selection changes and retires old actions. Four local firmware images passed acceptance. |
+The button table has no Home or LT/RT sources. Gyro and Tilt also accept
+both triggers. C/Z are available on Vader. An imported C/Z activation on
+Apex remains visible as unavailable until replaced. Shared controls use the
+[editor contracts](../../gui/models/mapping_editor.py) and
+[TargetFields](../../gui/models/gpa6_target.py) for typed outputs.
 
-## What a new controller needs
+Changing gyro activation mode updates every active slot. Off and the
+current target preserve the curve and axes. Switching to a different
+enabled target restores defaults, except that the right stick retains
+horizontal Roll. Unordered curves disable only curve editing.
+[Curve controls](../../gui/qml/components/Gpa6CurveEditor.qml) are shared
+with analog inputs. Storage tests cover mouse output, radius and nonlinear
+curves. Check [hardware coverage](../../PROGRESS.md) before assuming physical behavior.
 
-The [GPA6 page](../../gui/qml/pages/Gpa6Page.qml) owns the same
-nine desktop sections for both adapters. Add an ordinary feature to
-[the shared bindings](../../gui/coordinators/gpa6_views.py) and declare
-its inputs on the component. Keep the device label and available input
-buttons in [the layout](../../gui/models/gpa6_layouts.py). Pick the
-actuator editor and optional features at composition. For instance, the
-Apex binding supplies a trigger scene editor. A disappearing page keeps
-its original owner until destruction. A pending review also binds its
-draft, connection generation and exact destination.
+### Macros and repairs
 
-[ProfileCatalog](../../gui/models/profile_catalog.py) serves both Devices
-and Controller. A collection pairs a controller with a package adapter.
-The selected controller determines the format. With no compatible pad
-selected, users can choose the format for offline file management.
-The existing directories and package decoders remain in place. Restoring
-a portable profile preserves the destination globals. Full device recovery
-can replace those settings and requires its own explicit review.
+Each layer allows ten macros of up to 32 steps. A press and release count
+as two steps. Recording stops at 32 steps or 30 seconds. Inspect the final
+chord in the unbound draft before choosing **Update macro**. The editor
+validates a complete draft so both halves of a pair can change together.
+Changing the name or repeat gap of an unsupported body preserves its bytes.
 
-[GPA6 jobs](../../flydigi/runtime/gpa6_jobs.py) enter one dispatcher.
-[Concrete sessions](../../flydigi/runtime/gpa6_sessions.py) bind the approved
-handle. Apex retains a selected handle and a slot cache shared with
-the legacy desktop. GPA6 Vader requalifies a restricted receiver on each
-job. The [session follow-up](gpa6-session.md) moved both adapters to one
-four-block review, including the settings that Save can persist. The
-measurements below describe the earlier desktop checkpoint.
+An unfinished macro survives page navigation and blocks profile Apply and
+Save. It stays out of lighting submissions. Replacing the profile cancels
+the recording and retires the draft after the required discard review.
 
-## Observed sharing
+On Vader, a factory mapping can contain several bindings that prevent
+activation. Intermediate repairs, including macro updates, must reduce the
+set of activation issues without introducing new ones. Resolve any zone
+conversion conflicts too. Profile writes stay blocked while the mapping
+needs repair. See [loader behavior](../research/vader5.md#guarded-configuration).
 
-The comparison repeats the [family trace](controller-families.md) with
-two identical line sets on each of six mock fixtures. For the Pro 150
-and GPA6 Vader pair, the baseline includes the controller shortcut,
-reload, slot switch, button edit and Save, then a lighting edit and Save.
-The trace calls Qt models directly and counts distinct executed Python
-lines. It excludes QML, mocks, startup and shutdown. Common lines divided
-by all lines reached on either device measure overlap for this sample.
+## Feedback and lighting
 
-| Apex 6 Pro and GPA6 Vader | Shared | Pro only | Vader only | Overlap |
-|---|---:|---:|---:|---:|
-| GUI at `8d833bb` | 258 | 695 | 233 | 21.8% |
-| GUI at `270ea83` | 506 | 552 | 180 | 40.9% |
-| GUI and backend at `8d833bb` | 1,328 | 1,060 | 668 | 43.5% |
-| GUI and backend at `270ea83` | 1,579 | 902 | 573 | 51.7% |
+- [Apex feedback](../../gui/models/apex6_haptics.py) uses the reported grip
+  type to select strength tables. Grip controls affect both motors. Trigger
+  binding, strength and scenes are independent per side. Returning a scene
+  to Normal resets the response and Base zones through the backend.
+  Unsupported motor records disable the affected controls. Level 1 can
+  restore zero strength while retaining the current mode.
+- [Vader vibration](../../gui/models/vader5.py) starts from the confirmed
+  motor curves. Returning the slider to its original level preserves distinct
+  grip curves and trigger midpoints. A trigger turned off and on before
+  Apply retains its parameters. Choosing level 1 repairs a zero-strength
+  curve. Physical vibration and recording still need testing.
+- [Lighting](../../gui/models/lighting.py) retains each effect's palette,
+  brightness and speed until Apply or replacement. Retire colour pickers
+  and active gestures when replacing a profile.
 
-The GUI trace has 196 fewer exclusive lines. It covers 73 common lines
-out of 73 in navigation, 57 of 58 in the GPA6 controller, 50 of 51 in
-the GPA6 profile and 27 of 28 in job dispatch. The largest remaining
-exclusive groups are the cached profile adapter (131 lines), restricted
-adapter (100), cached editing coordination (72) and lighting adapter (65).
-These counts include different work performed by the two handle types.
-They do not measure total duplication or the fraction of features shared.
+## Profile library
 
-The base 149 and Phantom 152 fixtures each shared all sampled GUI lines
-with the Pro 150 and 40.9% with GPA6 Vader. Legacy Apex 5 and legacy Vader
-shared 919 out of 922 GUI lines (99.7%). The GPA6 and legacy families
-retain distinct slot and persistence rules.
+[ProfileCatalog](../../gui/models/profile_catalog.py) serves both Controller
+and Devices. The selection chooses the package format. With no compatible
+controller selected, users can choose the format for offline file management.
+List compatible profiles regardless of the originating UUID. Bind restore
+approval to the exact destination.
 
-## Integration evidence
-
-At `270ea83`, 70 backend scripts, 399 model tests, 936 model assertions,
-two live-control scenarios, 544 desktop shell checks and 184 Qt Quick
-checks passed. The two monitor checks skipped without local game data
-also passed against the local extracts. Audio, voice, staged installation,
-Python 3.9 runtime checks, strict typing, workflow lint, REUSE and packaging
-version checks passed. QML generation and warning-free lint covered
-43 types in the internal `OpenFlydigi` module.
-
-[Local acceptance](testing.md) used the four private images for Apex 5
-7.0.4.5, Vader 5 Pro 7.1.5.4 and 7.2.2.8, and Apex 6 9.0.8.6 on simulated
-base and Pro boards. No images or acceptance reports are tracked.
-The tests used mock devices, offscreen file pickers and firmware emulation.
-No physical controller writes, USB reconnects, native desktop file pickers
-or physical flash retention were tested in this pass.
+[File tasks](../../gui/jobs/library.py) run without a device handle. A late
+listing updates only its original collection. Changing collection, controller
+or connection retires file dialogs and approvals. Apex uses the immutable
+package from the listing. Vader previews the restore on the worker and opens
+Controller for confirmation. Both recheck the file and destination under
+the claim. Importing a full Vader backup into the library extracts its
+portable profile. **Controller → Restore…** also restores global settings.
