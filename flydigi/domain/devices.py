@@ -41,6 +41,23 @@ APEX_FORMAT_OPERATIONS = frozenset({
 })
 
 
+LEGACY_FEEDBACK_CAPABILITY = "adaptive_triggers"
+
+
+def feedback_driver(code: str | None) -> Driver | None:
+    """Choose a candidate feedback path. Only support() can authorize it.
+
+    The legacy implementation needs force triggers (81/82). The GPA6
+    implementation streams waveforms. Ordinary trigger vibration qualifies
+    for neither implementation. Keep untested models out of both routes.
+    """
+    if code == "k5" and models.can(code, LEGACY_FEEDBACK_CAPABILITY):
+        return Driver.LEGACY
+    if code == "k6":
+        return Driver.APEX6
+    return None
+
+
 class Probe(Enum):
     OBSERVED = "observed"
     MISSING = "missing"
@@ -143,13 +160,14 @@ def support(obs: Observation, operation: Operation) -> Support:
     if driver is None:
         return Support(no, obs.error or "Unqualified model, firmware or protocol")
     if operation in (Operation.LIVE, Operation.RELAY):
+        if feedback_driver(obs.code) is not driver:
+            model = models.PRODUCT_NAMES.get(obs.code or "", "this device")
+            return Support(no, f"No compatible live feedback driver for {model}")
         if driver is Driver.APEX6:
             if obs.features is None:
                 return Support(verify, "Check actuator flags")
             if not obs.features & 0x90:
                 return Support(no, "No haptic grip or trigger")
-        elif driver is not Driver.LEGACY or obs.code != "k5":
-            return Support(no, "No compatible live feedback driver")
     if operation is Operation.SCREEN:
         if driver is Driver.APEX6:
             if obs.features is None:

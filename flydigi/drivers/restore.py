@@ -40,11 +40,12 @@ def _guard(review: Preview, load: Callable[[str], Package],
 def apex(ctrl: Handle, review: Preview, *, load: Callable[[str], Package],
          publish_recovery: Callable[[ProfileConfig], object],
          check_cancelled: Callable[[], None] | None = None) -> Snapshot:
-    if review.package.scope is not RestoreScope.APEX_PROFILE:
-        raise ValueError("Expected an Apex profile restore")
+    if review.package.scope not in (RestoreScope.APEX_PROFILE, RestoreScope.APEX_FULL):
+        raise ValueError("Expected an Apex profile or full backup restore")
     target = review.plan.before
     verified = apex_profiles.write_config(
-        ctrl, ProfileConfig.thaw(review.package.contents), restore=True, save=review.plan.save,
+        ctrl, ProfileConfig.thaw(review.package.contents), restore=True,
+        full=review.package.scope.full, save=review.plan.save,
         expected_uid=target.uid, expected_slot=target.slot, expected_config=ProfileConfig.thaw(target),
         publish_recovery=_guard(review, load, publish_recovery), check_cancelled=check_cancelled)
     return verified.freeze()

@@ -16,10 +16,21 @@ import struct
 import time
 
 from . import device, gpa6, identity
+from .domain.devices import Observation, Operation, support
 
 RATE = 1000
 SAMPLES = 8
 PERIOD = SAMPLES / RATE
+
+
+def verify_output(ctrl, info, uid, operation):
+    """Use the current command 1 and 4 replies without repeating either read."""
+    device_type = info["device_type"]
+    obs = Observation("pad", ctrl.path, uid=uid, device_type=device_type,
+                      code=identity.code_for(device_type), native=True, features=info["features_raw"])
+    decision = support(obs, operation)
+    if not decision.available:
+        raise identity.WrongDevice(decision.reason)
 
 
 @contextmanager
@@ -36,7 +47,8 @@ def rumble_reader(ctrl, *, experimental=False, expected_uid):
         if getattr(ctrl, "_rumble_reader", False):
             raise device.DeviceBusy("this controller already has a rumble reader")
         info = identity.require_apex6_info(ctrl)
-        if not (info["haptic_grip"] or info["trigger_haptic"]) or protocol.uid() != expected_uid:
+        verify_output(ctrl, info, expected_uid, Operation.LIVE)
+        if protocol.uid() != expected_uid:
             raise identity.WrongDevice("expected the selected Apex 6 with waveform actuators")
         if getattr(ctrl, "fd", None) is None:
             raise gpa6.ProtocolError("rumble capture requires a live hidraw device")
@@ -111,6 +123,8 @@ class GripSession:
     waveform channel on capable pads. Cleanup disables streaming, reads
     current motor RAM and replays the decoded settings without ACKs.
     """
+    operation = Operation.LIVE
+
     def __init__(self, ctrl, *, experimental=False, expected_uid=None,
                  channels=2, gain=1.0, clock=time.monotonic, max_latency=0.040,
                  stream_triggers=False, stream_grips=True):
@@ -149,6 +163,7 @@ class GripSession:
             self.uid = self.protocol.uid()
             if self.expected_uid is not None and self.uid != self.expected_uid:
                 raise identity.WrongDevice("selected Apex 6 UUID changed; refusing replacement pad")
+            verify_output(self.ctrl, self.info, self.uid, self.operation)
             self.versions = self.protocol.versions()
             self.slot = self.protocol.slot()
             self._restore_grip_modes = self.info["haptic_grip"]

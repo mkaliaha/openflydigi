@@ -4,7 +4,7 @@
 
 // Macros stored in the open profile.
 //
-// The pad plays these itself: a macro's steps live in the profile blob and the
+// The pad plays these itself: a macro's steps live with the profile and the
 // firmware runs them, so one bound here keeps working with this application
 // closed, on a machine that has never heard of it. That is why the page edits
 // a profile rather than offering a "run" button.
@@ -92,9 +92,10 @@ Kirigami.ScrollablePage {
             objectName: "macrosExperimental"
             Layout.fillWidth: true
             Layout.margins: Kirigami.Units.largeSpacing
-            visible: App.profile.loaded && !page.blocked && App.profile.macros.experimental
+            visible: App.profile.loaded && !page.blocked
+                     && (App.profile.macros.experimental || App.profile.separateRecordingWarning !== "")
             type: Kirigami.MessageType.Warning
-            text: "Experimental. Back up the profile before editing. "
+            text: App.profile.separateRecordingWarning || "Experimental. Back up the profile before editing. "
                   + "Use Apply and save to activate new macros, then reload from the pad "
                   + "to check the stored steps. Playback still needs hardware testing."
         }
@@ -106,9 +107,8 @@ Kirigami.ScrollablePage {
             visible: !App.profile.loaded
             icon.name: "input-gaming"
             text: "No profile open"
-            explanation: "Pick a profile on the Controller page. Reading one "
-                         + "makes the pad re-seat its trigger motors, so it "
-                         + "only happens when you ask."
+            explanation: "Pick a profile on the Controller page. Reading a slot activates it, "
+                         + "so save any changes before switching."
         }
 
         Kirigami.PlaceholderMessage {
@@ -117,7 +117,8 @@ Kirigami.ScrollablePage {
             Layout.margins: Kirigami.Units.gridUnit
             visible: App.profile.loaded && App.profile.macros.count === 0
             icon.name: "media-record"
-            text: "No macros in this profile"
+            text: App.profile.separateRecordingWarning ? "No macros found in the profile data"
+                                                       : "No macros in this profile"
             explanation: "A macro is a sequence of button presses the pad "
                          + "plays back on its own. Record one and bind it to a "
                          + "paddle — it keeps working with this window closed."

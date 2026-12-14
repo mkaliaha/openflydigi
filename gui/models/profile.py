@@ -20,7 +20,7 @@ from ..jobs.requests import LegacyProfileWrite, LegacyReset, LegacySwitchCopy
 
 from PySide6.QtCore import Property, QObject, QUrl, Signal, Slot
 from PySide6.QtQml import QmlElement
-from flydigi.application.legacy_import import MacroChoice
+from flydigi.application.legacy_import import MacroChoice, separate_recording_warning
 from flydigi.application.legacy_profiles import EditorSnapshot
 from flydigi.codecs import legacy
 from flydigi.codecs.gpa6 import rules
@@ -501,6 +501,12 @@ class ProfileModel(QObject):
     def macroWarning(self):
         return self.config.macro_warning if self.config is not None else ""
 
+    @Property(str, notify=loadedChanged)
+    def separateRecordingWarning(self):
+        if self.apex6 or self.config is None:
+            return ""
+        return separate_recording_warning(self.modelCode, self.config)
+
     @Property(bool, notify=dirtyChanged)
     def saveNeeded(self):
         """Applied to the pad's memory, but not committed to flash.
@@ -558,14 +564,10 @@ class ProfileModel(QObject):
         if not self.canSaveToFlash:
             return ("Reload from pad or switch back to the edited profile. "
                     "The pad commits whichever profile it is running.")
-        if self.modelCode == "f5" and (self.dirty or self.saveNeeded):
-            return ("Apply stages changes in memory. Use Apply and save for macro playback."
-                    if self.dirty else "In memory only. Use Apply and save for macro playback.")
         if self.dirty:
-            return ("Unsaved changes. Apply takes effect now; "
-                    "saving also keeps it across a power cycle.")
+            return "Apply stages changes in memory. Use Apply and save for macro playback."
         if self.saveNeeded:
-            return "In memory only. Changes are lost when the pad sleeps or switches profiles. Save to keep them."
+            return "In memory only. Changes are lost when the pad sleeps or switches profiles. Apply and save to keep them."
         return "Matches what is on the pad."
 
     # -- selection and loading ---------------------------------------------

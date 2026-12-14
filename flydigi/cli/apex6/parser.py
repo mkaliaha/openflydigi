@@ -6,14 +6,18 @@
 from __future__ import annotations
 
 import argparse
+from operator import attrgetter
 
 from ... import registry, xhaptics_games
 from ...codecs.gpa6 import actions as native_actions, gyro as gyro_codec, layout, macros as macro_codec
 from ...codecs.gpa6.feedback import SCENES
 from ...codecs.gpa6.lighting import MODES
 from ...domain.settings import GLOBAL_VALUES
+from ...domain.devices import Driver
 from ..common import Effect, register
-from . import bindings, controller, feedback, library, motion, playback, profile
+from ..library import register_offline
+from ..gpa6_options import write_options
+from . import apply, bindings, controller, feedback, library, motion, playback, profile
 from .session import ProfileOptions
 
 
@@ -50,7 +54,7 @@ def motion_mapping_options(parser, *, tilt):
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Experimental Apex 6 / 6 Pro settings, profiles, snapshots and grip output.")
     registry.add_device_argument(parser)
-    parser.add_argument("--experimental", action="store_true",
+    parser.add_argument("--experimental", "--yes", action="store_true",
                         help="enable Apex 6 configuration writes or grip output")
     parser.add_argument("--reconnect", action="store_true", help="resume only the same UUID after unplug/sleep")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -58,12 +62,15 @@ def build_parser() -> argparse.ArgumentParser:
     def leaf(name, handler, effect, **kwargs):
         item = sub.add_parser(name, **kwargs)
         register(item, handler, effect)
+        if effect in (Effect.WRITE, Effect.SAVE, Effect.SELECT) or callable(effect):
+            write_options(item)
         return item
 
     leaf("info", controller.info, Effect.INSPECT, help="read identity, capabilities and format versions")
     leaf("settings", controller.settings, Effect.INSPECT, help="read global controller settings")
     leaf("profile", profile.describe, Effect.INSPECT,
          help="read active profile buttons, timings and response curves")
+    apply.register_commands(leaf)
     _motion(leaf)
     _macros(leaf)
     _feedback(leaf)
@@ -165,8 +172,6 @@ def _edits(leaf):
     setting.add_argument("value", help="integer, or on/off for a switch")
     slot = leaf("slot", controller.slot, Effect.SELECT, help="back up then switch profiles, which may save pending edits")
     slot.add_argument("number", type=int, choices=range(1, 5))
-    slot.add_argument("--from-slot", type=int, choices=range(1, 5),
-                      help="require this outgoing profile (1..4)")
     slot.add_argument("--directory", help="library directory for the automatic recovery copy")
     leaf("save", profile.save, Effect.SAVE, help="save the active profile's current settings")
     remap = leaf("map", profile.remap, ProfileOptions(),
@@ -255,8 +260,14 @@ def _library(leaf, sub):
     backup = leaf("backup", library.backup, Effect.INSPECT, help="export a restorable active-profile package")
     backup.add_argument("output", help="new JSON file; existing files are never overwritten")
     backup.add_argument("--name", help="local profile name")
+    backup_scope = backup.add_mutually_exclusive_group()
+    backup_scope.add_argument("--full", action="store_true", help="include global settings for this exact pad and slot")
+    backup_scope.add_argument("--profile-only", action="store_true", help="portable profile (default)")
     restore = leaf("restore", library.restore, ProfileOptions(), help="restore a profile package to the active slot")
     restore.add_argument("input")
+    restore_scope = restore.add_mutually_exclusive_group()
+    restore_scope.add_argument("--full", action="store_true", help="restore an entire backup including global settings")
+    restore_scope.add_argument("--profile-only", action="store_true", help="extract only the profile from a backup")
     restore.add_argument("--save", action="store_true", help="also explicitly save; writes may already persist")
     restore.add_argument("--slot", type=int, choices=range(4),
                          help="require this active slot (0..3); never switches slots")
@@ -264,32 +275,16 @@ def _library(leaf, sub):
     packages = sub.add_parser("library", help="local named profile packages (offline except backup/restore)")
     packages.add_argument("--directory", help="defaults to $XDG_DATA_HOME/openflydigi/apex6/profiles")
     library_sub = packages.add_subparsers(dest="library_command", required=True)
-    register(library_sub.add_parser("list", help="list profiles and any invalid entries"),
-             library.list_profiles, Effect.OFFLINE)
-    library_actions = {
-        "show": (library.show, Effect.OFFLINE),
-        "remove": (library.remove, Effect.FILE),
-        "export": (library.export, Effect.FILE),
-        "import": (library.import_profile, Effect.FILE),
-        "restore": (library.restore, ProfileOptions()),
-        "backup": (library.backup, Effect.INSPECT),
-    }
-    for command in ("show", "remove", "export", "restore"):
-        item = library_sub.add_parser(command)
-        register(item, *library_actions[command])
-        item.add_argument("id", help="library entry ID from list")
-        if command == "export":
-            item.add_argument("output", help="new JSON file")
-        elif command == "restore":
-            item.add_argument("--save", action="store_true")
-            item.add_argument("--slot", type=int, choices=range(4),
-                              help="require this active slot; never switches slots")
-    for command in ("import", "backup"):
-        item = library_sub.add_parser(command)
-        register(item, *library_actions[command])
-        if command == "import":
-            item.add_argument("input")
-        item.add_argument("--name", help="local profile name")
+    register_offline(library_sub, Driver.APEX6, arguments=attrgetter("args"))
+    item = library_sub.add_parser("restore")
+    register(item, library.restore, ProfileOptions())
+    write_options(item)
+    item.add_argument("id", help="library entry ID from list")
+    item.add_argument("--save", action="store_true")
+    item.add_argument("--slot", type=int, choices=range(4), help="require this active slot (0..3)")
+    item = library_sub.add_parser("backup")
+    register(item, library.backup, Effect.INSPECT)
+    item.add_argument("--name", help="local profile name")
 
 
 def _playback(leaf):

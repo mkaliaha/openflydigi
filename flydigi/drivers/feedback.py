@@ -45,7 +45,7 @@ def read(ctrl, *, expected_uid=None):
         return config
 
 
-def edit(ctrl, transform, *, save=False, expected_uid=None):
+def edit(ctrl, transform, *, save=False, expected_uid=None, expected_slot=None, publish_recovery=None):
     """Apply a pure HapticConfig edit with verified, reversible ordered writes.
 
     On failure, restore only when the mapping and motor blocks still match our
@@ -53,8 +53,9 @@ def edit(ctrl, transform, *, save=False, expected_uid=None):
     never overwritten. Explicit save errors remain outside rollback, like the
     other configuration editors. Applied edits may persist without --save.
     """
-    if save:
-        return apex_profiles.save_feedback(ctrl, transform, expected_uid=expected_uid)
+    if save or publish_recovery is not None or expected_slot is not None:
+        return apex_profiles.edit_feedback(ctrl, transform, expected_uid=expected_uid, expected_slot=expected_slot,
+                                           save=save, publish_recovery=publish_recovery)
     with ctrl.claim(timeout=0):
         protocol = ApexEditor(ctrl, expected_uid)
         uid = protocol.selected_uid

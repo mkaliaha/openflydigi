@@ -16,6 +16,7 @@ from flydigi.application.settings import SettingChange, SettingsPort, set_settin
 from flydigi.domain.devices import Driver, OperationCancelled, valid_uid
 from flydigi.domain.native import Snapshot
 from flydigi.drivers.gpa6_pad import Gpa6Pad
+from flydigi.drivers.settings import ProfileSettings
 
 
 @dataclass(frozen=True)
@@ -129,8 +130,9 @@ class Session(ABC):
     @abstractmethod
     def require_lifetime(self, op: Mutation) -> None: ...
 
-    @abstractmethod
-    def settings(self, op: Setting, publish: Publish) -> SettingsPort[Any]: ...
+    def settings(self, op: Setting, publish: Publish) -> SettingsPort[Any]:
+        return ProfileSettings(self.pad, baseline=op.baseline, cancelled=self.cancelled,
+                               dispatched=self.dispatched, publish_recovery=publish, save=op.save)
 
     @abstractmethod
     def restore(self, op: Restore, publish: Publish) -> Snapshot: ...

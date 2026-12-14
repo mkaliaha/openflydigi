@@ -46,6 +46,7 @@ pad, and the models their capability list names are the ones whose Home button i
 also the power button, which an Apex 5's is not. See docs/protocol/settings.md.
 """
 from . import blobs
+from .domain import models
 from .domain.settings import (FEATURES, PRECISION_BITS, REPORT_RATE_DEFAULT, REPORT_RATE_HZ,
                               SENSITIVITY_NAMES, SENSITIVITY_VALUES, SLEEP_MAX_MINUTES,
                               SLEEP_NEVER, SUB_IDS)
@@ -68,9 +69,17 @@ SUB_STICK_REBOUND = 7
 SUB_STATUS_BAR = 8
 SUB_OFF_SCREEN = 9
 SUB_AUDIO = 10
+SCREEN_FEATURES = ("status_bar_always_on", "always_on")
+
 
 class SettingsError(Exception):
     pass
+
+
+def require_model_support(code: str, name: str) -> None:
+    """Use the verified model for display features, independent of the USB transport."""
+    if name in SCREEN_FEATURES and not models.can(code, "screen"):
+        raise SettingsError("The selected controller has no supported screen.")
 
 
 # -- reading ---------------------------------------------------------------

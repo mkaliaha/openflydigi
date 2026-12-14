@@ -22,8 +22,16 @@ The xHaptics Engine **5.0.1.4** and its bundled `FirmwareConsole.exe` and
   carrying total byte count and the same checksum algorithm. The base address
   comes from the chip.
 
-The shared uploader retains the Apex 5 behavior and handles these differences
-for the Apex 6 route:
+Both routes check the result byte and opcode, the echoed erase address
+and the echoed write address and declared length. The picture base must
+align to a 4,096-byte sector and the entire erase range must fit in the
+32-bit address space. A rejection stops the transfer. Reset is sent once,
+only after all writes were acknowledged. Its reply can be as short as
+two bytes. Losing the connection or the reply during reset leaves completion
+uncertain. These are host-side checks. The [paired bootloader tests](../../tests/test_apex6_screen.py)
+simulate failures on both routes.
+
+The shared uploader retains these differences:
 
 1. Upgrade entry is still command **31 / 0x1f**, payload **4**, but the engine
    uses GPA6 framing: a 32-byte report with checksum at byte 31. Offline Unicorn
@@ -34,10 +42,10 @@ for the Apex 6 route:
    frame the last payload is 29 bytes, with packet/data length fields **38/29**;
    our Apex 5 path retains **64/55** even for this short tail. This is a newer
    uploader difference, not proof that Apex 6 firmware rejects the older form.
-3. The newer updater validates result codes and echoed write address/length and
-   has bounded command retries. The opt-in route now implements these checks,
-   buffers fragmented/coalesced replies and retries only identical commands.
-   A missing reset ACK reports uncertain completion without repeating reset.
+3. The Apex 5 route waits for a quiet period after each reply and makes a
+   single attempt per command. The Apex 6 route buffers fragmented or
+   coalesced replies and can retry the identical packet up to three times
+   if it receives no matching acknowledgement before reset.
 
 Separately, the LCD interface uses GPA6 `0xAC/0xAD` and reports
 `defaultAnimationEnabled` and `statusBarResident`; no brightness field appears

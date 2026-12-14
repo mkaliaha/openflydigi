@@ -6,6 +6,9 @@
 from collections import deque
 from dataclasses import replace
 from functools import partial
+import hashlib
+from io import StringIO
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -18,11 +21,15 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from flydigi.application.restore import preview
+from flydigi.cli import apex6 as apex_cli, vader5 as vader_cli
+from flydigi.cli.common import Context
 from flydigi.codecs.gpa6 import blocks, inspection, rules
+from flydigi.domain.devices import Driver
 from flydigi.domain.native import RestoreScope
-from flydigi.drivers import apex_profiles, restore, vader5
+from flydigi.drivers import apex_profiles, bus, restore, vader5
 from flydigi.mock.apex6 import FakeApex6, FakeVader5
 from flydigi.storage import apex6, packages, vader5 as recovery, vader5_library
+from flydigi.storage.catalog import Catalog, reviewed_loader
 
 
 class FileTests(unittest.TestCase):
@@ -74,7 +81,7 @@ else:
         profile = vader5_library.Profile.from_config(vader)
         cases = ((apex6, apex), (recovery, vader), (vader5_library, profile))
         for source, config in cases:
-            path = self.root / (source.SCHEMA + ".json")
+            path = self.root / (source.__name__ + ".json")
             source.export_config(path, config)
             for target, _ in cases:
                 with self.subTest(source=source.SCHEMA, target=target.SCHEMA):
@@ -84,8 +91,175 @@ else:
                         with self.assertRaises(ValueError):
                             target.load_config(path)
         # Explicit import is the only supported full → portable conversion.
-        full = self.root / (recovery.SCHEMA + ".json")
+        full = self.root / (recovery.__name__ + ".json")
         self.assertEqual(vader5_library.load_config(full, allow_backup=True).blocks(), profile.blocks())
+
+    def test_native_scope_and_complete_identity_are_covered_by_the_digest(self):
+        apex = apex_profiles.read_config(FakeApex6())
+        pad = FakeVader5()
+        vader = vader5.read_config(pad, expected_uid=pad.uid)
+        for scope, export, load, config in (
+                (RestoreScope.APEX_PROFILE, apex6.export_config, apex6.load_package, apex),
+                (RestoreScope.APEX_FULL, apex6.export_backup, apex6.load_recovery, apex),
+                (RestoreScope.VADER_PROFILE, vader5_library.export_config, vader5_library.load_package,
+                 vader5_library.Profile.from_config(vader)),
+                (RestoreScope.VADER_FULL, recovery.export_config, recovery.load_package, vader)):
+            with self.subTest(scope=scope):
+                path = self.root / scope.value
+                export(path, config)
+                package = load(path)
+                self.assertEqual(package.scope, scope)
+                self.assertEqual(set(package.contents.blocks()), {1, 4, 5, 6} if scope.full else {4, 5, 6})
+                self.assertIs(package.contents.source()["mock"], True)
+                data = path.read_bytes()
+                for key, value in (("slot", 1), ("uid", "02" * 13 + "000000"), ("mock", False)):
+                    doc = json.loads(data)
+                    doc["source"][key] = value
+                    path.write_text(json.dumps(doc))
+                    with self.assertRaisesRegex(ValueError, "checksum"):
+                        load(path)
+                for marker in (None, 0, "true"):
+                    doc = json.loads(data)
+                    doc.pop("sha256")
+                    doc["source"]["mock"] = marker
+                    doc["sha256"] = packages.digest(doc)
+                    path.write_text(json.dumps(doc))
+                    with self.assertRaises(ValueError):
+                        load(path)
+
+    def test_legacy_profile_and_backup_documents_remain_readable_in_their_original_scopes(self):
+        apex = apex_profiles.read_config(FakeApex6())
+        source = dict(apex.source)
+        del source["mock"]  # Historical Apex profiles have no mock provenance.
+        original = {"schema": "openflydigi.apex6.profile.v1", "name": apex.name, "source": source,
+                    "blocks": {name: {"length": len(value), "sha256": hashlib.sha256(value).hexdigest(),
+                                      "data_hex": value.hex()}
+                               for name, ram in apex6.DOMAINS.items() for value in (apex.blocks()[ram],)}}
+        self.path.write_text(json.dumps(original))
+        entry = apex6.Library(self.root / "apex")
+        legacy = entry.get(entry.import_file(self.path))
+        self.assertEqual(legacy.source, source)
+        self.assertEqual(legacy.blocks(), apex.blocks())
+        self.assertNotIn(1, legacy.freeze().blocks())
+        with self.assertRaises(ValueError):
+            apex6.load_recovery(self.path)
+        del apex.source["mock"]
+        with self.assertRaises(ValueError):
+            apex6.pack_config(apex)
+        original["blocks"]["mapping"]["sha256"] = "0" * 64
+        with self.assertRaisesRegex(ValueError, "checksum"):
+            apex6.unpack_config(json.dumps(original))
+
+        pad = FakeVader5()
+        vader = vader5.read_config(pad, expected_uid=pad.uid)
+        for kind, reader, config in (("backup", recovery, vader),
+                                     ("profile", vader5_library, vader5_library.Profile.from_config(vader))):
+            doc = {"schema": f"openflydigi.vader5.{kind}.v1", "source": config.source,
+                   "blocks": {blocks.RAM_BLOCKS[ram]: value.hex() for ram, value in config.blocks().items()}}
+            if kind == "profile":
+                doc["name"] = config.name
+            doc["sha256"] = packages.digest(doc)
+            self.path.write_text(json.dumps(doc))
+            self.assertEqual(reader.load_config(self.path).blocks(), config.blocks())
+            with self.assertRaises(ValueError):
+                apex6.load_package(self.path, allow_backup=True)
+
+    def test_library_discloses_full_copies_but_only_exports_verified_portable_profiles(self):
+        apex = apex_profiles.read_config(FakeApex6())
+        pad = FakeVader5()
+        vader = vader5.read_config(pad, expected_uid=pad.uid)
+        for storage, publish, full, before in (
+                (apex6, apex6.export_backup, apex6.load_recovery, apex),
+                (vader5_library, recovery.export_config, recovery.load_package, vader)):
+            with self.subTest(storage=storage.__name__):
+                library = storage.Library(self.root / storage.__name__)
+                library.directory.mkdir()
+                path = library.path("e" * 32)
+                publish(path, before)
+                entry, = library.list(include_packages=True)
+                self.assertTrue(entry["full_backup"])
+                with self.assertRaises(ValueError):
+                    storage.load_package(path)
+                package = entry["package"]
+                self.assertEqual(package, storage.load_package(path, allow_backup=True))
+                self.assertFalse(package.scope.full)
+                self.assertNotIn(1, package.contents.blocks())
+                original = full(path)
+                self.assertTrue(original.contents.same_baseline(before.freeze()))
+                self.assertEqual(original.sha256, package.sha256)
+                library.export(entry["id"], self.path)
+                self.assertEqual(storage.load_package(self.path).contents, package.contents)
+                imported = library.import_file(path, name="Portable")
+                self.assertNotIn(1, storage.load_package(library.path(imported)).contents.blocks())
+                self.assertEqual(full(path), original)
+                self.path.unlink()
+
+    def test_offline_library_commands_are_identical_and_never_look_for_a_pad(self):
+        apex = apex_profiles.read_config(FakeApex6())
+        pad = FakeVader5()
+        vader = vader5.read_config(pad, expected_uid=pad.uid)
+        for cli, storage, publish, before in (
+                (apex_cli, apex6, apex6.export_backup, apex),
+                (vader_cli, vader5_library, recovery.export_config, vader)):
+            with self.subTest(cli=cli.__name__), \
+                    patch.object(bus, "find_nodes", side_effect=AssertionError("unexpected discovery")), \
+                    patch.object(bus, "open_pad", side_effect=AssertionError("unexpected device open")):
+                root = self.root / storage.__name__
+                output = self.root / (storage.__name__ + ".json")
+                publish(self.path, before)
+
+                def invoke(*args):
+                    context = Context(StringIO(), StringIO(), StringIO())
+                    code = cli.main(["library", "--directory", str(root), *args], context)
+                    self.assertEqual(code, 0, context.stderr.getvalue())
+                    return json.loads(context.stdout.getvalue())
+
+                self.assertEqual(invoke("list"), [])
+                entry = invoke("import", str(self.path), "--name", "Game")["id"]
+                row, = invoke("list")
+                self.assertEqual((row["id"], row["name"]), (entry, "Game"))
+                portable = invoke("show", entry)
+                self.assertEqual(set(portable["blocks"]), {"mapping", "lighting", "motors"})
+                self.assertEqual(invoke("export", entry, str(output)), {"exported": str(output)})
+                self.assertEqual(json.loads(output.read_text()), portable)
+                self.assertEqual(storage.load_config(output).blocks()[5], before.freeze().block(5))
+                self.assertEqual(invoke("remove", entry), {"removed": entry})
+                self.assertEqual(invoke("list"), [])
+                self.path.unlink()
+
+    def test_catalog_guards_slot_driver_and_recovery_domain(self):
+        apex = apex_profiles.read_config(FakeApex6())
+        pad = FakeVader5()
+        vader = vader5.read_config(pad, expected_uid=pad.uid)
+        with self.assertRaises(ValueError):
+            Catalog(Driver.LEGACY)
+        for driver, current, other in ((Driver.APEX6, apex, vader), (Driver.VADER5, vader, apex)):
+            with self.subTest(driver=driver):
+                catalog = Catalog(driver, self.root / driver.value)
+                snapshot = current.freeze()
+                for slot in (False, 1):
+                    with self.assertRaises(ValueError):
+                        catalog.add(snapshot, expected_slot=slot)
+                    with self.assertRaises(ValueError):
+                        catalog.export(self.path, snapshot, full=True, expected_slot=slot)
+                self.assertFalse(self.path.exists())
+                entry = catalog.add(snapshot, expected_slot=0)
+                package = catalog.load_entry(entry)
+                catalog.require_entry(entry, package)
+                self.assertEqual(reviewed_loader(package)(package.path), package)
+                publish = catalog.publisher("switch", path=self.path)
+                with self.assertRaises(ValueError):
+                    publish(other)
+                self.assertIsNone(publish.path)
+                self.assertEqual(publish(current), self.path)
+                self.assertEqual(publish.path, self.path)
+                self.assertIsNone(publish.entry)
+                full = catalog.load_backup(self.path)
+                self.assertTrue(full.contents.same_baseline(snapshot))
+                self.assertEqual(reviewed_loader(full)(full.path), full)
+                with self.assertRaises(ValueError):
+                    catalog.require_entry(entry, replace(full, path=package.path))
+                self.path.unlink()
 
 
 class RestoreTests(unittest.TestCase):
@@ -96,15 +270,20 @@ class RestoreTests(unittest.TestCase):
         self.path = self.root / "backup.json"
 
     def prepare(self, scope, *, save=False):
-        self.pad = FakeApex6() if scope is RestoreScope.APEX_PROFILE else FakeVader5()
-        driver = apex_profiles if scope is RestoreScope.APEX_PROFILE else vader5
+        apex = scope in (RestoreScope.APEX_PROFILE, RestoreScope.APEX_FULL)
+        self.pad = FakeApex6() if apex else FakeVader5()
+        driver = apex_profiles if apex else vader5
         self.original = driver.read_config(self.pad, expected_uid=self.pad.uid)
         wanted = self.original.copy()
         wanted.lighting = blocks.encode_lighting(
             {"base": {"mode": 5, "config": {"brightness": 30, "speed": 42}}})
-        if scope is RestoreScope.APEX_PROFILE:
-            apex6.export_config(self.path, wanted)
-            self.load, self.restore = apex6.load_package, restore.apex
+        if apex:
+            data = bytearray(wanted.observed_global)
+            data[5] = 23
+            wanted.observed_global = bytes(data)
+            apex6.export_backup(self.path, wanted)
+            self.load = apex6.load_recovery if scope.full else partial(apex6.load_package, allow_backup=True)
+            self.restore = restore.apex
         else:
             wanted.global_data[5] = 23
             recovery.export_config(self.path, wanted)
@@ -156,14 +335,71 @@ class RestoreTests(unittest.TestCase):
             with self.subTest(scope=scope):
                 self.prepare(scope)
                 result = self.execute()
-                self.assertEqual(self.copies[0].blocks(), self.original.blocks())
+                self.assertEqual(self.copies[0].freeze().blocks(), self.original.freeze().blocks())
                 self.assertEqual(result.block(4), self.review.plan.wanted.block(4))
                 self.assertNotEqual(result.block(4), self.original.blocks()[4])
-                if scope is RestoreScope.VADER_FULL:
+                if scope.full:
                     self.assertEqual(self.pad.ram(1)[5], 23)
-                elif scope is RestoreScope.VADER_PROFILE:
-                    self.assertEqual(self.pad.ram(1), self.original.blocks()[1])
+                else:
+                    self.assertEqual(self.pad.ram(1), self.original.freeze().block(1))
                 self.assertFalse(any(c == 0xa7 for c, _ in self.pad.history))
+                self.path.unlink()
+
+    def test_honest_checksum_cannot_authorize_incompatible_full_recovery(self):
+        for scope in (RestoreScope.APEX_FULL, RestoreScope.VADER_FULL):
+            self.prepare(scope)
+            data = self.path.read_bytes()
+            for change in ("uid", "mock", "firmware", "slot", "global", "motors", "unsupported"):
+                with self.subTest(scope=scope, change=change):
+                    body = json.loads(data)
+                    del body["sha256"]
+                    source = body["source"]
+                    if change == "uid":
+                        source["uid"] = "02" * 13 + "000000"
+                    elif change == "mock":
+                        source["mock"] = False
+                    elif change == "firmware":
+                        source["firmware"][1] ^= 1
+                    else:
+                        key = "motors" if change == "motors" else "global"
+                        raw = bytearray.fromhex(body["blocks"][key])
+                        if change == "slot":
+                            raw[1] = source["slot"] = 1
+                        elif change == "unsupported":
+                            raw[6] = 2  # Unknown switch encoding, not an OFF state.
+                        else:
+                            raw[-1] ^= 1  # Reserved bytes have no authorized write path.
+                        body["blocks"][key] = raw.hex()
+                    body["sha256"] = packages.digest(body)
+                    self.path.write_text(json.dumps(body))
+                    with self.assertRaises(ValueError):
+                        preview(self.load(self.path), self.original.freeze(), save=True)
+                    self.assert_no_changes()
+            self.path.unlink()
+
+    def test_portable_profiles_cannot_cross_the_mock_boundary(self):
+        for scope in (RestoreScope.APEX_PROFILE, RestoreScope.VADER_PROFILE):
+            with self.subTest(scope=scope):
+                self.prepare(scope)
+                destination = self.original.copy()
+                destination.source["mock"] = False
+                with self.assertRaisesRegex(ValueError, "mock"):
+                    preview(self.load(self.path), destination.freeze())
+                self.assert_no_changes()
+                self.path.unlink()
+
+    def test_later_lighting_failure_reverts_the_prior_global_step(self):
+        for scope in (RestoreScope.APEX_FULL, RestoreScope.VADER_FULL):
+            with self.subTest(scope=scope):
+                self.prepare(scope, save=True)
+                self.pad.faults[0xa4] = deque(["write_error"])
+                with self.assertRaisesRegex((OSError, ValueError), "write failure"):
+                    self.execute()
+                commands = [cmd for cmd, _ in self.pad.history]
+                self.assertEqual(commands.count(0xa0), 2)
+                self.assertNotIn(0xa7, commands)
+                for ram, value in self.original.freeze().blocks().items():
+                    self.assertEqual(self.pad.ram(ram), value)
                 self.path.unlink()
 
     def test_same_decoded_bytes_do_not_authorize_a_replaced_file(self):
@@ -178,12 +414,15 @@ class RestoreTests(unittest.TestCase):
                 self.assertFalse(self.copies)
                 self.path.unlink()
 
-    def test_profile_only_consent_never_covers_a_full_vader_backup(self):
-        self.prepare(RestoreScope.VADER_PROFILE)
-        self.load = recovery.load_package
-        with self.assertRaisesRegex(ValueError, "scope changed"):
-            self.execute()
-        self.assert_no_changes()
+    def test_profile_only_consent_never_covers_a_full_backup(self):
+        for scope, load in ((RestoreScope.VADER_PROFILE, recovery.load_package),
+                            (RestoreScope.APEX_PROFILE, apex6.load_recovery)):
+            self.prepare(scope)
+            self.load = load
+            with self.assertRaisesRegex(ValueError, "scope changed"):
+                self.execute()
+            self.assert_no_changes()
+            self.path.unlink()
 
     def test_replacement_during_recovery_blocks_first_effect(self):
         for scope in RestoreScope:
@@ -244,9 +483,14 @@ class RestoreTests(unittest.TestCase):
     def test_apex_recovery_must_read_back_exactly_before_dispatch(self):
         self.prepare(RestoreScope.APEX_PROFILE)
         library = apex6.Library(self.root)
-        tampered = self.original.copy()
-        tampered.motors.blob[-1] ^= 1
-        with patch.object(library, "get", return_value=tampered), self.assertRaisesRegex(
+        read = apex6.load_backup
+        def tamper(path):
+            tampered = read(path)
+            data = bytearray(tampered.observed_global)
+            data[5] ^= 1
+            tampered.observed_global = bytes(data)
+            return tampered
+        with patch.object(apex6, "load_backup", side_effect=tamper), self.assertRaisesRegex(
                 ValueError, "did not verify"):
             self.execute(publish=library.publish_recovery)
         self.assert_no_changes()

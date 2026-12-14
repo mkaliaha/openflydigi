@@ -12,15 +12,16 @@
     tools/flydigi-mapping apply 1
     tools/flydigi-mapping backup 0 profile0.bin
     tools/flydigi-mapping restore 0 profile0.bin --save
+    tools/flydigi-mapping backup 0 profile-with-macros.bin --packed
+    tools/flydigi-mapping restore 0 profile-with-macros.bin --replace-macros --save
     tools/flydigi-mapping macros 0
     tools/flydigi-mapping macro-record 0 m1 --seconds 8 --save
     tools/flydigi-mapping macro-set 0 m2 press:a wait:80 release:a --save
     tools/flydigi-mapping macro-clear 0 m1 --save
     tools/flydigi-mapping gyro 0 right --key m1 --sensitivity 60 --save
 
-Edits land in working memory. Use --save to commit them to flash and
-activate new macros on Vader 5 Pro. Back up before writing. Use the
-desktop app for Vader backups that include the separate macro store.
+Edits land in working memory. Use --save to commit them to flash for
+macro playback. Use backup --packed to include a separate macro store.
 """
 from __future__ import annotations
 
@@ -38,6 +39,7 @@ from ..codecs import legacy
 from ..codecs.legacy import keys as buttons, macros as macro_codec, motion as gyro
 from ..domain import controls
 from ..drivers.legacy_sessions import LegacyProfiles
+from ..storage import legacy_profiles as profile_files
 from .common import Context, Effect, register, resolve, run
 
 MACRO_TYPES = {"once": macro_codec.MACRO_ONCE,
@@ -154,6 +156,14 @@ class Job:
             return profiles.read_editor(self.port, select=self.args.cfg).baseline
         return profiles.select_and_read(self.port, self.args.cfg)
 
+    def read_file_target(self) -> profiles.ProfileSnapshot | profiles.EditorBaseline:
+        # A reply can alias the other bank. Neither publish its bytes as
+        # the requested backup nor authorize a restore there.
+        snapshot = self.read()
+        if snapshot.raw != self.args.cfg:
+            raise profiles.ProfileWriteRefused("The active bank differs from the requested slot. Reload first.")
+        return snapshot
+
     def commit(self, snapshot: profiles.ProfileSnapshot | profiles.EditorBaseline,
                new: legacy.MappingConfig) -> int:
         slot, save = self.args.cfg, self.args.save
@@ -251,15 +261,19 @@ def build_parser():
     register(p, activate, Effect.SELECT)
     p.add_argument("cfg", type=int)
 
-    p = sub.add_parser("backup", help="dump a profile to a file")
+    p = sub.add_parser("backup", help="write the profile to a file, optionally including its macro store")
     register(p, backup, Effect.SELECT)
     p.add_argument("cfg", type=int)
     p.add_argument("path")
+    p.add_argument("--packed", action="store_true",
+                   help="include the separate macro store for a v3.2 profile, as in desktop backups")
 
-    p = sub.add_parser("restore", help="write a dumped profile back")
+    p = sub.add_parser("restore", help="restore a raw or packed backup to a matching profile")
     register(p, restore, edit_effect)
     p.add_argument("cfg", type=int)
     p.add_argument("path")
+    p.add_argument("--replace-macros", action="store_true",
+                   help="approve replacing the slot's separate macro store from a packed file without prompting")
     p.add_argument("--save", action="store_true")
 
     p = sub.add_parser("macros", help="show a profile's macros")
@@ -348,12 +362,11 @@ def validate_args(args, code):
 
 
 def load_backup(path):
-    """Read the exact bytes once. Only the format match needs a live slot."""
+    """Validate the source before a selecting read, as for a desktop import."""
+    # Existing raw restores accept input streams. A packed restore asks
+    # for a fresh regular-file read only after interactive confirmation.
     with open(path, "rb") as stream:
-        blob = stream.read(legacy.PROFILE_BYTES + 1)
-    if len(blob) != legacy.PROFILE_BYTES:
-        raise ValueError(f"{path} must contain a {legacy.PROFILE_BYTES}-byte raw profile")
-    return legacy_import.Backup(blob)
+        return legacy_import.Backup(stream.read(profile_files.MAX_PROFILE_SIZE + 1))
 
 
 @contextmanager
@@ -410,9 +423,21 @@ def activate(job):
 
 def backup(job):
     with backup_destination(job.args.path) as stream:
-        config = job.read().draft()
-        stream.write(config.blob)
-    print(f"wrote {len(config.blob)} bytes to {job.args.path}")
+        snapshot = job.read_file_target()
+        config = snapshot.draft()
+        warning = legacy_import.separate_recording_warning(job.code, config)
+        if job.args.packed:
+            if warning:
+                raise ValueError(f"{warning} Omit --packed for a profile-only backup.")
+            data = snapshot.packed
+        else:
+            if not config.macros_in_blob:
+                warning = "This raw backup omits the separate macro store. Use --packed to include it."
+            if warning:
+                print(f"warning: {warning}", file=sys.stderr)
+            data = config.blob
+        stream.write(data)
+    print(f"wrote {len(data)} bytes to {job.args.path}")
 
 
 def reset(job):
@@ -587,13 +612,45 @@ def map_gyro(job):
     return job.commit(snapshot, new)
 
 
+def macro_summary(config):
+    if config.macro_warning:
+        return "unreadable or ambiguous recordings"
+    return ", ".join(f"{macro['key']} ({len(macro['steps'])} steps)"
+                     for macro in config.macros()) or "no recordings"
+
+
+def approve_store(job, review, candidate):
+    """Bind the decision to one immutable input and the slot about to be written."""
+    current = legacy.unpack_config(review.destination, review.bank)
+    print(f"Controller {job.port.uid}, slot {review.bank}. The entire separate macro store will be replaced.")
+    print(f"Current macros: {macro_summary(current)}")
+    print(f"Backup macros: {macro_summary(candidate)}")
+    if not job.args.replace_macros:
+        if job.context.prompt("Type replace to continue: ").strip() != "replace":
+            raise ValueError("Restore cancelled. No profile data written.")
+        if profile_files.load(job.args.path) != review.source:
+            raise ValueError("The backup changed during confirmation. Review it again.")
+
+
 def restore(job):
     args = job.args
     backup = load_backup(args.path)
-    snapshot = job.read()
+    if args.replace_macros and not backup.includes_store:
+        raise ValueError("--replace-macros requires a packed backup containing a separate macro store.")
+    snapshot = job.read_file_target()
     review = backup.review(snapshot.packed, snapshot.raw)
     draft = review.resolve(legacy_import.MacroChoice.KEEP if review.needs_choice else None)
-    return job.commit(snapshot, legacy.unpack_config(draft, snapshot.raw))
+    candidate = legacy.unpack_config(draft, snapshot.raw)
+    if backup.includes_store:
+        approve_store(job, review, candidate)
+    elif review.needs_choice:
+        print("warning: raw restore keeps the slot's separate recordings. Restored button bindings "
+              "may refer to missing macros and do nothing.", file=sys.stderr)
+    else:
+        warning = legacy_import.separate_recording_warning(job.code, candidate)
+        if warning:
+            print(f"warning: {warning}", file=sys.stderr)
+    return job.commit(snapshot, candidate)
 
 
 def command(argv, context):

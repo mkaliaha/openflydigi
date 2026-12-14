@@ -5,7 +5,6 @@
 """Profile packages/library and multi-domain failure recovery, without hardware."""
 from collections import deque
 import copy
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -20,7 +19,7 @@ sys.path.insert(0, str(ROOT))
 from flydigi import gpa6, identity
 from flydigi.codecs.gpa6 import blocks, feedback, profile as mapping
 from flydigi.drivers import apex_profiles
-from flydigi.storage import apex6 as backup
+from flydigi.storage import apex6 as backup, packages
 from test_apex6_editing import captured_pad
 from flydigi.mock.pad import FakePad
 
@@ -97,7 +96,7 @@ class PackageTests(unittest.TestCase):
         doc = json.loads(raw)
         for name in backup.DOMAINS:
             broken = copy.deepcopy(doc)
-            broken["blocks"][name]["data_hex"] = "00" + broken["blocks"][name]["data_hex"][2:]
+            broken["blocks"][name] = "00" + broken["blocks"][name][2:]
             with self.assertRaisesRegex(ValueError, "checksum"):
                 backup.unpack_config(json.dumps(broken))
 
@@ -108,10 +107,12 @@ class PackageTests(unittest.TestCase):
             lambda d: d["source"].update(slot=True), lambda d: d["source"].update(format_versions=[22, 18, 10]),
             lambda d: d["source"].update(firmware=[]), lambda d: d.update(name=""),
             lambda d: d.update(name="x" * 121), lambda d: d.update(name="line\nbreak"),
-            lambda d: d["blocks"]["mapping"].update(length=True), lambda d: d.update(blocks=None)]
+            lambda d: d["blocks"].update(mapping=True), lambda d: d.update(blocks=None)]
         for change in mutations:
             broken = copy.deepcopy(doc)
             change(broken)
+            broken.pop("sha256")
+            broken["sha256"] = packages.digest(broken)
             with self.assertRaises(ValueError):
                 backup.unpack_config(json.dumps(broken))
         with self.assertRaises(ValueError):
@@ -127,9 +128,11 @@ class PackageTests(unittest.TestCase):
         doc = json.loads(backup.pack_config(self.config))
         for name in backup.DOMAINS:
             broken = copy.deepcopy(doc)
-            raw = bytes.fromhex(broken["blocks"][name]["data_hex"])
+            raw = bytes.fromhex(broken["blocks"][name])
             raw = b"\xff" + raw[1:]
-            broken["blocks"][name].update(data_hex=raw.hex(), sha256=hashlib.sha256(raw).hexdigest())
+            broken["blocks"][name] = raw.hex()
+            broken.pop("sha256")
+            broken["sha256"] = packages.digest(broken)
             with self.assertRaises(ValueError):
                 backup.unpack_config(json.dumps(broken))
 
@@ -500,7 +503,9 @@ class LibraryTests(unittest.TestCase):
 
     def test_cli_offline_library_and_guarded_restore(self):
         with tempfile.TemporaryDirectory() as directory:
-            env = {**os.environ, "FLYDIGI_MOCK_BUS": "pad:k6", "XDG_DATA_HOME": directory}
+            bus = Path(directory) / "bus.json"
+            bus.write_text(json.dumps({"hide_real": True, "devices": [{"kind": "pad", "code": "k6"}]}))
+            env = {**os.environ, "FLYDIGI_MOCK_BUS": str(bus), "XDG_DATA_HOME": directory}
             def run(*args):
                 return subprocess.run([sys.executable, str(ROOT / "tools/flydigi-apex6"), *args],
                                       env=env, capture_output=True, text=True)

@@ -237,6 +237,81 @@ class TransferTests(unittest.TestCase):
             enter.assert_not_called()
 
 
+class ScreenAcknowledgementTests(unittest.TestCase):
+    """Same bootloader replies, different tail packets and retry budgets."""
+
+    def setUp(self):
+        self.frames = frames(1)
+        sleeper = patch("flydigi.screen_ota.time.sleep")
+        sleeper.start()
+        self.addCleanup(sleeper.stop)
+
+    def transfer(self, driver, **kwargs):
+        self.chip = FakeScreenChip(**kwargs)
+        self.sent = []
+        send = self.chip.write
+
+        def capture(packet):
+            self.sent.append(packet)
+            send(packet)
+
+        self.chip.write = capture
+        screen_ota.transfer(self.chip, Picture(driver, self.frames))
+
+    def test_rejection_stops_both_uploaders_without_retries(self):
+        for driver in (Driver.LEGACY, Driver.APEX6):
+            for name, opcode in (("_get_base", 11), ("_get_version", 10), ("_erase", 3),
+                                 ("_write", 5), ("_reset", 12)):
+                with self.subTest(driver=driver, opcode=opcode), patch.object(
+                        FakeScreenChip, name, return_value=bytes([1, opcode])):
+                    with self.assertRaisesRegex(screen_ota.OtaError, "device result 1"):
+                        self.transfer(driver)
+                    self.assertEqual(self.sent[-1][0], opcode)
+                    self.assertEqual(sum(p[0] == opcode for p in self.sent), 1)
+                    self.assertIsNone(self.chip.reset)
+                    if opcode == 5:
+                        self.assertEqual(self.chip.contents(), b"")
+
+    def test_bad_echo_or_truncated_ack_never_reaches_reset(self):
+        for driver, attempts in ((Driver.LEGACY, 1), (Driver.APEX6, 4)):
+            for name, opcode, echo in (
+                    ("_erase", 3, struct.pack("<I", FakeScreenChip.BASE + 4096)),
+                    ("_write", 5, struct.pack("<IH", FakeScreenChip.BASE + 55, 55)),
+                    ("_write", 5, struct.pack("<IH", FakeScreenChip.BASE, 54)),
+                    ("_write", 5, struct.pack("<I", FakeScreenChip.BASE))):
+                with self.subTest(driver=driver, opcode=opcode, echo=echo), patch.object(
+                        FakeScreenChip, name, return_value=FakeScreenChip._reply(opcode, echo)):
+                    with self.assertRaises(screen_ota.OtaError):
+                        self.transfer(driver)
+                    packets = [p for p in self.sent if p[0] == opcode]
+                    self.assertEqual(packets, [self.sent[-1]] * attempts)
+                    self.assertIsNone(self.chip.reset)
+
+    def test_bad_base_stops_before_version_and_erase(self):
+        for driver in (Driver.LEGACY, Driver.APEX6):
+            for base in (0x120001, 0xfffff000):
+                with self.subTest(driver=driver, base=base):
+                    with self.assertRaisesRegex(screen_ota.OtaError, "picture address"):
+                        self.transfer(driver, base=base)
+                    self.assertEqual([p[0] for p in self.sent], [11])
+
+    def test_short_reset_confirmed_once_and_missing_reset_remains_uncertain(self):
+        for driver, lengths in ((Driver.LEGACY, (64, 55)), (Driver.APEX6, (38, 29))):
+            with self.subTest(driver=driver):
+                self.transfer(driver)
+                self.assertEqual(self.chip.contents(), self.frames[0])
+                self.assertEqual(self.sent[-1][0], 12)
+                tail = self.sent[-2]
+                self.assertEqual((tail[1], tail[7]), lengths)
+                self.assertEqual(len(tail), 38)
+                for failure in (None, OSError("disconnected")):
+                    with patch.object(FakeScreenChip, "_reset", return_value=None,
+                                      side_effect=failure):
+                        with self.assertRaisesRegex(screen_ota.OtaError, "completion is uncertain"):
+                            self.transfer(driver)
+                        self.assertEqual(sum(p[0] == 12 for p in self.sent), 1)
+
+
 class SelectionTests(unittest.TestCase):
     def setUp(self):
         self.pad, self.chip = WiredPad(), ScreenChip()

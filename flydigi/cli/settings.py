@@ -46,8 +46,8 @@ SWITCHES = {
     "stick-debounce": ("stick_debounce", "off reads subtle movement, and jitters at rest"),
     "auto-calibration": ("auto_calibration", "needs stick debounce on"),
     "stick-rebound": ("stick_rebound", "filters the spike a stick makes on release"),
-    "status-bar": ("status_bar_always_on", "keep the screen's status bar up"),
-    "always-on": ("always_on", "keep the stored picture up while the pad idles"),
+    "status-bar": ("status_bar_always_on", "keep the status bar visible on controllers with a screen"),
+    "always-on": ("always_on", "keep the picture visible when idle on controllers with a screen"),
     "audio": ("audio", "unsupported on an Apex 5"),
 }
 

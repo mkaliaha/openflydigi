@@ -1,144 +1,127 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: MIT
 
-"""Portable named Apex profiles. Diagnostics and global settings are separate."""
+"""Portable Apex profiles and explicit same-controller, same-slot recovery."""
 from __future__ import annotations
 
-import copy
-import hashlib
-import os
 from pathlib import Path
-from typing import Any
 import uuid
 
-from ..codecs.gpa6.profiles import DOMAINS, ProfileConfig, integer, validate, validate_source
-from ..codecs.gpa6.wire import MAX_RAM_SIZE
+from ..codecs.gpa6.blocks import global_config
+from ..codecs.gpa6.profiles import DOMAINS, ProfileConfig, validate, validate_source
 from ..domain.native import Package, RestoreScope
-from . import packages
+from . import native, packages
 from .packages import MAX_PACKAGE_SIZE
 
-SCHEMA = "openflydigi.apex6.profile.v1"
-
-
-def _document(config: ProfileConfig) -> dict[str, Any]:
-    validate(config)
-    blocks = config.blocks()
-    return {"schema": SCHEMA, "name": config.name, "source": copy.deepcopy(config.source),
-            "blocks": {name: {"length": len(blocks[ram]),
-                              "sha256": hashlib.sha256(blocks[ram]).hexdigest(),
-                              "data_hex": blocks[ram].hex()} for name, ram in DOMAINS.items()}}
+SCHEMA = native.PROFILE_SCHEMA
 
 
 def pack_config(config: ProfileConfig) -> bytes:
-    """Pack a complete profile into one portable, versioned bytes value."""
-    return packages.encode(_document(config), sort_keys=True)
+    """A portable profile always omits global settings, even from a full read."""
+    validate(config)
+    return native.pack(RestoreScope.APEX_PROFILE, config.freeze(), name=config.name)
 
 
-def unpack_config(data: bytes | str, cfg_id: int | None = None) -> ProfileConfig:
-    """Validate the whole package before it can reach any write operation."""
-    try:
-        doc = packages.decode(data)
-        if not isinstance(doc, dict) or doc.get("schema") != SCHEMA:
-            raise ValueError("not an OpenFlydigi Apex 6 profile package (snapshots and legacy backups are not restorable here)")
-        if set(doc) != {"schema", "name", "source", "blocks"} or set(doc["blocks"]) != set(DOMAINS):
-            raise ValueError("unexpected or missing profile package fields")
-        validate_source(doc["source"])
-        blocks = {}
-        for name, ram in DOMAINS.items():
-            block = doc["blocks"][name]
-            if not isinstance(block, dict) or set(block) != {"length", "sha256", "data_hex"}:
-                raise ValueError("invalid profile block fields")
-            if (not integer(block["length"], 1, MAX_RAM_SIZE)
-                    or not isinstance(block["data_hex"], str)
-                    or len(block["data_hex"]) != block["length"] * 2):
-                raise ValueError("profile block length mismatch")
-            raw = bytes.fromhex(block["data_hex"])
-            if len(raw) != block["length"] or hashlib.sha256(raw).hexdigest() != block["sha256"]:
-                raise ValueError("profile block checksum mismatch")
-            blocks[ram] = raw
-        result = ProfileConfig(blocks[5], blocks[4], blocks[6], doc["source"], name=doc["name"], cfg_id=cfg_id)
+def _validate_backup(config: ProfileConfig) -> None:
+    validate(config)
+    data = config.observed_global
+    if (type(config.cfg_id) is not int or config.cfg_id != config.source["slot"]
+            or data is None or data[:2] != bytes([1, config.cfg_id])):
+        raise ValueError("A full Apex backup requires global settings from the original slot")
+    global_config(data, config.source["format_versions"][0])
+
+
+def pack_backup(config: ProfileConfig) -> bytes:
+    _validate_backup(config)
+    return native.pack(RestoreScope.APEX_FULL, config.freeze(), name=config.name)
+
+
+def _config(document: native.Document, *, full: bool, cfg_id: int | None = None) -> ProfileConfig:
+    expected = RestoreScope.APEX_FULL if full else RestoreScope.APEX_PROFILE
+    if document.scope is not expected:
+        raise ValueError("Expected an Apex controller backup" if full else "Expected an Apex profile package")
+    validate_source(document.source)
+    values = document.blocks
+    result = ProfileConfig(values[5], values[4], values[6], document.source, name=document.name,
+                           cfg_id=document.source["slot"] if full else cfg_id,
+                           observed_global=values.get(1))
+    if full:
+        _validate_backup(result)
+    else:
         validate(result)
+    return result
+
+
+def _portable(document: native.Document, cfg_id: int | None = None) -> ProfileConfig:
+    """Validate all four blocks before extracting the portable part of a backup."""
+    if document.scope.full:
+        result = _config(document, full=True)
+        result.observed_global = None
+        result.cfg_id = result.mapping.cfg_id = cfg_id
         return result
-    except (KeyError, TypeError, UnicodeError, RecursionError) as exc:
-        raise ValueError("malformed Apex 6 profile package") from exc
+    return _config(document, full=False, cfg_id=cfg_id)
 
 
-def load_config(path: Path | str) -> ProfileConfig:
-    return unpack_config(packages.read(path))
+def unpack_config(data: bytes | str, cfg_id: int | None = None, *, allow_backup: bool = False) -> ProfileConfig:
+    document = native.decode(data)
+    if allow_backup:
+        return _portable(document, cfg_id)
+    return _config(document, full=False, cfg_id=cfg_id)
 
 
-def load_package(path: Path | str) -> Package:
-    return packages.capture(path, RestoreScope.APEX_PROFILE, lambda raw: unpack_config(raw).freeze())
+def load_config(path: Path | str, *, allow_backup: bool = False) -> ProfileConfig:
+    return unpack_config(packages.read(path), allow_backup=allow_backup)
+
+
+def load_package(path: Path | str, *, allow_backup: bool = False) -> Package:
+    return packages.capture(path, RestoreScope.APEX_PROFILE,
+                            lambda raw: unpack_config(raw, allow_backup=allow_backup).freeze())
+
+
+def unpack_backup(data: bytes | str) -> ProfileConfig:
+    return _config(native.decode(data), full=True)
+
+
+def load_backup(path: Path | str) -> ProfileConfig:
+    return unpack_backup(packages.read(path))
+
+
+def load_recovery(path: Path | str) -> Package:
+    return packages.capture(path, RestoreScope.APEX_FULL, lambda raw: unpack_backup(raw).freeze())
 
 
 def export_config(path: Path | str, config: ProfileConfig) -> None:
-    """Reuse atomic, no-overwrite snapshot publication for portable packages."""
     packages.publish_bytes(path, pack_config(config))
 
 
-def publish_recovery(before: ProfileConfig) -> Path:
+def export_backup(path: Path | str, config: ProfileConfig) -> None:
+    packages.publish_bytes(path, pack_backup(config))
+
+
+def recovery_path() -> Path:
+    return native.recovery_path("apex6")
+
+
+def publish_recovery(before: ProfileConfig, *, path: Path | str | None = None) -> Path:
     """Keep automatic editor copies separate from the user's named library."""
-    data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
-    folder = data / "openflydigi/apex6/recovery"
-    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    path = folder / (uuid.uuid4().hex + ".json")
-    export_config(path, before)
-    recovered = load_config(path)
-    if recovered.source != before.source or recovered.blocks() != before.blocks():
-        raise ValueError(f"Apex recovery backup did not verify at {path}")
-    return path
+    destination = recovery_path() if path is None else path
+    return native.publish_recovery(destination, before, export=export_backup, load=load_backup)
 
 
-class Library(packages.Library):
-    """Named immutable entries, each a self-contained portable profile file."""
-
+class Library(native.Library[ProfileConfig]):
     def __init__(self, directory: Path | str | None = None) -> None:
-        if directory is None:
-            data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
-            directory = data / "openflydigi/apex6/profiles"
-        super().__init__(directory)
-
-    def get(self, entry_id: str) -> ProfileConfig:
-        return load_config(self.path(entry_id))
+        super().__init__(native.folder("apex6", "profiles") if directory is None else directory,
+                         RestoreScope.APEX_PROFILE, project=_portable, pack_profile=pack_config)
 
     def add(self, config: ProfileConfig, *, name: str | None = None) -> str:
-        config = config.copy()
-        if name is not None:
-            config.name = name
-        content = pack_config(config)
-        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        entry_id = uuid.uuid4().hex
-        packages.publish_bytes(self.path(entry_id), content)
-        return entry_id
+        return self._add(config, name)
 
     def publish_recovery(self, current: ProfileConfig, *, operation: str = "restore") -> str:
-        """The verified recovery entry stays portable and excludes global settings."""
+        """Store a full recovery file. Library previews and exports stay profile-only."""
         if operation not in ("restore", "switch"):
             raise ValueError("Unknown Apex recovery operation")
-        entry = self.add(current, name=f"Before {operation} — profile {current.cfg_id + 1}")
-        recovered = self.get(entry)
-        if recovered.source != current.source or recovered.blocks() != current.blocks():
-            raise ValueError(f"Apex recovery backup did not verify at {self.path(entry)}")
+        entry = uuid.uuid4().hex
+        before = current.copy()
+        before.name = f"Before {operation} — profile {current.cfg_id + 1}"
+        publish_recovery(before, path=self.path(entry))
         return entry
-
-    def list(self, *, include_playback: bool = False, include_packages: bool = False) -> list[dict[str, Any]]:
-        result = []
-        for entry_id, path in self.entries():
-            try:
-                package = load_package(path)
-                config = ProfileConfig.thaw(package.contents)
-                entry = {"id": entry_id, **config.describe()}
-                if include_packages:
-                    entry["package"] = package
-                if include_playback:
-                    entry["playback_warnings"] = config.playback_warnings()
-                result.append(entry)
-            except (OSError, ValueError) as exc:
-                result.append({"id": entry_id, "error": str(exc)})
-        return result
-
-    def import_file(self, path: Path | str, *, name: str | None = None) -> str:
-        return self.add(load_config(path), name=name)
-
-    def export(self, entry_id: str, path: Path | str) -> None:
-        export_config(path, self.get(entry_id))

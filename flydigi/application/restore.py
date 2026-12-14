@@ -44,10 +44,11 @@ class Preview:
 
 def preview(package: Package, destination: Snapshot, *, save: bool = False) -> Preview:
     """Compute the actual bytes and warnings for this destination, without I/O."""
-    if package.scope is RestoreScope.APEX_PROFILE:
+    if package.scope in (RestoreScope.APEX_PROFILE, RestoreScope.APEX_FULL):
         source = destination.source()
         trigger_haptic = bool(source["features_raw"] & (1 << FEATURES.index("trigger_haptic")))
-        plan = plan_profile(destination, package.contents, trigger_haptic=trigger_haptic, restore=True, save=save)
+        plan = plan_profile(destination, package.contents, trigger_haptic=trigger_haptic,
+                            restore=True, save=save, full=package.scope.full)
         profile = ProfileConfig.thaw(plan.wanted)
         build = rules.from_info(source)
         issues = profile.issues_for(build) if build.measured else ()

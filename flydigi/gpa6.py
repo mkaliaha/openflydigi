@@ -381,9 +381,12 @@ class Protocol:
         """Configuration editors can pin an open handle to a specific build and slot.
 
         Return any fresh configuration state for the caller’s CRC check.
-        The raw protocol supplies framing only. Restricted transports such as
-        the Vader writer enforce their own dispatch guards in send().
+        The raw protocol supplies framing only.
         """
+
+    def check_abort(self):
+        """Editors may check the peer without requiring unchanged active RAM."""
+        self.check_destination()
 
     def check_dispatch(self, *, staging=False):
         """A claimed editor may still cancel before the first mutation.
@@ -520,13 +523,9 @@ class Protocol:
                 if self.read_ram(ram_id, expected=(slot, len(data), crc)) != data:
                     raise ProtocolError("configuration write read-back mismatch")
             except BaseException as exc:
-                # A guarded transport can refuse begin before sending it.
-                # Do not abort another writer's transfer in that case. An
-                # ambiguous send or a missing begin ACK still needs abort.
-                if not getattr(self.ctrl, "a4_begin_sent", True):
-                    raise
+                # Begin passed both guards. A lost ACK can still leave staging active.
                 try:
-                    self.check_destination()
+                    self.check_abort()
                     ack = self.ask(0xa4, 10, b"\x03", v21=True)
                     if ack[:2] != b"\x03\x00":
                         raise ProtocolError("A4 abort refused")

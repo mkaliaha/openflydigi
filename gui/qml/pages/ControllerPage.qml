@@ -4,9 +4,8 @@
 
 // Device overview and the four profile slots.
 //
-// Selecting a slot reads it, which is why the slots say whether they have been
-// read: every config read makes the pad audibly re-seat its trigger motors, so
-// this never reads all four just to fill a list.
+// Reading a slot activates it and can discard changes on the previous slot.
+// Avoid reading all four just to fill the list.
 
 pragma ComponentBehavior: Bound
 
@@ -273,6 +272,7 @@ Kirigami.ScrollablePage {
             FormCard.FormButtonDelegate {
                 objectName: "backupButton"
                 text: "Back up this profile…"
+                description: App.profile.separateRecordingWarning
                 icon.name: "document-save-as"
                 enabled: App.profile.loaded
                 onClicked: backupDialog.open()

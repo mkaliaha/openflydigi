@@ -4,8 +4,10 @@
 
 """Command 166 saves both domains on either legacy controller."""
 from io import StringIO
+import os
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -251,6 +253,160 @@ class SaveTests(unittest.TestCase):
                 with self.assertRaises(device.DeviceNotFound if field == "uid" else profiles.ProfileWriteRefused):
                     self.save(False)
                 self.assertLessEqual(set(self.commands), {1, 4, 161})
+
+
+class BackupTests(unittest.TestCase):
+    def setUp(self):
+        delay = patch("flydigi.effects.time.sleep")
+        delay.start()
+        self.addCleanup(delay.stop)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "profile.bin"
+        self.pad = FakePad(device_type=130, slots=8)
+        self.populate(self.pad, "m1")
+        source = FakePad(device_type=130)
+        self.populate(source, "m2")
+        self.packed = bytes(source.blobs[0] + source.macro_blobs[0])
+        self.path.write_bytes(self.packed)
+
+    @staticmethod
+    def populate(pad, key):
+        config = legacy.MappingConfig(pad.blobs[0], 0, legacy.MacroStore(pad.macro_blobs[0]))
+        config.set_macro(key, mapping.parse_steps(["press:a", "wait:80", "release:a"]))
+        pad.blobs[0][:] = config.blob
+        pad.macro_blobs[0][:] = config.macro_page
+
+    def cli(self, action, *options, answer="", interrupt=None):
+        context = Context(stdin=StringIO(answer), stdout=StringIO(), stderr=StringIO())
+        if interrupt:
+            prompt = context.prompt
+
+            def confirm(message):
+                interrupt()
+                return prompt(message)
+
+            context.prompt = confirm
+        with patch.object(mapping.registry, "open_pad", return_value=self.pad), \
+                patch.object(self.pad, "send", wraps=self.pad.send) as send:
+            status = mapping.main([action, "0", str(self.path), *options], context)
+        self.trace = [call.args[0][3] for call in send.call_args_list]
+        self.output = context.stdout.getvalue()
+        self.error = context.stderr.getvalue()
+        return status
+
+    def test_packed_backup_matches_desktop_and_raw_warns_without_erasing_recordings(self):
+        live = bytes(self.pad.macro_blobs[0])
+        self.assertEqual(self.cli("backup", "--packed"), 0)
+        self.assertEqual(self.path.read_bytes(), bytes(self.pad.blobs[0]) + live)
+        self.assertEqual(self.cli("backup"), 0)
+        self.assertIn("--packed", self.error)
+        self.assertEqual(self.path.read_bytes(), self.pad.blobs[0])
+        self.path.write_bytes(self.packed[:840])
+        self.assertEqual(self.cli("restore", "--save"), 0)
+        self.assertIn("keep", self.error.lower())
+        self.assertIn("binding", self.error.lower())
+        self.assertEqual(self.pad.saved_macros[0], live)
+        self.assertNotIn(174, self.trace)
+
+    def test_existing_raw_restore_accepts_input_streams(self):
+        source, writer = os.pipe()
+        with os.fdopen(source, "rb"):
+            self.path = Path(f"/proc/self/fd/{source}")
+            with os.fdopen(writer, "wb") as stream:
+                stream.write(self.packed[:840])
+            self.assertEqual(self.cli("restore"), 0)
+            self.assertNotIn(174, self.trace)
+
+    def test_packed_restore_reviews_destination_and_requires_explicit_approval(self):
+        self.assertNotEqual(self.cli("restore", "--save", answer="no\n"), 0)
+        self.assertFalse(set(self.trace) & {164, 165, 166, 173, 174})
+        for token in (self.pad.uid, "m1", "m2", "replace"):
+            self.assertIn(token, self.output.lower())
+        self.assertEqual(self.cli("restore", answer="replace\n"), 0)
+        self.assertIn(174, self.trace)
+        self.assertNotIn(166, self.trace)
+        self.assertEqual(self.pad.macro_blobs[0], self.packed[840:])
+
+    def test_scripted_restore_keeps_target_metadata_and_supports_the_sdk_size(self):
+        for size in (2460, 2500):
+            with self.subTest(size=size):
+                self.pad = FakePad(device_type=130)
+                self.pad.macro_blobs[0][:2] = b"\x00\x01"
+                self.pad.macro_blobs[0][-4:] = b"live"
+                self.path.write_bytes(self.packed[:840] + b"\xff\xff" + self.packed[842:size])
+                self.assertEqual(self.cli("restore", "--replace-macros", "--save"), 0)
+                self.assertEqual(self.trace.count(166), 1)
+                self.assertEqual(self.pad.saved_macros[0], self.packed[840:-4] + b"live")
+
+    def test_review_expires_on_source_identity_bank_recording_or_lighting_drift(self):
+        for drift in ("file", "uid", "bank", "recording", "lighting"):
+            with self.subTest(drift=drift):
+                self.pad = FakePad(device_type=130, slots=8)
+                self.path.write_bytes(self.packed)
+
+                def change():
+                    if drift == "file":
+                        self.path.write_bytes(self.packed[:840])
+                    elif drift == "uid":
+                        self.pad.uid = "ff" * 13
+                    elif drift == "bank":
+                        self.pad.active = 4
+                    elif drift == "recording":
+                        self.pad.macro_blobs[0][56] ^= 1
+                    else:
+                        self.pad.led_blob[lighting.OFF_BRIGHTNESS] ^= 1
+
+                self.assertEqual(self.cli("restore", "--save", answer="replace\n", interrupt=change), 1)
+                self.assertIn("replace", self.output.lower())
+                self.assertFalse(set(self.trace) & {164, 165, 166, 173, 174})
+
+    def test_incompatible_source_is_never_dispatched(self):
+        for source in (self.packed[:840], self.packed[:-1], self.packed + b"x",
+                       self.packed[:842] + b"xx" + self.packed[844:]):
+            with self.subTest(size=len(source)):
+                self.path.write_bytes(source)
+                self.assertEqual(self.cli("restore", "--replace-macros"), 1)
+                self.assertLessEqual(set(self.trace), {1, 4})
+        self.pad.macro_blobs[0] = self.pad.macro_blobs[0][:1620]
+        self.path.write_bytes(self.packed)
+        self.assertEqual(self.cli("restore", "--replace-macros"), 1)
+        self.assertIn("larger macro store", self.error)
+        self.assertFalse(set(self.trace) & {164, 165, 166, 173, 174})
+
+    def test_packed_transfers_refuse_an_unrequested_bank_after_the_selecting_read(self):
+        for action, option in (("backup", "--packed"), ("restore", "--replace-macros")):
+            with self.subTest(action=action):
+                self.pad = FakePad(device_type=130, slots=8)
+                self.path.write_bytes(self.packed)
+                send = self.pad.send
+
+                def switch_after_read(frame, **kwargs):
+                    result = send(frame, **kwargs)
+                    if frame[3] == 172:
+                        self.pad.active = 4
+                    return result
+
+                self.pad.send = switch_after_read
+                self.assertEqual(self.cli(action, option), 1)
+                self.assertEqual(self.path.read_bytes(), self.packed)
+                self.assertFalse(set(self.trace) & {164, 165, 166, 173, 174})
+
+    def test_inline_layout_never_claims_to_capture_unattached_vader_recordings(self):
+        self.pad = FakePad()
+        self.assertEqual(self.cli("backup", "--packed"), 0)
+        self.assertEqual(self.path.read_bytes(), bytes(self.pad.blobs[0]))
+        self.assertFalse(self.error)
+        self.pad = FakePad(device_type=130, proto=0x0301)
+        self.path.write_bytes(b"previous")
+        self.assertEqual(self.cli("backup", "--packed"), 1)
+        self.assertEqual(self.path.read_bytes(), b"previous")
+        self.assertIn("v3.1", self.error)
+        self.assertEqual(self.cli("backup"), 0)
+        self.assertIn("v3.1", self.error)
+        self.assertEqual(self.cli("restore"), 0)
+        self.assertIn("v3.1", self.error)
+        self.assertFalse(set(self.trace) & {172, 173, 174})
 
 
 if __name__ == "__main__":

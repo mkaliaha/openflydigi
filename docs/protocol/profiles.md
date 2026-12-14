@@ -20,15 +20,29 @@ stored trigger effects on capable pads.
 
 | Interface | v3.1 backup | v3.2 backup |
 |---|---|---|
-| CLI `backup` and `restore` | 840-byte profile | 840-byte profile only. Restore leaves the existing macro store in place. |
+| CLI `backup` | 840-byte profile | 840-byte profile only, with a warning that the separate recordings are omitted. |
+| CLI `backup --packed` | 840-byte inline profile on Apex 5 | Same packed bytes as the desktop backup. |
+| CLI `restore` | 840-byte profile | Bare input keeps the current macro store. Packed input replaces it after confirmation. |
 | Desktop `legacy.pack_config` | 840-byte profile | 2,500 bytes on Vader 5 Pro 7.1.5.4, including the 1,660-byte macro transfer. Older 2,460-byte files are accepted. A bare v3.2 import requires a choice between keeping the current macros and clearing them. |
 
 Both interfaces [check the backup](../../flydigi/application/legacy_import.py)
 against the target slot’s protocol version. The 840-byte length alone cannot
 distinguish v3.1 from v3.2. The destination supplies the slot tag, separate
-store version and any extra transfer padding. The desktop app can extend an
+store version and any extra transfer padding. Both interfaces can extend an
 81-packet store for an 83-packet target if its recordings fit the firmware’s
-playback limits. It refuses to truncate an 83-packet store for a smaller target.
+playback limits. Neither truncates an 83-packet store for a smaller target.
+
+The CLI shows the controller UID, exact slot and a summary of both sets
+of recordings before a packed restore. Type `replace` to approve the entire
+incoming store, including an empty one. The CLI checks the file again after
+the prompt. For automation, `--replace-macros` grants the same approval
+up front. The flag requires a separate store in the file. `--save` requests
+a flash commit independently. Both paths recheck identity, bank and
+working bytes, including lighting on Save.
+
+A Vader v3.1 slot can have [unattached recordings](#checking-an-empty-macros-page).
+The CLI warns for raw operations and refuses `backup --packed` on these
+slots. Neither format combines an inline page with a separate store.
 
 For a bare v3.2 import, the [desktop choice](../guides/controllers.md#vader-5-pro)
 uses the selected slot’s last verified store. The app checks the file again
@@ -734,8 +748,9 @@ refuses to write the v3.1 page at 230..768 for v3.2.
 
 `macros.macro_limits(proto_version)` and `MappingConfig.macro_limits` provide the versioned limits;
 the Macros page does not hard-code the v3.1 values. The desktop app carries a profile and its store
-through `legacy.pack_config`, including in app-created backup files. The CLI's `backup` command is
-the documented exception: it still writes only the bare profile blob.
+through `legacy.pack_config`, including in app-created backup files.
+The CLI uses that format with `backup --packed` and retains the bare
+profile as its default for older scripts.
 
 ### Legacy transfer destinations
 

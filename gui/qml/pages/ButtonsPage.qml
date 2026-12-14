@@ -81,9 +81,8 @@ Kirigami.ScrollablePage {
             visible: !App.profile.loaded
             icon.name: "input-gaming"
             text: "No profile open"
-            explanation: "Pick a profile on the Controller page. Reading one "
-                         + "makes the pad re-seat its trigger motors, so it "
-                         + "only happens when you ask."
+            explanation: "Pick a profile on the Controller page. Reading a slot activates it, "
+                         + "so save any changes before switching."
         }
 
         section.property: "cluster"

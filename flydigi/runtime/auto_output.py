@@ -14,7 +14,9 @@ import time
 from typing import Any, Callable, Iterator, Sequence
 
 from .. import device, effects, games, identity, registry
-from ..domain.devices import Driver as Family, Operation, OperationCancelled
+from ..domain.devices import (
+    LEGACY_FEEDBACK_CAPABILITY, Driver as Family, Operation, OperationCancelled, feedback_driver,
+)
 from ..drivers import access, bus
 from ..host import commands
 from .auto import Cleanup, Node, Session, Target
@@ -160,7 +162,7 @@ def attached_nodes() -> tuple[Node, ...]:
 def _trigger_pad(entry: dict) -> Iterator[tuple[Any, Target, Callable[[], None]]]:
     """Bind the first complete identity under claim and recheck each side."""
     with registry.open_device(entry["path"], registry.KIND_PAD) as ctrl, ctrl.claim():
-        found = registry.verify_legacy(ctrl, capability="adaptive_triggers",
+        found = registry.verify_legacy(ctrl, capability=LEGACY_FEEDBACK_CAPABILITY,
                                        expected_uid=entry.get("uid"))
         mac = entry.get("mac")
         if mac and mac.lower() != (found["info"].get("mac") or "").lower():
@@ -189,7 +191,7 @@ class TriggerOutput:
 
     def resolve(self, selector: str | None) -> Target | None:
         try:
-            ctrl, found = registry.open_verified_capable_pad(selector, "adaptive_triggers")
+            ctrl, found = registry.open_verified_capable_pad(selector, LEGACY_FEEDBACK_CAPABILITY)
         except _UNAVAILABLE as exc:
             if str(exc) != self.last_error:
                 self.last_error = str(exc)
@@ -233,7 +235,9 @@ class TriggerOutput:
             entry = registry.probe(node.path, registry.KIND_PAD, skip_busy=True)
             if entry.get("error"):
                 continue
-            if not entry["supported"] or not identity.can(entry["code"], "adaptive_triggers"):
+            # A shallow probe has no UUID. Bind and verify only candidate
+            # legacy nodes, leaving all native nodes at command 1.
+            if not entry["supported"] or feedback_driver(entry["code"]) is not Family.LEGACY:
                 current[node] = None
                 continue
             selector = self.bind(session, entry)
@@ -246,7 +250,7 @@ class TriggerOutput:
         """Keep the all-capable-pad policy, including after a single-pad route."""
         cleared, acknowledged = [], set()
         unresolved = {target.selector for target in attempted}
-        for entry in registry.drivable_pads(capability="adaptive_triggers"):
+        for entry in registry.drivable_pads(capability=LEGACY_FEEDBACK_CAPABILITY):
             label = f"{registry.label(entry)} ({entry['path']})"
             try:
                 with _trigger_pad(entry) as (ctrl, target, verify):

@@ -9,6 +9,7 @@ import subprocess
 import sys
 
 from .codecs import renderer
+from .domain.devices import Driver
 from .host import commands
 from .runtime.processes import candidate_names, executable
 from .storage import files
@@ -22,7 +23,7 @@ GAME_EXIT_GRACE = 3.0
 
 def command(selector, game, source, grips, triggers, *, automatic=False):
     """Launch a PipeWire serial or one of Horizon's two named UDP presets."""
-    if not ds5_session.full_selector(selector) or not (grips or triggers):
+    if not ds5_session.full_selector(selector, driver=Driver.APEX6) or not (grips or triggers):
         raise ValueError("Select an Apex 6 with a supported output")
     launcher = [sys.executable, str(ROOT / "tools" / commands.APEX6), "--device", selector.lower(), "--experimental"]
     mode = "Auto" if automatic else "Manual"

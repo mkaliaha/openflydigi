@@ -10,7 +10,7 @@ from typing import Any
 from ..codecs.gpa6 import rules
 from ..codecs.gpa6.issues import Issue
 from ..codecs.gpa6.motors import MotorConfig, SIDES
-from ..codecs.gpa6.profiles import ProfileConfig
+from ..codecs.gpa6.profiles import ProfileConfig, validate_name
 from .native import Snapshot
 from .vader5 import Config, check_compatible, validate, validate_profile, validate_source
 
@@ -32,10 +32,7 @@ class Profile(ProfileConfig):
         return cls(config.blocks(), config.source, name)
 
     def validate(self) -> None:
-        if (not isinstance(self.name, str) or not self.name.strip() or len(self.name) > 120
-                or any(ord(char) < 32 for char in self.name)):
-            raise ValueError("Choose a profile name with 1–120 characters and no control characters.")
-        self.name.encode("utf-8")
+        validate_name(self.name)
         validate_profile(self)
 
     def copy(self) -> Profile:

@@ -51,6 +51,20 @@ class AutoTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             desktop.set_auto(PAD, "default", True)
 
+    def test_only_native_uuid_candidates_can_launch_or_probe_game_audio(self):
+        grants = {s: ["42"] for s in ("uid:" + "ab" * 13, "uid:" + "00" * 16, PAD)}
+        with desktop.profiles.editing():
+            path = desktop.profiles.directory() / "auto.json"
+            path.write_text(json.dumps(grants))
+        engine = auto.Engine()
+        with patch.object(engine, "candidates", return_value={}) as candidates:
+            engine.tick()
+        candidates.assert_called_once_with({PAD: {"42": "audio"}})
+        self.assertEqual(desktop.automatic(), grants)
+        for selector in grants.keys() - {PAD}:
+            with self.subTest(selector=selector), self.assertRaises(ValueError):
+                desktop.command(selector, "42", "123", True, True)
+
     def test_switching_selector_case_edits_one_uuid_and_preserves_other_routes(self):
         with desktop.profiles.editing():
             path = desktop.profiles.directory()

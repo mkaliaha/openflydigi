@@ -13,35 +13,49 @@ import threading
 import time
 
 from . import registry
+from .domain.devices import Driver, Operation, driver_for, feedback_driver, support, valid_uid
+from .drivers.access import observation
 
 
-# Models with a legacy DualSense feedback implementation.
-LEGACY_MODELS = ("k5",)
+def full_selector(value, *, driver=None):
+    if not re.fullmatch(r"uid:(?:[0-9a-f]{26}|[0-9a-f]{32})", value or "", re.I):
+        return False
+    return driver is None or valid_uid(value[4:].lower(), driver)
 
 
-def full_selector(value):
-    return bool(re.fullmatch(r"uid:(?:[0-9a-f]{26}|[0-9a-f]{32})", value or "", re.I))
+def require_relay(entry, driver):
+    """Check a discovery row on selection and reconnect, before opening evdev."""
+    obs = observation(entry)
+    decision = support(obs, Operation.RELAY)
+    if not decision.available:
+        raise registry.DeviceNotFound(decision.reason)
+    if driver_for(obs) is not driver:
+        raise registry.DeviceNotFound("Selected controller requires a different DualSense relay")
+    return registry.key(entry)
 
 
-def target(selector):
+def target(selector, *, native=False):
     """Resolve CLI nicknames, paths and the single-pad default once, before serving."""
+    driver = Driver.APEX6 if native else Driver.LEGACY
     if full_selector(selector):
+        # A sleeping pad can start from its saved UUID. The input link must
+        # still qualify the actual pad on discovery and on its open handle.
+        if not full_selector(selector, driver=driver):
+            raise registry.DeviceNotFound("Invalid controller UUID for this DualSense relay")
         return selector.lower()
-    if selector:
+    if selector is not None:
+        if not selector.strip():
+            raise registry.DeviceNotFound("Empty device selector")
         entry = registry.find(selector, registry.KIND_PAD, skip_busy=True)
     else:
-        # The unqualified CLI is the legacy relay, even on a mixed desk.
+        if native:
+            raise registry.DeviceNotFound("The Apex 6 relay needs an explicit controller")
         pads = [e for e in registry.list_devices(registry.KIND_PAD, deep=True, skip_busy=True)
-                if e["supported"] and e.get("code") in LEGACY_MODELS]
+                if e["supported"] and feedback_driver(e.get("code")) is driver]
         if not pads:
             raise registry.DeviceNotFound("No supported legacy controller is attached")
         entry = pads[0]
-    if entry.get("code") == "f5":
-        raise registry.DeviceNotFound("DualSense emulation is unavailable for Vader 5 Pro")
-    key = registry.key(entry)
-    if not full_selector(key):
-        raise registry.DeviceNotFound("The selected controller did not report its UUID")
-    return key
+    return require_relay(entry, driver)
 
 
 def _directory():

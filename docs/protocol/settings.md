@@ -36,6 +36,12 @@ run without `--i-know`. Every operation, `show` included, goes through `identity
 first. The guard accepts the project's supported `k5` and `f5` models and refuses other
 new-protocol Flydigi pads; it is a model-support check, not an Apex-only gate.
 
+The CLI and desktop check the verified model before sending `status-bar`
+or `always-on`. The app allows either legacy transport on Apex 5.
+Vader 5 Pro has no display, so both commands are refused before dispatch.
+The screenless mock clears the corresponding support bits. Its command 3
+reply is synthetic and does not establish which bits a physical Vader reports.
+
 ## Command 3: the whole settings block in one read
 
 `ReadHardwareFunctionStatus`, NewXInput command **3**, payload length 2 (no arguments). The reply

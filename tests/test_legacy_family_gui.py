@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tests.test_apex6_gui import MockBusTests, mock, until
 from flydigi import lighting
 from flydigi.codecs import legacy
+from flydigi.mock.pad import blank_blob
 
 
 class SharedSaveTests(MockBusTests):
@@ -58,12 +59,15 @@ class SharedSaveTests(MockBusTests):
 
     def check_staged(self, code):
         self.start(code)
+        self.assertEqual(self.profile.separateRecordingWarning, "")
         for mapping_first in (True, False):
             with self.subTest(mapping_first=mapping_first):
                 first, second = ((self.profile, self.lights) if mapping_first else
                                  (self.lights, self.profile))
                 self.profile.title = "First" if mapping_first else "Second"
                 self.lights.brightness = 11 if mapping_first else 13
+                self.assertIn("Apply and save", self.profile.hint)
+                self.assertNotIn("takes effect now", self.profile.hint)
                 first.write(False)
                 until(lambda: not first.writing)
                 self.assertTrue(first.saveNeeded)
@@ -84,6 +88,17 @@ class SharedSaveTests(MockBusTests):
 
     def test_vader_combined_commit_keeps_newer_drafts(self):
         self.check_staged("f5")
+
+    def test_vader_inline_slot_warns_without_marking_valid_bytes_corrupt(self):
+        self.start("f5")
+        self.pad.blobs[1][:] = blank_blob("Old", 0x0301)
+        self.profile.select(1)
+        until(lambda: self.profile.canApply and self.profile.cfgId == 1)
+        self.assertIn("v3.1", self.profile.separateRecordingWarning)
+        self.assertEqual(self.profile.macroWarning, "")
+        self.profile.select(0)
+        until(lambda: self.profile.canApply and self.profile.cfgId == 0)
+        self.assertEqual(self.profile.separateRecordingWarning, "")
 
     def test_postcommit_drift_locks_both_editors(self):
         self.start("f5")

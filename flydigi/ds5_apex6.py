@@ -18,8 +18,10 @@ import struct
 import threading
 import time
 
-from . import ds5, ds5_rotary, ds5_trigger_waveform, dsmode, evdev, gpa6, haptics, identity, registry, relay, usbip, waveform
+from . import (ds5, ds5_rotary, ds5_session, ds5_trigger_waveform, dsmode, evdev,
+               gpa6, haptics, identity, registry, relay, usbip, waveform)
 from .device import DeviceBusy, DeviceNotFound
+from .domain.devices import Driver, Operation
 from .runtime.relay_workers import RelayWorker, Wakeup
 from .ds5_usbip import DualSense, EP_HID_IN, FEATURE_REPORTS
 
@@ -68,7 +70,7 @@ def _apply_motion(state, sample, now, gyro_scale, accel_scale):
 class InputLink(relay.PadLink):
     """Use only the gamepad underneath the selected GPA6 USB device."""
 
-    MODEL_CODES = ("k6",)
+    DRIVER = Driver.APEX6
 
     def __init__(self, selector, *, motion=True, fusion_triggers=False, **kwargs):
         if not selector:
@@ -86,8 +88,7 @@ class InputLink(relay.PadLink):
             info = identity.require_apex6_info(ctrl)
             if gpa6.Protocol(ctrl).uid() != self.uid:
                 raise identity.WrongDevice("selected Apex 6 UUID changed while opening input")
-            if not (info["trigger_haptic"] or info["haptic_grip"]):
-                raise identity.WrongDevice("selected Apex 6 reports no waveform actuators")
+            waveform.verify_output(ctrl, info, self.uid, Operation.RELAY)
             self.forward_motion = self.motion and info["imu"]
             if _needs_raw_input(info, self.motion, self.fusion_triggers) and ctrl.fd is not None:
                 # One hidraw open per reader. The motor worker can drain its
@@ -162,6 +163,8 @@ class InputLink(relay.PadLink):
 class DualSenseSession(waveform.GripSession):
     """Send trigger cues and grip feedback to the actuators reported by the pad."""
 
+    operation = Operation.RELAY
+
     def __init__(self, ctrl, *, input_path, open_rumble, log, rotary_options,
                  motion=True, fusion_triggers=False, **kwargs):
         super().__init__(ctrl, channels=4, stream_triggers=fusion_triggers, **kwargs)
@@ -186,8 +189,6 @@ class DualSenseSession(waveform.GripSession):
 
     def _prepare_output(self):
         if not self.info["haptic_grip"]:
-            if not self.info["trigger_haptic"]:
-                raise identity.WrongDevice("selected Apex 6 reports no waveform actuators")
             try:
                 self.ff_output = self.open_rumble(self.input_path, self.ctrl.path)
             except OSError as exc:
@@ -370,6 +371,7 @@ class DualSenseSession(waveform.GripSession):
 
 def _open_feedback_pad(selector):
     entry = registry.find(selector, registry.KIND_PAD, skip_busy=True)
+    ds5_session.require_relay(entry, Driver.APEX6)
     # The session verifies the open handle's native model, UUID and actuator
     # flags together under its exclusive claim before configuring any motors.
     return registry.open_pad(entry["path"])

@@ -8,8 +8,7 @@ from .jobs.gpa6_sessions import ApexSession
 from flydigi import gpa6, identity
 from flydigi.domain.devices import Driver
 from flydigi.drivers import apex_profiles
-from flydigi.storage import apex6 as packages, native_settings
-from flydigi.storage.apex6 import Library
+from flydigi.storage.catalog import Catalog
 
 
 SETTING_FIELDS = {
@@ -68,28 +67,14 @@ class Backend:
         # Settings refresh supplies takeover permission. There is no native
         # equivalent of the legacy holder string, so do not guess one.
 
-    @staticmethod
-    def _recover_switch(outgoing):
-        try:
-            library = Library()
-            return library.path(library.publish_recovery(outgoing, operation="switch"))
-        except (OSError, ValueError) as exc:
-            # A local filesystem failure says nothing about USB connectivity.
-            raise ValueError(f"Could not create the recovery backup. No switch was sent. {exc}") from exc
-
     def editor_session(self, job, check, recovery):
         if isinstance(job.operation, jobs.Setting):
             return ApexSession(self.pad, cancelled=job.cancelled, dispatched=job.dispatched,
-                               publish_recovery=recovery.track(native_settings.publish_recovery))
-        publish = self._recover_switch if isinstance(job.operation, jobs.Switch) else self._recover
+                               publish_recovery=recovery.track(Catalog(job.driver).publisher()))
+        publish = None
+        if job.mutates:
+            action = "switch" if isinstance(job.operation, jobs.Switch) else "edit"
+            publish = recovery.track(Catalog(job.driver).publisher(action))
         return ApexSession(self.pad, check_cancelled=check, dispatched=job.dispatched,
-                           publish_recovery=recovery.track(publish) if job.mutates else None,
+                           publish_recovery=publish,
                            verify_global=job.uid in self.worker._unverified_profiles)
-
-    @staticmethod
-    def _recover(before):
-        try:
-            return packages.publish_recovery(before)
-        except (OSError, ValueError) as exc:
-            # A local publication failure must not disconnect the device.
-            raise ValueError(f"Could not verify the recovery backup. No changes were sent. {exc}") from exc

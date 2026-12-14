@@ -10,11 +10,9 @@ from typing import Callable
 
 from flydigi import vader5_live
 from flydigi.domain.devices import Driver
-from flydigi.domain.native import RestoreScope, Snapshot
-from flydigi.domain.vader5 import Config
+from flydigi.domain.native import Snapshot
 from flydigi.drivers import apex_profiles, feedback, native_live, restore, vader5
-from flydigi.drivers.settings import ApexSettings, VaderSettings
-from flydigi.storage import apex6 as apex_packages, vader5 as vader_packages, vader5_library
+from flydigi.storage.catalog import reviewed_loader
 
 from .gpa6 import Effect, Mutation, Publish, Record, Restore, Session, Setting, Vibration
 
@@ -34,12 +32,8 @@ class ApexSession(Session):
         elif self.check_cancelled is None or self.cancelled is not None or (isinstance(op, Restore) and self.dispatched is not None):
             raise ValueError("Expected the selected Apex handle's cancellation check")
 
-    def settings(self, op: Setting, publish: Publish) -> ApexSettings:
-        return ApexSettings(self.pad.ctrl, baseline=op.baseline, cancelled=self.cancelled, dispatched=self.dispatched,
-                            publish_recovery=publish)
-
     def restore(self, op: Restore, publish: Publish) -> Snapshot:
-        return restore.apex(self.pad.ctrl, op.review, load=apex_packages.load_package,
+        return restore.apex(self.pad.ctrl, op.review, load=reviewed_loader(op.review.package),
                             publish_recovery=publish, check_cancelled=self.check_cancelled)
 
     def record(self, op: Record, stop: Event, ready: Callable[[], None]) -> Effect:
@@ -65,16 +59,8 @@ class VaderSession(Session):
         if self.cancelled is None or self.dispatched is None or self.check_cancelled is not None:
             raise ValueError("Expected the Vader request's cancellation and dispatch signals")
 
-    def settings(self, op: Setting, publish: Publish) -> VaderSettings:
-        if op.baseline is None:
-            raise ValueError("Vader settings require a reviewed profile")
-        return VaderSettings(self.pad.ctrl, Config.thaw(op.baseline), publish_recovery=publish,
-                             save=op.save, cancelled=self.cancelled, dispatched=self.dispatched)
-
     def restore(self, op: Restore, publish: Publish) -> Snapshot:
-        load = (vader5_library.load_package if op.review.package.scope is RestoreScope.VADER_PROFILE
-                else vader_packages.load_package)
-        return restore.vader(self.pad.ctrl, op.review, load=load, publish_recovery=publish,
+        return restore.vader(self.pad.ctrl, op.review, load=reviewed_loader(op.review.package), publish_recovery=publish,
                              cancelled=self.cancelled, dispatched=self.dispatched)
 
     def record(self, op: Record, stop: Event, ready: Callable[[], None]) -> Effect:
