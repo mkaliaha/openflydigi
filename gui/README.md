@@ -166,6 +166,12 @@ formats status messages with `SETTING_LABELS` and `describe_setting` from
 readiness only after it has opened and verified the selected pad's input.
 Late replies from cancelled requests cannot start a new recording.
 
+Immediate controller settings use the [shared operation](../flydigi/application/settings.py).
+Keep coalescing and presentation on the GUI side. Each connection owns a
+retirement event. Replacing the selection cancels a waiting write, including
+one delayed acquiring the claim. Only a matching reply can update the
+selection. A failed verification must never replay the edit.
+
 On Vader 5 Pro 7.2.2.8, the [Vader editor](models/vader5.py) shares the
 native XMUL controls and protocol 110 checks with Apex 6. It supplies
 Vader input labels and omits the unsupported Disable action. The worker

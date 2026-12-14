@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 """One selected Vader 5 Pro GPA6 controller, always on its active slot."""
+from __future__ import annotations
+
 from copy import deepcopy
 from dataclasses import dataclass, field
 from threading import Event
@@ -10,6 +12,8 @@ from PySide6.QtCore import QObject, Property, QUrl, Signal, Slot
 from PySide6.QtQml import QmlElement
 
 from flydigi import gpa6_actions, gpa6_profile, vader5, vader5_backup as backup, vader5_edit
+from flydigi.application.settings import SettingChange
+from flydigi.domain.settings import validate_global
 from ..apex6 import LightingConfig, LIGHT_EFFECTS
 from .apex6_analog import Apex6AnalogModel
 from .apex6_buttons import Apex6ButtonsModel
@@ -35,6 +39,7 @@ class VaderRequest:
     uid: str
     baseline: object = None
     candidate: object = None
+    setting: SettingChange | None = None
     filename: str = ""
     slot: int = -1
     save: bool = False
@@ -48,7 +53,7 @@ class VaderRequest:
 
     @property
     def mutates(self):
-        return self.action == "switch" or self.candidate is not None
+        return self.action == "switch" or self.candidate is not None or self.setting is not None
 
 
 @QmlElement
@@ -558,15 +563,14 @@ class Vader5Model(QObject):
     def writeSetting(self, name, value):
         if not self.editable:
             return
-        candidate = self._baseline.copy()
         try:
-            candidate.set_setting(name, value)
+            validate_global(name, value)
         except ValueError as exc:
             self._message = str(exc)
             self.changed.emit()
             return
-        if candidate.global_data != self._baseline.global_data:
-            self._submit("setting", candidate=candidate)
+        if self._baseline.settings()[name] != value:
+            self._submit("setting", setting=SettingChange(self._target[1], name, value))
 
     @Property("QVariantMap", notify=changed)
     def vibration(self):

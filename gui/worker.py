@@ -19,14 +19,16 @@ import time
 
 from flydigi import (blobs, charger, device, ds5_session, effects, gpa6, gpa6_backup, gpa6_config, gpa6_haptics,
                      gpa6_profile, gpa6_screen, host_client, identity, lighting, macros, mapping, motion,
-                     profile_write, registry, screen, screen_ota, settings, vader5, vader5_backup,
+                     profile_write, registry, screen_ota, settings, vader5, vader5_backup,
                      vader5_library, vader5_live)
 
-# The one piece of user-facing text this file needs. It lives with the model
-# because a label that only existed in a QML page would leave the status line
-# naming a wire field.
+from flydigi.application.settings import set_setting
+from flydigi.domain.devices import Driver, Operation
+from flydigi.drivers.access import verify_handle
+from flydigi.drivers.settings import ApexSettings, LegacySettings, VaderSettings
+
 from .models.profile import LegacyResetResult
-from .models.settings import SETTING_LABELS, describe_setting
+from .models.settings import SettingsReply
 from .apex6 import Backend as Apex6Backend
 
 
@@ -47,9 +49,7 @@ class DeviceWorker(QObject):
     transport_changed = Signal(dict)     # third-party flag + who holds the pad
     third_party_written = Signal(bool)   # did the takeover flag land
     versions_changed = Signal(dict)      # the seven firmware components
-    settings_changed = Signal(dict)      # the whole command-3 block
-    setting_written = Signal(str, bool)  # setting name, did it land
-    screen_status = Signal(dict)
+    settings_finished = Signal(object)   # SettingsReply, including failures
     screen_progress = Signal(int, int)
     screen_finished = Signal(bool)
     lighting_loaded = Signal(bytes, str, int)  # legacy lighting, UID, slot (-1 for global)
@@ -122,11 +122,11 @@ class DeviceWorker(QObject):
             kind, _, uid = self._selector.partition(":")
             if kind != "uid" or not uid:
                 raise device.DeviceNotFound("No controller selected")
-            ctrl, code = registry.open_verified_pad(
+            ctrl, target = registry.open_identified_pad(
                 self._selector, *identity.SUPPORTED, "k6", expected_uid=uid,
                 skip_busy=bool(self._sessions or self._session_error))
-            self._code = code
-            self._uid = uid
+            self._code = target.observation.code
+            self._uid = target.uid
             self._ctrl = ctrl
             if self._code != "k6":
                 self.backend_changed.emit(self._code, uid)
@@ -162,8 +162,6 @@ class DeviceWorker(QObject):
                 self.profile_load_failed.emit(args[0])
             elif operation == "load_current_profile":
                 self.apex6_current_profile_loaded.emit(args[0], None)
-            elif operation == "write_setting":
-                self.setting_written.emit(args[0], False)
             elif operation == "write_profile":
                 self.apex6_profile_write_failed.emit(args[0], args[1])
             elif operation == "write_lighting":
@@ -387,8 +385,15 @@ class DeviceWorker(QObject):
                         result = vader5_backup.switch_slot(ctrl, request.slot, **options)
                         message = f"Selected profile {result.cfg_id + 1}."
                     else:
-                        result = vader5_backup.write_config(
-                            ctrl, request.candidate, expected_slot=request.baseline.cfg_id, save=request.save, **options)
+                        if action == "setting":
+                            port = VaderSettings(ctrl, request.baseline, recovery_path=recovery,
+                                                 save=request.save, cancelled=request.cancelled,
+                                                 dispatched=request.dispatched)
+                            result = set_setting(request.setting, port).profile
+                        else:
+                            result = vader5_backup.write_config(ctrl, request.candidate,
+                                                               expected_slot=request.baseline.cfg_id,
+                                                               save=request.save, **options)
                         message = ("Save queued. Flash persistence is unconfirmed." if request.save else
                                    "Restored to RAM." if action == "restore" else "Applied to RAM.")
                         message += " Read-back matched."
@@ -973,12 +978,6 @@ class DeviceWorker(QObject):
             self.failed.emit("Controller changed; reload before writing Apex 6 lighting")
             self.lighting_write_failed.emit(blob, uid, slot)
 
-    @Slot(str, int, str)
-    def write_apex6_setting(self, name, value, uid):
-        if not self._apex6("write_setting", name, value, uid):
-            self.setting_written.emit(name, False)
-            self.failed.emit("Controller changed; reload before writing Apex 6 settings")
-
     @Slot(float, str, object)
     def record_macro(self, seconds, selector, stop):
         """One capture on the selected handle. A failed capture cannot be retried."""
@@ -996,87 +995,54 @@ class DeviceWorker(QObject):
 
     # -- device settings ----------------------------------------------------
 
-    def _settings_read(self, block):
-        """One command-3 reply, delivered to both pages that live off it.
-
-        The screen's two toggles are two bits of this same block, so a read here
-        keeps the Screen page current too rather than each page polling the pad
-        for the same thirteen bytes.
-        """
-        self.settings_changed.emit(block)
-        self.screen_status.emit(screen.screen_bits(block))
-
-    @Slot()
-    def refresh_settings(self):
-        if self._apex6("refresh_settings"):
+    @Slot(object)
+    def settings_job(self, request):
+        """Keep all consequences of this job, even disconnection, on its reply."""
+        target = request.target
+        read = request.change is None
+        for attempt in (1, 2):
+            if target.retired.is_set() or self._stopping:
+                return
+            try:
+                if self._selector and self._selector != "uid:" + target.uid:
+                    raise identity.WrongDevice("The selected controller changed.")
+                ctrl = self._controller()
+                native = target.driver is Driver.APEX6
+                if native != (getattr(ctrl, "dialect", None) == "gpa6"):
+                    raise identity.WrongDevice("The selected controller protocol changed.")
+                if target.retired.is_set():
+                    return
+                if read:
+                    with ctrl.claim(timeout=0):
+                        verify_handle(ctrl, expected_uid=target.uid, driver=target.driver,
+                                      operation=Operation.INSPECT)
+                        if native:
+                            protocol = gpa6.Protocol(ctrl)
+                            block = gpa6_config.global_config(protocol.read_ram(1), protocol.versions()[0])
+                        else:
+                            block = settings.read_status(ctrl)
+                    reply = SettingsReply(request, block)
+                else:
+                    if request.change.uid != target.uid:
+                        raise identity.WrongDevice("The settings edit belongs to another controller.")
+                    port = ApexSettings if native else LegacySettings
+                    result = set_setting(request.change, port(ctrl, cancelled=target.retired))
+                    reply = SettingsReply(request, result.observed, result.confirmed)
+            except Exception as exc:
+                cause = exc.__cause__ if isinstance(exc, gpa6.ReloadRequired) and exc.__cause__ else exc
+                transient = isinstance(cause, (OSError, device.DeviceNotFound, device.DeviceBusy,
+                                               blobs.ProtocolError, settings.SettingsError))
+                disconnected = transient or isinstance(cause, identity.WrongDevice)
+                if disconnected:
+                    self._drop()
+                if read and transient and attempt == 1:
+                    continue
+                action = "Reading controller settings" if read else "Changing controller settings"
+                reply = SettingsReply(request, error=f"{action}: {exc}", disconnected=disconnected)
+            self.settings_finished.emit(reply)
             return
-        block = self._attempt(settings.read_status, "reading the device settings", retry=True)
-        if block:
-            self._settings_read(block)
 
-    @Slot(str, int)
-    def write_setting(self, name, value):
-        """Write one setting, then report the block as the pad reads it back.
-
-        Never what was asked for: a command-19 ack echoes the value and never
-        the sub-id, so nothing in a reply says which setting moved. Worse, a
-        setting the pad does not support is acknowledged and changed anyway --
-        measured, and asserted in `tests/test_settings.py`. Command 3 says what
-        is actually true, which is why `settings.apply` ends in a read of it.
-
-        **That is why this reads back and the dock's switches do not.** Each of
-        those is its own command and the write raises unless the dock answers
-        it, so there is nothing a read would add; here there is no such thing as
-        the reply to one setting. The read costs one exchange and returns
-        exactly this page's own state, so unlike the dock's it has nothing
-        unrelated to overwrite -- see `set_dock_switch` for what that cost.
-        """
-        block = self._attempt(lambda ctrl: settings.apply(ctrl, name, value),
-                              f"changing {SETTING_LABELS.get(name, name).lower()}")
-        if block:
-            self._settings_read(block)
-            self.status.emit(describe_setting(name, block))
-        # Either way, because the page moved the control the moment it was
-        # touched. On success the block above has already corrected it and this
-        # only releases it; on failure it is the only thing that will.
-        self.setting_written.emit(name, bool(block))
-
-    # -- screen ------------------------------------------------------------
-
-    @Slot()
-    def refresh_screen(self):
-        """The screen's state, read as part of the whole settings block.
-
-        Deliberately not `screen.read_screen_status`: that is the same command 3
-        with everything but four bits thrown away, and this page and the device
-        settings page would then take turns asking for it.
-        """
-        block = self._attempt(settings.read_status, "reading the screen state", retry=True)
-        if block:
-            self._settings_read(block)
-
-    @Slot(int, bool)
-    def set_screen_setting(self, sub_id, value):
-        """One command-19 sub-setting, then read the block back.
-
-        Read back rather than trusted: the reply to command 19 echoes the value
-        and never the sub-id, so an ack says "a setting was written" and not
-        which one. Command 3 says what actually happened.
-        """
-        def work(ctrl):
-            settings.set_feature(ctrl, sub_id, value)
-            return settings.read_status(ctrl)
-
-        block = self._attempt(work, "changing a screen setting")
-        if block:
-            self._settings_read(block)
-            if sub_id == screen.SUB_OFF_SCREEN:
-                self.status.emit("Screen keeps your picture up" if block["always_on"]
-                                 else "Screen dark when idle")
-            else:
-                self.status.emit("Status bar always on"
-                                 if block["status_bar_always_on"]
-                                 else "Status bar hides itself")
+    # -- screen -------------------------------------------------------------
 
     @Slot(list, int, bool, str, str)
     def upload_screen(self, frames, interval, restore, selector, code):

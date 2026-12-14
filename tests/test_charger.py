@@ -24,10 +24,12 @@ matters. `flydigi/charger.py` records which findings came off hardware.
 """
 import os
 import sys
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from flydigi import charger, device  # noqa: E402
+from flydigi import charger, device, registry  # noqa: E402
+from flydigi.drivers import bus  # noqa: E402
 from fake_dock import FakeDock       # noqa: E402
 
 PASSED = []
@@ -552,7 +554,7 @@ def test_two_docks_are_told_apart_by_uid(monkeypatched):
     second = FakeDock(uid=bytes.fromhex("22" * 13), path="/dev/hidraw9")
     monkeypatched(first, second)
 
-    listed = charger.list_docks()
+    listed = registry.list_devices(registry.KIND_DOCK, deep=True)
     check("both are listed", len(listed) == 2, len(listed))
     check("in node order",
           [d["path"] for d in listed] == ["/dev/hidraw3", "/dev/hidraw9"])
@@ -560,11 +562,11 @@ def test_two_docks_are_told_apart_by_uid(monkeypatched):
           [d["uid"] for d in listed] == ["11" * 13, "22" * 13])
 
     check("a uid prefix picks one",
-          charger.open_dock(uid="2222").path == "/dev/hidraw9")
+          registry.open_dock("2222").path == "/dev/hidraw9")
     check("a full uid picks one",
-          charger.open_dock(uid="11" * 13).path == "/dev/hidraw3")
-    check("bare takes the first", charger.open_dock().path == "/dev/hidraw3")
-    check("a node picks one", charger.open_dock("/dev/hidraw9").path
+          registry.open_dock("11" * 13).path == "/dev/hidraw3")
+    check("bare takes the first", registry.open_dock().path == "/dev/hidraw3")
+    check("a node picks one", registry.open_dock("/dev/hidraw9").path
           == "/dev/hidraw9")
 
 
@@ -573,12 +575,12 @@ def test_an_ambiguous_or_absent_uid_is_refused(monkeypatched):
     second = FakeDock(uid=bytes.fromhex("aa" * 12 + "bb"), path="/dev/hidraw9")
     monkeypatched(first, second)
     try:
-        charger.open_dock(uid="aa")
+        registry.open_dock("aa")
         check("an ambiguous prefix is refused", False)
     except device.DeviceNotFound as exc:
         check("an ambiguous prefix is refused", "more than one" in str(exc))
     try:
-        charger.open_dock(uid="ff")
+        registry.open_dock("ff")
         check("an absent uid is refused", False)
     except device.DeviceNotFound as exc:
         check("an absent uid is refused", "no charging dock" in str(exc))
@@ -591,7 +593,7 @@ def test_a_dock_that_will_not_answer_is_listed_rather_than_hidden(monkeypatched)
     working = FakeDock(path="/dev/hidraw3")
     mute = Mute(path="/dev/hidraw9")
     monkeypatched(working, mute)
-    listed = charger.list_docks()
+    listed = registry.list_devices(registry.KIND_DOCK, deep=True)
     check("both appear", len(listed) == 2, len(listed))
     check("the mute one is marked rather than dropped",
           listed[1]["info"] is None and listed[1]["path"] == "/dev/hidraw9")
@@ -600,7 +602,7 @@ def test_a_dock_that_will_not_answer_is_listed_rather_than_hidden(monkeypatched)
 # --------------------------------------------------------------------------
 
 def with_fake_docks(test):
-    """Run `test` with `find_nodes` and `Dock` pointed at fakes.
+    """Run `test` with an isolated fake dock bus.
 
     The nodes are never opened, so the paths are labels. This is the only way
     the two-dock paths get run at all: there is one dock here.
@@ -611,14 +613,13 @@ def with_fake_docks(test):
         def monkeypatched(*docks):
             installed.update({dock.path: dock for dock in docks})
 
-        real_find, real_dock = device.find_nodes, charger.Dock
-        device.find_nodes = lambda family=device.FAMILY_PAD: (
-            iter(sorted(installed)) if family == device.FAMILY_DOCK else iter(()))
-        charger.Dock = lambda path=None: installed[path or sorted(installed)[0]]
-        try:
+        def nodes(family):
+            return iter(sorted(installed)) if family == device.FAMILY_DOCK else iter(())
+
+        with patch.object(bus, "find_nodes", nodes), \
+                patch.object(bus, "family_of", return_value=device.FAMILY_DOCK), \
+                patch.object(bus, "open_dock", installed.__getitem__):
             test(monkeypatched)
-        finally:
-            device.find_nodes, charger.Dock = real_find, real_dock
     run.__name__ = test.__name__
     return run
 

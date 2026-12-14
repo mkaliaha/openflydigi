@@ -18,8 +18,10 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from flydigi import gpa6_config, mock, registry, vader5, vader5_edit
+from flydigi import gpa6, gpa6_config, mock, registry, vader5, vader5_edit
 from flydigi import vader5_backup as backup
+from flydigi.application.settings import SettingChange, set_setting, set_settings
+from flydigi.drivers.settings import VaderSettings
 from flydigi.mock.apex6 import FakeVader5
 
 
@@ -451,6 +453,37 @@ class CliTests(unittest.TestCase):
         loaded = json.loads(self.cli(*self.selector, "show"))["mapping"]
         self.assertIn("leave an output held", loaded["playback_warnings"][0])
         self.assertEqual(loaded["effective_long_press_ms"], 300)
+
+    def test_global_edits_share_one_recovery_and_one_save(self):
+        before = backup.read_config(self.pad, expected_uid=self.pad.uid)
+        self.pad.history = deque()
+        changes = {"sleep_time": 19, "quick_switch": not before.settings()["quick_switch"]}
+        self.file.write_text(json.dumps({"settings": changes}))
+        output = self.cli(*self.selector, "apply", self.file, "--slot", 1, "--yes",
+                          "--save", "--recovery", self.recovery)
+        self.assertIn("Save acknowledged", output)
+        written = [cmd for cmd, _ in self.pad.history if cmd in (0xa0, 0xa4, 0xa7)]
+        self.assertEqual(written, [0xa0, 0xa0, 0xa7])
+        self.assertEqual(backup.load_config(self.recovery).blocks(), before.blocks())
+        expected = vader5_edit.edited(before, {"settings": changes})
+        self.assertEqual(backup.read_config(self.pad, expected_uid=self.pad.uid).blocks(),
+                         expected.blocks())
+
+    def test_setting_operation_rejects_bad_batch_and_stale_review(self):
+        before = backup.read_config(self.pad, expected_uid=self.pad.uid)
+        port = VaderSettings(self.pad, before, recovery_path=self.recovery, save=True)
+        request = SettingChange(self.pad.uid, "sleep_time", 19)
+        self.pad.history = deque()
+        for invalid in (request, SettingChange(self.pad.uid, "quick_switch", 0),
+                        SettingChange("ff" * 13 + "000000", "quick_switch", False)):
+            with self.assertRaises(ValueError):
+                set_settings((request, invalid), port)
+        self.assertFalse(self.pad.history)
+        self.pad.global_data[5] = 45
+        with self.assertRaises(gpa6.ReloadRequired):
+            set_setting(request, port)
+        self.assertFalse(self.recovery.exists())
+        self.assertFalse(any(cmd in (0xa0, 0xa4, 0xa7) for cmd, _ in self.pad.history))
 
     def test_mixed_bus_selection_slot_confirmation_and_json_guards(self):
         write = ["apply", self.file, "--slot", "1", "--yes"]

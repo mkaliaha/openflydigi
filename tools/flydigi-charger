@@ -117,7 +117,7 @@ def show(dock):
 
 
 def listing():
-    docks = charger.list_docks()
+    docks = registry.list_devices(registry.KIND_DOCK, deep=True)
     if not docks:
         print("no charging dock found", file=sys.stderr)
         return 1
@@ -219,11 +219,11 @@ def main():
     try:
         if args.cmd == "list":
             return listing()
+        selector = args.device if args.device is not None else args.uid
         if args.cmd == "show":
-            with charger.open_dock(args.device, args.uid) as dock:
+            with registry.open_dock(selector) as dock:
                 charger.require(dock)
                 return show(dock)
-        selector = args.device if args.device is not None else args.uid
         dock, _ = registry.open_verified_legacy(selector, kind=registry.KIND_DOCK)
         with dock, dock.claim():
             if args.cmd == "light":

@@ -35,6 +35,8 @@ from PySide6.QtCore import (Property, QAbstractListModel, QModelIndex, QSettings
 from PySide6.QtQml import QmlElement
 
 from flydigi import ds5_session, factory_config, identity, prefs, registry
+from flydigi.domain.devices import Operation, support
+from flydigi.drivers.access import observation, resolve_target
 
 # See gui/models/device.py for what these two names do.
 QML_IMPORT_NAME = "Apex5"
@@ -69,10 +71,7 @@ def detail(entry):
 
 
 def _supports_dualsense(entry):
-    if entry.get("code") == "k6":
-        features = entry.get("features", {})
-        return bool(features.get("trigger_haptic") or features.get("haptic_grip"))
-    return bool(entry.get("supported") and entry.get("code") in ds5_session.LEGACY_MODELS)
+    return support(observation(entry), Operation.RELAY).available
 
 
 @QmlElement
@@ -421,13 +420,8 @@ class DevicesModel(QAbstractListModel):
         selector = selector.strip()
         if not selector:
             return -1
-        # Registry selectors allow prefixes. A full legacy UID is 13 bytes,
-        # so it must not match the prefix of a 16-byte Apex 6 UUID.
-        exact_uid = selector.startswith("uid:") and len(selector[4:]) in (
-            2 * identity.UID_LEN, 32)
         matches = [row for row, entry in enumerate(self._entries)
-                   if entry["kind"] == kind and registry.matches(entry, selector)
-                   and (not exact_uid or registry.key(entry).lower() == selector.lower())]
+                   if entry["kind"] == kind and registry.matches(entry, selector)]
         return matches[0] if len(matches) == 1 else -1
 
     def _row_for_kind(self, kind):
@@ -554,7 +548,11 @@ class DevicesModel(QAbstractListModel):
         row = self._row_for(self._pad, registry.KIND_PAD)
         if row < 0 or not self._rows[row][self.Vader5Gpa6Role] or not self._selectable_pad(row):
             return None
-        return self._rows[row][self.PathRole], self._rows[row][self.UidRole]
+        observed = observation(self._entries[row])
+        if not support(observed, Operation.SETTING).available:
+            return None
+        target = resolve_target(observed, Operation.SETTING)
+        return target.observation.path, target.uid
 
     @Property(str, notify=padChanged)
     def pad(self):
@@ -605,17 +603,10 @@ class DevicesModel(QAbstractListModel):
 
     @Property("QVariantMap", notify=currentChanged)
     def capabilities(self):
-        """What the selected pad can do, for the sidebar to hide pages by.
+        """Presentation for the selected controller, including an owned relay.
 
-        A map rather than a property per feature so that adding a capability is
-        one line in `identity.CAPABILITIES` and one word in a section, instead
-        of a new property, a new signal and a new binding.
-
-        Empty when no pad is attached, which reads as "can nothing" -- and that
-        is right: the sections it hides say "looking for a controller" anyway,
-        and offering a Screen page while nothing is plugged in was never the
-        useful state. A dock being selected does not empty it, because
-        `currentCode` follows the pad.
+        An exclusive relay can retain Stop while its controller is busy.
+        Workers always recheck eligibility before sending output.
         """
         row = self._row_for(self._pad, registry.KIND_PAD)
         if row < 0 or self._rows[row][self.Vader5Gpa6Role]:

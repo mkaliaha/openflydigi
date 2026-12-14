@@ -346,7 +346,10 @@ tools/flydigi-settings sleep never
 tools/flydigi-settings show
 ~~~
 
-Every settings write except `restart` is followed by a full read-back. The
+Use 0 through 60 minutes for sleep. Zero and `never` disable the timer.
+An out-of-range value exits with status 2. Every settings write except
+`restart` is followed by a full read-back. If the requested setting cannot
+be confirmed the command exits with status 1. Check `show` before retrying. The
 `report-rate` and `xbox-home` commands require `--i-know` because their behavior
 is unmeasured or ambiguous on the reference hardware.
 

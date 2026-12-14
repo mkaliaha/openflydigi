@@ -24,6 +24,8 @@ from . import device, effects, games, identity, monitor, prefs, registry
 from .auto_engines import apex5_options
 from .auto_mode import stop_on_signal
 from .device import DeviceNotFound
+from .domain.devices import Operation
+from .drivers import access, bus
 
 
 def log(msg):
@@ -277,7 +279,8 @@ def _trigger_pad(entry):
         mac = entry.get("mac")
         if mac and mac.lower() != (found["info"].get("mac") or "").lower():
             raise identity.WrongDevice("controller MAC changed after discovery")
-        yield ctrl, f"uid:{found['uid']}"
+        target = access.verified_legacy_target(ctrl, found, Operation.LIVE)
+        yield ctrl, target.selector
 
 
 def _apply_bindings(game, pads, attempted=None):
@@ -345,7 +348,7 @@ def apply_for(game, tier=None):
 
 def _node_key(path):
     """A recreated hidraw node can reuse the old name and device number."""
-    if device.is_mock(path):
+    if bus.is_mock(path):
         return (path,)
     st = os.stat(path)
     return path, st.st_dev, st.st_ino, st.st_ctime_ns
@@ -454,7 +457,7 @@ def pad_present():
     # `find_nodes` is a generator: truth-testing it would be true even for an
     # empty bus, which reads as "the pad is always here" and would have quietly
     # disabled the whole reconnect path.
-    return next(iter(device.find_nodes(device.FAMILY_PAD)), None) is not None
+    return next(iter(bus.find_nodes(device.FAMILY_PAD)), None) is not None
 
 
 def clear_triggers():

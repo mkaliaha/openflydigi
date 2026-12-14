@@ -23,8 +23,8 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from flydigi import evdev, identity  # noqa: E402
-from flydigi.device import Controller, build, checksum  # noqa: E402
+from flydigi import evdev, identity, registry  # noqa: E402
+from flydigi.codecs.legacy.framing import build, checksum  # noqa: E402
 
 CMD_ENABLE_RAW = 17
 UNCHANGED = 0xFF
@@ -86,10 +86,10 @@ def main():
     path, name = evdev.find_device(name="Apex")
     print(f"xpad node before: {name} ({path})")
 
-    with Controller() as ctrl:
+    with registry.open_pad() as ctrl:
         # Command 17 is a write -- it switches the pad's report transport -- so
         # this is not the read-only probe its name suggests, and a bare
-        # Controller() is whichever Flydigi pad answered first.
+        # registry.open_pad() is whichever Flydigi pad answered first.
         try:
             identity.require(ctrl)
         except identity.WrongDevice as exc:

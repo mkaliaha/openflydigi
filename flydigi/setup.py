@@ -24,6 +24,7 @@ import subprocess
 import tempfile
 
 from . import device, helper_install, host_client, identity, registry, usbip
+from .drivers import bus
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -643,7 +644,7 @@ def install_rules():
 # live access -- what the rules are for, asked of the devices themselves
 
 def _access(key, label, node):
-    if not device.is_mock(node):
+    if not bus.is_mock(node):
         try:
             fd = os.open(node, os.O_RDWR)
             os.close(fd)
@@ -732,7 +733,7 @@ def checks(*, include_uhid=True):
                            if 'ATTRS{idVendor}=="ffaa"' in line and 'ATTRS{idProduct}=="5555"' in line)
     for family, key, label in ((device.FAMILY_PAD, "hidraw", "Controller access"),
                                (device.FAMILY_DOCK, "dock", "Charging dock access")):
-        nodes = list(device.find_nodes(family))
+        nodes = list(bus.find_nodes(family))
         if not nodes:
             out.append(Check(key, label, SKIP, "No device attached or awake", None))
             if family == device.FAMILY_PAD:

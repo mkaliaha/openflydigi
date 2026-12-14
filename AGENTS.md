@@ -20,6 +20,12 @@ profile module and its generators have a separate license from most backend code
 - `flydigi/` contains the Python backend. Keep it independent of Qt and
   `gui/`. Thin entry points live in `tools/`. Keep the existing SPDX headers
   and follow [the licensing boundaries](LICENSE) for new files.
+- Follow the [architecture](docs/development/architecture.md) and
+  [migration record](docs/development/architecture-progress.md). Keep
+  domain and codec code pure. CLI and Qt share application operations.
+  Verify the original full identity on the claimed handle before effects.
+  Add tests to `ci/test-suites` and check new contracts with `ci/check-types`.
+
 - [GUI guide](gui/README.md) covers PySide6 models, the device worker,
   Kirigami pages, QML bindings, scrolling and tests. Keep blocking device I/O
   off the GUI thread. Preserve the selected device and profile across async

@@ -1086,7 +1086,7 @@ def test_sleep_input_follows_selected_apex(qt_app):
         pump(qt_app, 6)
         spin = window.findChild(QObject, "sleepMinutes")
         requested = []
-        app.settings.apex6WriteRequested.connect(lambda name, value, uid: requested.append((value, uid)))
+        app.settings.writeRequested.connect(lambda req: requested.append((req.change.value, req.target.uid)))
         first, second = (mock.instance("mock:pad" + str(i)) for i in (0, 1))
         type_number(window, spin, 4)
         pump(qt_app, 33)
@@ -1201,7 +1201,7 @@ def test_vader5_sleep_input(qt_app):
         field = window.findChild(QObject, "vaderSleep")
         initial = vader.settings["sleep_time"]
         requested = []
-        vader.requested.connect(lambda req: requested.append(req.candidate.settings()["sleep_time"])
+        vader.requested.connect(lambda req: requested.append(req.setting.value)
                                 if req.action == "setting" else None)
         resume = Event()
         save = vader5_backup._save_recovery

@@ -20,16 +20,20 @@ agrees with me. Two fixtures, because no single one shows both halves:
 
     python3 tests/test_device.py
 """
+import json
 import os
 import socket
 import sys
 import tempfile
 import threading
 import time
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from flydigi import device  # noqa: E402
+from flydigi import blobs, device, mock  # noqa: E402
+from flydigi.codecs.legacy import framing  # noqa: E402
+from flydigi.drivers import bus  # noqa: E402
 
 PASSED = []
 FAILED = []
@@ -105,6 +109,63 @@ class Lockable:
 def ack(cmd_id):
     """A reply shaped like the pad's: report id, magic, command, success."""
     return bytes([0x04, device.MAGIC1, device.MAGIC2, cmd_id, 1, 0, 1, 0x80])
+
+
+def test_legacy_report_bytes():
+    check("an effect carries plain payload length",
+          framing.build(81, b"\x01\x07") == bytes.fromhex("03 5a a5 51 02 01 07") + bytes(25))
+    check("a config read counts the command and length in its checksum",
+          blobs.build(163, b"\x01\x14") == bytes.fromhex("03 5a a5 a3 04 01 14 bc") + bytes(24))
+    check("the 2401 read separator carries a checksum even without a payload",
+          framing.checksummed(16) == bytes.fromhex("03 5a a5 10 02 12") + bytes(26))
+    check("ACK matching requires the command and success byte",
+          framing.acked(81)([ack(81)]) and not framing.acked(81)([ack(82)])
+          and not framing.ack_ok(ack(81)[:6], 81))
+
+
+def test_bus_selection():
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".json") as fixture, \
+            tempfile.NamedTemporaryFile() as physical, \
+            patch.dict(os.environ, {mock.ENV: fixture.name}), \
+            patch.object(device.glob, "glob", return_value=[]), \
+            patch.object(device, "find_nodes", return_value=[physical.name]) as scan, \
+            patch.object(device, "hid_ids", return_value=(device.VID, 0x2501)):
+        json.dump({"hide_real": True, "devices": [
+            {"code": "k5"}, {"kind": "dock"}, {"code": "k6"}]}, fixture)
+        fixture.flush()
+        mock.reset()
+        try:
+            check("an isolated bus skips physical enumeration",
+                  list(bus.find_nodes()) == ["mock:pad0", "mock:pad2"] and not scan.called)
+            check("docks enumerate independently", list(bus.find_nodes(device.FAMILY_DOCK)) == ["mock:dock1"])
+            with bus.open_pad("mock:pad2") as native:
+                native.check_connected()
+                mock.entry_for(native.path)["present"] = False
+                try:
+                    native.check_connected()
+                except OSError:
+                    check("a live native handle observes disconnection", True)
+                else:
+                    check("a live native handle observes disconnection", False)
+            with patch.object(device, "Controller") as transport:
+                for path in (physical.name, "mock:dock1", "mock:pad2", "mock:pad3"):
+                    try:
+                        bus.open_pad(path)
+                    except device.DeviceNotFound:
+                        check(f"refuse an unavailable pad path {path}", True)
+                    else:
+                        check(f"refuse an unavailable pad path {path}", False)
+                check("a rejected path never opens the physical transport", not transport.called)
+            mock.spec()["hide_real"] = False
+            check("mixed buses list physical devices first",
+                  list(bus.find_nodes()) == [physical.name, "mock:pad0"])
+            for path in (physical.name, "mock:pad0"):
+                with bus.open_pad(path) as pad, pad.claim(), pad.claim():
+                    check("the selected handle supports nested claims", pad.path == path)
+                    check("the real transport only handles physical nodes",
+                          isinstance(pad, device.Controller) == (path == physical.name))
+        finally:
+            mock.reset()
 
 
 def test_a_claim_excludes_another_process():
@@ -274,7 +335,9 @@ def test_threads_sharing_one_controller_are_serialised():
 
 
 def main():
-    for test in (test_a_claim_excludes_another_process,
+    for test in (test_legacy_report_bytes,
+                 test_bus_selection,
+                 test_a_claim_excludes_another_process,
                  test_a_claim_is_re_entrant,
                  test_a_stale_reply_is_not_mistaken_for_an_answer,
                  test_sending_writes_the_packet_and_frees_the_node,

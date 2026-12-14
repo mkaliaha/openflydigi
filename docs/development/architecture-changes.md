@@ -15,6 +15,13 @@ Existing backup locations, command names and slot numbering remain in use.
   cannot use Vader's C button as a source or M1 as a remap target.
   Validation that needs the live format or available macro space still
   requires a profile read. That read can activate the slot.
+- `flydigi-settings` returns 1 for an unconfirmed setting even after an
+  acknowledgement. It still prints available readback. A sleep time outside
+  0 through 60 minutes now returns 2. Use zero or `never` for no timeout.
+- The Apex 6 command refuses an ambiguous default and keeps the originally
+  verified UUID through reconnect. Use an explicit selector with several
+  Apex 6 controllers. A legacy UID cannot select a native device by prefix.
+
 - The desktop no longer retries a whole write when verification fails.
   It preserves edits made during a factory reset. Reload the selected
   controller to resolve an uncertain reset before saving. A failed

@@ -33,6 +33,7 @@ caught by writing a name and reading it back.
 import contextlib
 
 from .. import device, identity, lighting, mapping, motion, screen, settings
+from ..codecs.legacy import framing
 
 PROTO_V31 = 0x0301
 # 770. A Vader 5's factory profile carries this, an Apex 5's carries 769, and
@@ -58,7 +59,7 @@ MODEL_PROTO = {"f5": PROTO_V32}
 
 
 # Commands that carry no checksum. The trigger-effect family is the whole of
-# it: `device.build` writes no checksum byte, and the pad acts on them anyway,
+# it: `framing.build` writes no checksum byte, and the pad acts on them anyway,
 # while a mapping or lighting packet with a bad one gets no reply at all.
 UNCHECKSUMMED = frozenset((device.CMD_SET_FORCE_TRIGGER,
                            device.CMD_SET_FORCE_TRIGGER_GRIP,
@@ -351,12 +352,12 @@ class FakePad:
         # protocol and `screen.build` can emit either of two shorter envelopes
         # -- a fake that decoded those anyway would report a dialect as working
         # when what it really did was read a payload byte as a command id.
-        if len(buf) < 6 or buf[1] != device.MAGIC1 or buf[2] != device.MAGIC2:
+        if len(buf) < 6 or buf[1] != framing.MAGIC1 or buf[2] != framing.MAGIC2:
             return []
         cmd = buf[3]
         length = buf[4]
         # The config family is checksummed and the trigger-effect family is
-        # not: `device.build` leaves the slot at zero for 81/82 and the pad
+        # not: `framing.build` leaves the slot at zero for 81/82 and the pad
         # takes them anyway. Checking every command here counted those as
         # corrupt and answered nothing, which reads exactly like a pad that
         # refused the effect.
@@ -364,16 +365,16 @@ class FakePad:
             # See SLOT_PAST_THE_CHECKSUM: the checksum is a byte further along
             # than the length says, and covers a range that stops short of the
             # slot id sitting where it would otherwise have gone.
-            if buf[4 + length] != device.checksum(buf, 3, 3 + length):
+            if buf[4 + length] != framing.checksum(buf, 3, 3 + length):
                 self.bad_checksums += 1
                 return []
         elif cmd not in UNCHECKSUMMED and cmd not in UNVERIFIED:
-            if buf[3 + length] != device.checksum(buf, 3, 3 + length):
+            if buf[3 + length] != framing.checksum(buf, 3, 3 + length):
                 self.bad_checksums += 1
                 return []              # the real pad simply does not answer
         # Two length conventions in one protocol. `blobs.build` counts the
         # command and length bytes themselves, so the payload ends at
-        # 3 + length; `device.build`, which the trigger family uses, stores the
+        # 3 + length; `framing.build`, which the trigger family uses, stores the
         # payload length plainly. Slicing everything the first way truncated
         # every trigger command by two bytes -- enough that a three-byte
         # "clear the effect" arrived as one byte and was dropped as malformed.
@@ -430,11 +431,11 @@ class FakePad:
 
     def command(self, cmd_id, payload=b"", wait=0.3, until=None):
         """As `Controller.command` -- build the envelope and send it."""
-        return self.send(device.build(cmd_id, payload), wait=wait, until=until)
+        return self.send(framing.build(cmd_id, payload), wait=wait, until=until)
 
     # Borrowed rather than reimplemented: a fake that decided for itself what
     # counts as an ACK would let a caller pass here and fail on the pad.
-    ack_ok = staticmethod(device.Controller.ack_ok)
+    ack_ok = staticmethod(framing.ack_ok)
 
     @staticmethod
     def _ack(cmd, echo=b""):
@@ -446,7 +447,7 @@ class FakePad:
         """
         body = bytearray(32)
         body[0] = 0x04
-        body[1], body[2] = device.MAGIC1, device.MAGIC2
+        body[1], body[2] = framing.MAGIC1, framing.MAGIC2
         body[3] = cmd
         body[4] = 1
         if echo:
@@ -470,7 +471,7 @@ class FakePad:
         """
         out = bytearray(32)
         out[0] = motion.INPUT_REPORT_ID
-        out[1], out[2] = device.MAGIC1, device.MAGIC2
+        out[1], out[2] = framing.MAGIC1, framing.MAGIC2
         out[3] = cmd
         out[4] = 1                       # one frame...
         out[5] = 0                       # ...and this is it
@@ -632,7 +633,7 @@ class FakePad:
     def _status(self, _payload):
         body = bytearray(32)
         body[0] = 0x04
-        body[1], body[2] = device.MAGIC1, device.MAGIC2
+        body[1], body[2] = framing.MAGIC1, framing.MAGIC2
         body[3] = mapping.CMD_STATUS
         body[4] = 1
         body[6] = self.active
@@ -646,7 +647,7 @@ class FakePad:
         for index in range(total):
             body = bytearray(32)
             body[0] = 0x04
-            body[1], body[2] = device.MAGIC1, device.MAGIC2
+            body[1], body[2] = framing.MAGIC1, framing.MAGIC2
             body[3] = cmd                   # data[2] once the report id is stripped
             body[4] = total
             body[5] = index
@@ -904,7 +905,7 @@ class FakePad:
                 enabled[half] |= mask
         body = bytearray(32)
         body[0] = 0x04
-        body[1], body[2] = device.MAGIC1, device.MAGIC2
+        body[1], body[2] = framing.MAGIC1, framing.MAGIC2
         body[3] = settings.CMD_STATUS
         body[4] = 1
         body[6], body[7] = supported[0], enabled[0]

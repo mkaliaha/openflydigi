@@ -81,27 +81,6 @@ class Backend:
     def refresh_status(self):
         self.worker.active_changed.emit(self.protocol.slot())
 
-    def refresh_settings(self):
-        with self.ctrl.claim(timeout=0):
-            self._check()
-            raw = gpa6_config.global_config(self.protocol.read_ram(1), self.protocol.versions()[0])
-        self._settings(raw)
-
-    def _settings(self, raw):
-        self.worker.settings_changed.emit(dict(settings_state(raw), uid=self.uid))
-        self.worker.transport_changed.emit({"third_party": raw["allow_third_party"],
-                                            "control_by": ""})
-
-    def write_setting(self, name, value, uid):
-        self._check(uid)
-        field = SETTING_FIELDS[name]
-        raw = gpa6_config.set_setting(
-            self.ctrl, field, bool(value) if name in BOOL_SETTINGS else value,
-            expected_uid=self.uid)
-        self._settings(raw)
-        self.worker.setting_written.emit(name, True)
-        self.worker.status.emit("Controller setting verified")
-
     def refresh_transport(self):
         info = self.protocol.info()
         version = info["firmware"][0]

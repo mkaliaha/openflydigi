@@ -6,19 +6,21 @@
 This is separate from the legacy 7.1 driver and from the Apex 6 editors.
 Command 7 advertises mapping protocol 110 even with factory XMUL 1.8 in RAM.
 """
+from .drivers import bus
+from .domain.devices import VADER, Driver, firmware_name, valid_uid as valid_device_uid
 from . import device, gpa6, gpa6_config, gpa6_haptics, gpa6_profile, identity
 
 
-VERSIONS = (22, 110, 10)
-DEVICE_TYPE = 130
-MAIN_FIRMWARE = 0x7228
-FEATURES = 0x27
+VERSIONS = VADER.versions
+DEVICE_TYPE = VADER.device_type
+MAIN_FIRMWARE = VADER.firmware
+FEATURES = VADER.features
 
 
 def matches(found):
     info = found["info"]
-    return (found["native"] and info["device_type"] == DEVICE_TYPE
-            and info["firmware"][0] == MAIN_FIRMWARE and info["features_raw"] == FEATURES)
+    return found["native"] and VADER.matches(
+        info["device_type"], firmware_name(info["firmware"][0]), info["features_raw"])
 
 
 class _ReadOnly:
@@ -46,8 +48,13 @@ class _ReadOnly:
 
 
 def valid_uid(uid):
-    return (isinstance(uid, str) and len(uid) == 32 and uid.endswith("000000")
-            and all(c in "0123456789abcdef" for c in uid) and int(uid, 16) != 0)
+    return valid_device_uid(uid, Driver.VADER5)
+
+
+def identify_reader(ctrl):
+    """Return all evidence from the same restricted read on the claimed handle."""
+    found = identity.identify(_ReadOnly(ctrl))
+    return (found, *reader(ctrl, found))
 
 
 def reader(ctrl, found=None):
@@ -103,5 +110,5 @@ def snapshot(ctrl, *, expected_uid):
                                           recheck_info=True)
         if any(not block["length"] for block in data["blocks"].values()):
             raise gpa6.ProtocolError("empty Vader 5 Pro configuration block")
-        data["mock"] = device.is_mock(getattr(ctrl, "path", ""))
+        data["mock"] = bus.is_mock(getattr(ctrl, "path", ""))
         return data

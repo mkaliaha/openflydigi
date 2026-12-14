@@ -24,6 +24,12 @@ suites in parallel on GitHub's test merge commit.
 | `audio`, `voice` | Go tests and vet, including Silero inference through Fedora's ONNX Runtime in the voice build |
 | `stage` | Temporary native installation tree, launchers, renderer, desktop entry, udev rules, D-Bus activation and systemd user units |
 
+The [suite inventory](../../ci/test-suites) assigns each script to one
+suite. Run `python3 ci/test-suites.py` when adding tests. The backend job
+also runs `ci/check-types` with mypy and checks dependency boundaries in
+`tests/test_architecture.py`. Use `python3.9 -B ci/check-runtime.py` for
+minimum-version imports and command help without Qt.
+
 Staging runs for packaging, shipped runtime or launcher changes, udev rules,
 license files, project metadata and CI changes. It builds `bin/xhaptics-render`
 in the checkout and installs the tree under a temporary directory. The RPM, DEB

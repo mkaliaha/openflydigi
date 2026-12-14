@@ -4,8 +4,10 @@
 
 """Desktop foundation against the native fake controller and real Qt models."""
 from collections import deque
-from contextlib import ExitStack
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from functools import partial
+from io import StringIO
+import runpy
 import os
 import json
 from pathlib import Path
@@ -29,6 +31,7 @@ except ImportError:
 
 from flydigi import gpa6, gpa6_actions, gpa6_backup, gpa6_config, gpa6_profile, identity, vader5_backup
 from flydigi import screen_ota, ds5_session, dsmode, host_client, mapping, mock, prefs, registry, settings
+from flydigi.drivers.settings import ApexSettings, LegacySettings, VaderSettings
 from flydigi.mock.apex6 import FakeApex6, FakeVader5
 from gui.app import App
 from gui.models.lighting import LightingModel
@@ -85,6 +88,123 @@ class MockBusTests(unittest.TestCase):
         until(lambda: self.app.thread.worker._ctrl is pad and self.app.device.connected
               and self.app.settings.loaded and self.app.profile.loaded
               and self.app.settings.apex6 == (getattr(pad, "dialect", None) == "gpa6"))
+
+
+class SettingsParityTests(MockBusTests):
+    """Trace the real operation after the parser or desktop has selected a pad.
+
+    Device discovery, an initial page load and CLI output differ. From the
+    first claimed identity check through verification packets must match.
+    """
+
+    def compare_adapters(self, spec, driver, command, *args, wanted=False):
+        self.bus.write_text(json.dumps({"hide_real": True, "devices": [spec]}))
+        recovery = self.bus.with_name("recovery.json")
+        execute = driver.execute
+        runs = []
+
+        def trace(port, changes):
+            with patch.object(port.ctrl, "send", wraps=port.ctrl.send) as send:
+                result = execute(port, changes)
+            packets = [bytes(call.args[0]) for call in send.call_args_list]
+            self.assertTrue(packets)
+            self.assertTrue(result.confirmed)
+            self.assertEqual(changes, result.changes)
+            self.assertEqual(result.observed["quick_switch"], wanted)
+            self.assertFalse(result.save_acknowledged)
+            backup = (vader5_backup.load_config(result.recovery_path).blocks()
+                      if result.recovery_path else None)
+            self.assertEqual(backup is not None, driver is VaderSettings)
+            profile = result.profile.blocks() if result.profile else None
+            runs.append((result.target, changes, result.observed, profile, backup, packets))
+            return result
+
+        def state(pad):
+            if driver is LegacySettings:
+                return settings.read_status(pad)
+            return bytes(pad.global_data), pad.configs, pad.stored_configs, pad.slot
+
+        with patch.object(driver, "execute", trace):
+            cli = mock.instance("mock:pad0")
+            path = Path(__file__).resolve().parents[1] / "tools" / ("flydigi-" + command)
+            module = runpy.run_path(str(path))
+            argv = [str(path), "--device", "uid:" + cli.uid, *args]
+            with patch.object(sys, "argv", argv), redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+                if driver is VaderSettings:
+                    edits = self.bus.with_name("changes.json")
+                    edits.write_text(json.dumps({"settings": {"quick_switch": wanted}}))
+                    argv.extend([str(edits), "--slot", "1", "--yes", "--recovery", str(recovery)])
+                    module["run"](module["arguments"]())
+                else:
+                    self.assertEqual(module["main"](), 0)
+            self.assertEqual(len(runs), 1)
+            mock.reset()
+            qt = mock.instance("mock:pad0")
+            self.assertIsNot(qt, cli)
+            self.assertEqual(qt.uid, cli.uid)
+            if driver is VaderSettings:
+                app = App()
+                self.addCleanup(app.shutdown)
+                app.start()
+                until(lambda: app.vader5.available)
+                app.vader5.reload(app.vader5.revision)
+                until(lambda: app.vader5.loaded and not app.vader5.busy)
+                with patch.object(vader5_backup, "recovery_path", return_value=self.bus.with_name("ui.json")):
+                    app.vader5.writeSetting("quick_switch", wanted)
+                    until(lambda: not app.vader5.busy)
+                self.assertEqual(app.vader5.settings["quick_switch"], wanted, app.vader5.message)
+            else:
+                self.launch()
+                observed = []
+                self.app.settings.observed.connect(observed.append)
+                self.app.settings.quickSwitch = wanted
+                until(lambda: observed)
+                self.assertEqual(observed[-1]["quick_switch"], wanted)
+            self.assertEqual(len(runs), 2)
+            self.assertEqual(runs[0], runs[1])
+            self.assertEqual(state(cli), state(qt))
+
+    def test_retirement_while_waiting_for_a_claim_cancels_the_setting(self):
+        from contextlib import contextmanager
+        from flydigi.application.settings import SettingChange
+        from flydigi.domain.devices import Driver
+        from gui.models.settings import SettingsRequest, SettingsTarget
+
+        worker = DeviceWorker()
+        for pad, driver in ((TestPad(), Driver.LEGACY), (FakeApex6(), Driver.APEX6)):
+            with self.subTest(driver=driver):
+                target = SettingsTarget(pad.uid, driver)
+                original = pad.claim
+
+                @contextmanager
+                def retire_on_claim(*args, **kwargs):
+                    with original(*args, **kwargs):
+                        target.retired.set()
+                        yield
+
+                change = SettingChange(pad.uid, "quick_switch", False)
+                request = SettingsRequest(target, 1, change.name, change)
+                with patch.object(worker, "_controller", return_value=pad), \
+                        patch.object(pad, "claim", retire_on_claim):
+                    worker.settings_job(request)
+                if driver is Driver.LEGACY:
+                    self.assertTrue(pad.settings["quick_switch"])
+                    self.assertNotIn(19, pad.asked)
+                else:
+                    self.assertTrue(gpa6_config.global_config(pad.ram(1), 22)["quick_switch"])
+                    self.assertNotIn(0xa0, [cmd for cmd, _ in pad.history])
+
+    def test_quick_switch_legacy(self):
+        self.compare_adapters({"code": "k5"}, LegacySettings, "settings", "quick-switch", "off")
+
+    def test_quick_switch_apex(self):
+        self.compare_adapters({"code": "k6"}, ApexSettings, "apex6",
+                              "--experimental", "set-setting", "quick_switch", "off")
+
+    def test_quick_switch_vader(self):
+        # The Vader firmware fixture starts with the switch disabled.
+        self.compare_adapters({"code": "f5", "dialect": "gpa6"}, VaderSettings, "vader5",
+                              "apply", wanted=True)
 
 
 class VaderGpa6Tests(MockBusTests):
@@ -1260,10 +1380,10 @@ class PickerStartupTests(MockBusTests):
 
         replies = []
         worker = self.app.thread.worker
-        worker.setting_written.connect(lambda *reply: replies.append(reply))
+        worker.settings_finished.connect(lambda reply: replies.append(reply) if reply.request.change else None)
         self.app.settings.sleepMinutes = 23
         until(lambda: replies)
-        self.assertEqual(replies, [("sleep_minutes", True)])
+        self.assertEqual([(r.request.name, r.confirmed) for r in replies], [("sleep_minutes", True)])
         # Check the handle and the device bytes independently of the picker's
         # cached row and the settings model's optimistic value.
         self.assertEqual(worker._ctrl.uid, legacy.uid)
@@ -1431,8 +1551,8 @@ class PickerStartupTests(MockBusTests):
         before = read_settings(first), read_settings(second)
         find = registry.find
 
-        def reused_node(selector, kinds):
-            entry = find(selector, kinds)
+        def reused_node(selector, kinds, **kwargs):
+            entry = find(selector, kinds, **kwargs)
             # The resolved node now opens the other pad of the same model.
             return {**entry, "path": first.path}
 
@@ -2066,6 +2186,7 @@ class FoundationTests(unittest.TestCase):
         self.worker._controller = lambda: self.pad
         self.errors = []
         self.worker.failed.connect(self.errors.append)
+        self.app.settings.failed.connect(lambda message, _: self.errors.append(message))
         self.app.reload()
         until(lambda: self.app.profile.loaded and self.app.settings.loaded and self.app.lighting.loaded)
 
@@ -2081,9 +2202,15 @@ class FoundationTests(unittest.TestCase):
         self.assertFalse(any(cmd == 0xa2 for cmd, _ in self.pad.history))
         self.assertIsNone(self.app.profile.config)  # legacy editors are inert
         reset = LegacyReset(0, self.pad.uid, 0, True)
-        for operation in (lambda: self.worker.reset_profile(reset), self.worker.refresh_screen,
+        from flydigi.application.settings import SettingChange
+        from flydigi.domain.devices import Driver
+        from gui.models.settings import SettingsRequest, SettingsTarget
+        target = SettingsTarget("01" * 13, Driver.LEGACY)
+        change = SettingChange(target.uid, "quick_switch", False)
+        for operation in (lambda: self.worker.reset_profile(reset),
+                          lambda: self.worker.settings_job(SettingsRequest(target, 1)),
                           lambda: self.worker.apply_vibration({}),
-                          lambda: self.worker.write_setting("quick_switch", 0),
+                          lambda: self.worker.settings_job(SettingsRequest(target, 2, change.name, change)),
                           lambda: self.worker.set_third_party(True)):
             self.pad.history.clear()
             operation()
@@ -2102,19 +2229,20 @@ class FoundationTests(unittest.TestCase):
             ("xboxHome", True, "xinput_home", True),
             ("thirdParty", True, "allow_third_party", True),
         ):
-            self.worker.setting_written.connect(self._setting_done)
+            self.worker.settings_finished.connect(self._setting_done)
             self.setting_done = False
             setattr(model, prop, value)
             until(lambda: self.setting_done)
-            self.worker.setting_written.disconnect(self._setting_done)
+            self.worker.settings_finished.disconnect(self._setting_done)
             self.assertEqual(gpa6_config.global_config(self.pad.ram(1), 22)[field], expected)
             self.assertEqual(getattr(model, prop), value)
         self.assertTrue(model.autoCalibrationUsable)
         self.assertFalse(model.stickDebounceUsable)
         self.assertFalse(self.errors)
 
-    def _setting_done(self, *args):
-        self.setting_done = True
+    def _setting_done(self, reply):
+        if reply.request.change:
+            self.setting_done = True
 
     def test_failed_setting_restores_control_and_does_not_replay(self):
         old = self.app.settings.quickSwitch
@@ -2825,7 +2953,8 @@ class ValueTests(unittest.TestCase):
         worker.select_pad("uid:" + pad.uid)
         errors = []
         worker.failed.connect(errors.append)
-        with patch("gui.worker.registry.open_pad", return_value=pad):
+        with patch.object(registry, "find", return_value={"path": pad.path, "uid": pad.uid}), \
+                patch.object(registry, "open_pad", return_value=pad):
             worker.load_profile(0)
         self.assertTrue(errors)
         self.assertEqual(pad.asked, [1])

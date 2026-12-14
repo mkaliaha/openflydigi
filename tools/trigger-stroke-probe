@@ -65,7 +65,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from flydigi import device, effects, evdev, identity, mapping
+from flydigi import device, effects, evdev, identity, mapping, registry
 
 # Which evdev axis each trigger reports on.
 AXES = {"left": evdev.ABS_Z, "right": evdev.ABS_RZ}
@@ -362,8 +362,8 @@ def main():
               "what a live block has to break.")
         return 0
 
-    ctrl = device.Controller()
-    # This probe writes a profile blob, and a bare Controller() is whichever
+    ctrl = registry.open_pad()
+    # This probe writes a profile blob, and a bare registry.open_pad() is whichever
     # Flydigi pad answered first.
     try:
         # The travel window is a force-trigger setting; whether the block

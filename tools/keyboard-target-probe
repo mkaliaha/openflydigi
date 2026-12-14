@@ -70,7 +70,8 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from flydigi import device, evdev, identity, mapping
+from flydigi import device, evdev, identity, mapping, registry
+from flydigi.drivers import bus
 
 # The three nodes one pad publishes. `axes` is how they are told apart: only the
 # gamepad has absolute axes, and the keyboard sorts first, so a match on ids
@@ -351,20 +352,20 @@ def main():
     parser.add_argument("--device", help="pad to use, as flydigi-devices names them")
     args = parser.parse_args()
 
-    ctrl = device.Controller(args.device) if args.device else device.Controller()
+    try:
+        ctrl, _ = registry.open_verified_legacy(args.device)
+    except (device.DeviceNotFound, device.DeviceBusy, identity.WrongDevice, OSError) as exc:
+        sys.exit(f"error: {exc}")
     # A mock pad has no place on the bus, so `usb_device_of_hidraw` gives it no
     # USB root and the node search falls back to matching by vendor id alone --
     # which finds the *real* pad's nodes if one is attached. That combination is
     # worse than either failure on its own: the profile write would go to the
     # fake while the windows watched the hardware, and every window would read
     # as "the pad ignored it". Refused rather than warned about.
-    if type(ctrl).__module__.startswith("flydigi.mock"):
+    if bus.is_mock(ctrl.path):
+        ctrl.close()
         sys.exit("error: this probe measures firmware behaviour and a mock pad "
                  "has none. Unset FLYDIGI_MOCK_BUS.")
-    try:
-        identity.require(ctrl)
-    except identity.WrongDevice as exc:
-        sys.exit(f"error: {exc}")
 
     nodes = find_nodes(ctrl)
     print("input nodes on this pad:")

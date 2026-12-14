@@ -233,7 +233,7 @@ class PadLink:
 
     A sleeping Apex 5 does not go quiet on HID: it leaves the USB bus, taking
     its evdev and hidraw nodes with it, and comes back under different node
-    numbers when a button wakes it (see `device.find_device`). A relay that
+    numbers when a button wakes it (see `device.find_nodes`). A relay that
     opens both once and reads them for the length of a play session therefore
     dies the first time the pad is put down -- and it takes the virtual
     DualSense with it, because the process serving that pad is the one that

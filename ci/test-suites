@@ -60,6 +60,7 @@ backend tests/test_vader5_edit.py
 backend tests/test_vader5_library.py
 backend tests/test_vader5_live.py
 backend tests/test_vader5_mock.py
+backend tests/test_targets.py
 backend tests/test_waits.py
 backend tests/test_xhaptics_games.py
 backend tests/test_xhaptics_presets.py

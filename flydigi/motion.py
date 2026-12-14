@@ -19,7 +19,7 @@ because we keep the report-ID byte that Flydigi's HID layer strips.
 import os
 import struct
 
-from .device import build, checksum
+from .codecs.legacy.framing import build, checksum
 
 CMD_ENABLE_RAW = 17
 INPUT_REPORT_ID = 0x04

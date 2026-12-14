@@ -11,6 +11,8 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from flydigi import device, gpa6_config, identity, registry, vader5, vader5_backup, vader5_edit, vader5_library
+from flydigi.application.settings import SettingChange, set_settings
+from flydigi.drivers.settings import VaderSettings
 
 
 def arguments():
@@ -72,11 +74,9 @@ def run(args):
             wanted = vader5_backup.load_config(args.file)
     elif args.command == "apply":
         changes = vader5_edit.load_changes(args.file)
-    entry = registry.find(args.device, registry.KIND_PAD)
-    if not entry.get("vader5_gpa6"):
-        raise identity.WrongDevice(entry["error"] or "select a Vader 5 Pro GPA6 on firmware 7.2.2.8")
-    uid = entry["uid"]
-    with registry.open_pad(entry["path"]) as ctrl:
+    target = registry.resolve_vader5(args.device)
+    uid = target.uid
+    with registry.open_pad(target.observation.path) as ctrl:
         current = vader5_backup.read_config(ctrl, expected_uid=uid)
         if args.command == "show":
             if args.preview is not None:
@@ -118,8 +118,14 @@ def run(args):
         for warning in vader5.inspect_mapping(wanted.mapping.blob).get("playback_warnings", ()):
             print(warning, file=sys.stderr)
         print(f"Backing up {uid} slot {args.slot} to {path} before writing.", file=sys.stderr)
-        vader5_backup.write_config(ctrl, wanted, expected_uid=uid, expected_slot=args.slot - 1,
-                                   expected_config=current, recovery_path=path, save=args.save)
+        if args.command == "apply" and set(changes) == {"settings"}:
+            requests = tuple(SettingChange(uid, name, value)
+                             for name, value in changes["settings"].items())
+            set_settings(requests, VaderSettings(ctrl, current, recovery_path=path, save=args.save))
+        else:
+            # Keep mixed edits under the same baseline, recovery file and Save.
+            vader5_backup.write_config(ctrl, wanted, expected_uid=uid, expected_slot=args.slot - 1,
+                                       expected_config=current, recovery_path=path, save=args.save)
         print("Verified active RAM. Playback is unconfirmed.")
         if args.save:
             print("Save acknowledged. Recheck after reconnect to verify persistence.")

@@ -202,7 +202,7 @@ Use `tools/ds5-channel-probe` to test actuator channels 2 and 3.
 and puts its scripted tones on channels 0 and 1, so that sequence cannot
 verify the bridge's motor path.
 
-Several older hardware probes also call `Controller()` without the shared
+Several older hardware probes open the first pad without a
 `--device` selector. Some check a model or capability only after the first node
 has been selected, and others use the project's broad supported-model gate.
 Because stick, trigger, and gyro probes can change live controller state or the

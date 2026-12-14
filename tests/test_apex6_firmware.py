@@ -43,7 +43,7 @@ def pad_for(protocol):
 def run_cli(pad, *args):
     main = runpy.run_path(str(ROOT / "tools/flydigi-apex6"))["main"]
     out = io.StringIO()
-    with patch.dict(main.__globals__, {"open_selected": lambda _: pad}), \
+    with patch.dict(main.__globals__, {"open_selected": lambda _: (pad, pad.uid)}), \
             patch.object(sys, "argv", ["flydigi-apex6", *args]), redirect_stdout(out), redirect_stderr(io.StringIO()):
         status = main()
     assert status == 0, out.getvalue()

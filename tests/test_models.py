@@ -2463,7 +2463,7 @@ def test_desktop_startup_fallback_counts_only_usable_controllers():
     saved = pad_entry(1)
     previous.devicesReceived([saved])
     previous.select(0)
-    usable = dict(pad_entry(2), code="k6", uid="02" * 16, dialect="gpa6", supported=False)
+    usable = dict(pad_entry(2), code="k6", uid="02" * 16, dialect="gpa6", device_type=149, supported=False)
     others = [pad_entry(3, supported=False), dict(pad_entry(4), error="Busy"),
               dict(pad_entry(5), relay_only=True), dock_entry(6)]
 
@@ -2552,7 +2552,7 @@ def test_the_sidebar_is_told_what_the_selected_pad_can_do():
           model.capabilities.get("trigger_motors") is True,
           str(model.capabilities))
 
-    native = dict(pad_entry(6), code="k6", device_type=149, supported=False)
+    native = dict(pad_entry(6), code="k6", device_type=149, uid="06" * 16, dialect="gpa6", supported=False)
     for features, expected in (({"haptic_grip": True}, True), ({"trigger_haptic": True}, True), ({}, False)):
         model.devicesReceived([dict(native, features=features)])
         model.select(0)
@@ -3540,6 +3540,17 @@ def test_the_two_switches_are_different_sub_commands():
           asked[1] == (screen.SUB_STATUS_BAR, False), str(asked))
 
 
+def load_settings(model, state, uid="01" * 13):
+    from gui.models.settings import SettingsReply
+
+    model.bind("k5", uid)
+    reads = []
+    model.readRequested.connect(reads.append)
+    model.refresh()
+    model.readRequested.disconnect(reads.append)
+    model.finished(SettingsReply(reads[0], state))
+
+
 def test_the_settings_block_fills_the_page():
     """The thirteen bytes an Apex 5 answered, all the way to the properties.
 
@@ -3555,7 +3566,7 @@ def test_the_settings_block_fills_the_page():
     check("nothing is claimed before a read", not model.loaded)
     check("and nothing is offered either", not model.quickSwitchUsable)
 
-    model.stateReceived(backend.parse_status(
+    load_settings(model, backend.parse_status(
         bytes([90, 165, 3, 1, 0, 251, 123, 1, 0, 15, 0, 2, 17])))
     check("loaded", model.loaded)
     check("quick switch was on", model.quickSwitch)
@@ -3578,7 +3589,7 @@ def test_the_pickers_index_by_resolution_and_write_by_wire_value():
     from gui.models import SettingsModel
 
     model = SettingsModel()
-    model.stateReceived(backend.parse_status(
+    load_settings(model, backend.parse_status(
         bytes([90, 165, 3, 1, 0, 251, 123, 1, 0, 15, 0, 2, 17])))
     check("the picker is sorted by resolution",
           model.precisionNames == ["8-bit", "9-bit", "10-bit", "11-bit",
@@ -3587,7 +3598,7 @@ def test_the_pickers_index_by_resolution_and_write_by_wire_value():
     check("wire 2 shows as 10-bit", model.precisionNames[model.precision] == "10-bit")
 
     asked = []
-    model.writeRequested.connect(lambda name, value: asked.append((name, value)))
+    model.writeRequested.connect(lambda req: asked.append((req.name, req.change.value)))
     model.precision = 4                       # the row for 12-bit
     check("12-bit goes out as wire value 3", asked[-1] == ("precision", 3), str(asked))
 
@@ -3608,19 +3619,24 @@ def test_a_switch_asks_the_worker_and_moves_at_once():
     from gui.models import SettingsModel
 
     model = SettingsModel()
-    model.stateReceived(backend.parse_status(
+    load_settings(model, backend.parse_status(
         bytes([90, 165, 3, 1, 0, 251, 123, 1, 0, 15, 0, 2, 17])))
     asked = []
-    model.writeRequested.connect(lambda name, value: asked.append((name, value)))
+    model.writeRequested.connect(lambda req: asked.append((req.name, req.change.value)))
 
+    writes, errors = [], []
+    model.writeRequested.connect(writes.append)
+    model.failed.connect(lambda message, _: errors.append(message))
     model.quickSwitch = False
     check("the worker was asked", asked == [("quick_switch", 0)], str(asked))
     check("and the switch moved", not model.quickSwitch)
 
     # And the read-back is what it settles on, even when the pad disagrees.
-    model.stateReceived(backend.parse_status(
-        bytes([90, 165, 3, 1, 0, 251, 123, 1, 0, 15, 0, 2, 17])))
+    from gui.models.settings import SettingsReply
+    model.finished(SettingsReply(writes[0], backend.parse_status(
+        bytes([90, 165, 3, 1, 0, 251, 123, 1, 0, 15, 0, 2, 17]))))
     check("the pad has the last word", model.quickSwitch)
+    check("the mismatch is reported", len(errors) == 1 and "not confirmed" in errors[0])
 
     model.sleepMinutes = 999
     check("sleep is clamped to what the pad takes",
@@ -3634,7 +3650,7 @@ def test_auto_calibration_is_unavailable_without_debounce():
     from gui.models import SettingsModel
 
     model = SettingsModel()
-    model.stateReceived(backend.parse_status(
+    load_settings(model, backend.parse_status(
         bytes([90, 165, 3, 1, 0, 251, 123, 1, 0, 15, 0, 2, 17])))
     check("reachable while debounce is on", model.autoCalibrationUsable)
     model.stickDebounce = False
@@ -4616,61 +4632,115 @@ def test_a_setting_the_pad_refuses_goes_back():
     a refused write left the toggle showing a state the pad never took, and only
     the *next* successful write put it right.
     """
+    from gui.models.settings import SettingsReply
+
     model = models.SettingsModel()
-    model.stateReceived({"quick_switch": True, "quick_switch_usable": True,
-                         "sleep_minutes": 15, "precision": 0, "sensitivity": 0})
+    state = {"quick_switch": True, "quick_switch_usable": True,
+             "sleep_minutes": 15, "precision": 0, "sensitivity": 0}
+    load_settings(model, state)
     check("the pad's own answer is shown", model.quickSwitch)
 
     asked = []
-    model.writeRequested.connect(lambda name, value: asked.append((name, value)))
-
+    model.writeRequested.connect(asked.append)
     model.quickSwitch = False
     check("the page moves at once", not model.quickSwitch)
-    check("and the write went out", asked == [("quick_switch", 0)], str(asked))
-    model.writeFinished("quick_switch", False)
+    check("and the write went out", asked[0].name == "quick_switch" and asked[0].change.value is False)
+    model.finished(SettingsReply(asked[-1], error="refused"))
     check("and back, when the pad refused it", model.quickSwitch)
 
-    # A successful write is corrected by the read that follows it, so the
-    # confirmation only has to release the value.
     model.quickSwitch = False
-    model.stateReceived({"quick_switch": False, "quick_switch_usable": True,
-                         "sleep_minutes": 15, "precision": 0, "sensitivity": 0})
-    model.writeFinished("quick_switch", True)
+    state["quick_switch"] = False
+    model.finished(SettingsReply(asked[-1], state, confirmed=True))
     check("a setting that landed stays landed", not model.quickSwitch)
 
-    # The numbers too, not only the bits.
     model.sleepMinutes = 45
-    check("the number moves at once", model.sleepMinutes == 45,
-          str(model.sleepMinutes))
-    model.writeFinished("sleep_minutes", False)
-    check("and back when it is refused", model.sleepMinutes == 15,
-          str(model.sleepMinutes))
+    check("the number moves at once", model.sleepMinutes == 45, str(model.sleepMinutes))
+    model.finished(SettingsReply(asked[-1], error="refused"))
+    check("and back when it is refused", model.sleepMinutes == 15, str(model.sleepMinutes))
 
-    # And a read is the pad's whole truth, so it settles anything outstanding.
     model.sleepMinutes = 30
-    model.stateReceived({"quick_switch": False, "quick_switch_usable": True,
-                         "sleep_minutes": 30, "precision": 0, "sensitivity": 0})
-    model.writeFinished("sleep_minutes", False)
+    load_settings(model, dict(state, sleep_minutes=30))
+    model.finished(SettingsReply(asked[-1], error="lost acknowledgement"))
     check("a failure after the pad has answered does not undo the answer",
           model.sleepMinutes == 30, str(model.sleepMinutes))
 
 
+def test_settings_coalesce_and_only_the_matching_request_can_settle_an_edit():
+    from gui.models.settings import SettingsReply
+
+    model = models.SettingsModel()
+    writes, reads, errors, observed = [], [], [], []
+    model.writeRequested.connect(writes.append)
+    model.readRequested.connect(reads.append)
+    model.failed.connect(lambda *args: errors.append(args))
+    model.observed.connect(observed.append)
+    state = dict(quick_switch=True, quick_switch_usable=True, sleep_minutes=10,
+                 report_rate=0, precision=2, sensitivity=17)
+    load_settings(model, state)
+    model.sleepMinutes = 20
+    old = writes[-1]
+    model.refresh()
+    late = reads[-1]
+    load_settings(model, state, uid="02" * 13)
+    load_settings(model, state)
+    model.sleepMinutes = 30
+    new = writes[-1]
+    model.sleepMinutes = 31
+    model.sleepMinutes = 32
+    model.quickSwitch = False
+    other = writes[-1]
+    check("retired generation and only one in flight per field",
+          old.target.retired.is_set() and len(writes) == 3)
+    model.finished(SettingsReply(old, error="wrong controller", disconnected=True))
+    model.finished(SettingsReply(late, dict(state, sleep_minutes=20)))
+    check("no old error or observation reaches any page",
+          not errors and len(observed) == 3 and model.sleepMinutes == 32)
+    model.finished(SettingsReply(new, dict(state, sleep_minutes=30), confirmed=True))
+    follow = writes[-1]
+    check("only the latest value follows a successful write",
+          len(writes) == 4 and follow.change.value == 32 and not model.quickSwitch)
+    model.finished(SettingsReply(new, error="duplicate"))
+    check("a duplicate cannot retire the follow-up", not errors and model.sleepMinutes == 32)
+    model.finished(SettingsReply(follow, dict(state, sleep_minutes=32, quick_switch=False), confirmed=True))
+    model.finished(SettingsReply(other, dict(state, sleep_minutes=30, quick_switch=False), confirmed=True))
+    check("out-of-order completion cannot replace newer readback",
+          not model.quickSwitch and model.sleepMinutes == 32)
+    model.sleepMinutes = 40
+    model.sleepMinutes = 41
+    model.finished(SettingsReply(writes[-1], error="lost readback"))
+    check("uncertain writes never trigger a follow-up",
+          len(writes) == 5 and model.sleepMinutes == 32 and len(errors) == 1)
+
+
 def test_worker_reconnects_only_for_passive_reads():
     from unittest.mock import patch
+    from flydigi.application.settings import SettingChange
+    from flydigi.domain.devices import Driver
+    from gui.models.settings import SettingsRequest, SettingsTarget
     from gui.worker import DeviceWorker
+    from tests.fake_pad import FakePad
 
     worker = DeviceWorker()
+    pad = FakePad()
+    target = SettingsTarget(pad.uid, Driver.LEGACY)
     replies = []
-    worker.setting_written.connect(lambda *args: replies.append(args))
-    with patch.object(worker, "_controller", return_value=object()), \
+    worker.settings_finished.connect(replies.append)
+    with patch.object(worker, "_controller", return_value=pad), \
          patch("gui.worker.settings.set_feature") as setter, \
          patch("gui.worker.settings.read_status", side_effect=OSError("lost readback")) as read:
-        worker.write_setting("quick_switch", 1)
+        request = SettingsRequest(target, 1, "quick_switch", SettingChange(pad.uid, "quick_switch", True))
+        worker.settings_job(request)
         check("lost readback cannot replay the accepted setting",
-              setter.call_count == 1 and replies == [("quick_switch", False)])
+              setter.call_count == 1 and len(replies) == 1 and replies[0].request is request
+              and "lost readback" in replies[0].error)
         read.reset_mock()
-        worker.refresh_settings()
+        worker.settings_job(SettingsRequest(target, 2))
         check("a passive settings read may reconnect once", read.call_count == 2)
+        setter.reset_mock()
+        bad_value = SettingChange(pad.uid, "quick_switch", 42)
+        worker.settings_job(SettingsRequest(target, 3, "quick_switch", bad_value))
+        check("invalid settings never reach a setter",
+              not setter.called and "invalid value" in replies[-1].error)
 
     with patch.object(worker, "_controller", return_value=object()), \
          patch("gui.worker.mapping.read_config", side_effect=OSError("sleep")) as select:
@@ -4876,6 +4946,7 @@ def main():
                  test_dock_requests_belong_to_one_selection,
                  test_dock_switch_coalesces_until_the_first_reply,
                  test_worker_reconnects_only_for_passive_reads,
+                 test_settings_coalesce_and_only_the_matching_request_can_settle_an_edit,
                  test_fetch_ownership_lasts_until_thread_exit,
                  test_revisiting_a_profile_re_reads_it_because_the_read_is_the_switch,
                  test_selecting_an_unread_profile_requests_it_once,
