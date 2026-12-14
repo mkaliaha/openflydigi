@@ -81,6 +81,7 @@ files = [
     "gui/qml/components/DockApplyRow.qml",
     "gui/qml/components/EditorComboBox.qml",
     "gui/qml/components/EditorSpinBox.qml",
+    "gui/qml/components/FirmwareNotice.qml",
     "gui/qml/components/FormComboBox.qml",
     "gui/qml/components/FormSpinBox.qml",
     "gui/qml/components/LedWedge.qml",

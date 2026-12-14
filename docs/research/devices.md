@@ -683,6 +683,16 @@ because doing so would change an unmentioned setting. The app displays precedenc
 documents it in help. The app labels the option "Sleep while docked" to describe the measured
 behavior.
 
+**Resuming lighting after sleep.** In a CD2 smoke test, turning
+`sleep_when_charging` on and then off restored sync on the Apex 5.
+The Apex 6 Pro could briefly sync and then return to its configured
+lighting effect. Toggling `show_animation_when_charging` off and on
+restored the charging animation. For ordinary effects, toggling
+`led_sync` restored sync. The charging animation worked independently
+of `led_sync`. The base Apex 6 was unavailable. The test did not
+establish which device caused the difference or a firmware version
+boundary. Report 239 does not identify the seated controller.
+
 **The dock's battery byte is a controller's charge on the controller's scale.** `charger.
 describe_battery` reads it as 0..5 with 6 meaning charging, which is how command 1's battery
 nibble is read for the pad itself. It has never been seen with a pad actually seated, so the scale

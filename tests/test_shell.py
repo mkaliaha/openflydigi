@@ -359,6 +359,54 @@ def test_the_sidebar_follows_the_selected_device(qt_app):
     app_object.shutdown()
 
 
+def test_dock_lighting_notices(qt_app):
+    # A sleeping pad can be absent from discovery. The dock has no pad ID.
+    with isolated_pad_bus(dict(kind="dock", docked=True)):
+        dock = mock.instance("mock:dock0")
+        dock.settings.update({17: False, 18: True, 25: True})
+        app, engine, window = load_shell(qt_app)
+        try:
+            window.show()
+            for _ in range(150):
+                pump(qt_app, 1)
+                if app.dock.present and window.property("openPageTitle") == "Dock":
+                    break
+            sleep = window.findChild(QObject, "dockSleepConflict")
+            wake = window.findChild(QObject, "dockWakeLighting")
+            check("the configured dock shows recovery help even without a visible pad",
+                  app.dock.present and wake.property("visible") and not sleep.property("visible")
+                  and "own lighting effect" in wake.property("text"))
+
+            def toggle(name):
+                button = window.findChild(QObject, name)
+                QMetaObject.invokeMethod(button, "click")
+                for _ in range(100):
+                    pump(qt_app, 1)
+                    if not app.dock.session.pending:
+                        break
+                check(f"{name} confirmed", not app.dock.session.pending and not app.dock.error)
+
+            with patch.object(dock, "_switch", wraps=dock._switch) as write:
+                toggle("dockSleepWhenCharging")
+                check("sleep explains both overrides", sleep.property("visible") and not wake.property("visible")
+                      and all(s in sleep.property("text") for s in ("Lighting sync", "Power display")))
+                toggle("dockSleepWhenCharging")
+                check("wake shows both Apex 6 Pro remedies", not sleep.property("visible") and wake.property("visible")
+                      and all(s in wake.property("text") for s in ("Apex 6 Pro", "Lighting sync", "Power display")))
+                check("the notice never replays another switch",
+                      [call.args for call in write.call_args_list] == [(17, b"\x01"), (17, b"\x00")])
+                toggle("dockLedSync")
+                check("power display works independently", wake.property("visible")
+                      and "Power display" in wake.property("text") and "Lighting sync" not in wake.property("text"))
+                toggle("dockPowerDisplay")
+                check("no advice when both effects are off", not wake.property("visible") and not sleep.property("visible"))
+                toggle("dockLedSync")
+                check("ordinary effects use lighting sync", wake.property("visible")
+                      and "Lighting sync" in wake.property("text") and "Power display" not in wake.property("text"))
+        finally:
+            app.shutdown()
+
+
 def test_choosing_another_pad_does_not_move_the_page(qt_app):
     """Only a change of *kind* navigates.
 
@@ -2867,6 +2915,7 @@ def main():
                      test_the_drawer_offers_every_section,
                  test_leaving_a_section_destroys_its_page,
                      test_the_sidebar_follows_the_selected_device,
+                     test_dock_lighting_notices,
                      test_choosing_another_pad_does_not_move_the_page,
                      test_the_i18n_functions_are_installed,
                      test_a_game_list_update_that_fails_is_reported,
