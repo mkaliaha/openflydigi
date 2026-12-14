@@ -18,6 +18,7 @@ from flydigi.domain.gpa6_profile import Snapshot
 from flydigi.drivers.gpa6_pad import Gpa6Pad, switch_rejected
 from flydigi.drivers.journal import RolledBack
 from flydigi.drivers.settings import ProfileSettings
+from flydigi.storage.catalog import reviewed_loader
 
 
 @dataclass(frozen=True)
@@ -41,6 +42,18 @@ class Setting:
     change: SettingChange
     baseline: Snapshot | None = None
     save: bool = False
+
+    def validate_route(self, driver: Driver) -> None:
+        """A job cannot widen the selected endpoint's settings authority."""
+        if self.save:
+            raise ValueError("A desktop setting cannot commit a profile")
+        if driver.settings is SettingsRoute.COMMAND:
+            raise ValueError("Expected a GPA6 settings endpoint")
+        if isinstance(self, CurrentSetting):
+            if driver.settings is not SettingsRoute.INDEPENDENT or self.baseline is not None:
+                raise ValueError("Only an independent settings endpoint may request a fresh review")
+        elif not isinstance(self.baseline, Snapshot):
+            raise ValueError("Expected the reviewed controller profile")
 
 
 @dataclass(frozen=True)
@@ -165,9 +178,6 @@ class Session(ABC):
                                dispatched=self.dispatched, publish_recovery=publish, save=op.save)
 
     @abstractmethod
-    def restore(self, op: Restore, publish: Publish) -> Snapshot: ...
-
-    @abstractmethod
     def record(self, op: Record, stop: Event, ready: Callable[[], None]) -> Effect: ...
 
     @abstractmethod
@@ -211,12 +221,9 @@ def dispatch(request: Gpa6Request, session: Session) -> Result:
     if not isinstance(op, (EditorWrite, Switch, Setting, Restore)):
         raise ValueError("Unknown GPA6 operation")
     before = op.baseline
-    if isinstance(op, Setting) and op.save:
-        raise ValueError("A desktop setting cannot commit a profile")
-    if isinstance(op, CurrentSetting):
-        if session.driver.settings is not SettingsRoute.INDEPENDENT or before is not None:
-            raise ValueError("Only an independent settings endpoint may request a fresh review")
-    elif not isinstance(before, Snapshot) or before.uid != uid:
+    if isinstance(op, Setting):
+        op.validate_route(driver)
+    if not isinstance(op, CurrentSetting) and (not isinstance(before, Snapshot) or before.uid != uid):
         raise identity.WrongDevice("The reviewed profile belongs to another controller.")
     if isinstance(op, Setting) and op.change.uid != uid:
         raise identity.WrongDevice("The settings edit belongs to another controller.")
@@ -234,7 +241,8 @@ def dispatch(request: Gpa6Request, session: Session) -> Result:
     elif isinstance(op, Restore):
         if op.review.plan.save:
             raise ValueError("A desktop restore cannot request Save")
-        return Profile(session.restore(op, publish))
+        return Profile(pad.restore(op.review, load=reviewed_loader(op.review.package), publish_recovery=publish,
+                                   check_cancelled=session.check, dispatched=session.dispatched))
     else:
         result = set_setting(op.change, session.settings(op, publish))
         return Observation(result.fields, result.confirmed,

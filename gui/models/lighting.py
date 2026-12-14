@@ -350,8 +350,8 @@ class LightingModel(LightingEditor):
     # Legacy lighting shares the exact bank ID with the profile.
     writeRequested = Signal(bytes, bytes, bool, str, int)
 
-    def __init__(self, parent=None):
-        super().__init__(parent)
+    def __init__(self, parent=None, *, allow_sync=True):
+        super().__init__(parent, allow_sync=allow_sync)
         self._draft = LegacyLightingDraft()
         self._local = EditSession(byte_domain=4)
         self._reload_revision = None
@@ -370,6 +370,7 @@ class LightingModel(LightingEditor):
     @controller.setter
     def controller(self, controller):
         self._controller = controller
+        self._editable = lambda: not self.profileLighting or controller.accept_lighting_input
         controller.changed.connect(self._project_profile)
 
     @property

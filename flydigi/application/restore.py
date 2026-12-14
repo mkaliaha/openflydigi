@@ -27,10 +27,12 @@ class Preview:
         """Whether the destination uses a different XMUL representation."""
         return self.package.contents.block(5) != self.plan.wanted.block(5)
 
-    def verify(self, source: Package, destination: Snapshot) -> None:
+    def verify(self, source: Package, destination: Snapshot) -> Plan:
         """Repeat planning after reopening the file and reading the live slot."""
         if source != self.package:
             raise ValueError("Profile package or restore scope changed. Review it again before restoring.")
+        if destination.slot != self.plan.before.slot:
+            raise ValueError("The active slot changed before restore. Reload and review it again.")
         if not destination.same_baseline(self.plan.before):
             raise ValueError("The controller or profile changed before restore. Reload and review it again.")
         fresh = preview(source, destination, save=self.plan.save)
@@ -40,6 +42,8 @@ class Preview:
         if tuple(i.identity for i in fresh.issues) != tuple(i.identity for i in self.issues):
             detail = "\n".join(i.message for i in fresh.issues)
             raise ValueError("Review the current playback warnings before restoring. " + detail)
+        # Always execute the recomputed plan. A preview is evidence of consent.
+        return fresh.plan
 
 
 def preview(package: Package, destination: Snapshot, *, save: bool = False) -> Preview:

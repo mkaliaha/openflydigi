@@ -7,6 +7,7 @@ from PySide6.QtCore import QObject, Signal, Slot
 
 from flydigi.application.legacy_profiles import Destination, EditorBaseline
 from flydigi.codecs import legacy
+from flydigi.domain.devices import Feature, controller_features
 
 
 class Editing(QObject):
@@ -23,16 +24,10 @@ class Editing(QObject):
         self._device = device
         self._profile = profile
         self._lighting = lighting
-        lighting.controller = profile.gpa6Controller
-        profile.gpa6.bind_lights(lighting)
+        profile.gpa6Controller.bind_editors(settings, lighting)
         profile.gpa6Controller.bind(lambda: selection.ready and profile.activeController is not None and not devices.currentIsDock,
                             selection.readyChanged, devices.currentChanged,
-                            settings.changed, available=profile.gpa6Available, rescan=devices.refresh,
-                            settings_pending=settings.writing_gpa6)
-        profile.gpa6Controller.refreshDevice.connect(self.refresh_device)
-        settings.bindGpa6(profile.gpa6Controller)
-        settings.globalVerified.connect(profile.gpa6Controller.setting_verified)
-        settings.reviewStale.connect(profile.gpa6Controller.setting_stale)
+                            available=profile.gpa6Available, rescan=devices.refresh)
         profile.gpa6Controller.snapshotChanged.connect(self.gpa6_snapshot)
         profile.gpa6Controller.notice.connect(self.gpa6_notice)
         self._vader5 = vader5
@@ -83,6 +78,7 @@ class Editing(QObject):
 
     def connect_worker(self, worker, library):
         for controller in (self._profile.gpa6Controller, self._vader5.gpa6Controller):
+            controller.settings.connect_worker(worker)
             controller.requested.connect(worker.gpa6_job)
             worker.gpa6_finished.connect(controller.finished)
         for collection in (library, self._vader5.library):
@@ -143,19 +139,27 @@ class Editing(QObject):
         Other profiles stay unread until opened, because each read makes the
         pad audibly re-seat its trigger motors.
         """
-        if self.selection.polling and not self.selection.ready:
+        owner = self.selection.active_controller()
+        if owner is not None:
+            self.reload_profile(owner, owner.revision)
+        elif self.selection.polling and not self.selection.ready:
             self.selection.poll_pad(explicit=True)
-            return
-        owner = self._profile.activeController
-        if owner is not None and not self.selection.ready:
+        elif self._profile.activeController is not None and not self.selection.ready:
             # A standalone view can bind its handle before the first info reply.
             self.refresh_device()
             self.requestSettings.emit()
-        elif owner is not None:
-            owner.reload(self._profile.generation)
         else:
             self.requestInfo.emit()
             self.read_the_rest(keep_edits=False)
+
+    def reload_profile(self, owner, revision):
+        """Refresh only telemetry supported by the selected handle on explicit Reload."""
+        if owner.revision != revision or not owner.canReload:
+            return
+        if owner.connected and Feature.BACKGROUND_STATUS in controller_features(owner.driver, self._devices.capabilities):
+            self.refresh_device()
+        # Emitting Qt signals can change the selection, authority or draft.
+        owner.reload(revision)
 
     def refresh_device(self):
         # A complete read already includes RAM 1. Only battery and
@@ -243,7 +247,6 @@ class Editing(QObject):
             self._device.status = message
 
     def gpa6_snapshot(self, snapshot, decision):
-        self._settings.gpa6Snapshot(snapshot)
         self._device.status = f"Profile {snapshot.slot + 1} read"
 
     def gpa6_status(self, state):

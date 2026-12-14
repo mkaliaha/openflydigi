@@ -206,9 +206,11 @@ Both adapters pass the same [Gpa6Job](jobs/requests.py) to the
 [worker dispatcher](../flydigi/runtime/gpa6_jobs.py) for polls, reads, switches, profile,
 lighting and global edits. A live review includes global settings,
 lighting, mapping and motor records. Global settings write immediately.
-A burst of edits on the selected Apex handle uses the previous verified
-readback for each subsequent field. A foreground read or write excludes
-another transaction. The [restricted receiver](models/vader5.py) opens
+Both settings views queue one field at a time against the latest verified
+readback. Once there is a profile review, refreshing settings reads all four
+blocks and preserves drafts. The value displayed to the user and the
+baseline for the next write must come from the same observation. A
+foreground read or write excludes another transaction. The [restricted receiver](models/vader5.py) opens
 a fresh handle and rechecks the firmware and UUID on each device job.
 Lighting and profile writes preserve each other’s drafts. Only an explicit
 slot selection can switch profiles.
@@ -270,7 +272,8 @@ Do not retry GPA6 writes automatically or redirect an edit to a different
 pad or slot after reconnecting.
 
 `Gpa6Controller` compares immutable [snapshots](../flydigi/domain/gpa6_profile.py).
-Apex 6 editors work on copies of `codecs.gpa6.profiles.ProfileConfig`. Only the
+Both editors work on private copies of [Gpa6Config](../flydigi/codecs/gpa6/profiles.py)
+with the selected controller’s loader rules. Only the
 matching worker reply can advance the baseline with verified bytes.
 After an unconfirmed Save the worker rejects queued mutations for the
 same UUID until it reads the full active profile. Legacy submodels never

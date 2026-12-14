@@ -8,22 +8,14 @@ from typing import Any, ContextManager, Protocol
 
 from .. import charger, device, gpa6, identity
 from . import vader5
+from .targets import layout, resolve_target, verified_target
 from ..domain.devices import (
-    APEX_FORMAT_OPERATIONS, Driver, Observation, Operation, Probe, ResolvedTarget, driver_for, support, valid_uid,
+    APEX_FORMAT_OPERATIONS, Driver, Observation, Operation, Probe, ResolvedTarget, valid_uid,
 )
 
 
 class Handle(Protocol):
     def claim(self, timeout: float = ...) -> ContextManager[Any]: ...
-
-
-def layout(ctrl: Any) -> tuple[int, int, tuple[int, ...]] | None:
-    report = getattr(ctrl, "report_layout", None)
-    if report is not None:
-        return report.output_id, report.output_size, tuple(report.input_ids)
-    if getattr(ctrl, "unnumbered_legacy", False):
-        return 0, device.PACKET_LEN, (4,)
-    return None
 
 
 def observation(entry: dict) -> Observation:
@@ -45,17 +37,6 @@ def observation(entry: dict) -> Observation:
         error=entry.get("error") or "", owns_session=bool(entry.get("relay_only")),
         probe=Probe(entry.get("probe", "unsupported" if entry.get("error") else "observed")),
     )
-
-
-def resolve_target(obs: Observation, operation: Operation) -> ResolvedTarget:
-    """Bind the whole verified identity. Diagnostics can use the observation directly."""
-    decision = support(obs, operation)
-    driver = driver_for(obs)
-    if not decision.available:
-        raise identity.WrongDevice(decision.reason)
-    if driver is None or obs.uid is None or not valid_uid(obs.uid, driver):
-        raise identity.WrongDevice("No verified device identity")
-    return ResolvedTarget(obs, driver, obs.uid)
 
 
 def verify_legacy(ctrl: Any, *, kind: str = "pad", capability: str | None = None,
@@ -114,19 +95,8 @@ def verify_handle(ctrl: Any, *, expected_uid: str, driver: Driver,
             versions = protocol.versions()
     else:
         raise identity.WrongDevice("Unknown driver")
-    if uid != expected_uid:
-        raise identity.WrongDevice("Selected controller UUID changed while opening")
-    info = found.get("info", {})
-    obs = Observation(
-        kind, getattr(ctrl, "path", ""), uid=uid, code=found.get("code"),
-        device_type=found["device_type"], dialect=found.get("dialect", "legacy"),
-        firmware=found.get("firmware"), connection=info.get("connect_type"),
-        features=info.get("features_raw"), versions=versions, report_layout=layout(ctrl),
-    )
-    target = resolve_target(obs, operation)
-    if target.driver is not driver:
-        raise identity.WrongDevice("Selected device protocol changed")
-    return target
+    return verified_target(ctrl, found, uid, driver=driver, expected_uid=expected_uid,
+                           operation=operation, versions=versions)
 
 
 def identify_pad(ctrl: Any, *codes: str, expected_uid: str | None) -> ResolvedTarget:

@@ -406,7 +406,7 @@ class AnalogWorkerTests(unittest.TestCase):
         edited = profile._snapshot()
         self.pad.change_profile(3)
         self.app.editing.read_the_rest(keep_edits=True)
-        until(lambda: profile.slots.active == 3)
+        until(lambda: profile.gpa6Controller.active_slot == 3)
         self.assertEqual(profile._snapshot(), edited)
         self.assertFalse(profile.canSaveToFlash)
         self.app.reload()

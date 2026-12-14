@@ -51,7 +51,7 @@ def _verified(job, result):
 
 
 def _success(job: Gpa6Job, reply: jobs.Result, recovery: Recovery) -> reports.SettingsFinished | reports.Gpa6Finished:
-    """Project independent global read-back to its original settings endpoint."""
+    """Project the verified profile and global readback to their original owner."""
     if isinstance(job.operation, jobs.Poll):
         if not isinstance(reply, jobs.Status):
             raise ValueError("Missing controller status.")
@@ -59,12 +59,14 @@ def _success(job: Gpa6Job, reply: jobs.Result, recovery: Recovery) -> reports.Se
     if isinstance(job.operation, jobs.Setting):
         if not isinstance(reply, jobs.Observation):
             raise ValueError("Missing controller settings read-back.")
-        if job.settings_request is not None:
-            return reports.SettingsFinished(SettingsReply(
-                job.settings_request, dict(reply.fields), reply.confirmed,
-                recovery_path=str(recovery.path or ""), global_data=reply.global_data))
         if not reply.confirmed:
             raise gpa6.ReloadRequired("Controller setting read-back differed.")
+        if reply.snapshot is None or reply.snapshot.uid != job.uid:
+            raise identity.WrongDevice("Controller changed during settings read-back.")
+        assert job.settings_request is not None
+        return reports.SettingsFinished(SettingsReply(
+            job.settings_request, dict(reply.fields), reply.confirmed, snapshot=reply.snapshot, job=job,
+            recovery_path=str(recovery.path or ""), global_data=reply.global_data))
     elif not isinstance(reply, jobs.Profile):
         raise ValueError("Missing controller profile read-back.")
     if reply.snapshot is None or reply.snapshot.uid != job.uid:
@@ -80,20 +82,24 @@ def _failure(io, job, exc, recovery):
     # An aborted staging transfer or a stale preflight needs a fresh
     # comparison, but cannot leave an unknown committed mutation. Only
     # the latter needs a persistent fence even across successful checks.
-    if job.settings_request is not None:
-        if uncertain:
-            # A0 edits global RAM. Every slot can persist the change.
+    if uncertain:
+        if isinstance(job.operation, jobs.CurrentSetting):
+            # No editor owns an independent startup change. An uncertain
+            # global write still revokes Save for every slot.
             io._gpa6_uncertain(job.uid, -1)
-        _, disconnected = io.settings_failure(exc)
-        message = f"Changing controller settings: {exc}"
+        else:
+            io._unverified_profiles.add(job.uid)
+    if job.settings_request is not None:
+        disconnected = False
+        if job.request.connection is Connection.SELECTION:
+            _, disconnected = io.settings_failure(exc)
+        message = f"Controller setting failed. {exc}"
         if uncertain:
             message += " Reload the controller before writing."
         return reports.SettingsFinished(SettingsReply(
             job.settings_request, error=recovery.describe(message), disconnected=disconnected,
             recovery_path=str(recovery.path or ""),
-            review_stale=isinstance(exc, gpa6.ReloadRequired) and not uncertain))
-    if uncertain:
-        io._unverified_profiles.add(job.uid)
+            reload_required=requires_reload, job=job))
     if isinstance(exc, OperationCancelled) and not job.dispatched.is_set():
         return reports.Gpa6Finished(job, None, "", False)
     message = f"Profile {job.action} failed. {exc}"
@@ -121,7 +127,9 @@ class Gpa6ProfileTask(Task):
     def reject(self, publish):
         self.job.done.set()
         if self.job.settings_request is not None:
-            publish(reports.SettingsFinished(SettingsReply(self.job.settings_request, error="Controller not ready.")))
+            publish(reports.SettingsFinished(SettingsReply(
+                self.job.settings_request, error="Controller not ready.", job=self.job,
+                reload_required=self.job.dispatched.is_set())))
         else:
             publish(reports.Gpa6Finished(self.job, None, "", self.job.dispatched.is_set()))
 
@@ -137,7 +145,7 @@ class Gpa6ProfileTask(Task):
         try:
             check()
             if job.mutates:
-                if job.settings_request is not None:
+                if job.settings_request is not None and job.request.connection is Connection.SELECTION:
                     if io._selector and io._selector != "uid:" + job.uid:
                         raise identity.WrongDevice("The selected controller changed.")
                 elif job.request.connection is Connection.SELECTION and not io._profile_target_matches(job.uid):

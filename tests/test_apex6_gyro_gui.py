@@ -406,7 +406,7 @@ class GyroWorkerTests(unittest.TestCase):
         before = self.profile._snapshot()
         self.pad.change_profile(3)
         self.app.editing.read_the_rest(keep_edits=True)
-        until(lambda: self.profile.slots.active == 3)
+        until(lambda: self.profile.gpa6Controller.active_slot == 3)
         self.assertEqual(self.profile._snapshot(), before)
         self.assertFalse(self.profile.canSaveToFlash)
         self.profile.write(False)

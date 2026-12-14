@@ -6,42 +6,27 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from ..domain.gpa6_profile import Package, RestoreScope
+from ..domain.gpa6_profile import RestoreScope
 from ..domain.vader5 import Config, validate, validate_source
-from . import gpa6_packages, packages
+from . import gpa6_packages
 
 SCHEMA = gpa6_packages.BACKUP_SCHEMA
 
 
-def pack_config(config: Config) -> bytes:
-    validate(config)
-    return gpa6_packages.pack(RestoreScope.VADER_FULL, config.freeze(), name=f"Profile {config.cfg_id + 1}")
-
-
-def from_document(document: gpa6_packages.Document) -> Config:
-    """Validate the entire backup, including files imported into the library."""
-    if document.scope is not RestoreScope.VADER_FULL:
-        raise ValueError("Expected a Vader 5 Pro GPA6 backup")
+def _config(document: gpa6_packages.Document) -> Config:
     validate_source(document.source)
-    config = Config(document.blocks, document.source)
-    validate(config)
-    return config
+    return Config(document.blocks, document.source)
 
 
-def unpack_config(data: bytes | str) -> Config:
-    return from_document(gpa6_packages.decode(data))
+BACKUP = gpa6_packages.Format(RestoreScope.VADER_FULL, Config, "a Vader 5 Pro GPA6 backup",
+                              _config, lambda config: f"Profile {config.cfg_id + 1}", validate=validate)
 
-
-def load_config(path: Path | str) -> Config:
-    return unpack_config(packages.read(path))
-
-
-def load_package(path: Path | str) -> Package:
-    return packages.capture(path, RestoreScope.VADER_FULL, lambda raw: unpack_config(raw).freeze())
-
-
-def export_config(path: Path | str, config: Config) -> None:
-    packages.publish_bytes(path, pack_config(config))
+pack_config = BACKUP.pack
+from_document = BACKUP.from_document
+unpack_config = BACKUP.unpack
+load_config = BACKUP.load
+load_package = BACKUP.load_package
+export_config = BACKUP.export
 
 
 def recovery_path() -> Path:

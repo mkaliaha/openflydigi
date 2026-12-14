@@ -6,19 +6,20 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import ExitStack
 from dataclasses import dataclass
 from functools import cached_property
-from pathlib import Path
-import sys
-from typing import Any
+import json
+from typing import Any, Callable
 
 from ... import gpa6, registry
+from ...application.gpa6_profiles import BatchWrite, plan_active
+from ...application.gpa6_edit import apex_feedback, edited_apex
 from ...codecs.gpa6.profiles import ProfileConfig
 from ...domain.devices import Driver
-from ...storage.catalog import Catalog
-from ..common import Context, Effect
-from ..gpa6_options import expected_slot
+from ...domain.gpa6_profile import Snapshot
+from ...drivers import apex_profiles
+from ..common import Effect
+from ..gpa6_profiles import Changes, Invocation as ProfileCommands
 
 
 @dataclass(frozen=True)
@@ -53,34 +54,46 @@ class Controller:
     protocol: gpa6.Protocol
 
 
-@dataclass(frozen=True)
-class Invocation:
-    parser: argparse.ArgumentParser
-    args: argparse.Namespace
-    context: Context
-    effect: Effect
-    cleanup: ExitStack
+class Invocation(ProfileCommands[ProfileConfig]):
+    driver = Driver.APEX6
+    require_origin = False
+    full_by_default = False
+
+    @staticmethod
+    def file_options(backup: argparse.ArgumentParser, restore: argparse.ArgumentParser,
+                     slot: argparse.ArgumentParser) -> None:
+        backup.add_argument("--name", help="local profile name")
+        restore.set_defaults(restore_json=True)
+        for command in (restore, slot):
+            command.add_argument("--directory", help="library directory for the automatic recovery copy")
+
+    def open_pad(self) -> apex_profiles.Apex6:
+        ctrl, target = registry.open_apex6(self.args.device)
+        self.cleanup.callback(ctrl.close)
+        return apex_profiles.Apex6(ctrl, target.uid)
+
+    def edited_config(self, current: ProfileConfig, changes: Changes) -> ProfileConfig:
+        wanted = edited_apex(current, changes)
+        request = BatchWrite(current.freeze(), wanted.freeze(), save=self.save, edit_globals="settings" in changes)
+        plan = plan_active(self.driver, request)
+        return ProfileConfig.thaw(plan.wanted)
+
+    def vibration(self, config: ProfileConfig) -> Callable[[str], dict[str, Any]]:
+        return apex_feedback(config).vibration
+
+    def exported(self, snapshot: Snapshot, *, full: bool) -> None:
+        config = ProfileConfig.thaw(snapshot)
+        print(json.dumps({"exported": self.args.output, **config.describe()}, indent=2, ensure_ascii=False))
+
+    def selected(self, slot: int, *, unchanged: bool) -> None:
+        print(f"Selected profile {slot + 1}")
+
+    def saved(self, config: ProfileConfig) -> None:
+        print(f"Profile {config.active_slot() + 1} save acknowledged")
 
     @cached_property
     def device(self) -> Controller:
-        if self.effect in (Effect.OFFLINE, Effect.FILE):
-            raise ValueError("An offline command cannot open a controller")
-        ctrl, target = registry.open_apex6(self.args.device)
-        self.cleanup.callback(ctrl.close)
-        return Controller(ctrl, target.uid, gpa6.Protocol(ctrl))
-
-    @property
-    def expected_slot(self) -> int | None:
-        return expected_slot(self.args)
-
-    @cached_property
-    def catalog(self) -> Catalog:
-        return Catalog(Driver.APEX6, getattr(self.args, "directory", None))
-
-    def publish_recovery(self, before: ProfileConfig) -> Path:
-        path = self.catalog.publisher(path=self.args.recovery)(before)
-        print(f"Recovery copy: {path}", file=sys.stderr, flush=True)
-        return path
+        return Controller(self.pad.ctrl, self.pad.uid, gpa6.Protocol(self.pad.ctrl))
 
     @property
     def edited(self) -> bool:
@@ -88,7 +101,3 @@ class Invocation:
         if isinstance(options, ProfileOptions):
             return options.edited(self.args)
         return self.effect is Effect.WRITE
-
-    @property
-    def save(self) -> bool:
-        return bool(getattr(self.args, "save", False))

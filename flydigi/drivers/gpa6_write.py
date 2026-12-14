@@ -15,11 +15,11 @@ from ..codecs.gpa6.blocks import RAM_BLOCKS
 from ..codecs.gpa6.rules import BuildRules
 from ..domain.gpa6_profile import Plan, Snapshot, matches_active_blocks
 from . import journal
+from .gpa6_capture import Blocks, Capture, active_state, ram
 
 
 C = TypeVar("C", bound="Configuration")
 C_co = TypeVar("C_co", bound="Configuration", covariant=True)
-Blocks = dict[int, bytes]
 Check = Callable[[], None]
 
 
@@ -96,9 +96,9 @@ class WriteProtocol:
 class WritePad(Protocol[C_co]):
     uid: str
 
-    def snapshot(self) -> dict[str, Any]: ...
-    def from_snapshot(self, capture: dict[str, Any]) -> C_co: ...
-    def write_protocol(self, capture: dict[str, Any], *, check_cancelled: Check | None,
+    def snapshot(self) -> Capture: ...
+    def from_snapshot(self, capture: Capture) -> C_co: ...
+    def write_protocol(self, capture: Capture, *, check_cancelled: Check | None,
                        dispatched: Event | None) -> WriteProtocol: ...
 
 
@@ -123,11 +123,7 @@ def check_ram(reader: gpa6.Protocol, slot: int, expected: Blocks) -> None:
             raise gpa6.ReloadRequired(f"{RAM_BLOCKS[ram]} changed or active slot changed. Reload the active profile.")
 
 
-def _blocks(capture: dict[str, Any]) -> Blocks:
-    return {entry["ram_id"]: bytes.fromhex(entry["data_hex"]) for entry in capture["blocks"].values()}
-
-
-def execute(pad: WritePad[C], capture: dict[str, Any], plan: Plan, *,
+def execute(pad: WritePad[C], capture: Capture, plan: Plan, *,
             publish_recovery: Callable[[C], object] | None = None,
             check_cancelled: Check | None = None, cancelled: Event | None = None,
             dispatched: Event | None = None) -> C:
@@ -141,7 +137,7 @@ def execute(pad: WritePad[C], capture: dict[str, Any], plan: Plan, *,
     slot = plan.before.slot
     if slot is None or pad.uid != plan.before.uid or not before.freeze().same_baseline(plan.before):
         raise gpa6.ReloadRequired("Configuration or slot changed before write. No changes were sent.")
-    initial = _blocks(capture)
+    initial = ram(capture)
     if initial.keys() != RAM_BLOCKS.keys() or set(plan.required_reads) != initial.keys():
         raise ValueError("A full profile write requires all four active RAM blocks")
     expected = {**initial, **plan.wanted.blocks()}
@@ -164,10 +160,10 @@ def execute(pad: WritePad[C], capture: dict[str, Any], plan: Plan, *,
         port.check_identity()
         final = pad.snapshot()
         verified = pad.from_snapshot(final)
-        state = (final["active_slot"], *final["slot_crc16"], final["global_crc16"])
+        state = active_state(final)
         check_active(state, slot, expected, port.build)
     except Exception as exc:
         raise gpa6.ReloadRequired(f"Write verification failed. Reload before continuing. {exc}") from exc
-    if _blocks(final) != expected or not verified.freeze().same_baseline(plan.wanted):
+    if ram(final) != expected or not verified.freeze().same_baseline(plan.wanted):
         raise gpa6.ReloadRequired("Configuration changed after write. Reload before continuing.")
     return verified

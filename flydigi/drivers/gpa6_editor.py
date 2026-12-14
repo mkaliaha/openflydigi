@@ -2,26 +2,15 @@
 #
 # SPDX-License-Identifier: MIT
 
-"""Claim-bound identification and complete, consistently observed GPA6 RAM reads."""
+"""Claim-bound GPA6 editor and last-moment checks for persistent commands."""
 from __future__ import annotations
-
-from datetime import datetime, timezone
 
 from .. import identity, gpa6
 from ..codecs.gpa6 import rules
-from ..codecs.gpa6.blocks import RAM_BLOCKS, global_config
-from ..domain.devices import Driver, valid_uid
+from ..codecs.gpa6.blocks import RAM_BLOCKS
+from ..domain.devices import Driver
+from .gpa6_capture import verified_uid
 from .gpa6_write import MutationGate, WriteProtocol, check_active, check_ram, read_retry
-
-
-def verified_uid(protocol: gpa6.Protocol, driver: Driver, expected_uid: str | None = None) -> str:
-    """Direct reads and edits also need a usable identity, even without discovery."""
-    uid = protocol.uid()
-    if not valid_uid(uid, driver):
-        raise identity.WrongDevice("Invalid controller UUID")
-    if expected_uid is not None and uid != expected_uid:
-        raise identity.WrongDevice("Selected controller UUID changed")
-    return uid
 
 
 class Gpa6Editor(gpa6.Protocol):
@@ -156,48 +145,3 @@ class ApexEditor(Gpa6Editor):
         info = identity.require(ctrl, "k6")["info"]
         super().__init__(ctrl, expected_uid, info, driver=Driver.APEX6,
                          check_cancelled=check_cancelled, dispatched=dispatched)
-
-
-def read_snapshot(protocol, uid, info, versions, *, schema, decode, recheck_info=False):
-    """Read shared GPA6 RAM under the caller's claim after its model and UID checks."""
-    state = protocol.config_state()
-    fingerprints = {ram_id: protocol.ram_info(ram_id) for ram_id in RAM_BLOCKS}
-    if any(fp[0] != state[0] for fp in fingerprints.values()):
-        raise gpa6.ReloadRequired("active slot changed before snapshot")
-    blocks = {}
-    for ram_id, name in RAM_BLOCKS.items():
-        data = protocol.read_ram(ram_id, expected=fingerprints[ram_id])
-        block = {"ram_id": ram_id, "length": len(data),
-                 "crc32": f"{fingerprints[ram_id][2]:08x}", "data_hex": data.hex()}
-        try:
-            block["decoded"] = decode(ram_id, data, versions)
-        except gpa6.ProtocolError as exc:
-            block["decode_error"] = str(exc)
-        blocks[name] = block
-    for ram_id, fingerprint in fingerprints.items():
-        if protocol.ram_info(ram_id) != fingerprint:
-            raise gpa6.ReloadRequired("configuration changed during snapshot")
-    if protocol.config_state() != state or protocol.versions() != versions:
-        raise gpa6.ReloadRequired("configuration state/versions changed during snapshot")
-    # Finish with the UUID so a fresh command 1 after the recovery backup
-    # doesn't incur the GPA6 transport's 100 ms repeat delay.
-    if recheck_info:
-        final = protocol.info()
-        if any(final[key] != info[key] for key in ("device_type", "firmware", "features_raw")):
-            raise identity.WrongDevice("controller identity or firmware changed during snapshot")
-    if protocol.uid() != uid:
-        raise identity.WrongDevice("selected controller UUID changed during snapshot")
-    info = {**info, "firmware": list(info["firmware"])}
-    return {"schema": schema, "experimental": True,
-            "captured_at": datetime.now(timezone.utc).isoformat(),
-            "scope": "active RAM; may contain unsaved changes; no restore support",
-            "uid": uid, "info": info, "format_versions": list(versions),
-            "active_slot": state[0], "slot_crc16": list(state[1:5]),
-            "global_crc16": state[5], "blocks": blocks}
-
-
-def checked_global(capture: dict) -> bytes:
-    """A raw diagnostic capture can include undecodable blocks. A switch cannot."""
-    data = bytes.fromhex(capture["blocks"]["global"]["data_hex"])
-    global_config(data, capture["format_versions"][0], slot=capture["active_slot"])
-    return data[2:]

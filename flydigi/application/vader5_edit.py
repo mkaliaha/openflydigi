@@ -43,6 +43,6 @@ def keep_original_layout(result: vader5.Config, baseline: vader5.Config) -> None
 def edited(config: vader5.Config, changes: dict[str, Any]) -> vader5.Config:
     """Prepare every domain before any device I/O. See docs/reference/vader5-cli.md."""
     result = config.copy()
-    edit_draft(result, config.mapping, changes, set_setting=result.set_setting, set_vibration=result.set_vibration)
+    edit_draft(result, config.mapping, changes, set_vibration=result.set_vibration)
     vader5.check_compatible(config, result)
     return result

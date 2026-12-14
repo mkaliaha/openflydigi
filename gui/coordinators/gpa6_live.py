@@ -40,7 +40,7 @@ class Gpa6Live(QObject):
     def bind_editor(self, editor):
         """The per-operation handle belongs to the editor until completion."""
         self._editor = editor
-        editor.changed.connect(self._sync)
+        editor.liveChanged.connect(self._sync)
 
     @Slot()
     def _sync(self):

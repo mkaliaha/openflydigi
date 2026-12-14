@@ -6,20 +6,17 @@
 from __future__ import annotations
 
 import argparse
-from operator import attrgetter
 
-from ... import registry, xhaptics_games
+from ... import xhaptics_games
 from ...codecs.gpa6 import actions as gpa6_actions, gyro as gyro_codec, layout, macros as macro_codec
 from ...codecs.gpa6.feedback import SCENES
 from ...codecs.gpa6.lighting import MODES
 from ...domain.settings import GLOBAL_VALUES
-from ...domain.devices import Driver
 from ..common import Effect, register
-from ..library import register_library
-from ..gpa6_edits import register_edits
-from ..gpa6_options import write_options, zero_based_guard
-from . import apply, bindings, controller, feedback, library, motion, playback, profile
-from .session import ProfileOptions
+from ..gpa6_profiles import register_profiles
+from ..gpa6_options import device_selector, write_options
+from . import bindings, controller, feedback, motion, playback, profile
+from .session import Invocation, ProfileOptions
 
 
 CURVE = ("curve_start", "curve_end", "point", "clear_points")
@@ -55,7 +52,7 @@ def motion_mapping_options(parser, *, tilt):
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(allow_abbrev=False,
         description="Experimental Apex 6 / 6 Pro settings, profiles, snapshots and grip output.")
-    registry.add_device_argument(parser)
+    device_selector(parser)
     parser.add_argument("--experimental", "--yes", action="store_true",
                         help="enable Apex 6 configuration writes or grip output")
     parser.add_argument("--reconnect", action="store_true", help="resume only the same UUID after unplug/sleep")
@@ -72,13 +69,15 @@ def build_parser() -> argparse.ArgumentParser:
     leaf("settings", controller.settings, Effect.INSPECT, help="read global controller settings")
     leaf("profile", profile.describe, Effect.INSPECT,
          help="read active profile buttons, timings and response curves")
-    register_edits(sub, apply.apply)
+    register_profiles(sub, Invocation)
     _motion(leaf)
     _macros(leaf)
     _feedback(leaf)
     _edits(leaf)
     _analog(leaf)
-    _library(leaf, sub)
+    snapshot = leaf("snapshot", controller.snapshot, Effect.INSPECT,
+                    help="export active RAM to a new JSON file (no restore support)")
+    snapshot.add_argument("output", help="new snapshot file; existing files are never overwritten")
     _playback(leaf)
     return parser
 
@@ -172,10 +171,6 @@ def _edits(leaf):
     setting = leaf("set-setting", controller.set_setting, Effect.WRITE, help="apply and verify one global setting")
     setting.add_argument("name", choices=tuple(GLOBAL_VALUES))
     setting.add_argument("value", help="integer, or on/off for a switch")
-    slot = leaf("slot", controller.slot, Effect.SELECT, help="back up then switch profiles, which may save pending edits")
-    slot.add_argument("number", type=int, choices=range(1, 5))
-    slot.add_argument("--directory", help="library directory for the automatic recovery copy")
-    leaf("save", profile.save, Effect.SAVE, help="save the active profile's current settings")
     remap = leaf("map", profile.remap, ProfileOptions(),
                  help="replace one button's activators with a simple button mapping", epilog=SOURCE_NOTE)
     remap.add_argument("source", choices=tuple(gpa6_actions.BUTTONS))
@@ -253,32 +248,6 @@ def _analog(leaf):
     light.add_argument("--speed", type=int, help="speed for any mode except off or solid")
     light.add_argument("--vibration", choices=("on", "off"))
     light.add_argument("--save", action="store_true")
-
-
-def _library(leaf, sub):
-    snapshot = leaf("snapshot", controller.snapshot, Effect.INSPECT,
-                    help="export active RAM to a new JSON file (no restore support)")
-    snapshot.add_argument("output", help="new snapshot file; existing files are never overwritten")
-    backup = leaf("backup", library.backup, Effect.INSPECT, help="export a restorable active-profile package")
-    backup.add_argument("output", help="new JSON file; existing files are never overwritten")
-    backup.add_argument("--name", help="local profile name")
-    backup_scope = backup.add_mutually_exclusive_group()
-    backup_scope.add_argument("--full", action="store_true", help="include global settings for this exact pad and slot")
-    backup_scope.add_argument("--profile-only", action="store_true", help="portable profile (default)")
-    restore = leaf("restore", library.restore, ProfileOptions(), help="restore a profile package to the active slot")
-    restore.add_argument("input")
-    restore_scope = restore.add_mutually_exclusive_group()
-    restore_scope.add_argument("--full", action="store_true", help="restore an entire backup including global settings")
-    restore_scope.add_argument("--profile-only", action="store_true", help="extract only the profile from a backup")
-    restore.add_argument("--save", action="store_true", help="also explicitly save; writes may already persist")
-    zero_based_guard(restore)
-    restore.add_argument("--directory", help="library directory for the automatic recovery copy")
-    packages = sub.add_parser("library", allow_abbrev=False,
-                              help="local named profile packages (offline except backup/restore)")
-    packages.add_argument("--directory", help="defaults to $XDG_DATA_HOME/openflydigi/apex6/profiles")
-    library_sub = packages.add_subparsers(dest="library_command", required=True)
-    register_library(library_sub, Driver.APEX6, backup=library.backup, restore=library.restore,
-                     arguments=attrgetter("args"))
 
 
 def _playback(leaf):

@@ -2304,7 +2304,7 @@ class DesktopBacklogTests(MockBusTests):
         self.assertIn("slot", self.completed())
         second = mock.instance("mock:pad1")
         self.select(1, second)
-        with patch.object(apex_profiles, "write_config") as write:
+        with patch.object(apex_profiles.Apex6, "restore") as write:
             self.restore(entry)
             self.assertIn("controller changed", self.completed())
             write.assert_not_called()
@@ -2349,7 +2349,7 @@ class ApexQuickSwitchTests(MockBusTests):
     def assert_running_editors(self, pad):
         profile, lights = self.app.profile, self.app.lighting
         self.assertEqual(pad.slot, 2)
-        self.assertEqual((profile.cfgId, profile.slots.active, profile.gpa6Config.cfg_id), (2, 2, 2))
+        self.assertEqual((profile.cfgId, profile.gpa6Controller.active_slot, profile.gpa6Config.cfg_id), (2, 2, 2))
         self.assertEqual(bytes(profile.gpa6Config.mapping.blob), pad.ram(5))
         self.assertEqual(profile.gpa6Config.lighting, pad.ram(4))
         self.assertEqual((lights.effect, lights.brightness), (4, 27))
@@ -2362,7 +2362,7 @@ class ApexQuickSwitchTests(MockBusTests):
         profile, lights = self.app.profile, self.app.lighting
         pad.change_profile(2)
         self.app.pollProfile()
-        until(lambda: profile.slots.active == 2 and not profile.refreshing)
+        until(lambda: profile.gpa6Controller.active_slot == 2 and not profile.refreshing)
         self.assert_running_editors(pad)
 
         pad.change_profile(3)
@@ -2474,15 +2474,22 @@ class ApexQuickSwitchTests(MockBusTests):
         for domain in ("mapping", "motors"):
             for dirty in (False, True):
                 with self.subTest(domain=domain, dirty=dirty):
+                    # Each refusal locks both editors until the next complete
+                    # review. Start every case from a fresh running snapshot.
+                    pad.configs[0][5] = original.block(5)
+                    pad.maps[0][24] = original.block(6)[24]
+                    profile.gpa6Controller.reload(profile.generation)
+                    until(lambda: lights.canWrite)
                     pad.configs[0][5] = pad.configs[2][5] if domain == "mapping" else original.block(5)
                     pad.maps[0][24] = 45 if domain == "motors" else original.block(6)[24]
                     lights.effect = 2 if dirty else 0
                     pad.history.clear()
                     lights.write(True)
+                    self.assertTrue(lights.writing)
                     until(lambda: not lights.writing)
                     self.assertFalse({0x53, 0xa2, 0xa4, 0xa7}.intersection(cmd for cmd, _ in pad.history))
                     self.assertEqual(pad.ram(4), original.block(4))
-                    self.assertEqual(profile.reviewedSnapshot, original)
+                    self.assertTrue(profile.reviewedSnapshot.same_baseline(original))
                     self.assertEqual(lights.dirty, dirty)
                     self.assertIn("changed", self.app.device.error.lower())
 
@@ -2533,7 +2540,7 @@ class ApexQuickSwitchTests(MockBusTests):
         for changed in (False, True):
             pad.change_profile(2)
             self.app.pollProfile()
-            until(lambda: profile.slots.active == 2)
+            until(lambda: profile.gpa6Controller.active_slot == 2)
             self.assertFalse(profile.canApply or lights.canWrite)
             if changed:
                 pad.configs[0][4] = pad.configs[2][4]
@@ -2602,7 +2609,7 @@ class ApexQuickSwitchTests(MockBusTests):
         mapping = bytes(profile.gpa6Config.mapping.blob)
         pad.change_profile(2)
         self.app.pollProfile()
-        until(lambda: profile.slots.active == 2 and not profile.refreshing)
+        until(lambda: profile.gpa6Controller.active_slot == 2 and not profile.refreshing)
         self.assertEqual(profile.cfgId, 0)
         self.assertFalse(profile.canApply or profile.canSaveToFlash or lights.canWrite)
         profile.write(True)
@@ -2866,14 +2873,18 @@ class QueuedProfileTests(MockBusTests):
     def check_fast_selection(self, model):
         self.launch_pads(model)
         profile = self.app.profile
+
+        def active():
+            return profile.activeController.active_slot if profile.activeController else profile.slots.active
+
         for slot in (1, 2, 1):
             profile.select(slot)
-        until(lambda: profile.loaded and profile.slots.active == 1)
+        until(lambda: profile.loaded and active() == 1)
         self.assertEqual(profile.cfgId, 1)
         self.assertEqual(self.first.slot if profile.activeController is not None else self.first.active, 1)
         for slot in (2, 1, 3):
             profile.select(slot)
-        until(lambda: profile.loaded and profile.slots.active == 3)
+        until(lambda: profile.loaded and active() == 3)
         self.assertEqual(profile.cfgId, 3)
         self.assertEqual(self.first.slot if profile.activeController is not None else self.first.active, 3)
 
@@ -2933,13 +2944,16 @@ class QueuedProfileTests(MockBusTests):
         self.assertEqual(pad.ram(4), lights._edited.blob)
         self.assertTrue(profile.reloadRequired)
         self.assertFalse(profile.canApply or profile.canSaveToFlash or lights.canWrite)
-        # A reconnect queues status, transport and settings after the first
-        # info reply. Wait through that batch before requesting recovery.
+        # A reconnect refreshes telemetry, but cannot independently
+        # publish settings while a full profile review is locked.
+        worker = self.app.thread.worker
         refreshed, errors = [], []
-        self.app.settings.changed.connect(lambda: refreshed.append(True))
-        self.app.thread.worker.failed.connect(errors.append)
+        worker.info_changed.connect(refreshed.append)
+        worker.failed.connect(errors.append)
         self.app.requestInfo.emit()
-        until(lambda: refreshed)
+        until(lambda: refreshed and not worker._pending)
+        self.assertTrue(profile.reloadRequired)
+        self.assertFalse(self.app.settings.gpa6Settings.editable)
         self.assertFalse(profile.canApply or lights.canWrite)
         lights.write(True)
         self.assertFalse(lights.writing)
@@ -3686,14 +3700,14 @@ class FoundationTests(unittest.TestCase):
         self.assertEqual(self.pad.slot, 3)
         self.assertEqual(self.app.profile.cfgId, 3)
         self.assertEqual(self.app.profile.gpa6Config.cfg_id, 3)
-        self.assertEqual(self.app.profile.slots.active, 3)
+        self.assertEqual(self.app.profile.gpa6Controller.active_slot, 3)
         self.assertEqual(self.app.lighting.brightness, 27)
 
     def test_dirty_reconnect_to_other_slot_preserves_edit_but_disables_apply(self):
         self.app.lighting.effect = 2
         self.pad.change_profile(3)
         self.app.editing.read_the_rest(keep_edits=True)
-        until(lambda: self.app.profile.slots.active == 3)
+        until(lambda: self.app.profile.gpa6Controller.active_slot == 3)
         self.assertEqual(self.app.profile.cfgId, 0)
         self.assertTrue(self.app.lighting.dirty)
         self.assertFalse(self.app.lighting.canWrite)
@@ -3754,7 +3768,7 @@ class FoundationTests(unittest.TestCase):
         profile.select(2)
         until(lambda: profile.reloadRequired and profile._reading_slot is None)
         self.assertEqual(self.pad.slot, 2)
-        self.assertEqual(profile.slots.active, -1)
+        self.assertEqual(profile.gpa6Controller.active_slot, -1)
         self.app.editing.active_changed(2)
         self.assertTrue(profile.loaded)
         self.assertFalse(profile.canApply or self.app.lighting.canWrite)
@@ -3762,7 +3776,7 @@ class FoundationTests(unittest.TestCase):
         self.assertIsNone(profile._reading_slot)
         self.app.reload()
         until(lambda: profile.loaded and profile.canApply and self.app.lighting.canWrite)
-        self.assertEqual(profile.slots.active, 2)
+        self.assertEqual(profile.gpa6Controller.active_slot, 2)
         self.assertEqual(sum(cmd == 0xa2 for cmd, _ in self.pad.history), 1)
 
     def test_uncertain_switch_cancels_the_next_rapid_picker_click(self):
@@ -3773,7 +3787,7 @@ class FoundationTests(unittest.TestCase):
         profile.select(3)
         until(lambda: self.errors and profile._reading_slot is None)
         self.assertTrue(profile.reloadRequired)
-        self.assertEqual(profile.slots.active, -1)
+        self.assertEqual(profile.gpa6Controller.active_slot, -1)
         self.assertFalse(profile.canApply or self.app.lighting.canWrite)
         self.app.reload()
         until(lambda: profile.canApply and self.app.lighting.canWrite)
@@ -3897,7 +3911,7 @@ class FoundationTests(unittest.TestCase):
         lights.effect = 2
         self.pad.change_profile(1)
         self.app.requestStatus.emit()
-        until(lambda: profile.slots.active == 1)
+        until(lambda: profile.gpa6Controller.active_slot == 1)
         self.assertEqual(profile.cfgId, 0)
         lights.effect = original
         self.assertFalse(lights.dirty)
@@ -3912,7 +3926,7 @@ class FoundationTests(unittest.TestCase):
         self.app.profile.select(2)
         self.app.reload()
         until(lambda: self.app.profile.loaded and self.app.profile.canApply)
-        self.assertEqual(self.app.profile.slots.active, self.pad.slot)
+        self.assertEqual(self.app.profile.gpa6Controller.active_slot, self.pad.slot)
         self.assertEqual(sum(cmd == 0xa2 for cmd, _ in self.pad.history), 1)
 
     def test_gpa6_button_apply_and_save_preserve_other_blocks(self):
@@ -3991,7 +4005,7 @@ class FoundationTests(unittest.TestCase):
         edited = self.app.profile._snapshot()
         self.pad.change_profile(3)
         self.app.editing.read_the_rest(keep_edits=True)
-        until(lambda: self.app.profile.slots.active == 3)
+        until(lambda: self.app.profile.gpa6Controller.active_slot == 3)
         self.assertEqual(self.app.profile._snapshot(), edited)
         self.assertFalse(self.app.profile.canSaveToFlash)
         self.assertTrue(self.app.profile.dirty)
@@ -4030,7 +4044,7 @@ class ButtonModelTests(unittest.TestCase):
         self.model.profileLoaded(0, package.freeze(), "Profile 1")
 
     def test_gpa6_draft_and_submission_do_not_serialize_a_backup(self):
-        before = self.model.slots.stored(0)
+        before = self.model.reviewedSnapshot
         with patch("json.dumps", side_effect=AssertionError("unexpected package serialization")):
             self.editor.addAction()
             self.model.write(False)
@@ -4265,7 +4279,7 @@ class ButtonModelTests(unittest.TestCase):
         self.assertTrue(self.model.gpa6Controller.finished(request, request.candidate))
         self.assertTrue(self.model.dirty)
         self.assertFalse(self.model.writing)
-        self.assertEqual(ProfileConfig.thaw(self.model.slots.stored(0)).mapping.activators("a")[0]["type"], "simple")
+        self.assertEqual(ProfileConfig.thaw(self.model.reviewedSnapshot).mapping.activators("a")[0]["type"], "simple")
         self.assertEqual(self.model.gpa6Config.mapping.activators("a")[0]["type"], "timing_long")
 
     def test_old_acknowledgement_after_device_switch_is_ignored(self):

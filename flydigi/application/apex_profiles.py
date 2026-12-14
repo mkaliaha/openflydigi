@@ -14,7 +14,6 @@ from ..codecs.gpa6.profiles import ProfileConfig, validate
 from ..codecs.gpa6.wire import ProtocolError
 from ..domain.gpa6_profile import Plan, Snapshot, Step
 from ..domain.gpa6_plan import Triggers, plan_blocks
-from .gpa6_profiles import EditorWrite
 
 # IMU, lighting, trigger haptics/vibration and grip technology affect profiles.
 PROFILE_FEATURES = 0xb3
@@ -30,7 +29,7 @@ def mapping_for_profile(wanted: ProfileConfig, current: ProfileConfig, *, restor
     return migration.mapping_for_write(blob, version, retain_for=current.source if retain else None)
 
 
-def _check_full_source(baseline: Snapshot, candidate: Snapshot) -> None:
+def check_full_source(baseline: Snapshot, candidate: Snapshot) -> None:
     sources = []
     for value in (baseline, candidate):
         source = value.source()
@@ -62,7 +61,7 @@ def plan_profile(baseline: Snapshot, candidate: Snapshot, *, trigger_haptic: boo
     if "mock" in wanted.source and wanted.source["mock"] != before.source.get("mock"):
         raise ProtocolError("Cannot transfer profiles between mock and physical controllers")
     if include_globals:
-        _check_full_source(baseline, candidate)
+        check_full_source(baseline, candidate)
     if wanted.source["device_type"] != before.source["device_type"]:
         raise ProtocolError("backup device_type is incompatible with the selected controller")
     source_formats = wanted.source["format_versions"]
@@ -85,20 +84,6 @@ def plan_profile(baseline: Snapshot, candidate: Snapshot, *, trigger_haptic: boo
     wanted.cfg_id = wanted.mapping.cfg_id = baseline.slot
     validate(wanted)
     return plan_blocks(baseline, wanted.freeze(), save=save, allow_globals=include_globals,
-                       triggers=Triggers.HAPTIC if trigger_haptic else Triggers.UNAVAILABLE)
-
-
-def plan_editor(edit: EditorWrite, *, trigger_haptic: bool) -> Plan:
-    if not edit.lighting or edit.save:
-        return plan_profile(edit.baseline, edit.candidate, trigger_haptic=trigger_haptic,
-                            restore=False, save=edit.save)
-
-    # Lighting Apply does not load the mapping. In particular it must not
-    # convert a working XMUL 1.9 just because the pad advertises 1.10.
-    before, wanted = ProfileConfig.thaw(edit.baseline), ProfileConfig.thaw(edit.candidate)
-    validate(before)
-    validate(wanted)
-    return plan_blocks(edit.baseline, edit.candidate, save=False,
                        triggers=Triggers.HAPTIC if trigger_haptic else Triggers.UNAVAILABLE)
 
 

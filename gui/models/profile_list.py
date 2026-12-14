@@ -5,7 +5,6 @@
 """Presentation of controller slots and their last verified titles."""
 from PySide6.QtCore import Property, QAbstractListModel, QModelIndex, QObject, Qt, Signal, Slot
 from PySide6.QtQml import QmlElement
-from flydigi.domain.gpa6_profile import Snapshot
 
 QML_IMPORT_NAME = "OpenFlydigi"
 QML_IMPORT_MAJOR_VERSION = 1
@@ -87,7 +86,7 @@ class ProfileListModel(QAbstractListModel):
     def setStored(self, cfg_id, blob, title=None):
         if not 0 <= cfg_id < len(self._slots):
             return
-        self._slots[cfg_id]["blob"] = blob if isinstance(blob, Snapshot) else bytes(blob)
+        self._slots[cfg_id]["blob"] = bytes(blob)
         if title is not None:
             self._slots[cfg_id]["title"] = title
         self._touch(cfg_id)

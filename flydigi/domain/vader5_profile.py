@@ -4,7 +4,6 @@
 """Portable Vader profile and lossless projection onto a reviewed active slot."""
 from __future__ import annotations
 
-import copy
 from typing import Any
 
 from ..codecs.gpa6 import rules
@@ -17,6 +16,8 @@ from .vader5 import Config, check_compatible, validate, validate_profile, valida
 
 class Profile(ProfileConfig):
     """XMUL, lighting and motor blocks with their original identity."""
+
+    _captured_mapping: bytes
 
     def __init__(self, blocks: dict[int, bytes], source: dict[str, Any], name: str) -> None:
         validate_source(source)
@@ -35,11 +36,10 @@ class Profile(ProfileConfig):
         validate_name(self.name)
         validate_profile(self)
 
-    def copy(self) -> Profile:
-        return copy.deepcopy(self)
-
     def freeze(self) -> Snapshot:
         self.validate()
+        # This value represents a portable package even when the source
+        # retained evidence for a separate, live controller review.
         return Snapshot.capture(self, captured_mapping=self._captured_mapping)
 
     @classmethod

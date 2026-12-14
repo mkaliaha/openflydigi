@@ -10,7 +10,7 @@ from threading import Event
 from flydigi.application.gpa6_profiles import EditorWrite
 from flydigi.application.restore import Preview
 from flydigi.application.settings import SettingChange
-from flydigi.domain.devices import Driver, SettingsRoute
+from flydigi.domain.devices import Driver
 from flydigi.domain.gpa6_profile import Snapshot
 
 from flydigi.runtime.gpa6_jobs import Gpa6Request, Poll, Read, Setting, Switch
@@ -42,7 +42,9 @@ class SettingsReply:
     disconnected: bool = False
     recovery_path: str = ""
     global_data: bytes | None = None
-    review_stale: bool = False
+    snapshot: Snapshot | None = None
+    reload_required: bool = False
+    job: Gpa6Job | None = None
 
 
 @dataclass(frozen=True)
@@ -93,16 +95,17 @@ class Gpa6Job:
             raise ValueError("Expected a GPA6 profile operation")
         if background and not isinstance(op, (Poll, Read)):
             raise ValueError("A write cannot run as a background check")
-        if isinstance(op, Setting) and op.save:
-            raise ValueError("A desktop setting cannot save a profile")
-        if settings_request is not None:
+        if isinstance(op, Setting):
+            op.validate_route(request.driver)
+            if settings_request is None:
+                raise ValueError("Settings must retain the selected controller generation")
             target = settings_request.target
-            if (request.driver.settings is not SettingsRoute.INDEPENDENT or target.driver is not request.driver
-                    or target.uid != request.uid or not isinstance(op, Setting)
-                    or settings_request.change is not op.change or settings_request.baseline is not op.baseline):
-                raise ValueError("Expected the original independent settings request")
-        elif isinstance(op, Setting) and request.driver.settings is SettingsRoute.INDEPENDENT:
-            raise ValueError("Independent settings must retain the selected controller generation")
+            if (target.driver is not request.driver
+                    or target.uid != request.uid or settings_request.change is not op.change
+                    or settings_request.baseline is not op.baseline):
+                raise ValueError("Expected the original controller settings request")
+        elif settings_request is not None:
+            raise ValueError("Expected a controller settings edit")
         object.__setattr__(self, "request", request)
         object.__setattr__(self, "settings_request", settings_request)
         object.__setattr__(self, "path", path)

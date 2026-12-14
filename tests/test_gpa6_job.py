@@ -4,6 +4,7 @@
 
 """Exercise both GPA6 handle lifetimes through one ordered desktop job."""
 from collections import deque
+from dataclasses import replace
 import json
 from pathlib import Path
 import sys
@@ -77,25 +78,42 @@ class Gpa6QueueTests(MockBusTests):
 
     def setting(self, before, *, uid=None):
         change = SettingChange(uid or before.uid, "quick_switch", not bool(self.pad.ram(1)[6]))
-        if self.driver is Driver.APEX6:
-            target = SettingsTarget(before.uid, self.driver)
-            return SettingsRequest(target, 1, change.name, change)
-        return self.job(gpa6.Setting(change, before))
+        target = SettingsTarget(before.uid, self.driver)
+        return SettingsRequest(target, 1, change.name, change, before)
 
     def apply_setting(self, request):
-        if isinstance(request, SettingsRequest):
-            self.worker.settings_job(request)
-            reply, = self.settings
-            self.settings.clear()
-            self.assertIs(reply.request, request)
-            self.assertFalse(self.replies)
-            job = self.submissions[-1].task.job
-            self.assertIs(job.cancelled, request.target.retired)
-            self.assertIs(job.setting, request.change)
-            self.assertTrue(job.done.is_set())
-            return job, reply.observed, reply.error, reply.recovery_path
-        result, message, _ = self.perform(request)
-        return request, result, message, message.partition("Recovery copy at ")[2]
+        job = self.job(gpa6.Setting(request.change, request.baseline), settings_request=request)
+        self.worker.gpa6_job(job)
+        reply, = self.settings
+        self.settings.clear()
+        self.assertIs(reply.request, request)
+        self.assertIs(reply.job, job)
+        self.assertFalse(self.replies)
+        self.assertIs(self.submissions[-1].task.job, job)
+        self.assertIs(job.cancelled, request.target.retired)
+        self.assertIs(job.setting, request.change)
+        self.assertTrue(job.done.is_set())
+        if reply.snapshot is not None:
+            self.assertEqual(reply.observed["quick_switch"], request.change.value)
+        return job, reply.snapshot, reply.error, reply.recovery_path
+
+    def test_only_the_independent_endpoint_can_capture_the_initial_review(self):
+        for driver in self.targets():
+            before = self.read()
+            request = replace(self.setting(before), baseline=None)
+            self.pad.history.clear()
+            if driver is Driver.APEX6:
+                self.worker.settings_job(request)
+                reply, = self.settings
+                self.settings.clear()
+                self.assertIsInstance(reply.job.operation, gpa6.CurrentSetting)
+                self.assertIs(reply.request, request)
+                self.assertTrue(reply.confirmed, reply.error)
+                self.assertEqual(reply.snapshot.block(1), self.pad.ram(1))
+            else:
+                with self.assertRaises(ValueError):
+                    self.job(gpa6.CurrentSetting(request.change), settings_request=request)
+                self.assertFalse(self.pad.history)
 
     def test_settings_share_the_editor_task_and_retain_the_original_request(self):
         for driver in self.targets():
@@ -115,16 +133,13 @@ class Gpa6QueueTests(MockBusTests):
             self.assertIsNotNone(result, message)
             self.assertEqual([cmd for cmd, _ in self.pad.history if cmd in (0xa0, 0xa7)], [0xa0])
             self.assertEqual(self.pad.ram(1)[6], job.setting.value)
-            if driver is Driver.APEX6:
-                self.assertEqual(message, "")
-                self.assertEqual(result["quick_switch"], job.setting.value)
-                restored = apex6.load_backup(recovery).freeze()
-                self.assertTrue(restored.same_baseline(before))
-                self.assertEqual(restored.block(1), original)
-            else:
-                self.assertIs(job.baseline, before)
-                self.assertEqual(result.block(1), self.pad.ram(1))
-                self.assertTrue(vader5.load_config(recovery).freeze().same_baseline(before))
+            self.assertIs(job.baseline, before)
+            self.assertEqual(message, "")
+            self.assertEqual(result.block(1), self.pad.ram(1))
+            load = apex6.load_backup if driver is Driver.APEX6 else vader5.load_config
+            restored = load(recovery).freeze()
+            self.assertTrue(restored.same_baseline(before))
+            self.assertEqual(restored.block(1), original)
 
     def test_settings_retirement_during_publication_prevents_first_write(self):
         for driver in self.targets():
@@ -136,10 +151,7 @@ class Gpa6QueueTests(MockBusTests):
 
             def retire(*args, **kwargs):
                 path = publish(*args, **kwargs)
-                if isinstance(request, SettingsRequest):
-                    request.target.retired.set()
-                else:
-                    request.cancelled.set()
+                request.target.retired.set()
                 return path
 
             self.pad.history.clear()
@@ -186,15 +198,18 @@ class Gpa6QueueTests(MockBusTests):
 
     def test_a_request_cannot_waive_the_editor_settings_review(self):
         for driver in self.targets():
-            if driver is not Driver.VADER5:
-                continue
             before = self.read()
-            change = self.setting(before).setting
-            job = self.job(gpa6.CurrentSetting(change))
+            request = self.setting(before)
+            op = gpa6.Setting(request.change, before)
             self.pad.history.clear()
-            result, message, _ = self.perform(job)
-            self.assertIsNone(result, message)
-            self.assertFalse(job.dispatched.is_set())
+            with self.assertRaises(ValueError):
+                self.job(op)
+            with self.assertRaises(ValueError):
+                self.job(op, settings_request=replace(request, baseline=replace(before)))
+            with self.assertRaises(ValueError):
+                self.job(gpa6.CurrentSetting(request.change, before), settings_request=request)
+            with self.assertRaises(ValueError):
+                self.job(gpa6.Setting(request.change), settings_request=replace(request, baseline=None))
             self.assertEqual(self.pad.ram(1), before.block(1))
             self.assertFalse(self.pad.history)
 

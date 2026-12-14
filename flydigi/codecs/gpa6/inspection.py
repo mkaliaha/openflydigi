@@ -8,7 +8,8 @@ from typing import Any
 from ...domain import controls
 from . import layout, loader, playback
 from .actions import BUTTONS, decode_activators
-from .blocks import mapping_header
+from .blocks import inspect_block, mapping_header
+from .motors import MotorConfig, SIDES
 from .issues import Handling, Issue
 from .profile import MappingConfig
 from .rules import APEX, BuildRules
@@ -110,4 +111,29 @@ def describe(blob, *, protocol_version=None, rules: BuildRules = APEX, count_con
         result["activation_warnings"] = warnings if count_conflicts else list(dict.fromkeys(warnings))
     if report.playback:
         result["playback_warnings"] = [issue.message for issue in report.playback]
+    return result
+
+
+def _diagnostic_value(value):
+    """Keep the in-memory snapshot identical to its JSON representation."""
+    if isinstance(value, dict):
+        return {str(key): _diagnostic_value(item) for key, item in value.items()}
+    if isinstance(value, (tuple, list)):
+        return [_diagnostic_value(item) for item in value]
+    return value
+
+
+def describe_block(ram_id, data, versions, *, rules: BuildRules):
+    """Report what was read without granting authority to write any of it."""
+    if ram_id == 5:
+        # The stored layout can predate the advertised authoring protocol.
+        return _diagnostic_value(describe(data, rules=rules))
+    result = inspect_block(ram_id, data, versions)
+    if ram_id == 6:
+        motors = MotorConfig(data)
+        result["decoded_scope"] = "persistent grip and trigger motors"
+        result["triggers"] = {}
+        for side in SIDES:
+            trigger = motors.trigger(side)
+            result["triggers"][side] = {"mode": trigger["mode"], "params_hex": trigger["params"].hex()}
     return result

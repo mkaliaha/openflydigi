@@ -69,9 +69,7 @@ class Selection(QObject):
         worker.set_pad_ready(self.ready)
         self.requestProfileStatus.connect(worker.poll_profile_status)
         self.dispatchReady.connect(worker.set_pad_ready)
-        self._settings.readRequested.connect(worker.settings_job)
         self._device.thirdPartyRequested.connect(worker.set_third_party)
-        self._settings.writeRequested.connect(worker.settings_job)
         self._screen.uploadRequested.connect(self.screen_upload_starting)
         self._screen.settingRequested.connect(self._settings.setScreenSetting)
         worker.scan_finished.connect(self.scan_finished)
@@ -87,7 +85,6 @@ class Selection(QObject):
         worker.transport_changed.connect(self._device.transportReceived)
         worker.third_party_written.connect(self._device.thirdPartyFinished)
         worker.versions_changed.connect(self._device.versionsReceived)
-        worker.settings_finished.connect(self._settings.finished)
         worker.screen_progress.connect(self._screen.progressReceived)
         worker.screen_finished.connect(self.screen_finished)
         worker.devices_changed.connect(self._devices.devicesReceived)
@@ -178,14 +175,14 @@ class Selection(QObject):
         if self.requested_pad:
             self.requestInfo.emit()
             # A cached GPA6 handle includes the active slot in its info poll.
-            if explicit or not self._active_controller():
+            if explicit or not self.active_controller():
                 self.poll_profile(full=explicit)
-        elif self._active_controller():
+        elif self.active_controller():
             self.poll_profile(full=explicit)
         else:
             self.scan_devices(explicit=explicit)
 
-    def _active_controller(self):
+    def active_controller(self):
         return next((controller for controller in self.controllers if controller.connected), None)
 
     def poll_profile(self, *, full=False):
@@ -194,7 +191,7 @@ class Selection(QObject):
         if (not self.polling or not self._window_visible or self.pending_selections
                 or self._devices.currentIsDock or self._screen.busy or self._xhaptics.running):
             return
-        owner = self._active_controller()
+        owner = self.active_controller()
         if owner is not None:
             owner.revalidate(slot_only=not full)
         elif self.ready and self.backend_key and not full:
@@ -350,5 +347,8 @@ class Selection(QObject):
         With discovery running, wait for the selected handle. Its connection
         callback already requests settings when the device becomes available.
         """
-        if self.ready or (not self.polling and self.backend_key):
+        owner = self.active_controller()
+        if owner is not None and owner.loaded:
+            owner.settings.refresh()
+        elif self.ready or (not self.polling and self.backend_key):
             self.requestSettings.emit()

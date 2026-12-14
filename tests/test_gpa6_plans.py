@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from flydigi import identity
 from flydigi.application.apex_profiles import plan_edit, plan_profile
+from flydigi.application.gpa6_profiles import BatchWrite, EditorWrite
 from flydigi.codecs.gpa6 import blocks, profile, wire
 from flydigi.drivers import apex_profiles, journal
 from flydigi.drivers.gpa6_editor import ApexEditor
@@ -57,6 +58,23 @@ class Gpa6Plans(unittest.TestCase):
         self.assertEqual(value, Snapshot.capture(Draft(), captured_mapping=b"same"))
         self.assertTrue(value.same_baseline(replace(value, name="renamed")))
         self.assertFalse(value.same_baseline(replace(value, slot=2)))
+
+    def test_retained_layout_must_come_from_the_reviewed_mapping(self):
+        draft = Draft()
+        draft.cfg_id = draft.source["slot"]
+        draft.data.update({1: b"global", 6: b"motors"})
+        live = Snapshot.capture(draft, captured_mapping=b"same")
+        draft.data[5] = b"other"
+        after = Snapshot.capture(draft, captured_mapping=b"same")
+        EditorWrite(live, after, lighting=False, save=False)
+        BatchWrite(live, after, save=False, edit_globals=False)
+        # Agreement between drafts cannot establish what was in RAM 5.
+        before = replace(live, captured_mapping=b"other")
+        other = replace(after, captured_mapping=b"other")
+        with self.assertRaises(wire.ProtocolError):
+            EditorWrite(before, other, lighting=False, save=False)
+        with self.assertRaises(wire.ProtocolError):
+            BatchWrite(before, other, save=False, edit_globals=False)
 
     def test_reject_stale_out_of_order_or_incomplete_sequences(self):
         draft = Draft()

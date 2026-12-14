@@ -11,7 +11,7 @@ from .gpa6_live import Gpa6Live
 from flydigi.runtime.gpa6_jobs import Gpa6Request, Poll, Read, Setting, Switch
 from ..jobs.requests import Gpa6Job
 from flydigi.application.gpa6_profiles import EditorWrite
-from flydigi.application.settings import SETTINGS_BLOCKS, rebase_setting
+from flydigi.application.settings import SETTINGS_BLOCKS
 from flydigi.domain.gpa6_profile import Snapshot
 from flydigi.domain.sessions import Observation, Recovery, Review
 
@@ -36,7 +36,6 @@ class Gpa6Controller(QObject):
     stateChanged = Signal()
     snapshotChanged = Signal(object, object)
     notice = Signal(str)
-    refreshDevice = Signal()
 
     def __init__(self, profile, *, driver, path=lambda: ""):
         super().__init__(profile)
@@ -59,10 +58,18 @@ class Gpa6Controller(QObject):
             editor.changed.connect(self.errorsChanged)
         self._rescan = None
         self._available = lambda: True
-        self._settings_pending = lambda: False
+        self.settings = None
 
-    def bind(self, selected, *signals, available=lambda: True, rescan=None, settings_pending=lambda: False):
-        self._settings_pending = settings_pending
+    def bind_editors(self, settings, lights):
+        """Project the same session into both controls and the profile editor."""
+        lights.controller = self
+        self.profile.bind_lights(lights)
+        self.settings = settings
+        settings.bindGpa6(self)
+        self.snapshotChanged.connect(settings.gpa6Snapshot)
+        settings.changed.connect(self.changed)
+
+    def bind(self, selected, *signals, available=lambda: True, rescan=None):
         self._rescan = rescan
         self._selected = selected
         self._available = available
@@ -103,6 +110,12 @@ class Gpa6Controller(QObject):
         return (self.active and self.loaded and self.session.recovery not in (Recovery.CONFLICT, Recovery.RELOAD)
                 and (not self.writing or self._writing is self.session.request)
                 and (self._view is None or self._view.editable()))
+
+    @property
+    def accept_lighting_input(self):
+        # The page retires its controls during reload. A modification already
+        # on its way from the outgoing picker must still revoke discard approval.
+        return self.editable or (self.active and self.loaded and self.refreshing and not self.writing)
 
     @Property(bool, notify=changed)
     def busy(self):
@@ -196,9 +209,12 @@ class Gpa6Controller(QObject):
             if self._rescan:
                 self._rescan()
             return
-        self.refreshDevice.emit()
-        if self.revision == revision and self.canReload and self._selected():
-            self._submit(Read())
+        self._submit(Read())
+
+    @property
+    def active_slot(self):
+        """The observed running slot, independent of the currently displayed draft."""
+        return self.session.active if self.session.recovery not in (Recovery.CONFLICT, Recovery.RELOAD) else -1
 
     @Property(int, notify=changed)
     def slot(self):
@@ -243,29 +259,36 @@ class Gpa6Controller(QObject):
         return (not self.profile.macros.draftDirty and not self.profile.mappingIssue
                 and (save or self.profileDirty))
 
-    def setting_stale(self, baseline):
-        if baseline is self.session.baseline and not self.reloadRequired:
-            self._conflict()
+    def can_edit_settings(self, review):
+        if review is None:
+            # Standalone controls may precede the initial profile read.
+            return not self.loaded and not self.reloadRequired and not self.profile_busy
+        if not self.connected or self.reloadRequired:
+            return False
+        # Coalescing remains local through publication. A transient disable
+        # between installing the snapshot and notifying its controls would
+        # cancel an unrelated number input awaiting its debounce timer.
+        job = self._writing
+        if job and isinstance(job.operation, Setting) and not job.cancelled.is_set():
+            if self._publishing:
+                return review is job.baseline or review is self.session.baseline
+            return job is self.session.request and review is self.session.baseline
+        return self.ready and review is self.session.baseline
 
-    def setting_verified(self, change, observed):
-        """Advance the editor only after the backend verifies the readback."""
-        before = self.session.baseline
-        if (before is None or before.uid != change.uid or self.reloadRequired
-                or not self._selected() or before.global_data is None):
-            return
-        verified = rebase_setting(before, change, observed)
-        if verified is None:
-            self._conflict()
-            return
-        if verified == before:
-            return
-        self.cancel_probe()
-        self.written(verified, submitted=self.session.draft, written=SETTINGS_BLOCKS)
-        self.stateChanged.emit()
+    def submit_setting(self, request):
+        if (not self.ready or request.target.retired.is_set() or request.target.driver != self.driver
+                or request.target.uid != self.session.uid or request.baseline is not self.session.baseline):
+            return False
+        self._submit(Setting(request.change, request.baseline), settings_request=request)
+        return True
 
-    def submit_setting(self, change):
-        if self.ready and change.uid == self.session.uid:
-            self._submit(Setting(change, self.session.baseline))
+    def finish_setting(self, reply, *, reviewed):
+        job = self._writing
+        if job is None or job is not reply.job or job.settings_request is not reply.request:
+            return None
+        if job.cancelled.is_set() or not reviewed or job.baseline is not self.session.baseline:
+            return self.finished(job, None, reload_required=job.dispatched.is_set())
+        return self.finished(job, reply.snapshot, reload_required=reply.reload_required)
 
     def write(self, *, lighting, save, revision):
         if revision != self.revision or not self.can_write(lighting=lighting, save=save):
@@ -292,7 +315,7 @@ class Gpa6Controller(QObject):
 
     @property
     def occupied(self):
-        return self.profile_busy or self._settings_pending()
+        return self.profile_busy or (self.settings is not None and self.settings.writing_standalone())
 
     @Property(bool, notify=changed)
     def refreshing(self):
@@ -335,12 +358,13 @@ class Gpa6Controller(QObject):
             self._writing = None
         self.retire()
 
-    def _submit(self, operation, *, preserve=False, background=False):
+    def _submit(self, operation, *, preserve=False, background=False, settings_request=None):
         if self.occupied or not self.session.uid or not self._selected():
             return
         self.cancel_probe()
         request = Gpa6Request(self._driver, self.session.uid, operation)
-        job = Gpa6Job(request, path=self._path(), preserve_edits=preserve, background=background)
+        job = Gpa6Job(request, path=self._path(), preserve_edits=preserve, background=background,
+                      settings_request=settings_request)
         if not background:
             self.session.invalidate()
         self.session.submit(job, job.candidate, background=background)

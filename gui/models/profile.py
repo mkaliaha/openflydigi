@@ -111,7 +111,8 @@ class ProfileModel(QObject):
         self._sticks = StickModel(self)
         self._motion = MotionModel(self)
         self.gpa6 = Gpa6Profile(self, ApexLayout, editable=lambda: self.gpa6Controller.editable)
-        self.gpa6.edited.connect(self._publish_dirty)
+        self.gpa6.edited.connect(self.editsChanged)
+        self.gpa6.edited.connect(self.dirtyChanged)
         self._gpa6_controller = Gpa6Controller(self.gpa6, driver=Driver.APEX6)
         self._gpa6_controller.bind(lambda: self.activeController is not None, self.dirtyChanged, self.cfgIdChanged, self.writingChanged,
                           available=self.gpa6Available)
@@ -127,22 +128,16 @@ class ProfileModel(QObject):
         return not (self._restoring or self.fileBusy or self.macroReviewId)
 
     def _gpa6_state(self):
-        self._slots.setActive(self._session.active if not self.reloadRequired else -1)
         self.cfgIdChanged.emit()
         self.writingChanged.emit()
         self.dirtyChanged.emit()
 
     def _gpa6_read(self, observed, decision):
         if decision == Review.REPLACE:
-            self._slots.forget()
-            self._slots.setCurrent(observed.slot)
-            self._slots.setStored(observed.slot, observed, observed.name)
             self.loadedChanged.emit()
             self.titleChanged.emit()
-            self._publish_dirty()
-        elif decision == Review.MERGE:
-            self._slots.setStored(observed.slot, observed, self.title)
-        self.cfgIdChanged.emit()
+            self.editsChanged.emit()
+            self.dirtyChanged.emit()
 
     @property
     def _session(self):
@@ -259,7 +254,8 @@ class ProfileModel(QObject):
         if self.activeController is not None:
             self.activeController.retire()
         self._session.select(self._session.uid, retain=True)
-        self._slots.setActive(-1)
+        if self._editor is self._legacy:
+            self._slots.setActive(-1)
         if writing and self._editor is self._legacy:
             self._session.failed(dispatched=True)
             self.writingChanged.emit()
@@ -660,7 +656,8 @@ class ProfileModel(QObject):
         if cfg_id == self.cfgId:
             self._current_read = None
             self._reload_revision = None
-        self._slots.setStored(cfg_id, blob, title)
+        if self._editor is self._legacy:
+            self._slots.setStored(cfg_id, blob, title)
         self._finish_read(cfg_id)
         if cfg_id == self._session.slot:
             self._open(blob, raw)
@@ -691,7 +688,8 @@ class ProfileModel(QObject):
     @Slot(int)
     def setActive(self, cfg_id):
         self._session.active = cfg_id
-        self._slots.setActive(cfg_id)
+        if self._editor is self._legacy:
+            self._slots.setActive(cfg_id)
         self.cfgIdChanged.emit()
         self.dirtyChanged.emit()
         # The first time we learn what the pad is running, open that one. It is
@@ -701,7 +699,6 @@ class ProfileModel(QObject):
         if self._session.slot < 0 and cfg_id >= 0 and self._maintenance_pending is None and not self.refreshing:
             if self._editor is self.gpa6:
                 self._session.slot = cfg_id
-                self._slots.setCurrent(cfg_id)
             else:
                 self._load(cfg_id, current=False)
 
@@ -721,7 +718,8 @@ class ProfileModel(QObject):
             self._publish_dirty()
 
     def _publish_dirty(self):
-        self._slots.setDirtySlot(self._session.slot if self._session.dirty else -1)
+        if self._editor is self._legacy:
+            self._slots.setDirtySlot(self._session.slot if self._session.dirty else -1)
         if self._macro_review is not None and not self._matches_import(self._macro_review):
             self._retire_file()
         self.editsChanged.emit()

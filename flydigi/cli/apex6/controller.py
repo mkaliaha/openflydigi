@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: MIT
 
-"""Controller status, global settings, explicit slot selection and snapshots."""
+"""Controller status, global settings, and snapshots."""
 import json
 import os
 import sys
@@ -48,21 +48,6 @@ def set_setting(job: Invocation) -> int:
     if not result.confirmed:
         print("Setting unconfirmed by controller readback", file=sys.stderr)
         return 1
-    return 0
-
-
-def slot(job: Invocation) -> int:
-    args = job.args
-    publisher = job.catalog.publisher("switch", path=args.recovery)
-
-    def publish(before):
-        print(f"Recovery copy: {publisher(before)}", file=sys.stderr, flush=True)
-
-    selected = apex_profiles.switch_slot(
-        job.device.handle, args.number - 1, expected_uid=job.device.uid,
-        expected_slot=job.expected_slot,
-        expected_config=None, publish_recovery=publish)
-    print(f"Selected profile {selected.cfg_id + 1}")
     return 0
 
 

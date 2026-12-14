@@ -9,26 +9,25 @@ from functools import partial
 from pathlib import Path
 from typing import Callable, Union
 
-from ..codecs.gpa6.profiles import ProfileConfig
+from ..codecs.gpa6.profiles import Gpa6Config
 from ..domain.devices import Driver
 from ..domain.gpa6_profile import Package, RestoreScope, Snapshot
-from ..domain.vader5 import Config
-from ..domain.vader5_profile import Profile
-from . import apex6, vader5, vader5_library
+from . import apex6, vader5_library
 
 Loader = Callable[[Union[Path, str]], Package]
+_LIBRARIES: dict[Driver, type[apex6.Library] | type[vader5_library.Library]] = {
+    Driver.APEX6: apex6.Library,
+    Driver.VADER5: vader5_library.Library,
+}
 
 
 def restore_loader(scope: RestoreScope, *, allow_backup: bool = False) -> Loader:
     """Bind the decoder before review. Only explicit extraction may omit globals."""
-    if scope is RestoreScope.APEX_PROFILE:
-        return partial(apex6.load_package, allow_backup=allow_backup)
-    if scope is RestoreScope.VADER_PROFILE:
-        return partial(vader5_library.load_package, allow_backup=allow_backup)
-    if scope is RestoreScope.APEX_FULL:
-        return apex6.load_recovery
-    if scope is RestoreScope.VADER_FULL:
-        return vader5.load_package
+    for library in _LIBRARIES.values():
+        if scope is library.profile.scope:
+            return partial(library.profile.load_package, allow_backup=allow_backup)
+        if scope is library.backup.scope:
+            return library.backup.load_package
     raise ValueError("Unsupported GPA6 restore scope")
 
 
@@ -42,17 +41,12 @@ class Catalog:
 
     def __init__(self, driver: Driver, directory: Path | str | None = None) -> None:
         self.driver = driver
-        self.library: apex6.Library | vader5_library.Library
-        if driver is Driver.APEX6:
-            self.library = apex6.Library(directory)
-            self.profile_scope = RestoreScope.APEX_PROFILE
-            self.backup_scope = RestoreScope.APEX_FULL
-        elif driver is Driver.VADER5:
-            self.library = vader5_library.Library(directory)
-            self.profile_scope = RestoreScope.VADER_PROFILE
-            self.backup_scope = RestoreScope.VADER_FULL
-        else:
+        library = _LIBRARIES.get(driver)
+        if library is None:
             raise ValueError("Unsupported profile library format.")
+        self.library = library(directory)
+        self.profile_scope = self.library.profile.scope
+        self.backup_scope = self.library.backup.scope
 
     def load_profile(self, path: Path | str, *, extract: bool = False) -> Package:
         """An entry has the same portable scope whether addressed by ID or by path.
@@ -61,7 +55,7 @@ class Catalog:
         Their replacements include settings. Never grant a settings restore
         merely because the same path now names a complete recovery copy.
         """
-        return restore_loader(self.profile_scope, allow_backup=extract or self.library.contains_path(path))(path)
+        return self.library.profile.load_package(path, allow_backup=extract or self.library.contains_path(path))
 
     def load_entry(self, entry: str) -> Package:
         return self.load_profile(self.library.path(entry))
@@ -72,35 +66,14 @@ class Catalog:
             raise ValueError("Library entry changed. Review it again before restoring.")
 
     def load_backup(self, path: Path | str) -> Package:
-        return restore_loader(self.backup_scope)(path)
-
-    @staticmethod
-    def _check_capture(snapshot: Snapshot, expected_slot: int | None) -> None:
-        if (type(snapshot.slot) is not int or snapshot.slot not in range(4)
-                or snapshot.uid != snapshot.source().get("uid") or snapshot.slot != snapshot.source().get("slot")
-                or (expected_slot is not None and (type(expected_slot) is not int or snapshot.slot != expected_slot))):
-            raise ValueError("The active profile changed. No backup was created.")
+        return self.library.backup.load_package(path)
 
     def add(self, snapshot: Snapshot, *, name: str | None = None, expected_slot: int | None = None) -> str:
-        self._check_capture(snapshot, expected_slot)
-        if isinstance(self.library, apex6.Library):
-            return self.library.add(ProfileConfig.thaw(snapshot), name=name)
-        return self.library.add(Config.thaw(snapshot), name=name)
+        return self.library.add_capture(snapshot, name=name, expected_slot=expected_slot)
 
     def export(self, path: Path | str, snapshot: Snapshot, *, full: bool,
                expected_slot: int | None = None) -> None:
-        self._check_capture(snapshot, expected_slot)
-        if type(full) is not bool:
-            raise ValueError("Choose a portable profile or a full backup")
-        if self.driver is Driver.APEX6:
-            export = apex6.export_backup if full else apex6.export_config
-            export(path, ProfileConfig.thaw(snapshot))
-        else:
-            config = Config.thaw(snapshot)
-            if full:
-                vader5.export_config(path, config)
-            else:
-                vader5_library.export_config(path, Profile.from_config(config))
+        self.library.export_capture(path, snapshot, full=full, expected_slot=expected_slot)
 
     def publisher(self, operation: str = "edit", *, path: Path | str | None = None) -> Publisher:
         if operation not in ("edit", "switch", "restore"):
@@ -121,19 +94,8 @@ class Publisher:
     path: Path | None = field(default=None, init=False)
     entry: str | None = field(default=None, init=False)
 
-    def __call__(self, before: ProfileConfig | Config) -> Path:
+    def __call__(self, before: Gpa6Config) -> Path:
         if self.path is not None:
             raise ValueError("Recovery copy already published")
-        library = self.catalog.library
-        if isinstance(library, apex6.Library) and isinstance(before, ProfileConfig):
-            if self.destination is None and self.operation in ("switch", "restore"):
-                self.entry = library.publish_recovery(before, operation=self.operation)
-                self.path = library.path(self.entry)
-            else:
-                self.path = apex6.publish_recovery(before, path=self.destination)
-        elif isinstance(library, vader5_library.Library) and isinstance(before, Config):
-            path = vader5.recovery_path() if self.destination is None else self.destination
-            self.path = vader5.publish_recovery(path, before)
-        else:
-            raise ValueError("Recovery backup and selected controller family differ")
+        self.path, self.entry = self.catalog.library.recover(before, self.operation, self.destination)
         return self.path

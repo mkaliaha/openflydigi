@@ -9,7 +9,7 @@ from typing import Any
 from .. import gpa6, identity
 from ..domain.devices import Driver, valid_uid
 from ..drivers.apex_profiles import Apex6
-from ..drivers.gpa6_editor import verified_uid
+from ..drivers.gpa6_capture import verified_uid
 from . import gpa6_jobs as jobs
 from .gpa6_sessions import ApexSession
 
