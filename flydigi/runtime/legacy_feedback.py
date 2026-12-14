@@ -225,7 +225,7 @@ class LegacyFeedback:
         for payload in packets:
             with self.pad.lock:
                 ctrl = self.pad.ctrl
-                if ctrl is None or not self._current(generation) or not self.pad.has_triggers:
+                if ctrl is None or not self._current(generation):
                     break
                 try:
                     ctrl.send(payload, wait=0.0)

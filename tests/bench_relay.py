@@ -60,7 +60,7 @@ def trial(burst):
     device = SimpleNamespace(haptic_urbs=0, first_iso=None, stalls=None)
     server = SimpleNamespace(worker=SimpleNamespace(check=lambda: None), device=device, complete_one=complete)
     pad = SimpleNamespace(lock=threading.RLock(), generation=1, drops=0, motion_on=False, broken=False,
-                          ctrl=SimpleNamespace(path="stub", send=send), has_triggers=True, connected=True,
+                          ctrl=SimpleNamespace(path="stub", send=send), connected=True,
                           reader=SimpleNamespace(path="stub", fileno=lambda: -1), name="stub",
                           open=lambda: (True, None), poll=lambda: False, fds=lambda: [],
                           close=lambda: closed.append(True))

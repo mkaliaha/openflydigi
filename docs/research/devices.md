@@ -108,8 +108,8 @@ Capability consequences:
   * **Space Station gates its PS5 mode on force triggers** —
     `if (controller.IsSupportForceTrigger && EnablePs5)`. OpenFlydigi's
     [legacy relay](../../flydigi/relay.py) refuses Vader 5 Pro entirely.
-    `PadLink` checks the allowed models before setting `has_triggers`, so
-    the trigger capability flag cannot enable input or rumble for a Vader.
+    `PadLink` checks the model and force-trigger capability before
+    accepting a controller for legacy feedback.
   * **Reference behavior:** `IsSupportTriggerVibration` changes the vendor `SetVibration` command,
     sending `VibrationType.Both` rather than `VibrationType.Grip`. This would address a Vader 5's
     trigger motors as well as its grips. The current `effects.rumble` implementation sends only the

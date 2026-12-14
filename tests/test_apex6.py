@@ -482,7 +482,7 @@ class RumbleTests(unittest.TestCase):
     def test_cli_fusion_shortcut_and_missing_profile(self):
         from flydigi import games, xhaptics_presets
 
-        argv = ["--experimental", "fusion-play", "--profile", "default", "--stream", "42"]
+        argv = ["--experimental", "fusion-play", "--profile", "default", "--stream", "0042"]
         with tempfile.TemporaryDirectory() as tmp, patch.object(games, "DATA_DIR", Path(tmp)), \
                 patch.dict(os.environ, XDG_CONFIG_HOME=tmp), patch("sys.stderr", io.StringIO()):
             with self.assertRaises(SystemExit):
@@ -498,6 +498,7 @@ class RumbleTests(unittest.TestCase):
                 self.assertEqual(invoke(self.pad, *argv, root=Path(tmp)), 0)
                 command = play.call_args.args[2]
                 self.assertEqual(command[:-2], [str(renderer), "-game-profile", str(preset), "-stream", "42"])
+                self.assertEqual(play.call_args.kwargs["control"].stream, "42")
                 self.assertEqual(play.call_args.kwargs["trigger_profile"], "auto")
                 self.assertTrue(play.call_args.kwargs["grips"])
 
