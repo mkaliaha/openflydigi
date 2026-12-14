@@ -7,6 +7,7 @@ from __future__ import annotations
 from PySide6.QtCore import QObject, Property, QUrl, Signal, Slot
 from PySide6.QtQml import QmlElement, QmlUncreatable
 
+from flydigi.domain.devices import Driver, Feature, controller_features
 from .coordinators.gpa6 import Gpa6Controller
 from .navigation_policy import BY_KEY, SECTIONS, Draft, Intent, NativeWrite, Review, Selection
 
@@ -57,8 +58,9 @@ class Navigation(QObject):
     def _selected(self):
         devices = self.app.devices
         owner = self.currentNative
-        return Selection(devices.currentKind, owner is not None, bool(owner and owner.restricted),
-                         devices.capabilities, self.app.screen.nativePanel, self.app.xhaptics.running)
+        features = controller_features(owner.driver if owner else Driver.LEGACY, devices.capabilities,
+                                       panel=self.app.screen.reportedPanel, playing=self.app.xhaptics.running)
+        return Selection(devices.currentKind, features)
 
     def _refresh(self):
         selected = self._selected()
@@ -74,7 +76,7 @@ class Navigation(QObject):
     @Property("QVariantList", notify=routesChanged)
     def sections(self):
         selected = self._selection
-        return [dict(key=s.key, name=s.label, icon=s.icon, native=s.native, visible=selected.visible(s),
+        return [dict(key=s.key, name=s.label, icon=s.icon, visible=selected.visible(s),
                      page=selected.page(s)) for s in SECTIONS]
 
     @Property(str, notify=routesChanged)
@@ -83,7 +85,7 @@ class Navigation(QObject):
 
     @Property(bool, notify=routesChanged)
     def pollController(self):
-        return not self._selection.restricted
+        return Feature.BACKGROUND_STATUS in self._selection.features
 
     @Slot(str, str, result=str)
     def nextSection(self, current, previous_kind):

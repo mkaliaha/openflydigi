@@ -5,7 +5,7 @@
 """Share one session listing while keeping each selected relay independent."""
 from PySide6.QtCore import QObject, Signal, Slot
 
-from flydigi.domain.devices import Driver, feedback_driver
+from flydigi import ds5_session
 from ..models.dsmode import DsModeModel
 
 
@@ -24,8 +24,9 @@ class Relays(QObject):
         self._sessions = {}
         self._session_error = ""
         self._session_request = False
-        self.current = self._relay_model("", False)
+        self.current = self._relay_model("", None)
         devices.relayTargetChanged.connect(self.select)
+        device.thirdPartyChanged.connect(self.select)
         xhaptics.playbackChanged.connect(self.select)
 
     def connect_worker(self, worker):
@@ -60,10 +61,10 @@ class Relays(QObject):
         for model in list(self._models.values()):
             model.update_sessions(sessions, error)
 
-    def _relay_model(self, selector, native):
-        key = selector, native
+    def _relay_model(self, selector, route):
+        key = selector, route
         if key not in self._models:
-            model = DsModeModel(self, selector=selector, native=native)
+            model = DsModeModel(self, selector=selector, route=route)
             model.failed.connect(lambda message: self._failed(
                 f"{selector}: {message}" if model is not self.current else message))
             model.refreshRequested.connect(self._refresh_sessions)
@@ -74,16 +75,16 @@ class Relays(QObject):
         return self._models[key]
 
     def select(self):
-        selector, code, supported = self._devices.relay_target()
-        driver = feedback_driver(code)
-        native = driver is Driver.APEX6
-        model = self._relay_model(selector, native)
+        target = self._devices.relay_target()
+        model = self._relay_model(target.selector, target.route)
         if model is not self.current:
             self.current.polling = False
-            self.current.set_can_start(False)
+            self.current.set_controls(ds5_session.RelayControls())
             self.current = model
             self._refresh_sessions()
             self.changed.emit()
-        ready = bool(driver and supported and selector and self._selected_pad() == selector)
-        self._xhaptics.target(selector if native else "", self._devices.capabilities, ready and native)
-        model.set_can_start(ready and not self._xhaptics.running)
+        controls = target.controls(self._selected_pad(), third_party=self._device.thirdParty,
+                                   playing=self._xhaptics.running)
+        model.set_controls(controls)
+        # Changing the playback target can synchronously publish a new state.
+        self._xhaptics.target(controls.playback_selector, self._devices.capabilities, controls.can_play)

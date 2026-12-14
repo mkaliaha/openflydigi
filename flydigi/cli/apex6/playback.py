@@ -72,7 +72,7 @@ def forza(job: Invocation) -> int:
                "-preset", args.preset, "-port", str(args.port), "-duration", args.duration]
     playback = dict(path=ctrl.path, game=args.game, stream=f"UDP {args.port}")
     selector = "uid:" + uid
-    with ds5_session.claim(selector, native=True, playback=playback) as publish, \
+    with ds5_session.claim(selector, route=ds5_session.APEX6, playback=playback) as publish, \
             control(selector, args.diagnostics, args.game, playback["stream"],
                     preset=args.preset) as monitor:
         with ctrl.claim():
@@ -104,7 +104,7 @@ def fusion(job: Invocation) -> int:
         parser.error("Fusion sessions do not support --reconnect")
     ctrl, uid = job.device.handle, job.device.uid
     playback = dict(path=ctrl.path, game=args.profile or "default", stream=args.stream)
-    with ds5_session.claim("uid:" + uid, native=True, playback=playback) as publish, \
+    with ds5_session.claim("uid:" + uid, route=ds5_session.APEX6, playback=playback) as publish, \
             control("uid:" + uid, getattr(args, "diagnostics", None),
                     playback["game"], args.stream) as monitor, \
             waveform.rumble_reader(ctrl, experimental=args.experimental, expected_uid=uid) as (fd, info):

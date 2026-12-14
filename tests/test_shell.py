@@ -1330,7 +1330,7 @@ def test_apex6_pages_and_switching_back_to_apex5(qt_app):
         pump(qt_app)
         check("Apex 5 model returns after switching", app.thread.worker.executor._ctrl is legacy
               and not app.profile.apex6 and app.profile.loaded)
-        check("Apex 5 lighting replaces native edits", not app.lighting.usesNative and not app.lighting.dirty)
+        check("Apex 5 lighting replaces native edits", not app.lighting.profileLighting and not app.lighting.dirty)
         check("Apex 5 sidebar returns", window.property("drawerSections").toVariant() == SECTIONS)
         window.openSection(ALL_SECTIONS.index("Buttons"))
         app.devices.select(0)
@@ -1340,13 +1340,13 @@ def test_apex6_pages_and_switching_back_to_apex5(qt_app):
               and app.profile.apex6 and app.profile.loaded)
         window.openSection(ALL_SECTIONS.index("DualSense"))
         check("native DualSense works without adaptive triggers",
-              not app.devices.capabilities.get("adaptive_triggers") and app.devices.relay_target()[2])
+              not app.devices.capabilities.get("adaptive_triggers") and app.devices.relay_target().available)
         app.devices.select(2)
         pump(qt_app)
         check("switching to Vader leaves the relay page",
               window.property("openPageTitle") == "Controller"
               and "DualSense" not in window.property("drawerSections").toVariant()
-              and not app.devices.relay_target()[2])
+              and not app.devices.relay_target().available)
         check("Vader offers the vendor's factory lighting slots",
               app.devices.capabilities["factory_lighting_slots"] == [0, 1, 3])
         window.openSection(ALL_SECTIONS.index("Buttons"))

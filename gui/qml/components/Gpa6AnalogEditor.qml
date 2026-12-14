@@ -134,10 +134,10 @@ ColumnLayout {
             description: {
                 if (root.editor.isStick)
                     return root.editor.playbackLimits
-                        ? "Start at a radius of 0–250 and end higher, up to 255. Choose 8 directions to use diagonals."
+                        ? "Start at a radius of 0–" + root.editor.maximumStart + " and end higher, up to 255. Choose 8 directions to use diagonals."
                         : "Each zone binds a direction and radius range (0–255) to an output. Overlapping zones and repeated directions are allowed."
                 return root.editor.playbackLimits
-                    ? "Start at " + root.editor.minimumStart + "–250 and end higher, up to 255. Leave room for the response curve to press and release the output."
+                    ? "Start at " + root.editor.minimumStart + "–" + root.editor.maximumStart + " and end higher, up to 255. Leave room for the response curve to press and release the output."
                     : "Each zone binds a travel range (0–255) to an output. Overlapping zones are allowed. These controls do not change trigger resistance or vibration."
             }
         }
@@ -199,7 +199,7 @@ ColumnLayout {
                     objectName: "nativeZoneStart"
                     // Keep out-of-range stored values visible until repaired.
                     from: Math.min(root.editor.minimumStart, root.editor.start)
-                    to: root.editor.playbackLimits ? Math.max(root.editor.start, Math.min(250, root.editor.stop - 1)) : root.editor.stop
+                    to: root.editor.playbackLimits ? Math.max(root.editor.start, Math.min(root.editor.maximumStart, root.editor.stop - 1)) : root.editor.stop
                     Binding on value {
                         value: root.editor.start
                         restoreMode: Binding.RestoreNone

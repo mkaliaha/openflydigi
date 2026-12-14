@@ -18,8 +18,8 @@ from flydigi.application.settings import SettingChange
 from flydigi.domain.devices import Driver, OperationCancelled
 from flydigi.drivers import apex_profiles, vader5
 from flydigi.mock.apex6 import build_pad
-from gui.jobs import gpa6 as jobs
-from gui.jobs.gpa6_sessions import ApexSession, VaderSession
+from flydigi.runtime import gpa6_jobs as jobs
+from flydigi.runtime.gpa6_sessions import ApexSession, VaderSession
 
 
 class SharedJobs(MockBusTests):
@@ -183,7 +183,7 @@ class SharedJobs(MockBusTests):
                     jobs.dispatch(jobs.NativeRequest(driver, ctrl.uid, wrong_setting), settings_session)
                 # A mixed lifetime would silently ignore one of the
                 # retirement checks inside the settings transaction.
-                setting = jobs.Setting(change, before if vader else None)
+                setting = jobs.Setting(change, before) if vader else jobs.CurrentSetting(change)
                 with self.assertRaises(ValueError):
                     jobs.dispatch(jobs.NativeRequest(driver, ctrl.uid, setting),
                                   replace(settings_session, check_cancelled=lambda: None))

@@ -8,11 +8,11 @@ import os
 import sys
 
 from ...application.settings import SettingChange, set_setting as change_setting
-from ...codecs.gpa6.blocks import global_config
+from ...domain.devices import Driver
 from ...domain.settings import GLOBAL_VALUES, validate_global
 from ...drivers import apex_profiles, bus
 from ...storage import packages
-from ...drivers.settings import ProfileSettings
+from ...drivers.settings import ProfileSettings, read_settings
 from .session import Invocation
 
 
@@ -25,8 +25,8 @@ def info(job: Invocation) -> int:
 
 
 def settings(job: Invocation) -> int:
-    protocol = job.device.protocol
-    print(json.dumps(global_config(protocol.read_ram(1), protocol.versions()[0]), indent=2))
+    fields = read_settings(job.device.handle, driver=Driver.APEX6, expected_uid=job.device.uid)
+    print(json.dumps(fields, indent=2))
     return 0
 
 

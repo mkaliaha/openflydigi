@@ -31,7 +31,7 @@ except ImportError:
 
 from flydigi import lighting as led
 from flydigi import dsmode as ds_backend
-from flydigi import effects, host_client, prefs, profile_write
+from flydigi import ds5_session, effects, host_client, prefs, profile_write
 from flydigi.application.legacy_profiles import ResetResult
 from flydigi.codecs import legacy
 from flydigi.codecs.legacy import curves
@@ -1563,12 +1563,36 @@ def make_lighting():
 
 
 def test_lighting_loads_clean():
+    from flydigi.codecs.gpa6 import blocks
+
     model = make_lighting()
     check("lighting loads", model.loaded)
     check("a freshly read lighting config is not dirty", not model.dirty)
     check("the effect picker starts on 'keep what is on the pad'",
           model.effect == 0 and models.EFFECT_NAMES[0] == models.KEEP_CURRENT)
     check("it reports the frame geometry", "frames of" in model.info, model.info)
+    original = bytes(model._edited.blob)
+    picker = model.paletteRevision
+    model.clearProfile()
+    check("a profile with no read has no lighting authority",
+          model.profileLighting and not model.loaded and not model.canWrite)
+    blob = blocks.encode_lighting({"base": {"mode": 1, "config": {
+        "brightness": 50, "color": {"r": 11, "g": 12, "b": 13}}}, "vibration": False})
+    model.replaceProfile(blob)
+    model.setColour(picker, 0, "#ff00ff")
+    check("a stale frame palette cannot edit profile lighting",
+          model.loaded and model.colours.colours() == [(11, 12, 13)] and not model.canWrite)
+    model.effect = 2
+    model.speed = 77
+    check("profile speed uses LGHT units", model.speed == 77 and model.cycleTime == 23
+          and (model.speedMin, model.speedMax) == (0, 100))
+    picker = model.paletteRevision
+    model.configLoaded(original)
+    model.setColour(picker, 0, "#ff00ff")
+    check("reading frames restores the legacy editor and retires the profile picker",
+          not model.profileLighting and model.effect == 0 and not model.dirty
+          and (model.speedMin, model.speedMax) == (models.CYCLE_MIN, models.CYCLE_MAX)
+          and bytes(model._edited.blob) == original)
 
 
 def test_choosing_an_effect_rewrites_the_frames():
@@ -1950,9 +1974,9 @@ def make_dsmode(state, start=None):
     host_client.stop_relay = lambda *a, **k: (STOPS.append((a, k)), True)[1]
     if start is not None:
         ds_backend.start = start
-    model = models.DsModeModel(selector="uid:" + "ab" * 13)
+    model = models.DsModeModel(selector="uid:" + "ab" * 13, route=ds5_session.LEGACY)
     model.refreshRequested.connect(lambda: model.update_sessions({}))
-    model.set_can_start(True)
+    model.set_controls(ds5_session.RelayControls(can_start=True))
     return model
 
 
@@ -2552,7 +2576,8 @@ def test_daemon_choices_require_a_unique_compatible_controller():
     first = pad_entry(2, "Desk")
     other = pad_entry(4, "Other")
     devices = [first, dict(other, uid=None), other, dict(other, path="/dev/hidraw9"),
-               pad_entry(5, "Unsupported", supported=False), dict(pad_entry(6), code="f5"),
+               pad_entry(5, "Unsupported", supported=False),
+               dict(pad_entry(6), code="f5", device_type=130, firmware="7.1.5.4"),
                dict(pad_entry(7), code="k6", dialect="gpa6", supported=False),
                dict(pad_entry(8), error="Busy"), dict(pad_entry(10), relay_only=True), dock_entry(3)]
     model.devicesReceived(devices)
@@ -2612,10 +2637,10 @@ def test_the_sidebar_is_told_what_the_selected_pad_can_do():
         model.devicesReceived([dict(native, features=features)])
         model.select(0)
         check("native relay eligibility follows reported haptics",
-              model.capabilities["dualsense_relay"] == model.relay_target()[2] == expected)
+              model.capabilities["dualsense_relay"] == model.relay_target().available == expected)
     model.devicesReceived([dict(native, relay_only=True)])
     check("an exclusive native relay still offers Stop", model.capabilities["dualsense_relay"]
-          and not model.relay_target()[2])
+          and not model.relay_target().available)
 
     # An empty bus reads as "can nothing", which is what hides those pages
     # while the window is still looking for a controller.
@@ -3312,10 +3337,16 @@ def test_native_screen_limits_and_stock_resource():
 
     model, _ = screen_model_with(4)
     native = {"device_type": 150, "screen": True, "connect_type": "dongle"}
+    check("legacy panel uses 10 ms increments and idle controls",
+          (model.intervalMin, model.intervalMax, model.intervalStep) == (10, 2550, 10)
+          and model.idleSettings and not model.acceptsStock)
     model.infoReceived(native)
+    check("a changed panel updates the existing animation's limits and estimate",
+          (model.intervalMin, model.intervalMax, model.intervalStep) == (1, 2500, 1)
+          and not model.idleSettings and model.acceptsStock and model.estimate == "about 12 seconds")
     check("receiver cannot start a native upload", not model.canUpload and "cable" in model.uploadBlocked)
     model.infoReceived(dict(native, connect_type="wired"))
-    check("wired native panel can upload", model.nativePanel and model.canUpload)
+    check("wired native panel can upload", model.reportedPanel and model.canUpload)
     model.upload()
     check("native screen explains reconnect only on handover timeout",
           model.busy and "times out" in model.progressText and "reconnect" in model.progressText)
@@ -3342,6 +3373,10 @@ def test_native_screen_limits_and_stock_resource():
         check("stock uploads preserve original bytes and set the stock flag",
               sent == [([raw, raw], 100, True)])
         model.uploadFinished(True)
+        model.infoReceived({"device_type": 128, "connect_type": "wired"})
+        model.upload()
+        check("returning to a legacy panel prevents replay of an incompatible stock image",
+              not model.canUpload and not model.openStock(QUrl.fromLocalFile(str(file))) and len(sent) == 1)
         model.clear()
 
 

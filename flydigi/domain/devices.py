@@ -6,9 +6,21 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
+from typing import Mapping
 
 from . import builds, models
 from .selectors import is_hex
+
+
+class Connection(Enum):
+    SELECTION = "selection"
+    REQUEST = "request"
+
+
+class SettingsRoute(Enum):
+    COMMAND = "command"
+    INDEPENDENT = "independent-profile-review"
+    EDITOR = "editor-profile-review"
 
 
 class Driver(Enum):
@@ -17,6 +29,68 @@ class Driver(Enum):
     VADER5 = "vader5-gpa6"
     DOCK = "cd2"
 
+    @property
+    def connection(self) -> Connection:
+        return Connection.SELECTION if self in (Driver.LEGACY, Driver.APEX6) else Connection.REQUEST
+
+    @property
+    def settings(self) -> SettingsRoute:
+        if self is Driver.LEGACY:
+            return SettingsRoute.COMMAND
+        if self is Driver.APEX6:
+            return SettingsRoute.INDEPENDENT
+        if self is Driver.VADER5:
+            return SettingsRoute.EDITOR
+        raise ValueError("Expected a controller settings driver")
+
+
+def selected_driver(code: str) -> Driver:
+    """Resolve a verified persistent connection. Request-scoped readers never enter here."""
+    if code == "k6":
+        return Driver.APEX6
+    if code in models.SUPPORTED:
+        return Driver.LEGACY
+    raise ValueError("Unknown selected controller")
+
+
+class Feature(Enum):
+    """Controller functions available for presentation. Effects still require support()."""
+    PROFILE_EDITOR = "gpa6-profile"
+    BACKGROUND_STATUS = "background-status"
+    TRIGGERS = "triggers"
+    SCREEN = "screen"
+    GAME_BINDINGS = "game-bindings"
+    XHAPTICS = "xhaptics"
+    DUALSENSE = "dualsense"
+
+
+def controller_features(driver: Driver, capabilities: Mapping[str, object], *,
+                        panel: bool = False, playing: bool = False) -> frozenset[Feature]:
+    """Combine the qualified driver with live panel and playback observations."""
+    if driver is Driver.VADER5:
+        # The restricted reader opens for individual operations. It cannot
+        # service background telemetry or borrow another pad's live capabilities.
+        return frozenset((Feature.PROFILE_EDITOR, Feature.TRIGGERS))
+    enabled = {Feature.BACKGROUND_STATUS}
+    if driver is Driver.APEX6:
+        enabled.update((Feature.PROFILE_EDITOR, Feature.TRIGGERS))
+        if panel:
+            enabled.add(Feature.SCREEN)
+        if playing or capabilities.get("trigger_haptic") or capabilities.get("haptic_grip"):
+            enabled.add(Feature.XHAPTICS)
+    elif driver is Driver.LEGACY:
+        if capabilities.get("adaptive_triggers"):
+            enabled.update((Feature.GAME_BINDINGS, Feature.TRIGGERS))
+        if capabilities.get("trigger_travel"):
+            enabled.add(Feature.TRIGGERS)
+        if capabilities.get("screen"):
+            enabled.add(Feature.SCREEN)
+    else:
+        return frozenset()
+    if capabilities.get("dualsense_relay"):
+        enabled.add(Feature.DUALSENSE)
+    return frozenset(enabled)
+
 
 class OperationCancelled(RuntimeError):
     """The owner retired before the first active mutation was dispatched."""
@@ -24,6 +98,7 @@ class OperationCancelled(RuntimeError):
 
 class Operation(Enum):
     INSPECT = "inspect"
+    CONNECT = "connect"
     SETTING = "setting"
     EDIT = "edit"
     SAVE = "save"
@@ -89,7 +164,7 @@ class Observation:
     uid: str | None = None
     code: str | None = None
     device_type: int | None = None
-    native: bool = False
+    dialect: str = "legacy"
     firmware: str | None = None
     connection: str | None = None
     features: int | None = None
@@ -125,16 +200,16 @@ def valid_uid(uid: str | None, driver: Driver) -> bool:
 
 def driver_for(obs: Observation) -> Driver | None:
     if obs.kind == "dock":
-        return Driver.DOCK if not obs.native and obs.device_type in models.DOCK_TYPES else None
+        return Driver.DOCK if obs.dialect == "legacy" and obs.device_type in models.DOCK_TYPES else None
     if obs.kind != "pad" or obs.device_type is None or obs.code != models.code_for(obs.device_type):
         return None
-    if obs.native:
+    if obs.dialect == "gpa6":
         if obs.code == "k6":
             return Driver.APEX6
         if obs.code == "f5" and builds.vader_for(obs.device_type, obs.firmware, obs.features):
             return Driver.VADER5
-    elif obs.code in models.SUPPORTED and not models.firmware_error(
-            dict(code=obs.code, firmware=obs.firmware, native=False)):
+    elif obs.dialect == "legacy" and obs.code in models.SUPPORTED and not models.firmware_error(
+            dict(code=obs.code, firmware=obs.firmware, dialect=obs.dialect)):
         return Driver.LEGACY
     return None
 

@@ -3,7 +3,11 @@
 # SPDX-License-Identifier: MIT
 
 """One relay or Fusion owner per controller, identifiable after desktop restarts."""
+from __future__ import annotations
+
 import contextlib
+from dataclasses import dataclass
+from enum import Enum, auto
 import fcntl
 import json
 import os
@@ -23,6 +27,98 @@ def full_selector(value, *, driver=None):
     return driver is None or valid_uid(value[4:].lower(), driver)
 
 
+class Capability(Enum):
+    AUTO_SELECT = auto()
+    EXPERIMENTAL = auto()
+    STANDARD_INPUT = auto()
+    REPLAY_TRIGGERS = auto()
+    EXCLUSIVE_HANDLE = auto()
+    FUSION_TRIGGERS = auto()
+    PLAYBACK = auto()
+    STEREO_WAVEFORMS = auto()
+
+
+@dataclass(frozen=True)
+class RelayRoute:
+    """A relay implementation. A route alone never authorizes output."""
+    driver: Driver
+    code: str
+    products: tuple[str, ...]
+    arguments: tuple[str, ...]
+    capabilities: frozenset[Capability]
+
+    def accepts(self, selector):
+        return full_selector(selector, driver=self.driver)
+
+    def validate(self, selector, *, fusion_triggers):
+        if selector is None and Capability.AUTO_SELECT not in self.capabilities:
+            raise ValueError("The experimental Apex 6 relay needs a selected controller")
+        if selector is not None and not self.accepts(selector):
+            raise ValueError("Choose an identified controller for this DualSense relay")
+        if fusion_triggers and Capability.FUSION_TRIGGERS not in self.capabilities:
+            raise ValueError("Shared Fusion triggers require the Apex 6 relay")
+
+
+LEGACY = RelayRoute(Driver.LEGACY, "k5", ("0x37d7/0x2501",), (),
+                    frozenset({Capability.AUTO_SELECT, Capability.STANDARD_INPUT, Capability.REPLAY_TRIGGERS}))
+APEX6 = RelayRoute(Driver.APEX6, "k6", (*LEGACY.products, "0x37d7/0x2502"), ("--experimental-apex6",),
+                   frozenset({Capability.EXPERIMENTAL, Capability.EXCLUSIVE_HANDLE, Capability.FUSION_TRIGGERS,
+                              Capability.PLAYBACK, Capability.STEREO_WAVEFORMS}))
+_ROUTES = {route.driver: route for route in (LEGACY, APEX6)}
+
+
+@dataclass(frozen=True)
+class RelayControls:
+    can_start: bool = False
+    input_conflict: bool = False
+    playback_selector: str = ""
+    can_play: bool = False
+
+
+@dataclass(frozen=True)
+class RelayTarget:
+    selector: str = ""
+    route: RelayRoute | None = None
+    available: bool = False
+
+    def controls(self, selected, *, third_party=False, playing=False):
+        if self.route is None:
+            return RelayControls()
+        features = self.route.capabilities
+        ready = self.available and selected == self.selector
+        conflict = third_party and Capability.STANDARD_INPUT in features
+        playback = Capability.PLAYBACK in features
+        return RelayControls(can_start=ready and not conflict and not playing,
+                             input_conflict=conflict, playback_selector=self.selector if playback else "",
+                             can_play=ready and playback)
+
+
+def relay_target(entry):
+    """Resolve the implementation and eligibility once for the selection.
+
+    A session row keeps the original relay addressable for Stop, even if its
+    physical device is asleep. Only a separate, live observation permits Start.
+    """
+    route = _ROUTES.get(feedback_driver(entry.get("code")))
+    if route is None or not route.accepts(registry.key(entry)):
+        return RelayTarget()
+    observed = observation(entry)
+    if not observed.owns_session and driver_for(observed) is not route.driver:
+        return RelayTarget()
+    return RelayTarget(registry.key(entry), route, support(observed, Operation.RELAY).available)
+
+
+def feedback_capabilities(entry):
+    """Keep an existing owner's Stop control even when output is unavailable."""
+    target = relay_target(entry)
+    caps = {"dualsense_relay": target.available or bool(target.route and entry.get("relay_only"))}
+    if target.route and Capability.PLAYBACK in target.route.capabilities:
+        features = entry.get("features", {})
+        caps.update({key: bool(features.get(key)) for key in ("trigger_haptic", "haptic_grip")})
+        caps["playback"] = entry.get("playback", {})
+    return caps
+
+
 def require_relay(entry, driver):
     """Check a discovery row on selection and reconnect, before opening evdev."""
     obs = observation(entry)
@@ -34,13 +130,12 @@ def require_relay(entry, driver):
     return registry.key(entry)
 
 
-def target(selector, *, native=False):
+def target(selector, *, route=LEGACY):
     """Resolve CLI nicknames, paths and the single-pad default once, before serving."""
-    driver = Driver.APEX6 if native else Driver.LEGACY
     if full_selector(selector):
         # A sleeping pad can start from its saved UUID. The input link must
         # still qualify the actual pad on discovery and on its open handle.
-        if not full_selector(selector, driver=driver):
+        if not route.accepts(selector):
             raise registry.DeviceNotFound("Invalid controller UUID for this DualSense relay")
         return selector.lower()
     if selector is not None:
@@ -48,14 +143,14 @@ def target(selector, *, native=False):
             raise registry.DeviceNotFound("Empty device selector")
         entry = registry.find(selector, registry.KIND_PAD, skip_busy=True)
     else:
-        if native:
+        if Capability.AUTO_SELECT not in route.capabilities:
             raise registry.DeviceNotFound("The Apex 6 relay needs an explicit controller")
         pads = [e for e in registry.list_devices(registry.KIND_PAD, deep=True, skip_busy=True)
-                if e["supported"] and feedback_driver(e.get("code")) is driver]
+                if e["supported"] and feedback_driver(e.get("code")) is route.driver]
         if not pads:
             raise registry.DeviceNotFound("No supported legacy controller is attached")
         entry = pads[0]
-    return require_relay(entry, driver)
+    return require_relay(entry, route.driver)
 
 
 def _directory():
@@ -72,11 +167,12 @@ def _start_time(pid):
 
 
 @contextlib.contextmanager
-def claim(selector, *, native=False, motors=False, usb=True, logged=False, hide_physical=False,
+def claim(selector, *, route=LEGACY, motors=False, usb=True, logged=False, hide_physical=False,
           fusion_triggers=False, playback=None):
     """Publish ownership while holding the lock, including through sleep and cleanup."""
     if not full_selector(selector):
         raise ValueError("A relay needs a full controller UUID")
+    route.validate(selector, fusion_triggers=fusion_triggers)
     directory = _directory()
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     path = directory / selector[4:].lower()
@@ -97,7 +193,7 @@ def claim(selector, *, native=False, motors=False, usb=True, logged=False, hide_
                     raise ValueError(f"Stop DualSense or xHaptics playback on {selector} first") from None
                 raise RuntimeError(f"DualSense emulation is already running for {selector}") from None
         info = dict(pid=os.getpid(), start=_start_time(os.getpid()),
-                    native=native, motors=motors, usb=usb, logged=logged, hide_physical=hide_physical,
+                    native=route.driver is Driver.APEX6, motors=motors, usb=usb, logged=logged, hide_physical=hide_physical,
                     fusion_triggers=fusion_triggers)
 
         if playback:
@@ -181,3 +277,48 @@ def active_sessions(*, include_hid=False):
 
 def usb_sessions():
     return active_sessions()
+
+
+def _session_route(record):
+    """Decode the version 1 status bit only at the ownership boundary."""
+    return APEX6 if record.get("native") else LEGACY
+
+
+def _owned_row(entries, selector, path):
+    # Never replace the identity of a different controller at a reused path.
+    pads = [row for row in entries if row["kind"] == registry.KIND_PAD]
+    return next((row for row in pads if registry.key(row) == selector), None) or next(
+        (row for row in pads if not row.get("uid") and row["path"] == path), None)
+
+
+def discover(sessions, *, helper_error=False):
+    """Project running owners into discovery without granting device access."""
+    playback = playback_sessions()
+    entries = registry.list_devices(deep=True, skip_busy=bool(sessions or playback or helper_error))
+    for selector, owner in playback.items():
+        if not APEX6.accepts(selector):
+            continue
+        row = _owned_row(entries, selector, owner.get("path"))
+        if row is not None:
+            row.update(uid=selector[4:], code=APEX6.code, dialect="gpa6", model=row.get("model") or "Apex 6",
+                       features=owner.get("features", {}), playback=owner, relay_only=True,
+                       error="xHaptics active")
+    for selector, record in sessions.items():
+        route = _session_route(record)
+        if not route.accepts(selector):
+            continue
+        info = record.get("pad", {})
+        row = _owned_row(entries, selector, info.get("path"))
+        if row is not None and row.get("uid"):
+            if Capability.EXCLUSIVE_HANDLE in route.capabilities or record.get("hide_physical"):
+                row["relay_only"] = True
+            continue
+        # A sleeping controller or a relay holding the whole HID interface
+        # still needs a Stop action after the desktop is restarted.
+        if row is None:
+            row = {}
+            entries.append(row)
+        row.update(kind="pad", uid=selector[4:], path=info.get("path") or selector,
+                   code=route.code, nickname=info.get("nickname"), model=info.get("model") or "DualSense relay",
+                   error="DualSense emulation active", relay_only=True)
+    return entries

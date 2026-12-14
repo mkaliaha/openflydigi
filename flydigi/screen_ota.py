@@ -44,7 +44,7 @@ import time
 from typing import Callable
 
 from . import blobs
-from .application.screens import OtaError
+from .application.screens import OtaError, apex6_frame_rate
 from .domain.devices import Driver
 from .codecs import panel
 
@@ -403,7 +403,7 @@ class _PictureTransfer:
 _APEX5 = _PictureTransfer(variable_tail=False, read_chunks=1, timeout=REPLY_TIMEOUT, attempts=1, base_delay=0,
                           frame_rate=frame_rate)
 _APEX6 = _PictureTransfer(variable_tail=True, read_chunks=32, timeout=3.0, attempts=4, base_delay=0.2,
-                          frame_rate=lambda ms: max(1, int((ms + 5) // 10)))
+                          frame_rate=apex6_frame_rate)
 
 
 def _read_ack(link, opcode, payload, transfer):

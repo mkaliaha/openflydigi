@@ -13,9 +13,10 @@ from flydigi import identity
 from flydigi.application.gpa6_profiles import EditorWrite
 from flydigi.application.restore import Preview
 from flydigi.application.settings import SettingChange, SettingsPort, set_setting
-from flydigi.domain.devices import Driver, OperationCancelled, valid_uid
+from flydigi.domain.devices import Connection, Driver, OperationCancelled, SettingsRoute, valid_uid
 from flydigi.domain.native import Snapshot
-from flydigi.drivers.gpa6_pad import Gpa6Pad
+from flydigi.drivers.gpa6_pad import Gpa6Pad, switch_rejected
+from flydigi.drivers.journal import RolledBack
 from flydigi.drivers.settings import ProfileSettings
 
 
@@ -40,6 +41,11 @@ class Setting:
     change: SettingChange
     baseline: Snapshot | None = None
     save: bool = False
+
+
+@dataclass(frozen=True)
+class CurrentSetting(Setting):
+    """The settings page has no profile review. Capture one under the claim."""
 
 
 @dataclass(frozen=True)
@@ -74,6 +80,18 @@ class NativeRequest:
     uid: str
     operation: Operation
 
+    @property
+    def connection(self) -> Connection:
+        return self.driver.connection
+
+    @classmethod
+    def setting(cls, driver: Driver, uid: str, change: SettingChange, baseline: Snapshot | None) -> NativeRequest:
+        """Only an independent settings endpoint can acquire its own fresh review."""
+        if driver.settings is not SettingsRoute.INDEPENDENT:
+            raise ValueError("Expected an independent controller settings endpoint")
+        edit = Setting(change, baseline) if baseline is not None else CurrentSetting(change)
+        return cls(driver, uid, edit)
+
 
 @dataclass(frozen=True)
 class Status:
@@ -101,6 +119,13 @@ class Effect:
 Result = Union[Status, Profile, Observation, Effect]
 
 
+def mutation_uncertain(op: Operation, error: BaseException, *, dispatched: bool) -> bool:
+    """A lost reply or failed verification cannot authorize a second mutation."""
+    if not dispatched or isinstance(error, RolledBack):
+        return False
+    return not (isinstance(op, Switch) and switch_rejected(error))
+
+
 @dataclass(frozen=True)
 class Session(ABC):
     """The queue lends one bound driver and the lifetime of this job.
@@ -110,7 +135,6 @@ class Session(ABC):
     """
     driver: ClassVar[Driver]
     pad_type: ClassVar[type[Gpa6Pad[Any]]]
-    independent_settings: ClassVar[bool] = False
 
     pad: Gpa6Pad[Any]
     check_cancelled: Callable[[], None] | None = None
@@ -127,8 +151,14 @@ class Session(ABC):
         if self.cancelled is not None and self.cancelled.is_set():
             raise OperationCancelled("Selection retired before dispatch.")
 
-    @abstractmethod
-    def require_lifetime(self, op: Mutation) -> None: ...
+    def require_lifetime(self, op: Mutation) -> None:
+        # The session owns this choice. Supplying different signals cannot
+        # replace a cached handle check or waive a request's dispatch event.
+        if self.driver.connection is Connection.SELECTION and not isinstance(op, Setting):
+            if self.check_cancelled is None or self.cancelled is not None:
+                raise ValueError("Expected the selected handle's lifetime check")
+        elif self.cancelled is None or self.dispatched is None or self.check_cancelled is not None:
+            raise ValueError("Expected retirement and dispatch signals from the original selection")
 
     def settings(self, op: Setting, publish: Publish) -> SettingsPort[Any]:
         return ProfileSettings(self.pad, baseline=op.baseline, cancelled=self.cancelled,
@@ -176,15 +206,17 @@ def dispatch(request: NativeRequest, session: Session) -> Result:
     if isinstance(op, (Record, Vibration)):
         return _effect(op, session)
 
-    # Standalone settings with a separate recovery file need no open
-    # profile. A live review must follow the edit all the way to A0.
+    # The independent settings endpoint can request a fresh baseline.
+    # A live review must follow an edit all the way to A0.
     if not isinstance(op, (EditorWrite, Switch, Setting, Restore)):
         raise ValueError("Unknown GPA6 operation")
     before = op.baseline
     if isinstance(op, Setting) and op.save:
         raise ValueError("A desktop setting cannot commit a profile")
-    standalone = isinstance(op, Setting) and session.independent_settings and before is None
-    if not standalone and (not isinstance(before, Snapshot) or before.uid != uid):
+    if isinstance(op, CurrentSetting):
+        if session.driver.settings is not SettingsRoute.INDEPENDENT or before is not None:
+            raise ValueError("Only an independent settings endpoint may request a fresh review")
+    elif not isinstance(before, Snapshot) or before.uid != uid:
         raise identity.WrongDevice("The reviewed profile belongs to another controller.")
     if isinstance(op, Setting) and op.change.uid != uid:
         raise identity.WrongDevice("The settings edit belongs to another controller.")

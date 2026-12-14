@@ -53,13 +53,13 @@ LOG_PATH = os.path.join(
 # Set both SDL hints for the physical gamepad IDs. SDL2 uses the
 # GAMECONTROLLER name and SDL3 uses JOYSTICK. The filter applies to every
 # matching physical controller. Virtual Sony devices use a different VID/PID.
-IGNORE_VALUE = "0x37d7/0x2501"
+IGNORE_VALUE = ",".join(ds5_session.LEGACY.products)
 IGNORE_VARS = ("SDL_GAMECONTROLLER_IGNORE_DEVICES",   # SDL2
                "SDL_JOYSTICK_IGNORE_DEVICES")         # SDL3
 
 
-def ignore_devices(native=False):
-    value = IGNORE_VALUE + ",0x37d7/0x2502" if native else IGNORE_VALUE
+def ignore_devices(route=ds5_session.LEGACY):
+    value = ",".join(route.products)
     return " ".join(f"{var}={value}" for var in IGNORE_VARS)
 
 
@@ -114,7 +114,7 @@ def log_path(device):
 
 
 @contextmanager
-def attached(server, args, log, *, native=False):
+def attached(server, args, log, *, route=ds5_session.LEGACY):
     """Attach while privileged, then bind the physical UUID before serving USB."""
     if not usbip.module_loaded() and not usbip.load_module():
         raise RuntimeError("vhci-hcd is not loaded and modprobe could not load it")
@@ -126,8 +126,8 @@ def attached(server, args, log, *, native=False):
         with pad_mask.mask_session(hide, log) as mask:
             if not args.stay_root:
                 drop_privileges()
-            selector = ds5_session.target(args.device, native=native)
-            with ds5_session.claim(selector, native=native, motors=args.motors,
+            selector = ds5_session.target(args.device, route=route)
+            with ds5_session.claim(selector, route=route, motors=args.motors,
                                    logged=args.desktop_log, hide_physical=hide,
                                    fusion_triggers=getattr(args, "fusion_triggers", False)) as publish:
                 # Once the UUID is ours, keep it through callback-thread
@@ -143,20 +143,14 @@ def attached(server, args, log, *, native=False):
 
 
 def relay_argv(haptics=True, motors=True, quiet=True, extra=(), device=None,
-               native=False, hide_physical=False, fusion_triggers=False):
+               route=ds5_session.LEGACY, hide_physical=False, fusion_triggers=False):
     """The relay's own command line, without the escalation in front of it."""
     argv = [RELAY]
+    route.validate(device, fusion_triggers=fusion_triggers)
     if device is not None:
-        if not ds5_session.full_selector(device):
-            raise ValueError("Choose an identified controller before starting DualSense mode")
         argv += ["--device", device]
-    if native:
-        if not device:
-            raise ValueError("The experimental Apex 6 relay needs a selected controller")
-        argv.append("--experimental-apex6")
+    argv.extend(route.arguments)
     if fusion_triggers:
-        if not native:
-            raise ValueError("Shared Fusion triggers require the Apex 6 relay")
         argv.append("--fusion-triggers")
     if hide_physical:
         if not device:

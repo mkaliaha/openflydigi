@@ -15,6 +15,8 @@ from .wire import ProtocolError
 
 
 PULSE_MS = 19
+MIN_TRIGGER_START = 6
+MAX_ZONE_START = 250
 _PULSES = ("pulse_press", "pulse_release", "timing_single")
 
 
@@ -419,7 +421,7 @@ def _collapsed_window(curve):
 def trigger_zone_limits(curve, *, rules):
     """Return rising start bounds and the highest safe stop below rest."""
     if not curve or _collapsed_window(curve):
-        return 6, 250, -1
+        return MIN_TRIGGER_START, MAX_ZONE_START, -1
     # At equal x coordinates the last node wins, including at rest.
     # Before a nonzero first x, Vader holds the first output. Pro
     # releases at a physical zero even with a raised response.
@@ -427,7 +429,8 @@ def trigger_zone_limits(curve, *, rules):
     rest = next((y for x, y in reversed(nodes) if x == 0), nodes[0][1]) if rules.samples is TriggerSamples.SCALED else 0
     # Release needs strictly more than 20 native units beyond the edge.
     # A rest coordinate of 255 expands to 1023, just past 250 * 4 + 20.
-    return rest + 6, max(y for _, y in nodes) - 5, 250 if rest == 255 else rest - 6
+    return (rest + MIN_TRIGGER_START, max(y for _, y in nodes) - 5,
+            MAX_ZONE_START if rest == 255 else rest - MIN_TRIGGER_START)
 
 
 def _trigger_samples(curve, rules):
@@ -526,7 +529,7 @@ def _zone_problem(control, zone, angle_mode=None, *, curve=None, rules=APEX_PRO_
     """These zones load successfully but misplay on Vader 7.2.2.8 and Pro 9.0.8.6."""
     if _collapsed_window(curve):
         curve = None
-    if zone["start"] > 250:
+    if zone["start"] > MAX_ZONE_START:
         return _Problem("start_too_high", "This zone never activates. Set the zone start to 250 or less.")
     if control == "stick" and zone["dir"] in DIRECTIONS[4:] and angle_mode != "8way":
         return _Problem("diagonal_mode", "Diagonal zones require 8 directions (8way). Change the direction mode first.")
@@ -534,11 +537,11 @@ def _zone_problem(control, zone, angle_mode=None, *, curve=None, rules=APEX_PRO_
         minimum, maximum, stop = trigger_zone_limits(curve, rules=rules)
         if zone["stop"] <= stop:
             return _trigger_zone_warning(curve, zone, rules=rules, advice=advice, descending=True)
-        if zone["start"] < 6:
+        if zone["start"] < MIN_TRIGGER_START:
             return _Problem("start_too_low", "The output can stay held after release. Set the trigger zone start to 6–250.")
         if not curve:
             return None
-        if minimum > maximum and stop <= 6:
+        if minimum > maximum and stop <= MIN_TRIGGER_START:
             return _Problem("empty_range", "The trigger curve leaves no room to press and release this output. "
                     "Lower the output at rest or raise the peak before setting the range.")
         if zone["start"] < minimum:

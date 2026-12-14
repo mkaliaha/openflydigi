@@ -8,13 +8,14 @@ from dataclasses import dataclass
 from threading import Event
 
 from flydigi import identity, macros
-from flydigi.application.screens import Picture, upload_screen
+from flydigi.application.screens import AfterUpload, Picture, panel_for, upload_screen
 from flydigi.domain.devices import Driver
 from flydigi.drivers.screens import ScreenTransport
 from flydigi.drivers.apex_profiles import Apex6
 
-from . import gpa6 as jobs, reports
-from .gpa6_sessions import ApexSession
+from flydigi.runtime import gpa6_jobs as jobs
+from . import reports
+from flydigi.runtime.gpa6_sessions import ApexSession
 from .base import Task
 from .executor import DeviceExecutor
 
@@ -111,8 +112,8 @@ class UploadScreen(Task):
             io.publish(reports.ScreenFinished(False))
             return
         try:
-            driver = Driver.APEX6 if code == "k6" else Driver.LEGACY
-            picture = Picture(driver, frames, interval, restore)
+            spec = panel_for(code)
+            picture = Picture(spec.driver, frames, interval, restore)
             ctrl = io._controller()
             if not io._uid or selector != "uid:" + io._uid:
                 raise identity.WrongDevice("The selected controller changed before screen upload.")
@@ -128,7 +129,7 @@ class UploadScreen(Task):
             io.publish(reports.ScreenFinished(False))
             return
         io._drop()
-        if code == "k6":
+        if spec.after_upload is AfterUpload.RECONNECT:
             io.publish(reports.PadUnavailable())
         io.publish(reports.ScreenFinished(True))
         io.publish(reports.Status("Screen written. Leave the pad plugged in while it synchronizes and restarts."))

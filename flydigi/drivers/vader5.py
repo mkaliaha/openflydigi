@@ -17,17 +17,17 @@ from ..codecs.gpa6 import inspection, rules
 from ..codecs.gpa6.blocks import inspect_block
 from ..codecs.gpa6.motors import MotorConfig
 from ..domain import builds
-from ..domain.devices import Driver, valid_uid as valid_device_uid
+from ..domain.devices import Driver
 from ..domain.vader5 import (
     Config, MappingRefused, plan, validate,
 )
 from . import bus, gpa6_write
-from .native import NativeEditor, read_snapshot
+from .native import NativeEditor, read_snapshot, verified_uid
 from .gpa6_pad import Gpa6Pad
 
 
 def _build(found):
-    if not found["native"]:
+    if found["dialect"] != "gpa6":
         return None
     info = found["info"]
     return builds.vader_for(info["device_type"], info["firmware"][0], info["features_raw"])
@@ -61,10 +61,6 @@ class ReadOnly:
         return self._send(report, wait=wait, until=until)
 
 
-def valid_uid(uid):
-    return valid_device_uid(uid, Driver.VADER5)
-
-
 def identify_reader(ctrl):
     """Return all evidence from the same restricted read on the claimed handle."""
     found = identity.identify(ReadOnly(ctrl))
@@ -80,11 +76,9 @@ def reader(ctrl, found=None):
     if build is None:
         raise identity.WrongDevice("Vader 5 Pro GPA6 snapshots require a qualified controller build")
     protocol = gpa6.Protocol(transport)
-    uid = protocol.uid()
     # Keep the entire wire UUID for selection, including the three padding
     # bytes. A legacy selector for the same physical controller is shorter.
-    if not valid_uid(uid):
-        raise identity.WrongDevice("unexpected Vader 5 Pro GPA6 UUID")
+    uid = verified_uid(protocol, Driver.VADER5)
     versions = protocol.versions()
     if versions != build.versions:
         raise gpa6.ReloadRequired(f"unsupported Vader 5 Pro GPA6 formats {versions}")
@@ -192,7 +186,7 @@ class Gpa6Vader5(Gpa6Pad[Config]):
         return _SlotTransport(self.ctrl, destination)
 
     def write_protocol(self, capture, *, check_cancelled, dispatched):
-        editor = gpa6_write.read_retry(NativeEditor, _WriteTransport(self.ctrl), self.uid,
+        editor = gpa6_write.read_retry(NativeEditor, _WriteTransport(self.ctrl), self.uid, driver=self.driver,
                                        check_cancelled=check_cancelled, dispatched=dispatched)
         return editor.bind(capture, recovery_required=True)
 

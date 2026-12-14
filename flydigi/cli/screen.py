@@ -285,14 +285,14 @@ def do_test(args):
 
 
 def upload(args, frames, interval):
-    native = args.experimental_apex6
-    if native and (args.via != "serial" or args.i_know):
+    driver = Driver.APEX6 if args.experimental_apex6 else Driver.LEGACY
+    if driver is Driver.APEX6 and (args.via != "serial" or args.i_know):
         raise ValueError("Apex 6 requires serial upload over a verified wired connection")
     if args.port is not None and (args.device is not None or args.via != "serial"):
         raise ValueError("recovery --port requires serial upload without --device")
-    if native and not args.device and not args.port:
+    if driver is Driver.APEX6 and not args.device and not args.port:
         raise ValueError("Apex 6 requires either --device SELECTOR or an explicit recovery --port")
-    picture = Picture(Driver.APEX6 if native else Driver.LEGACY, frames, interval, args.restore_default)
+    picture = Picture(driver, frames, interval, args.restore_default)
     print(f"{len(picture.frames)} frame(s), {len(picture.frames) * panel.FRAME_LEN} bytes, "
           f"{interval} ms per frame")
     if args.via == "hid":
@@ -300,7 +300,7 @@ def upload(args, frames, interval):
     if args.port is not None:
         base = upload_screen(picture, RecoveryPort(args.port), ScreenTransport(), report_progress)
     else:
-        if native:
+        if driver is Driver.APEX6:
             print("This replaces the stored screen image. Image readback and rollback are unavailable.")
             ctrl, target = registry.open_apex6(args.device)
             uid = target.uid
@@ -315,7 +315,7 @@ def upload(args, frames, interval):
             base = upload_screen(picture, uid, transport, report_progress)
         finally:
             ctrl.close()
-    if native:
+    if driver is Driver.APEX6:
         print(f"Picture reset acknowledged at {base:#010x}. Allow the screen to sync and the controller "
               "to restart before disconnecting it (about 15 seconds on Apex 5).")
     else:

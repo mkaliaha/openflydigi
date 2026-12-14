@@ -187,7 +187,10 @@ class Editing(QObject):
     def clear_pad_editors(self, code, uid=""):
         self._profile.clear(uid)
         self._profile.modelCode = code
-        self._lighting.clear(code == "k6")
+        if self._profile.apex6:
+            self._lighting.clearProfile()
+        else:
+            self._lighting.clear()
         self._settings.bind(code, uid)
         self._screen.clearStatus()
         self._device.versionsReceived({})

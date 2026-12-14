@@ -6,14 +6,39 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
+from typing import Any
+
+from .common import Effect
+
+
+class _Guard(argparse.Action):
+    """A later flag cannot silently replace a chosen slot or recovery path."""
+
+    def __call__(self, parser: argparse.ArgumentParser, namespace: argparse.Namespace,
+                 values: Any, option_string: str | None = None) -> None:
+        if self.dest == "recovery":
+            if getattr(namespace, self.dest, None) is not None:
+                parser.error("Specify the recovery path only once")
+        elif expected_slot(namespace) is not None:
+            parser.error("Specify the active slot only once with --from-slot or --slot")
+        setattr(namespace, self.dest, values)
+
+
+def slot_guard(parser: argparse.ArgumentParser, *, required: bool = False, alias: bool = False) -> None:
+    names = ("--from-slot", "--slot") if alias else ("--from-slot",)
+    parser.add_argument(*names, dest="from_slot", type=int, choices=range(1, 5), required=required,
+                        action=_Guard, help="require this active profile (1..4), without selecting it")
+
+
+def zero_based_guard(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--slot", type=int, choices=range(4), action=_Guard,
+                        help="older zero-based alternative to --from-slot (0..3)")
 
 
 def write_options(parser: argparse.ArgumentParser, *, require_slot: bool = False,
                   require_consent: bool = False, slot_alias: bool = False) -> None:
-    names = ("--from-slot", "--slot") if slot_alias else ("--from-slot",)
-    parser.add_argument(*names, dest="from_slot", type=int, choices=range(1, 5), required=require_slot,
-                        help="require this active profile (1..4), without selecting it")
-    parser.add_argument("--recovery", type=Path, metavar="NEW_FILE",
+    slot_guard(parser, required=require_slot, alias=slot_alias)
+    parser.add_argument("--recovery", type=Path, action=_Guard, metavar="NEW_FILE",
                         help="choose the automatic pre-write backup path")
     parser.add_argument("--yes", "--experimental", action="store_true", dest="experimental",
                         default=argparse.SUPPRESS, required=require_consent,
@@ -24,6 +49,13 @@ def expected_slot(args: argparse.Namespace) -> int | None:
     outgoing = getattr(args, "from_slot", None)
     if outgoing is None:
         return getattr(args, "slot", None)  # Original zero-based Apex restore option.
-    if getattr(args, "slot", None) is not None:
-        raise ValueError("Specify only one of --from-slot and the older zero-based --slot")
     return int(outgoing) - 1
+
+
+def check_guards(parser: argparse.ArgumentParser, args: argparse.Namespace, effect: Effect) -> None:
+    """Only show and edit previews read a complete slot on the inspection path."""
+    if effect is Effect.INSPECT:
+        if getattr(args, "recovery", None) is not None:
+            parser.error("--recovery requires a write")
+        if expected_slot(args) is not None and args.command not in ("show", "apply"):
+            parser.error("Use show --from-slot for a guarded inspection")

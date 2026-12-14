@@ -15,7 +15,7 @@ from flydigi.application.gpa6_profiles import EditorWrite
 from flydigi.domain.devices import Driver
 from flydigi.domain.native import Snapshot
 from flydigi.domain.sessions import Recovery
-from gui.jobs import gpa6
+from flydigi.runtime import gpa6_jobs as gpa6
 from gui.jobs.requests import NativeJob
 
 

@@ -23,7 +23,15 @@ includes the raw mapping and its macros, lighting, motors and **global
 settings shared by all slots**. It captures RAM, including pending edits.
 Only the explicit `slot` command switches profiles. A switch can save pending changes.
 
-Keep backups private. They contain the full controller ID. Restore requires
+Use `--from-slot 1..4` to verify the active slot. Every controller change
+requires this guard, `--device` and `--yes` (or `--experimental`). Put
+`--device` before the command and the guard and consent after it. Spell
+consent flags in full. For compatibility, `apply`, `save` and `restore`
+accept `--slot` as a one-based alias. Specify the guard and optional
+recovery path only once each. The older [Apex restore
+option](apex6-cli.md#back-up-and-restore) uses zero-based `--slot`.
+
+Keep backups private. They contain the full controller ID. Full restore requires
 the same controller, firmware, formats and active slot. The tool checks the
 backup digest and validates all four blocks. It refuses to overwrite a file
 or change unsupported global or motor bytes. For an undecodable configuration
@@ -48,7 +56,7 @@ and check that it is 1. Run each command separately and check the result.
 ~~~sh
 tools/flydigi-vader5 --device "$selector" backup profile.json --profile-only
 tools/flydigi-vader5 --device "$selector" slot 3 --from-slot 1 --yes
-tools/flydigi-vader5 --device "$selector" restore profile.json --profile-only --slot 3 --yes
+tools/flydigi-vader5 --device "$selector" restore profile.json --profile-only --from-slot 3 --yes
 ~~~
 
 `slot` verifies and backs up the outgoing slot before switching. It sends
@@ -66,13 +74,40 @@ destination may have a different ID or slot, but the firmware, formats,
 features and simulated or physical status must match. A profile-only
 restore can also extract the profile from a verified full backup. Both
 paths keep the destination’s global settings and unknown motor bytes.
-Omit `--profile-only` to restore a full backup to its original controller
-and slot, including global settings.
+Use `--full` or omit the scope option to restore a full backup to its
+original controller and slot, including global settings. This is the Vader
+default. The Apex tool defaults to a portable profile.
 
 Keep the selected JSON file in place until the restore finishes. OpenFlydigi
 checks the file again before writing, including its scope and the proposed
 bytes for this particular destination. A changed file or controller state
 requires a fresh review.
+
+## Profile library
+
+Use `library backup` to capture a named portable profile and `library restore`
+to apply it to the active slot. Even a full backup contributes only profile
+bytes when imported into the library. Global settings stay with the
+destination. Run individual examples as needed, replacing `ENTRY_ID` with
+an ID from `library list`.
+The `library restore` JSON result uses zero-based `restored_slot` (0..3).
+The slot printed by `show` and the `--from-slot` guard use 1..4.
+
+~~~sh
+tools/flydigi-vader5 --device "$selector" library backup --name "Game preset"
+tools/flydigi-vader5 library list
+tools/flydigi-vader5 library show ENTRY_ID
+tools/flydigi-vader5 library export ENTRY_ID portable.json
+tools/flydigi-vader5 library import portable.json --name "Another copy"
+tools/flydigi-vader5 --device "$selector" library restore ENTRY_ID --from-slot 1 --yes
+tools/flydigi-vader5 library remove ENTRY_ID
+~~~
+
+`list`, `show`, `import`, `export` and `remove` work offline. The library lives
+in `$XDG_DATA_HOME/openflydigi/vader5/profiles` (default
+`~/.local/share/openflydigi/vader5/profiles`). Use `library --directory DIR`
+before the action to choose a different location. Apex and Vader libraries
+accept their own controller family’s packages.
 
 ## Preview, apply, save and recover
 
@@ -95,14 +130,15 @@ binds C to that macro and maps M6 to Y. Check the existing assignments first.
 }
 ~~~
 
-`show --preview` reads the controller and computes the result locally.
+`show --preview EDITS` and `apply EDITS --preview` read the controller and
+compute the result locally. Either preview can include `--from-slot`.
 `apply` reads the configuration again and applies the file to that fresh
 state. Use the slot number from `show` in place of 1 in these examples.
-Every write requires `--yes` and verifies the active slot.
 
 ~~~sh
 tools/flydigi-vader5 --device "$selector" show --preview edits.json
-tools/flydigi-vader5 --device "$selector" apply edits.json --slot 1 --yes
+tools/flydigi-vader5 --device "$selector" apply edits.json --preview --from-slot 1
+tools/flydigi-vader5 --device "$selector" apply edits.json --from-slot 1 --yes
 tools/flydigi-vader5 --device "$selector" show
 ~~~
 
@@ -112,7 +148,7 @@ Check actual controls before relying on an edit. To request persistence, run
 the following command or add `--save` to `apply` or `restore`.
 
 ~~~sh
-tools/flydigi-vader5 --device "$selector" save --slot 1 --yes
+tools/flydigi-vader5 --device "$selector" save --from-slot 1 --yes
 ~~~
 
 A Save acknowledgment means the request was queued. Reconnect and use
@@ -120,7 +156,7 @@ A Save acknowledgment means the request was queued. Reconnect and use
 backup. This also restores its global settings.
 
 ~~~sh
-tools/flydigi-vader5 --device "$selector" restore vader-before.json --slot 1 --yes --save
+tools/flydigi-vader5 --device "$selector" restore vader-before.json --full --from-slot 1 --yes --save
 ~~~
 
 Every mutation first creates and verifies a fresh recovery backup. Its path
@@ -135,9 +171,14 @@ using a recovery file.
 
 ## Edit file
 
-Supply one nonempty JSON object, up to 64 KiB. Choose only the sections
-you need. Duplicate keys and repeated edits to one destination are rejected.
-A mapping edit upgrades older layouts to XMUL 1.10. Restoring a backup keeps
+Supply one nonempty JSON object, up to 64 KiB. The [Apex 6
+tool](apex6-cli.md#preview-and-apply-json-edits) uses the same keys and
+preview commands. The button, timing and motor restrictions below apply
+to Vader 5 Pro firmware 7.2.2.8.
+
+Choose only the sections you need. Duplicate keys and repeated edits to
+one destination are rejected. A mapping edit upgrades older layouts to
+XMUL 1.10. Restoring a backup keeps
 its original layout. The vendor migration rule requires an identity curve
 on each trigger that has zones. To retain those zones, reset the curve
 in the same edit. For example, to reset the left trigger, use

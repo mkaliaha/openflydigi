@@ -82,7 +82,7 @@ class FirmwareTests(unittest.TestCase):
         with patch.object(registry, "open_pad", return_value=pad), \
                 patch.object(pad, "send", wraps=pad.send) as send:
             with self.assertRaisesRegex(identity.WrongDevice, "7.2.2.8"):
-                registry.open_verified_pad(pad.path, "f5", expected_uid=pad.uid)
+                registry.open_identified_pad(pad.path, "f5", expected_uid=pad.uid)
             self.assertEqual([call.args[0][3] for call in send.call_args_list], [1])
 
 

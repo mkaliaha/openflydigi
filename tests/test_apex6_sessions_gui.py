@@ -23,6 +23,7 @@ except ImportError:
     sys.exit(0)
 
 from test_apex6_gui import MockBusTests, mock, until
+from flydigi import registry
 from flydigi.domain.sessions import EditSession
 from flydigi.drivers import apex_profiles, vader5
 from tests.fake_pad import FakePad, editor_snapshot
@@ -293,9 +294,10 @@ class Devices(QObject):
     def __init__(self, pad):
         super().__init__()
         self.pad = "uid:" + pad.uid
-        self.target = (pad.path, pad.uid)
+        self.target = registry.selection_target(
+            registry.probe_pad(pad, registry.blank(pad.path, registry.KIND_PAD), deep=True))
 
-    def vader5_target(self):
+    def selected_target(self, driver=None):
         return self.target
 
 

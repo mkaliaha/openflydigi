@@ -7,6 +7,8 @@ from functools import partial
 
 from PySide6.QtCore import QObject, QTimer, Signal, Slot
 
+from flydigi.application.screens import AfterUpload, panel_for
+
 INFO_INTERVAL_MS = 30_000
 SEARCH_INTERVAL_MS = 2_000
 DEVICES_INTERVAL_MS = 10_000
@@ -44,7 +46,7 @@ class Selection(QObject):
         self._devices.refreshRequested.connect(partial(self.scan_devices, explicit=True))
         self.scan_pending = False
         self._scan_again = False
-        self._scan_vader = None
+        self._scan_target = None
         self.polling = False
         self._window_visible = True
         # Our own copy, because `connectedChanged` is not an edge: both
@@ -150,18 +152,18 @@ class Selection(QObject):
         self.scan_pending = True
         # A manual scan or resume also verifies an unchanged receiver. If
         # discovery moves the target, targetChanged already starts a read.
-        self._scan_vader = self._devices.vader5_target() if explicit else None
+        self._scan_target = self._devices.selected_target() if explicit else None
         self.requestDevices.emit()
 
     @Slot()
     def scan_finished(self):
         self.scan_pending = False
+        before, self._scan_target = self._scan_target, None
         if self._scan_again:
             self._scan_again = False
             self.scan_devices(explicit=True)
-        elif (self._scan_vader and self._scan_vader == self._devices.vader5_target()
-              and self._window_visible and self.polling):
-            self._vader5.revalidate()
+        elif before and before == self._devices.selected_target():
+            self.poll_profile(full=True)
 
     def vader_target_changed(self):
         if self._vader5.available:
@@ -172,28 +174,29 @@ class Selection(QObject):
     def poll_pad(self, *, explicit=False):
         if self.pending_selections or self._xhaptics.running:
             return
-        if self._vader5.available:
-            if explicit:
-                self._vader5.revalidate()
-            else:
-                self.poll_profile()
-        elif self.requested_pad:
+        if self.requested_pad:
             self.requestInfo.emit()
-            if self.backend_key and self.backend_key[0] != "k6":
-                self.poll_profile()
+            # A cached native handle includes the active slot in its info poll.
+            if explicit or not self._active_controller():
+                self.poll_profile(full=explicit)
+        elif self._active_controller():
+            self.poll_profile(full=explicit)
         else:
             self.scan_devices(explicit=explicit)
 
-    def poll_profile(self):
+    def _active_controller(self):
+        return next((controller for controller in self.controllers if controller.connected), None)
+
+    def poll_profile(self, *, full=False):
         # Native editors both start with A1. Only a change or an outstanding
         # verification needs a full read of the active slot.
         if (not self.polling or not self._window_visible or self.pending_selections
                 or self._devices.currentIsDock or self._screen.busy or self._xhaptics.running):
             return
-        owner = next((controller for controller in self.controllers if controller.connected), None)
+        owner = self._active_controller()
         if owner is not None:
-            owner.revalidate(slot_only=True)
-        elif self.ready and self.backend_key:
+            owner.revalidate(slot_only=not full)
+        elif self.ready and self.backend_key and not full:
             self.requestProfileStatus.emit()
 
     def resume_polling(self):
@@ -205,11 +208,6 @@ class Selection(QObject):
         progress under a failure every two seconds. The upload's end calls this
         again.
 
-        Note the vendor node does *not* go away: command 31 adds a CDC
-        interface beside the gamepad rather than replacing the pad with a
-        bootloader, and the `37d7:2501` hidraw nodes stay enumerated
-        throughout (PROTOCOL.md). What is unmeasured is whether the firmware
-        still answers on them mid-bridge, which is reason enough not to ask.
         """
         if self._screen.busy or not self._window_visible:
             return
@@ -346,7 +344,8 @@ class Selection(QObject):
         if self.polling and self._window_visible:
             self.devices_timer.start()
             self.resume_polling()
-        if ok and self.backend_key and self.backend_key[0] != "k6":
+        if (ok and self.backend_key
+                and panel_for(self.backend_key[0]).after_upload is AfterUpload.REFRESH_SETTINGS):
             self.requestSettings.emit()
 
     @Slot()

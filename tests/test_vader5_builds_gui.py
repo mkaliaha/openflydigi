@@ -139,7 +139,7 @@ class BuildExtension(unittest.TestCase):
         self.pad.history.clear()
         observed = self.scan()
         self.assertFalse(support(observed, Operation.RESTORE).available)
-        self.assertIsNone(self.devices.vader5_target())
+        self.assertIsNone(self.devices.selected_target(Driver.VADER5))
         self.assertFalse(self.editor.available)
         self.command("show", status=1)
         self.command("save", "--slot", 1, "--yes", status=1)
@@ -153,7 +153,8 @@ class BuildExtension(unittest.TestCase):
         self.refused()
         self.enable_configuration()
         self.assertTrue(support(self.scan(), Operation.EDIT).available)
-        self.assertEqual(self.devices.vader5_target(), (self.pad.path, self.pad.uid))
+        target = self.devices.selected_target(Driver.VADER5)
+        self.assertEqual((target.observation.path, target.uid), (self.pad.path, self.pad.uid))
         self.assertTrue(self.editor.available)
         with self.pad.claim():
             target = verify_handle(self.pad, expected_uid=self.pad.uid,
@@ -170,6 +171,23 @@ class BuildExtension(unittest.TestCase):
     def test_configuration_entry_alone_cannot_choose_an_unqualified_loader(self):
         self.enable_configuration()
         self.refused()
+
+    def test_new_build_on_same_path_and_uid_retires_review_and_preserves_edits(self):
+        self.enable_configuration()
+        self.enable_playback()
+        self.scan()
+        self.editor.reload(self.editor.revision)
+        self.editor.native.finished(self.editor._pending, self.read().freeze(), "")
+        self.editor.setLight("mode", 1)
+        self.assertTrue(self.editor.dirty)
+        previous = self.editor.revision
+        self.pad.main_firmware = 0x7228
+        self.scan()
+        self.assertGreater(self.editor.revision, previous)
+        self.assertTrue(self.editor.dirty and self.editor.verifyRequired)
+        self.assertFalse(self.editor.native.canWriteLighting)
+        self.editor.writeLighting(previous, True)
+        self.assertIsNone(self.editor._pending)
 
     def read(self):
         return vader5.read_config(self.pad, expected_uid=self.pad.uid)

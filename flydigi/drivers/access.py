@@ -38,7 +38,7 @@ def observation(entry: dict) -> Observation:
     return Observation(
         kind=entry["kind"], path=entry["path"], uid=entry.get("uid"),
         code=entry.get("code"), device_type=entry.get("device_type"),
-        native=entry.get("dialect") == "gpa6", firmware=entry.get("firmware"),
+        dialect=entry.get("dialect", "legacy"), firmware=entry.get("firmware"),
         connection=entry.get("connect_type"), features=flags,
         versions=None if versions is None else tuple(versions),
         report_layout=None if report is None else (report[0], report[1], tuple(report[2])),
@@ -67,7 +67,7 @@ def verify_legacy(ctrl: Any, *, kind: str = "pad", capability: str | None = None
     elif kind == "pad":
         found = (identity.require(ctrl) if capability is None else
                  identity.require_capability(ctrl, capability))
-        if found["native"] or getattr(ctrl, "dialect", None) == "gpa6":
+        if found["dialect"] != "legacy":
             raise identity.WrongDevice("Expected a legacy controller")
         uid = identity.read_uid(ctrl)
     else:
@@ -106,7 +106,7 @@ def verify_handle(ctrl: Any, *, expected_uid: str, driver: Driver,
         found, _, uid, versions = vader5.identify_reader(ctrl)
     elif driver is Driver.APEX6:
         found = identity.require(ctrl, "k6")
-        if not found["native"]:
+        if found["dialect"] != "gpa6":
             raise identity.WrongDevice("Apex 6 requires native framing")
         protocol = gpa6.Protocol(ctrl)
         uid = protocol.uid()
@@ -119,7 +119,7 @@ def verify_handle(ctrl: Any, *, expected_uid: str, driver: Driver,
     info = found.get("info", {})
     obs = Observation(
         kind, getattr(ctrl, "path", ""), uid=uid, code=found.get("code"),
-        device_type=found["device_type"], native=found.get("native", False),
+        device_type=found["device_type"], dialect=found.get("dialect", "legacy"),
         firmware=found.get("firmware"), connection=info.get("connect_type"),
         features=info.get("features_raw"), versions=versions, report_layout=layout(ctrl),
     )
@@ -132,8 +132,8 @@ def verify_handle(ctrl: Any, *, expected_uid: str, driver: Driver,
 def identify_pad(ctrl: Any, *codes: str, expected_uid: str | None) -> ResolvedTarget:
     """Identify a normal pad connection. Native Vader uses its restricted driver."""
     found = identity.require(ctrl, *codes)
-    native = getattr(ctrl, "dialect", None) == "gpa6"
-    if (found["code"] == "k6") != native or found["native"] != native:
+    dialect = getattr(ctrl, "dialect", "legacy")
+    if found["dialect"] != dialect or (found["code"] == "k6") != (dialect == "gpa6"):
         raise identity.WrongDevice("Controller identity and protocol do not match")
     uid = identity.read_uid(ctrl)
     if expected_uid is not None and uid != expected_uid:
@@ -141,7 +141,7 @@ def identify_pad(ctrl: Any, *codes: str, expected_uid: str | None) -> ResolvedTa
     info = found["info"]
     obs = Observation(
         "pad", ctrl.path, uid=uid, code=found["code"], device_type=found["device_type"],
-        native=native, firmware=found["firmware"], connection=info.get("connect_type"),
+        dialect=dialect, firmware=found["firmware"], connection=info.get("connect_type"),
         features=info.get("features_raw"), report_layout=layout(ctrl),
     )
     return resolve_target(obs, Operation.INSPECT)

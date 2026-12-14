@@ -148,7 +148,7 @@ Kirigami.ScrollablePage {
                         Controls.Button {
                             objectName: "screenStockButton"
                             text: "Choose stock file…"
-                            visible: App.profile.apex6
+                            visible: App.screen.acceptsStock
                             enabled: !App.screen.busy
                             onClicked: stockDialog.open()
                         }
@@ -210,9 +210,9 @@ Kirigami.ScrollablePage {
             FormSpinBox {
                 objectName: "screenInterval"
                 label: "Milliseconds per frame"
-                from: App.profile.apex6 ? 1 : 10
-                to: App.profile.apex6 ? 2500 : 2550
-                stepSize: App.profile.apex6 ? 1 : 10
+                from: App.screen.intervalMin
+                to: App.screen.intervalMax
+                stepSize: App.screen.intervalStep
                 value: App.screen.interval
                 enabled: App.screen.animated && !App.screen.busy
                 onValueChanged: App.screen.interval = value
@@ -237,19 +237,19 @@ Kirigami.ScrollablePage {
                     // The estimate is the point of this line. An upload cannot
                     // be stopped once the pad is switched over, so the cost
                     // belongs on screen before the button is pressed.
-                    return (App.profile.apex6 ? "Estimated on the Pro: " : "Writing this takes ") + App.screen.estimate
+                    return App.screen.estimatePrefix + App.screen.estimate
                            + ", and the pad restarts itself afterwards.";
                 }
             }
         }
 
         FormCard.FormHeader {
-            visible: !App.profile.apex6
+            visible: App.screen.idleSettings
             title: "While the pad is idle"
         }
 
         FormCard.FormCard {
-            visible: !App.profile.apex6
+            visible: App.screen.idleSettings
             ModelSwitch {
                 objectName: "screenAlwaysOn"
                 text: "Keep the picture on screen"

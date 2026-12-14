@@ -8,14 +8,12 @@ from PySide6.QtCore import Property, QObject, QUrl, Signal, Slot
 from PySide6.QtQml import QmlElement
 
 from flydigi.codecs import panel
-from flydigi import gpa6, screen
-from flydigi.application.screens import APEX6_MAX_FRAMES, LEGACY_MAX_FRAMES as MAX_FRAMES, OtaError, Picture
-from flydigi.domain.devices import Driver
+from flydigi import screen
+from flydigi.application.screens import LEGACY_MAX_FRAMES as MAX_FRAMES, OtaError, Picture, panel_status
 
 from .imaging import ZOOM_MAX, ZOOM_MIN, decode_image
 from .screen_encoding import Encoded, ScreenEncoder
-from .screen_draft import (DEFAULT_INTERVAL_MS, STAGE_HEIGHT, STAGE_WIDTH,
-                           ScreenDraft, estimate_text)
+from .screen_draft import DEFAULT_INTERVAL_MS, STAGE_HEIGHT, STAGE_WIDTH, ScreenDraft
 
 # See gui/models/device.py for what these two names do.
 QML_IMPORT_NAME = "OpenFlydigi"
@@ -35,7 +33,6 @@ class ScreenModel(QObject):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._native = False
         self._has_panel = False
         self.draft = ScreenDraft()
         self.destroyed.connect(self.draft.close)
@@ -95,20 +92,19 @@ class ScreenModel(QObject):
         path = url.toLocalFile() if isinstance(url, QUrl) else str(url)
         if not path:
             return False
-        maximum = APEX6_MAX_FRAMES if self._native else MAX_FRAMES
+        spec = self.draft.panel
         try:
-            image = decode_image(path, self.draft.frame, maximum, overflow=(
-                f"Apex 6 supports up to {maximum} frames." if self._native else ""))
+            image = decode_image(path, self.draft.frame, spec.max_frames, overflow=spec.overflow_error)
         except ValueError as exc:
             return self._file_error(str(exc))
         self.draft.replace(path, image.frames)
         # A GIF states its own delay; a still image has none, and 100 ms is what
         # Space Station assumes too.
         moving = [d for d in image.delays if d]
-        self.draft.interval = self._bound_interval(max(moving) if moving else DEFAULT_INTERVAL_MS)
+        self.draft.interval = self.draft.panel.bound_interval(max(moving) if moving else DEFAULT_INTERVAL_MS)
         self._message = (
-            f"Only the first {MAX_FRAMES} frames were taken — the frame count is "
-            "one byte on the wire" if image.total > maximum else "")
+            f"Only the first {spec.max_frames} frames were taken — the frame count is "
+            "one byte on the wire" if image.total > spec.max_frames else "")
         self._reencode()
         return True
 
@@ -120,15 +116,16 @@ class ScreenModel(QObject):
 
     @Slot(QUrl, result=bool)
     def openStock(self, url):
-        if not self._native or self._busy:
+        spec = self.draft.panel
+        if not spec.accepts_stock or self._busy:
             return False
         path = url.toLocalFile()
         try:
             with open(path, "rb") as stream:
-                data = stream.read(APEX6_MAX_FRAMES * panel.FRAME_LEN + 1)
-            if len(data) > APEX6_MAX_FRAMES * panel.FRAME_LEN:
-                raise ValueError(f"Apex 6 supports up to {APEX6_MAX_FRAMES} frames.")
-            frames = Picture(Driver.APEX6, panel.split_frames(data)).frames
+                data = stream.read(spec.max_frames * panel.FRAME_LEN + 1)
+            if len(data) > spec.max_frames * panel.FRAME_LEN:
+                raise ValueError(spec.overflow_error)
+            frames = Picture(spec.driver, panel.split_frames(data)).frames
         except (OSError, ValueError, panel.ScreenError, OtaError) as exc:
             return self._file_error(str(exc))
         self.draft.replace(path, stock=True)
@@ -143,7 +140,7 @@ class ScreenModel(QObject):
 
     @Slot(object)
     def _encoded(self, result: Encoded):
-        self.draft.publish(result.frames, result.previews, native=self._native)
+        self.draft.publish(result.frames, result.previews)
         if result.error:
             self._message = f"Could not prepare screen image. {result.error}"
         self._notify()
@@ -322,27 +319,46 @@ class ScreenModel(QObject):
 
     @interval.setter
     def interval(self, value):
-        value = self._bound_interval(value)
+        value = self.draft.panel.bound_interval(value)
         if value != self.draft.interval:
             self.draft.interval = value
             self._notify()
 
-    def _bound_interval(self, value):
-        return max(1, min(2500, int(value))) if self._native else max(10, min(2550, int(value)))
+    @Property(int, notify=changed)
+    def intervalMin(self):
+        return self.draft.panel.minimum_ms
+
+    @Property(int, notify=changed)
+    def intervalMax(self):
+        return self.draft.panel.maximum_ms
+
+    @Property(int, notify=changed)
+    def intervalStep(self):
+        return self.draft.panel.step_ms
 
     @Property(int, notify=changed)
     def previewInterval(self):
-        if self._native:
-            return max(10, ((self.draft.interval + 5) // 10) * 10)
-        return self.draft.interval
+        return self.draft.panel.preview_ms(self.draft.interval)
 
     @Property(bool, notify=changed)
     def stock(self):
         return self.draft.stock
 
     @Property(bool, notify=changed)
-    def nativePanel(self):
-        return self._native and self._has_panel
+    def acceptsStock(self):
+        return self.draft.panel.accepts_stock
+
+    @Property(bool, notify=changed)
+    def idleSettings(self):
+        return self.draft.panel.idle_settings
+
+    @Property(str, notify=changed)
+    def estimatePrefix(self):
+        return self.draft.estimate_prefix
+
+    @Property(bool, notify=changed)
+    def reportedPanel(self):
+        return self._has_panel and self.draft.panel.requires_report
 
     @Property(int, notify=changed)
     def fitMode(self):
@@ -393,11 +409,12 @@ class ScreenModel(QObject):
         Only the connection: an empty picture and a running upload both explain
         themselves from the rest of the page.
         """
-        if self._native and not self._has_panel:
+        spec = self.draft.panel
+        if spec.requires_report and not self._has_panel:
             return "This controller does not report a screen."
-        if self._native and len(self.draft.frames) > APEX6_MAX_FRAMES:
-            return f"Apex 6 supports up to {APEX6_MAX_FRAMES} frames."
-        if self.draft.stock and not self._native:
+        if len(self.draft.frames) > spec.max_frames:
+            return spec.overflow_error
+        if self.draft.stock and not spec.accepts_stock:
             return "Select an Apex 6 to restore this stock image."
         if self.draft.frames and not self._busy and not self.wired:
             return ("Plug the pad in with a cable — the screen is written over "
@@ -487,13 +504,10 @@ class ScreenModel(QObject):
         This page needs it as a precondition rather than as a label, so it
         takes the reply itself instead of reaching across to `DeviceModel`.
         """
-        connection = info.get("connect_type", "")
-        native = info.get("device_type") in gpa6.SKUS
-        panel = bool(info.get("screen"))
-        if (connection, native, panel) != (self._connection, self._native, self._has_panel):
-            self._native, self._has_panel = native, panel
-            self.draft.interval = self._bound_interval(self.draft.interval)
-            self.draft.estimate = estimate_text(len(self.draft.frames), native)
+        connection, spec, reported = panel_status(info)
+        if (connection, spec, reported) != (self._connection, self.draft.panel, self._has_panel):
+            self._has_panel = reported
+            self.draft.select_panel(spec)
             self._connection = connection
             self._notify()
 

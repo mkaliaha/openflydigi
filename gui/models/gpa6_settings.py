@@ -10,8 +10,7 @@ from dataclasses import dataclass, field
 from PySide6.QtCore import QObject, Property, Signal, Slot
 from PySide6.QtQml import QmlElement, QmlUncreatable
 
-from flydigi.application.settings import SettingChange
-from flydigi.codecs.gpa6.blocks import global_config
+from flydigi.application.settings import SettingChange, reviewed_settings
 from flydigi.domain.native import Snapshot
 from flydigi.domain.settings import GLOBAL_VALUES, validate_global
 
@@ -33,17 +32,12 @@ class SettingsView:
     @classmethod
     def from_snapshot(cls, snapshot: Snapshot | None, *, editable: bool,
                       change: SettingChange | None = None) -> SettingsView:
-        if snapshot is None or snapshot.slot is None or 1 not in snapshot.blocks():
+        if snapshot is None:
             return cls()
-        raw = snapshot.block(1)
-        if raw[:2] != bytes((1, snapshot.slot)):
+        values = reviewed_settings(snapshot)
+        if not values:
             return cls()
-        try:
-            values = global_config(raw, snapshot.source()["format_versions"][0])
-        except ValueError:
-            # Unknown formats are still inspectable as raw captures.
-            return cls()
-        return cls(snapshot.uid, editable, {name: values[name] for name in GLOBAL_VALUES},
+        return cls(snapshot.uid, editable, values,
                    {change.name: change.value} if change else {})
 
 

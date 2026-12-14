@@ -5,13 +5,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from flydigi import blobs, effects, gpa6, identity, motion, settings
+from flydigi import blobs, effects, identity, motion
 from flydigi.application import legacy_profiles as profiles
 from flydigi.application.settings import set_setting
-from flydigi.codecs.gpa6 import blocks
-from flydigi.domain.devices import Driver, Operation
+from flydigi.domain.devices import Driver, Operation, SettingsRoute
 from flydigi.drivers.access import verify_handle
-from flydigi.drivers.settings import LegacySettings
+from flydigi.drivers.settings import LegacySettings, read_settings
 from .requests import SettingsRequest, SettingsReply
 
 from . import reports
@@ -96,9 +95,10 @@ class SelectPad(Task):
 
     def run(self, io: DeviceExecutor):
         selector = self.selector
-        if selector != io._selector:
-            io._drop()
-            io._selector = selector
+        # The same UUID can return on a different node, firmware or report
+        # layout in one scan. This task marks a new connection lifetime.
+        io._drop()
+        io._selector = selector
         io.publish(reports.PadSelected(selector))
 
 
@@ -230,25 +230,13 @@ class ControllerSettings(Task):
             try:
                 if io._selector and io._selector != "uid:" + target.uid:
                     raise identity.WrongDevice("The selected controller changed.")
-                if target.driver not in (Driver.LEGACY, Driver.APEX6):
-                    raise identity.WrongDevice("Unsupported controller settings target.")
-                if not read and target.driver is not Driver.LEGACY:
+                if not read and target.driver.settings is not SettingsRoute.COMMAND:
                     raise ValueError("Expected a legacy settings edit.")
                 ctrl = io._controller()
-                native = target.driver is Driver.APEX6
-                if native != (getattr(ctrl, "dialect", None) == "gpa6"):
-                    raise identity.WrongDevice("The selected controller protocol changed.")
                 if target.retired.is_set():
                     return
                 if read:
-                    with ctrl.claim(timeout=0):
-                        verify_handle(ctrl, expected_uid=target.uid, driver=target.driver,
-                                      operation=Operation.INSPECT)
-                        if native:
-                            protocol = gpa6.Protocol(ctrl)
-                            block = blocks.global_config(protocol.read_ram(1), protocol.versions()[0])
-                        else:
-                            block = settings.read_status(ctrl)
+                    block = read_settings(ctrl, driver=target.driver, expected_uid=target.uid)
                     reply = SettingsReply(request, block)
                 else:
                     if request.change.uid != target.uid:

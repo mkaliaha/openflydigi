@@ -7,7 +7,8 @@ from copy import deepcopy
 from PySide6.QtCore import QObject, Property, Signal, Slot
 from PySide6.QtQml import QmlElement
 
-from flydigi.codecs.gpa6 import actions, targets, layout, migration, playback, wire
+from flydigi.application import gpa6_draft
+from flydigi.codecs.gpa6 import actions, targets, layout, playback, wire
 from flydigi.domain import controls
 from .mapping_editor import MappingEditor
 from .gpa6_target import TargetFields, TARGET_LABELS
@@ -77,12 +78,7 @@ class Gpa6AnalogModel(QObject):
         if config is None:
             return
         try:
-            # On protocol 110, author new zones and curves in the writable
-            # layout. Keep the old layout only to repair existing conflicts.
-            if self.zoneOutputAvailable and not migration.zone_migration_conflicts(config):
-                candidate = self._profile.mappingFeatureConfig()
-            else:
-                candidate = config.copy()
+            candidate = gpa6_draft.analog_config(self._profile.nativeConfig)
             before = bytes(candidate.blob)
             self._targets.policy.apply_analog(candidate, operation, previous=config)
             if candidate.blob == before:
@@ -118,10 +114,11 @@ class Gpa6AnalogModel(QObject):
 
     @Property(int, notify=changed)
     def minimumStart(self):
-        if self.isStick or not self.playbackLimits:
-            return 0
-        _, _, highest_stop = playback.trigger_zone_limits(self._curve(), rules=self._targets.policy.rules)
-        return 0 if self.stop <= highest_stop else 6
+        return self._targets.policy.zone_start_limits(self._control, self._curve(), self.stop)[0]
+
+    @Property(int, notify=changed)
+    def maximumStart(self):
+        return self._targets.policy.zone_start_limits(self._control, self._curve(), self.stop)[1]
 
     @Property(str, notify=changed)
     def zoneWarning(self):
@@ -132,46 +129,11 @@ class Gpa6AnalogModel(QObject):
                     or playback.target_playback_warning(zone["target"]))
         return ""
 
-    def _trigger_range(self, repair=None):
-        """Find a reachable range above or below rest, preserving the output."""
-        curve, build = self._curve(), self._targets.policy.rules
-        minimum, maximum, stop = playback.trigger_zone_limits(curve, rules=build)
-
-        def reachable(start, end, *, recommend=False):
-            # Prefer repeatable full pulls for a suggested range. A partial
-            # pull can still be intentional when the user sets the endpoints.
-            return start < end and not playback.zone_playback_warning(
-                "trigger", dict(start=start, stop=end), curve=curve, rules=build, advice=recommend)
-
-        above = minimum, maximum, 255
-        below = 6, stop - 1, stop
-        ranges = (above, below)
-        if repair and reachable(repair["start"], repair["stop"]):
-            # A zone cannot straddle the resting output. Offer a single
-            # move to the opposite side when both sides are reachable.
-            ranges = (above,) if repair["stop"] <= stop else (below,)
-
-        # Try the usual starting point first for Add. A step can miss that
-        # range but reach a wider one. Repair only needs a shortcut when
-        # neither endpoint can be corrected on its own.
-        for low, high, end in ranges:
-            if low > high:
-                continue
-            start = low if repair else max(low, min(64, high))
-            if not reachable(start, end, recommend=True):
-                if start == low or not reachable(low, end, recommend=True):
-                    continue
-                start = low
-            if repair and (reachable(start, repair["stop"]) or reachable(repair["start"], end)):
-                return 0, 0
-            return start, end
-        return 0, 0
-
     def _repair_range(self):
         zone = self.target_entry()
         if self.isStick or not self.playbackLimits or not zone:
             return 0, 0
-        return self._trigger_range(repair=zone)
+        return self._targets.policy.trigger_range(self._curve(), repair=zone)
 
     @Property(int, notify=changed)
     def repairStart(self):
@@ -400,14 +362,7 @@ class Gpa6AnalogModel(QObject):
     def addZone(self):
         if self.editable and len(self._read()["zones"]) < self.maximumZones:
             zones = deepcopy(self._read()["zones"])
-            entry = dict(start=64, stop=255, target={"type": "btn_gamepad", "id": "a"})
-            if self.isStick:
-                entry["dir"] = "up"
-            elif self.playbackLimits:
-                start, stop = self._trigger_range()
-                if start:
-                    entry.update(start=start, stop=stop)
-            zones.append(entry)
+            zones.append(self._targets.policy.new_zone(self._control, self._curve()))
             self._set_zones(zones)
             self.zone = len(zones) - 1
 

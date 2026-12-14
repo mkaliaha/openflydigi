@@ -60,7 +60,7 @@ from pathlib import Path
 from flydigi import ds5_session
 import sys, time
 ds5_session._directory = lambda: Path(sys.argv[1])
-with ds5_session.claim(sys.argv[2], native=sys.argv[3] == "native"):
+with ds5_session.claim(sys.argv[2], route=getattr(ds5_session, sys.argv[3])):
     print("ready", flush=True)
     time.sleep(30)
 """
@@ -93,7 +93,7 @@ with ds5_session.claim(sys.argv[2], native=sys.argv[3] == "native"):
 
         children = []
         try:
-            for selector, mode in ((first, "legacy"), (second, "native")):
+            for selector, mode in ((first, "LEGACY"), (second, "APEX6")):
                 proc = subprocess.Popen([sys.executable, "-c", child, tmp, selector, mode],
                                         cwd=dsmode.ROOT, stdout=subprocess.PIPE, text=True)
                 children.append(proc)
@@ -243,9 +243,10 @@ def main():
                          "--hide-physical" not in argv and
                          dsmode.relay_argv(device=selected, hide_physical=True)[1:4] ==
                          ["--device", selected, "--hide-physical"]))
+    apex = "uid:" + "cd" * 16
     results.append(check("Apex 6 can force shared Fusion triggers",
-                         "--fusion-triggers" not in dsmode.relay_argv(device=selected, native=True) and
-                         "--fusion-triggers" in dsmode.relay_argv(device=selected, native=True, fusion_triggers=True)))
+                         "--fusion-triggers" not in dsmode.relay_argv(device=apex, route=ds5_session.APEX6) and
+                         "--fusion-triggers" in dsmode.relay_argv(device=apex, route=ds5_session.APEX6, fusion_triggers=True)))
     full = dsmode.start_argv()
     results.append(check("the app escalates rather than assuming root",
                          "pkexec" in full, str(full)))

@@ -5,11 +5,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from enum import Enum
 import math
-from typing import Callable, ContextManager, Iterable, Protocol
+from typing import Any, Callable, ContextManager, Iterable, Mapping, Protocol
 
 from ..codecs import panel
 from ..domain.devices import Driver, RecoveryPort, valid_uid
+from ..domain.models import code_for
 
 APEX6_MAX_FRAMES = 150
 LEGACY_MAX_FRAMES = 255
@@ -18,6 +20,65 @@ Progress = Callable[[int, int], None]
 
 class OtaError(Exception):
     """Invalid picture, unsafe handover or failed screen transfer."""
+
+
+def apex6_frame_rate(interval_ms: float) -> int:
+    """Convert milliseconds to the rounded hundredths used by the panel."""
+    return max(1, int((interval_ms + 5) // 10))
+
+
+class AfterUpload(Enum):
+    REFRESH_SETTINGS = "refresh-settings"
+    RECONNECT = "reconnect"
+
+
+@dataclass(frozen=True)
+class PanelFormat:
+    """Accepted frame count, interval controls and panel-specific operations."""
+    driver: Driver
+    max_frames: int
+    minimum_ms: int
+    maximum_ms: int
+    step_ms: int
+    preview_ms: Callable[[int], int]
+    after_upload: AfterUpload
+    accepts_stock: bool
+    idle_settings: bool
+    requires_report: bool
+    strict_limits: bool
+
+    def bound_interval(self, value: int) -> int:
+        return max(self.minimum_ms, min(self.maximum_ms, int(value)))
+
+    @property
+    def overflow_error(self) -> str:
+        return f"Apex 6 supports up to {self.max_frames} frames." if self.strict_limits else ""
+
+
+# The legacy transport rounds and clamps any positive delay. The newer
+# format rejects out-of-range delays and oversized animations up front.
+LEGACY_PANEL = PanelFormat(Driver.LEGACY, LEGACY_MAX_FRAMES, 10, 2550, 10, int,
+                           after_upload=AfterUpload.REFRESH_SETTINGS,
+                           accepts_stock=False, idle_settings=True, requires_report=False, strict_limits=False)
+APEX6_PANEL = PanelFormat(Driver.APEX6, APEX6_MAX_FRAMES, 1, 2500, 1, lambda ms: 10 * apex6_frame_rate(ms),
+                          after_upload=AfterUpload.RECONNECT,
+                          accepts_stock=True, idle_settings=False, requires_report=True, strict_limits=True)
+_PANELS = {"k5": LEGACY_PANEL, "k6": APEX6_PANEL}
+_FORMATS = {spec.driver: spec for spec in _PANELS.values()}
+
+
+def panel_for(code: str) -> PanelFormat:
+    """Choose the format before opening the controller. Handover still verifies the live device."""
+    if code not in _PANELS:
+        raise OtaError("Unsupported controller screen")
+    return _PANELS[code]
+
+
+def panel_status(info: Mapping[str, Any]) -> tuple[str, PanelFormat, bool]:
+    """Keep offline drafts editable even before a supported controller is selected."""
+    device_type = info.get("device_type")
+    code = code_for(device_type) if type(device_type) is int else None
+    return info.get("connect_type", ""), _PANELS.get(code or "", LEGACY_PANEL), bool(info.get("screen"))
 
 
 @dataclass(frozen=True, init=False)
@@ -29,14 +90,15 @@ class Picture:
 
     def __init__(self, driver: Driver, frames: Iterable[bytes], interval_ms: float = 100,
                  restore_default: bool = False) -> None:
-        if driver not in (Driver.LEGACY, Driver.APEX6):
+        if not isinstance(driver, Driver) or driver not in _FORMATS:
             raise OtaError("Unsupported panel driver")
+        spec = _FORMATS[driver]
         if (isinstance(interval_ms, bool) or not isinstance(interval_ms, (int, float))
                 or not math.isfinite(interval_ms) or interval_ms <= 0):
             raise OtaError("frame interval must be finite and positive")
-        if driver is Driver.APEX6 and not 1 <= interval_ms <= 2500:
-            raise OtaError("Apex 6 frame interval must be 1..2500 ms")
-        maximum = APEX6_MAX_FRAMES if driver is Driver.APEX6 else LEGACY_MAX_FRAMES
+        if spec.strict_limits and not spec.minimum_ms <= interval_ms <= spec.maximum_ms:
+            raise OtaError(f"Apex 6 frame interval must be {spec.minimum_ms}..{spec.maximum_ms} ms")
+        maximum = spec.max_frames
         if isinstance(frames, (bytes, bytearray, memoryview)):
             raise OtaError("provide a sequence of encoded screen frames")
         frozen: list[bytes] = []

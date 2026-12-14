@@ -25,6 +25,12 @@ class MotorConfig:
         return {"mode": mode, "params": bytes(self.blob[offset + 1:offset + 1 + width]),
                 "record": bytes(self.blob[offset:offset + 11])}
 
+    def trigger_restorable(self, side):
+        """Firmware clears unused bytes. Such bytes must already be zero to allow undo."""
+        entry = self.trigger(side)
+        return (entry["mode"] in (0, 1, 2)
+                and entry["record"] == bytes([entry["mode"]]) + entry["params"].ljust(10, b"\0"))
+
     def set_trigger(self, side, mode, params=b""):
         old = self.trigger(side)
         if type(mode) is not int or mode not in (0, 1, 2) or len(params) != (0, 10, 3)[mode]:
@@ -32,9 +38,7 @@ class MotorConfig:
         wanted = bytes([mode]) + bytes(params).ljust(10, b"\0")
         if wanted == old["record"]:
             return
-        # Firmware clears unused bytes. Refuse a source that cannot be restored
-        # exactly through the known commands instead of discarding opaque data.
-        if old["mode"] not in (0, 1, 2) or old["record"] != bytes([old["mode"]]) + old["params"].ljust(10, b"\0"):
+        if not self.trigger_restorable(side):
             raise wire.ProtocolError("selected trigger has an unsupported/non-restorable motor record")
         offset = 1 + SIDES.index(side) * 11
         self.blob[offset:offset + 11] = wanted

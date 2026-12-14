@@ -58,7 +58,7 @@ TestCase {
         // does nothing is worse than a sentence saying why.
         let toggle = findChild(page, "dsModeToggle");
         compare(toggle.enabled, !App.dsmode.busy && (App.dsmode.running || (App.dsmode.canStart
-                && App.dsmode.available && (App.dsmode.native || !App.device.thirdParty))));
+                && App.dsmode.available)));
         let warning = findChild(page, "dsUnavailable");
         verify(warning, "no message for a kernel without vhci-hcd");
         compare(warning.visible, !App.dsmode.available,

@@ -757,7 +757,7 @@ def run(args, log, diagnostics=None):
     server = usbip.Server(device)
     with Wakeup() as wake:
         feedback.worker.on_exit = server.worker.on_exit = wake.notify
-        with dsmode.attached(server, args, log, native=True) as (selector, publish, mask):
+        with dsmode.attached(server, args, log, route=ds5_session.APEX6) as (selector, publish, mask):
             feedback.mask = mask
             _serve(args, log, diagnostics, feedback, device, server,
                    InputLink(selector, motion=not args.no_motion, fusion_triggers=fusion_triggers,
@@ -783,7 +783,7 @@ def _serve(args, log, diagnostics, feedback, device, server, pad, meter_lock, me
         log(f"grip audio {'enabled' if args.motors else 'disabled (use --motors)'}; "
             "HID rumble and trigger vibration follow the pad's capabilities")
         if not feedback.mask:
-            log("games: set " + dsmode.ignore_devices(native=True))
+            log("games: set " + dsmode.ignore_devices(ds5_session.APEX6))
         if args.verify:
             select.select([wake_fd] if wake_fd is not None else [], [], [], 1.5)
             server.worker.check()

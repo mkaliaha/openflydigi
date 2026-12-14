@@ -35,8 +35,8 @@ from PySide6.QtCore import (Property, QAbstractListModel, QModelIndex, QSettings
 from PySide6.QtQml import QmlElement
 
 from flydigi import ds5_session, factory_config, identity, prefs, registry
-from flydigi.domain.devices import Operation, support
-from flydigi.drivers.access import observation, resolve_target
+from flydigi.domain.devices import Driver, Operation, support
+from flydigi.drivers.access import observation
 
 # See gui/models/device.py for what these two names do.
 QML_IMPORT_NAME = "OpenFlydigi"
@@ -68,10 +68,6 @@ def detail(entry):
     elif not entry.get("supported"):
         parts.append("not driven by this app")
     return " · ".join(parts)
-
-
-def _supports_dualsense(entry):
-    return support(observation(entry), Operation.RELAY).available
 
 
 @QmlElement
@@ -170,7 +166,8 @@ class DevicesModel(QAbstractListModel):
         self._current = -1
         # The worker may drive only a present pad with a unique UUID. Keep its
         # target separate from the wanted pad, which survives an unplug.
-        self._available_pad = ""
+        self._inventory = registry.PadInventory(())
+        self._cached_pad = None
         self._snapshot_pending = ""
         self._snapshot_message = ""
         self._dock = ""
@@ -234,6 +231,7 @@ class DevicesModel(QAbstractListModel):
         caller cannot leave one of them describing the previous bus.
         """
         self._entries = entries
+        self._inventory = registry.PadInventory(entries)
         self._rows = [self._decode(entry) for entry in entries]
         self._pad_count = sum(1 for e in entries
                               if e["kind"] == registry.KIND_PAD)
@@ -379,17 +377,7 @@ class DevicesModel(QAbstractListModel):
         return roles
 
     def _reselect(self, previous_kind):
-        pad_row = (self._row_for(self._pad, registry.KIND_PAD) if self._pad
-                   else self._row_for_kind(registry.KIND_PAD))
-        # An absent preference may fall back to the sole usable controller
-        # at startup. An ambiguous UUID or a later hotplug must never retarget it.
-        if (self._first_scan and self._pad and pad_row < 0
-                and not any(row[self.KindRole] == registry.KIND_PAD
-                            and row[self.SelectorRole].lower() == self._pad.lower()
-                            for row in self._rows)):
-            usable = [i for i in range(len(self._rows)) if self._selectable_pad(i)]
-            if len(usable) == 1:
-                pad_row = usable[0]
+        pad_row = self._inventory.restore(self._pad, startup=self._first_scan)
         self._adopt_dock()
         dock_row = self._row_for(self._dock, registry.KIND_DOCK)
         if dock_row >= 0 and (previous_kind == registry.KIND_DOCK
@@ -431,6 +419,8 @@ class DevicesModel(QAbstractListModel):
         selector = selector.strip()
         if not selector:
             return -1
+        if kind == registry.KIND_PAD:
+            return self._inventory.row(selector)
         matches = [row for row, entry in enumerate(self._entries)
                    if entry["kind"] == kind and registry.matches(entry, selector)]
         return matches[0] if len(matches) == 1 else -1
@@ -451,16 +441,6 @@ class DevicesModel(QAbstractListModel):
     def currentIndex(self, row):
         self.select(int(row))
 
-    def _selectable_pad(self, row):
-        entry = self._entries[row]
-        decoded = self._rows[row]
-        selector = decoded[self.SelectorRole]
-        return (decoded[self.KindRole] == registry.KIND_PAD
-                and (decoded[self.SupportedRole] or decoded[self.Vader5Gpa6Role])
-                and not entry.get("error") and not entry.get("relay_only")
-                and ds5_session.full_selector(selector)
-                and self._row_for(selector, registry.KIND_PAD) == row)
-
     def replacement_pad(self, row):
         """Return the controller selector this choice would replace ours with."""
         if 0 <= row < len(self._rows):
@@ -476,38 +456,31 @@ class DevicesModel(QAbstractListModel):
         row = self._row_for(selector, registry.KIND_PAD)
         # A unique relay row still offers Stop. _set_pad keeps it out of
         # the worker's write targets and the saved desktop preference.
-        if row >= 0 and (self._entries[row].get("relay_only") or self._selectable_pad(row)):
+        if row >= 0 and (self._entries[row].get("relay_only") or self._inventory.target(row)):
             return row
         return -1
 
     def _set_pad(self, row, explicit=False):
         """Keep the desired selector across an absence and publish the usable UUID."""
-        target = ""
         if row >= 0:
             decoded = self._rows[row]
             selector = decoded[self.SelectorRole]
             if self._pad != selector and (decoded[self.UidRole] or explicit or not self._pad):
                 self._pad = selector
                 self.padChanged.emit()
-            if (decoded[self.UidRole] and not decoded[self.Vader5Gpa6Role]
-                    and not self._entries[row].get("relay_only")
-                    and self._row_for(selector, registry.KIND_PAD) == row):
-                target = selector
-            if explicit and self._selectable_pad(row):
+            if explicit and self._inventory.target(row):
                 self._desktop.setValue("desktop/lastPad", selector)
-        if explicit or target != self._available_pad:
-            self._available_pad = target
-            self.padSelected.emit(target)
+        target = self._inventory.cached(row)
+        if explicit or target != self._cached_pad:
+            self._cached_pad = target
+            self.padSelected.emit(target.selector if target else "")
 
     def _daemon_choices(self):
         choices = [{"selector": "", "label": "Automatic · First available Apex 5"}]
         saved = self._prefs.primary_pad()
-        for row, entry in enumerate(self._entries):
-            if (not entry.get("supported") or not identity.can(entry.get("code"), "adaptive_triggers")
-                    or not self._selectable_pad(row)):
-                continue
-            choices.append({"selector": registry.key(entry),
-                            "label": f"{registry.label(entry)} · {entry['uid']}"})
+        for row, target in self._inventory.auto_targets():
+            choices.append({"selector": target.selector,
+                            "label": f"{registry.label(self._entries[row])} · {target.uid}"})
         # A saved device can be offline. Never silently replace its selector,
         # including a manually configured name or UID prefix.
         if saved and not any(item["selector"] == saved for item in choices):
@@ -546,24 +519,13 @@ class DevicesModel(QAbstractListModel):
 
     def relay_target(self):
         row = self._row_for(self._pad, registry.KIND_PAD)
-        if row < 0 or self.currentIsDock or self._rows[row][self.Vader5Gpa6Role]:
-            return "", "", False
-        entry = self._entries[row]
-        if not ds5_session.full_selector(registry.key(entry)):
-            return "", "", False
-        can_start = _supports_dualsense(entry) and not entry.get("relay_only")
-        return registry.key(entry), entry.get("code"), can_start
+        if row < 0 or self.currentIsDock:
+            return ds5_session.RelayTarget()
+        return ds5_session.relay_target(self._entries[row])
 
-    def vader5_target(self):
-        """Track the selected, unique GPA6 Vader even while viewing a dock."""
-        row = self._row_for(self._pad, registry.KIND_PAD)
-        if row < 0 or not self._rows[row][self.Vader5Gpa6Role] or not self._selectable_pad(row):
-            return None
-        observed = observation(self._entries[row])
-        if not support(observed, Operation.SETTING).available:
-            return None
-        target = resolve_target(observed, Operation.SETTING)
-        return target.observation.path, target.uid
+    def selected_target(self, driver=None):
+        """Track the selected, unique controller even while viewing a dock."""
+        return self._inventory.target(self._inventory.row(self._pad), driver)
 
     @Property(str, notify=padChanged)
     def pad(self):
@@ -624,12 +586,7 @@ class DevicesModel(QAbstractListModel):
             return {}
         entry = self._entries[row]
         caps = dict(identity.CAPABILITIES.get(entry.get("code"), {}))
-        # A running relay can own the HID interface. Keep its Stop control visible.
-        if entry.get("code") == "k6":
-            for key in ("trigger_haptic", "haptic_grip"):
-                caps[key] = bool(entry.get("features", {}).get(key))
-            caps["playback"] = entry.get("playback", {})
-        caps["dualsense_relay"] = bool(_supports_dualsense(entry) or entry.get("relay_only"))
+        caps.update(ds5_session.feedback_capabilities(entry))
         presets = factory_config.FACTORY_LIGHTING.get(entry.get("device_type"), ())
         caps["factory_lighting_slots"] = [i for i, preset in enumerate(presets) if preset is not None]
         return caps
@@ -682,15 +639,15 @@ class DevicesModel(QAbstractListModel):
         if self._snapshot_pending:
             return
         row = self._row_for("uid:" + uid, registry.KIND_PAD)
-        if (len(uid) != 32 or row < 0 or not self._rows[row][self.Vader5Gpa6Role]
-                or self._entries[row].get("relay_only")):
+        target = self._inventory.target(row, Driver.VADER5)
+        if target is None:
             self._snapshot_message = "Cannot identify the original Vader 5 Pro. Refresh the device list."
         elif not url.toLocalFile():
             self._snapshot_message = "Choose a local file for the snapshot."
         else:
             self._snapshot_pending = uid
             self._snapshot_message = f"Reading the active profile from Vader 5 Pro {uid}…"
-            self.snapshotRequested.emit(self._rows[row][self.PathRole], uid, url.toLocalFile())
+            self.snapshotRequested.emit(target.observation.path, target.uid, url.toLocalFile())
         self.snapshotChanged.emit()
 
     @Slot(str, str)

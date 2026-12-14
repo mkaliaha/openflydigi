@@ -133,7 +133,7 @@ as nearby Python work. A single sample cannot identify the cause. See
 | `coordinators/` | Selection, editing, recordings, catalog refresh and relay ownership |
 | `navigation_policy.py`, `navigation.py` | Stable routes, selected editors and discard decisions |
 | `worker.py`, `jobs/` | GUI submission, one ordered device queue, feature tasks and reports |
-| `jobs/gpa6.py`, `jobs/gpa6_sessions.py` | Shared native commands and concrete handle lifetimes on the device thread |
+| `../flydigi/runtime/gpa6_jobs.py`, `../flydigi/runtime/gpa6_sessions.py` | Shared native commands and concrete handle lifetimes on the device thread |
 | `models/` | State shared by views |
 | `qml/` | Window, pages and reusable components |
 | `tray.py` | Desktop tray actions |
@@ -203,7 +203,7 @@ write and verification decisions for both native adapters. The
 actions, mapping conversions and optional haptic editor.
 
 Both adapters pass the same [NativeJob](jobs/requests.py) to the
-[worker dispatcher](jobs/gpa6.py) for polls, reads, switches, profile,
+[worker dispatcher](../flydigi/runtime/gpa6_jobs.py) for polls, reads, switches, profile,
 lighting and global edits. A live review includes global settings,
 lighting, mapping and motor records. Global settings write immediately.
 A burst of edits on the selected Apex handle uses the previous verified
@@ -400,7 +400,7 @@ must report haptic triggers or linear grips. Run
 
 The Apex 6 sidebar includes Controller, Device, Buttons, Macros, Sticks,
 Gyro, Vibration, Triggers, Lighting, xHaptics on supported pads and DualSense. Screen also requires
-`App.screen.nativePanel`.
+`App.screen.reportedPanel`.
 
 Native Triggers exposes scenes and response/zones without depending on the legacy
 force-effect capability flag. Apex profile packages use `storage.apex6.Library`.

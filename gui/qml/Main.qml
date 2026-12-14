@@ -307,8 +307,8 @@ Kirigami.ApplicationWindow {
         // Only pages that receive an editor belong to that controller.
         // Devices can keep its library open across a change of selection.
         const properties = App.navigation.pageProperties(key)
-        const native = section.native ? App.navigation.currentNative : null
-        if (key === sectionId && section.page === currentPage && native === pageController)
+        const controller = properties.controller ?? null
+        if (key === sectionId && section.page === currentPage && controller === pageController)
             return
         finishNumberEdit()
         const page = pageFor(section, properties)
@@ -318,7 +318,7 @@ Kirigami.ApplicationWindow {
         const leaving = pageStack.currentItem
         sectionId = key
         currentPage = section.page
-        pageController = native
+        pageController = controller
         // replace() on an empty stack has nothing to replace and drops the
         // page on the floor -- it still gets created, just never shown.
         if (pageStack.depth === 0)

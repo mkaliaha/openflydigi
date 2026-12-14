@@ -7,8 +7,7 @@ from copy import deepcopy
 from PySide6.QtCore import QObject, Property, Signal, Slot
 from PySide6.QtQml import QmlElement, QmlUncreatable
 
-from flydigi.codecs.gpa6 import actions, edits, rules, targets
-from flydigi.domain import controls
+from flydigi.codecs.gpa6 import edits, rules
 
 from .mapping_editor import MappingEditor, TargetEditor
 
@@ -96,40 +95,17 @@ class TargetFields(QObject):
             return
         name = self._types[value]
         entry = self._editor.target_entry() or {}
-        target = dict(type=name)
-        for field, low, _ in targets.CATALOG[name].fields:
-            target[field] = max(0, low)
-        if name == "btn_keyboard" and self.playbackLimits:
-            target["key_id"] = 4  # HID usage A, instead of an empty keystroke.
-        if name in ("simulate_linear_left", "simulate_linear_right"):
-            # Match the recorder's trigger Press. Zero cancels physical
-            # pressure while a button or zone is active on both tested engines.
-            if entry.get("event") != controls.MACRO_RELEASE:
-                target["linear_value"] = 255
-        if name in ("layer_hold", "layer_toggle"):
-            layers = self._editor.target_context()["layers"]
-            if self.playbackLimits and (self._editor.layer or not any(layers)):
-                self._editor.reject_target(("Add Shift actions to Base. They have no effect inside a Shift layer."
-                               if self._editor.layer else "Create a Shift layer first, then bind it from Base."))
-                return
-            target["layer_id"] = next((i for i in layers if i != self._editor.layer), self._editor.layer)
-        if name == "macro":
-            macros = self._editor.target_context()["macros"]
-            if not macros:
-                self._editor.reject_target("This layer has no macros to bind.")
-                return
-            target["macro_id"] = macros[0]["macro_id"]
-        # Only the paired Shift modes, stick sides and trigger sides share
-        # all their fields. Keep their values, including an explicit zero.
-        previous = entry.get("target", {})
-        if previous.keys() == target.keys():
-            target = dict(previous, type=name)
-        self._editor.change_target_entry(target=actions.decode_target(actions.encode_target(target)))
+        try:
+            target = self.policy.new_target(name, entry, layer=self._editor.layer,
+                                            context=self._editor.target_context())
+        except ValueError as exc:
+            self._editor.reject_target(str(exc))
+            return
+        self._editor.change_target_entry(target=target)
 
     def field(self, index):
         entry = self._editor.target_entry()
-        spec = targets.CATALOG.get(entry["target"]["type"]) if entry else None
-        fields = spec.fields if spec else ()
+        fields = self.policy.target_fields(entry["target"], v110=self._v110) if entry else ()
         if index not in range(len(fields)):
             return dict(visible=False, label="", minimum=0, maximum=0, value=0, step=1,
                         choices=[], selected=-1, storedLabel="", warning="")
@@ -138,16 +114,6 @@ class TargetFields(QObject):
         choices = self._choices(name)
         values = [v for v, _ in choices]
         scale = 10 if name == "turbo_interval_10ms" else 1
-        if name == "turbo_interval_10ms" and self._v110:
-            high = actions.MAX_TURBO_110
-        elif name == "key_id" and not entry["target"]["modifier"]:
-            if self._v110:
-                high = 254
-            if self.playbackLimits:
-                low = 1
-        elif name == "modifier" and ((self._v110 and entry["target"]["key_id"] == 255)
-                                     or (self.playbackLimits and entry["target"]["key_id"] == 0)):
-            low = 1
         stored = warning = ""
         if choices and value not in values:
             stored = self.buttonLabel(value) if name in ("id", "button_id") else str(value)
@@ -168,20 +134,16 @@ class TargetFields(QObject):
         return [self.field(0), self.field(1)]
 
     def _choices(self, field):
+        context = self._editor.target_context()
+        values = self.policy.target_choices(field, context, v110=self._v110)
         if field in ("id", "button_id"):
-            outputs = actions.ONBOARD_OUTPUTS if self._v110 else tuple(actions.BUTTONS)
-            if self.policy.rules.accepts_disabled_button and (not self._v110 or field == "id"):
-                outputs = (*outputs, "none")
-            return [(key, self.buttonLabel(key)) for key in outputs]
-        if field == "consumer_id" and self.playbackLimits:
-            return [(key, str(key)) for key in targets.CONSUMER_IDS]
+            return [(key, self.buttonLabel(key)) for key in values]
         if field == "layer_id":
-            return [(i, "Base" if i == 0 else f"Shift {i}") for i in self._editor.target_context()["layers"]
-                    if i or not self.playbackLimits]
+            return [(i, "Base" if i == 0 else f"Shift {i}") for i in values]
         if field == "macro_id":
-            return [(m["macro_id"], f"{m['macro_id']} · {m['name']}" if m["name"] else f"Macro {m['macro_id']}")
-                    for m in self._editor.target_context()["macros"]]
-        return []
+            names = {m["macro_id"]: m["name"] for m in context["macros"]}
+            return [(i, f"{i} · {names[i]}" if names[i] else f"Macro {i}") for i in values]
+        return [(key, str(key)) for key in values]
 
     @Slot(int, int)
     def setField(self, index, value):
@@ -189,7 +151,7 @@ class TargetFields(QObject):
         if not self._editor.editable or entry is None:
             return
         target = deepcopy(entry["target"])
-        fields = targets.CATALOG[target["type"]].fields
+        fields = self.policy.target_fields(target, v110=self._v110)
         if index not in range(len(fields)):
             return
         field = fields[index][0]

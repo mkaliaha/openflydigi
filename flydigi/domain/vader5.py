@@ -199,9 +199,7 @@ def validate_profile(config: _Profile) -> None:
     _validate_mapping(config)
     wire.grip_restore(config.motors.blob)
     for side in SIDES:
-        trigger = config.motors.trigger(side)
-        if (trigger["mode"] not in (0, 2)
-                or trigger["record"] != bytes([trigger["mode"]]) + trigger["params"].ljust(10, b"\0")):
+        if config.motors.trigger(side)["mode"] not in (0, 2) or not config.motors.trigger_restorable(side):
             raise wire.ProtocolError(f"unsupported or non-restorable {side} trigger record")
 
 

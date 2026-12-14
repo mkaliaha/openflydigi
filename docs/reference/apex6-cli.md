@@ -8,17 +8,20 @@ for the same profile controls. For screen images or game haptics, see
 [USB screen uploads](../guides/apex6.md#apex-6-screen-uploads) or
 [DualSense emulation](../guides/gaming.md#apex-6-and-apex-6-pro-virtual-dualsense).
 
-**Back up before editing.** Configuration writes and motor output require
-`--experimental`. On Pro firmware 9.0.6.8 an applied mapping survived a slot
-change and a controller and receiver restart without `save`. To undo an edit,
-restore the original values or profile. Record global settings separately with `settings`.
+**Back up before editing.** Use `backup --full` to include global settings.
+On Pro firmware 9.0.6.8 an applied mapping survived a slot change and a
+controller and receiver restart without `save`. For configuration writes or
+live motor output, put `--experimental` or `--yes` before the command.
+Configuration commands also accept either flag after the command name.
+Spell consent flags in full and specify each guard and recovery path only once.
 
 | Task | Commands |
 |---|---|
-| [Inspect a controller](#inspect-a-controller) | `info`, `settings`, `profile` |
+| [Inspect a controller](#inspect-a-controller) | `show`, `info`, `settings`, `profile` |
 | [Change a global setting](#edit-the-active-profile) | `set-setting` |
 | [Back up and restore](#back-up-and-restore) | `backup`, `restore`, `library` |
 | [Capture diagnostics](#capture-diagnostics) | `snapshot` |
+| [Preview and apply JSON edits](#preview-and-apply-json-edits) | `apply` |
 | [Edit the active profile](#edit-the-active-profile) | `slot`, `map`, `timing`, `light`, `save` |
 | [Set button actions](#button-actions-and-shift-layers) | `bind`, `layer-add` |
 | [Create macros](#macros) | `macros`, `macro` |
@@ -45,64 +48,89 @@ For a physical pad, list devices first, then select its UUID.
 ~~~bash
 tools/flydigi-devices list
 tools/flydigi-apex6 --device uid:YOUR_UUID info
+tools/flydigi-apex6 --device uid:YOUR_UUID show
 tools/flydigi-apex6 --device uid:YOUR_UUID snapshot apex6-active.json
 tools/flydigi-apex6 --device uid:YOUR_UUID settings
 tools/flydigi-apex6 --device uid:YOUR_UUID profile
 ~~~
 
+`show` reads the active slot and decodes its settings, lighting, mapping
+and vibration. Use the displayed slot number for `--from-slot`. For the
+shorter inspection commands, such as `bind a`, `light` or `gyro`, omit
+write options. Use `show --from-slot 1` for a guarded read.
+
 ## Back up and restore
 
-**Slot numbers differ between commands.** `slot 1` selects the first profile.
-`slot 2 --from-slot 1` switches to the second only if the first is running.
-`restore --slot 0` checks that the first profile is already active. The same
-rule applies to `library restore`. Run only the examples you need. Replace
-`ENTRY_ID` with a library ID from `library list`.
+**Use `--from-slot 1..4` to guard an edit, restore, Save or switch.** This
+optional check requires the specified profile to be active. Only `slot`
+selects another profile. For example, `slot 2 --from-slot 1` switches to
+the second only if the first is running. For compatibility, `restore` and
+`library restore` also accept the older **zero-based** `--slot 0..3`.
+Specify the guard only once. In both commands `--slot 0` means `--from-slot 1`.
+The `library restore` JSON result uses zero-based `restored_slot` (0..3).
+The slot printed by `show` and the `--from-slot` guard use 1..4.
 
 A profile package contains mappings, macros, layers, zones, gyro settings,
-curves, lighting and the complete motor block. Use `backup` for a portable
-file or `library backup` for a named local entry. The [package reference](../development/apex6.md#restorable-profile-packages-and-library)
-describes the Python interfaces and validation rules.
+curves, lighting and the complete motor block. Choose the [package](../development/apex6.md#restorable-profile-packages-and-library)
+that fits your goal.
+
+| Scope | Backup and restore options | Destination |
+|---|---|---|
+| Portable profile, Apex default | `--profile-only` | Active slot on a compatible controller. Global settings stay unchanged. |
+| Full backup | `--full` | Original controller, firmware, formats, capabilities and slot. Includes global settings shared by all profiles. |
+
+Keep the files private. They include the source UUID. Use `restore --profile-only`
+to extract a portable profile from a full backup. A full restore refuses
+unsupported global or motor changes and any required layout conversion.
+The [Vader 5 Pro GPA6 tool](vader5-cli.md) defaults to a full backup and restore.
+The tools share edit syntax and library commands, but their packages are
+controller-specific. Run only the examples you need and replace `ENTRY_ID`
+with an ID from `library list`.
 
 ~~~bash
 tools/flydigi-apex6 --device uid:YOUR_UUID backup profile.json --name "My profile"
-tools/flydigi-apex6 --experimental --device uid:YOUR_UUID restore profile.json --slot 0 --save
+tools/flydigi-apex6 --device uid:YOUR_UUID backup original.json --full
+tools/flydigi-apex6 --device uid:YOUR_UUID restore profile.json --from-slot 1 --yes --save
+tools/flydigi-apex6 --device uid:YOUR_UUID restore original.json --full --from-slot 1 --yes
 tools/flydigi-apex6 --device uid:YOUR_UUID library backup --name "Game preset"
 tools/flydigi-apex6 library list
 tools/flydigi-apex6 library show ENTRY_ID
 tools/flydigi-apex6 library export ENTRY_ID exported.json
 tools/flydigi-apex6 library import exported.json --name "Another copy"
-tools/flydigi-apex6 --experimental --device uid:YOUR_UUID library restore ENTRY_ID --slot 0
+tools/flydigi-apex6 --device uid:YOUR_UUID library restore ENTRY_ID --from-slot 1 --yes
 tools/flydigi-apex6 library remove ENTRY_ID
 ~~~
 
-`restore` always targets the **active slot**. Optional `--slot 0..3` checks that
-selection; it does not switch profiles. Source UUID/slot are provenance, so a
-package can be reused in another slot or compatible controller. Restore requires
-the same SKU and profile-related capabilities. Format versions must match,
-with one verified forward migration from `22/19/10` to `25/110/10`. Globals such as
-sleep time and report rate are outside profile packages and remain unchanged.
-The OpenFlydigi JSON format is distinct from diagnostic snapshots, legacy binary
-backups and vendor browser exports; those files are refused here.
+A portable restore requires the same SKU and profile-related capabilities.
+Formats must match, with one verified forward migration from `22/19/10`
+to `25/110/10`. The tool rejects diagnostic snapshots, legacy binary
+backups and vendor browser exports.
 
 The library stores immutable entries in `$XDG_DATA_HOME/openflydigi/apex6/profiles`
 (default `~/.local/share/openflydigi/apex6/profiles`). Use
-`library --directory DIR ...` to choose another location. Before a restore
-changes RAM or sends an explicit Save, the CLI saves the destination as a new
-recovery entry, verifies the saved bytes and prints its path. Keep the input
-file in place until the command finishes. If the file changes during
-preparation, rerun the command only after checking the new contents. `restore --directory DIR` controls that
-recovery location. Imports and exports preserve raw bytes; existing export files
-are never overwritten. Offline list/show/import/export/remove need no controller.
+`library --directory DIR ...` to choose another location. The offline
+`list`, `show`, `import`, `export` and `remove` commands need no controller.
+Library imports, exports and restores use the portable profile even when
+the source includes globals. To recover globals from an automatic backup,
+use `restore PATH --full` with the original file. Existing export files are
+never overwritten. Keep restore inputs in place until the command finishes.
+If the file changes, check its new contents before trying again.
 
-Restoration validates the whole package and all transitions before writing,
-quiesces affected trigger modes, writes mapping/lighting, then applies saved
-trigger modes through persistent area-0 commands. It checks UUID, active slot,
-formats and every RAM block between steps. Failures roll back only a complete
-state still matching this operation; concurrent/partial changes are reported
-without overwriting them. Grip-mode/reserved motor bytes have no verified
-persistent write path, so differences in those bytes are refused. Unchanged
-opaque data is retained. A4 edits may persist without `--save`; explicit save
-failures report uncertainty without reverting the already applied RAM. See
+**Automatic recovery.** Before changing configuration, switching slots or
+sending Save, the CLI writes and verifies a full backup and prints its path.
+Edits and Save use `$XDG_DATA_HOME/openflydigi/apex6/recovery` (default
+`~/.local/share/openflydigi/apex6/recovery`). Restores and switches keep
+their recovery files in the local library. Use `--recovery NEW_FILE` on
+the write command to choose a different path. If the backup fails, the
+tool stops before writing to the controller.
+
+A restore verifies the package and destination before writing. It applies
+any global edits, stops affected trigger modes, writes lighting and mapping,
+then restores the selected trigger modes. It checks the UUID, slot, formats
+and RAM blocks between steps. Rollback requires a complete state matching
+this operation. The tool refuses changes to grip mode and reserved motor
+bytes and leaves concurrent edits alone. A failed Save leaves persistence
+uncertain and the already applied RAM in place. See the
 [backup findings](../development/apex6.md#restorable-profile-packages-and-library).
 
 ## Capture diagnostics
@@ -120,11 +148,42 @@ unsaved changes; it does not switch slots, read all flash profiles, or support
 restoration. Blocks above 4096 bytes are refused because chunk indices are one
 byte. Changes detected during capture abort without creating an output file.
 
+## Preview and apply JSON edits
+
+Use the [GPA6 edit file format](vader5-cli.md#edit-file) to change several
+settings or profile fields together. Save this example as `edits.json`.
+It changes the global sleep timer and replaces M2’s binding in the base layer.
+
+~~~json
+{
+  "settings": {"sleep_time": 15},
+  "bindings": [{"source": "m2", "activators": [{"type": "simple", "target": "x"}]}]
+}
+~~~
+
+~~~sh
+tools/flydigi-apex6 --device uid:YOUR_UUID show --preview edits.json
+tools/flydigi-apex6 --device uid:YOUR_UUID apply edits.json --preview --from-slot 1
+tools/flydigi-apex6 --device uid:YOUR_UUID apply edits.json --from-slot 1 --yes --recovery before.json
+~~~
+
+The two preview forms show the proposed configuration without writing.
+Check the UUID, slot and playback warnings. Apply reads the file and
+controller again. It validates the whole edit before the first write and
+uses one recovery file. Add `--save` to request persistence after readback.
+An unchanged edit without Save skips both the write and the recovery file.
+
+Controller and firmware rules still apply. Apex has no physical C or Z.
+Use [XMUL 1.10 features](#xmul-110-mappings) only on protocol 110.
+Pro firmware 9.0.8.6 fixes long press at 300 ms. The batch preserves
+lighting vibration sync and uses the controller’s grip type for strength
+levels. Use `trigger-scene` for adaptive trigger scenes.
+
 ## Edit the active profile
 
 Choose the edits you need. Each new M1 binding replaces the previous one.
-Create Shift layer 1 before using it as a target or editing its buttons. `set-setting` changes a global value. A profile
-restore will leave that change in place.
+Create Shift layer 1 before using it as a target or editing its buttons.
+`set-setting` changes a global value. A portable restore leaves that change in place.
 
 ~~~bash
 tools/flydigi-apex6 --device uid:YOUR_UUID --experimental set-setting sleep_time 15
@@ -137,11 +196,9 @@ tools/flydigi-apex6 --device uid:YOUR_UUID --experimental save
 Use `--experimental slot 1` through `--experimental slot 4` to select a resident
 profile. The optional `--from-slot 1..4` guard checks the outgoing slot even if
 the requested profile is already active. Switching can save pending changes.
-Before a switch the CLI saves and verifies a recovery copy of the outgoing
-profile in the local library and prints its path to standard error. Use
-`slot 2 --from-slot 1 --directory DIR` to choose another recovery directory.
-The copy excludes controller-wide settings. If the switch is unconfirmed,
-read the active profile before deciding what to do next. The CLI never
+Use `slot 2 --from-slot 1 --directory DIR` to choose another recovery directory.
+If the switch is unconfirmed, read the active profile before deciding
+what to do next. The CLI never
 repeats a switch or automatically switches back.
 
 The `save` command or an edit’s `--save` flag sends an explicit save request
@@ -164,8 +221,8 @@ without `--color` uses the first colour of the current palette. Off has
 no brightness or speed, and Solid has no speed. Incompatible options
 fail before applying or saving.
 
-Profile edits require `--experimental`. The tool checks the model, UUID,
-format and active slot, stages the data in chunks and reads it back after
+The tool checks the model, UUID, format and active slot, stages the data
+in chunks and reads it back after
 commit. Rollback requires an exact match with the state the tool wrote.
 If the controller fails to acknowledge a save, the tool reports an error.
 Restore the original values explicitly after a trial.
@@ -299,7 +356,7 @@ the existing mode if omitted and using `4way` for a new section. A mode-only edi
 requires existing stick zones. `--clear` removes the selected side/layer's zone
 section. Zones may overlap and repeat directions; their supplied order is kept.
 Edits preserve the response curves, other sections and inactive stick records.
-`--save` is optional. All writes still require `--experimental`. See the
+`--save` is optional. All writes require explicit consent. See the
 [zone findings](../protocol/gpa6.md#trigger-and-stick-action-zone-editor) for
 validation scope and the reusable backend interface.
 Guided physical checks verified trigger ranges, stick direction/radius modes
@@ -371,7 +428,7 @@ Curves and mouse radius use native 0..255 values; `--clear-points` removes activ
 midpoints. A target change selects the web's default curve for that target;
 explicit curve options in the same command override it. Selecting off or the
 same target retains the curve. The web's separate remembered-curve cache is not
-implemented. Read-only queries need no opt-in; edits require `--experimental`.
+implemented. Read-only queries need no opt-in. Edits require explicit consent.
 Original settings must be explicitly restored for a temporary test because
 writes may persist without `--save`. The desktop Gyro page edits activation
 keys, targets, inversion, mouse radius and response curves. See the
@@ -481,7 +538,7 @@ own movement even with a constant rumble request. Release both to stop the outpu
 and press Ctrl-C to end the test early. The test uses the settings it read
 at startup. Restart it after changing profiles. It erases its effect on exit and
 does not change configuration or enter waveform streaming mode. Read-only
-settings need no opt-in; writes and tests require `--experimental`.
+settings need no opt-in. Writes and tests require explicit consent.
 
 The backend and CLI have independent encoder comparisons, fake-pad failure coverage
 and Pro 9.0.6.8 hardware write/read-back/restoration checks. Guided physical checks
@@ -548,7 +605,7 @@ pair. On Pro firmware 9.0.8.6, `--no-triggers` also silenced
 until normal exit. Use `--triggers PRESET` to override the game profile’s trigger preset.
 On the base Apex 6 the player skips rotary grip commands. Trigger playback
 and rotary rumble still need physical testing on that model. `fusion-preview` leaves
-streaming off and writes samples to stdout. Both require `--experimental`
+streaming off and writes samples to stdout. Both require `--experimental` or `--yes`
 for temporary rumble reporting and neither supports automatic reconnection.
 
 For grip-only playback, the tool holds an exclusive session claim and follows xHaptics Engine 5.0.1.4's

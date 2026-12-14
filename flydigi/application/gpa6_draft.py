@@ -1,0 +1,89 @@
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+
+"""Prepare incremental native edits without authorizing any device operation.
+
+An interactive draft may carry an unfinished repair. Every device write and
+export still requires independent validation of the complete result.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Union
+
+from ..codecs.gpa6 import blocks, migration, rules, wire
+from ..codecs.gpa6.feedback import HapticConfig
+from ..codecs.gpa6.profile import MappingConfig
+from ..codecs.gpa6.profiles import ProfileConfig
+from ..domain import vader5
+
+Draft = Union[ProfileConfig, vader5.Config]
+
+
+@dataclass(frozen=True)
+class Repair:
+    """Remaining obstacles after a strictly smaller set of loader conflicts."""
+    zones: tuple[tuple[str, str, int, str], ...] = ()
+    buttons: tuple[str, ...] = ()
+    detail: str = ""
+
+
+def supports_features(draft: Draft) -> bool:
+    return blocks.supports_mapping_features(draft.source["format_versions"][1])
+
+
+def feature_config(draft: Draft) -> MappingConfig:
+    """Begin an edit needing the advertised writable layout, including old factory RAM."""
+    version = draft.source["format_versions"][1]
+    if isinstance(draft, vader5.Config):
+        # This qualified loader can still have factory 1.8 data on protocol 110.
+        blocks.require_mapping_features(version)
+        candidate = draft.copy()
+        candidate.upgrade_mapping()
+        return candidate.mapping
+    return migration.mapping_feature_config(draft.mapping.blob, version, draft.cfg_id)
+
+
+def analog_config(draft: Draft) -> MappingConfig:
+    """Repair conflicting sections in their own layout before attempting migration."""
+    if supports_features(draft) and not migration.zone_migration_conflicts(draft.mapping):
+        return feature_config(draft)
+    return draft.mapping.copy()
+
+
+def checked_mapping(draft: Draft, mapping: MappingConfig, baseline: Draft | None) -> tuple[Draft, Repair | None]:
+    """Try one proposed mapping on a private copy, retaining exact undo bytes."""
+    candidate = draft.copy()
+    candidate.mapping = mapping.copy()
+    if isinstance(candidate, vader5.Config):
+        prior = migration.zone_migration_conflicts(draft.mapping)
+        if prior:
+            left = migration.zone_migration_conflicts(candidate.mapping)
+            if left and left < prior:
+                return candidate, Repair(zones=tuple(sorted(left)))
+        candidate.upgrade_mapping()
+        try:
+            vader5.validate(candidate)
+        except vader5.MappingRefused as refusal:
+            # Clearing the final zone conflict can reveal a different set of
+            # activation issues. Subsequent edits must strictly improve it.
+            if not prior and not refusal.is_partial_repair(feature_config(draft)):
+                raise
+            return candidate, Repair(buttons=tuple(refusal.shortcut_buttons), detail=str(refusal))
+    if baseline is not None:
+        migration.restore_draft_layout(candidate.mapping, baseline.mapping,
+                                       rules=rules.from_info(baseline.source))
+    return candidate, None
+
+
+def motion(draft: Draft) -> dict:
+    if not draft.source["features_raw"] & (1 << wire.FEATURES.index("imu")):
+        raise wire.ProtocolError("This controller does not report a gyro.")
+    return draft.mapping.motion()
+
+
+def require_trigger_edit(config: HapticConfig, side: str) -> None:
+    if not config.trigger_haptic:
+        raise wire.ProtocolError("This controller does not report trigger haptics.")
+    if not config.motors.trigger_restorable(side):
+        raise wire.ProtocolError("The stored motor settings cannot be edited or restored exactly. They are kept unchanged.")

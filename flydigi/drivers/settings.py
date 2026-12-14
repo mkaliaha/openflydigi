@@ -8,7 +8,7 @@ from pathlib import Path
 from threading import Event
 from typing import Callable, Generic, TypeVar
 
-from .. import settings
+from .. import gpa6, identity, settings
 from ..application.settings import SettingCancelled, SettingChange, SettingResult
 from ..domain.devices import Driver, Operation
 from ..domain.native import Snapshot
@@ -25,6 +25,29 @@ def _check_selection(cancelled: Event | None) -> None:
         raise SettingCancelled("The selected controller changed before setting dispatch")
 
 
+def read_settings(ctrl: Handle, *, driver: Driver, expected_uid: str) -> dict:
+    """Read a standalone settings page and reject a peer swap during the read.
+
+    The restricted GPA6 reader projects settings from its complete profile review.
+    It cannot use this endpoint, even on a handle with the same report framing.
+    """
+    if driver not in (Driver.LEGACY, Driver.APEX6):
+        raise identity.WrongDevice("Unsupported controller settings target.")
+    dialect = "gpa6" if driver is Driver.APEX6 else "legacy"
+    if getattr(ctrl, "dialect", "legacy") != dialect:
+        raise identity.WrongDevice("The selected controller protocol changed.")
+    with ctrl.claim(timeout=0):
+        verify_handle(ctrl, expected_uid=expected_uid, driver=driver, operation=Operation.INSPECT)
+        if driver is Driver.APEX6:
+            protocol = gpa6.Protocol(ctrl)
+            state = global_config(protocol.read_ram(1), protocol.versions()[0])
+        else:
+            state = settings.read_status(ctrl)
+        if identity.read_uid(ctrl) != expected_uid:
+            raise identity.WrongDevice("Selected controller UID changed while reading settings")
+        return state
+
+
 class LegacySettings:
     driver = Driver.LEGACY
 
@@ -35,6 +58,8 @@ class LegacySettings:
 
     def execute(self, changes: tuple[SettingChange, ...]) -> SettingResult[None]:
         change, = changes
+        if getattr(self.ctrl, "dialect", "legacy") != "legacy":
+            raise identity.WrongDevice("Expected a legacy controller")
         with self.ctrl.claim():
             target = verify_handle(self.ctrl, expected_uid=change.uid,
                                    driver=self.driver, operation=Operation.SETTING)
