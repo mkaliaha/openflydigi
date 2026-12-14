@@ -2,10 +2,13 @@
 # SPDX-License-Identifier: MIT
 ARG BASE
 FROM ${BASE}
+# Tumbleweed's base image and mirrors can be on different snapshots.
+# Match rpm to rpm-build so rpmspec loads a single Lua ABI.
 RUN zypper -n --gpg-auto-import-keys refresh \
     && zypper -n install --no-recommends ca-certificates-mozilla curl desktop-file-utils \
         gcc glibc-devel go gzip make patch python3 rpm-build systemd-rpm-macros tar \
     && if grep -q '^ID="opensuse-tumbleweed"' /etc/os-release; then \
-        zypper -n install --no-recommends libonnxruntime1; \
+        rpm_version=$(rpm -q --qf '%{VERSION}-%{RELEASE}' rpm-build) && \
+        zypper -n install --no-recommends --oldpackage "rpm=$rpm_version" libonnxruntime1; \
     fi \
     && zypper clean -a
