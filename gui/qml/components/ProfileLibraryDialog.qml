@@ -25,7 +25,6 @@ Kirigami.Dialog {
     property string chosenId
     property string chosenName
     property string chosenWarnings
-    property int reviewId
     property string destination
     property string destinationLabel
     property int slot
@@ -112,9 +111,10 @@ Kirigami.Dialog {
                 const review = App.library.reviewRestore(library.destination, library.slot,
                                                          library.chosenId, App.profile.nativePlaybackLimits)
                 if (review) {
-                    library.reviewId = review
+                    restorePrompt.review = App.navigation.reviewRestore(review)
                     library.chosenWarnings = App.library.reviewWarnings(review)
-                    restorePrompt.open()
+                    if (restorePrompt.review)
+                        restorePrompt.open()
                 }
             }
         }
@@ -150,6 +150,8 @@ Kirigami.Dialog {
     Kirigami.PromptDialog {
         id: restorePrompt
         objectName: "libraryRestorePrompt"
+        property int review
+        onClosed: App.navigation.cancel(review)
         title: "Restore " + library.chosenName + "?"
         subtitle: "Replace Profile " + (library.slot + 1) + " on " + library.destinationLabel
                   + " (" + library.destination + "). A recovery copy will be saved before writing. "
@@ -158,10 +160,9 @@ Kirigami.Dialog {
         standardButtons: Kirigami.Dialog.Cancel
         customFooterActions: Kirigami.Action {
             text: "Restore"
-            enabled: library.onPad && library.clean && !App.library.busy
-                     && App.devices.pad === library.destination && App.profile.cfgId === library.slot
+            enabled: restorePrompt.review > 0 && restorePrompt.review === App.navigation.validReview
             onTriggered: {
-                App.library.restore(library.reviewId)
+                App.navigation.proceed(restorePrompt.review)
                 restorePrompt.close()
             }
         }

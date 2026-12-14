@@ -243,8 +243,8 @@ ColumnLayout {
             Layout.fillWidth: true
             Layout.margins: Kirigami.Units.largeSpacing
             visible: root.editor.zoneNames.length > 0 && root.editor.editable
-            Apex6ActionField { Layout.fillWidth: true; editor: root.editor; fieldIndex: 0 }
-            Apex6ActionField { Layout.fillWidth: true; editor: root.editor; fieldIndex: 1 }
+            Apex6ActionField { Layout.fillWidth: true; editor: root.editor.targetFields; fieldIndex: 0 }
+            Apex6ActionField { Layout.fillWidth: true; editor: root.editor.targetFields; fieldIndex: 1 }
         }
         FormCard.FormButtonDelegate {
             objectName: "nativeAddZone"

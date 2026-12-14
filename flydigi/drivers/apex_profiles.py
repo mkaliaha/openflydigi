@@ -12,7 +12,7 @@ from ..application.apex_profiles import plan_edit, plan_profile
 from ..codecs.gpa6.blocks import inspect_block, global_config, global_field, restorable_global
 from ..domain.settings import validate_global
 from ..codecs.gpa6.profiles import DOMAINS, ProfileConfig, integer, validate
-from ..domain.devices import Driver, Operation
+from ..domain.devices import Driver, Operation, OperationCancelled
 from ..domain.native import EditResult
 from .access import verify_handle
 from .journal import report_restored, rollback_error, save_slot, write_profile_steps
@@ -64,7 +64,7 @@ def read_config(ctrl, *, name=None, expected_uid=None):
 
 
 def write_config(ctrl, config, *, save=False, expected_uid=None, expected_slot=None,
-                 expected_config=None, publish_recovery=None, restore=False):
+                 expected_config=None, publish_recovery=None, restore=False, check_cancelled=None):
     """Restore to the active slot with full preflight and exact-state rollback.
 
     publish_recovery receives a fresh recovery ProfileConfig before any mutation;
@@ -79,7 +79,7 @@ def write_config(ctrl, config, *, save=False, expected_uid=None, expected_slot=N
     if expected_slot is not None and not integer(expected_slot, 0, 3):
         raise ValueError("expected slot must be an integer in 0..3")
     with ctrl.claim(timeout=0):
-        protocol = _read_retry(ApexEditor, ctrl, expected_uid)
+        protocol = _read_retry(ApexEditor, ctrl, expected_uid, check_cancelled=check_cancelled)
         uid = protocol.selected_uid
         capture = _read_retry(snapshot, ctrl, expected_uid=uid)
         before = _from_snapshot(capture)
@@ -111,19 +111,22 @@ def write_config(ctrl, config, *, save=False, expected_uid=None, expected_slot=N
         return ProfileConfig.thaw(plan.wanted)
 
 
-def select_slot(ctrl, number: int, *, expected_uid: str, expected_slot: int | None = None) -> int:
+def select_slot(ctrl, number: int, *, expected_uid: str, expected_slot: int | None = None,
+                check_cancelled=None) -> int:
     """An explicit A2 with a freshly verified previous slot. Never replay a switch."""
     if not integer(number, 0, 3):
         raise ValueError("slot must be an integer in 0..3")
     with ctrl.claim(timeout=0):
         verify_handle(ctrl, expected_uid=expected_uid, driver=Driver.APEX6, operation=Operation.SWITCH)
-        protocol = ApexEditor(ctrl, expected_uid)
+        protocol = ApexEditor(ctrl, expected_uid, check_cancelled=check_cancelled)
         previous = protocol.expected_slot = protocol.slot()
         if expected_slot is not None and previous != expected_slot:
             raise gpa6.ReloadRequired("profile changed before switch")
         if previous != number:
             try:
                 protocol.select_slot(number, previous=previous)
+            except OperationCancelled:
+                raise
             except gpa6.CommandRejected as exc:
                 if exc.command == 0xa2:
                     raise
@@ -134,7 +137,7 @@ def select_slot(ctrl, number: int, *, expected_uid: str, expected_slot: int | No
 
 
 def edit_ram(ctrl, ram_id, transform, *, save=False, expected_uid=None, require_v110=False,
-             prepare_analog=False, expected_slot: int | None = None) -> EditResult:
+             prepare_analog=False, expected_slot: int | None = None, check_cancelled=None) -> EditResult:
     """Edit one domain with optimistic checks and rollback of our own write.
 
     Unknown blocks are refused. On an ambiguous failure, rollback only if the
@@ -147,7 +150,7 @@ def edit_ram(ctrl, ram_id, transform, *, save=False, expected_uid=None, require_
     if (require_v110 or prepare_analog) and ram_id != 5:
         raise ValueError("the XMUL version gate applies to mapping RAM")
     with ctrl.claim(timeout=0):
-        protocol = ApexEditor(ctrl, expected_uid)
+        protocol = ApexEditor(ctrl, expected_uid, check_cancelled=check_cancelled)
         uid = protocol.selected_uid
         versions = protocol.formats
         fingerprint = protocol.ram_info(ram_id)
@@ -165,7 +168,7 @@ def edit_ram(ctrl, ram_id, transform, *, save=False, expected_uid=None, require_
             candidate = current.copy()
             candidate.lighting = wanted
             result = write_config(ctrl, candidate, expected_uid=uid, expected_slot=slot,
-                                  expected_config=current, save=save)
+                                  expected_config=current, save=save, check_cancelled=check_cancelled)
             return EditResult(wanted, slot, save, current.freeze(), result.freeze())
         save_mapping = wanted if ram_id == 5 and protocol.verify_mapping_crc else None
         if wanted == before:
@@ -216,7 +219,7 @@ def set_setting(ctrl, name, value, *, expected_uid=None, check_cancelled=None):
     validate_global(name, value)
     field, region = global_field(name)
     with ctrl.claim(timeout=0):
-        protocol = ApexEditor(ctrl, expected_uid)
+        protocol = ApexEditor(ctrl, expected_uid, check_cancelled=check_cancelled)
         uid = protocol.selected_uid
         version = protocol.formats[0]
         before = protocol.read_ram(1)
@@ -233,8 +236,6 @@ def set_setting(ctrl, name, value, *, expected_uid=None, check_cancelled=None):
 
         def committing():
             nonlocal dispatched
-            if check_cancelled is not None:
-                check_cancelled()
             dispatched = True
 
         try:

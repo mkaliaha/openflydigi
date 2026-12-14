@@ -67,7 +67,7 @@ Kirigami.ScrollablePage {
             Layout.fillWidth: true
             active: App.profile.apex6 && App.profile.loaded
             visible: active
-            sourceComponent: Apex6MacrosEditor {}
+            sourceComponent: NativeFeature { sectionId: "macros" }
         }
 
         // Not a warning about something that might go wrong: with another

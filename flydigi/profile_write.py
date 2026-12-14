@@ -53,7 +53,7 @@ def _verify(ctrl, raw, expected, code, uid, message):
 
 
 def write_profile(ctrl, cfg_id, new, old, *, code, save, expected_active, expected_uid=None,
-                  expected_raw=None, dispatched=None):
+                  expected_raw=None, dispatched=None, check_cancelled=None):
     """Compare, stage, verify and optionally persist one legacy profile.
 
     Reading an inactive slot would switch profiles and re-seat the pad's
@@ -93,6 +93,8 @@ def write_profile(ctrl, cfg_id, new, old, *, code, save, expected_active, expect
         new.data_version = live.data_version
         # A refusal before this point leaves the edit retryable. Once a
         # transfer starts, even a missing first reply can mean changed RAM.
+        if check_cancelled is not None:
+            check_cancelled()
         if dispatched is not None:
             dispatched.set()
         packets = transfers.write_config(ctrl, raw, new, old=live)

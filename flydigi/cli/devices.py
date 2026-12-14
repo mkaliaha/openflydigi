@@ -93,8 +93,7 @@ def vader5_snapshot(args, context):
     if not args.device.strip():
         raise ValueError("Select the Vader 5 Pro with --device")
     target = registry.resolve_vader5(args.device)
-    with registry.open_pad(target.observation.path) as ctrl:
-        data = vader5.snapshot(ctrl, expected_uid=target.uid)
+    data = vader5.snapshot_at(target.observation.path, expected_uid=target.uid)
     try:
         packages.publish(args.file, data)
     except FileExistsError:

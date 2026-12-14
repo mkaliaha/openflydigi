@@ -5,6 +5,7 @@
 from PySide6.QtCore import QObject, Property, Signal, Slot
 from PySide6.QtQml import QmlElement
 
+from .mapping_editor import MappingEditor
 from .apex6_gyro import activation_keys, KEY_LABELS
 from .profile_common import curve_nodes, move_coordinate, resize_midpoints
 
@@ -16,7 +17,7 @@ QML_IMPORT_MAJOR_VERSION = 1
 class Apex6MotionMappingModel(QObject):
     changed = Signal()
 
-    def __init__(self, profile, feature, *, sources=None):
+    def __init__(self, profile: MappingEditor, feature, *, sources=None):
         super().__init__(profile)
         self._profile = profile
         self._keys = activation_keys(sources)

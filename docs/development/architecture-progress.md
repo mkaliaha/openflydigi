@@ -18,8 +18,8 @@ before closing each phase.
 | 1 | Verified | Separate framing, bus and observation from authorization. Verify targets on the claimed handle. Compare legacy, Apex and native Vader settings across CLI and Qt including lost readback. |
 | 2 | Verified | Importable command handlers, explicit effects and exit status, pure legacy edits and shared reads, reset, Apply, Save and guarded Switch copy. Check subprocess output and failure traces. |
 | 3 | Verified | Separate native codecs, issues, planning, execution and package storage. Compare byte-exact proposals, recovery, conflict and rollback paths. |
-| 4 | In progress | Plain edit sessions, scoped jobs, Qt coordinators, editor projections and discard behavior. Run pure, Qt, Kirigami and static checks. |
-| 5 | Pending | Verify locked preferences, reviewed packages, raw macro choice, screen handover and dock catalog and updates. |
+| 4 | Verified | Plain edit sessions, scoped jobs, Qt coordinators, editor projections and discard behavior. Run pure, Qt, Kirigami and static checks. |
+| 5 | In progress | Verify locked preferences, reviewed packages, raw macro choice, screen handover and dock catalog and updates. |
 | 6 | Pending | Exercise Auto, relay and renderer ownership, control events, failure and timing contracts. Compare synthetic streams and run Go checks. |
 | 7 | Pending | Consolidate host setup and packaging, smoke-test installed trees, remove retired paths, enforce imports and types, prove all three extension exercises. |
 
@@ -158,3 +158,71 @@ and 181 QML passes. Repeated backend and models after the last playback,
 edit-document and worker changes. Generated QML types and zero-warning
 lint, Python 3.9, mypy (26 files), REUSE, actionlint, version selection,
 staged installation, test inventory and whitespace passed.
+
+### Phase 4
+
+- The desktop now owns selection, editing, recording, catalog and relay
+  coordination separately. A queued job carries an operation ID and a
+  generation, with immediate retirement on disconnect. The driver checks
+  cancellation again before dispatch. A rollback already owed by the
+  application can finish even after selection changes.
+- Introduced session transitions and background profile file operations.
+  The first integrated test exposed five tests still using worker signals,
+  one navigation assumption about an unloaded page and a Qt teardown
+  problem when PySide recreated a child wrapper. The file queue lifetime
+  now survives that wrapper. The affected nine firmware tests passed.
+- Screen framing, immutable encoder results and the Qt projection have
+  separate owners. An unfinished gesture or an incomplete encode cannot
+  send old or partial frames. The focused run passed 908 custom checks.
+  Dock editing, navigation and native session integration, independent
+  review, documentation and the complete phase gate remain open.
+
+Independent review and integration found additional Phase 4 issues.
+
+- A stale handle could accept takeover or trigger binding commands after
+  controller replacement. The worker now verifies the selected identity
+  and operation support under claim. Screen entry verifies frames, eligibility
+  and cancellation before switching modes. USB handover remains in Phase 5.
+- The initial queue retirement checks missed retirement during CD2
+  serialization and reentrant callbacks between submission and dispatch.
+  Check the dock identity before starting the upload and retain the selection
+  token across callbacks. After LED start, drain the transfer. Reproduced
+  with 487 mock packets and no real device access.
+- A failed ordinary reload could leave a subsequent recovery waiting for
+  lighting forever. Recovery now asks for both domains. A review of native
+  reloads found a related race when the user edits lighting during the read.
+  The final integration run includes the additional revision guard.
+- Restore confirmation now expires on dismissal and pins the destination.
+  The restore owns both profile and lighting save gates through readback.
+  The controller import path also passes the actual file URL through the
+  dialog. A test with a real temporary backup caught an invalid Qt string
+  conversion. A QML startup crash from an inherited notification was
+  reproduced and fixed by keeping an internal guard off the QML surface.
+- An encoder completing while Qt was shutting down leaked unclaimed
+  preview files. Ownership now transfers on delivery. A test covers teardown
+  before and after that transfer. Setup and relay stop work also retain
+  their threads until exit. A setup authorization prompt can delay shutdown.
+- A late review caught reentrant selection between two reports belonging
+  to one completion. Check ownership before each notification. Three failing
+  paths now pass, including release of an upload guard on retirement.
+- A repeat run caught a transient shared status read being mistaken for
+  exclusive relay ownership. Reproduced deterministically. Allow two
+  bounded retries for a missing owner record while still requiring exclusive
+  ownership. The original picker test passed twelve consecutive runs.
+
+Phase 4 passed through `2405ba6`. The last integrated run covered 58
+backend scripts, 11 Qt model scripts including 912 custom checks and 172
+GUI cases, and 479 shell checks. The final QML run passed 184 cases on
+`45507d4` before the two additional reentrancy and locking fixes above.
+The earlier reload regression was corrected and the affected analog tests
+passed. Generated 40 Qt types and 120 constant properties with zero lint
+warnings. Python 3.9 entry points, mypy (34 files), REUSE, actionlint, Git
+version selection, install staging, test inventory and whitespace passed.
+
+### Phase 5
+
+The locked preference store and common package primitives landed early.
+Recheck them alongside native restore previews, both legacy store lengths,
+the explicit desktop macro choice, USB handover and the CD2 catalog.
+Review found four trailing transfer bytes could keep a verified Vader draft
+dirty. Include this case in the packed-format checks.

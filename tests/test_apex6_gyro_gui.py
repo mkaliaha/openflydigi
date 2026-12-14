@@ -321,7 +321,7 @@ class GyroWorkerTests(unittest.TestCase):
         self.app = App()
         self.app.start(False)
         self.worker = self.app.thread.worker
-        self.worker._controller = lambda: self.pad
+        self.worker.executor._controller = lambda: self.pad
         self.errors = []
         self.worker.failed.connect(self.errors.append)
         self.app.reload()
@@ -400,7 +400,7 @@ class GyroWorkerTests(unittest.TestCase):
         self.editor.target = 2
         before = self.profile._snapshot()
         self.pad.change_profile(3)
-        self.app._read_the_rest(keep_edits=True)
+        self.app.editing.read_the_rest(keep_edits=True)
         until(lambda: self.profile.slots.active == 3)
         self.assertEqual(self.profile._snapshot(), before)
         self.assertFalse(self.profile.canSaveToFlash)

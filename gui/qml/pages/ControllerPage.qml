@@ -261,7 +261,7 @@ Kirigami.ScrollablePage {
                              + page.resetLightingText
                 icon.name: "edit-undo"
                 enabled: App.padReady && App.profile.loaded && !discard.busy
-                onClicked: resetDialog.open()
+                onClicked: resetDialog.request()
             }
 
             FormCard.FormDelegateSeparator {}
@@ -283,7 +283,11 @@ Kirigami.ScrollablePage {
                 text: "Restore from a file…"
                 icon.name: "document-open"
                 enabled: App.profile.loaded
-                onClicked: restoreDialog.open()
+                onClicked: {
+                    restoreDialog.review = App.navigation.prepare("import")
+                    if (restoreDialog.review)
+                        restoreDialog.open()
+                }
             }
         }
 
@@ -302,7 +306,7 @@ Kirigami.ScrollablePage {
                              + "profile — every slot goes back, names included."
                 icon.name: "edit-clear-all"
                 enabled: App.padReady && !discard.busy
-                onClicked: resetAllDialog.open()
+                onClicked: resetAllDialog.request()
             }
         }
 
@@ -364,11 +368,18 @@ Kirigami.ScrollablePage {
     Kirigami.PromptDialog {
         id: resetDialog
         objectName: "resetDialog"
+        property int review
+        function request() {
+            review = App.navigation.prepare("reset")
+            if (review)
+                open()
+        }
+        onClosed: App.navigation.cancel(review)
         title: "Restore to factory?"
         subtitle: "Profile " + (App.profile.cfgId + 1)
                   + " will return to its factory mappings, sticks, triggers, macros, and name. "
                   + page.resetLightingText
-                  + (page.restoresLighting && App.lighting.dirty ? " Unapplied lighting edits will be discarded." : "")
+                  + (App.navigation.warning ? " " + App.navigation.warning : "")
                   + "\n\nThis writes to the controller’s flash. "
                   + (App.profile.modelCode === "f5"
                      ? "This also clears onboard macros, including any missing from the profile backup."
@@ -376,11 +387,12 @@ Kirigami.ScrollablePage {
         standardButtons: Kirigami.Dialog.Cancel
         customFooterActions: [
             Kirigami.Action {
+                objectName: "confirmResetToFactory"
                 text: "Restore to factory"
-                enabled: App.padReady && !discard.busy
+                enabled: resetDialog.review > 0 && App.navigation.validReview === resetDialog.review
                 icon.name: "edit-undo"
                 onTriggered: {
-                    App.profile.resetToFactory();
+                    App.navigation.proceed(resetDialog.review)
                     resetDialog.close();
                 }
             }
@@ -393,23 +405,30 @@ Kirigami.ScrollablePage {
     Kirigami.PromptDialog {
         id: resetAllDialog
         objectName: "resetAllDialog"
+        property int review
+        function request() {
+            review = App.navigation.prepare("reset-all")
+            if (review)
+                open()
+        }
+        onClosed: App.navigation.cancel(review)
         title: "Restore all four profiles?"
         subtitle: "This is the pad's own reset and it cannot be aimed at one "
                   + "profile — Flydigi's command takes a slot number and "
                   + "ignores it. All four go back to how they left the "
                   + "factory, names included, in flash, with no undo."
-                  + (App.profile.modelCode === "f5" && App.lighting.dirty
-                     ? " Unapplied lighting edits will be discarded." : "")
+                  + (App.navigation.warning ? " " + App.navigation.warning : "")
                   + "\n\n"
                   + "To restore just one, use the button under its name."
         standardButtons: Kirigami.Dialog.Cancel
         customFooterActions: [
             Kirigami.Action {
+                objectName: "confirmResetAllProfiles"
                 text: "Restore all four"
-                enabled: App.padReady && !discard.busy
+                enabled: resetAllDialog.review > 0 && App.navigation.validReview === resetAllDialog.review
                 icon.name: "edit-clear-all"
                 onTriggered: {
-                    App.profile.resetAllProfiles();
+                    App.navigation.proceed(resetAllDialog.review)
                     resetAllDialog.close();
                 }
             }
@@ -431,6 +450,30 @@ Kirigami.ScrollablePage {
         title: "Restore profile"
         fileMode: Dialogs.FileDialog.OpenFile
         nameFilters: ["Profile dump (*.bin)"]
-        onAccepted: App.profile.restore(selectedFile)
+        property int review
+        onRejected: App.navigation.cancel(review)
+        onAccepted: {
+            importPrompt.review = App.navigation.requestImport(review, selectedFile)
+            if (importPrompt.review)
+                importPrompt.open()
+        }
+    }
+
+    Kirigami.PromptDialog {
+        id: importPrompt
+        objectName: "importReviewDialog"
+        property int review
+        title: "Replace this profile draft?"
+        subtitle: App.navigation.warning
+        standardButtons: Kirigami.Dialog.Cancel
+        onClosed: App.navigation.cancel(review)
+        customFooterActions: Kirigami.Action {
+            text: "Discard and import"
+            enabled: importPrompt.review > 0 && App.navigation.validReview === importPrompt.review
+            onTriggered: {
+                App.navigation.proceed(importPrompt.review)
+                importPrompt.close()
+            }
+        }
     }
 }

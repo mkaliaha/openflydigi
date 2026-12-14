@@ -152,7 +152,7 @@ def _require_uid(ctrl, expected_uid):
         raise ProtocolError("Controller changed during factory reset.")
 
 
-def reset_config(ctrl, cfg_id, wait=0.5, *, factory, expected_uid=None):
+def reset_config(ctrl, cfg_id, wait=0.5, *, factory, expected_uid=None, check_cancelled=None):
     """Restore **one** profile to factory. Returns (config, saved_to_flash).
 
     Not command 175, which ignores the slot it is given and resets all four --
@@ -183,6 +183,8 @@ def reset_config(ctrl, cfg_id, wait=0.5, *, factory, expected_uid=None):
         _require_uid(ctrl, expected_uid)
         restored = MappingConfig(factory.for_slot(cfg_id, found["code"]), cfg_id)
         rgb = factory.lighting_for_slot(found["device_type"], cfg_id)
+        if check_cancelled is not None:
+            check_cancelled()
         current = select_and_read(ctrl, cfg_id, wait=max(wait, 1.5))
         if found["code"] == "f5" and current.macro_store is None:
             # A v3.1 slot can still have onboard recordings in command 172.

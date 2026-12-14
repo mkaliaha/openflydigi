@@ -6,17 +6,17 @@ from flydigi.storage.vader5_library import Library
 
 
 def _perform(library, request):
-    action = request["action"]
+    action = request.action
     if action == "list":
         return ""
     if action == "import":
-        library.import_file(request["path"])
+        library.import_file(request.path)
         return "Imported the profile without controller settings."
     if action == "export":
-        library.export(request["entry"], request["path"])
+        library.export(request.entry, request.path)
         return "Profile exported."
     if action == "remove":
-        library.remove(request["entry"])
+        library.remove(request.entry)
         return "Removed the local profile."
     raise ValueError("Unknown library operation.")
 

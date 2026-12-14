@@ -12,6 +12,7 @@ from flydigi.drivers import apex_profiles
 from flydigi.codecs.gpa6 import blocks, migration, profile as xmul
 from flydigi.codecs.gpa6.profiles import ProfileConfig
 from gui.apex6 import Backend
+from gui.jobs.reports import Apex6LightingWritten, Apex6ProfileWritten
 from gui.models.lighting import LightingModel
 from gui.models.profile import ProfileModel
 
@@ -114,7 +115,9 @@ class FirmwareProfileTests(unittest.TestCase):
     def _commit(self, request):
         worker = Mock()
         Backend(worker, self.pad).write_profile(request)
-        completed, observed = worker.apex6_profile_written.emit.call_args.args
+        report, = worker.publish.call_args.args
+        self.assertIsInstance(report, Apex6ProfileWritten)
+        completed, observed = report.request, report.snapshot
         self.assertIs(completed, request)
         self.assertEqual(observed.block(5), self.pad.ram(5))
         self.assertTrue(self.model.apex6Written(completed, observed))
@@ -156,7 +159,9 @@ class FirmwareProfileTests(unittest.TestCase):
         config = self.model.nativeConfig
         light = blocks.encode_lighting({"base": {"mode": 4, "config": {"brightness": 65, "speed": 50}}})
         Backend(worker, self.pad).write_lighting(light, config.lighting, True, self.pad.uid, 0)
-        self.model.apex6LightingWritten(*worker.apex6_lighting_written.emit.call_args.args)
+        report, = (call.args[0] for call in worker.publish.call_args_list
+                   if isinstance(call.args[0], Apex6LightingWritten))
+        self.model.apex6LightingWritten(report.result, report.uid)
         self.assertEqual(self.pad.ram(4), light)
 
     def test_lighting_save_advances_baseline_without_overwriting_local_edits(self):

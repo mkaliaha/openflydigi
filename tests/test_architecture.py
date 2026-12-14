@@ -88,6 +88,12 @@ assert flydigi.device.Controller
                 dependency = target.removeprefix("flydigi.")
                 other = dependency.split(".")[0]
                 edge = source, dependency
+                if module.startswith("gui."):
+                    self.assertFalse(target.startswith("flydigi.cli"), edge)
+                    if module.startswith("gui.jobs."):
+                        self.assertFalse(target.startswith("gui.models"), edge)
+                    if module in {"gui.jobs.requests", "gui.navigation_policy", "gui.models.mapping_editor"}:
+                        self.assertNotIn(root, {"PySide6", "PyQt6"}, edge)
                 if module.startswith("flydigi"):
                     if source in {"device", "blobs", "charger"}:
                         self.assertNotIn(other, {"mock", "drivers", "registry"}, edge)

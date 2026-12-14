@@ -67,6 +67,7 @@ except ImportError:
 from flydigi import gpa6, host_client, mock, prefs, setup
 from flydigi.codecs.gpa6 import blocks, migration, profile as xmul
 from gui import app as gui_app
+from gui.coordinators import selection as polling
 from gui import main as gui_main
 from tests.qml_harness import TestPad
 
@@ -100,8 +101,8 @@ DOCK_SECTIONS = ["Devices", "Dock", "Setup"]
 # The real poll intervals, kept so the tests that shorten them can put them
 # back -- they are module globals, and leaving one at 50 ms would have every
 # later test polling a fake pad twenty times a second.
-INFO_MS = gui_app.INFO_INTERVAL_MS
-SEARCH_MS = gui_app.SEARCH_INTERVAL_MS
+INFO_MS = polling.INFO_INTERVAL_MS
+SEARCH_MS = polling.SEARCH_INTERVAL_MS
 
 
 def check(name, condition, detail=""):
@@ -159,14 +160,14 @@ def load_shell(qt_app, pad=None, controller=None):
             # Record the handle when opened after selection. Closing the app
             # then exercises the worker's ordinary handle cleanup.
             handle = controller() if controller else pad
-            if worker._ctrl is not handle:
+            if worker.executor._ctrl is not handle:
                 worker.backend_changed.emit("k5", handle.uid)
-            worker._code = "k5"
-            worker._uid = handle.uid
-            worker._ctrl = handle
-            return worker._ctrl
+            worker.executor._code = "k5"
+            worker.executor._uid = handle.uid
+            worker.executor._ctrl = handle
+            return worker.executor._ctrl
 
-        worker._controller = open_fixture
+        worker.executor._controller = open_fixture
         app_object.beginPolling()
 
     engine.load(QUrl.fromLocalFile(os.path.join(gui_main.QML_DIR, "Main.qml")))
@@ -352,8 +353,8 @@ def test_the_sidebar_follows_the_selected_device(qt_app):
     # `worker.select_pad` -- because a request queued from here would arrive
     # ahead of the switch and read the pad that was just switched away from.
     check("the worker was told which pad to open",
-          app_object.thread.worker._selector == devices.pad,
-          f"{app_object.thread.worker._selector} vs {devices.pad}")
+          app_object.thread.worker.executor._selector == devices.pad,
+          f"{app_object.thread.worker.executor._selector} vs {devices.pad}")
     app_object.shutdown()
 
 
@@ -418,12 +419,12 @@ def test_a_game_list_update_that_fails_is_reported(qt_app):
     # Seed a known list first. Comparing against whatever happened to be on
     # disk makes the "left alone" check vacuous on a machine with no cached
     # gamelist -- as the tautology this replaces was.
-    app_object._fetched([{"enGameName": "Silksong", "isVibration": True},
+    app_object.catalog.fetched([{"enGameName": "Silksong", "isVibration": True},
                          {"enGameName": "Deathloop", "isPS5": True}], "")
     before = app_object.games.count
     check("the seeded list is there to be disturbed", before == 2, str(before))
 
-    app_object._fetched(None, "Name or service not known")
+    app_object.catalog.fetched(None, "Name or service not known")
     check("a failed update is reported",
           "Could not update the game list" in app_object.device.error,
           app_object.device.error)
@@ -440,7 +441,7 @@ def test_a_game_list_update_that_succeeds_replaces_the_list(qt_app):
     app_object, engine, window = load_shell(qt_app, pad)
     pump(qt_app, rounds=10)
 
-    app_object._fetched([{"enGameName": "Silksong", "isVibration": True},
+    app_object.catalog.fetched([{"enGameName": "Silksong", "isVibration": True},
                          {"enGameName": "Deathloop", "isPS5": True}], "")
     check("the fetched list is shown", app_object.games.count == 2,
           str(app_object.games.count))
@@ -474,31 +475,24 @@ def test_an_unexpected_worker_error_is_reported(qt_app):
     app_object.shutdown()
 
 
-def test_shutdown_stops_the_thread_before_closing_the_device(qt_app):
+def test_shutdown_drains_and_closes_on_the_handle_owner(qt_app):
     """Closing the descriptor early is a race against the worker's own reads."""
-    holder = {}
+    closed_by = []
 
     class WatchfulPad(TestPad):
         def close(self):
-            thread = holder.get("thread")
-            holder["finished_when_closed"] = (thread is not None
-                                              and thread.isFinished())
+            closed_by.append(QThread.currentThread())
 
     pad = WatchfulPad()
     app_object, engine, window = load_shell(qt_app, pad)
     pump(qt_app)
-    holder["thread"] = app_object.thread.thread
-
+    owner = app_object.thread.thread
     finished = app_object.thread.stop()
-    check("the thread finished within the timeout", finished)
-    check("the thread is really done", app_object.thread.thread.isFinished())
-    check("the handle was closed", "finished_when_closed" in holder,
-          "close() was never called")
-    # os.close on the calling thread while the worker is blocked in select() on
-    # that same descriptor is undefined, and the fd number can be reused.
-    check("and only once the thread had stopped",
-          holder.get("finished_when_closed") is True,
-          str(holder.get("finished_when_closed")))
+    check("shutdown joins the HID thread", finished and owner.isFinished())
+    # Closing on the owning thread as its final queued action prevents
+    # another thread from closing or reusing a descriptor during select().
+    check("only the handle owner closes it, exactly once", closed_by == [owner],
+          str(closed_by))
 
     app_object.thread = None
     app_object.shutdown()
@@ -609,7 +603,7 @@ def test_slow_discovery_does_not_queue_timer_scans(qt_app):
         def finish(*, ready=False):
             deadline = time.monotonic() + 3
             while time.monotonic() < deadline:
-                if not app._scan_pending and (not ready or app.padReady):
+                if not app.selection.scan_pending and (not ready or app.padReady):
                     return
                 pump(qt_app, 1)
 
@@ -617,12 +611,12 @@ def test_slow_discovery_does_not_queue_timer_scans(qt_app):
             # Do not process the worker's queued replies until both timers
             # have fired repeatedly, as they do during a slow receiver probe.
             for _ in range(10):
-                app._info_timer.timeout.emit()
-                app._devices_timer.timeout.emit()
+                app.selection.info_timer.timeout.emit()
+                app.selection.devices_timer.timeout.emit()
             finish()
             check("periodic discovery shares one scan",
                   len(requests) == 1 and app.devices.count == 2 and not app.padReady)
-            app._devices_timer.timeout.emit()
+            app.selection.devices_timer.timeout.emit()
             app.devices.refresh()
             app.devices.refresh()
             app.devices.select(1)
@@ -633,9 +627,9 @@ def test_slow_discovery_does_not_queue_timer_scans(qt_app):
             with patch.object(registry, "list_devices", side_effect=OSError("test failure")):
                 app.devices.refresh()
                 finish()
-            app._devices_timer.timeout.emit()
+            app.selection.devices_timer.timeout.emit()
             finish()
-            check("a failed discovery releases the next scan", len(requests) == 5 and not app._scan_pending)
+            check("a failed discovery releases the next scan", len(requests) == 5 and not app.selection.scan_pending)
         finally:
             app.shutdown()
 
@@ -651,7 +645,8 @@ def test_a_vader_is_refused_before_anything_is_written(qt_app):
         failures = []
         worker.failed.connect(failures.append)
         with patch.object(registry, "open_pad", wraps=registry.open_pad) as opened:
-            result = worker._attempt(lambda ctrl: "written", "writing something")
+            worker.set_pad_ready(True)
+            result = worker.apply_vibration({})
         check("the write never ran", result is None, str(result))
         check("and it was reported", failures, str(failures))
         check("naming the pad that answered",
@@ -686,9 +681,9 @@ def hotplug(qt_app, pad, absent, search_ms=50, info_ms=None):
     """
     from flydigi import device as flydigi_device
 
-    gui_app.SEARCH_INTERVAL_MS = search_ms
+    polling.SEARCH_INTERVAL_MS = search_ms
     if info_ms is not None:
-        gui_app.INFO_INTERVAL_MS = info_ms
+        polling.INFO_INTERVAL_MS = info_ms
 
     def controller():
         if absent["still"]:
@@ -699,8 +694,8 @@ def hotplug(qt_app, pad, absent, search_ms=50, info_ms=None):
 
 
 def restore_intervals():
-    gui_app.INFO_INTERVAL_MS = INFO_MS
-    gui_app.SEARCH_INTERVAL_MS = SEARCH_MS
+    polling.INFO_INTERVAL_MS = INFO_MS
+    polling.SEARCH_INTERVAL_MS = SEARCH_MS
 
 
 def test_a_pad_that_arrives_late_is_found_and_read(qt_app):
@@ -723,8 +718,8 @@ def test_a_pad_that_arrives_late_is_found_and_read(qt_app):
         # Looked for on the short interval, which is the difference between
         # noticing a pad and noticing it half a minute later.
         check("a missing pad is looked for often",
-              app_object._info_timer.interval() == 50,
-              str(app_object._info_timer.interval()))
+              app_object.selection.info_timer.interval() == 50,
+              str(app_object.selection.info_timer.interval()))
 
         absent["still"] = False
         pump(qt_app)
@@ -741,8 +736,8 @@ def test_a_pad_that_arrives_late_is_found_and_read(qt_app):
         # And once it is there the hunt stops: a found pad is only being watched
         # for battery, and every ask costs it an exchange.
         check("a pad that is there is left alone",
-              app_object._info_timer.interval() == INFO_MS,
-              str(app_object._info_timer.interval()))
+              app_object.selection.info_timer.interval() == INFO_MS,
+              str(app_object.selection.info_timer.interval()))
     finally:
         restore_intervals()
     app_object.shutdown()
@@ -933,7 +928,7 @@ def test_apex6_pages_and_switching_back_to_apex5(qt_app):
         app.lighting.effect = 2
         app.devices.select(1)
         pump(qt_app)
-        check("Apex 5 model returns after switching", app.thread.worker._ctrl is legacy
+        check("Apex 5 model returns after switching", app.thread.worker.executor._ctrl is legacy
               and not app.profile.apex6 and app.profile.loaded)
         check("Apex 5 lighting replaces native edits", not app.lighting.apex6 and not app.lighting.dirty)
         check("Apex 5 sidebar returns", window.property("drawerSections").toVariant() == SECTIONS)
@@ -941,7 +936,7 @@ def test_apex6_pages_and_switching_back_to_apex5(qt_app):
         app.devices.select(0)
         pump(qt_app)
         check("switching to native keeps the shared Buttons page", window.property("openPageTitle") == "Buttons")
-        check("native profile loads again", app.thread.worker._ctrl is native
+        check("native profile loads again", app.thread.worker.executor._ctrl is native
               and app.profile.apex6 and app.profile.loaded)
         window.openSection(ALL_SECTIONS.index("DualSense"))
         check("native DualSense works without adaptive triggers",
@@ -1330,7 +1325,7 @@ def test_vader5_numeric_actions(qt_app):
         click(create)
         check("invalid macro ID cannot create a macro at the previous ID", not vader.macros.macroNames)
         type_number(window, field, 999)
-        with patch("gui.worker.vader5_live.record", return_value=[]) as record:
+        with patch("flydigi.vader5_live.record", return_value=[]) as record:
             click(window.findChild(QObject, "vaderRecordMacro"))
             check("invalid macro ID cannot start recording", not record.called and not vader.busy)
         type_number(window, field, 42)
@@ -1478,7 +1473,7 @@ def test_apex6_apply_keeps_the_next_typed_value(qt_app):
         buttons.activator = buttons.activatorNames.index("Double press")
         page = window.findChild(QObject, "buttonsPage")
         field = page.findChild(QObject, "nativeDoublePress")
-        backend = app.thread.worker._apex6_backend
+        backend = app.thread.worker.executor._apex6_backend
         write = backend.write_profile
         resume = Event()
 
@@ -1520,7 +1515,7 @@ def test_vader5_profile_change_cancels_gestures(qt_app):
 
         def change_profile(slot):
             pad.change_profile(slot)
-            app._poll_pad()
+            app.selection.poll_pad()
             deadline = time.monotonic() + 5
             while vader.slot != slot + 1 and time.monotonic() < deadline:
                 pump(qt_app, 1)
@@ -2131,7 +2126,7 @@ def test_apex6_controller_selection_guards_drafts(qt_app):
             macros.name = "Draft"
             app.selectDevice(1, True)
             pump(qt_app, 5)
-            app._active_changed(app.profile.cfgId)
+            app.editing.active_changed(app.profile.cfgId)
             check(f"{device_type} macro-only edits are protected across a status poll",
                   dialog.property("visible") and accept.property("enabled") and macros.draftDirty)
             old_revision = app.draftRevision
@@ -2297,12 +2292,12 @@ def test_vader5_same_receiver_refresh(qt_app):
             deadline = time.monotonic() + 5
             while time.monotonic() < deadline:
                 pump(qt_app, 1)
-                if not (app._scan_pending or editor.busy or editor._checking or app._pending_selections):
+                if not (app.selection.scan_pending or editor.busy or editor._checking or app.selection.pending_selections):
                     return
             raise AssertionError("Timed out checking the Vader receiver")
 
         check("a connected Vader leaves the fast search interval",
-              app._info_timer.interval() == gui_app.INFO_INTERVAL_MS)
+              app.selection.info_timer.interval() == polling.INFO_INTERVAL_MS)
         window.hide()
         pad.change_profile(1)
         window.show()
@@ -2322,14 +2317,14 @@ def test_vader5_same_receiver_refresh(qt_app):
         pad.history.clear()
         other.history.clear()
         revision = editor.revision
-        app._poll_pad()
+        app.selection.poll_pad()
         check("background slot checks leave the editor available", editor.editable)
         finish()
         check("the connected poll checks one identity and slot without reading all RAM",
               [cmd for cmd, _ in pad.history] == [1, 4, 7, 0xa1] and not other.history
               and editor.revision == revision)
         pad.change_profile(0)
-        app._poll_pad()
+        app.selection.poll_pad()
         finish()
         check("a slot change on an idle receiver refreshes the active profile", editor.slot == 1)
 
@@ -2343,7 +2338,7 @@ def test_vader5_same_receiver_refresh(qt_app):
         check("unchanged scans preserve the draft and open confirmation",
               editor.dirty and editor.editable and editor.revision == revision and apply.property("enabled"))
         pad.change_profile(1)
-        app._poll_pad()
+        app.selection.poll_pad()
         finish()
         check("drift revokes the stale confirmation while retaining the edit",
               editor.dirty and editor.reloadRequired and not editor.slot and not apply.property("enabled"))
@@ -2353,7 +2348,7 @@ def test_vader5_same_receiver_refresh(qt_app):
         check("returning to the original profile unlocks the draft without reviving old consent",
               editor.editable and editor.dirty and editor.slot == 1 and not apply.property("enabled"))
         pad.change_profile(1)
-        app._poll_pad()
+        app.selection.poll_pad()
         finish()
         check("a changed profile still offers a deliberate discard",
               window.findChild(QObject, "vaderDiscardAndReload").isVisible())
@@ -2453,7 +2448,7 @@ def test_vader5_gpa6_pages(qt_app):
             if name == "Vibration":
                 # Keep the test running until the UI stops it. No actual
                 # evdev lookup or vibration output on the test machine.
-                with patch("gui.worker.vader5_live.test_vibration",
+                with patch("flydigi.vader5_live.test_vibration",
                            side_effect=lambda *_, stop, **kw: stop.wait(3)):
                     test = window.findChild(QObject, "vaderVibrationTest")
                     QMetaObject.invokeMethod(test, "click")
@@ -2619,7 +2614,7 @@ def test_vader5_retry_and_dock_visit(qt_app):
         draft = editor.nativeConfig.blocks()
         pad.history.clear()
         pad.faults[1] = deque(["drop"])
-        app._poll_pad()
+        app.selection.poll_pad()
         deadline = time.monotonic() + 5
         while editor._checking and time.monotonic() < deadline:
             pump(qt_app, 1)
@@ -2760,18 +2755,18 @@ def test_tray_controls(qt_app):
             check("identically named relays have distinct menu entries",
                   first in tray._relays[first].text() and second in tray._relays[second].text())
             root.showMinimized()
-            check("minimized window stops device polls", not app._info_timer.isActive()
-                  and not app._devices_timer.isActive())
+            check("minimized window stops device polls", not app.selection.info_timer.isActive()
+                  and not app.selection.devices_timer.isActive())
             root.showNormal()
-            check("restored window resumes device polls", app._info_timer.isActive()
-                  and app._devices_timer.isActive())
+            check("restored window resumes device polls", app.selection.info_timer.isActive()
+                  and app.selection.devices_timer.isActive())
             check("close hides to tray", not root.close() and not root.isVisible())
-            check("tray stops device polls", not app._info_timer.isActive()
-                  and not app._devices_timer.isActive())
+            check("tray stops device polls", not app.selection.info_timer.isActive()
+                  and not app.selection.devices_timer.isActive())
             tray.icon.activated.emit(QSystemTrayIcon.ActivationReason.Trigger)
             check("clicking the icon reopens the window", root.isVisible())
-            check("show resumes device polls", app._info_timer.isActive()
-                  and app._devices_timer.isActive())
+            check("show resumes device polls", app.selection.info_timer.isActive()
+                  and app.selection.devices_timer.isActive())
             root.close()
             tray._detection.trigger()
             wait_for(lambda: not tray._busy)
@@ -2826,7 +2821,7 @@ def main():
                      test_a_game_list_update_that_succeeds_replaces_the_list,
                      test_a_changed_macro_is_applied_and_a_remap_is_not,
                      test_an_unexpected_worker_error_is_reported,
-                     test_shutdown_stops_the_thread_before_closing_the_device,
+                     test_shutdown_drains_and_closes_on_the_handle_owner,
                      test_vader_reload_keeps_lighting_on_the_macro_slot,
                      test_a_vader_is_refused_before_anything_is_written,
                      test_slow_discovery_does_not_queue_timer_scans,

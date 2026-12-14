@@ -8,6 +8,8 @@ Nothing in here imports QtWidgets or QtQuick -- that is the check that the
 extraction is real, and `tests/test_models.py` asserts it. The widgets and the
 QML pages are both views onto these objects.
 """
+from ..navigation import Navigation
+from .apex6_target import TargetFields
 from .device import BATTERY_STEPS, DeviceModel
 from .apex6_buttons import Apex6ButtonsModel
 from .apex6_analog import Apex6AnalogModel
@@ -29,23 +31,27 @@ from .library import ProfileLibraryModel
 from .lighting import (CYCLE_MAX, CYCLE_MIN, EFFECT_NAMES, EFFECTS,
                        KEEP_CURRENT, ColourListModel, LightingModel, from_hex,
                        invert_cycle, to_hex)
-from .profile import (CURVE_PRESETS, DEFAULT_TARGET, KEY_CLUSTERS, KEY_LABELS,
-                      MACRO_DEFAULT_INTERVAL, MACRO_STEP_EVENTS, MACRO_TYPES,
-                      MOTION_ENABLE_TYPES, motion_keys,
-                      MOTION_NO_KEY, MOTION_TARGETS, RECORD_SECONDS,
-                      STEP_DELAY_MAX, STICK_MAX,
-                      TARGETS, TITLE_MAX_CHARS, TRIGGER_MODES, TURBO_MAX_HZ,
-                      TURBO_MODES, EffectParamsModel, KeyMapModel, MacroModel,
-                      MacroStepsModel, MotionModel, ProfileListModel,
-                      ProfileModel, StickModel,
-                      StickSideModel, TriggerModel, TriggerSideModel,
-                      VibrationModel, VibrationSideModel, key_label)
+from .legacy_controls import (
+    CURVE_PRESETS, DEFAULT_TARGET, KEY_CLUSTERS, MOTION_ENABLE_TYPES, MOTION_NO_KEY, MOTION_TARGETS,
+    STICK_MAX, TARGETS, TURBO_MAX_HZ, TURBO_MODES, KeyMapModel, MotionModel, StickModel, StickSideModel,
+    motion_keys,
+)
+from .legacy_feedback import (
+    TRIGGER_MODES, EffectParamsModel, TriggerModel, TriggerSideModel, VibrationModel, VibrationSideModel,
+)
+from .profile_common import KEY_LABELS, key_label
+from .profile_list import ProfileListModel
+from .macros import (MACRO_DEFAULT_INTERVAL, MACRO_STEP_EVENTS,
+                     MACRO_TYPES, RECORD_SECONDS, STEP_DELAY_MAX, MacroModel,
+                     MacroStepsModel)
+from .profile import TITLE_MAX_CHARS, ProfileModel
 from .screen import FIT_MODES, MAX_FRAMES, ScreenModel
 from .settings import (PRECISION_NAMES, PRECISION_WIRE, SENSITIVITY_NAMES,
                        SENSITIVITY_WIRE, SettingsModel)
 from .setup import SetupChecksModel, SetupModel
 
 __all__ = [
+    "Navigation", "TargetFields",
     "XHapticsModel",
     "Apex6ButtonsModel", "Apex6AnalogModel", "Apex6MacrosModel",
     "Apex6FeedbackModel", "Apex6HapticsModel", "Apex6GyroModel", "Apex6MotionMappingModel",

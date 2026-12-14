@@ -376,7 +376,7 @@ class Fixture(QObject):
         self._lighting_reads = 0
         self._screen_reads = 0
         self._settings_reads = 0
-        self._legacy_controller = app.thread.worker._controller
+        self._legacy_controller = app.thread.worker.executor._controller
         self._native = None
         # Connected after each model's own handler, so by the time a counter
         # moves the model already holds the new config.
@@ -393,18 +393,18 @@ class Fixture(QObject):
         from flydigi.mock.apex6 import FakeApex6
         self._native = FakeApex6(versions=(25, 110, 10)) if updated else FakeApex6()
         worker = self._app.thread.worker
-        worker._drop()
-        worker._controller = lambda: self._native
-        self._app._backend_key = None
-        self._app._backend_changed("k6", self._native.uid)
+        worker.executor._drop()
+        worker.executor._controller = lambda: self._native
+        self._app.selection.backend_key = None
+        self._app.selection.backend_changed("k6", self._native.uid)
         self._app.reload()
 
     @Slot()
     def useLegacy(self):
         worker = self._app.thread.worker
-        worker._drop()
-        worker._controller = self._legacy_controller
-        self._app._backend_changed("k5", self._legacy_controller().uid)
+        worker.executor._drop()
+        worker.executor._controller = self._legacy_controller
+        self._app.selection.backend_changed("k5", self._legacy_controller().uid)
         self._app.reload()
 
     @Property("QVariantMap", notify=changed)
@@ -492,6 +492,12 @@ class Fixture(QObject):
     def lightingReads(self):
         """How many lighting reads have landed. See `profileReads`."""
         return self._lighting_reads
+
+    @Slot(result=QUrl)
+    def profileFile(self):
+        import tempfile
+        self._profile_folder = tempfile.TemporaryDirectory(prefix="apex5-profile-")
+        return QUrl.fromLocalFile(os.path.join(self._profile_folder.name, "Profile #1.bin"))
 
     @Slot(int, result=str)
     def testImage(self, frames):
@@ -639,16 +645,16 @@ class Setup(QObject):
         # worker before anything asks the real one for something.
         app.start(False)
         worker = app.thread.worker
-        worker._drop()
+        worker.executor._drop()
 
         def open_legacy():
             # Mirror the model code set on each verified open, including after _drop().
-            worker._code = "k5"
-            worker._uid = pad.uid
+            worker.executor._code = "k5"
+            worker.executor._uid = pad.uid
             return pad
 
-        worker._controller = open_legacy
-        app._backend_changed("k5", pad.uid)
+        worker.executor._controller = open_legacy
+        app.selection.backend_changed("k5", pad.uid)
         # Standalone pages do not start the shell's poll. Read the fixture's
         # info so their controls see the same ready state as the open window.
         app.requestInfo.emit()

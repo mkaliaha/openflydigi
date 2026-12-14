@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import threading
+import time
 
 from . import registry
 
@@ -66,12 +67,21 @@ def claim(selector, *, native=False, motors=False, usb=True, logged=False, hide_
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     path = directory / selector[4:].lower()
     with os.fdopen(os.open(path, os.O_RDWR | os.O_CREAT, 0o600), "r+") as record:
-        try:
-            fcntl.flock(record, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            if playback or _owner(selector).get("playback"):
-                raise ValueError(f"Stop DualSense or xHaptics playback on {selector} first") from None
-            raise RuntimeError(f"DualSense emulation is already running for {selector}") from None
+        # _owner briefly takes a shared lock on unowned files. Give an
+        # overlapping probe time to close. Never publish without the exclusive
+        # lock, even if a writer has yet to publish its PID or start time.
+        for attempt in range(3):
+            try:
+                fcntl.flock(record, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                owner = _owner(selector)
+                if not owner and attempt < 2:
+                    time.sleep(.005)
+                    continue
+                if playback or owner.get("playback"):
+                    raise ValueError(f"Stop DualSense or xHaptics playback on {selector} first") from None
+                raise RuntimeError(f"DualSense emulation is already running for {selector}") from None
         info = dict(pid=os.getpid(), start=_start_time(os.getpid()),
                     native=native, motors=motors, usb=usb, logged=logged, hide_physical=hide_physical,
                     fusion_triggers=fusion_triggers)

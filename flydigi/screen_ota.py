@@ -138,7 +138,7 @@ def checksum(data):
 # -- getting the pad into upgrade mode ------------------------------------
 
 
-def enter_upgrade_mode(ctrl, wait=0.5):
+def enter_upgrade_mode(ctrl, wait=0.5, *, check_cancelled=None):
     """HID command 31 for the **screen chip only**. A bootloader tty appears.
 
     Takes no chip argument on purpose. Command 31 is a one-way door for chips we
@@ -154,6 +154,8 @@ def enter_upgrade_mode(ctrl, wait=0.5):
     if find_ports():
         raise OtaError("screen bootloader already connected. Disconnect it or recover "
                        "the intended screen with flydigi-screen and an explicit --port")
+    if check_cancelled is not None:
+        check_cancelled()
     payload = bytes([CHIP_SCREEN])
     try:
         replies = [r[1:] for r in ctrl.send(blobs.build(CMD_SWITCH_USB, payload), wait=wait)

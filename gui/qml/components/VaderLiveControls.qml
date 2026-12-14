@@ -10,9 +10,10 @@ import Apex5
 FormCard.FormCard {
     id: root
     required property string action
+    required property Vader5Model pad
     readonly property bool recorder: action === "record"
-    readonly property bool running: App.vader5.liveAction === action
-    readonly property bool preparing: recorder && running && !App.vader5.recording
+    readonly property bool running: root.pad.liveAction === action
+    readonly property bool preparing: recorder && running && !root.pad.recording
     FormCard.FormButtonDelegate {
         objectName: root.recorder ? "vaderRecordMacro" : "vaderVibrationTest"
         text: root.preparing ? "Cancel recording setup"
@@ -24,12 +25,12 @@ FormCard.FormCard {
               + "Review the draft, choose Update macro, then bind it in this layer."
             : "Uses the settings on the pad. Hold either trigger past 20% to feel rumble. Release both to stop."
         icon.name: root.running ? "media-playback-stop" : root.recorder ? "media-record" : "media-playback-start"
-        enabled: root.running || (App.vader5.editable && (!root.recorder || App.vader5.macros.canAdd))
+        enabled: root.running || (root.pad.editable && (!root.recorder || root.pad.macros.canAdd))
         onClicked: {
             if (root.running)
-                App.vader5.stopLive()
+                root.pad.stopLive()
             else
-                App.vader5.startLive(App.vader5.revision, root.action)
+                root.pad.startLive(root.pad.revision, root.action)
         }
     }
 }

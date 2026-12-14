@@ -9,6 +9,7 @@ from PySide6.QtQml import QmlElement
 
 from flydigi.codecs.gpa6 import actions, layout, migration, playback, wire
 from flydigi.domain import controls
+from .mapping_editor import MappingEditor
 from .apex6_target import TargetFields, TARGET_LABELS
 from .profile_common import curve_nodes, move_coordinate, resize_midpoints
 
@@ -22,10 +23,11 @@ DIRECTION_LABELS = ["Up", "Down", "Left", "Right", "Up left", "Up right", "Down 
 class Apex6AnalogModel(QObject):
     changed = Signal()
 
-    def __init__(self, profile, control):
+    def __init__(self, profile: MappingEditor, control):
         super().__init__(profile)
         self._profile = profile
         self._targets = TargetFields(self, profile, zone=True)
+        self.changed.connect(self._targets.fieldsChanged)
         self._error = ""
         self._control = control
         self._side = self._layer = self._zone = 0
@@ -123,7 +125,7 @@ class Apex6AnalogModel(QObject):
 
     @Property(str, notify=changed)
     def zoneWarning(self):
-        zone = self._entry()
+        zone = self.target_entry()
         if zone and self.playbackLimits:
             return (playback.zone_playback_warning(self._control, zone, self._read()["angle"],
                                                         curve=self._curve(), rules=self._targets.policy.rules)
@@ -166,7 +168,7 @@ class Apex6AnalogModel(QObject):
         return 0, 0
 
     def _repair_range(self):
-        zone = self._entry()
+        zone = self.target_entry()
         if self.isStick or not self.playbackLimits or not zone:
             return 0, 0
         return self._trigger_range(repair=zone)
@@ -183,7 +185,7 @@ class Apex6AnalogModel(QObject):
     def repairRange(self):
         start, stop = self._repair_range()
         if start:
-            self._change_entry(start=start, stop=stop)
+            self.change_target_entry(start=start, stop=stop)
 
     @Property(bool, notify=changed)
     def zoneOutputAvailable(self):
@@ -369,7 +371,18 @@ class Apex6AnalogModel(QObject):
                 return False
         return True
 
-    def _entry(self):
+    @Property(TargetFields, constant=True)
+    def targetFields(self):
+        return self._targets
+
+    def reject_target(self, message):
+        self._error = message
+        self.changed.emit()
+
+    def target_context(self):
+        return self._read()
+
+    def target_entry(self):
         zones = self._read()["zones"]
         return zones[self._zone] if self._zone in range(len(zones)) else None
 
@@ -377,8 +390,8 @@ class Apex6AnalogModel(QObject):
         self._edit(lambda c: getattr(c, "set_" + self._control + "_zones")(
             controls.SIDES[self._side], zones, layer=self._layer))
 
-    def _change_entry(self, **changes):
-        if self.editable and self._entry() is not None:
+    def change_target_entry(self, **changes):
+        if self.editable and self.target_entry() is not None:
             zones = deepcopy(self._read()["zones"])
             zones[self._zone].update(changes)
             self._set_zones(zones)
@@ -400,7 +413,7 @@ class Apex6AnalogModel(QObject):
 
     @Slot()
     def removeZone(self):
-        if self.editable and self._entry() is not None:
+        if self.editable and self.target_entry() is not None:
             zones = deepcopy(self._read()["zones"])
             del zones[self._zone]
             self._set_zones(zones)
@@ -412,19 +425,19 @@ class Apex6AnalogModel(QObject):
 
     @Property(int, notify=changed)
     def start(self):
-        return (self._entry() or {}).get("start", 0)
+        return (self.target_entry() or {}).get("start", 0)
 
     @start.setter
     def start(self, value):
-        self._change_entry(start=value)
+        self.change_target_entry(start=value)
 
     @Property(int, notify=changed)
     def stop(self):
-        return (self._entry() or {}).get("stop", 255)
+        return (self.target_entry() or {}).get("stop", 255)
 
     @stop.setter
     def stop(self, value):
-        self._change_entry(stop=value)
+        self.change_target_entry(stop=value)
 
     @Property("QStringList", notify=changed)
     def directionNames(self):
@@ -435,13 +448,13 @@ class Apex6AnalogModel(QObject):
 
     @Property(int, notify=changed)
     def direction(self):
-        value = (self._entry() or {}).get("dir")
+        value = (self.target_entry() or {}).get("dir")
         return layout.DIRECTIONS.index(value) if value in layout.DIRECTIONS else -1
 
     @direction.setter
     def direction(self, value):
         if self.isStick and value in range(len(layout.DIRECTIONS)):
-            self._change_entry(dir=layout.DIRECTIONS[value])
+            self.change_target_entry(dir=layout.DIRECTIONS[value])
 
     @Property("QStringList", constant=True)
     def angleNames(self):

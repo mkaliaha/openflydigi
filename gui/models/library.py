@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 """The portable Apex 6 library is available even before a controller connects."""
-from copy import deepcopy
+from dataclasses import dataclass
+
+from ..jobs.requests import LibraryRequest, description
 
 from PySide6.QtCore import QObject, Property, QUrl, Signal, Slot
 from PySide6.QtQml import QmlElement
@@ -14,7 +16,7 @@ QML_IMPORT_MAJOR_VERSION = 1
 class LibraryModel(QObject):
     changed = Signal()
     entriesChanged = Signal()
-    requested = Signal(dict)
+    requested = Signal(object)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -35,13 +37,15 @@ class LibraryModel(QObject):
         return self._message
 
     def _submit(self, action, **args):
-        if self._busy:
-            return
+        if not self._busy:
+            self._send(LibraryRequest(action=action, **args))
+
+    def _send(self, request):
         self._busy = True
-        if action != "list":
+        if request.action != "list":
             self._message = ""
         self.changed.emit()
-        self.requested.emit(dict(action=action, **args))
+        self.requested.emit(request)
 
     @Slot()
     def refresh(self):
@@ -78,6 +82,13 @@ class LibraryModel(QObject):
         return entries
 
 
+@dataclass(frozen=True)
+class RestoreReview:
+    request: LibraryRequest
+    profile_revision: int
+    lighting_revision: int
+
+
 @QmlElement
 class ProfileLibraryModel(LibraryModel):
     """The prompt reviews a specific entry, destination and playback issues."""
@@ -87,6 +98,16 @@ class ProfileLibraryModel(LibraryModel):
         self._issues = {}
         self._review = None
         self._review_id = 0
+        self._active = None
+        self._profile = self._lighting = None
+
+    def bind(self, profile, lighting):
+        self._profile = profile
+        self._lighting = lighting
+
+    @property
+    def restoring(self):
+        return self._active is not None
 
     def _rows(self, entries):
         self._issues = {}
@@ -97,30 +118,92 @@ class ProfileLibraryModel(LibraryModel):
             rows.append(row)
         return rows
 
+    def _destination(self, selector, slot):
+        profile, lights = self._profile, self._lighting
+        if (profile is None or not profile.apex6 or not profile.loaded or not profile.canSaveToFlash
+                or profile.dirty or profile.writing or lights.dirty or not lights.canWrite):
+            return None
+        snapshot = profile.reviewedSnapshot
+        if snapshot is None or (selector, slot) != ("uid:" + snapshot.uid, snapshot.slot):
+            return None
+        return snapshot
+
     @Slot(str, int, str, bool, result=int)
     def reviewRestore(self, selector, slot, entry, measured):
         self._review = None
         current = next((e for e in self._entries if e["id"] == entry), None)
         if self._busy or not current or "blocks" not in current:
             return 0
+        destination = self._destination(selector, slot)
+        if destination is None:
+            self._message = "The selected controller changed or is busy. Reload the profile before restoring."
+            self.changed.emit()
+            return 0
         warnings = self._issues[entry] if measured else ()
         self._review_id += 1
-        self._review = dict(
-            selector=selector, slot=slot, entry=entry,
-            description={k: deepcopy(current[k]) for k in ("name", "source", "blocks")},
+        request = LibraryRequest(
+            action="restore", selector=selector, slot=slot, entry=entry, destination=destination,
+            description=description({k: current[k] for k in ("name", "source", "blocks")}),
             issues=tuple(issue.identity for issue in warnings))
+        self._review = RestoreReview(request, self._profile.generation, self._lighting.revision)
         self._review_text = "\n".join(issue.message for issue in warnings)
         return self._review_id
 
     @Slot(int, result=str)
     def reviewWarnings(self, review_id):
-        return self._review_text if self._review is not None and review_id == self._review_id else ""
+        return self._review_text if self.validReview(review_id) else ""
+
+    def cancelReview(self, review_id):
+        if self._review_id == review_id:
+            self._review = None
+
+    def _same_revision(self, review):
+        return (review.profile_revision == self._profile.generation
+                and review.lighting_revision == self._lighting.revision)
+
+    def validReview(self, review_id):
+        if self._busy or self._review is None or self._review_id != review_id:
+            return False
+        request = self._review.request
+        return (self._same_revision(self._review)
+                and self._destination(request.selector, request.slot) is request.destination)
 
     @Slot(int)
     def restore(self, review_id):
-        # Consume exactly the review that opened the prompt. Never rebuild
-        # it from a refreshed combo box, or use its translated text as a key.
-        if self._busy or self._review is None or self._review_id != review_id:
+        # Consume only the original review. Close the other editor write
+        # gates before any request can reach the ordered device queue.
+        if not self.validReview(review_id):
+            self.cancelReview(review_id)
             return
-        reviewed, self._review = self._review, None
-        self._submit("restore", **reviewed)
+        self._active, self._review = self._review, None
+        self._profile.setRestoreActive(True)
+        self._lighting.setRestoreActive(True)
+        self._send(self._active.request)
+
+    @Slot(str, object)
+    def restored(self, selector, snapshot):
+        review = self._active
+        if review is None or (selector, snapshot.slot) != (review.request.selector, review.request.slot):
+            return
+        profile, lights = self._profile, self._lighting
+        if profile.reviewedSnapshot is not review.request.destination:
+            return
+        if not self._same_revision(review) or profile.dirty or lights.dirty:
+            profile.requireReload(snapshot.slot)
+            self._message = "New edits were kept. Reload the restored profile before applying them."
+            return
+        # Install both verified domains before unlocking. A queued reload
+        # would leave a window for Save against the previous controller bytes.
+        profile.profileLoaded(snapshot.slot, snapshot, snapshot.name)
+        lights.clear(apex6=True, reloading=True)
+        lights.apex6ConfigLoaded(snapshot.block(4), snapshot.uid, snapshot.slot)
+
+    @Slot(list, str)
+    def finished(self, entries, message):
+        if self._active is not None:
+            if self._message:
+                message = (message + " " + self._message).strip()
+            self._active = None
+            self._profile.setRestoreActive(False)
+            self._lighting.setRestoreActive(False)
+        super().finished(entries, message)

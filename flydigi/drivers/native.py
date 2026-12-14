@@ -17,7 +17,8 @@ class ApexEditor(gpa6.Protocol):
     independent session and transport lifetimes.
     """
 
-    def __init__(self, ctrl, expected_uid):
+    def __init__(self, ctrl, expected_uid, *, check_cancelled=None):
+        self._check_cancelled = check_cancelled
         info = identity.require(ctrl, "k6")["info"]
         super().__init__(ctrl)
         self.selected_uid = self.uid()
@@ -27,6 +28,14 @@ class ApexEditor(gpa6.Protocol):
         self.build = self._build(info)
         self.expected_slot = None
         self.verify_mapping_crc = info["device_type"] == 150 and info["firmware"][0] in (0x9068, 0x9086)
+
+    def check_dispatch(self, *, staging=False):
+        if self._check_cancelled is not None:
+            self._check_cancelled()
+            if not staging:
+                # From now on finish verification and any guarded rollback
+                # as one unit, including subsequent journal steps.
+                self._check_cancelled = None
 
     @staticmethod
     def _build(info):

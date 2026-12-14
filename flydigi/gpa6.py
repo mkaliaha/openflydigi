@@ -385,10 +385,18 @@ class Protocol:
         the Vader writer enforce their own dispatch guards in send().
         """
 
+    def check_dispatch(self, *, staging=False):
+        """A claimed editor may still cancel before the first mutation.
+
+        A4 staging is abortable. A4 abort and rollback must never depend
+        on the original caller still being active.
+        """
+
     def set_global(self, field, data, *, on_dispatch=None):
         if not 0 <= field <= 255 or not 1 <= len(data) <= 26:
             raise ValueError("invalid global field or data length")
         self.check_destination()
+        self.check_dispatch()
         if on_dispatch is not None:
             on_dispatch()
         ack = self.ask(0xa0, 2, bytes([field]) + bytes(data))
@@ -405,6 +413,7 @@ class Protocol:
             raise ValueError("profile slot must be 0..3")
         with self.ctrl.claim():
             self.check_destination()
+            self.check_dispatch()
             ack = self.ask(0xa2, 11, bytes([slot]))
             if ack[0] != slot:
                 raise ProtocolError("profile selection acknowledgment mismatch")
@@ -436,6 +445,7 @@ class Protocol:
 
         with self.ctrl.claim():
             verify("before save")
+            self.check_dispatch()
             if self.ask(0xa7, 1, bytes([1, slot])) != b"\0":
                 raise ProtocolError("profile save was refused")
             verify("during save")
@@ -468,6 +478,7 @@ class Protocol:
                 for attempt in range(3 if payload[0] == 1 else 1):
                     if payload[0] == 1:
                         self.check_destination(staging=True)
+                        self.check_dispatch(staging=True)
                     try:
                         ack = self.ask(0xa4, 10, payload, v21=True)
                         break
@@ -480,6 +491,7 @@ class Protocol:
 
             # A preflight refusal cannot own a staging buffer to abort.
             self.check_destination()
+            self.check_dispatch(staging=True)
             try:
                 if exchange(bytes([0, ram_id]) + struct.pack("<HI", len(data), crc)) != (len(data), crc):
                     raise ProtocolError("A4 begin length/CRC mismatch")
@@ -496,6 +508,7 @@ class Protocol:
                     if state[0] != slot:
                         raise ReloadRequired("active profile changed before commit")
                     check_mapping_crc(state, previous_mapping, "before commit")
+                self.check_dispatch()
                 if on_commit is not None:
                     on_commit()
                 if exchange(bytes([2]) + struct.pack("<HI", len(data), crc)) != (len(data), crc):
@@ -542,6 +555,7 @@ class Protocol:
                 or len(params) != (0, 10, 3)[mode]):
             raise ValueError("invalid persistent trigger configuration")
         self.check_destination()
+        self.check_dispatch()
         if on_dispatch is not None:
             on_dispatch()
         status = self.ask(0x53, 1, bytes((0, target, mode)) + bytes(params))[0]

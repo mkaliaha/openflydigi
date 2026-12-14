@@ -171,6 +171,6 @@ TestCase {
         tryCompare(App.lighting, "loaded", true, 5000);
         tryCompare(App.settings, "loaded", true, 5000);
         tryVerify(() => findChild(page, "gyroTarget").visible, 5000);
-        verify(!findChild(page, "nativeGyroTarget").visible);
+        tryVerify(() => !findChild(page, "nativeGyroTarget"));
     }
 }

@@ -37,17 +37,11 @@ Kirigami.ScrollablePage {
             explanation: "Pick a profile on the Controller page."
         }
 
-        Apex6GyroEditor {
-            Layout.fillWidth: true
-            visible: App.profile.apex6 && App.profile.loaded
-            editor: App.profile.nativeGyro
-        }
-
         Loader {
             Layout.fillWidth: true
-            active: App.profile.nativeTilt.available
+            active: App.profile.apex6 && App.profile.loaded
             visible: active
-            sourceComponent: Apex6MotionMappingEditor { editor: App.profile.nativeTilt }
+            sourceComponent: NativeFeature { sectionId: "gyro" }
         }
 
         FormCard.FormCard {

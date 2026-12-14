@@ -191,6 +191,73 @@ TestCase {
         compare(Pad.savedCount, 1);
     }
 
+    function test_late_profile_switch_and_reset_cannot_discard_a_new_edit() {
+        let slot = App.profile.cfgId;
+        App.profile.title = "Trial";
+        let target = findChild(page, "profileSlot" + ((slot + 1) % 4));
+        target.clicked();
+        let prompt = findChild(page, "discardProfileDialog");
+        tryCompare(prompt, "visible", true);
+        let confirm = findChild(page, "confirmProfileDiscard");
+        verify(confirm.enabled);
+        let first = prompt.review;
+        App.profile.title = "New edit";
+        tryCompare(confirm, "enabled", false);
+        App.navigation.proceed(first);
+        compare(App.profile.cfgId, slot);
+        compare(App.profile.title, "New edit");
+        prompt.close();
+        tryCompare(prompt, "visible", false);
+
+        findChild(page, "resetButton").clicked();
+        let reset = findChild(page, "resetDialog");
+        tryCompare(reset, "visible", true);
+        let write = findChild(page, "confirmResetToFactory");
+        verify(write.enabled);
+        App.navigation.proceed(first);
+        verify(write.enabled, "an older prompt must not consume the new review");
+        App.profile.title = "Keep this";
+        tryCompare(write, "enabled", false);
+        App.navigation.proceed(reset.review);
+        verify(!App.profile.writing);
+        compare(App.profile.title, "Keep this");
+        reset.close();
+    }
+
+    function test_reviewed_import_preserves_the_local_file_url() {
+        let url = Fixture.profileFile();
+        let original = App.profile.title;
+        App.profile.backup(url.toString());
+        tryCompare(App.profile, "fileBusy", false);
+        App.profile.title = "Local";
+        let picker = App.navigation.prepare("import");
+        let review = App.navigation.requestImport(picker, url);
+        verify(review > 0);
+        App.navigation.proceed(review);
+        tryCompare(App.profile, "fileBusy", false);
+        compare(App.profile.title, original);
+        verify(!App.profile.dirty, "restoring the baseline clears the local edit");
+        compare(Pad.savedCount, 0);
+    }
+
+    function test_file_picker_and_import_review_are_bound_to_the_edit() {
+        let url = Qt.resolvedUrl("does-not-exist.json");
+        let picker = App.navigation.prepare("import");
+        verify(picker > 0);
+        App.profile.title = "Trial";
+        compare(App.navigation.requestImport(picker, url), 0);
+        verify(!App.profile.fileBusy);
+        picker = App.navigation.prepare("import");
+        let review = App.navigation.requestImport(picker, url);
+        verify(review > 0 && review !== picker);
+        verify(App.navigation.requiresConfirmation);
+        App.profile.title = "Keep this";
+        App.navigation.proceed(review);
+        verify(!App.profile.fileBusy);
+        compare(App.profile.title, "Keep this");
+        App.navigation.cancel(review);
+    }
+
     function test_the_save_button_is_not_eaten_by_a_mnemonic() {
         // A bare "&" in a button label is taken as a mnemonic, swallowed, and
         // shown as an underline on the next character: "Apply _ save".

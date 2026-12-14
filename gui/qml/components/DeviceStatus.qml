@@ -26,23 +26,23 @@ import Apex5
 ColumnLayout {
     id: root
     spacing: Kirigami.Units.smallSpacing
-    signal aboutToReload()
 
     DiscardProfileDialog { id: discard }
 
     Kirigami.PromptDialog {
         id: discardVader
         objectName: "discardVaderDialog"
-        property int revision
+        property int review
+        onClosed: App.navigation.cancel(review)
         title: "Discard edits and reload?"
-        subtitle: "Unapplied profile edits, lighting changes and any macro draft will be lost."
+        subtitle: App.navigation.warning
         standardButtons: Kirigami.Dialog.Cancel
         customFooterActions: Kirigami.Action {
             objectName: "vaderDiscardConfirm"
             text: "Discard and reload"
-            enabled: App.vader5.canReload && discardVader.revision === App.vader5.revision
+            enabled: discardVader.review > 0 && discardVader.review === App.navigation.validReview
             onTriggered: {
-                App.vader5.reload(discardVader.revision)
+                App.navigation.proceed(discardVader.review)
                 discardVader.close()
             }
         }
@@ -55,6 +55,7 @@ ColumnLayout {
     Controls.ItemDelegate {
         id: picker
         objectName: "devicePicker"
+        focusPolicy: Qt.TabFocus
         Layout.fillWidth: true
         Layout.topMargin: Kirigami.Units.smallSpacing
         // Only a control when there is a choice to make. Left as a plain block
@@ -63,8 +64,10 @@ ColumnLayout {
         hoverEnabled: root.canChoose
         down: root.canChoose && (pressed || deviceMenu.visible)
         onClicked: {
-            if (root.canChoose)
+            if (root.canChoose) {
+                App.navigation.finishInput()
                 deviceMenu.popup(0, height)
+            }
         }
 
         // Always a Rectangle, transparent when there is nothing to choose --
@@ -208,7 +211,7 @@ ColumnLayout {
         onClicked: {
             // Resolve the focused editor before checking dirty state or
             // capturing the revision that the discard prompt will confirm.
-            root.aboutToReload()
+            App.navigation.finishInput()
             // The bus as well as the device: pressing Reload with a pad that
             // has just been plugged in should find it, and the hotplug poll is
             // ten seconds wide.
@@ -218,11 +221,10 @@ ColumnLayout {
             else if (App.devices.currentVader5Gpa6) {
                 if (App.vader5.verifyRequired) {
                     App.vader5.refreshOnConnect()
-                } else if (App.vader5.dirty) {
-                    discardVader.revision = App.vader5.revision
-                    discardVader.open()
                 } else {
-                    App.vader5.reload(App.vader5.revision)
+                    discardVader.review = App.navigation.requestVaderReload()
+                    if (discardVader.review)
+                        discardVader.open()
                 }
             }
             else

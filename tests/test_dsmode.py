@@ -13,6 +13,7 @@ part of this that a mock would make vacuous.
 
     python3 tests/test_dsmode.py
 """
+import fcntl
 import os
 from pathlib import Path
 from unittest.mock import patch
@@ -65,6 +66,31 @@ with ds5_session.claim(sys.argv[2], native=sys.argv[3] == "native"):
 """
     with tempfile.TemporaryDirectory() as tmp, patch.object(
             ds5_session, "_directory", return_value=Path(tmp)):
+        # Match a concurrent status probe that finds an unlocked record
+        # while a new owner is opening it, then finishes before publication.
+        with (Path(tmp) / first[4:]).open("w+") as reader:
+            flock = fcntl.flock
+            flock(reader, fcntl.LOCK_SH)
+            attempts = []
+
+            def finish_probe(handle, operation):
+                if operation & fcntl.LOCK_EX:
+                    attempts.append(operation)
+                try:
+                    return flock(handle, operation)
+                except BlockingIOError:
+                    flock(reader, fcntl.LOCK_UN)
+                    raise
+
+            with patch.object(fcntl, "flock", finish_probe):
+                try:
+                    with ds5_session.claim(first):
+                        acquired = True
+                except RuntimeError:
+                    acquired = False
+            results.append(check("a transient shared status read cannot impersonate a relay",
+                                 acquired and len(attempts) == 2))
+
         children = []
         try:
             for selector, mode in ((first, "legacy"), (second, "native")):

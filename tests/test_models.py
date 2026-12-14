@@ -594,16 +594,19 @@ def test_vader_recording_edit_and_backup():
     with tempfile.TemporaryDirectory() as folder:
         path = os.path.join(folder, "vader.bin")
         profile.backup(path)
+        await_file_job(profile)
         with open(path, "rb") as fh:
             check("desktop backup retains both complete transfers", fh.read() == saved)
         macros.remove(0)
         profile.restore(path)
+        await_file_job(profile)
         check("both macros return from the full backup", macros.count == 2 and not profile.dirty)
         with open(path, "wb") as fh:
             # A different SDK transfer version must never replace the
             # controller's own macro header on conversion.
             fh.write(initial[:840] + b"\xff\xff" + initial[842:2460])
         profile.restore(path)
+        await_file_job(profile)
         check("an SDK-sized backup restores into the controller's longer store",
               macros.count == 1 and len(profile.config.macro_page) == 1660
               and profile.config.macro_store.version == 0x0100
@@ -611,6 +614,7 @@ def test_vader_recording_edit_and_backup():
         with open(path, "wb") as fh:
             fh.write(initial[:840])
         profile.restore(path)
+        await_file_job(profile)
         check("a bare profile clears macros without changing transfer size",
               macros.count == 0 and len(profile.config.macro_page) == 1660)
 
@@ -629,6 +633,7 @@ def test_restore_obeys_the_target_playback_limit_before_replacing_a_draft():
         backup.write(legacy.pack_config(source))
         backup.flush()
         profile.restore(backup.name)
+        await_file_job(profile)
     check("SDK backups cannot bypass firmware playback limits",
           failures and "64 steps" in failures[-1] and profile.dirty
           and legacy.pack_config(profile.config) == old, str(failures))
@@ -675,6 +680,7 @@ def test_legacy_profile_formats_stay_separate():
                     fh.write(data)
                 errors.clear()
                 target.restore(path)
+                await_file_job(target)
                 check(f"refuse a {size}-byte backup from a different profile format",
                       len(data) == size and errors and not target.dirty
                       and legacy.pack_config(target.config) == before)
@@ -1485,6 +1491,7 @@ def test_restore_refuses_a_wrong_sized_file(tmp="/tmp"):
     refusals = []
     profile.restoreFailed.connect(refusals.append)
     profile.restore(path)
+    await_file_job(profile)
     check("a wrong-sized restore is refused", len(refusals) == 1, str(refusals))
     check("the refusal says what is wrong", "17 bytes" in refusals[0],
           refusals[0])
@@ -1498,10 +1505,12 @@ def test_backup_then_restore_round_trips(tmp="/tmp"):
     write_and_confirm(profile, False)    # make the edit the reference copy
     path = os.path.join(tmp, "apex5-profile.bin")
     profile.backup(path)
+    await_file_job(profile)
 
     profile.resetAll()
     check("reset removed the remap", profile.config.remapped() == {})
     profile.restore(path)
+    await_file_job(profile)
     check("restore brings the remap back",
           profile.config.remapped() == {"m1": ("a", 0, 0)},
           str(profile.config.remapped()))
@@ -2033,6 +2042,14 @@ def test_dsmode_says_so_when_the_relay_goes_by_itself():
         model.wait(2000)
 
 
+def await_file_job(editor):
+    for _ in range(500):
+        if not editor.fileBusy:
+            return
+        spin(10)
+    raise AssertionError("Profile file operation did not finish")
+
+
 def spin(msecs):
     """Let timers actually fire for a while.
 
@@ -2324,8 +2341,8 @@ def test_the_third_party_gate_follows_firmware():
             ("k5", 128, "7.0.10.0", True),  # numeric comparison
             ("f5", 130, "7.1.4.0", False),
             ("f5", 130, "7.1.4.1", True)):
-        worker._ctrl = FakePad(device_type=device_type, firmware=version)
-        worker._code = code
+        worker.executor._ctrl = FakePad(device_type=device_type, firmware=version)
+        worker.executor._code = code
         worker.refresh_transport()
         check(f"{code} takeover gate at {version}",
               device.thirdPartyAvailable == expected and device.firmware == version)
@@ -2802,7 +2819,7 @@ def test_a_dock_effect_takes_its_own_defaults():
     model.apply()
     check("applying is busy until the upload finishes", model.busy)
     check("and asks for this dock", wanted[0][0].selector == "uid:aa", str(wanted))
-    check("with the mode chosen", wanted[0][1]["mode"] == 5, str(wanted))
+    check("with the mode chosen", wanted[0][1].mode == 5, str(wanted))
     model.writeFinished(wanted[-1][0], True)
     check("and stops being busy when it is done", not model.busy)
 
@@ -2860,16 +2877,16 @@ def test_a_picture_is_framed_on_the_window_the_leds_are_read_from():
           (model.imageX, model.imageY))
     check("which leaves it draggable", model.canPan)
 
-    model.imageFitMode = models.dock.FIT_INSIDE
+    model.imageFitMode = models.imaging.FIT_INSIDE
     width, height = model.renderedSize
     check("fitting inside letterboxes instead",
           (round(width), round(height)) == (334, 223), (width, height))
 
-    model.imageFitMode = models.dock.FIT_STRETCH
+    model.imageFitMode = models.imaging.FIT_STRETCH
     check("stretching takes the window's own shape",
           [round(v) for v in model.renderedSize] == [334, 304], model.renderedSize)
 
-    model.imageFitMode = models.dock.FIT_FILL
+    model.imageFitMode = models.imaging.FIT_FILL
     model.zoom = model.zoomMax
     check("the zoom tops out at 1.95x", model.zoomLabel == "1.95×", model.zoomLabel)
     check("and it scales the fitted size",
@@ -2895,7 +2912,7 @@ def test_the_picture_cannot_be_dragged_off_the_window():
 
     # Fitting inside makes it smaller than the window on both axes, and there
     # is no valid range left to clamp into.
-    model.imageFitMode = models.dock.FIT_INSIDE
+    model.imageFitMode = models.imaging.FIT_INSIDE
     check("a picture smaller than the window stops being draggable",
           not model.canPan)
     before = model.imageX
@@ -2921,7 +2938,7 @@ def test_moving_the_picture_changes_the_leds():
     check("and so does zooming", model.frameColours != panned)
 
     zoomed = list(model.frameColours)
-    model.imageFitMode = models.dock.FIT_STRETCH
+    model.imageFitMode = models.imaging.FIT_STRETCH
     check("and so does the fit", model.frameColours != zoomed)
 
     model.clearImage()
@@ -2999,20 +3016,20 @@ def test_a_picture_is_applied_as_frames_rather_than_as_a_mode():
     model.apply()
     check("it asked for this dock", wanted and wanted[0][0].selector == "uid:aa", str(wanted))
     sent = wanted[0][1]
-    check("the mode is custom", sent["mode"] == charger.MODE_CUSTOM, sent["mode"])
-    check("the frames are one flat bytes", isinstance(sent["frames"], bytes),
-          type(sent["frames"]).__name__)
-    check("three frames of 162 colours", len(sent["frames"]) == 3 * 162 * 3,
-          len(sent["frames"]))
+    check("the mode is custom", sent.mode == charger.MODE_CUSTOM, sent.mode)
+    check("the frames are one flat bytes", isinstance(sent.frames, bytes),
+          type(sent.frames).__name__)
+    check("three frames of 162 colours", len(sent.frames) == 3 * 162 * 3,
+          len(sent.frames))
     check("and they unpack into what the dock takes",
-          len(charger.unpack_frames(sent["frames"])) == 3)
-    check("full brightness, as Space Station sends", sent["brightness"] == 100,
-          sent["brightness"])
+          len(charger.unpack_frames(sent.frames)) == 3)
+    check("full brightness, as Space Station sends", sent.brightness == 100,
+          sent.brightness)
     check("the period is the frame time in the dock's own 20 ms units",
-          sent["period"] == 6, sent["period"])
-    check("and no palette goes with it", sent["colours"] == [], sent["colours"])
-    check("nor a direction", sent["direction"] == charger.DIR_NONE,
-          sent["direction"])
+          sent.period == 6, sent.period)
+    check("and no palette goes with it", sent.colours == (), sent.colours)
+    check("nor a direction", sent.direction == charger.DIR_NONE,
+          sent.direction)
 
     # Space Station rounds with `Math.round`, which sends halves up; Python's
     # own `round` sends them to even. 50 ms is half a unit, a period of 3 their
@@ -3023,7 +3040,7 @@ def test_a_picture_is_applied_as_frames_rather_than_as_a_mode():
     model.intervalMs = 50
     model.apply()
     check("a half-unit frame time rounds up, as theirs does",
-          wanted[0][1]["period"] == 3, wanted[0][1]["period"])
+          wanted[0][1].period == 3, wanted[0][1].period)
     model.writeFinished(wanted[-1][0], True)
 
     # A still gets Space Station's own period of 1 rather than an interval.
@@ -3031,10 +3048,10 @@ def test_a_picture_is_applied_as_frames_rather_than_as_a_mode():
     wanted.clear()
     still.lightingRequested.connect(lambda sel, cfg: wanted.append((sel, cfg)))
     still.apply()
-    check("a still goes up with period 1", wanted[0][1]["period"] == 1,
-          wanted[0][1]["period"])
-    check("as a single frame", len(wanted[0][1]["frames"]) == 162 * 3,
-          len(wanted[0][1]["frames"]))
+    check("a still goes up with period 1", wanted[0][1].period == 1,
+          wanted[0][1].period)
+    check("as a single frame", len(wanted[0][1].frames) == 162 * 3,
+          len(wanted[0][1].frames))
 
 
 def test_a_picture_that_is_not_there_is_not_uploaded():
@@ -3069,14 +3086,14 @@ def test_a_huge_picture_is_not_kept_at_a_size_nothing_can_show():
     from PySide6.QtCore import QUrl
     from PySide6.QtGui import QColor, QImage, QPainter
 
-    limit = models.dock.decode_limit(1920, 1080)
+    limit = models.dock_image.decode_limit(1920, 1080)
     check("a 1080p frame is cut down", limit[0] < 1920, limit)
     check("but stays wider than the window it fills",
           limit[0] > 334 and limit[1] > 304, limit)
     check("keeping its shape", abs(limit[0] / limit[1] - 1920 / 1080) < 0.01, limit)
     check("a picture already smaller than that is left alone",
-          models.dock.decode_limit(300, 200) == (300, 200))
-    check("and nothing divides by zero", models.dock.decode_limit(0, 0) == (0, 0))
+          models.dock_image.decode_limit(300, 200) == (300, 200))
+    check("and nothing divides by zero", models.dock_image.decode_limit(0, 0) == (0, 0))
 
     path = os.path.join(tempfile.mkdtemp(), "big.png")
     image = QImage(1920, 1080, QImage.Format_RGB888)
@@ -3092,7 +3109,7 @@ def test_a_huge_picture_is_not_kept_at_a_size_nothing_can_show():
     model.modeIndex = models.MODE_NAMES.index("Picture")
     check("the big picture loaded", model.openImage(QUrl.fromLocalFile(path)))
     check("and was decoded at the smaller size",
-          model._images[0].width() == limit[0], model._images[0].width())
+          model.picture.images[0].width() == limit[0], model.picture.images[0].width())
     check("and still samples 162 LEDs", len(model.frameColours) == 162)
 
 
@@ -3278,7 +3295,7 @@ def test_native_screen_limits_and_stock_resource():
     from pathlib import Path
     from unittest.mock import patch
     from PySide6.QtCore import QUrl
-    from gui.models import screen as model_screen
+    from gui.models import imaging
     from flydigi import screen
 
     model, _ = screen_model_with(4)
@@ -3294,7 +3311,7 @@ def test_native_screen_limits_and_stock_resource():
     model.infoReceived(dict(native, connect_type="wired", screen=False))
     check("screen capability is required", not model.canUpload)
     model.infoReceived(dict(native, connect_type="wired"))
-    with patch.object(model_screen.QImageReader, "imageCount", return_value=151):
+    with patch.object(imaging.QImageReader, "imageCount", return_value=151):
         check("oversized animation is refused before encoding", not model.open(model.source)
               and not model.canUpload and "150" in model.message)
     with tempfile.TemporaryDirectory() as folder:
@@ -3566,7 +3583,7 @@ def test_the_two_switches_are_different_sub_commands():
 
 
 def load_settings(model, state, uid="01" * 13):
-    from gui.models.settings import SettingsReply
+    from gui.jobs.requests import SettingsReply
 
     model.bind("k5", uid)
     reads = []
@@ -3657,7 +3674,7 @@ def test_a_switch_asks_the_worker_and_moves_at_once():
     check("and the switch moved", not model.quickSwitch)
 
     # And the read-back is what it settles on, even when the pad disagrees.
-    from gui.models.settings import SettingsReply
+    from gui.jobs.requests import SettingsReply
     model.finished(SettingsReply(writes[0], backend.parse_status(
         bytes([90, 165, 3, 1, 0, 251, 123, 1, 0, 15, 0, 2, 17]))))
     check("the pad has the last word", model.quickSwitch)
@@ -3785,6 +3802,26 @@ def test_the_launcher_command_is_worked_out_once():
     check("it is the command the entry would be given", first == real(), first)
     check("a reading does not change it", second == first, second)
     check("and the filesystem was asked once", len(calls) == 1, str(len(calls)))
+
+
+def test_shutdown_joins_pending_setup_and_stop_requests():
+    from unittest.mock import Mock
+    from gui.app import App
+
+    app = App()
+    setup, stopper = Mock(), Mock()
+    setup.wait.side_effect = lambda *limit: not limit
+    stopper.wait.side_effect = lambda *limit: not limit
+    app.setup._thread = setup
+    app.dsmode._stopper = stopper
+    app.setup.wait(0)
+    app.dsmode.wait(0)
+    check("a timed out join retains every running thread",
+          app.setup._thread is setup and app.dsmode._stopper is stopper)
+    app.shutdown()
+    check("application teardown waits for completion",
+          app.setup._thread is None and app.dsmode._stopper is None
+          and setup.wait.call_count == 2 and stopper.wait.call_count == 2)
 
 
 def test_a_reported_setup_worker_is_still_there_to_be_waited_on():
@@ -4182,21 +4219,21 @@ def test_a_framing_is_encoded_somewhere_other_than_the_gui_thread():
 
     from flydigi import screen as backend
     from gui.models.imaging import CropFrame
-    from gui.models.screen import (STAGE_HEIGHT, STAGE_WIDTH, EncodeWorker,
-                                   unlink_all)
+    from gui.models.screen_draft import STAGE_HEIGHT, STAGE_WIDTH
+    from gui.models.screen_encoding import EncodeWorker, unlink_all
 
     model, _ = screen_model_with(1)
     # Read behind the property on purpose: `upload` refuses while an encode is
     # outstanding, which is the very state this is looking at.
-    held = list(model._frames)
+    held = list(model.draft.frames)
     model.panBy(0, -10000)
     model.framingSettled()
     check("the gesture's slot returns with the work outstanding", model.encoding)
     check("and what is held is still the framing before the gesture",
-          list(model._frames) == held)
+          list(model.draft.frames) == held)
     screen_settled(model)
     check("the frames arrive once the worker is done",
-          list(model._frames) != held)
+          list(model.draft.frames) != held)
 
     class WatchingFrame(CropFrame):
         """Says which threads it was rendered from."""
@@ -4216,7 +4253,7 @@ def test_a_framing_is_encoded_somewhere_other_than_the_gui_thread():
         1, [picture], frame,
         QStandardPaths.writableLocation(QStandardPaths.CacheLocation))
     landed = []
-    worker.done.connect(lambda _s, frames, paths: landed.append((frames, paths)))
+    worker.done.connect(lambda result: landed.append((result.frames, result.previews)))
     worker.start()
     for _ in range(500):
         if landed:
@@ -4229,6 +4266,32 @@ def test_a_framing_is_encoded_somewhere_other_than_the_gui_thread():
           and QThread.currentThread() not in WatchingFrame.threads,
           str(WatchingFrame.threads))
     unlink_all(landed[0][1] if landed else [])
+
+
+def test_partial_screen_encoding_cannot_reach_an_upload():
+    from unittest.mock import patch
+    from flydigi import screen
+
+    model, _ = screen_model_with(2)
+    model.infoReceived({"connect_type": "wired"})
+    uploads = []
+    model.uploadRequested.connect(lambda *args: uploads.append(args))
+    original = screen.encode_frame
+    calls = []
+
+    def interrupted(frame):
+        calls.append(True)
+        if len(calls) == 2:
+            raise ValueError("second frame failed")
+        return original(frame)
+
+    with patch.object(screen, "encode_frame", interrupted):
+        model.framingSettled()
+        screen_settled(model)
+    model.upload()
+    check("failure discards the partial encode and disables upload",
+          not model.frameCount and not model.canUpload and not uploads and "second frame failed" in model.message)
+    model.wait()
 
 
 def test_the_last_gesture_is_the_one_that_lands():
@@ -4246,7 +4309,7 @@ def test_the_last_gesture_is_the_one_that_lands():
     """
     from PySide6.QtCore import QUrl
 
-    from gui.models.screen import unlink_all
+    from gui.models.screen_encoding import unlink_all
 
     model, _ = screen_model_with(1)
 
@@ -4303,6 +4366,7 @@ def test_sending_waits_for_the_framing_it_would_send():
     check("ready with a settled framing", model.canUpload)
 
     model.panBy(0, -5000)
+    check("the old image cannot be sent during an unfinished gesture", not model.canUpload)
     model.framingSettled()
     check("not while the framing is being encoded", not model.canUpload)
     started = []
@@ -4329,8 +4393,8 @@ def test_the_screen_page_reads_fields_rather_than_recomputing_them():
     model, _ = screen_model_with(1)
 
     calls = []
-    real = model._frame.rendered_size
-    model._frame.rendered_size = lambda: (calls.append(None) or real())
+    real = model.draft.frame.rendered_size
+    model.draft.frame.rendered_size = lambda: (calls.append(None) or real())
     try:
         for _ in range(20):
             _ = (model.imageX, model.imageY, model.imageDrawWidth,
@@ -4349,7 +4413,7 @@ def test_the_screen_page_reads_fields_rather_than_recomputing_them():
               str(len(calls)))
         check("and the stage followed", model.imageY != was)
     finally:
-        del model._frame.rendered_size
+        del model.draft.frame.rendered_size
 
     check("the preview list is handed out, not rebuilt",
           model.previewFrames is model.previewFrames)
@@ -4370,10 +4434,10 @@ def test_quitting_mid_encode_leaves_no_thread_running():
     model, _ = screen_model_with(1)
     model.panBy(0, -10000)
     model.framingSettled()
-    check("a worker is running", model._worker is not None)
+    check("a worker is running", model.encoder.current is not None)
 
     model.wait(5000)
-    check("waiting leaves nothing behind", model._worker is None)
+    check("waiting leaves nothing behind", model.encoder.current is None)
     check("and nothing claims to be encoding", not model.encoding)
 
     # A result that got out before the worker noticed is dropped rather than
@@ -4453,7 +4517,7 @@ def test_dragging_the_dock_picture_costs_the_stage_and_not_the_wedge():
     model.setSelector("uid:aa")
     model.modeIndex = models.MODE_NAMES.index("Picture")
     check("the picture loaded", model.openImage(QUrl.fromLocalFile(path)))
-    model.fit = models.dock.FIT_FILL
+    model.fit = models.imaging.FIT_FILL
     model.zoom = 200
 
     framings = []
@@ -4510,8 +4574,8 @@ def test_a_deferred_sample_is_never_the_framing_from_before_the_drag():
     # The same guarantee from the other side: a frame sampled under this
     # framing is kept, and asking twice does not sample twice.
     sampled = []
-    drawn = model._render
-    model._render = lambda index: (sampled.append(index), drawn(index))[1]
+    drawn = model.picture.render
+    model.picture.render = lambda index: (sampled.append(index), drawn(index))[1]
     model.frameColours
     model.frameColours
     check("a framing that has not moved is sampled once and remembered",
@@ -4613,7 +4677,8 @@ def test_a_switch_the_dock_refuses_goes_back():
 
     # A reply for a dock nobody is looking at is not this dock's business.
     model.setSwitch("close_with_system", False)
-    model.switchFinished(models.dock.SwitchRequest("uid:zz", "close_with_system", True, False), False)
+    from flydigi.domain.dock import DockSelection, SwitchRequest
+    model.switchFinished(SwitchRequest(DockSelection("uid:zz"), "close_with_system", True, False), False)
     check("another dock's answer is ignored", not model.closeWithSystem)
 
 
@@ -4657,7 +4722,7 @@ def test_a_setting_the_pad_refuses_goes_back():
     a refused write left the toggle showing a state the pad never took, and only
     the *next* successful write put it right.
     """
-    from gui.models.settings import SettingsReply
+    from gui.jobs.requests import SettingsReply
 
     model = models.SettingsModel()
     state = {"quick_switch": True, "quick_switch_usable": True,
@@ -4691,7 +4756,7 @@ def test_a_setting_the_pad_refuses_goes_back():
 
 
 def test_settings_coalesce_and_only_the_matching_request_can_settle_an_edit():
-    from gui.models.settings import SettingsReply
+    from gui.jobs.requests import SettingsReply
 
     model = models.SettingsModel()
     writes, reads, errors, observed = [], [], [], []
@@ -4741,7 +4806,7 @@ def test_worker_reconnects_only_for_passive_reads():
     from unittest.mock import patch
     from flydigi.application.settings import SettingChange
     from flydigi.domain.devices import Driver
-    from gui.models.settings import SettingsRequest, SettingsTarget
+    from gui.jobs.requests import SettingsRequest, SettingsTarget
     from gui.worker import DeviceWorker
     from tests.fake_pad import FakePad
 
@@ -4750,9 +4815,9 @@ def test_worker_reconnects_only_for_passive_reads():
     target = SettingsTarget(pad.uid, Driver.LEGACY)
     replies = []
     worker.settings_finished.connect(replies.append)
-    with patch.object(worker, "_controller", return_value=pad), \
-         patch("gui.worker.settings.set_feature") as setter, \
-         patch("gui.worker.settings.read_status", side_effect=OSError("lost readback")) as read:
+    with patch.object(worker.executor, "_controller", return_value=pad), \
+         patch("flydigi.settings.set_feature") as setter, \
+         patch("flydigi.settings.read_status", side_effect=OSError("lost readback")) as read:
         request = SettingsRequest(target, 1, "quick_switch", SettingChange(pad.uid, "quick_switch", True))
         worker.settings_job(request)
         check("lost readback cannot replay the accepted setting",
@@ -4761,14 +4826,17 @@ def test_worker_reconnects_only_for_passive_reads():
         read.reset_mock()
         worker.settings_job(SettingsRequest(target, 2))
         check("a passive settings read may reconnect once", read.call_count == 2)
+        # A failed read retires authority. A fresh info reply must make
+        # the next generation eligible before testing request validation.
+        worker.set_pad_ready(True)
         setter.reset_mock()
         bad_value = SettingChange(pad.uid, "quick_switch", 42)
         worker.settings_job(SettingsRequest(target, 3, "quick_switch", bad_value))
         check("invalid settings never reach a setter",
               not setter.called and "invalid value" in replies[-1].error)
 
-    worker._uid = pad.uid
-    with patch.object(worker, "_controller", return_value=pad), \
+    worker.executor._uid = pad.uid
+    with patch.object(worker.executor, "_controller", return_value=pad), \
          patch("flydigi.drivers.legacy_profiles.select_and_read", side_effect=OSError("sleep")) as select:
         worker.load_profile(1)
         check("a profile read that selects the slot cannot replay", select.call_count == 1)
@@ -4793,7 +4861,7 @@ def test_fetch_ownership_lasts_until_thread_exit():
 
     fetch = DelayedFetch()
     app = App()
-    with patch("gui.app.FetchThread", return_value=fetch):
+    with patch("gui.coordinators.catalog.FetchThread", return_value=fetch):
         app.fetchGameList()
         fetch.done.emit([], "")
         check("receiving a result does not drop a running fetch", app.fetchingGames)
@@ -4838,6 +4906,39 @@ def test_dock_requests_belong_to_one_selection():
     check("the new requests still receive replies", model.progress == 0.25 and not model.ledSync)
 
 
+def test_dock_reports_observe_the_latest_intent_and_picture():
+    from PySide6.QtGui import QImage
+
+    model = models.DockModel()
+    reads, uploads, switches = [], [], []
+    model.refreshRequested.connect(reads.append)
+    model.lightingRequested.connect(lambda request, lights: uploads.append(request))
+    model.switchRequested.connect(switches.append)
+    model.setSelector("uid:aa")
+    model.readFinished(reads[-1], dock_state(brightness=40))
+    model.brightness = 71
+    model.apply()
+    model.brightness = 40
+    model.writeFinished(uploads[-1], True)
+    model.ledSync = True
+    model.switchFinished(switches[-1], True)
+    model.readFinished(reads[-1], dock_state(brightness=71))
+    check("readback keeps a later revert and an acknowledged switch",
+          model.lightingDirty and model.brightness == 40 and model.ledSync)
+
+    first_colour = []
+    model.imageChanged.connect(lambda: first_colour.append(model.frameColours[0]))
+    with tempfile.TemporaryDirectory() as folder:
+        image = QImage(10, 10, QImage.Format_RGB888)
+        for colour in (0xff0000, 0x00ff00):
+            image.fill(colour)
+            path = os.path.join(folder, f"{colour}.png")
+            image.save(path)
+            model.openImage(path)
+        check("the first notification already samples the new picture",
+              first_colour == ["#ff0000", "#00ff00"], str(first_colour))
+
+
 def test_dock_switch_coalesces_until_the_first_reply():
     model = models.DockModel()
     switches = []
@@ -4869,8 +4970,9 @@ def test_dock_errors_never_disconnect_a_pad():
     model = models.DockModel()
     worker.failed.connect(pad.failed)
     worker.dock_failed.connect(model.failed)
+    model.selectionChanged.connect(worker.select_dock)
     model.refreshRequested.connect(worker.load_dock)
-    with patch("gui.worker.registry.open_dock", side_effect=OSError("test failure")):
+    with patch("flydigi.registry.open_dock", side_effect=OSError("test failure")):
         model.setSelector("uid:" + "aa" * 13)
     check("a failed dock open leaves the pad connected", pad.connected and not pad.error)
     check("the dock reports its own failure", "test failure" in model.error)
@@ -4879,8 +4981,8 @@ def test_dock_errors_never_disconnect_a_pad():
     dock = FakeDock()
     model.switchRequested.connect(worker.set_dock_switch)
     worker.dock_switch.connect(model.switchFinished)
-    with patch("gui.worker.registry.open_dock", return_value=dock), \
-         patch("gui.worker.charger.set_led_sync") as setter:
+    with patch("flydigi.registry.open_dock", return_value=dock), \
+         patch("flydigi.charger.set_led_sync") as setter:
         model.ledSync = True
         check("a replaced dock cannot receive a queued write",
               not setter.called and not model.ledSync and "UID changed" in model.error)
@@ -4889,7 +4991,7 @@ def test_dock_errors_never_disconnect_a_pad():
     worker.dock_progress.connect(model.progressReceived)
     worker.dock_finished.connect(model.writeFinished)
     model.lightingRequested.connect(worker.write_dock_lighting)
-    with patch("gui.worker.registry.open_dock", return_value=dock):
+    with patch("flydigi.registry.open_dock", return_value=dock):
         model.setSelector("uid:" + dock.uid.hex())
         model.ledSync = False
         model.brightness = 71
@@ -4948,11 +5050,11 @@ def test_factory_reset_is_one_pending_write_and_preserves_a_later_draft():
 def test_switch_copy_refuses_a_later_selection_before_opening():
     from unittest.mock import patch
     from gui.worker import DeviceWorker
-    from gui.models.profile import LegacySwitchCopy
+    from gui.jobs.requests import LegacySwitchCopy
     worker = DeviceWorker()
-    worker._selector = "uid:" + "bb" * 13
+    worker.executor._selector = "uid:" + "bb" * 13
     request = LegacySwitchCopy(0, "aa" * 13, bytes(blank_blob()))
-    with patch.object(worker, "_controller") as open_controller:
+    with patch.object(worker.executor, "_controller") as open_controller:
         worker.copy_to_switch(request)
         check("no replacement handle is opened for a queued Switch copy", not open_controller.called)
 
@@ -4960,15 +5062,15 @@ def test_switch_copy_refuses_a_later_selection_before_opening():
 def test_factory_reset_rechecks_the_target_before_writing():
     from unittest.mock import patch
     from gui.worker import DeviceWorker
-    from gui.models.profile import LegacyReset
+    from gui.jobs.requests import LegacyReset
     worker = DeviceWorker()
     pad = FakePad()
     selected = "aa" * 13
-    worker._selector = "uid:" + selected
+    worker.executor._selector = "uid:" + selected
     replies = []
     worker.profile_reset_finished.connect(lambda *args: replies.append(args))
-    with patch.object(worker, "_controller", return_value=pad), \
-         patch("gui.worker.identity.read_uid", return_value="bb" * 13), \
+    with patch.object(worker.executor, "_controller", return_value=pad), \
+         patch("flydigi.identity.read_uid", return_value="bb" * 13), \
          patch("flydigi.drivers.legacy_profiles.reset_all_configs") as reset:
         request = LegacyReset(0, selected, 0, True)
         worker.reset_profile(request)
@@ -4983,6 +5085,7 @@ def main():
                  test_switch_copy_refuses_a_later_selection_before_opening,
                  test_dock_errors_never_disconnect_a_pad,
                  test_dock_requests_belong_to_one_selection,
+                 test_dock_reports_observe_the_latest_intent_and_picture,
                  test_dock_switch_coalesces_until_the_first_reply,
                  test_worker_reconnects_only_for_passive_reads,
                  test_settings_coalesce_and_only_the_matching_request_can_settle_an_edit,
@@ -5138,6 +5241,7 @@ def main():
                  test_lighting_dirty_comes_back_down_as_well_as_up,
                  test_a_second_setup_reading_replaces_the_checklist,
                  test_the_launcher_command_is_worked_out_once,
+                 test_shutdown_joins_pending_setup_and_stop_requests,
                  test_a_reported_setup_worker_is_still_there_to_be_waited_on,
                  test_a_game_row_is_worked_out_once_rather_than_once_per_role,
                  test_game_rows_follow_concurrent_and_failed_preference_saves,
@@ -5148,6 +5252,7 @@ def main():
                  test_models_pull_in_no_view_code,
                  test_gui_manifests_cover_sources_and_qml_types,
                  test_a_framing_is_encoded_somewhere_other_than_the_gui_thread,
+                 test_partial_screen_encoding_cannot_reach_an_upload,
                  test_the_last_gesture_is_the_one_that_lands,
                  test_sending_waits_for_the_framing_it_would_send,
                  test_the_screen_page_reads_fields_rather_than_recomputing_them,

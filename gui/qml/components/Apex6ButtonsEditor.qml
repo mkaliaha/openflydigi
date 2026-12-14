@@ -10,9 +10,8 @@ import Apex5
 
 ColumnLayout {
     id: root
-    property Apex6ButtonsModel editor: App.profile.nativeButtons
+    required property Apex6ButtonsModel editor
     spacing: Kirigami.Units.largeSpacing
-    visible: App.profile.loaded
 
     Kirigami.InlineMessage {
         Layout.fillWidth: true
@@ -96,8 +95,8 @@ ColumnLayout {
             Layout.fillWidth: true
             Layout.margins: Kirigami.Units.largeSpacing
             visible: root.editor.actionNames.length > 0 && root.editor.editable
-            Apex6ActionField { Layout.fillWidth: true; editor: root.editor; fieldIndex: 0 }
-            Apex6ActionField { Layout.fillWidth: true; editor: root.editor; fieldIndex: 1 }
+            Apex6ActionField { Layout.fillWidth: true; editor: root.editor.targetFields; fieldIndex: 0 }
+            Apex6ActionField { Layout.fillWidth: true; editor: root.editor.targetFields; fieldIndex: 1 }
         }
         FormCard.FormButtonDelegate {
             objectName: "nativeAddAction"

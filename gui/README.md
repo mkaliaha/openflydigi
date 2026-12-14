@@ -129,8 +129,11 @@ as nearby Python work. A single sample cannot identify the cause. See
 | File | Responsibility |
 |---|---|
 | `__main__.py`, `main.py` | Entry point, Qt style, QML engine, window and tray startup |
-| `app.py` | `App` singleton, models, timers and worker connections |
-| `worker.py`, `apex6.py` | Device thread and Qt-free native adapter |
+| `app.py` | Construct models, connect coordinators and expose the QML singleton |
+| `coordinators/` | Selection, editing, recordings, catalog refresh and relay ownership |
+| `navigation_policy.py`, `navigation.py` | Stable routes, selected editors and discard decisions |
+| `worker.py`, `jobs/` | GUI submission, one ordered device queue, feature tasks and reports |
+| `apex6.py`, `vader5.py` | Native adapter operations on the device thread |
 | `models/` | State shared by views |
 | `qml/` | Window, pages and reusable components |
 | `tray.py` | Desktop tray actions |
@@ -151,20 +154,30 @@ automatically.
    selected pad. The timers share one outstanding scan. A manual refresh
    during discovery queues one follow-up scan. Running relays and game
    detection continue independently.
-3. On connection, `_connection_changed()` calls `_read_the_rest(keep_edits=True)`
-   for status, transport, settings and profile/lighting refresh. Startup and
-   reconnection share this path. Reconnection preserves unsaved edits.
-   **Reload from pad** discards them. The app starts with four profile slots
-   (`PROFILE_COUNT`).
+3. The selection coordinator publishes connection and generation changes.
+   The editing coordinator requests the settings, profile and lighting
+   needed for that selection. A reconnect keeps local drafts and verifies
+   the device again. A confirmed **Reload from pad** replaces reviewed
+   drafts only after the relevant reads succeed.
 
 ### Worker lifecycle
 
-Send requests by signal. Direct Python calls to a slot run on the caller's
-thread and can block the UI on HID traffic. `worker.py` uses QtCore and
-formats status messages with `SETTING_LABELS` and `describe_setting` from
-`models/settings.py`. A queued recording can be cancelled. The worker signals
-readiness only after it has opened and verified the selected pad's input.
-Late replies from cancelled requests cannot start a new recording.
+`DeviceWorker` lives on the GUI thread. Its slots capture frozen request
+data. They assign a sequence number and the current target generation
+before submitting to [OrderedQueue](jobs/queue.py) on the HID thread.
+Keep GUI models and QML out of queue tasks. Device handles belong to
+[DeviceExecutor](jobs/executor.py). The feature modules in `jobs/` invoke
+application operations and publish typed reports. Use the same job for
+progress, failure and completion. A cancelled recording cannot publish a
+new ready state.
+
+A replacement selection retires the previous generation. Returning to the
+same UID or submitting the same bytes creates a fresh identity. The GUI
+checks ownership when receiving results. The HID thread revokes eligibility
+immediately on a disconnected handle and checks cancellation before the
+first irreversible operation. Recovery for effects already attempted must
+still finish. Tests can connect a queue synchronously for individual traces.
+Use `DeviceThread` to exercise actual cross-thread delivery and shutdown.
 
 Immediate controller settings use the [shared operation](../flydigi/application/settings.py).
 Keep coalescing and presentation on the GUI side. Each connection owns a
@@ -214,10 +227,12 @@ and controller changes until verification or rollback finishes. Direct
 shutdown waits for the worker’s completion event before stopping the
 thread, even if the GUI can no longer receive the result.
 
-`DeviceThread.stop()` calls `request_stop()` directly to interrupt polling,
-quits the thread and waits up to 10 seconds (`STOP_TIMEOUT_MS`). It calls
-`worker.shutdown()` only after the thread exits. On timeout it leaves the
-handle open because the worker could still be in `select()`.
+Shutdown signals cancellation before waiting for file, recording or
+controller work. The queue drains dispatched work, including any owed
+rollback, and closes the handle on the owning thread before exit.
+`DeviceThread.stop()` keeps waiting after the initial ten-second deadline
+if necessary. Shutdown also joins setup and relay stop requests. Closing
+the window alone leaves independently running relays active.
 
 ## Apex 6 routing
 
@@ -372,30 +387,25 @@ drawer. `pageFor()` creates pages with `Component.PreferSynchronous`.
 
 ### Navigation
 
-Edit the `sections` array to add or reorder pages. Each entry defines
-`name`, `icon`, `url`, `kinds` and optionally `needs`. At startup the
-window builds one `Kirigami.Action` per entry for `GlobalDrawer.actions`.
-A `Repeater` cannot populate this action list. Hidden actions retain their
-indices. `drawerActions` filters the visible entries for navigation and
-tests. Check the order with `test_the_drawer_offers_every_section`.
+Register each section once in [SECTIONS](navigation_policy.py). A stable
+key selects the page. Display text and drawer indices can change without
+changing the route. `Selection.visible` uses capabilities to filter the
+drawer. `next_section` keeps a visible route across pad changes and otherwise
+returns the device home. Devices and Setup are always reachable.
 
-`sectionVisible()` keeps Devices and Setup available throughout the app.
-Dock uses `["dock"]` and controller pages use `["pad"]`. The
-`nativeEditors` list supplies the shared configuration sections for Apex 6,
-Apex 6 Pro and GPA6 Vader 5 Pro. On Vader, `pageFor()` loads `Vader5Page.qml`
-with the current section’s name. Switching between Apex and Vader replaces
-the page even if the sidebar index stays the same. Bind shared components
-to the supplied editor so they cannot edit another controller.
+[Navigation](navigation.py) projects the selected mapping, triggers, sticks,
+macros and gyro editors into required QML properties. Shared mapping
+components depend on [public editor contracts](models/mapping_editor.py).
+Keep family-specific interactions in their pages. The loader on
+`Vader5Page.qml` consumes the selected component and arguments. Replacing
+an editor retires the previous page even when the key stays the same.
 
-On legacy pads, Triggers and Games require `adaptive_triggers`, and Screen
-requires `screen`. Both native families include Triggers and exclude Games.
-Apex adds the pages described under [Available pages](#available-pages).
-[Compare the desktop controls](../docs/guides/controllers.md#apex-6-and-vader-5-pro-in-the-desktop-app).
-
-`deviceHome()` returns Dock for a dock and Controller for pads.
-A change of device kind opens that page. Switching pads
-generally keeps the current page. If it becomes unavailable,
-`leaveHiddenPadPage()` opens the new device's home page.
+For a destructive action, finish pending text input, cancel deferred
+immediate controls and ask navigation for a review. Execute only through
+a matching review number, current draft revision and destination selector.
+Cancelling or superseding a review invalidates it. Hiding the window keeps
+the session alive. Explicit quit, including from the tray, follows the
+same review rules as closing the window.
 
 ### Status and controls
 
@@ -440,15 +450,16 @@ module with a `@QmlElement` must define `QML_IMPORT_NAME = "Apex5"` and
 | Module under `models/` | State and responsibilities |
 |---|---|
 | `device.py`, `devices.py` | `DeviceModel` shows connection, battery, status and errors. `DevicesModel` tracks discovery and the separate pad and dock selections behind one picker. |
-| `dock.py` | `DockModel` and `DockColoursModel` track four switches, the docked pad, lighting and the 162 colours sampled from a 334×304 image. |
+| `dock.py`, `dock_image.py` | Project the CD2 session, edit the crop and trim, and sample LED colours once per frame and framing revision. |
 | `dsmode.py` | `DsModeModel` tracks DualSense mode for a pad. |
 | `games.py` | `GameListModel` resolves each game's route. `GameFilterModel` is a `QSortFilterProxyModel` with search text, route filter and total. |
 | `lighting.py` | `LightingModel` and `ColourListModel` stage effect parameters and colours. Legacy effects use up to five colours. |
-| `profile.py` | `ProfileModel` and `ProfileListModel` track edits and slot contents. `KeyMapModel` covers key output and turbo. Stick, trigger and vibration models hold each side's state. `EffectParamsModel` and `MotionModel` cover effects and motion. |
+| `profile.py`, `profile_list.py`, `profile_files.py` | Project the edit session and slot contents. Queue scoped profile imports and exports on a separate thread pool. |
+| `legacy_controls.py`, `legacy_feedback.py` | Edit buttons, turbo, motion, sticks, triggers and vibration. |
 | `profile_common.py`, `apex6_*.py` | Key labels, curve helpers and the [native editors](#apex-6-routing). |
 | `library.py` | `ProfileLibraryModel` lists, imports, exports and removes entries, and requests pad backups and restores. |
 | `macros.py` | `MacroModel` and `MacroStepsModel` track legacy macros, recording and selected steps. |
-| `imaging.py`, `screen.py` | `CropFrame` handles framing and RGB888 conversion for the screen and dock. `ScreenModel` tracks uploads and idle display settings. |
+| `imaging.py`, `screen_draft.py`, `screen_encoding.py`, `screen.py` | Decode bounded source frames, edit a panel draft and publish the latest complete encode. A drag invalidates upload until the final framing has been encoded. |
 | `settings.py`, `setup.py` | `SettingsModel` holds controller-wide settings. `SetupModel` and `SetupChecksModel` expose host integration actions and checklist rows. |
 
 ### Model conventions
@@ -517,7 +528,8 @@ Verify both the page movement and the unchanged model value.
 
 ### Adding tests
 
-Register new functions in the `main()` tuples in `test_models.py` and
+Register new scripts in [the suite inventory](../ci/test-suites). Run
+`python3 ci/test-suites.py` to check registration. Register new functions in the `main()` tuples in `test_models.py` and
 `test_shell.py`. QtQuickTest discovers files under `tests/qml/` automatically.
 
 - Wait for a model property with a notify signal or the matching fixture

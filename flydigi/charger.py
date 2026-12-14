@@ -570,8 +570,11 @@ def serialise(config):
     return bytes(out)
 
 
-def write_led_config(dock, config, wait=1.0, progress=None):
+def write_led_config(dock, config, wait=1.0, progress=None, *, before_start=None):
     """Upload a whole LED config: one start packet, then the data in packs.
+
+    `before_start` may refuse the upload after encoding, under the claim.
+    Once started, never cancel the stream and leave partial frame memory.
 
     `progress` is called with a fraction from 0 to 1 as the packs go out. It
     exists because this is 487 packets and several seconds for an ordinary
@@ -600,6 +603,8 @@ def write_led_config(dock, config, wait=1.0, progress=None):
 
     with dock.claim():
         start = bytes((10, 0, 0, (total >> 8) & 0xFF, total & 0xFF))
+        if before_start is not None:
+            before_start()
         if not any(reply_for(r, CMD_WRITE_LED_START)
                    for r in dock.command(CMD_WRITE_LED_START, start, wait=wait)):
             raise ProtocolError("the dock did not acknowledge the LED write")

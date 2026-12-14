@@ -475,7 +475,7 @@ class SelectedRecordingTests(MockBusTests):
             self.app.recordNativeMacro()
             self.assertTrue(self.app.macroRecording)
             self.assertFalse(self.app.macroRecordingReady)
-            old = self.app._macro_stop
+            old = self.app.recording.macro_stop
             self.app.stopMacroRecording()
             self.assertFalse(self.app.macroRecording)
             self.app.recordNativeMacro()
@@ -526,7 +526,7 @@ class MacroWorkerTests(unittest.TestCase):
         self.pad = FakeApex6()
         self.app = App()
         self.app.start(False)
-        self.app.thread.worker._controller = lambda: self.pad
+        self.app.thread.worker.executor._controller = lambda: self.pad
         self.errors = []
         self.app.thread.worker.failed.connect(self.errors.append)
         self.app.reload()
@@ -583,7 +583,7 @@ class MacroWorkerTests(unittest.TestCase):
         editor.delay = 123
         self.assertTrue(profile.dirty)
         self.pad.change_profile(3)
-        self.app._read_the_rest(keep_edits=True)
+        self.app.editing.read_the_rest(keep_edits=True)
         until(lambda: profile.slots.active == 3)
         self.assertEqual(editor.delay, 123)
         self.assertTrue(editor.draftDirty)

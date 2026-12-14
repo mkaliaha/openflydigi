@@ -4,8 +4,16 @@
 """Shared native output fields for button actions, analog zones and macro steps."""
 from copy import deepcopy
 
+from PySide6.QtCore import QObject, Property, Signal, Slot
+from PySide6.QtQml import QmlElement, QmlUncreatable
+
 from flydigi.codecs.gpa6 import actions, edits, playback, rules
 from flydigi.domain import controls
+
+from .mapping_editor import MappingEditor, TargetEditor
+
+QML_IMPORT_NAME = "Apex5"
+QML_IMPORT_MAJOR_VERSION = 1
 
 BUTTON_LABELS = {
     "a": "A", "b": "B", "x": "X", "y": "Y", "lb": "Left bumper",
@@ -37,13 +45,15 @@ FIELD_LABELS = {
 }
 
 
-class TargetFields:
-    """Output editing shared by independent Qt models.
+@QmlElement
+@QmlUncreatable("Provided by a mapping editor")
+class TargetFields(QObject):
+    """One typed field model shared by buttons, zones and macro steps."""
 
-    Keep Qt signals/properties on the owning model: inherited notify signals
-    in PySide's generated metaobjects are not safe on the supported Qt builds.
-    """
-    def __init__(self, editor, profile, *, zone=False):
+    fieldsChanged = Signal()
+
+    def __init__(self, editor: TargetEditor, profile: MappingEditor, *, zone=False):
+        super().__init__(editor)
         self._profile = profile
         self._editor = editor
         self._zone = zone
@@ -74,41 +84,12 @@ class TargetFields:
         return list(actions.TARGETS)
 
     @property
-    def _layer(self):
-        return self._editor._layer
-
-    @property
-    def editable(self):
-        return self._editor.editable
-
-    @property
-    def changed(self):
-        return self._editor.changed
-
-    @property
-    def _error(self):
-        return self._editor._error
-
-    @_error.setter
-    def _error(self, value):
-        self._editor._error = value
-
-    def _entry(self):
-        return self._editor._entry()
-
-    def _read(self):
-        return self._editor._read()
-
-    def _change_entry(self, **changes):
-        self._editor._change_entry(**changes)
-
-    @property
     def targetNames(self):
         return [TARGET_LABELS.get(t, t) for t in self._types]
 
     @property
     def target(self):
-        entry = self._entry()
+        entry = self._editor.target_entry()
         name = entry["target"]["type"] if entry else None
         return self._types.index(name) if name in self._types else -1
 
@@ -117,7 +98,7 @@ class TargetFields:
         if value not in range(len(self._types)) or value == self.target:
             return
         name = self._types[value]
-        entry = self._entry() or {}
+        entry = self._editor.target_entry() or {}
         target = dict(type=name)
         for field, low, _ in actions.TARGETS[name][1]:
             target[field] = max(0, low)
@@ -129,18 +110,16 @@ class TargetFields:
             if entry.get("event") != controls.MACRO_RELEASE:
                 target["linear_value"] = 255
         if name in ("layer_hold", "layer_toggle"):
-            layers = self._read()["layers"]
-            if self.playbackLimits and (self._layer or not any(layers)):
-                self._error = ("Add Shift actions to Base. They have no effect inside a Shift layer."
-                               if self._layer else "Create a Shift layer first, then bind it from Base.")
-                self.changed.emit()
+            layers = self._editor.target_context()["layers"]
+            if self.playbackLimits and (self._editor.layer or not any(layers)):
+                self._editor.reject_target(("Add Shift actions to Base. They have no effect inside a Shift layer."
+                               if self._editor.layer else "Create a Shift layer first, then bind it from Base."))
                 return
-            target["layer_id"] = next((i for i in layers if i != self._layer), self._layer)
+            target["layer_id"] = next((i for i in layers if i != self._editor.layer), self._editor.layer)
         if name == "macro":
-            macros = self._read()["macros"]
+            macros = self._editor.target_context()["macros"]
             if not macros:
-                self._error = "This layer has no macros to bind."
-                self.changed.emit()
+                self._editor.reject_target("This layer has no macros to bind.")
                 return
             target["macro_id"] = macros[0]["macro_id"]
         # Only the paired Shift modes, stick sides and trigger sides share
@@ -148,10 +127,10 @@ class TargetFields:
         previous = entry.get("target", {})
         if previous.keys() == target.keys():
             target = dict(previous, type=name)
-        self._change_entry(target=actions.decode_target(actions.encode_target(target)))
+        self._editor.change_target_entry(target=actions.decode_target(actions.encode_target(target)))
 
     def field(self, index):
-        entry = self._entry()
+        entry = self._editor.target_entry()
         fields = actions.TARGETS.get(entry["target"]["type"], (0, ()))[1] if entry else ()
         if index not in range(len(fields)):
             return dict(visible=False, label="", minimum=0, maximum=0, value=0, step=1,
@@ -186,7 +165,7 @@ class TargetFields:
                     storedLabel=stored, warning=warning,
                     choices=[label for _, label in choices], selected=values.index(value) if value in values else -1)
 
-    @property
+    @Property("QVariantList", notify=fieldsChanged)
     def fields(self):
         return [self.field(0), self.field(1)]
 
@@ -199,16 +178,17 @@ class TargetFields:
         if field == "consumer_id" and self.playbackLimits:
             return [(key, str(key)) for key in playback.CONSUMER_IDS]
         if field == "layer_id":
-            return [(i, "Base" if i == 0 else f"Shift {i}") for i in self._read()["layers"]
+            return [(i, "Base" if i == 0 else f"Shift {i}") for i in self._editor.target_context()["layers"]
                     if i or not self.playbackLimits]
         if field == "macro_id":
             return [(m["macro_id"], f"{m['macro_id']} · {m['name']}" if m["name"] else f"Macro {m['macro_id']}")
-                    for m in self._read()["macros"]]
+                    for m in self._editor.target_context()["macros"]]
         return []
 
+    @Slot(int, int)
     def setField(self, index, value):
-        entry = self._entry()
-        if not self.editable or entry is None:
+        entry = self._editor.target_entry()
+        if not self._editor.editable or entry is None:
             return
         target = deepcopy(entry["target"])
         fields = actions.TARGETS[target["type"]][1]
@@ -217,13 +197,11 @@ class TargetFields:
         field = fields[index][0]
         spec = self.field(index)
         if not spec["choices"] and not spec["minimum"] <= value <= spec["maximum"]:
-            self._error = f"{spec['label']} must be in {spec['minimum']}–{spec['maximum']}."
-            self.changed.emit()
+            self._editor.reject_target(f"{spec['label']} must be in {spec['minimum']}–{spec['maximum']}.")
             return
         if field == "turbo_interval_10ms":
             if value % 10:
-                self._error = "Turbo intervals must be a multiple of 10 ms."
-                self.changed.emit()
+                self._editor.reject_target("Turbo intervals must be a multiple of 10 ms.")
                 return
             value //= 10
         choices = self._choices(field)
@@ -232,4 +210,4 @@ class TargetFields:
                 return
             value = choices[value][0]
         target[field] = value
-        self._change_entry(target=target)
+        self._editor.change_target_entry(target=target)
