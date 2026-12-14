@@ -36,9 +36,11 @@ __pycache__/
 .venv/
 venv/
 
-# Generated QML type information for the Apex5 module. Derived from the models
+# Generated QML type information for the OpenFlydigi module. Derived from the models
 # themselves -- rebuild it with tools/generate-qmltypes. qmllint needs it; git
 # does not.
+/OpenFlydigi/
+# Older checkouts generated types here.
 /Apex5/
 
 # Scratch worktrees created by tooling

@@ -8,11 +8,11 @@ import QtQuick.Layouts
 import QtQuick.Controls as Controls
 import org.kde.kirigami as Kirigami
 import org.kde.kirigamiaddons.formcard as FormCard
-import Apex5
+import OpenFlydigi
 
 ColumnLayout {
     id: root
-    required property Apex6GyroModel editor
+    required property Gpa6GyroModel editor
     spacing: Kirigami.Units.largeSpacing
 
     Kirigami.InlineMessage {
@@ -162,7 +162,7 @@ ColumnLayout {
             text: "Stored curve cannot be edited"
             description: root.editor.curveIssue + ". Other gyro settings can still be edited."
         }
-        Apex6CurveEditor {
+        Gpa6CurveEditor {
             visible: root.editor.curveEditable
             namePrefix: "nativeGyro"
             nodes: root.editor.nodes

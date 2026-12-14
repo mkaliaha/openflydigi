@@ -16,7 +16,7 @@ import QtQuick.Dialogs as Dialogs
 import QtQuick.Layouts
 import QtQuick.Controls as Controls
 import org.kde.kirigami as Kirigami
-import Apex5
+import OpenFlydigi
 import "../components"
 
 Kirigami.ScrollablePage {
@@ -24,7 +24,6 @@ Kirigami.ScrollablePage {
     title: "Devices"
 
     ProfileLibraryDialog { id: library }
-    VaderLibraryDialog { id: vaderLibrary }
 
     Dialogs.FileDialog {
         id: snapshotFile
@@ -39,15 +38,9 @@ Kirigami.ScrollablePage {
     actions: [
         Kirigami.Action {
             objectName: "offlineLibrary"
-            text: "Apex 6 profile library"
+            text: "Profile library"
             icon.name: "folder-open"
             onTriggered: library.open()
-        },
-        Kirigami.Action {
-            objectName: "offlineVaderLibrary"
-            text: "Vader 5 Pro profile library"
-            icon.name: "folder-open"
-            onTriggered: vaderLibrary.open()
         },
         Kirigami.Action {
             objectName: "rescanDevices"

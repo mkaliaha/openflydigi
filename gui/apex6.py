@@ -4,11 +4,13 @@
 """Apex 6 desktop adapter. No legacy commands or Qt dependencies live here."""
 from .jobs.requests import ApexSwitch, ProfileWrite
 
-from .jobs import reports
+from .jobs import gpa6 as jobs, reports
+from .jobs.gpa6_sessions import ApexSession
 
 from flydigi import gpa6, identity
 from flydigi.codecs.gpa6 import blocks
 from flydigi.application.gpa6_profiles import EditorWrite
+from flydigi.domain.devices import Driver
 from flydigi.domain.native import EditResult, Snapshot
 from flydigi.drivers import apex_profiles
 from flydigi.storage import apex6 as packages
@@ -50,16 +52,22 @@ class Backend:
         if slot is not None and self.protocol.slot() != slot:
             raise gpa6.ProtocolError("Active profile changed; reload before writing")
 
+    def _execute(self, operation, *, publish=None):
+        request = jobs.NativeRequest(Driver.APEX6, self.uid, operation)
+        session = ApexSession(self.pad, publish_recovery=publish,
+                              check_cancelled=self.worker.check_cancelled if publish else None)
+        return jobs.dispatch(request, session)
+
     def refresh_info(self):
         with self.ctrl.claim():
             info = self.protocol.info()
-            state = self.pad.status()
+            state = self._execute(jobs.Poll()).state
         info["battery_steps"] = 10
         self.worker.publish(reports.InfoChanged(info))
         self.worker.publish(reports.NativeStatus(state))
 
     def refresh_status(self):
-        self.worker.publish(reports.NativeStatus(self.pad.status()))
+        self.worker.publish(reports.NativeStatus(self._execute(jobs.Poll()).state))
 
     def refresh_transport(self):
         with self.ctrl.claim():
@@ -81,14 +89,13 @@ class Backend:
                 # A local filesystem failure says nothing about USB connectivity.
                 raise ValueError(f"Could not create the recovery backup. No switch was sent. {exc}") from exc
 
-        config = apex_profiles.switch_slot(
-            self.ctrl, request.destination, expected_uid=self.uid, expected_config=request.baseline,
-            publish_recovery=recover, check_cancelled=self.worker.check_cancelled)
-        self.worker.publish(reports.CurrentProfileLoaded(request, config.freeze()))
+        switch = jobs.Switch(request.baseline, request.destination)
+        result = self._execute(switch, publish=recover)
+        self.worker.publish(reports.CurrentProfileLoaded(request, result.snapshot))
 
     def load_current_profile(self, request, *, verify_global=False):
-        config = apex_profiles.read_config(self.ctrl, expected_uid=self.uid, verify_global=verify_global)
-        self.worker.publish(reports.CurrentProfileLoaded(request, config.freeze()))
+        result = self._execute(jobs.Read(verify_global))
+        self.worker.publish(reports.CurrentProfileLoaded(request, result.snapshot))
 
     @staticmethod
     def _recover(before):
@@ -100,9 +107,8 @@ class Backend:
 
     def write_profile(self, request: ProfileWrite):
         edit = EditorWrite(request.baseline, request.candidate, lighting=False, save=request.save)
-        verified = self.pad.write_editor(
-            edit, publish_recovery=self._recover, check_cancelled=self.worker.check_cancelled)
-        self.worker.publish(reports.Apex6ProfileWritten(request, verified.freeze()))
+        verified = self._execute(edit, publish=self._recover).snapshot
+        self.worker.publish(reports.Apex6ProfileWritten(request, verified))
 
     def load_lighting(self):
         with self.ctrl.claim(timeout=0):
@@ -120,9 +126,8 @@ class Backend:
                 or reviewed.block(4) != previous):
             raise gpa6.ProtocolError("Reload the active profile before editing lighting.")
         edit = EditorWrite.for_lighting(reviewed, blob, save=save)
-        verified = self.pad.write_editor(
-            edit, publish_recovery=self._recover, check_cancelled=self.worker.check_cancelled)
-        result = EditResult(verified.lighting, slot, save, reviewed, verified.freeze())
+        verified = self._execute(edit, publish=self._recover).snapshot
+        result = EditResult(verified.block(4), slot, save, reviewed, verified)
         self.worker.publish(reports.Apex6LightingWritten(result, uid))
         self.worker.publish(reports.Status("Lighting verified" + (" and profile save acknowledged" if result.save_acknowledged else
                                 "; the controller may retain applied changes without saving")))

@@ -13,18 +13,21 @@ from PySide6.QtQml import QmlElement, QmlSingleton
 
 from .models import (DeviceModel, DevicesModel, DockModel, DsModeModel,
                      GameFilterModel, GameListModel, LightingModel,
-                     ProfileLibraryModel, ProfileModel, ScreenModel, SettingsModel, SetupModel,
+                     ProfileCatalog, ProfileModel, ScreenModel, SettingsModel, SetupModel,
                      Vader5Model, XHapticsModel)
+from .models.library import ApexLibraryModel
+from .models.profile_catalog import Collection
 from .worker import DeviceThread
 from .coordinators.selection import Selection
 from .coordinators.editing import Editing
 from .navigation import Navigation
 from .coordinators.catalog import Catalog
+from .coordinators.gpa6_views import bind_native_views
 from .coordinators.recording import Recording
 from .coordinators.relays import Relays
 
 # See gui/models/device.py for what these two names do.
-QML_IMPORT_NAME = "Apex5"
+QML_IMPORT_NAME = "OpenFlydigi"
 QML_IMPORT_MAJOR_VERSION = 1
 
 PROFILE_COUNT = 4
@@ -65,9 +68,9 @@ class App(QObject):
         self._dock = DockModel(self)
         self._device = DeviceModel(self)
         self._profile = ProfileModel(self)
-        self._library = ProfileLibraryModel(self)
+        self.apexLibrary = ApexLibraryModel(self)
         self._lighting = LightingModel(self)
-        self._library.bind(self._profile, self._lighting)
+        self.apexLibrary.bind(self._profile, self._lighting)
         self._games_view = GameFilterModel(self._games, self)
         self._screen = ScreenModel(self)
         self._settings = SettingsModel(self)
@@ -94,6 +97,16 @@ class App(QObject):
         self.relays.changed.connect(self.dsModeChanged)
         self.padReadyChanged.connect(self.relays.select)
         self.recording = Recording(self._profile, self._device, self.selection.selected_pad)
+        self._profile.native.live.bind_recording(self.recording)
+        self._vader5.native.live.bind_editor(self._vader5)
+        controllers = bind_native_views(self)
+        self._library = ProfileCatalog(self._devices, (
+            Collection("Apex 6", self._profile.native, self.apexLibrary),
+            Collection("Vader 5 Pro", self._vader5.native, self._vader5.library,
+                       "Importing a full GPA6 backup keeps only the profile. "
+                       "Controller settings stay on the original pad."),
+        ), self)
+        self._vader5.openRequested.connect(self._library.previewOpened)
         self.selection.retired.connect(self.recording.cancel_recording)
         self.selection.retired.connect(self.recording.stopVibrationTest)
         self.recording.macroRecordingChanged.connect(self.macroRecordingChanged)
@@ -124,7 +137,12 @@ class App(QObject):
         # `start()`, so the reads are queued behind a switch that has happened.
         self._devices.dockSelected.connect(self._dock.setSelector)
 
-        self._navigation = Navigation(self, select_device=self._select_device)
+        self._navigation = Navigation(self, controllers, select_device=self._select_device)
+        self._vader5.openRequested.connect(self._navigation.controllerRequested)
+        self._navigation.activated.connect(self._activate_editor)
+
+    def _activate_editor(self):
+        self._vader5.targetChanged.connect(self._vader5.refreshOnConnect)
 
     @Property(Navigation, constant=True)
     def navigation(self):
@@ -146,7 +164,7 @@ class App(QObject):
         self.thread = DeviceThread()
         worker = self.thread.worker
         self.selection.connect_worker(worker)
-        self.editing.connect_worker(worker, self._library)
+        self.editing.connect_worker(worker, self.apexLibrary)
         self.relays.connect_worker(worker)
         self.recording.connect_worker(worker)
         self.requestInfo.connect(worker.refresh_info)
@@ -240,7 +258,7 @@ class App(QObject):
     def padReady(self):
         return self.selection.ready
 
-    @Property(Vader5Model, constant=True)
+    @property
     def vader5(self):
         return self._vader5
 
@@ -280,7 +298,7 @@ class App(QObject):
     def profile(self):
         return self._profile
 
-    @Property(ProfileLibraryModel, constant=True)
+    @Property(ProfileCatalog, constant=True)
     def library(self):
         return self._library
 

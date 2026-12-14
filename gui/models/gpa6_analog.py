@@ -10,17 +10,17 @@ from PySide6.QtQml import QmlElement
 from flydigi.codecs.gpa6 import actions, targets, layout, migration, playback, wire
 from flydigi.domain import controls
 from .mapping_editor import MappingEditor
-from .apex6_target import TargetFields, TARGET_LABELS
+from .gpa6_target import TargetFields, TARGET_LABELS
 from .profile_common import curve_nodes, move_coordinate, resize_midpoints
 
-QML_IMPORT_NAME = "Apex5"
+QML_IMPORT_NAME = "OpenFlydigi"
 QML_IMPORT_MAJOR_VERSION = 1
 
 DIRECTION_LABELS = ["Up", "Down", "Left", "Right", "Up left", "Up right", "Down left", "Down right"]
 
 
 @QmlElement
-class Apex6AnalogModel(QObject):
+class Gpa6AnalogModel(QObject):
     changed = Signal()
 
     def __init__(self, profile: MappingEditor, control):

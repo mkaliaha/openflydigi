@@ -10,9 +10,9 @@ from PySide6.QtQml import QmlElement
 from flydigi.codecs.gpa6 import actions, targets, blocks, playback, wire
 
 from .mapping_editor import MappingEditor
-from .apex6_target import TargetFields, BUTTON_LABELS, TARGET_LABELS
+from .gpa6_target import TargetFields, BUTTON_LABELS, TARGET_LABELS
 
-QML_IMPORT_NAME = "Apex5"
+QML_IMPORT_NAME = "OpenFlydigi"
 QML_IMPORT_MAJOR_VERSION = 1
 
 # The native button table has no Home or LT/RT sources. C/Z are retained by the
@@ -23,7 +23,7 @@ ACTIVATOR_LABELS = ["While held", "Single press", "Long press", "Double press",
 
 
 @QmlElement
-class Apex6ButtonsModel(QObject):
+class Gpa6ButtonsModel(QObject):
     changed = Signal()
 
     def __init__(self, profile: MappingEditor, *, sources=None):
@@ -226,7 +226,7 @@ class Apex6ButtonsModel(QObject):
 
     @Slot()
     def resetButton(self):
-        if self.layerExists:
+        if self.layerExists and self._read()["activators"] is not None:
             self._set_entries(None)
 
     def change_target_entry(self, **changes):

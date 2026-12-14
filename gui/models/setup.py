@@ -27,7 +27,7 @@ from flydigi import host_client
 from flydigi.host import environment, install, probes, readiness
 
 # See gui/models/device.py for what these two names do.
-QML_IMPORT_NAME = "Apex5"
+QML_IMPORT_NAME = "OpenFlydigi"
 QML_IMPORT_MAJOR_VERSION = 1
 
 # What each action does, off the UI thread. Kept as data so the worker has no

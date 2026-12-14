@@ -9,9 +9,9 @@ from PySide6.QtQml import QmlElement
 
 from flydigi.codecs.gpa6 import actions, targets, blocks, macros, playback, wire
 from .mapping_editor import MappingEditor
-from .apex6_target import TargetFields, TARGET_LABELS, FIELD_LABELS
+from .gpa6_target import TargetFields, TARGET_LABELS, FIELD_LABELS
 
-QML_IMPORT_NAME = "Apex5"
+QML_IMPORT_NAME = "OpenFlydigi"
 QML_IMPORT_MAJOR_VERSION = 1
 
 MODE_NAMES = ["Once on press", "Loop while held · stop immediately",
@@ -19,7 +19,7 @@ MODE_NAMES = ["Once on press", "Loop while held · stop immediately",
 
 
 @QmlElement
-class Apex6MacrosModel(QObject):
+class Gpa6MacrosModel(QObject):
     changed = Signal()
 
     def __init__(self, profile: MappingEditor, *, check_mapping=None):

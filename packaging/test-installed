@@ -94,7 +94,7 @@ def check_window():
             window = next(w for w in QApplication.topLevelWindows() if qmlEngine(w))
             engine = qmlEngine(window)
             from gui.main import app_singleton
-            assert app_singleton(engine) is not None, "Apex5.App was not registered"
+            assert app_singleton(engine) is not None, "OpenFlydigi.App was not registered"
             pages = sorted(Path("/usr/libexec/openflydigi/gui/qml/pages").glob("*.qml"))
             assert pages, "no installed QML pages"
             for page in pages:

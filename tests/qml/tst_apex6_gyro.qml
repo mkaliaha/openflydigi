@@ -3,7 +3,7 @@
 
 import QtQuick
 import QtTest
-import Apex5
+import OpenFlydigi
 import "../../gui/qml/pages"
 
 TestCase {
@@ -14,7 +14,7 @@ TestCase {
     height: 600
     visible: true
 
-    Component { id: gyro; GyroPage { anchors.fill: parent } }
+    Component { id: gyro; Gpa6Page { anchors.fill: parent; controller: App.profile.native; sectionId: "gyro"; label: "Gyro" } }
 
     function init() {
         failOnWarning(/.*/);
@@ -54,7 +54,7 @@ TestCase {
         verify(page);
         waitForRendering(page);
         verify(!App.profile.dirty);
-        verify(!findChild(page, "gyroTarget").visible);
+        verify(!findChild(page, "gyroTarget"));
         choose(page, "nativeGyroTarget", 2);
         choose(page, "nativeGyroKey", keyIndex("M4"));
         choose(page, "nativeGyroSecondKey", keyIndex("Left trigger"));
@@ -155,6 +155,7 @@ TestCase {
         tryVerify(() => flickable.contentY < before, 2000);
     }
 
+    Component { id: legacyGyro; GyroPage { anchors.fill: parent } }
     function test_navigation_and_legacy_switch() {
         let page = createTemporaryObject(gyro, suite);
         verify(page);
@@ -172,6 +173,9 @@ TestCase {
         tryCompare(App.profile, "loaded", true, 5000);
         tryCompare(App.lighting, "loaded", true, 5000);
         tryCompare(App.settings, "loaded", true, 5000);
+        verify(!page.controller.active);
+        page.destroy();
+        page = createTemporaryObject(legacyGyro, suite);
         tryVerify(() => findChild(page, "gyroTarget").visible, 5000);
         tryVerify(() => !findChild(page, "nativeGyroTarget"));
     }

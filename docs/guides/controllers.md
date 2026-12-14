@@ -10,7 +10,7 @@ The settings and profile formats depend on the model.
 | Workflow | Apex 5 | Apex 6 / Apex 6 Pro |
 |---|---|---|
 | Read settings | `tools/flydigi-settings --device uid:YOUR_UID show` | `tools/flydigi-apex6 --device uid:YOUR_UUID settings` |
-| Back up a profile | `tools/flydigi-mapping --device uid:YOUR_UID backup 0 profile0.bin` activates and reads slot 0. Save pending edits first. | Controller → Apex 6 profile library → Back up active slot, or `tools/flydigi-apex6 --device uid:YOUR_UUID backup profile.json` |
+| Back up a profile | `tools/flydigi-mapping --device uid:YOUR_UID backup 0 profile0.bin` activates and reads slot 0. Save pending edits first. | Controller → Profile library → Back up active slot, or `tools/flydigi-apex6 --device uid:YOUR_UUID backup profile.json` |
 | Try a profile change | Apply changes in working memory. Save to keep the edit after a slot switch or power loss. | An applied mapping survived both a slot switch and a restart on Pro firmware 9.0.6.8. To undo a trial, reapply the original values or restore the saved profile package to its original slot. |
 | Display upload | Screen page or `tools/flydigi-screen`, over USB | Screen page over USB, or [CLI upload](apex6.md#apex-6-screen-uploads) with `--experimental-apex6 --device uid:YOUR_UUID` |
 
@@ -26,7 +26,7 @@ This comparison covers [Apex 6 and Apex 6 Pro](apex6.md) and **Vader 5 Pro
 
 Select the controller in **Devices**. All three models use the same sidebar
 sections for configuration. On **Controller**, choose one of four profiles
-or open the model’s profile library. **Switching profiles can make an
+or open **Profile library**. **Switching profiles can make an
 applied change permanent, even without Save.** Back up before experimenting.
 
 If you switch on the pad, the app automatically opens the running profile
@@ -65,9 +65,14 @@ switching. A switch made on the controller bypasses that backup.
   reads [interrupt held rumble](../research/apex6.md#native-engine-restoration-investigation),
   so the app checks before each hold and after release. Vader checks
   throughout the hold. Release both triggers before changing profiles.
-- The libraries support named backups, import, export and copying a profile
-  into another compatible slot. A library restore keeps the destination’s
-  controller-wide settings. The Apex and Vader formats are separate.
+- Open **Profile library** from **Controller** or **Devices**. The list
+  follows the selected pad and includes profiles from other pads in the
+  same family. Apex 6 and Pro share a format. GPA6 Vader has its own.
+  With no compatible pad selected, choose a family to import, export or
+  remove profiles. Existing backups stay in their original folders.
+- To copy a profile, back up the active slot, switch to the destination
+  and review **Restore selected profile…**. The app checks compatibility
+  with the destination firmware and keeps its controller-wide settings.
 - When a controller has unapplied profile edits, lighting changes or a macro
   draft, the app asks before switching controllers. Cancel to keep editing.
   Opening the dock keeps the controller draft. Wait for a Vader write to
@@ -141,8 +146,8 @@ below are relative to `$XDG_DATA_HOME/openflydigi`, normally
 
 | Controller and action | Where to find the previous values | How to recover |
 |---|---|---|
-| Apex 6 or Pro profile and lighting edits | `apex6/recovery/` | Import the JSON in the Apex profile library and review the destination before restoring. |
-| Apex 6 or Pro switch or restore | Apex profile library | Select the outgoing profile backup and restore it to the original slot. |
+| Apex 6 or Pro profile and lighting edits | `apex6/recovery/` | Import the JSON in **Profile library** with Apex 6 selected and review the destination before restoring. |
+| Apex 6 or Pro switch or restore | Profile library (Apex 6) | Select the outgoing profile backup and restore it to the original slot. |
 | Apex 6 or Pro device setting | `apex6/settings-recovery/` | Find the changed field under `setting`. Re-enter its old value from `settings` on **Device**. These records are for manual recovery. |
 | GPA6 Vader profile, lighting, setting, switch or restore | `vader5/recovery/` | Select the original controller and slot, then use **Controller → Restore…**. This also restores global settings. |
 
@@ -173,8 +178,8 @@ profile and keep a full backup. Selecting the pad reads only its active slot.
    They cannot be gamepad outputs. **Apply** writes and verifies RAM.
    **Apply and save** also requests persistence of the entire active profile
    and global settings. Use **Save** for changes already applied.
-4. To copy a profile, use **Vader 5 Pro profile library → Back up active
-   slot**, switch to the destination and choose **Restore selected profile…**.
+4. To copy a profile, use **Profile library → Back up active slot**,
+   switch to the destination and choose **Restore selected profile…**.
    Importing a full backup into the library extracts only its profile.
 5. For full recovery, return to the original controller, firmware and slot.
    Choose **Controller → Restore…**, review the source and confirm. This

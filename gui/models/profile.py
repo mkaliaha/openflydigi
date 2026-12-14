@@ -15,6 +15,7 @@ writes back on refresh, so the guard is gone.
 """
 from dataclasses import replace
 
+from ..coordinators.gpa6 import Gpa6Controller
 from ..jobs.requests import ApexSwitch, LegacyProfileWrite, LegacyReset, LegacySwitchCopy, ProfileWrite
 
 from PySide6.QtCore import Property, QObject, QUrl, Signal, Slot
@@ -22,18 +23,20 @@ from PySide6.QtQml import QmlElement
 from flydigi.application.legacy_import import MacroChoice
 from flydigi.application.legacy_profiles import EditorSnapshot
 from flydigi.codecs import legacy
-from flydigi.codecs.gpa6 import blocks, migration, rules
+from flydigi.codecs.gpa6 import rules
 from flydigi.codecs.gpa6.profiles import ProfileConfig
 from flydigi.codecs.legacy import keys as legacy_keys
 from flydigi.codecs.legacy import layout
 from flydigi.domain.native import EditResult, Snapshot
-from flydigi.domain.sessions import EditSession, Observation, Recovery, Review
-from .apex6_buttons import Apex6ButtonsModel
-from .apex6_analog import Apex6AnalogModel
-from .apex6_macros import Apex6MacrosModel
+from flydigi.domain.sessions import EditSession, Recovery, Review
+from .gpa6_buttons import Gpa6ButtonsModel
+from .gpa6_analog import Gpa6AnalogModel
+from .gpa6_macros import Gpa6MacrosModel
 from .apex6_haptics import Apex6HapticsModel
-from .apex6_gyro import Apex6GyroModel
-from .apex6_motion_mapping import Apex6MotionMappingModel
+from .gpa6_gyro import Gpa6GyroModel
+from .gpa6_motion_mapping import Gpa6MotionMappingModel
+from .gpa6_layouts import ApexLayout
+from .gpa6_profile import Gpa6Profile
 from .legacy_controls import KeyMapModel, MotionModel, StickModel
 from .legacy_feedback import TriggerModel, VibrationModel
 from .profile_common import key_label
@@ -42,7 +45,7 @@ from .profile_list import ProfileListModel
 from .macros import MacroModel
 
 # See gui/models/device.py for what these two names do.
-QML_IMPORT_NAME = "Apex5"
+QML_IMPORT_NAME = "OpenFlydigi"
 QML_IMPORT_MAJOR_VERSION = 1
 
 
@@ -89,23 +92,21 @@ class ProfileModel(QObject):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._session = EditSession()
+        self._legacy_session = EditSession()
         self._restoring = False
         self._files = ProfileFiles(self)
         self._files.finished.connect(self._finish_file)
         self._file_request = None
         self._macro_review = None
         self._review_id = 0
-        self._edited = None
+        self._legacy_config = None
         self._current_read = None
         self._background_read = None
         self._queued_slot = None
         self._finishing_switch = None
         self._reload_revision = None
         self._reading_slot = None
-        # Which pad's buttons these pages are editing. The Apex 5 until told
-        # otherwise, because that is the only model this project drives and a
-        # window with no device chosen yet still has to draw something.
+        # Empty windows start with the legacy layout until discovery identifies a pad.
         self._model_code = "k5"
         self._slots = ProfileListModel(self)
         self._keys = KeyMapModel(self)
@@ -114,14 +115,71 @@ class ProfileModel(QObject):
         self._triggers = TriggerModel(self)
         self._sticks = StickModel(self)
         self._motion = MotionModel(self)
-        self._native_buttons = Apex6ButtonsModel(self)
-        self._native_sticks = Apex6AnalogModel(self, "stick")
-        self._native_triggers = Apex6AnalogModel(self, "trigger")
-        self._native_macros = Apex6MacrosModel(self)
-        self._native_haptics = Apex6HapticsModel(self)
-        self._native_gyro = Apex6GyroModel(self)
-        self._native_tilt = Apex6MotionMappingModel(self, "tilt_stick")
-        self._native_mouse = Apex6MotionMappingModel(self, "stick_mouse")
+        self.gpa6 = Gpa6Profile(self, ApexLayout, editable=lambda: not self.reloadRequired)
+        self.gpa6.edited.connect(self._publish_dirty)
+        self.gpa6.conflict.connect(self._native_conflict)
+        self._native = Gpa6Controller(self.gpa6, self)
+        self._native.bind(lambda: self.apex6, self.dirtyChanged, self.cfgIdChanged, self.writingChanged)
+
+    @Property(Gpa6Controller, constant=True)
+    def native(self):
+        return self._native
+
+    @property
+    def canReload(self):
+        return not (self.refreshing or self.writing or self._restoring or self.fileBusy)
+
+    @property
+    def nativeReady(self):
+        return (self.apex6 and self.canApply and not self.writing
+                and not self.fileBusy and not self.macroReviewId)
+
+    def queueEdit(self, edit):
+        if edit.lighting:
+            self.native.lights.submitNative(edit)
+        else:
+            request = ProfileWrite(edit.baseline, edit.candidate, edit.save)
+            self._session.submit(request, request.candidate)
+            self.writingChanged.emit()
+            self.apex6WriteRequested.emit(request)
+
+    def queueSwitch(self, baseline, slot):
+        self._request_current(switch=ApexSwitch(baseline, slot))
+
+    def queueVerification(self):
+        if not (self.writing or self.refreshing or self._restoring or self._reading_slot is not None):
+            self._request_current(background=True)
+
+    def nativeAway(self):
+        self.setActive(self._session.active)
+
+    def nativeConflict(self):
+        self._session.failed(conflict=True)
+        self.cancelSelection()
+        self.setActive(-1)
+
+    def nativeRead(self, observed, decision):
+        if decision == Review.REPLACE:
+            self._slots.forget()
+            self._slots.setCurrent(observed.slot)
+            self._slots.setStored(observed.slot, observed, observed.name)
+            self.loadedChanged.emit()
+            self.titleChanged.emit()
+            self._publish_dirty()
+        elif decision == Review.MERGE:
+            self._slots.setStored(observed.slot, observed, self.title)
+        self.cfgIdChanged.emit()
+
+    def _native_conflict(self):
+        self.setActive(-1)
+
+    @property
+    def _session(self):
+        return self.gpa6.session if self.apex6 else self._legacy_session
+
+    @property
+    def _edited(self):
+        return self.gpa6.nativeConfig if self.apex6 else self._legacy_config
 
     # -- which pad's buttons ------------------------------------------------
     #
@@ -179,16 +237,12 @@ class ProfileModel(QObject):
         self._current_read = None
         self._reload_revision = None
         self._reading_slot = None
-        self._session.select(uid)
-        self._replace(None)
+        # clear() runs before the picker publishes the new family.
+        self._legacy_session.select(uid)
+        self._legacy_config = None
+        self.gpa6.session.select(uid)
+        self.gpa6.replace(None, reset=True)
         self.writingChanged.emit()
-        self._native_buttons.clear()
-        self._native_sticks.clear()
-        self._native_triggers.clear()
-        self._native_haptics.refresh()
-        self._native_gyro.refresh()
-        self._native_tilt.refresh()
-        self._native_mouse.refresh()
         self._slots.setCount(self._slots.count)
         self._slots.setActive(-1)
         self._slots.setCurrent(-1)
@@ -263,9 +317,8 @@ class ProfileModel(QObject):
     @Slot()
     def checkAgain(self):
         """Only a matching active profile can reauthorize a retained draft."""
-        if (self.verifyRequired and self.loaded and not self.writing and not self.refreshing
-                and not self._restoring and self._reading_slot is None):
-            self._request_current(background=True)
+        if self.apex6:
+            self.native.check_again()
 
     def requireReload(self, cfg_id):
         # A second picker click changes cfgId while the first A2 is still
@@ -298,15 +351,9 @@ class ProfileModel(QObject):
         """Follow the running profile without issuing a slot selection."""
         if self.reviewedSnapshot is None or self._restoring or self._reading_slot is not None:
             return
-        observation = self._session.observe_native(
-            state, mapping_crc=rules.from_info(self.reviewedSnapshot.source()).verify_mapping_crc,
-            independent=frozenset({4}) if lighting_dirty else frozenset())
-        if observation == Observation.AWAY:
-            self.setActive(self._session.active)
-        elif observation == Observation.READ:
-            self._request_current(background=True)
-            if self.refreshing:
-                self.setActive(state[0])
+        self.native.status(state, lighting_dirty=lighting_dirty)
+        if self.refreshing:
+            self.setActive(state[0])
 
     def apex6LightingWritten(self, result: EditResult, uid):
         # Lighting has its own draft owner. Here block 4 tracks reviewed
@@ -323,103 +370,53 @@ class ProfileModel(QObject):
                               saved=result.save_acknowledged, before=result.before)
 
     def _verified_native(self, observed, *, submitted, written, saved, before=None):
-        slot = self._session.slot
-        if (observed.slot != slot or observed.uid != self._session.uid
-                or (before is not None and (before.slot, before.uid) != (slot, self._session.uid))):
-            self.requireReload(slot)
-            return False
-        merge = self._session.verified_native(observed, submitted=submitted,
-                                              written=written, before=before)
-        self._session.saved = saved
-        # A domain has a single owner. Never copy offsets out of a second
-        # XMUL draft, even if a save also converted its format.
-        self._edited = ProfileConfig.thaw(merge.draft)
-        if merge.conflicting:
-            self.setActive(-1)
-        if 5 in merge.replaced:
-            self._discard_motion_drafts()
-        if merge.replaced.intersection((5, 6)):
-            self._refresh_native()
-        self._slots.setStored(slot, observed, self.title)
-        self.markChanged()
-        return True
+        return self.native.written(observed, submitted=submitted, written=written, saved=saved, before=before)
 
     @property
     def nativeConfig(self):
         return self._edited if self.apex6 else None
-
-    allowNativeDisable = True
-
-    @property
-    def mappingFeaturesAvailable(self):
-        package = self.nativeConfig
-        return package is not None and blocks.supports_mapping_features(package.source["format_versions"][1])
 
     @Property(bool, notify=loadedChanged)
     def nativePlaybackLimits(self):
         return self.nativeConfig is not None and rules.from_info(self.nativeConfig.source).measured
 
     def mappingFeatureConfig(self):
-        package = self.nativeConfig
-        return migration.mapping_feature_config(package.mapping.blob, package.source["format_versions"][1], package.cfg_id)
+        return self.gpa6.mappingFeatureConfig()
 
     def setNativeMapping(self, config):
-        if self.nativeConfig is not None and not self.reloadRequired:
-            stored = self._session.baseline
-            if stored is not None:
-                migration.restore_draft_layout(config, ProfileConfig.thaw(stored).mapping)
-            self._edited.mapping = config
-            self._session.invalidate()
-            self._refresh_native()
-            self.markChanged()
+        self.gpa6.setNativeMapping(config)
 
-    def setNativeHaptics(self, config):
-        if self.nativeConfig is not None and not self.reloadRequired:
-            # Publish both domains before notifying any of their shared views.
-            self._edited.motors = config.motors
-            self.setNativeMapping(config.mapping)
-
-    @Property(Apex6ButtonsModel, constant=True)
+    @Property(Gpa6ButtonsModel, constant=True)
     def nativeButtons(self):
-        return self._native_buttons
+        return self.gpa6.buttons
 
-    @Property(Apex6AnalogModel, constant=True)
+    @Property(Gpa6AnalogModel, constant=True)
     def nativeSticks(self):
-        return self._native_sticks
+        return self.gpa6.sticks
 
-    @Property(Apex6AnalogModel, constant=True)
+    @Property(Gpa6AnalogModel, constant=True)
     def nativeTriggers(self):
-        return self._native_triggers
+        return self.gpa6.triggers
 
-    @Property(Apex6MacrosModel, constant=True)
+    @Property(Gpa6MacrosModel, constant=True)
     def nativeMacros(self):
-        return self._native_macros
+        return self.gpa6.macros
 
     @Property(Apex6HapticsModel, constant=True)
     def nativeHaptics(self):
-        return self._native_haptics
+        return self.gpa6.haptics
 
-    @Property(Apex6GyroModel, constant=True)
+    @Property(Gpa6GyroModel, constant=True)
     def nativeGyro(self):
-        return self._native_gyro
+        return self.gpa6.gyro
 
-    @Property(Apex6MotionMappingModel, constant=True)
+    @Property(Gpa6MotionMappingModel, constant=True)
     def nativeTilt(self):
-        return self._native_tilt
+        return self.gpa6.tilt
 
-    @Property(Apex6MotionMappingModel, constant=True)
+    @Property(Gpa6MotionMappingModel, constant=True)
     def nativeMouse(self):
-        return self._native_mouse
-
-    def _refresh_native(self):
-        for editor in (self._native_buttons, self._native_sticks,
-                       self._native_triggers, self._native_macros, self._native_haptics,
-                       self._native_gyro, self._native_tilt, self._native_mouse):
-            editor.refresh()
-
-    def _discard_motion_drafts(self):
-        self._native_tilt.discardDraft()
-        self._native_mouse.discardDraft()
+        return self.gpa6.mouse
 
     @Property(bool, notify=writingChanged)
     def writing(self):
@@ -486,12 +483,11 @@ class ProfileModel(QObject):
         `_open` would otherwise be served the previous profile's cached decode
         as though it were current.
         """
-        self._edited = config
-        self._session.invalidate()
-        # Explicit reload/profile/controller switches discard drafts;
-        # reconnect with dirty edits never calls _replace.
-        self._discard_motion_drafts()
-        self._native_macros.clear()
+        if self.apex6:
+            self.gpa6.replace(config)
+        else:
+            self._legacy_config = config
+            self._legacy_session.invalidate()
 
     @Property(ProfileListModel, constant=True)
     def slots(self):
@@ -546,10 +542,9 @@ class ProfileModel(QObject):
         return self._session.dirty
 
     def _recompute_dirty(self):
-        draft = self._snapshot() if self._edited is not None and self._session.slot >= 0 else None
-        self._session.edited(draft, child_dirty=bool(
-            draft is not None and self.apex6 and self._native_macros.draftDirty))
-        return self._session.dirty
+        if not self.apex6:
+            draft = self._snapshot() if self._edited is not None and self._session.slot >= 0 else None
+            self._session.edited(draft)
 
     def setRestoreActive(self, active):
         self._restoring = active
@@ -633,7 +628,7 @@ class ProfileModel(QObject):
             return ("Reload from pad to verify the active profile." if self.reloadRequired else
                     "Select a profile to read it." if not self.loaded else
                     "Switch back on the pad to recheck your edits, or reload." if not self.canSaveToFlash else
-                    "Update or discard the draft on the Macros page before applying." if self._native_macros.draftDirty else
+                    "Update or discard the draft on the Macros page before applying." if self.gpa6.macros.draftDirty else
                     "Unapplied edits. Applied changes may persist without saving." if self.dirty else
                     "Applied changes may persist without saving. Save commits the active profile.")
         if isinstance(self._maintenance_pending, LegacySwitchCopy):
@@ -672,9 +667,8 @@ class ProfileModel(QObject):
                 return
             if isinstance(self._current_read, ApexSwitch):
                 self._queued_slot = cfg_id
-            elif self.canApply and not self.writing and cfg_id != self.cfgId:
-                # Do not discard either editor before a verified readback.
-                self._request_current(switch=ApexSwitch(self.reviewedSnapshot, cfg_id))
+            else:
+                self.native.switch(cfg_id, self.generation)
             return
         if self._restoring or self.reloadRequired or self.writing:
             return
@@ -743,20 +737,18 @@ class ProfileModel(QObject):
         self.loadCurrentRequested.emit(self._current_read)
 
     def _open(self, blob, raw):
-        config = ProfileConfig.thaw(blob) if self.apex6 else legacy.unpack_config(blob, raw)
-        self._session.opened(blob, self._session.slot, raw,
-                             contents=None if self.apex6 else legacy.profile_contents(config))
-        self._replace(config)
+        if self.apex6:
+            self.gpa6.replace(blob)
+        else:
+            config = legacy.unpack_config(blob, raw)
+            self._session.opened(blob, self._session.slot, raw, contents=legacy.profile_contents(config))
+            self._replace(config)
         self.loadedChanged.emit()
         self.titleChanged.emit()
-        self._keys.refresh()
-        self._macros.refresh()
-        self._vibration.refresh()
-        self._triggers.refresh()
-        self._sticks.refresh()
-        self._motion.refresh()
-        self._refresh_native()
-        self.markChanged()
+        if not self.apex6:
+            for editor in (self._keys, self._macros, self._vibration, self._triggers, self._sticks, self._motion):
+                editor.refresh()
+        self._publish_dirty()
 
     @Slot()
     def forget(self, *, retain=False):
@@ -840,36 +832,13 @@ class ProfileModel(QObject):
                 self.cfgIdChanged.emit()
             return False
         self._reload_revision = None
-        if request is self._background_read:
+        if self.apex6:
+            background = request is self._background_read
             self._background_read = None
-            # Lighting has a separate editor on Apex. Include its draft
-            # in the same conflict decision as the native Vader editor.
-            review = self._session.review_external(config, verification=True,
-                                                   independent=frozenset({4}) if lighting_dirty else frozenset())
-            if review == Review.AWAY:
-                self.setActive(self._session.active)
-                return False
-            if review == Review.CONFLICT:
-                self.cancelSelection()
-                self.setActive(-1)
-                return False
-            if review == Review.KEEP:
-                self.cfgIdChanged.emit()
-                return True
-            if review == Review.MERGE:
-                self.profileReplacing.emit()
-                self._verified_native(config, submitted=None, written=(), saved=self._session.saved)
-                self.cfgIdChanged.emit()
-                return True
-        if self.apex6 and self.loaded:
-            # A user can start a gesture while the recovery copy is being
-            # verified. Cancel it before installing another profile's data.
-            self.profileReplacing.emit()
+            return self.native.read(config, preserve=background, verification=background,
+                                    lighting_dirty=lighting_dirty)
         cfg_id = config.slot
-        if isinstance(config, EditorSnapshot):
-            raw, blob, title = config.profile.raw, config.profile.packed, config.profile.title
-        else:
-            raw, blob, title = cfg_id, config, config.name
+        raw, blob, title = config.profile.raw, config.profile.packed, config.profile.title
         self._slots.forget()
         self._session.slot = cfg_id
         self._slots.setCurrent(cfg_id)
@@ -900,7 +869,14 @@ class ProfileModel(QObject):
         and `hint` are notified by the same signal and both move without `dirty`
         moving -- `finishWrite` is exactly that case.
         """
-        self._slots.setDirtySlot(self._session.slot if self._recompute_dirty() else -1)
+        if self.apex6:
+            self.gpa6.markChanged()
+        else:
+            self._recompute_dirty()
+            self._publish_dirty()
+
+    def _publish_dirty(self):
+        self._slots.setDirtySlot(self._session.slot if self._session.dirty else -1)
         if self._macro_review is not None and not self._matches_import(self._macro_review):
             self._retire_file()
         self.editsChanged.emit()
@@ -925,7 +901,7 @@ class ProfileModel(QObject):
         if (self._edited is None or self._session.slot < 0 or self.writing or self._restoring
                 or self.reloadRequired or self.fileBusy or self.macroReviewId):
             return
-        if self.apex6 and self._native_macros.draftDirty:
+        if self.apex6 and self.gpa6.macros.draftDirty:
             self.saveRefused.emit("Update or discard the draft on the Macros page before applying.")
             return
         # Refuse rather than commit the wrong slot -- see canSaveToFlash. The
@@ -943,20 +919,14 @@ class ProfileModel(QObject):
             return
         previous = self._session.baseline or b""
         if self.apex6:
-            if not isinstance(previous, Snapshot):
-                self.saveRefused.emit("Reload the profile before applying edits.")
-                return
-            request = ProfileWrite(previous, self._snapshot(), bool(save))
-            self._session.submit(request, request.candidate)
-            self.writingChanged.emit()
-            self.apex6WriteRequested.emit(request)
-        else:
-            request = LegacyProfileWrite(self._session.slot, self._snapshot(), previous, bool(save),
-                                         self._session.uid, self._session.active, self.config.cfg_id)
-            self._session.submit(request, request.blob)
-            self.writingChanged.emit()
-            self.dirtyChanged.emit()
-            self.writeRequested.emit(request)
+            self.native.write(lighting=False, save=bool(save), revision=self.generation)
+            return
+        request = LegacyProfileWrite(self._session.slot, self._snapshot(), previous, bool(save),
+                                     self._session.uid, self._session.active, self.config.cfg_id)
+        self._session.submit(request, request.blob)
+        self.writingChanged.emit()
+        self.dirtyChanged.emit()
+        self.writeRequested.emit(request)
 
     def legacyBaseline(self, uid, raw):
         if (self.apex6 or not self.loaded or self.reloadRequired

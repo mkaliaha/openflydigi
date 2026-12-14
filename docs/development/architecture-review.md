@@ -201,9 +201,9 @@ patterns. Audit settings, rename, screen and dock paths too.
   A wording change can affect comparisons. Use structured issue codes, locations,
   relevant values and multiplicity. Keep rendering and translations at the edge.
 - There is useful reuse in [gpa6_actions.py](../../flydigi/codecs/gpa6/actions.py)
-  and [TargetFields](../../gui/models/apex6_target.py). Yet the second maps
+  and [TargetFields](../../gui/models/gpa6_target.py). Yet the second maps
   labels by dictionary position, looks through `_editor._profile` and knows
-  DeviceType 130. The CLI, [button editor](../../gui/models/apex6_buttons.py)
+  DeviceType 130. The CLI, [button editor](../../gui/models/gpa6_buttons.py)
   192–199 and [Vader change loader](../../flydigi/application/vader5_edit.py) 86–116
   each decide when to check a new action. Zone checks follow the same pattern.
   A new output needs a stable identifier and a single rule for each context,
@@ -327,7 +327,8 @@ insufficient when a user returns to the same pad and slot.
 
 [Main.qml](../../gui/qml/Main.qml) 45–94, 163–204, 225–238 and 347–391 uses
 section names, device codes, special cases and editor state to select pages.
-It initiates a Vader refresh. [Vader5Page.qml](../../gui/qml/pages/Vader5Page.qml)
+It initiates a Vader refresh. The former `Vader5Page.qml` (since replaced by
+[Gpa6Page.qml](../../gui/qml/pages/Gpa6Page.qml))
 17–49 and 289–390 dispatches on the section again. A label or navigation
 change can affect the editor chosen and when state is loaded. Closing, quitting
 from the tray, selecting another pad and selecting another slot all need to
@@ -335,8 +336,8 @@ agree about uncommitted input. Compare [App](../../gui/app.py) 506–549,
 [Main.qml](../../gui/qml/Main.qml) 95–155 and [the tray](../../gui/tray.py).
 
 The shared native editors are a good start. Their owners currently conform
-by convention. [TargetFields](../../gui/models/apex6_target.py) 33–95 reaches
-through private attributes, and [the analog editor](../../gui/models/apex6_analog.py)
+by convention. [TargetFields](../../gui/models/gpa6_target.py) 33–95 reaches
+through private attributes, and [the analog editor](../../gui/models/gpa6_analog.py)
 72–128 makes firmware-sensitive editing decisions. Define a narrow Python
 interface for editor inputs and proposals. Preserve composition and the
 existing PySide inherited-notify workaround. Keep focus, validation of typed

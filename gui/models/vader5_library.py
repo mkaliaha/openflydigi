@@ -3,17 +3,16 @@
 
 """Local library management and active-slot requests for the Vader editor."""
 from PySide6.QtCore import Signal, Slot
-from PySide6.QtQml import QmlElement
 
 from .library import LibraryModel
 
-QML_IMPORT_NAME = "Apex5"
-QML_IMPORT_MAJOR_VERSION = 1
 
-
-@QmlElement
 class VaderLibraryModel(LibraryModel):
     deviceRequested = Signal(str, str)
+
+    def reviewRestore(self, selector, slot, entry):
+        self.restore(selector, slot, entry)
+        return 0
 
     @Slot(str, int, str)
     def restore(self, selector, slot, entry):
@@ -33,9 +32,11 @@ class VaderLibraryModel(LibraryModel):
         if action == "restore" and (pad.dirty or not any(
                 entry["id"] == args["entry"] and entry.get("name") for entry in self.entries)):
             return
+        # No notifications between checking the reviewed slot and sending
+        # the request. Qt listeners can synchronously select another pad.
         self._message = ""
-        self.changed.emit()
         if action == "backup":
             self.deviceRequested.emit("library-backup", args["name"])
         else:
             self.deviceRequested.emit("library-preview", args["entry"])
+        self.changed.emit()

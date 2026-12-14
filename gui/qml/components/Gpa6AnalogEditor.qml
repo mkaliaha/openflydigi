@@ -8,11 +8,11 @@ import QtQuick.Layouts
 import QtQuick.Controls as Controls
 import org.kde.kirigami as Kirigami
 import org.kde.kirigamiaddons.formcard as FormCard
-import Apex5
+import OpenFlydigi
 
 ColumnLayout {
     id: root
-    required property Apex6AnalogModel editor
+    required property Gpa6AnalogModel editor
     spacing: Kirigami.Units.largeSpacing
 
     Kirigami.InlineMessage {
@@ -58,7 +58,7 @@ ColumnLayout {
             }
             onActivated: (index) => root.editor.preset = index
         }
-        Apex6CurveEditor {
+        Gpa6CurveEditor {
             nodes: root.editor.nodes
             midpointCount: root.editor.midpointCount
             onCountModified: (count) => root.editor.midpointCount = count
@@ -243,8 +243,8 @@ ColumnLayout {
             Layout.fillWidth: true
             Layout.margins: Kirigami.Units.largeSpacing
             visible: root.editor.zoneNames.length > 0 && root.editor.editable
-            Apex6ActionField { Layout.fillWidth: true; editor: root.editor.targetFields; fieldIndex: 0 }
-            Apex6ActionField { Layout.fillWidth: true; editor: root.editor.targetFields; fieldIndex: 1 }
+            Gpa6ActionField { Layout.fillWidth: true; editor: root.editor.targetFields; fieldIndex: 0 }
+            Gpa6ActionField { Layout.fillWidth: true; editor: root.editor.targetFields; fieldIndex: 1 }
         }
         FormCard.FormButtonDelegate {
             objectName: "nativeAddZone"

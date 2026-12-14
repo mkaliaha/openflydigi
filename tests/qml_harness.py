@@ -28,8 +28,8 @@ from flydigi.codecs.legacy import layout
 from tests.fake_pad import blank_blob
 
 # Load-bearing: importing this runs the QmlElement decorators, which is what
-# puts the Apex5 module into the QML type system. Without it the test files
-# fail to compile with "module Apex5 is not installed".
+# puts the OpenFlydigi module into the QML type system. Without it the test files
+# fail to compile with "module OpenFlydigi is not installed".
 from gui import i18n
 from gui.app import App  # noqa: F401
 from tests.fake_pad import FakePad
@@ -641,7 +641,7 @@ class Setup(QObject):
         for path in SYSTEM_QML_PATHS:
             if os.path.isdir(path):
                 engine.addImportPath(path)
-        # The generated Apex5 module lives beside the sources; the decorators
+        # The generated OpenFlydigi module lives beside the sources; the decorators
         # register the types at import time, so this is only for QML's resolver.
         engine.addImportPath(os.path.dirname(os.path.dirname(
             os.path.abspath(__file__))))
@@ -654,7 +654,7 @@ class Setup(QObject):
         engine.rootContext().setContextProperty("Pad", PadProbe(pad, self))
         engine.rootContext().setContextProperty("QmlDir", QML_DIR)
 
-        app = engine.singletonInstance(qmlTypeId("Apex5", 1, 0, "App"))
+        app = engine.singletonInstance(qmlTypeId("OpenFlydigi", 1, 0, "App"))
         # Setup owns the singleton until cleanupTestCase can stop its worker.
         # The individual test file's engine is destroyed before that hook.
         QQmlEngine.setObjectOwnership(app, QQmlEngine.CppOwnership)

@@ -5,15 +5,15 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import org.kde.kirigami as Kirigami
-import Apex5
+import OpenFlydigi
 
 // The navigation review pins the pad, slot, both editors and the requested
 // operation. A late click cannot accept changes made while this was open.
 Kirigami.PromptDialog {
     id: root
     objectName: "nativeWriteDialog"
+    required property Gpa6Controller controller
     required property bool lighting
-    required property bool vader
     property int review: 0
     property bool saving: false
     property int slot: 0
@@ -21,15 +21,14 @@ Kirigami.PromptDialog {
     property bool otherDirty
 
     function request(save: bool) {
-        const number = App.navigation.requestNativeWrite(vader, lighting, save)
+        const number = App.navigation.requestNativeWrite(controller, lighting, save)
         if (!number)
             return
         review = number
         saving = save
-        slot = vader ? App.vader5.slot : App.profile.cfgId + 1
+        slot = controller.slot
         selector = App.devices.pad
-        otherDirty = vader ? (lighting ? App.vader5.profileDirty : App.vader5.lightingDirty)
-                           : (lighting ? App.profile.dirty : App.lighting.dirty)
+        otherDirty = lighting ? controller.profileDirty : controller.lightingDirty
         open()
     }
 
@@ -47,7 +46,7 @@ Kirigami.PromptDialog {
         review = 0
     }
     customFooterActions: Kirigami.Action {
-        objectName: root.vader ? "vaderConfirmWrite" : "nativeConfirmWrite"
+        objectName: "nativeConfirmWrite"
         enabled: root.review > 0 && root.review === App.navigation.validReview
         text: root.saving ? "Queue save" : "Apply"
         onTriggered: {

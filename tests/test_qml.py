@@ -56,7 +56,7 @@ def main():
     with tempfile.TemporaryDirectory() as data, patch.dict(
             os.environ, XDG_DATA_HOME=data, XDG_CONFIG_HOME=os.path.join(data, "config")):
         return QUICK_TEST_MAIN_WITH_SETUP(
-            "apex5", Setup, sys.argv, os.path.join(HERE, "qml"))
+            "openflydigi", Setup, sys.argv, os.path.join(HERE, "qml"))
 
 
 if __name__ == "__main__":

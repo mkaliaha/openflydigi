@@ -19,11 +19,11 @@ import QtQuick.Layouts
 import QtQuick.Controls as Controls
 import org.kde.kirigami as Kirigami
 import org.kde.kirigamiaddons.formcard as FormCard
-import Apex5
+import OpenFlydigi
 import "../components"
 
 Kirigami.ScrollablePage {
-    id: page
+    id: settingsPage
     objectName: "deviceSettingsPage"
     title: "Device"
     readonly property bool settingsReady: App.padReady && App.settings.loaded
@@ -40,7 +40,7 @@ Kirigami.ScrollablePage {
             objectName: "settingsUnread"
             Layout.fillWidth: true
             Layout.margins: Kirigami.Units.largeSpacing
-            visible: !page.settingsReady
+            visible: !settingsPage.settingsReady
             type: Kirigami.MessageType.Information
             text: App.padReady ? "Reading the controller's settings…"
                                : "Waiting for the selected controller. Press a button on the pad to wake it."
@@ -48,18 +48,18 @@ Kirigami.ScrollablePage {
 
         FormCard.FormHeader {
             title: "On the pad"
-            visible: page.settingsReady
+            visible: settingsPage.settingsReady
         }
 
         FormCard.FormCard {
-            visible: page.settingsReady
+            visible: settingsPage.settingsReady
+            enabled: visible
 
             ModelSwitch {
-                objectName: "quickSwitchToggle"
+                objectName: settingsPage.settingsReady ? "quickSwitchToggle" : ""
                 visible: App.settings.quickSwitchUsable
                 text: "Switch profile from the pad"
-                description: App.settings.apex6 ? "Allows the controller's profile shortcuts to select a saved profile."
-                             : "FN + A, B, X or Y selects one of the four profiles — "
+                description: "FN + A, B, X or Y selects one of the four profiles — "
                              + "no application needed, and it works in any game."
                 value: App.settings.quickSwitch
                 onMoved: (wanted) => App.settings.quickSwitch = wanted
@@ -68,17 +68,13 @@ Kirigami.ScrollablePage {
             FormCard.FormDelegateSeparator { visible: App.settings.quickSwitchUsable }
 
             ModelSwitch {
-                objectName: "mappingSwitchToggle"
+                objectName: settingsPage.settingsReady ? "mappingSwitchToggle" : ""
                 visible: App.settings.mappingSwitchUsable
-                text: App.settings.apex6 ? "Local mapping and Turbo" : "Turbo button shortcuts"
+                text: "Turbo button shortcuts"
                 description: "Press Turbo with a button to toggle rapid fire. "
-                             + (App.settings.apex6
-                                ? "On Apex 6 Pro, hold M1, add Turbo and the desired button, "
-                                + "then hold all three for 1.5 seconds to remap M1. "
-                                + "Hold M1 and Turbo alone to clear it. Record sequences on the Macros page."
-                                : "On supported firmware, hold Turbo with an extra button like M1 for "
-                                + "1.5 seconds, then release both. Tap a button to remap or enter a sequence "
-                                + "for a macro. Press Turbo to finish. Finish without input to clear the binding.")
+                             + "On supported firmware, hold Turbo with an extra button like M1 for "
+                             + "1.5 seconds, then release both. Tap a button to remap or enter a sequence "
+                             + "for a macro. Press Turbo to finish. Finish without input to clear the binding."
                              + "\nTo see profile changes, use Controller → Reload from pad."
                 value: App.settings.mappingSwitch
                 onMoved: (wanted) => App.settings.mappingSwitch = wanted
@@ -91,8 +87,8 @@ Kirigami.ScrollablePage {
                 contentItem: RowLayout {
                     Controls.Label { text: "Sleep after (minutes)"; Layout.fillWidth: true; wrapMode: Text.WordWrap }
                     SleepTimer {
-                        objectName: "sleepMinutes"
-                        enabled: page.settingsReady
+                        objectName: settingsPage.settingsReady ? "sleepMinutes" : ""
+                        enabled: settingsPage.settingsReady
                         to: App.settings.sleepMax
                         minutes: App.settings.sleepMinutes
                         onWriteRequested: wanted => App.settings.sleepMinutes = wanted
@@ -101,23 +97,23 @@ Kirigami.ScrollablePage {
             }
 
             FormCard.FormTextDelegate {
-                objectName: "sleepExplanation"
+                objectName: settingsPage.settingsReady ? "sleepExplanation" : ""
                 text: App.settings.sleepMinutes === 0
                       ? "The pad never sleeps on its own"
                       : "Sleeps after " + App.settings.sleepText + " idle"
-                description: App.settings.apex6 ? "Zero disables automatic sleep."
-                             : "A sleeping pad disconnects from USB, and anything "
+                description: "A sleeping pad disconnects from USB, and anything "
                              + "applied but not saved is lost with it. Zero means never."
             }
         }
 
         FormCard.FormHeader {
             title: "Sticks"
-            visible: page.settingsReady
+            visible: settingsPage.settingsReady
         }
 
         FormCard.FormCard {
-            visible: page.settingsReady
+            visible: settingsPage.settingsReady
+            enabled: visible
 
             ModelSwitch {
                 objectName: "stickDebounceToggle"
@@ -133,15 +129,14 @@ Kirigami.ScrollablePage {
             FormCard.FormDelegateSeparator { visible: App.settings.stickDebounceUsable }
 
             ModelSwitch {
-                objectName: "autoCalibrationToggle"
-                visible: App.settings.apex6 || App.settings.stickDebounceUsable
-                text: App.settings.apex6 ? "Stick centre auto-adjust" : "Auto-calibration"
+                objectName: settingsPage.settingsReady ? "autoCalibrationToggle" : ""
+                visible: App.settings.stickDebounceUsable
+                text: "Auto-calibration"
                 // Not our rule: Flydigi's own string for the debounce toggle
                 // says turning it off disables this. Greyed rather than hidden,
                 // so the dependency is visible instead of the row vanishing.
                 enabled: App.settings.autoCalibrationUsable
-                description: App.settings.apex6 ? "Lets the controller adjust its stick centres automatically."
-                             : App.settings.stickDebounce
+                description: App.settings.stickDebounce
                              ? "The pad re-learns its stick centres as they wear."
                              : "Needs stick debounce on — the pad cannot calibrate "
                                + "against a signal it is not filtering."
@@ -164,10 +159,9 @@ Kirigami.ScrollablePage {
             FormCard.FormDelegateSeparator {}
 
             EditorComboBox {
-                objectName: "precisionCombo"
+                objectName: settingsPage.settingsReady ? "precisionCombo" : ""
                 text: "Resolution"
-                description: App.settings.apex6 ? "The controller's stored stick resolution."
-                             : "How finely the sticks are quantised. It does not "
+                description: "How finely the sticks are quantised. It does not "
                              + "rescale a profile's curve — measured: the stored "
                              + "bytes are identical at 10-bit and 12-bit."
                 labels: App.settings.precisionNames
@@ -179,7 +173,6 @@ Kirigami.ScrollablePage {
 
             FormComboBox {
                 objectName: "sensitivityCombo"
-                visible: !App.settings.apex6
                 text: "Centre sensitivity"
                 description: "How far off centre a stick has to move before the "
                              + "pad reports it. Space Station offers three of these "
@@ -191,16 +184,16 @@ Kirigami.ScrollablePage {
         }
 
         FormCard.FormHeader {
-            title: App.settings.apex6 ? "Input" : "Reported"
-            visible: page.settingsReady
+            title: "Reported"
+            visible: settingsPage.settingsReady
         }
 
         FormCard.FormCard {
-            visible: page.settingsReady
+            visible: settingsPage.settingsReady
+            enabled: visible
 
             FormCard.FormTextDelegate {
                 objectName: "reportRateRow"
-                visible: !App.settings.apex6
                 text: "Polling rate"
                 // Shown and not offered. This pad answers 0, which is not in
                 // Flydigi's map, and both its input endpoints already declare
@@ -210,40 +203,11 @@ Kirigami.ScrollablePage {
                              + " — the pad already polls at the fastest interval USB "
                              + "allows it, so there is no control here."
             }
-
-            FormComboBox {
-                objectName: "reportRateCombo"
-                visible: App.settings.apex6
-                text: "USB report rate"
-                description: "The controller's stored rate setting."
-                model: App.settings.reportRateNames
-                currentIndex: App.settings.reportRate
-                onActivated: App.settings.reportRate = currentIndex
-            }
-
-            FormCard.FormDelegateSeparator { visible: App.settings.apex6 }
-
-            ModelSwitch {
-                objectName: "xboxHomeToggle"
-                visible: App.settings.apex6
-                text: "Home button in XInput"
-                description: "Enables Home button output in XInput mode."
-                value: App.settings.xboxHome
-                onMoved: (wanted) => App.settings.xboxHome = wanted
-            }
-
-            ModelSwitch {
-                objectName: "apex6ThirdPartyToggle"
-                visible: App.settings.apex6
-                text: "Let other software take the pad over"
-                description: "Allows another driver to take control of the controller."
-                value: App.settings.thirdParty
-                onMoved: (wanted) => App.settings.thirdParty = wanted
-            }
         }
 
         FormCard.FormCard {
-            visible: page.settingsReady && !App.settings.apex6
+            visible: settingsPage.settingsReady
+            enabled: visible
 
             FormCard.FormTextDelegate {
                 objectName: "screenSettingsPointer"

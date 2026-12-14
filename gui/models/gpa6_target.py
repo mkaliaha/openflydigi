@@ -12,7 +12,7 @@ from flydigi.domain import controls
 
 from .mapping_editor import MappingEditor, TargetEditor
 
-QML_IMPORT_NAME = "Apex5"
+QML_IMPORT_NAME = "OpenFlydigi"
 QML_IMPORT_MAJOR_VERSION = 1
 
 BUTTON_LABELS = {
@@ -74,9 +74,7 @@ class TargetFields(QObject):
         return self.policy.rules.measured
 
     def buttonLabel(self, value):
-        if value in ("m5", "m6") and self.policy.rules.loader is rules.Loader.VADER:
-            return value.upper()
-        return BUTTON_LABELS.get(value, str(value))
+        return self._profile.buttonLabels.get(value, str(value))
 
     @property
     def _types(self):

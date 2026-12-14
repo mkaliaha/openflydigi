@@ -26,7 +26,7 @@ from PySide6.QtQml import QmlElement
 from flydigi import dsmode, host_client
 
 # See gui/models/device.py for what these two names do.
-QML_IMPORT_NAME = "Apex5"
+QML_IMPORT_NAME = "OpenFlydigi"
 QML_IMPORT_MAJOR_VERSION = 1
 
 # How often the session record and the relay's log are re-read while the page is

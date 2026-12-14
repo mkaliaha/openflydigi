@@ -66,7 +66,7 @@ class SettingsQueueTests(MockBusTests):
         self.assertFalse(self.app.settings.loaded or self.app.profile.canApply or self.app.lighting.canWrite)
         self.app.profile.write(True)
         self.assertFalse(self.app.profile.writing)
-        self.assertFalse(self.app.navigation.requestNativeWrite(False, False, True))
+        self.assertFalse(self.app.navigation.requestNativeWrite(self.app.profile.native, False, True))
         worker = self.app.thread.worker
         self.assertIn(self.pad.uid, worker.executor._unverified_profiles)
         self.assertFalse(any(c == 0xa7 for c, _ in self.pad.history))

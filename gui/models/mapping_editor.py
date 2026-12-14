@@ -4,7 +4,7 @@
 """Public contracts used by the shared Apex and Vader mapping editors."""
 from __future__ import annotations
 
-from typing import Any, Protocol
+from typing import Any, Mapping, Protocol
 
 from flydigi.codecs.gpa6.profile import MappingConfig
 
@@ -17,6 +17,9 @@ class MappingDraft(Protocol):
 class MappingEditor(Protocol):
     @property
     def generation(self) -> int: ...
+
+    @property
+    def buttonLabels(self) -> Mapping[str, str]: ...
 
     @property
     def nativeConfig(self) -> MappingDraft | None: ...

@@ -18,7 +18,7 @@ from .screen_draft import (DEFAULT_INTERVAL_MS, STAGE_HEIGHT, STAGE_WIDTH,
                            ScreenDraft, estimate_text)
 
 # See gui/models/device.py for what these two names do.
-QML_IMPORT_NAME = "Apex5"
+QML_IMPORT_NAME = "OpenFlydigi"
 QML_IMPORT_MAJOR_VERSION = 1
 
 # In `imaging`'s order: fill, fit inside, stretch.

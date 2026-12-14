@@ -23,6 +23,11 @@ class Editing(QObject):
         self._device = device
         self._profile = profile
         self._lighting = lighting
+        lighting.controller = profile.native
+        profile.native.bind(lambda: selection.ready and profile.apex6 and not devices.currentIsDock
+                            and not lighting.writing, selection.readyChanged, devices.currentChanged,
+                            lighting.backendChanged, lighting.dirtyChanged, lights=lighting,
+                            reload=lambda revision: self.reload(), rescan=devices.refresh)
         self._vader5 = vader5
         self._settings = settings
         self._screen = screen
@@ -48,6 +53,29 @@ class Editing(QObject):
         selection.retired.connect(self.retire_refresh)
         selection.retired.connect(profile.cancelSelection)
         selection.retired.connect(lighting.cancelSelection)
+
+    @property
+    def writing(self):
+        return self._profile.writing or self._profile.fileBusy or self._lighting.writing or self._vader5.writing
+
+    @property
+    def exclusive(self):
+        # The per-request handle must be released before retiring its draft.
+        return self._vader5.busy
+
+    @property
+    def staged(self):
+        # Only the legacy banks can lose RAM changes on a profile switch.
+        if self._profile.apex6:
+            return False, False
+        return self._profile.saveNeeded, self._lighting.saveNeeded
+
+    def inactive_dirty(self, current):
+        # The cached connection also holds the legacy editor. A dock visit
+        # can leave either draft in memory with no foreground native page.
+        if current is self._vader5.native:
+            return self._profile.dirty or self._lighting.dirty
+        return self._vader5.dirty
 
     def connect_worker(self, worker, library):
         def submit_apex_lighting(blob, previous, save, uid, slot):

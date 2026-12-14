@@ -8,11 +8,11 @@ import QtQuick.Layouts
 import QtQuick.Controls as Controls
 import org.kde.kirigami as Kirigami
 import org.kde.kirigamiaddons.formcard as FormCard
-import Apex5
+import OpenFlydigi
 
 ColumnLayout {
     id: root
-    required property Apex6MacrosModel editor
+    required property Gpa6MacrosModel editor
     spacing: Kirigami.Units.largeSpacing
 
     Kirigami.InlineMessage {
@@ -231,8 +231,8 @@ ColumnLayout {
             visible: root.editor.stepCount > 0
             background: null
             contentItem: ColumnLayout {
-                Apex6ActionField { editor: root.editor.targetFields; fieldIndex: 0; Layout.fillWidth: true }
-                Apex6ActionField { editor: root.editor.targetFields; fieldIndex: 1; Layout.fillWidth: true }
+                Gpa6ActionField { editor: root.editor.targetFields; fieldIndex: 0; Layout.fillWidth: true }
+                Gpa6ActionField { editor: root.editor.targetFields; fieldIndex: 1; Layout.fillWidth: true }
             }
         }
     }

@@ -9,11 +9,11 @@ from PySide6.QtQml import QmlElement
 from flydigi.codecs.gpa6 import wire
 from flydigi.domain import controls
 from .mapping_editor import MappingEditor
-from .apex6_buttons import SOURCES
-from .apex6_target import BUTTON_LABELS
+from .gpa6_buttons import SOURCES
+from .gpa6_target import BUTTON_LABELS
 from .profile_common import curve_nodes, move_coordinate, resize_midpoints
 
-QML_IMPORT_NAME = "Apex5"
+QML_IMPORT_NAME = "OpenFlydigi"
 QML_IMPORT_MAJOR_VERSION = 1
 KEYS = [None, *SOURCES, "lt", "rt"]
 KEY_LABELS = {**BUTTON_LABELS, "lt": "Left trigger", "rt": "Right trigger", None: "Not set"}
@@ -26,7 +26,7 @@ def activation_keys(sources):
 
 
 @QmlElement
-class Apex6GyroModel(QObject):
+class Gpa6GyroModel(QObject):
     changed = Signal()
 
     def __init__(self, profile: MappingEditor, *, sources=None):

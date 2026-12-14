@@ -46,7 +46,10 @@ backend tests/test_games.py
 backend tests/test_gpa6_family.py
 backend tests/test_gpa6_write.py
 models tests/test_gpa6_desktop_gui.py
+models tests/test_gpa6_jobs_gui.py
+models tests/test_gpa6_lighting_gui.py
 models tests/test_gpa6_session_gui.py
+models tests/test_gpa6_settings_editor_gui.py
 backend tests/test_gpa6_settings.py
 models tests/test_gpa6_settings_gui.py
 backend tests/test_legacy_family.py
@@ -76,6 +79,7 @@ backend tests/test_screen.py
 backend tests/test_screen_ota.py
 backend tests/test_settings.py
 backend tests/test_setup.py
+shell tests/test_gpa6_live_gui.py
 shell tests/test_shell.py
 backend tests/test_vader5.py
 backend tests/test_vader5_backup.py

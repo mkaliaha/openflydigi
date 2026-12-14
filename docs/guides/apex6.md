@@ -115,9 +115,9 @@ The app follows [profile switches on the pad](controllers.md#apex-6-and-vader-5-
 when the editor is clean. For switches in the app, it verifies the outgoing
 profile against the last read and creates a **Before switch** recovery
 entry in the library. It refuses to switch if either check fails.
-Open **Apex 6 profile library** on Controller to back up the active slot under a local name
+Open **Profile library** on Controller to back up the active slot under a local name
 or restore a saved profile to the displayed controller and slot. The library is also
-available from Devices while disconnected for import, export and removal.
+available from Devices while disconnected. Choose **Apex 6** to import, export or remove saved profiles.
 Before restoring, check the selected profile, any mapping conversion and
 the playback warnings in the prompt. If the file or the destination changes
 during the review, reload the profile and open the library again. A restore

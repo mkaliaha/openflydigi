@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import QtQuick
-import Apex5
+import OpenFlydigi
 
 // EditorSpinBox submits whole numbers on Return or focus loss. Keep that
 // number across unrelated read-backs and combine repeated steps into one
@@ -31,7 +31,7 @@ EditorSpinBox {
         submitted = -1
     }
     onEnabledChanged: if (!enabled) cancelSubmission()
-    onRevisionChanged: cancelSubmission()
+    onInputRetired: cancelSubmission()
     Connections {
         target: App.navigation
         // Never start a delayed write under a discard or quit prompt.

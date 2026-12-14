@@ -33,9 +33,12 @@ from flydigi import settings
 from flydigi.application.settings import SettingChange
 from flydigi.domain.devices import Driver
 from ..apex6 import SETTING_FIELDS, settings_state
+from .gpa6_settings import Gpa6SettingsModel, REPORT_RATES, RESOLUTIONS, SettingsView
+
+PAGE_FIELDS = {field: name for name, field in SETTING_FIELDS.items()}
 
 # See gui/models/device.py for what these two names do.
-QML_IMPORT_NAME = "Apex5"
+QML_IMPORT_NAME = "OpenFlydigi"
 QML_IMPORT_MAJOR_VERSION = 1
 
 # The picker's order is by resolution; the wire's is the order Flydigi declared
@@ -119,6 +122,21 @@ class SettingsModel(QObject):
         self._recovery_required = False
         self._target = None
         self._sequence = self._last_observation = 0
+        self._native_settings = Gpa6SettingsModel(
+            self, self._settings_view, self._enqueue, lambda message: self.failed.emit(message, False))
+        self.changed.connect(self._native_settings.sync)
+
+    @Property(Gpa6SettingsModel, constant=True)
+    def nativeSettings(self):
+        return self._native_settings
+
+    def _settings_view(self):
+        if not self._target or self._target.driver is not Driver.APEX6 or not self.loaded:
+            return SettingsView()
+        return SettingsView(
+            self._target.uid, True,
+            {field: self._state[name] for name, field in SETTING_FIELDS.items()},
+            {change.name: change.value for change in self._wanted.values()})
 
     def retire(self):
         if not self._target:
@@ -146,7 +164,7 @@ class SettingsModel(QObject):
         return bool(self._state.get("apex6"))
 
     def _value(self, name, default=None):
-        return self._wanted.get(name, self._state.get(name, default))
+        return self._wanted[name].value if name in self._wanted else self._state.get(name, default)
 
     @Slot()
     def refresh(self):
@@ -164,18 +182,22 @@ class SettingsModel(QObject):
             self._write(name, value)
 
     def _write(self, name, value):
-        if not self.loaded or not self._target or self._value(name) == value:
+        if not self.loaded or not self._target:
             return
-        if self.apex6 and name not in SETTING_FIELDS:
-            return
-        self._wanted[name] = value
+        if self.apex6:
+            if name in SETTING_FIELDS:
+                self.nativeSettings.write(SETTING_FIELDS[name], value)
+        elif self._value(name) != value:
+            self._enqueue(SettingChange(self._target.uid, name, value))
+
+    def _enqueue(self, change):
+        name = PAGE_FIELDS[change.name] if self.apex6 else change.name
+        self._wanted[name] = change
         if name not in self._pending:
-            self._submit(name, value)
+            self._submit(name, change)
         self.changed.emit()
 
-    def _submit(self, name, value):
-        field = SETTING_FIELDS[name] if self.apex6 else name
-        change = SettingChange(self._target.uid, field, value)
+    def _submit(self, name, change):
         self._sequence += 1
         request = SettingsRequest(self._target, self._sequence, name, change)
         self._pending[name] = request
@@ -205,7 +227,7 @@ class SettingsModel(QObject):
         elif request.change:
             if not reply.confirmed:
                 self.failed.emit(describe_setting(name, self._state) + " (change not confirmed)", False)
-            elif wanted != request.change.value and wanted != self._state.get(name):
+            elif wanted != request.change and wanted.value != self._state.get(name):
                 # Multiple edits during one exchange collapse to the last one.
                 # Never schedule another write after uncertain verification.
                 self._wanted[name] = wanted
@@ -340,7 +362,7 @@ class SettingsModel(QObject):
 
     @Property(int, notify=changed)
     def sleepMax(self):
-        return 255 if self.apex6 else settings.SLEEP_MAX_MINUTES
+        return self.nativeSettings.sleepMax if self.apex6 else settings.SLEEP_MAX_MINUTES
 
     @Property(str, notify=changed)
     def sleepText(self):
@@ -352,10 +374,10 @@ class SettingsModel(QObject):
 
     @Property("QStringList", notify=changed)
     def precisionNames(self):
-        return [f"{n}-bit" for n in range(8, 13)] if self.apex6 else PRECISION_NAMES
+        return self.nativeSettings.resolutionNames if self.apex6 else PRECISION_NAMES
 
     def _precision_values(self):
-        return tuple(range(8, 13)) if self.apex6 else PRECISION_WIRE
+        return RESOLUTIONS if self.apex6 else PRECISION_WIRE
 
     @Property(int, notify=changed)
     def precision(self):
@@ -388,19 +410,17 @@ class SettingsModel(QObject):
 
     @Property("QStringList", constant=True)
     def reportRateNames(self):
-        return [f"{hz} Hz" for hz in (125, 250, 500, 1000)]
+        return self.nativeSettings.rateNames
 
     @Property(int, notify=changed)
     def reportRate(self):
-        rates = (125, 250, 500, 1000)
         value = self._value("report_rate")
-        return rates.index(value) if value in rates else -1
+        return REPORT_RATES.index(value) if value in REPORT_RATES else -1
 
     @reportRate.setter
     def reportRate(self, index):
-        if not self.apex6 or not 0 <= int(index) < 4 or self.reportRate == int(index):
-            return
-        self._write("report_rate", (125, 250, 500, 1000)[int(index)])
+        if self.apex6:
+            self.nativeSettings.choose("usb_report_rate_hz", int(index))
 
     # -- report rate, which is shown and not offered -----------------------
 

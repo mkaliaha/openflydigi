@@ -427,7 +427,7 @@ class RestoreTests(MockBusTests):
         self.profile, self.lights = self.app.profile, self.app.lighting
         self.library, self.nav = self.app.library, self.app.navigation
         self.original = self.pad.ram(5)
-        self.library.backup(self.app.devices.pad, 0, "Desk")
+        self.library.backup(self.library.epoch, "Desk")
         until(lambda: not self.library.busy)
         self.profile.nativeButtons.addAction()
         self.profile.write(False)
@@ -436,7 +436,7 @@ class RestoreTests(MockBusTests):
         self.assertNotEqual(self.original, self.updated)
         self.pad.history = deque()
         entry = self.library.entries[0]["id"]
-        self.review = self.library.reviewRestore(self.app.devices.pad, 0, entry)
+        self.review = self.library.reviewRestore(self.library.epoch, entry)
         self.number = self.nav.reviewRestore(self.review)
         self.assertTrue(self.number)
 

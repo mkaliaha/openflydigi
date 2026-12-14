@@ -11,9 +11,10 @@ from flydigi import identity, macros
 from flydigi.application.screens import Picture, upload_screen
 from flydigi.domain.devices import Driver
 from flydigi.drivers.screens import ScreenTransport
-from flydigi.drivers import feedback, native_live
+from flydigi.drivers.apex_profiles import Apex6
 
-from . import reports
+from . import gpa6 as jobs, reports
+from .gpa6_sessions import ApexSession
 from .base import Task
 from .executor import DeviceExecutor
 
@@ -36,10 +37,9 @@ class TestFeedback(Task):
         try:
             if stop.is_set():
                 return
-            ctrl = io._native_target(selector)
-            with feedback.ProfileVibrationTest(ctrl, expected_uid=selector[4:],
-                                                expected_slot=self.slot, stop=stop) as test:
-                native_live.refresh_rumble(test.tick, stop, 10)
+            pad = Apex6(io._native_target(selector), selector[4:])
+            request = jobs.NativeRequest(Driver.APEX6, pad.uid, jobs.Vibration(self.slot))
+            jobs.dispatch(request, ApexSession(pad, stop=stop))
         except Exception as exc:
             io.publish(reports.ProfileWriteRefused(f"Vibration test: {exc}"))
         finally:
@@ -72,9 +72,9 @@ class RecordMacro(Task):
                     io.publish(reports.MacroRecordingReady(stop))
 
                 if self.slot >= 0:
-                    target = native_live.Target(selector[4:], self.slot)
-                    steps = native_live.record_apex(io._native_target(selector), target,
-                                                     stop=stop, seconds=seconds, ready=ready)
+                    pad = Apex6(io._native_target(selector), selector[4:])
+                    request = jobs.NativeRequest(Driver.APEX6, pad.uid, jobs.Record(self.slot, seconds))
+                    steps = jobs.dispatch(request, ApexSession(pad, stop=stop, ready=ready)).steps
                 else:
                     ctrl = io._controller()
                     if getattr(ctrl, "dialect", None) == "gpa6":

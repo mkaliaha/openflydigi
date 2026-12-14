@@ -133,7 +133,7 @@ as nearby Python work. A single sample cannot identify the cause. See
 | `coordinators/` | Selection, editing, recordings, catalog refresh and relay ownership |
 | `navigation_policy.py`, `navigation.py` | Stable routes, selected editors and discard decisions |
 | `worker.py`, `jobs/` | GUI submission, one ordered device queue, feature tasks and reports |
-| `apex6.py`, `vader5.py` | Native adapter operations on the device thread |
+| `jobs/gpa6.py`, `jobs/gpa6_sessions.py` | Shared native commands and concrete handle lifetimes on the device thread |
 | `models/` | State shared by views |
 | `qml/` | Window, pages and reusable components |
 | `tray.py` | Desktop tray actions |
@@ -164,7 +164,7 @@ automatically.
    a mapping or lighting transfer. A mismatch disables writes and offers
    **Reload from pad**. The worker checks the slot again before writing
    even when the most recent poll matched.
-   Both GPA6 editors use [Gpa6Pad](../flydigi/drivers/gpa6_pad.py) to
+   The GPA6 editor uses [Gpa6Pad](../flydigi/drivers/gpa6_pad.py) to
    check A1 and verify the full UUID. A clean editor follows a shortcut
    with one complete read. A dirty editor stays locked until a full read
    on the original slot matches. Preserve drafts on conflicts.
@@ -196,17 +196,23 @@ retirement event. Replacing the selection cancels a waiting write, including
 one delayed acquiring the claim. Only a matching reply can update the
 selection. A failed verification must never replay the edit.
 
-On Vader 5 Pro 7.2.2.8, the [Vader editor](models/vader5.py) shares the
-native XMUL controls and protocol 110 checks with Apex 6. It supplies
-Vader input labels and omits the unsupported Disable action. The worker
+[Gpa6Controller](coordinators/gpa6.py) owns the shortcut, reload, switch,
+write and verification decisions for both native adapters. The
+[Gpa6Profile](models/gpa6_profile.py) owns the draft and XMUL editors.
+[Layout rules](models/gpa6_layouts.py) provide the input labels, allowed
+actions, mapping conversions and optional haptic editor.
+
+On Vader 5 Pro 7.2.2.8 the [restricted adapter](models/vader5.py) keeps
+the global settings with the profile. The worker
 opens a fresh handle for each device operation. The [backend](../flydigi/drivers/vader5.py)
 checks the firmware, UUID, active slot and reviewed bytes before writing.
 `VaderRequest` carries copies of the baseline and proposed configuration.
 Global settings write immediately. Lighting and profile writes preserve
 each other’s drafts. Only an explicit slot selection can switch profiles.
-The [library](models/vader5_library.py) shares local operations with Apex
-and keeps Vader packages in a separate directory. A full recovery backup
-also contains global settings.
+The [profile library](models/profile_catalog.py) shows the format for
+the selected controller. [Local file tasks](jobs/library.py) preserve
+both on-disk directories and use the matching decoder. Opening a full
+Vader recovery file through Controller can also restore global settings.
 
 Recording and vibration testing use independent stop events. Losing or
 replacing the selected pad cancels pending requests and discards late
@@ -274,16 +280,16 @@ or controller retires the request, even on a later return to the same UUID.
 
 ### Buttons and analog controls
 
-`Apex6ButtonsModel` backs the Buttons page. It supports layers,
+`Gpa6ButtonsModel` backs the Buttons page. It supports layers,
 up to five activators per button, typed output parameters and profile-wide
 press timings. Unknown activators and targets remain readable and unchanged
 until an explicit button reset.
-The native button table lacks Home and LT/RT sources. The picker also omits
+The native button table lacks Home and LT/RT sources. The Apex picker omits
 C/Z because the Apex has no physical C/Z buttons. Stored entries stay intact.
 Turbo intervals use 10 ms steps. Create macros in the selected layer before
 binding them to a button.
 
-`Apex6AnalogModel` supplies Sticks and Triggers with exact response coordinates,
+`Gpa6AnalogModel` supplies Sticks and Triggers with exact response coordinates,
 stick flags/presets, and zone editing for each side/layer. Response points apply
 across all layers. The plot uses the native points directly and is labelled as a
 preview. Unknown response records disable only response editing. Unsupported
@@ -291,7 +297,7 @@ zones remain readable until explicitly cleared.
 
 ### Macros
 
-`Apex6MacrosModel` edits native definitions by layer and ID, independently of
+`Gpa6MacrosModel` edits native definitions by layer and ID, independently of
 button/zone bindings. It stages a complete draft so changing both halves of a
 press/release pair is possible before backend validation. **Update macro** copies
 only changed fields into the current mapping. Unsupported stored bodies can be
@@ -324,7 +330,7 @@ explicitly, with a level-1 action that preserves the current mode.
 
 ### Gyro and firmware-dependent mappings
 
-`Apex6GyroModel` uses the native mapping's motion methods for targets,
+`Gpa6GyroModel` uses the native mapping's motion methods for targets,
 hold/toggle activation, primary and secondary keys (including LT/RT), inversion,
 mouse radius and exact response coordinates. Settings apply across all layers.
 Opening the editor preserves absent records, both supported layouts, reserved
@@ -337,11 +343,11 @@ target keep the curve and axes. Switching to another enabled target restores
 the default curve and axes, except that the right stick retains horizontal
 Roll. Unknown records or missing IMU capability disable editing. Unordered
 curves disable only curve editing.
-`Apex6CurveEditor.qml` is shared by the analog and gyro views, retaining their
+`Gpa6CurveEditor.qml` is shared by the analog and gyro views, retaining their
 model bindings and wheel-scroll behavior. Storage tests cover mouse output, radius
 and nonlinear curves. Physical behavior still needs verification.
 
-`Apex6MotionMappingModel` adds **Tilt to stick** on Gyro and **Stick to
+`Gpa6MotionMappingModel` adds **Tilt to stick** on Gyro and **Stick to
 mouse** on Sticks. The gate is the device's reported mapping protocol
 (`codecs.gpa6.blocks.supports_mapping_features`), which allows protocol 110 even
 when the loaded profile still uses XMUL 1.9. The backend prepares a 1.10
@@ -394,7 +400,7 @@ Gyro, Vibration, Triggers, Lighting, xHaptics on supported pads and DualSense. S
 `App.screen.nativePanel`.
 
 Native Triggers exposes scenes and response/zones without depending on the legacy
-force-effect capability flag. Profile library actions reuse `storage.apex6.Library`.
+force-effect capability flag. Apex profile packages use `storage.apex6.Library`.
 Both screen families call `application.screens.upload_screen` with the submitting
 UID and immutable frames. The driver validates the USB handover under a claim.
 The Vibration page shares the CLI’s `drivers.feedback.VibrationTest` backend.
@@ -415,12 +421,14 @@ changing the route. `Selection.visible` uses capabilities to filter the
 drawer. `next_section` keeps a visible route across pad changes and otherwise
 returns the device home. Devices and Setup are always reachable.
 
-[Navigation](navigation.py) projects the selected mapping, triggers, sticks,
-macros and gyro editors into required QML properties. Shared mapping
-components depend on [public editor contracts](models/mapping_editor.py).
-Keep family-specific interactions in their pages. The loader on
-`Vader5Page.qml` consumes the selected component and arguments. Replacing
-an editor retires the previous page even when the key stays the same.
+[Navigation](navigation.py) supplies the selected controller to one
+[Gpa6Page](qml/pages/Gpa6Page.qml) for each of the nine native sections.
+Register a shared editor once in [the view bindings](coordinators/gpa6_views.py).
+Use a concrete component for an optional capability such as trigger scenes
+or a full-device backup. Shared mapping controls depend on
+[public editor contracts](models/mapping_editor.py). Replacing a controller
+retires its page even when the section key stays the same. Devices keeps
+its open library and retires any prompts for the previous controller.
 
 For a destructive action, finish pending text input, cancel deferred
 immediate controls and ask navigation for a review. Execute only through
@@ -481,8 +489,8 @@ functions including KUIT variants such as `xi18nc`. It substitutes
 
 ## Models
 
-QML accesses the models through `App` in module Apex5 1.0. Every Python
-module with a `@QmlElement` must define `QML_IMPORT_NAME = "Apex5"` and
+QML accesses the models through `App` in module OpenFlydigi 1.0. Every Python
+module with a `@QmlElement` must define `QML_IMPORT_NAME = "OpenFlydigi"` and
 `QML_IMPORT_MAJOR_VERSION = 1` in its own globals.
 
 | Module under `models/` | State and responsibilities |
@@ -494,8 +502,8 @@ module with a `@QmlElement` must define `QML_IMPORT_NAME = "Apex5"` and
 | `lighting.py` | `LightingModel` and `ColourListModel` stage effect parameters and colours. Legacy effects use up to five colours. |
 | `profile.py`, `profile_list.py`, `profile_files.py` | Project the edit session and slot contents. Queue scoped profile imports and exports on a separate thread pool. |
 | `legacy_controls.py`, `legacy_feedback.py` | Edit buttons, turbo, motion, sticks, triggers and vibration. |
-| `profile_common.py`, `apex6_*.py` | Key labels, curve helpers and the [native editors](#apex-6-routing). |
-| `library.py` | `ProfileLibraryModel` lists, imports, exports and removes entries, and requests pad backups and restores. |
+| `profile_common.py`, `gpa6_*.py`, `apex6_haptics.py` | Key labels, curve helpers and the [native editors](#apex-6-routing). |
+| `profile_catalog.py`, `library.py`, `vader5_library.py` | One QML library, local package collections and device-bound backup and restore reviews. |
 | `macros.py` | `MacroModel` and `MacroStepsModel` track legacy macros, recording and selected steps. |
 | `imaging.py`, `screen_draft.py`, `screen_encoding.py`, `screen.py` | Decode bounded source frames, edit a panel draft and publish the latest complete encode. A drag invalidates upload until the final framing has been encoded. |
 | `settings.py`, `setup.py` | `SettingsModel` holds controller-wide settings. `SetupModel` and `SetupChecksModel` expose host integration actions and checklist rows. |
@@ -612,8 +620,8 @@ qml_dir=$(python3 -c 'from PySide6.QtCore import QLibraryInfo as Q; print(Q.path
 qmllint -W 0 -I . -I "$qml_dir" gui/qml/Main.qml gui/qml/*/*.qml
 ```
 
-The generator writes `Apex5.qmltypes`, `apex5metatypes.json` and `qmldir`
-under the gitignored `Apex5/` directory. Run it on a fresh checkout and
+The generator writes `OpenFlydigi.qmltypes`, `openflydigimetatypes.json` and `qmldir`
+under the gitignored `OpenFlydigi/` directory. Run it on a fresh checkout and
 after changing model properties or methods. `-I .` lets qmllint resolve
 the module. `-W 0` makes the command fail on any warning.
 The generator's `collect()` discovers QObject subclasses in

@@ -7,21 +7,64 @@ from __future__ import annotations
 from dataclasses import dataclass
 from functools import partial
 
-from flydigi import gpa6, identity, registry, vader5_live
+from flydigi import gpa6, identity, registry
 from flydigi.application.gpa6_profiles import EditorWrite
 from flydigi.application.restore import preview
-from flydigi.application.settings import set_setting
-from flydigi.storage import vader5 as vader_packages, vader5_library
 from flydigi.domain import vader5 as vader_config
-from flydigi.domain.native import RestoreScope
-from flydigi.drivers import restore, vader5
-from flydigi.drivers.settings import VaderSettings
+from flydigi.domain.devices import Driver
+from flydigi.drivers import vader5
+from flydigi.storage import vader5 as vader_packages, vader5_library
 
-from .requests import VaderRequest
-
-from . import reports
+from . import gpa6 as jobs, reports
+from .gpa6_sessions import VaderSession
 from .base import Task
 from .executor import DeviceExecutor
+from .requests import VaderRequest
+
+
+def _operation(request):
+    """Adapt the older action strings once, before opening a handle."""
+    action = request.action
+    if action == "poll":
+        return jobs.Poll()
+    if action in ("read", "verify", "backup", "library-backup"):
+        return jobs.Read()
+    if action == "switch":
+        return jobs.Switch(request.baseline, request.slot)
+    if action in ("profile", "lighting"):
+        return EditorWrite(request.baseline, request.candidate, lighting=action == "lighting", save=request.save)
+    if action == "setting":
+        return jobs.Setting(request.setting, request.baseline, request.save)
+    if action == "restore":
+        review = request.preview
+        if review is None or review.plan.before != request.baseline or request.save:
+            raise ValueError("Restore destination or scope changed. Review the current profile.")
+        return jobs.Restore(review)
+    if action in ("record", "vibration"):
+        if request.baseline is None or request.baseline.uid != request.uid:
+            raise identity.WrongDevice("Reload the selected controller before continuing.")
+        return jobs.Record(request.baseline.slot) if action == "record" else jobs.Vibration(request.baseline.slot)
+    raise ValueError("Unknown Vader 5 Pro operation.")
+
+
+def _backup(request, snapshot):
+    current = vader_config.Config.thaw(snapshot)
+    if request.baseline is not None and current.cfg_id != request.baseline.slot:
+        return "The active profile changed. No backup was created."
+    if request.action == "library-backup":
+        vader5_library.Library().add(current, name=request.filename or None)
+        return f"Added profile {current.cfg_id + 1} to the Vader library."
+    vader_packages.export_config(request.filename, current)
+    return f"Backed up profile {current.cfg_id + 1} and controller settings to {request.filename}."
+
+
+def _verified(request):
+    message = ("Save queued. Flash persistence is unconfirmed." if request.save else
+               "Restored to RAM." if request.action == "restore" else "Applied to RAM.")
+    message += " Read-back matched."
+    if request.action in ("profile", "restore"):
+        message += " Check playback on the controller."
+    return message
 
 
 def _vader_config(io, request):
@@ -30,88 +73,48 @@ def _vader_config(io, request):
     recovery = None
     action = request.action
     result = None
+    message = ""
     reload_required = False
     try:
-        baseline = vader_config.Config.thaw(request.baseline) if request.baseline else None
         if action in ("preview", "library-preview"):
             if action == "preview":
                 package = vader_packages.load_package(request.filename)
             else:
                 package = vader5_library.load_package(vader5_library.Library().path(request.filename))
             result = preview(package, request.baseline)
-            message = ""
-        elif action == "poll":
-            # The editor owns the draft and decides whether A1 needs a full
-            # read. Its dirty domains can change even after this job starts.
-            message = ""
-            with registry.open_pad(request.path) as ctrl:
-                result = vader5.Gpa6Vader5(ctrl, request.uid).status()
-        elif action in ("read", "verify", "backup", "library-backup"):
-            with registry.open_pad(request.path) as ctrl:
-                current = vader5.read_config(ctrl, expected_uid=request.uid)
-            if request.cancelled.is_set():
-                return
-            result = current
-            if (action in ("backup", "library-backup") and baseline is not None
-                    and current.cfg_id != baseline.cfg_id):
-                message = "The active profile changed. No backup was created."
-            elif action == "library-backup":
-                vader5_library.Library().add(current, name=request.filename or None)
-                message = f"Added profile {current.cfg_id + 1} to the Vader library."
-            elif action == "backup":
-                vader_packages.export_config(request.filename, current)
-                message = f"Backed up profile {current.cfg_id + 1} and controller settings to {request.filename}."
-            else:
-                message = ""
-        elif action in ("record", "vibration"):
-            with registry.open_pad(request.path) as ctrl:
-                options = dict(expected_uid=request.uid, expected_slot=baseline.cfg_id, stop=request.stop)
-                if action == "record":
-                    result = vader5_live.record(ctrl, ready=lambda: io.publish(reports.VaderRecordingReady(request)),
-                                                **options)
-                    message = "Recording cancelled before capture started." if result is None else ""
-                else:
-                    vader5_live.test_vibration(ctrl, **options)
-                    message = "Vibration test finished."
-        elif action in ("switch", "profile", "lighting", "setting", "restore"):
-            recovery = vader_packages.recovery_path()
-            publish = partial(vader_packages.publish_recovery, recovery)
+        else:
+            operation = _operation(request)
+            publish = None
+            if isinstance(operation, (jobs.Switch, EditorWrite, jobs.Setting, jobs.Restore)):
+                recovery = vader_packages.recovery_path()
+                publish = partial(vader_packages.publish_recovery, recovery)
             with registry.open_pad(request.path) as ctrl:
                 if request.cancelled.is_set():
                     return
-                options = dict(expected_uid=request.uid, expected_config=baseline,
-                               publish_recovery=publish, cancelled=request.cancelled, dispatched=request.dispatched)
-                if action == "switch":
-                    result = vader5.switch_slot(ctrl, request.slot, **options)
-                    message = f"Selected profile {result.cfg_id + 1}."
+                session = VaderSession(
+                    vader5.Gpa6Vader5(ctrl, request.uid), cancelled=request.cancelled,
+                    dispatched=request.dispatched, publish_recovery=publish, stop=request.stop,
+                    ready=lambda: io.publish(reports.VaderRecordingReady(request)))
+                reply = jobs.dispatch(jobs.NativeRequest(Driver.VADER5, request.uid, operation), session)
+            if isinstance(reply, jobs.Status):
+                result = reply.state
+            elif isinstance(reply, jobs.Effect):
+                result = reply.steps
+                if action == "vibration":
+                    message = "Vibration test finished."
+                elif result is None:
+                    message = "Recording cancelled before capture started."
+            else:
+                result = reply.snapshot
+                if isinstance(operation, jobs.Read):
+                    if request.cancelled.is_set():
+                        return
+                    if action in ("backup", "library-backup"):
+                        message = _backup(request, result)
+                elif isinstance(operation, jobs.Switch):
+                    message = f"Selected profile {result.slot + 1}."
                 else:
-                    if action == "restore":
-                        review = request.preview
-                        if (review is None or review.plan.before != request.baseline
-                                or review.plan.before.uid != request.uid or review.plan.save):
-                            raise ValueError("Restore destination or scope changed. Review the current profile.")
-                        load = (vader5_library.load_package if review.package.scope is RestoreScope.VADER_PROFILE
-                                else vader_packages.load_package)
-                        result = restore.vader(ctrl, review, load=load, publish_recovery=publish,
-                                               cancelled=request.cancelled, dispatched=request.dispatched)
-                    elif action == "setting":
-                        port = VaderSettings(ctrl, baseline, publish_recovery=publish,
-                                             save=request.save, cancelled=request.cancelled,
-                                             dispatched=request.dispatched)
-                        result = set_setting(request.setting, port).profile
-                    else:
-                        edit = EditorWrite(request.baseline, request.candidate,
-                                           lighting=action == "lighting", save=request.save)
-                        result = vader5.Gpa6Vader5(ctrl, request.uid).write_editor(
-                            edit, publish_recovery=publish, cancelled=request.cancelled,
-                            dispatched=request.dispatched)
-                    message = ("Save queued. Flash persistence is unconfirmed." if request.save else
-                               "Restored to RAM." if action == "restore" else "Applied to RAM.")
-                    message += " Read-back matched."
-                    if action in ("profile", "restore"):
-                        message += " Check playback on the controller."
-        else:
-            raise ValueError("Unknown Vader 5 Pro operation.")
+                    message = _verified(request)
     except FileExistsError:
         message = "That file already exists. Choose a new name."
     except Exception as exc:
@@ -122,8 +125,6 @@ def _vader_config(io, request):
         message = f"Vader 5 Pro {action} failed. {exc}"
     if recovery is not None and recovery.is_file():
         message += f" Recovery copy at {recovery}"
-    if isinstance(result, vader_config.Config):
-        result = result.freeze()
     return result, message, reload_required
 
 

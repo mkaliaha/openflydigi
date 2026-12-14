@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from threading import Event
 from typing import TYPE_CHECKING, Protocol
 
+from flydigi.domain.devices import Driver
 from flydigi.domain.native import EditResult, Snapshot
 
 if TYPE_CHECKING:
@@ -59,11 +60,17 @@ class ProfileLoaded:
 
 @dataclass(frozen=True)
 class LibraryFinished:
+    driver: Driver
     entries: list
     message: str
 
     def notify(self, port: DeviceWorker) -> None:
-        port.library_finished.emit(self.entries, self.message)
+        if self.driver is Driver.APEX6:
+            port.library_finished.emit(self.entries, self.message)
+        elif self.driver is Driver.VADER5:
+            port.vader_library_finished.emit(self.entries, self.message)
+        else:
+            raise ValueError("Unsupported profile library format.")
 
 
 @dataclass(frozen=True)
@@ -290,15 +297,6 @@ class VaderRecordingReady:
 
     def notify(self, port: DeviceWorker) -> None:
         port.vader_recording_ready.emit(self.request)
-
-
-@dataclass(frozen=True)
-class VaderLibraryFinished:
-    entries: list
-    message: str
-
-    def notify(self, port: DeviceWorker) -> None:
-        port.vader_library_finished.emit(self.entries, self.message)
 
 
 @dataclass(frozen=True)

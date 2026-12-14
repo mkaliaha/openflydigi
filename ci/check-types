@@ -6,7 +6,7 @@ set -euo pipefail
 # Check contracts strictly, following calls into adapters with partial annotations.
 mypy --follow-imports=silent --check-untyped-defs --disallow-untyped-defs \
     gui/models/playback_status.py gui/navigation_policy.py gui/models/mapping_editor.py \
-    gui/jobs/base.py gui/jobs/reports.py gui/jobs/requests.py \
+    gui/jobs/gpa6.py gui/jobs/gpa6_sessions.py gui/jobs/base.py gui/jobs/reports.py gui/jobs/requests.py \
     flydigi/domain flydigi/application flydigi/storage \
     flydigi/codecs/renderer.py flydigi/runtime/processes.py flydigi/runtime/playback.py \
     flydigi/runtime/engines.py flydigi/runtime/supervisor.py \

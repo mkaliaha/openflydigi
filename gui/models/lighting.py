@@ -4,11 +4,9 @@
 
 """RGB lighting state.
 
-The pad has no animation generator -- see flydigi/lighting.py -- so choosing an
-effect rewrites the frames it plays. That is why every colour or effect change
-here regenerates the blob rather than setting a mode byte and stopping.
+Both native editors stage LGHT parameters. Legacy lighting plays frames,
+so an effect change there regenerates the animation on the desktop.
 """
-from copy import deepcopy
 
 from PySide6.QtCore import (Property, QAbstractListModel, QModelIndex, QObject,
                             Qt, Signal, Slot)
@@ -17,12 +15,10 @@ from PySide6.QtQml import QmlElement
 from flydigi import lighting
 from flydigi.codecs import legacy
 from flydigi.domain.sessions import EditSession
-from flydigi.codecs.gpa6.lighting import MODES, LightingConfig as Apex6LightingConfig
-
-LIGHT_EFFECTS = [mode.title() for mode in MODES]
+from .gpa6_lighting import Gpa6LightingDraft, LIGHT_EFFECTS
 
 # See gui/models/device.py for what these two names do.
-QML_IMPORT_NAME = "Apex5"
+QML_IMPORT_NAME = "OpenFlydigi"
 QML_IMPORT_MAJOR_VERSION = 1
 
 # Space Station's own effect ids and names, with how many colours each consumes.
@@ -72,7 +68,7 @@ def from_hex(text):
 
 @QmlElement
 class ColourListModel(QAbstractListModel):
-    """The up-to-five colours an effect cycles through.
+    """Up to five legacy colours or eight native colours per effect.
 
     Colours stay as RGB tuples in Python and are converted to "#rrggbb" at the
     boundary, which QML reads as a colour directly and QtWidgets can parse.
@@ -143,7 +139,10 @@ class ColourListModel(QAbstractListModel):
     def setColour(self, row, text):
         if not 0 <= row < len(self._colours):
             return
-        colour = from_hex(text)
+        try:
+            colour = from_hex(text)
+        except ValueError:
+            return
         if self._colours[row] == colour:
             return
         self._colours[row] = colour
@@ -175,17 +174,257 @@ class ColourListModel(QAbstractListModel):
 
 
 @QmlElement
-class LightingModel(QObject):
-    """One lighting config, edited in memory until written."""
+class LightingEditor(QObject):
+    """Controls shared by the standalone editor and a native profile owner.
+
+    An owner stages the edited bytes in its own session. The controls own
+    neither write authority nor a second copy of the session baseline.
+    """
 
     loadedChanged = Signal()
-    dirtyChanged = Signal()
     effectChanged = Signal()
     brightnessChanged = Signal()
     cycleTimeChanged = Signal()
     gripSyncChanged = Signal()
-    infoChanged = Signal()
     backendChanged = Signal()
+    paletteChanged = Signal()
+    edited = Signal(bytes)
+    editRejected = Signal(str)
+
+    def __init__(self, parent=None, *, allow_sync=True, editable=None):
+        super().__init__(parent)
+        self._allow_sync = allow_sync
+        self._editable = editable
+        self._native = None
+        self._legacy = None
+        self._effect_index = 0
+        self._apex6 = False
+        self._palette_revision = 0
+        self._colours = ColourListModel(self)
+        self._colours.changed.connect(self._colours_changed)
+
+    @property
+    def _edited(self):
+        return self._native.current if self._native else self._legacy
+
+    @property
+    def _can_edit(self):
+        return self.loaded and (self._editable is None or self._editable())
+
+    @Property(bool, notify=loadedChanged)
+    def loaded(self):
+        return self._edited is not None
+
+    @Property(bool, notify=backendChanged)
+    def apex6(self):
+        return self._apex6
+
+    @Property(bool, constant=True)
+    def hasGripSync(self):
+        return self._allow_sync
+
+    @Property(ColourListModel, constant=True)
+    def colours(self):
+        return self._colours
+
+    @Property(int, notify=paletteChanged)
+    def paletteRevision(self):
+        return self._palette_revision
+
+    def invalidatePicker(self):
+        self._palette_revision += 1
+        self.paletteChanged.emit()
+
+    @Slot(int, int, str)
+    def setColour(self, revision, index, text):
+        """A picker owns one swatch in one mode of the displayed profile."""
+        if (revision != self.paletteRevision or not self._can_edit
+                or not self._colours.allowed or not 0 <= index <= self._colours.count):
+            return
+        if text and index < self._colours.count:
+            self._colours.setColour(index, text)
+            return
+        colours = self._colours.colours()
+        if not text and index < len(colours) and self._colours.canRemove:
+            del colours[index]
+        elif text and index == len(colours) and self._colours.canAdd:
+            try:
+                colours.append(from_hex(text))
+            except ValueError:
+                return
+        else:
+            return
+        self._colours.setColours(colours)
+        self._colours_changed()
+
+    def _colours_changed(self):
+        if self._native:
+            if not self._edit_native("colours", self._colours.colours()):
+                self._colours.setColours(self._native.current.colours)
+        elif self._legacy:
+            index = self._effect_index - 1
+            if 0 <= index < len(EFFECTS):
+                self._legacy.apply_effect(EFFECTS[index][1], self._colours.colours())
+            self._publish()
+
+    def _publish(self):
+        self._palette_revision += 1
+        self.edited.emit(bytes(self._edited.blob))
+        self.paletteChanged.emit()
+
+    def _edit_native(self, field, value):
+        if not self._can_edit:
+            return False
+        try:
+            if not self._native.edit(field, value):
+                return False
+        except ValueError as exc:
+            self.editRejected.emit(str(exc))
+            return False
+        if field == "mode":
+            self._show_palette()
+        self._publish()
+        return True
+
+    def _show_palette(self):
+        self._colours.setColours(self._native.current.colours)
+        self._colours.setAllowed(self._native.colour_limit)
+
+    def replaceNative(self, blob):
+        self._apex6 = True
+        self._legacy = None
+        self._native = Gpa6LightingDraft(blob, allow_sync=self._allow_sync) if blob is not None else None
+        if self._native:
+            self._show_palette()
+        self._notify_loaded()
+
+    def _notify_loaded(self):
+        self.invalidatePicker()
+        for signal in (self.backendChanged, self.loadedChanged, self.effectChanged,
+                       self.brightnessChanged, self.cycleTimeChanged, self.gripSyncChanged):
+            signal.emit()
+
+    @Property("QStringList", notify=backendChanged)
+    def effectNames(self):
+        return list(LIGHT_EFFECTS if self._apex6 else EFFECT_NAMES)
+
+    @Property(int, notify=effectChanged)
+    def effect(self):
+        return self._native.current.mode if self._native else self._effect_index
+
+    @effect.setter
+    def effect(self, value):
+        value = int(value)
+        if not self._can_edit or not 0 <= value < len(self.effectNames) or value == self.effect:
+            return
+        if self._native:
+            if not self._edit_native("mode", value):
+                return
+            self.brightnessChanged.emit()
+            self.cycleTimeChanged.emit()
+        else:
+            self._effect_index = value
+            self._colours.setAllowed(EFFECTS[value - 1][2] if value else 1)
+            self._colours_changed()
+        self.effectChanged.emit()
+
+    @Property(bool, notify=effectChanged)
+    def hasBrightness(self):
+        return not self._apex6 or self.effect != 0
+
+    @Property(bool, notify=effectChanged)
+    def hasSpeed(self):
+        return not self._apex6 or self.effect in (2, 3, 4, 5)
+
+    @Property(int, notify=brightnessChanged)
+    def brightness(self):
+        return self._edited.brightness if self._edited else 0
+
+    @brightness.setter
+    def brightness(self, value):
+        value = max(0, min(self.brightnessMax, int(value)))
+        if not self._can_edit or self.brightness == value:
+            return
+        if self._native:
+            if not self._edit_native("brightness", value):
+                return
+        else:
+            self._legacy.brightness = value
+            self._publish()
+        self.brightnessChanged.emit()
+
+    @Property(int, notify=backendChanged)
+    def brightnessMax(self):
+        return 100 if self._apex6 else lighting.BRIGHTNESS_MAX
+
+    @Property(int, notify=cycleTimeChanged)
+    def cycleTime(self):
+        """As stored on legacy controllers. Bigger is slower."""
+        if self._apex6:
+            return 100 - self.speed
+        return self._legacy.cycle_time if self._legacy else CYCLE_MIN
+
+    @cycleTime.setter
+    def cycleTime(self, value):
+        if self._apex6:
+            self.speed = 100 - int(value)
+            return
+        value = max(CYCLE_MIN, min(CYCLE_MAX, int(value)))
+        if not self._can_edit or self.cycleTime == value:
+            return
+        self._legacy.cycle_time = value
+        self._publish()
+        self.cycleTimeChanged.emit()
+
+    @Property(int, notify=cycleTimeChanged)
+    def speed(self):
+        if self._apex6:
+            return self._edited.speed if self._edited else 50
+        return invert_cycle(self.cycleTime)
+
+    @speed.setter
+    def speed(self, value):
+        if self._apex6:
+            value = max(0, min(100, int(value)))
+            if value != self.speed and self.loaded and self._edit_native("speed", value):
+                self.cycleTimeChanged.emit()
+        else:
+            self.cycleTime = invert_cycle(value)
+
+    @Property(int, notify=backendChanged)
+    def speedMin(self):
+        return 0 if self._apex6 else CYCLE_MIN
+
+    @Property(int, notify=backendChanged)
+    def speedMax(self):
+        return 100 if self._apex6 else CYCLE_MAX
+
+    @Property(bool, notify=gripSyncChanged)
+    def gripSync(self):
+        """Legacy LED byte 9 or the native LGHT vibration flag."""
+        return bool(self._edited.grip_sync) if self._edited else False
+
+    @gripSync.setter
+    def gripSync(self, value):
+        value = bool(value)
+        if not self._can_edit or not self.hasGripSync or self.gripSync == value:
+            return
+        if self._native:
+            if not self._edit_native("grip_sync", value):
+                return
+        else:
+            self._legacy.grip_sync = value
+            self._publish()
+        self.gripSyncChanged.emit()
+
+
+@QmlElement
+class LightingModel(LightingEditor):
+    """Own Apex and legacy lighting submissions and their verified replies."""
+
+    dirtyChanged = Signal()
+    infoChanged = Signal()
+    writeStateChanged = Signal()
 
     # Legacy lighting shares the exact bank ID with the profile.
     writeRequested = Signal(bytes, bytes, bool, str, int)
@@ -195,37 +434,22 @@ class LightingModel(QObject):
         super().__init__(parent)
         self._session = EditSession(byte_domain=4)
         self._reload_revision = None
-        self._edited = None
-        self._effect_index = 0    # 0 is KEEP_CURRENT
-        self._colours = ColourListModel(self)
-        self._effects = {}
-        self._colours.changed.connect(self._regenerate)
+        self.edited.connect(self._mark)
+        self.backendChanged.connect(self.writeStateChanged)
         self._info = ""
-        self._apex6 = False
         self._profile_blocked = False
+        self.controller = None
         self._restoring = False
 
-    @Property(bool, notify=backendChanged)
-    def apex6(self):
-        return self._apex6
-
-    @Property(bool, notify=backendChanged)
+    @Property(bool, notify=writeStateChanged)
     def writing(self):
         return self._session.pending is not None
 
-    @Property(bool, notify=backendChanged)
+    @Property(bool, notify=writeStateChanged)
     def canWrite(self):
         # A legacy reply carries the raw bank ID. The picker shows 0–3.
         return (self.loaded and not self.writing and not self._profile_blocked and not self._restoring
                 and (self._session.slot < 0 or self._session.slot == self._session.active))
-
-    @Property(bool, notify=effectChanged)
-    def hasBrightness(self):
-        return not self._apex6 or self.effect != 0
-
-    @Property(bool, notify=effectChanged)
-    def hasSpeed(self):
-        return not self._apex6 or self.effect in (2, 3, 4, 5)
 
     @property
     def revision(self):
@@ -261,7 +485,7 @@ class LightingModel(QObject):
         if self._apex6 and slot == self._session.raw:
             self._session.saved = True
             self._session.staged.pop(slot, None)
-            self._mark(encode=False)
+            self.dirtyChanged.emit()
 
     @property
     def reloadPending(self):
@@ -273,6 +497,7 @@ class LightingModel(QObject):
 
     def cancelSelection(self):
         self.cancelReload()
+        self.invalidatePicker()
         self._session.select(self._session.uid, retain=True)
         self.backendChanged.emit()
 
@@ -284,13 +509,12 @@ class LightingModel(QObject):
         self._reload_revision = None
         self._session.select("")
         self._apex6 = apex6
-        self._effects.clear()
-        self._edited = None
+        self._native = self._legacy = None
+        self._effect_index = 0
         self._info = ""
-        self.backendChanged.emit()
-        self.loadedChanged.emit()
+        self._notify_loaded()
         self.infoChanged.emit()
-        self._mark()
+        self.dirtyChanged.emit()
 
     def _open(self, blob, uid, slot, *, apex6):
         active = self._session.active
@@ -298,19 +522,10 @@ class LightingModel(QObject):
             self._session.select(uid)
             self._session.active = active
         self._reload_revision = None
-        self._effects.clear()
         self._apex6 = apex6
         raw = bytes(blob)
-        displayed = legacy.logical_slot(slot) if slot >= 0 else slot
+        displayed = legacy.logical_slot(slot) if not apex6 and slot >= 0 else slot
         self._session.opened(raw, displayed, slot, contents=raw)
-
-    @Property(ColourListModel, constant=True)
-    def colours(self):
-        return self._colours
-
-    @Property(bool, notify=loadedChanged)
-    def loaded(self):
-        return self._edited is not None
 
     @Property(bool, notify=dirtyChanged)
     def dirty(self):
@@ -342,149 +557,24 @@ class LightingModel(QObject):
     def info(self):
         return self._info
 
-    @Property("QStringList", notify=backendChanged)
-    def effectNames(self):
-        return list(LIGHT_EFFECTS if self._apex6 else EFFECT_NAMES)
-
-    @Property(int, notify=effectChanged)
-    def effect(self):
-        """Index into `effectNames`; 0 leaves the pad's frames alone."""
-        return self._effect_index
-
-    @effect.setter
-    def effect(self, value):
-        value = int(value)
-        if not 0 <= value < len(self.effectNames):
-            return
-        if self._effect_index == value:
-            return
-        if self._apex6 and self.loaded:
-            # Only the selected effect is serialized. Visiting Solid must
-            # not trim a Gradient palette or change its brightness and speed.
-            self._effects[self.effect] = self._edited
-            if value in self._effects:
-                sync = self.gripSync
-                self._edited = self._effects.pop(value)
-                self._effect_index = value
-                self._colours.setColours(self._edited.colours)
-                self._colours.setAllowed(self._max_colours())
-                changed = sync != self.gripSync
-                self._edited.grip_sync = sync
-                self._mark(encode=changed)
-                self.effectChanged.emit()
-                self.brightnessChanged.emit()
-                self.cycleTimeChanged.emit()
-                return
-            self._edited = deepcopy(self._edited)
-        self._effect_index = value
-        self.effectChanged.emit()
-        self._regenerate()
-
-    @Property(int, notify=brightnessChanged)
-    def brightness(self):
-        return self._edited.brightness if self._edited else 0
-
-    @brightness.setter
-    def brightness(self, value):
-        if self._edited is None:
-            return
-        value = max(0, min(self.brightnessMax, int(value)))
-        if self._edited.brightness == value:
-            return
-        self._edited.brightness = value
-        self.brightnessChanged.emit()
-        self._mark()
-
-    @Property(int, notify=backendChanged)
-    def brightnessMax(self):
-        return 100 if self._apex6 else lighting.BRIGHTNESS_MAX
-
-    @Property(int, notify=cycleTimeChanged)
-    def cycleTime(self):
-        """As stored: bigger is slower."""
-        if self._apex6:
-            return 100 - self.speed
-        return self._edited.cycle_time if self._edited else CYCLE_MIN
-
-    @cycleTime.setter
-    def cycleTime(self, value):
-        if self._apex6:
-            self.speed = 100 - int(value)
-            return
-        if self._edited is None:
-            return
-        value = max(CYCLE_MIN, min(CYCLE_MAX, int(value)))
-        if self._edited.cycle_time == value:
-            return
-        self._edited.cycle_time = value
-        self.cycleTimeChanged.emit()
-        self._mark()
-
-    @Property(int, notify=cycleTimeChanged)
-    def speed(self):
-        """The same number the other way up, so right is faster."""
-        if self._apex6:
-            return self._edited.speed if self._edited else 50
-        return invert_cycle(self.cycleTime)
-
-    @speed.setter
-    def speed(self, value):
-        if self._apex6:
-            if self._edited is not None:
-                self._edited.speed = max(0, min(100, int(value)))
-                self.cycleTimeChanged.emit()
-                self._mark()
-            return
-        self.cycleTime = invert_cycle(value)
-
-    @Property(int, notify=backendChanged)
-    def speedMin(self):
-        return 0 if self._apex6 else CYCLE_MIN
-
-    @Property(int, notify=backendChanged)
-    def speedMax(self):
-        return 100 if self._apex6 else CYCLE_MAX
-
-    @Property(bool, notify=gripSyncChanged)
-    def gripSync(self):
-        """The lighting's reaction to vibration -- LED-blob byte 9.
-
-        This was bound to byte 2 for its whole life, under the name "React to
-        rumble". Byte 2 is inert on this pad; byte 9 is the one that measurably
-        dims the ring while a motor runs. See flydigi/lighting.py.
-        """
-        return bool(self._edited.grip_sync) if self._edited else False
-
-    @gripSync.setter
-    def gripSync(self, value):
-        if self._edited is None:
-            return
-        value = bool(value)
-        if bool(self._edited.grip_sync) == value:
-            return
-        self._edited.grip_sync = value
-        self.gripSyncChanged.emit()
-        self._mark()
-
     # -- loading and writing -----------------------------------------------
 
     @Slot(bytes, str, int)
     def configLoaded(self, blob, uid="", slot=-1):
         self._open(blob, uid, slot, apex6=False)
-        self._edited = lighting.LedConfig(bytearray(blob), max(slot, 0))
+        self._native = None
+        self._legacy = lighting.LedConfig(bytearray(blob), max(slot, 0))
         self._effect_index = 0
         # Seed from a lit LED, since frame 0 of a breath is black.
         self._colours.setColours([self._first_lit() or lighting.DEFAULT_COLOUR])
-        self._colours.setAllowed(self._max_colours())
+        self._colours.setAllowed(1)
         self._info = (
             f"{self._edited.frames} frames of {self._edited.leds_per_frame} LEDs, "
             f"protocol v{self._edited.version:#06x}. The pad has no effect "
             "generator — choosing an effect rewrites the frames it plays.")
-        for signal in (self.loadedChanged, self.effectChanged,
-                       self.brightnessChanged, self.cycleTimeChanged,
-                       self.gripSyncChanged, self.infoChanged, self.backendChanged):
-            signal.emit()
-        self._mark()
+        self._notify_loaded()
+        self.infoChanged.emit()
+        self.dirtyChanged.emit()
 
     @Slot(bytes, str, int)
     def apex6ConfigLoaded(self, blob, uid, slot):
@@ -495,16 +585,10 @@ class LightingModel(QObject):
                      and (self.dirty or self._session.baseline == blob)))):
             return
         self._open(blob, uid, slot, apex6=True)
-        self._edited = Apex6LightingConfig(blob)
-        self._effect_index = self._edited.mode
-        self._colours.setColours(self._edited.colours)
-        self._colours.setAllowed(self._max_colours())
         self._info = "Lighting belongs to this profile. Applied changes may persist without an explicit save."
-        for signal in (self.backendChanged, self.loadedChanged, self.effectChanged,
-                       self.brightnessChanged, self.cycleTimeChanged,
-                       self.gripSyncChanged, self.infoChanged):
-            signal.emit()
-        self._mark(encode=False)
+        self.replaceNative(blob)
+        self.infoChanged.emit()
+        self.dirtyChanged.emit()
 
     def _first_lit(self):
         for frame in range(self._edited.frames):
@@ -513,45 +597,32 @@ class LightingModel(QObject):
                     return led
         return None
 
-    def _max_colours(self):
-        if self._apex6:
-            return 1 if self.effect == 1 else 8 if self.effect in (2, 3) else 0
-        index = self._effect_index - 1
-        return EFFECTS[index][2] if 0 <= index < len(EFFECTS) else 1
+    @property
+    def nativeBytes(self):
+        return bytes(self._native.current.blob)
 
-    def _regenerate(self):
-        """Rewrite the frames -- the only thing that changes the look."""
-        if self._edited is None:
-            return
-        self._colours.setAllowed(self._max_colours())
-        if self._apex6:
-            self._edited.mode = self.effect
-            self._edited.colours = self._colours.colours()
-            self._mark()
-            return
-        index = self._effect_index - 1
-        if 0 <= index < len(EFFECTS):
-            _name, effect, _allowed = EFFECTS[index]
-            self._edited.apply_effect(effect, self._colours.colours())
-        self._mark()
-
-    def _mark(self, encode=True):
-        """Recompute the derived dirty state, then announce it.
-
-        Notify even when only saveNeeded changes, as on a flash save.
-        """
-        if encode and self._apex6 and self._edited is not None:
-            self._edited.encode()
-        self._session.edited(None if self._edited is None else bytes(self._edited.blob))
+    def _mark(self, blob):
+        self._session.edited(blob)
         self.dirtyChanged.emit()
 
     @Slot(bool)
     def write(self, save):
         if not self.canWrite:
             return
+        if self._apex6 and self.controller is not None:
+            self.controller.write(lighting=True, save=bool(save), revision=self.controller.revision)
+            return
+        self._submit(save)
+
+    def submitNative(self, edit):
+        # Independent passive lighting reads may predate the full snapshot.
+        # The worker checks both baselines before making any change.
+        self._submit(edit.save, candidate=edit.candidate.block(4))
+
+    def _submit(self, save, candidate=None):
         # A second diff against the same baseline could omit bytes reverted
         # while this request is in flight. Editing remains available.
-        job = self._session.submit(object(), bytes(self._edited.blob))
+        job = self._session.submit(object(), bytes(self._edited.blob) if candidate is None else candidate)
         self.backendChanged.emit()
         signal = self.apex6WriteRequested if self._apex6 else self.writeRequested
         signal.emit(job.candidate, job.baseline, bool(save), job.uid, job.raw)
@@ -575,8 +646,11 @@ class LightingModel(QObject):
         if self._finish(blob, uid, slot) is None:
             return False
         self._session.verified_bytes(bytes(blob), saved=bool(saved))
-        if self._apex6 and not self.dirty:
-            self._effects.clear()
-        self._mark(encode=False)
+        if self._native and self._native.verified(blob):
+            self._show_palette()
+            self.invalidatePicker()
+            self.brightnessChanged.emit()
+            self.cycleTimeChanged.emit()
+        self.dirtyChanged.emit()
         self.backendChanged.emit()
         return True

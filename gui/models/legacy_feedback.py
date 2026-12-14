@@ -9,7 +9,7 @@ from flydigi import effects
 from flydigi.domain import controls, models
 from .profile_common import Decodes
 
-QML_IMPORT_NAME = "Apex5"
+QML_IMPORT_NAME = "OpenFlydigi"
 QML_IMPORT_MAJOR_VERSION = 1
 
 

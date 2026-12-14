@@ -197,12 +197,23 @@ def test_everything_that_opens_a_pad_to_write_takes_the_guard():
                 # handle, including firmware, capabilities, formats and UUID.
                 # The desktop binds both the passive poll and the editor
                 # write to the original requested UUID through Gpa6Pad.
-                bound = "vader5.Gpa6Vader5(ctrl, request.uid)."
-                if ("vader5.read_config(" in body and
-                        ("vader5.write_config(" in body or
-                         (rel == "gui/jobs/vader.py" and bound + "status(" in body
-                          and bound + "write_editor(" in body))):
+                if "vader5.read_config(" in body and "vader5.write_config(" in body:
                     continue
+                if (rel == "gui/jobs/vader.py" and body.count("registry.open_pad(") == 1
+                        and "registry.open_pad(request.path)" in body
+                        and "session = VaderSession(" in body
+                        and "vader5.Gpa6Vader5(ctrl, request.uid)" in body
+                        and "jobs.dispatch(jobs.NativeRequest(Driver.VADER5, request.uid, operation), session)" in body):
+                    with open(os.path.join(root, "gui/jobs/gpa6.py")) as source:
+                        dispatch = source.read()
+                    with open(os.path.join(root, "gui/jobs/gpa6_sessions.py")) as source:
+                        session = source.read().partition("class VaderSession(Session):")[2]
+                    bound = ("driver = Driver.VADER5", "pad_type = vader5.Gpa6Vader5")
+                    checks = ("driver is not session.driver", "not isinstance(pad, session.pad_type)",
+                              "pad.uid != uid", "valid_uid(uid, driver)", "session.require_lifetime(op)",
+                              "pad.status()", "pad.read(", "pad.switch(", "pad.write_editor(")
+                    if all(marker in session for marker in bound) and all(marker in dispatch for marker in checks):
+                        continue
                 offenders.append(rel)
     check("every file that opens a pad either gates it or says why not",
           not offenders, ", ".join(offenders))

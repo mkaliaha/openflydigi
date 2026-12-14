@@ -14,7 +14,7 @@ import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls as Controls
 import org.kde.kirigami as Kirigami
-import Apex5
+import OpenFlydigi
 
 import "../components"
 
@@ -29,7 +29,6 @@ Kirigami.ScrollablePage {
             text: "Reset all to default"
             icon.name: "edit-undo"
             enabled: App.profile.loaded && !App.switchingPad
-            visible: !App.profile.apex6
             onTriggered: App.profile.resetAll()
         }
     ]
@@ -47,7 +46,7 @@ Kirigami.ScrollablePage {
         anchors.right: parent.right
         anchors.margins: Kirigami.Units.largeSpacing
         z: 10
-        visible: !App.profile.apex6 && App.device.thirdParty
+        visible: App.device.thirdParty
         type: Kirigami.MessageType.Warning
         text: "Other software is allowed to take the pad over"
               + (App.device.controlBy !== ""
@@ -59,16 +58,11 @@ Kirigami.ScrollablePage {
     ListView {
         id: keyList
         objectName: "keyList"
-        enabled: !App.switchingPad && (App.profile.apex6 ? !App.profile.reloadRequired : !App.device.thirdParty)
+        enabled: !App.switchingPad && !App.device.thirdParty
         // Null, not merely hidden. KeyMapModel reports a constant 23 rows and
         // invents an identity mapping when no config is open, so a view bound
         // to it with nothing to show renders 23 editable rows of fiction.
-        model: App.profile.loaded && !App.profile.apex6 ? App.profile.keys : null
-        header: Loader {
-            width: keyList.width
-            active: App.profile.apex6 && App.profile.loaded
-            sourceComponent: NativeFeature { sectionId: "buttons" }
-        }
+        model: App.profile.loaded ? App.profile.keys : null
         currentIndex: -1
         reuseItems: true
 

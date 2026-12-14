@@ -2,14 +2,13 @@
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Profile response curves. Legacy controls compile to a nine-point table
-// (flydigi.mapping.stick_bank); the native editor stores exact points and zones.
+// Legacy response curves compile to a nine-point table in the profile.
 
 import QtQuick
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import org.kde.kirigamiaddons.formcard as FormCard
-import Apex5
+import OpenFlydigi
 
 import "../components"
 
@@ -34,39 +33,32 @@ Kirigami.ScrollablePage {
             explanation: "Pick a profile on the Controller page."
         }
 
-        Loader {
-            Layout.fillWidth: true
-            active: App.profile.apex6 && App.profile.loaded
-            visible: active
-            sourceComponent: NativeFeature { sectionId: "sticks" }
-        }
-
         FormCard.FormHeader {
-            visible: App.profile.loaded && !App.profile.apex6
+            visible: App.profile.loaded
             title: "Left stick"
         }
 
         StickSide {
             objectName: "leftStick"
-            visible: App.profile.loaded && !App.profile.apex6
+            visible: App.profile.loaded
             side: App.profile.sticks.left
             sideName: "left"
         }
 
         FormCard.FormHeader {
-            visible: App.profile.loaded && !App.profile.apex6
+            visible: App.profile.loaded
             title: "Right stick"
         }
 
         StickSide {
             objectName: "rightStick"
-            visible: App.profile.loaded && !App.profile.apex6
+            visible: App.profile.loaded
             side: App.profile.sticks.right
             sideName: "right"
         }
 
         FormCard.FormCard {
-            visible: App.profile.loaded && !App.profile.apex6
+            visible: App.profile.loaded
             Layout.topMargin: Kirigami.Units.largeSpacing
 
             FormCard.FormTextDelegate {
