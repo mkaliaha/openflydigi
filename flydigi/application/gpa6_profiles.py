@@ -29,11 +29,22 @@ class EditorWrite:
                 or (source.get("uid"), source.get("slot")) != (before.uid, before.slot)
                 or (after.uid, after.slot, after.metadata) != (before.uid, before.slot, before.metadata)):
             raise ProtocolError("Profile source changed. Reload before writing.")
-        permitted = (4,) if self.lighting else (5, 6)
+        permitted = self.written
         if (tuple(ram for ram, _ in before.values) not in ((4, 5, 6), (1, 4, 5, 6))
                 or tuple(ram for ram, _ in before.values) != tuple(ram for ram, _ in after.values)
                 or any(data != after.block(ram) for ram, data in before.values if ram not in permitted)):
             raise ProtocolError("Changes outside the reviewed editor are not permitted")
+
+    @property
+    def written(self) -> tuple[int, ...]:
+        return (4,) if self.lighting else (5, 6)
+
+    @classmethod
+    def for_profile(cls, baseline: Snapshot, draft: Snapshot, *, save: bool) -> EditorWrite:
+        """Save can commit applied lighting. Keep an unsubmitted palette out of the write."""
+        candidate = replace(draft, values=tuple(
+            (key, baseline.block(4) if key == 4 else data) for key, data in draft.values))
+        return cls(baseline, candidate, lighting=False, save=save)
 
     @classmethod
     def for_lighting(cls, baseline: Snapshot, blob: bytes, *, save: bool) -> EditorWrite:

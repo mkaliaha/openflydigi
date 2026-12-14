@@ -3,12 +3,25 @@
 # SPDX-License-Identifier: MIT
 
 """Claim-bound identification and complete, consistently observed native RAM reads."""
+from __future__ import annotations
+
 from datetime import datetime, timezone
 
 from .. import identity, gpa6
 from ..codecs.gpa6 import rules
 from ..codecs.gpa6.blocks import RAM_BLOCKS, global_config
+from ..domain.devices import Driver, valid_uid
 from .gpa6_write import MutationGate, WriteProtocol, check_active, check_ram, read_retry
+
+
+def verified_uid(protocol: gpa6.Protocol, driver: Driver, expected_uid: str | None = None) -> str:
+    """Direct reads and edits also need a usable identity, even without discovery."""
+    uid = protocol.uid()
+    if not valid_uid(uid, driver):
+        raise identity.WrongDevice("Invalid controller UUID")
+    if expected_uid is not None and uid != expected_uid:
+        raise identity.WrongDevice("Selected controller UUID changed")
+    return uid
 
 
 class NativeEditor(gpa6.Protocol):
@@ -19,18 +32,16 @@ class NativeEditor(gpa6.Protocol):
     independent session and transport lifetimes.
     """
 
-    def __init__(self, ctrl, expected_uid, info=None, *, check_cancelled=None, dispatched=None):
+    def __init__(self, ctrl, expected_uid, info=None, *, driver, check_cancelled=None, dispatched=None):
         self._gate = MutationGate(check_cancelled, dispatched)
         super().__init__(ctrl)
         if info is None:
             info = self.info()
-        self.selected_uid = self.uid()
-        if expected_uid is not None and self.selected_uid != expected_uid:
-            raise identity.WrongDevice("selected controller UUID changed before editing")
+        self.selected_uid = verified_uid(self, driver, expected_uid)
         self.formats = self.versions()
         self.build = self._build(info)
         self.expected_slot = None
-        self._other_slots = {}
+        self._other_slots = None  # Only whole-profile transactions bind a slot table.
         self.rules = rules.from_info(info)
         self.arm_step_guard(None)
 
@@ -40,13 +51,14 @@ class NativeEditor(gpa6.Protocol):
             raise gpa6.ReloadRequired("Controller or configuration formats changed before write")
         self.expected_slot = capture["active_slot"]
         self._other_slots = {i: crc for i, crc in enumerate(capture["slot_crc16"]) if i != self.expected_slot}
+        self.arm_step_guard(None)
         return WriteProtocol(self, self._verify_identity, lambda ram: read_retry(self.read_ram, ram),
                              build=self.rules, arm_step_guard=self.arm_step_guard,
                              recovery_required=recovery_required)
 
     def _checked_state(self, when):
         state = self.config_state()
-        if state[0] != self.expected_slot or any(state[i + 1] != crc for i, crc in self._other_slots.items()):
+        if state[0] != self.expected_slot or any(state[i + 1] != crc for i, crc in (self._other_slots or {}).items()):
             raise gpa6.ReloadRequired(f"active profile changed {when} or another slot changed")
         return state
 
@@ -64,6 +76,7 @@ class NativeEditor(gpa6.Protocol):
 
     def check_abort(self):
         # Discard staging after local edits, but never on a different peer.
+        self.arm_step_guard(None)
         if self.expected_slot is not None:
             self._checked_state("before abort")
         if self.versions() != self.formats:
@@ -76,7 +89,7 @@ class NativeEditor(gpa6.Protocol):
         Consume the initial fingerprints at Begin. A separate commit
         guard can check them again without blocking a later A4 abort.
         """
-        self._expected_blocks = blocks
+        self._expected_blocks = None if blocks is None else dict(blocks)
         self._read_fingerprints = blocks is not None
         self._state = None
         self._gate.arm(record)
@@ -95,6 +108,9 @@ class NativeEditor(gpa6.Protocol):
         # Both Begin and Commit have a fresh A1. Chunks need no additional
         # reads. Abort intentionally skips dispatch guards to discard the
         # staging buffer even after a local remap or settings change.
+        if self._other_slots is not None and (
+                self._expected_blocks is None or self._expected_blocks.keys() != RAM_BLOCKS.keys()):
+            raise gpa6.ProtocolError("A bound write requires a fresh check of all profile RAM")
         if self._expected_blocks is not None:
             if self._state is not None:
                 check_active(self._state, self.expected_slot, self._expected_blocks, self.rules)
@@ -103,6 +119,9 @@ class NativeEditor(gpa6.Protocol):
             if not staging:
                 self._expected_blocks = None
         self._gate.before_send(staging=staging)
+        # A failed preflight must not consume the next attempt's fingerprints.
+        # After A4 Begin, only qualified builds can repeat A3 before commit.
+        self._read_fingerprints = False
 
     @staticmethod
     def _build(info):
@@ -120,7 +139,6 @@ class NativeEditor(gpa6.Protocol):
         if not staging and self.versions() != self.formats:
             raise gpa6.ReloadRequired("Configuration formats changed before dispatch")
         if self._read_fingerprints:
-            self._read_fingerprints = False
             check_ram(self, self.expected_slot, self._expected_blocks)
         if self._build(self.info()) != self.build:
             raise identity.WrongDevice("Controller model, capabilities or firmware changed before dispatch")
@@ -136,7 +154,8 @@ class ApexEditor(NativeEditor):
 
     def __init__(self, ctrl, expected_uid, *, check_cancelled=None, dispatched=None):
         info = identity.require(ctrl, "k6")["info"]
-        super().__init__(ctrl, expected_uid, info, check_cancelled=check_cancelled, dispatched=dispatched)
+        super().__init__(ctrl, expected_uid, info, driver=Driver.APEX6,
+                         check_cancelled=check_cancelled, dispatched=dispatched)
 
 
 def read_snapshot(protocol, uid, info, versions, *, schema, decode, recheck_info=False):

@@ -441,6 +441,107 @@ class ApexCliTests(unittest.TestCase):
     def mutations(self):
         return [cmd for cmd, _ in self.pad.history if cmd in (0xa0, 0xa2, 0xa4, 0xa7, 0x53)]
 
+    def paired(self):
+        from flydigi.cli import apex6, vader5
+        from flydigi.cli.common import Context
+
+        for cli, address in ((apex6, "mock:pad0"), (vader5, "mock:pad2")):
+            pad = registry.open_pad(address)
+            self.addCleanup(pad.close)
+            pad.history = deque()
+
+            def invoke(*args, error=False, select=True):
+                selector = ["--device", address] if select else []
+                out, err = StringIO(), StringIO()
+                status = cli.main([*selector, *map(str, args)], Context(out, err))
+                self.assertEqual(bool(status), error, (args, err.getvalue()))
+                return err.getvalue() if error else out.getvalue()
+
+            yield pad, invoke
+
+    def test_paired_reads_and_both_preview_spellings_never_write(self):
+        for pad, invoke in self.paired():
+            with self.subTest(pad=pad.uid):
+                current = json.loads(invoke("show"))
+                self.assertEqual((current["uid"], current["slot"], current["preview"]), (pad.uid, 1, False))
+                preview = json.loads(invoke("show", "--preview", self.file, "--from-slot", 1))
+                self.assertEqual(preview, json.loads(invoke("apply", self.file, "--preview")))
+                self.assertTrue(preview["preview"])
+                self.assertEqual(preview["settings"]["sleep_time"], 19)
+                invoke("show", "--preview", self.file, "--from-slot", 2, error=True)
+                invoke("apply", self.file, "--preview", "--from-slot", 2, error=True)
+                invoke("apply", self.file, "--preview", "--save", "--yes", "--from-slot", 1, error=True)
+                self.assertFalse(any(c in (0xa0, 0xa2, 0xa4, 0xa7, 0x53) for c, _ in pad.history))
+
+    def test_conflicting_or_unused_guards_never_open_a_controller(self):
+        from flydigi.cli import apex6, vader5
+        from flydigi.cli.common import Context
+
+        def rejected(cli, *args):
+            context = Context(StringIO(), StringIO())
+            command = ["--device", "mock:pad0", *map(str, args)]
+            self.assertEqual(cli.main(command, context), 2, args)
+
+        with patch.object(registry, "open_apex6", side_effect=AssertionError("unexpected Apex probe")), \
+                patch.object(registry, "resolve_vader5", side_effect=AssertionError("unexpected Vader probe")):
+            for cli in (apex6, vader5):
+                for short in ("--y", "--exper"):
+                    rejected(cli, short, "apply", self.file, "--from-slot", 1)
+                    rejected(cli, "save", short, "--from-slot", 1)
+                    rejected(cli, "apply", self.file, "--from-slot", 1, short)
+                    rejected(cli, "library", "restore", "abc", "--from-slot", 1, short)
+                repeated = ["--from-slot", 2, "--from-slot", 1]
+                rejected(cli, "show", *repeated)
+                rejected(cli, "slot", 3, *repeated, "--yes")
+                rejected(cli, "apply", self.file, *repeated, "--yes")
+                rejected(cli, "apply", self.file, "--preview", "--recovery", self.recovery)
+                rejected(cli, "apply", self.file, "--yes", "--from-slot", 1,
+                         "--recovery", self.file, "--recovery", self.recovery)
+                repeated_alias = ["--slot", 2, "--slot", 1]
+                mixed = ["--slot", 2, "--from-slot", 1]
+                for flags in (repeated_alias, mixed, mixed[2:] + mixed[:2]):
+                    rejected(cli, "restore", self.file, *flags, "--yes")
+                    rejected(cli, "library", "restore", "abc", *flags, "--yes")
+            for command in (["bind", "a"], ["gyro"], ["light"], ["vibration"], ["trigger-scene", "left"]):
+                rejected(apex6, *command, "--from-slot", 1)
+                rejected(apex6, *command, "--recovery", self.recovery)
+
+    def test_paired_catalog_backup_and_restore_preserve_destination_globals(self):
+        from flydigi.storage import apex6
+        for pad, invoke in self.paired():
+            with self.subTest(pad=pad.uid):
+                directory = self.file.parent / pad.uid
+                library = ["library", "--directory", directory]
+                recovery = self.file.parent / f"{pad.uid}.json"
+                original = {ram: pad.ram(ram) for ram in (4, 5, 6)}
+                entry = json.loads(invoke(*library, "backup", "--name", "Before edits"))
+                self.assertEqual(entry["name"], "Before edits")
+                restore = [*library, "restore", entry["id"]]
+                matched = json.loads(invoke(*restore, "--from-slot", 1, "--yes"))
+                self.assertEqual(matched["name"], "Before edits")
+                for options in (["--from-slot", 1], ["--from-slot", 2, "--yes"],
+                                ["--from-slot", 1, "--yes", "--full"]):
+                    invoke(*restore, *options, error=True)
+                if pad is not self.pad:
+                    invoke(*restore, "--yes", error=True)
+                    invoke(*restore, "--from-slot", 1, "--yes", select=False, error=True)
+                    invoke(*library, "backup", select=False, error=True)
+                    invoke("apply", self.file, "--yes", error=True)
+                    invoke("apply", self.file, "--from-slot", 1, error=True)
+                self.assertFalse(any(c in (0xa0, 0xa2, 0xa4, 0xa7, 0x53) for c, _ in pad.history))
+                invoke("apply", self.file, "--from-slot", 1, "--yes")
+                edited = {ram: pad.ram(ram) for ram in (1, 4, 5, 6)}
+                self.assertNotEqual(edited[5], original[5])
+                pad.history.clear()
+                result = json.loads(invoke(*restore, "--from-slot", 1, "--yes", "--recovery", recovery, "--save"))
+                self.assertTrue(result["saved"])
+                self.assertEqual(result["name"], "Before edits")
+                self.assertEqual([cmd for cmd, _ in pad.history if cmd in (0xa0, 0xa2, 0xa7)], [0xa7])
+                self.assertEqual(pad.ram(1), edited[1])
+                self.assertEqual({ram: pad.ram(ram) for ram in original}, original)
+                recovered = apex6.load_backup(recovery) if pad is self.pad else backup.load_config(recovery)
+                self.assertEqual(recovered.freeze().blocks(), edited)
+
     def test_preview_and_write_share_all_four_domains_and_one_verified_recovery(self):
         from flydigi.storage import apex6
         before = {ram: self.pad.ram(ram) for ram in (1, 4, 5, 6)}

@@ -358,7 +358,7 @@ class Controller:
                     self._send_report(b"\0" + separator[1:], 0.25, bool)
         return []
 
-    def probe_native_info(self, wait):
+    def probe_gpa6_info(self, wait):
         """Try only GPA6 command 1 on an unresponsive legacy Vader receiver."""
         if not self.unnumbered_legacy:
             raise ValueError("Expected an unnumbered Vader receiver")

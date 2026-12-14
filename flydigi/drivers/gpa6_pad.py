@@ -15,7 +15,7 @@ from ..codecs.gpa6 import rules
 from ..domain.devices import Driver
 from ..domain.native import Plan, Snapshot
 from . import gpa6_write
-from .native import checked_global
+from .native import checked_global, verified_uid
 
 C = TypeVar("C", bound=gpa6_write.Configuration)
 Capture = dict[str, Any]
@@ -24,6 +24,11 @@ Check = Callable[[], None]
 
 def _state(capture: Capture) -> tuple[int, ...]:
     return (capture["active_slot"], *capture["slot_crc16"], capture["global_crc16"])
+
+
+def switch_rejected(error: BaseException) -> bool:
+    """Only a refusal of selection itself proves the outgoing slot stayed active."""
+    return isinstance(error, gpa6.CommandRejected) and error.command == 0xa2
 
 
 class _Selection(gpa6.Protocol):
@@ -88,7 +93,7 @@ class Gpa6Pad(ABC, Generic[C]):
             protocol = self._status_reader()
             state = protocol.config_state()
             # A receiver can keep its handle while a peer takes over.
-            if protocol.uid() != self.uid:
+            if verified_uid(protocol, self.driver) != self.uid:
                 raise identity.WrongDevice("Selected controller UUID changed during status read.")
             return state
 
@@ -223,6 +228,6 @@ class Gpa6Pad(ABC, Generic[C]):
                 return after
             except Exception as exc:
                 # A refusal of a later read is still an ambiguous selection.
-                if not protocol.sent or (isinstance(exc, gpa6.CommandRejected) and exc.command == 0xa2):
+                if not protocol.sent or switch_rejected(exc):
                     raise
                 raise gpa6.ReloadRequired(f"Profile switch unconfirmed. Reload the active profile. {exc}") from exc

@@ -708,7 +708,10 @@ class RacingPlaybackTests(unittest.TestCase):
         self.assertEqual(self.pad.runtime[16], (1, b"\x40"))
         session.deliver(xhaptics_racing.REALTIME)
         self.assertEqual(self.pad.runtime[16], (2, b"\x40\x00"))
-        self.assertEqual([cmd for cmd, _ in self.pad.history].count(4), 1)  # Only startup reads the UUID.
+        # Both UUID checks belong to startup. Re-arming a running stream
+        # leaves the timing-sensitive audio path free of control reads.
+        self.assertEqual([cmd for cmd, _ in reports].count(4), 2)
+        self.assertNotIn(4, [cmd for cmd, _ in list(self.pad.history)[len(reports):]])
         session.stop()
 
     def test_native_water_restores_individual_rotary_grip_gains(self):
@@ -1070,6 +1073,29 @@ class LifecycleTests(unittest.TestCase):
         with self.assertRaises(identity.WrongDevice):
             self.session().start()
         self.assertFalse(any(c == 0x53 for c, _ in self.pad.history))
+
+    def test_setup_refuses_a_replacement_or_missing_peer_after_passive_reads(self):
+        for fault, error in (("replaced", identity.WrongDevice), ("timeout", gpa6.ReplyTimeout)):
+            with self.subTest(fault=fault):
+                pad = FakeApex6(device_type=150, versions=(25, 110, 10))
+                pad.main_firmware = 0x9086
+                session = waveform.GripSession(pad, experimental=True, expected_uid=pad.uid)
+                send = pad.send
+
+                def change_peer(report, **kwargs):
+                    result = send(report, **kwargs)
+                    if report[3] == 0xa1:
+                        if fault == "replaced":
+                            pad.uid = "ff" * 16
+                        else:
+                            pad.faults[4] = deque(["drop"])
+                    return result
+
+                with patch.object(pad, "send", change_peer), self.assertRaises(error):
+                    session.start()
+                self.assertEqual([cmd for cmd, _ in pad.history], [1, 4, 7, 0xa1, 4])
+                self.assertIsNone(pad._grip_session)
+                self.assertFalse(session.active)
 
     def test_unknown_motor_layout_prevents_replay_after_stop(self):
         for offset, value in ((0, 3), (1, 3), (12, 255), (23, 3), (25, 255)):

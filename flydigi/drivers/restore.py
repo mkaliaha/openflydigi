@@ -39,7 +39,7 @@ def _guard(review: Preview, load: Callable[[str], Package],
 
 def apex(ctrl: Handle, review: Preview, *, load: Callable[[str], Package],
          publish_recovery: Callable[[ProfileConfig], object],
-         check_cancelled: Callable[[], None] | None = None) -> Snapshot:
+         check_cancelled: Callable[[], None] | None = None, dispatched: Event | None = None) -> Snapshot:
     if review.package.scope not in (RestoreScope.APEX_PROFILE, RestoreScope.APEX_FULL):
         raise ValueError("Expected an Apex profile or full backup restore")
     target = review.plan.before
@@ -47,13 +47,15 @@ def apex(ctrl: Handle, review: Preview, *, load: Callable[[str], Package],
         ctrl, ProfileConfig.thaw(review.package.contents), restore=True,
         full=review.package.scope.full, save=review.plan.save,
         expected_uid=target.uid, expected_slot=target.slot, expected_config=ProfileConfig.thaw(target),
-        publish_recovery=_guard(review, load, publish_recovery), check_cancelled=check_cancelled)
+        publish_recovery=_guard(review, load, publish_recovery), check_cancelled=check_cancelled,
+        dispatched=dispatched)
     return verified.freeze()
 
 
 def vader(ctrl: Handle, review: Preview, *, load: Callable[[str], Package],
           publish_recovery: Callable[[Config], object],
-          cancelled: Event | None = None, dispatched: Event | None = None) -> Snapshot:
+          cancelled: Event | None = None, dispatched: Event | None = None,
+          check_cancelled: Callable[[], None] | None = None) -> Snapshot:
     if review.package.scope not in (RestoreScope.VADER_PROFILE, RestoreScope.VADER_FULL):
         raise ValueError("Expected a Vader profile or full backup restore")
     target = review.plan.before
@@ -62,5 +64,6 @@ def vader(ctrl: Handle, review: Preview, *, load: Callable[[str], Package],
     verified = vader5.write_config(
         ctrl, Config.thaw(review.plan.wanted), save=review.plan.save, expected_uid=target.uid,
         expected_slot=target.slot, expected_config=Config.thaw(target),
-        publish_recovery=_guard(review, load, publish_recovery), cancelled=cancelled, dispatched=dispatched)
+        publish_recovery=_guard(review, load, publish_recovery), cancelled=cancelled, dispatched=dispatched,
+        check_cancelled=check_cancelled)
     return verified.freeze()

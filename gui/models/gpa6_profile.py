@@ -6,12 +6,14 @@ from __future__ import annotations
 
 from PySide6.QtCore import QObject, Signal
 
+from flydigi.application import gpa6_draft
 from flydigi.codecs.gpa6 import rules
 from flydigi.domain.sessions import EditSession
 
 from .gpa6_analog import Gpa6AnalogModel
 from .gpa6_buttons import Gpa6ButtonsModel
 from .gpa6_gyro import Gpa6GyroModel
+from .gpa6_layouts import repair_message
 from .gpa6_macros import Gpa6MacrosModel
 from .gpa6_motion_mapping import Gpa6MotionMappingModel
 
@@ -32,7 +34,6 @@ class Gpa6Profile(QObject):
         self.nativeConfig = None
         self.lights = None
         self.mappingIssue = ""
-        self.allowNativeDisable = layout.allow_disable
         self.buttons = Gpa6ButtonsModel(self, sources=layout.sources)
         self.macros = Gpa6MacrosModel(self, check_mapping=self._preflight)
         self.sticks = Gpa6AnalogModel(self, "stick")
@@ -47,10 +48,10 @@ class Gpa6Profile(QObject):
         self.lights = editor
         editor.edited.connect(self._stage_lighting)
         if self.nativeConfig is not None:
-            editor.replaceNative(self.nativeConfig.lighting)
+            editor.replaceProfile(self.nativeConfig.lighting)
 
     def _stage_lighting(self, blob):
-        if self.nativeConfig is None or not self.lights.usesNative:
+        if self.nativeConfig is None or not self.lights.profileLighting:
             return
         self.nativeConfig.lighting = blob
         self.feedback.emit("")
@@ -75,22 +76,28 @@ class Gpa6Profile(QObject):
 
     @property
     def mappingFeaturesAvailable(self):
-        return self.nativeConfig is not None and self.layout.supports_features(self.nativeConfig)
+        return self.nativeConfig is not None and gpa6_draft.supports_features(self.nativeConfig)
 
     def mappingFeatureConfig(self):
-        return self.layout.feature_config(self.nativeConfig)
+        return gpa6_draft.feature_config(self.nativeConfig)
 
     def _preflight(self, mapping):
         # Preflight a disposable copy. The recording remains editable if the
         # loader refuses the resulting layout or the user cancels Update.
-        self.layout.checked_mapping(self.nativeConfig.copy(), mapping.copy(), self.baseline)
+        gpa6_draft.checked_mapping(self.nativeConfig, mapping, self.baseline)
 
     def setNativeMapping(self, mapping):
+        self._stage_mapping(mapping)
+
+    def _stage_mapping(self, mapping, *, motors=None):
         if self.nativeConfig is None or not self._editable():
             return
         try:
-            self.nativeConfig, self.mappingIssue = self.layout.checked_mapping(
-                self.nativeConfig, mapping, self.baseline)
+            candidate, repair = gpa6_draft.checked_mapping(self.nativeConfig, mapping, self.baseline)
+            if motors is not None:
+                candidate.motors = motors
+            self.nativeConfig = candidate
+            self.mappingIssue = repair_message(repair)
         except ValueError as exc:
             self.feedback.emit(str(exc))
         else:
@@ -99,10 +106,9 @@ class Gpa6Profile(QObject):
         self.markChanged()
 
     def setNativeHaptics(self, config):
-        if self.haptics is not None and self.nativeConfig is not None and self._editable():
-            # Publish both domains before notifying any of their shared views.
-            self.nativeConfig.motors = config.motors
-            self.setNativeMapping(config.mapping)
+        if self.haptics is not None:
+            # A refused curve edit must also leave the original motor records intact.
+            self._stage_mapping(config.mapping, motors=config.motors)
 
     def markChanged(self):
         draft = self.nativeConfig.freeze() if self.nativeConfig is not None else None
@@ -134,8 +140,8 @@ class Gpa6Profile(QObject):
         self._discard_motion()
         # A deliberate reload discards all local palettes even when the
         # running controller still has exactly the same LGHT bytes.
-        if self.lights is not None and (snapshot is not None or self.lights.usesNative):
-            self.lights.replaceNative(self.nativeConfig.lighting if self.nativeConfig else None)
+        if self.lights is not None and (snapshot is not None or self.lights.profileLighting):
+            self.lights.replaceProfile(self.nativeConfig.lighting if self.nativeConfig else None)
         self.refresh(reset=reset, discard=True)
 
     def observe(self, state):
@@ -159,11 +165,11 @@ class Gpa6Profile(QObject):
             self._discard_motion()
         if self.lights is not None:
             if 4 in merge.replaced:
-                self.lights.replaceNative(self.nativeConfig.lighting)
+                self.lights.replaceProfile(self.nativeConfig.lighting)
             else:
                 # The submitted lighting may have been superseded while a
                 # write ran. Undo now targets the newly verified RAM 4.
-                self.lights.rebaseNative(observed.block(4))
+                self.lights.rebaseProfile(observed.block(4))
         self.refresh()
         self.markChanged()
         return True

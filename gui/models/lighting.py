@@ -4,7 +4,7 @@
 
 """RGB lighting state.
 
-Both native editors stage LGHT parameters. Legacy lighting plays frames,
+Both GPA6 editors stage LGHT parameters. Legacy lighting plays frames,
 so an effect change there regenerates the animation on the desktop.
 """
 
@@ -15,43 +15,12 @@ from PySide6.QtQml import QmlElement
 from flydigi import lighting
 from flydigi.codecs import legacy
 from flydigi.domain.sessions import EditSession
-from .gpa6_lighting import Gpa6LightingDraft, LIGHT_EFFECTS
+from .gpa6_lighting import Gpa6LightingDraft
+from .legacy_lighting import LegacyLightingDraft
 
 # See gui/models/device.py for what these two names do.
 QML_IMPORT_NAME = "OpenFlydigi"
 QML_IMPORT_MAJOR_VERSION = 1
-
-# Space Station's own effect ids and names, with how many colours each consumes.
-EFFECTS = [
-    ("Static", lighting.EFFECT_STATIC_SINGLE, 1),
-    ("Static, multiple colours", lighting.EFFECT_STATIC_MULTI, lighting.MAX_COLOURS),
-    ("Breathing", lighting.EFFECT_BREATHING, lighting.MAX_COLOURS),
-    ("Flow", lighting.EFFECT_STREAMING, lighting.MAX_COLOURS),
-    ("Rotation", lighting.EFFECT_ROTATION, lighting.MAX_COLOURS),
-    ("Wave", lighting.EFFECT_WAVE, lighting.MAX_COLOURS),
-    ("Flash", lighting.EFFECT_FLASH, lighting.MAX_COLOURS),
-    ("Rainbow", lighting.EFFECT_RAINBOW, 0),
-    ("Off", lighting.EFFECT_OFF, 0),
-]
-
-# The stored mode byte uses Space Station's numbering, not ours, so on load we
-# cannot say which of our effects produced what is on the pad. Rather than
-# claim one, the picker starts here: leave the frames alone until an effect is
-# actually chosen.
-KEEP_CURRENT = "(keep what is on the pad)"
-
-EFFECT_NAMES = [KEEP_CURRENT] + [name for name, _id, _n in EFFECTS]
-
-# A slower cycle is a larger stored number, which reads backwards on a control
-# labelled "speed", so views show the inverse. The mapping lives here rather
-# than in a view so both UIs invert it the same way.
-CYCLE_MIN, CYCLE_MAX = 1, 30
-
-
-def invert_cycle(value):
-    """Map between stored cycle time and a speed control, in either direction."""
-    return max(CYCLE_MIN, min(CYCLE_MAX, CYCLE_MAX + CYCLE_MIN - int(value)))
-
 
 def to_hex(colour):
     return "#{:02x}{:02x}{:02x}".format(*colour)
@@ -68,7 +37,7 @@ def from_hex(text):
 
 @QmlElement
 class ColourListModel(QAbstractListModel):
-    """Up to five legacy colours or eight native colours per effect.
+    """Up to five legacy colours or eight GPA6 colours per effect.
 
     Colours stay as RGB tuples in Python and are converted to "#rrggbb" at the
     boundary, which QML reads as a colour directly and QtWidgets can parse.
@@ -175,7 +144,7 @@ class ColourListModel(QAbstractListModel):
 
 @QmlElement
 class LightingEditor(QObject):
-    """Controls shared by the standalone editor and a native profile owner.
+    """Controls shared by the standalone editor and a GPA6 profile owner.
 
     An owner stages the edited bytes in its own session. The controls own
     neither write authority nor a second copy of the session baseline.
@@ -195,17 +164,14 @@ class LightingEditor(QObject):
         super().__init__(parent)
         self._allow_sync = allow_sync
         self._editable = editable
-        self._native = None
-        self._legacy = None
-        self._effect_index = 0
-        self._uses_native = False
+        self._draft = Gpa6LightingDraft(None, allow_sync=allow_sync)
         self._palette_revision = 0
         self._colours = ColourListModel(self)
         self._colours.changed.connect(self._colours_changed)
 
     @property
     def _edited(self):
-        return self._native.current if self._native else self._legacy
+        return self._draft.current
 
     @property
     def _can_edit(self):
@@ -216,8 +182,8 @@ class LightingEditor(QObject):
         return self._edited is not None
 
     @Property(bool, notify=backendChanged)
-    def usesNative(self):
-        return self._uses_native
+    def profileLighting(self):
+        return isinstance(self._draft, Gpa6LightingDraft)
 
     @Property(bool, constant=True)
     def hasGripSync(self):
@@ -258,49 +224,38 @@ class LightingEditor(QObject):
         self._colours_changed()
 
     def _colours_changed(self):
-        if self._native:
-            if not self._edit_native("colours", self._colours.colours()):
-                self._colours.setColours(self._native.current.colours)
-        elif self._legacy:
-            index = self._effect_index - 1
-            if 0 <= index < len(EFFECTS):
-                self._legacy.apply_effect(EFFECTS[index][1], self._colours.colours())
-            self._publish()
+        if not self._edit("colours", self._colours.colours()):
+            self._show_palette()
 
-    def _publish(self):
-        self._palette_revision += 1
-        self.edited.emit(bytes(self._edited.blob))
-        self.paletteChanged.emit()
-
-    def _edit_native(self, field, value):
+    def _edit(self, field, value):
         if not self._can_edit:
             return False
         try:
-            if not self._native.edit(field, value):
+            if not self._draft.edit(field, value):
                 return False
         except ValueError as exc:
             self.editRejected.emit(str(exc))
             return False
         if field == "mode":
             self._show_palette()
-        self._publish()
+        self._palette_revision += 1
+        self.edited.emit(bytes(self._edited.blob))
+        self.paletteChanged.emit()
         return True
 
     def _show_palette(self):
-        self._colours.setColours(self._native.current.colours)
-        self._colours.setAllowed(self._native.colour_limit)
+        self._colours.setColours(self._draft.colours)
+        self._colours.setAllowed(self._draft.colour_limit)
 
-    def replaceNative(self, blob):
-        self._uses_native = True
-        self._legacy = None
-        self._native = Gpa6LightingDraft(blob, allow_sync=self._allow_sync) if blob is not None else None
-        if self._native:
+    def replaceProfile(self, blob):
+        self._draft = Gpa6LightingDraft(blob, allow_sync=self._allow_sync)
+        if self.loaded:
             self._show_palette()
         self._notify_loaded()
 
-    def rebaseNative(self, blob):
-        if self._native is not None:
-            self._native.rebase(blob)
+    def rebaseProfile(self, blob):
+        if self.profileLighting:
+            self._draft.rebase(blob)
 
     def _notify_loaded(self):
         self.invalidatePicker()
@@ -310,35 +265,27 @@ class LightingEditor(QObject):
 
     @Property("QStringList", notify=backendChanged)
     def effectNames(self):
-        return list(LIGHT_EFFECTS if self._uses_native else EFFECT_NAMES)
+        return list(self._draft.effect_names)
 
     @Property(int, notify=effectChanged)
     def effect(self):
-        return self._native.current.mode if self._native else self._effect_index
+        return self._draft.mode
 
     @effect.setter
     def effect(self, value):
         value = int(value)
-        if not self._can_edit or not 0 <= value < len(self.effectNames) or value == self.effect:
-            return
-        if self._native:
-            if not self._edit_native("mode", value):
-                return
+        if self.effect != value and self._edit("mode", value):
             self.brightnessChanged.emit()
             self.cycleTimeChanged.emit()
-        else:
-            self._effect_index = value
-            self._colours.setAllowed(EFFECTS[value - 1][2] if value else 1)
-            self._colours_changed()
-        self.effectChanged.emit()
+            self.effectChanged.emit()
 
     @Property(bool, notify=effectChanged)
     def hasBrightness(self):
-        return not self._uses_native or self.effect != 0
+        return self._draft.has_brightness
 
     @Property(bool, notify=effectChanged)
     def hasSpeed(self):
-        return not self._uses_native or self.effect in (2, 3, 4, 5)
+        return self._draft.has_speed
 
     @Property(int, notify=brightnessChanged)
     def brightness(self):
@@ -347,84 +294,54 @@ class LightingEditor(QObject):
     @brightness.setter
     def brightness(self, value):
         value = max(0, min(self.brightnessMax, int(value)))
-        if not self._can_edit or self.brightness == value:
-            return
-        if self._native:
-            if not self._edit_native("brightness", value):
-                return
-        else:
-            self._legacy.brightness = value
-            self._publish()
-        self.brightnessChanged.emit()
+        if self.brightness != value and self._edit("brightness", value):
+            self.brightnessChanged.emit()
 
     @Property(int, notify=backendChanged)
     def brightnessMax(self):
-        return 100 if self._uses_native else lighting.BRIGHTNESS_MAX
+        return self._draft.brightness_max
 
     @Property(int, notify=cycleTimeChanged)
     def cycleTime(self):
         """As stored on legacy controllers. Bigger is slower."""
-        if self._uses_native:
-            return 100 - self.speed
-        return self._legacy.cycle_time if self._legacy else CYCLE_MIN
+        return self._draft.cycle_time
 
     @cycleTime.setter
     def cycleTime(self, value):
-        if self._uses_native:
-            self.speed = 100 - int(value)
-            return
-        value = max(CYCLE_MIN, min(CYCLE_MAX, int(value)))
-        if not self._can_edit or self.cycleTime == value:
-            return
-        self._legacy.cycle_time = value
-        self._publish()
-        self.cycleTimeChanged.emit()
+        self.speed = self._draft.invert(int(value))
 
     @Property(int, notify=cycleTimeChanged)
     def speed(self):
-        if self._uses_native:
-            return self._edited.speed if self._edited else 50
-        return invert_cycle(self.cycleTime)
+        return self._draft.invert(self.cycleTime)
 
     @speed.setter
     def speed(self, value):
-        if self._uses_native:
-            value = max(0, min(100, int(value)))
-            if value != self.speed and self.loaded and self._edit_native("speed", value):
-                self.cycleTimeChanged.emit()
-        else:
-            self.cycleTime = invert_cycle(value)
+        value = max(self.speedMin, min(self.speedMax, int(value)))
+        if self._draft.invert(value) != self.cycleTime and self._edit("speed", value):
+            self.cycleTimeChanged.emit()
 
     @Property(int, notify=backendChanged)
     def speedMin(self):
-        return 0 if self._uses_native else CYCLE_MIN
+        return self._draft.speed_min
 
     @Property(int, notify=backendChanged)
     def speedMax(self):
-        return 100 if self._uses_native else CYCLE_MAX
+        return self._draft.speed_max
 
     @Property(bool, notify=gripSyncChanged)
     def gripSync(self):
-        """Legacy LED byte 9 or the native LGHT vibration flag."""
         return bool(self._edited.grip_sync) if self._edited else False
 
     @gripSync.setter
     def gripSync(self, value):
         value = bool(value)
-        if not self._can_edit or not self.hasGripSync or self.gripSync == value:
-            return
-        if self._native:
-            if not self._edit_native("grip_sync", value):
-                return
-        else:
-            self._legacy.grip_sync = value
-            self._publish()
-        self.gripSyncChanged.emit()
+        if self.hasGripSync and self.gripSync != value and self._edit("grip_sync", value):
+            self.gripSyncChanged.emit()
 
 
 @QmlElement
 class LightingModel(LightingEditor):
-    """Project native profile lighting, or own a legacy LED byte session."""
+    """Project GPA6 profile lighting, or own a legacy LED byte session."""
 
     dirtyChanged = Signal()
     infoChanged = Signal()
@@ -435,6 +352,7 @@ class LightingModel(LightingEditor):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self._draft = LegacyLightingDraft()
         self._local = EditSession(byte_domain=4)
         self._reload_revision = None
         self.edited.connect(self._mark)
@@ -442,7 +360,7 @@ class LightingModel(LightingEditor):
         self._info = ""
         self._profile_blocked = False
         self._controller = None
-        self._native_flags = (False, False)
+        self._profile_flags = (False, False)
         self._restoring = False
 
     @property
@@ -452,25 +370,25 @@ class LightingModel(LightingEditor):
     @controller.setter
     def controller(self, controller):
         self._controller = controller
-        controller.changed.connect(self._project_native)
+        controller.changed.connect(self._project_profile)
 
     @property
     def _integrated(self):
-        return self._uses_native and self.controller is not None
+        return self.profileLighting and self.controller is not None
 
     @property
     def _session(self):
         return self.controller.profile.session if self._integrated else self._local
 
-    def _project_native(self):
+    def _project_profile(self):
         if not self._integrated:
             return
         # Controller changes include mapping edits and read/write progress.
         # Only forward changes that affect the lighting draft's indicators.
         self.writeStateChanged.emit()
         flags = self.dirty, self.saveNeeded
-        if self._native_flags != flags:
-            self._native_flags = flags
+        if self._profile_flags != flags:
+            self._profile_flags = flags
             self.dirtyChanged.emit()
 
     @Property(bool, notify=writeStateChanged)
@@ -479,7 +397,7 @@ class LightingModel(LightingEditor):
 
     @Property(bool, notify=writeStateChanged)
     def canWrite(self):
-        if self._uses_native:
+        if self.profileLighting:
             return self._integrated and self.loaded and not self._restoring and self.controller.ready
         # A legacy reply carries the raw bank ID. The picker shows 0–3.
         return (self.loaded and not self.writing and not self._profile_blocked and not self._restoring
@@ -506,7 +424,7 @@ class LightingModel(LightingEditor):
             self.backendChanged.emit()
 
     def legacyBaseline(self, uid, raw):
-        if (self._uses_native or not self.loaded
+        if (self.profileLighting or not self.loaded
                 or (self._session.uid, self._session.raw) != (uid, raw)):
             return None
         return self._session.baseline
@@ -531,16 +449,20 @@ class LightingModel(LightingEditor):
             self._local.select(self._local.uid, retain=True)
         self.backendChanged.emit()
 
-    def clear(self, native=False, *, reloading=False):
-        if reloading and self._uses_native == native and self.loaded:
+    def clearProfile(self):
+        self._clear(Gpa6LightingDraft(None, allow_sync=self._allow_sync))
+
+    def clear(self, *, reloading=False):
+        if reloading and not self.profileLighting and self.loaded:
             # Keep the draft and palettes until the replacement arrives.
             self._reload_revision = self._session.revision
             return
+        self._clear(LegacyLightingDraft())
+
+    def _clear(self, draft):
         self._reload_revision = None
         self._local.select("")
-        self._uses_native = native
-        self._native = self._legacy = None
-        self._effect_index = 0
+        self._draft = draft
         self._info = ""
         self._notify_loaded()
         self.infoChanged.emit()
@@ -548,11 +470,10 @@ class LightingModel(LightingEditor):
 
     def _open_legacy(self, blob, uid, slot):
         active = self._local.active
-        if self._local.uid != uid or self._uses_native:
+        if self._local.uid != uid or self.profileLighting:
             self._local.select(uid)
             self._local.active = active
         self._reload_revision = None
-        self._uses_native = False
         raw = bytes(blob)
         displayed = legacy.logical_slot(slot) if slot >= 0 else slot
         self._local.opened(raw, displayed, slot, contents=raw)
@@ -579,13 +500,10 @@ class LightingModel(LightingEditor):
 
     @Slot(bytes, str, int)
     def configLoaded(self, blob, uid="", slot=-1):
+        draft = LegacyLightingDraft(blob, max(slot, 0))
         self._open_legacy(blob, uid, slot)
-        self._native = None
-        self._legacy = lighting.LedConfig(bytearray(blob), max(slot, 0))
-        self._effect_index = 0
-        # Seed from a lit LED, since frame 0 of a breath is black.
-        self._colours.setColours([self._first_lit() or lighting.DEFAULT_COLOUR])
-        self._colours.setAllowed(1)
+        self._draft = draft
+        self._show_palette()
         self._info = (
             f"{self._edited.frames} frames of {self._edited.leds_per_frame} LEDs, "
             f"protocol v{self._edited.version:#06x}. The pad has no effect "
@@ -594,24 +512,17 @@ class LightingModel(LightingEditor):
         self.infoChanged.emit()
         self.dirtyChanged.emit()
 
-    def replaceNative(self, blob):
+    def replaceProfile(self, blob):
         self._reload_revision = None
         self._info = ("Lighting belongs to this profile. Applied changes may persist without an explicit save."
                       if blob is not None else "")
-        super().replaceNative(blob)
+        super().replaceProfile(blob)
         self.infoChanged.emit()
         if not self._integrated:
             self.dirtyChanged.emit()
 
-    def _first_lit(self):
-        for frame in range(self._edited.frames):
-            for led in self._edited.frame(frame):
-                if any(led):
-                    return led
-        return None
-
     def _mark(self, blob):
-        if not self._uses_native:
+        if not self.profileLighting:
             self._local.edited(blob)
             self.dirtyChanged.emit()
 

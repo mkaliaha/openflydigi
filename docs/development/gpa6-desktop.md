@@ -61,8 +61,8 @@ The existing directories and package decoders remain in place. Restoring
 a portable profile preserves the destination globals. Full device recovery
 can replace those settings and requires its own explicit review.
 
-[Native jobs](../../gui/jobs/gpa6.py) enter one dispatcher.
-[Concrete sessions](../../gui/jobs/gpa6_sessions.py) bind the approved
+[Native jobs](../../flydigi/runtime/gpa6_jobs.py) enter one dispatcher.
+[Concrete sessions](../../flydigi/runtime/gpa6_sessions.py) bind the approved
 handle. Apex retains a selected handle and a slot cache shared with
 the legacy desktop. GPA6 Vader requalifies a restricted receiver on each
 job. The [session follow-up](gpa6-session.md) moved both adapters to one

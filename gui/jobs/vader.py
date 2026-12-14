@@ -4,20 +4,20 @@
 """Vader operations each open one verified native handle."""
 from __future__ import annotations
 
-from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import partial
 
-from flydigi import gpa6, identity, registry
+from flydigi import gpa6, identity
 from flydigi.application.restore import preview
 from flydigi.domain.devices import Driver
-from flydigi.drivers import vader5
 from flydigi.storage.catalog import Catalog
 
-from . import gpa6 as jobs, reports
-from .gpa6_sessions import VaderSession
+from flydigi.runtime import gpa6_jobs as jobs
+from . import reports
+from flydigi.runtime.gpa6_sessions import run_request
 from .base import Task
 from .executor import DeviceExecutor
+from .native import Recovery
 from .requests import VaderRequest
 
 
@@ -47,32 +47,11 @@ def _backup(catalog, request, snapshot):
     return f"Backed up profile {snapshot.slot + 1} and controller settings to {request.filename}."
 
 
-@contextmanager
-def handle_session(request, *, publish=None, ready=None, verify_global=False):
-    """Lend a single restricted Vader handle for this request only."""
-    if not request.path:
-        raise ValueError("Missing selected Vader controller path.")
-    with registry.open_pad(request.path) as ctrl:
-        session = VaderSession(
-            vader5.Gpa6Vader5(ctrl, request.uid), cancelled=request.cancelled,
-            dispatched=request.dispatched, publish_recovery=publish, stop=request.stop,
-            ready=ready, verify_global=verify_global)
-        yield session
-
-
-def editor_session(io, request, recovery):
-    publish = None
-    if request.mutates:
-        action = "switch" if isinstance(request.operation, jobs.Switch) else "edit"
-        publish = recovery.track(Catalog(request.driver).publisher(action))
-    return handle_session(request, publish=publish, verify_global=request.uid in io._unverified_profiles)
-
-
 def _vader_config(io, request):
     if request.cancelled.is_set() or io.stopping.is_set():
         return
     catalog = Catalog(Driver.VADER5)
-    publish = None
+    recovery = Recovery()
     action = request.action
     result = None
     message = ""
@@ -88,12 +67,10 @@ def _vader_config(io, request):
             operation = _operation(request)
             if request.mutates:
                 io._require_verified_native(request.uid)
-                publish = catalog.publisher(action)
             ready = partial(io.publish, reports.VaderRecordingReady(request))
-            with handle_session(request, publish=publish, ready=ready) as session:
-                if request.cancelled.is_set():
-                    return
-                reply = jobs.dispatch(jobs.NativeRequest(Driver.VADER5, request.uid, operation), session)
+            reply = run_request(jobs.NativeRequest(Driver.VADER5, request.uid, operation),
+                                path=request.path, cancelled=request.cancelled, dispatched=request.dispatched,
+                                track=recovery.track, stop=request.stop, ready=ready)
             if isinstance(reply, jobs.Effect):
                 result = reply.steps
                 if action == "vibration":
@@ -115,9 +92,7 @@ def _vader_config(io, request):
             result = None
         reload_required = isinstance(exc, (gpa6.ReloadRequired, identity.WrongDevice))
         message = f"Vader 5 Pro {action} failed. {exc}"
-    if publish is not None and publish.path is not None:
-        message += f" Recovery copy at {publish.path}"
-    return result, message, reload_required
+    return result, recovery.describe(message), reload_required
 
 
 @dataclass(frozen=True)

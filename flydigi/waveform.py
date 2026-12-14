@@ -27,7 +27,7 @@ def verify_output(ctrl, info, uid, operation):
     """Use the current command 1 and 4 replies without repeating either read."""
     device_type = info["device_type"]
     obs = Observation("pad", ctrl.path, uid=uid, device_type=device_type,
-                      code=identity.code_for(device_type), native=True, features=info["features_raw"])
+                      code=identity.code_for(device_type), dialect="gpa6", features=info["features_raw"])
     decision = support(obs, operation)
     if not decision.available:
         raise identity.WrongDevice(decision.reason)
@@ -168,6 +168,10 @@ class GripSession:
             self.slot = self.protocol.slot()
             self._restore_grip_modes = self.info["haptic_grip"]
             self._prepare_output()
+            # Setup probes can outlast the receiver's current peer. Verify
+            # again before enabling motor output or taking cleanup ownership.
+            if self.protocol.uid() != self.uid:
+                raise identity.WrongDevice("selected Apex 6 UUID changed before starting motor output")
             # A partial setup can change the pad even if a later write fails.
             self.dirty = True
             self._enable_stream()

@@ -7,6 +7,7 @@ from collections import deque
 import json
 from pathlib import Path
 import sys
+from threading import Event
 import unittest
 from unittest.mock import patch
 
@@ -19,8 +20,11 @@ from flydigi.application.gpa6_profiles import EditorWrite
 from flydigi.application.settings import SettingChange
 from flydigi.codecs.gpa6.lighting import LightingConfig
 from flydigi.domain.devices import Driver
+from flydigi.drivers.apex_profiles import Apex6
+from flydigi.drivers.vader5 import Gpa6Vader5
 from flydigi.storage import apex6, vader5
-from gui.jobs import gpa6
+from flydigi.runtime import gpa6_jobs as gpa6
+from flydigi.runtime.gpa6_sessions import ApexSession, VaderSession
 from gui.jobs.requests import NativeJob, SettingsRequest, SettingsTarget
 from gui.worker import DeviceWorker
 
@@ -180,6 +184,38 @@ class NativeQueueTests(MockBusTests):
             self.assertFalse(job.dispatched.is_set() or recovery)
             self.assertNotIn(0xa0, [cmd for cmd, _ in self.pad.history])
 
+    def test_a_request_cannot_waive_the_editor_settings_review(self):
+        for driver in self.targets():
+            if driver is not Driver.VADER5:
+                continue
+            before = self.read()
+            change = self.setting(before).setting
+            job = self.job(gpa6.CurrentSetting(change))
+            self.pad.history.clear()
+            result, message, _ = self.perform(job)
+            self.assertIsNone(result, message)
+            self.assertFalse(job.dispatched.is_set())
+            self.assertEqual(self.pad.ram(1), before.block(1))
+            self.assertFalse(self.pad.history)
+
+    def test_mutations_require_the_lifetime_of_the_handle_owner(self):
+        for driver in self.targets():
+            before = self.read()
+            if driver is Driver.APEX6:
+                # Events cannot replace a cached handle's selection check.
+                session = ApexSession(Apex6(self.pad, before.uid), cancelled=Event(), dispatched=Event(),
+                                      publish_recovery=lambda _: self.fail("unexpected recovery"))
+            else:
+                # An independently opened handle needs the job's events.
+                session = VaderSession(Gpa6Vader5(self.pad, before.uid), check_cancelled=lambda: None,
+                                       publish_recovery=lambda _: self.fail("unexpected recovery"))
+            self.pad.history.clear()
+            for operation in (gpa6.Switch(before, 2), EditorWrite(before, before, lighting=False, save=True)):
+                with self.subTest(driver=driver, operation=type(operation).__name__):
+                    with self.assertRaises(ValueError):
+                        gpa6.dispatch(self.job(operation).request, session)
+                    self.assertFalse(self.pad.history)
+
     def test_one_task_preserves_exact_request_and_marks_real_mutations(self):
         tasks = set()
         for driver in self.targets():
@@ -260,6 +296,28 @@ class NativeQueueTests(MockBusTests):
             self.assertEqual(self.pad.ram(4), before.block(4))
             result, message, _ = self.perform(self.job(edit))
             self.assertIsNotNone(result, message)
+
+    def test_rejection_during_switch_readback_keeps_writes_locked(self):
+        for driver in self.targets():
+            before = self.read()
+            switch = self.job(gpa6.Switch(before, 2))
+            send = self.pad.send
+
+            def refuse_readback(report, **kwargs):
+                reply = send(report, **kwargs)
+                if report[3] == 0xa2:
+                    self.pad.faults[0xa3] = deque(["packet_error"])
+                return reply
+
+            with patch.object(self.pad, "send", refuse_readback):
+                result, message, reload_required = self.perform(switch)
+            self.assertIsNone(result)
+            self.assertTrue(switch.dispatched.is_set() and reload_required, message)
+            self.assertEqual(self.pad.slot, 2)
+            current = self.read(background=True)
+            refused = self.job(gpa6.Switch(current, 1))
+            self.assertTrue(self.perform(refused)[2])
+            self.assertFalse(refused.dispatched.is_set())
 
     def test_unexpected_postdispatch_error_and_cancelled_reload_keep_writes_locked(self):
         for driver in self.targets():

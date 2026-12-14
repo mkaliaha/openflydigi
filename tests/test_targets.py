@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from flydigi import device, identity, registry
 from flydigi.domain.devices import Availability, Driver, Operation, Probe, support
 from flydigi.drivers.access import observation, resolve_target, verify_handle
+from flydigi.drivers.settings import read_settings
 from flydigi.mock.apex6 import FakeApex6, FakeVader5
 from flydigi.mock.pad import FakePad
 from flydigi.mock.dock import FakeDock
@@ -24,6 +25,59 @@ class Targets(unittest.TestCase):
         if isinstance(ctrl, FakeDock):
             return observation(registry.probe_dock(ctrl, registry.blank(ctrl.path, "dock"), deep))
         return observation(registry.probe_pad(ctrl, registry.blank(ctrl.path, "pad"), deep))
+
+    def test_native_discovery_limits_unknown_models_and_invalid_uuids(self):
+        for pad in (FakeApex6(device_type=151), FakeVader5()):
+            if isinstance(pad, FakeVader5):
+                pad.main_firmware = 0x7230
+            with self.subTest(model=pad.device_type):
+                unknown = self.observe(pad)
+                self.assertEqual([cmd for cmd, _ in pad.history], [1])
+                self.assertIsNone(unknown.uid)
+                self.assertTrue(unknown.error)
+        for pad in (FakeApex6(), FakeVader5()):
+            with self.subTest(model=pad.device_type):
+                self.assertIsNone(self.observe(pad, deep=False).uid)
+                self.assertEqual([cmd for cmd, _ in pad.history], [1])
+                pad.history.clear()
+                pad.uid = "00" * 16
+                bad = self.observe(pad)
+                self.assertEqual([cmd for cmd, _ in pad.history], [1, 4])
+                self.assertTrue(bad.error)
+                self.assertIsNone(bad.uid)
+                self.assertIsNone(bad.versions)
+
+    def test_unknown_dialect_never_falls_back_to_legacy(self):
+        for ctrl in (FakePad(), FakeDock(), FakeApex6(), FakeVader5()):
+            with self.subTest(path=ctrl.path):
+                unknown = replace(self.observe(ctrl), dialect="unknown")
+                with self.assertRaises(identity.WrongDevice):
+                    resolve_target(unknown, Operation.SETTING)
+        pad = FakePad()
+        pad.dialect = "unknown"
+        with self.assertRaises(identity.WrongDevice):
+            identity.identify(pad)
+
+    def test_settings_read_rechecks_the_peer_before_publishing(self):
+        ctrl = FakeApex6()
+        selected, send = ctrl.uid, ctrl.send
+
+        def replace_at_read(report, *args, **kwargs):
+            if report[3] == 0xa3:
+                ctrl.uid = "cc" * 16
+                ctrl.global_data[5] = 47
+            return send(report, *args, **kwargs)
+
+        with patch.object(ctrl, "send", replace_at_read), self.assertRaisesRegex(identity.WrongDevice, "UID changed"):
+            read_settings(ctrl, driver=Driver.APEX6, expected_uid=selected)
+        self.assertNotEqual(ctrl.uid, selected)
+        self.assertEqual(read_settings(ctrl, driver=Driver.APEX6, expected_uid=ctrl.uid)["sleep_time"], 47)
+
+    def test_standalone_settings_cannot_widen_the_restricted_reader(self):
+        pad = FakeVader5()
+        with self.assertRaises(identity.WrongDevice):
+            read_settings(pad, driver=Driver.VADER5, expected_uid=pad.uid)
+        self.assertFalse(pad.history)
 
     def test_driver_requires_the_same_live_identity(self):
         for ctrl, driver in ((FakePad(), Driver.LEGACY), (FakeApex6(), Driver.APEX6),
@@ -36,6 +90,17 @@ class Targets(unittest.TestCase):
                 with self.assertRaises((identity.WrongDevice, device.DeviceNotFound)):
                     verify_handle(ctrl, expected_uid="f" + target.uid[1:], driver=driver,
                                   operation=Operation.SETTING)
+
+    def test_skip_busy_applies_before_identity_even_on_a_shared_receiver(self):
+        for pad in (FakePad(), FakeApex6()):
+            with self.subTest(pad=pad.path), patch.object(registry.bus, "open_pad", return_value=pad), \
+                    patch.object(pad, "claim", side_effect=device.DeviceBusy("busy")) as claim, \
+                    patch.object(identity, "identify") as identify:
+                entry = registry.probe(pad.path, registry.KIND_PAD, deep=True, skip_busy=True)
+                self.assertEqual(entry["probe"], Probe.BUSY.value)
+                self.assertIsNone(registry.selection_target(entry))
+                claim.assert_called_once_with(timeout=0)
+                identify.assert_not_called()
 
     def test_discovery_does_not_authorize_an_incomplete_native_probe(self):
         pad = FakeVader5()
@@ -93,11 +158,11 @@ class Targets(unittest.TestCase):
         pad = FakePad()
         with patch.object(registry, "open_pad", return_value=pad) as opened:
             with self.assertRaises(device.DeviceNotFound):
-                registry.open_verified_pad(" ", "k5", expected_uid=None)
+                registry.open_identified_pad(" ", "k5", expected_uid=None)
             opened.assert_not_called()
             with patch.object(registry, "find", return_value={"uid": "cc" * 13, "path": pad.path}):
                 with self.assertRaises(identity.WrongDevice):
-                    registry.open_verified_pad("name:Desk", "k5", expected_uid=None)
+                    registry.open_identified_pad("name:Desk", "k5", expected_uid=None)
 
 
 if __name__ == "__main__":

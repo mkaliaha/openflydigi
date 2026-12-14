@@ -62,7 +62,7 @@ Kirigami.ScrollablePage {
             objectName: "dsThirdPartyConflict"
             Layout.fillWidth: true
             Layout.margins: Kirigami.Units.largeSpacing
-            visible: !App.dsmode.native && App.device.thirdParty
+            visible: App.dsmode.inputConflict
             type: Kirigami.MessageType.Warning
             text: "Other software is allowed to take the pad over, and that "
                   + "stops the ordinary controller input this relay reads. "
@@ -77,9 +77,9 @@ Kirigami.ScrollablePage {
         FormCard.FormCard {
             ModelSwitch {
                 objectName: "dsModeToggle"
-                text: App.dsmode.native ? "Present as a DualSense (experimental)"
+                text: App.dsmode.experimental ? "Present as a DualSense (experimental)"
                                         : "Present as a DualSense"
-                description: App.dsmode.native
+                description: App.dsmode.exclusive
                     ? "Use XInput mode. The trigger motors vibrate with supported adaptive effects "
                       + "as you press L2 or R2. The grips play rumble and optional haptic audio. "
                       + "Gyro and accelerometer input use the pad’s motion sensor. Stop emulation to edit this controller."
@@ -93,7 +93,7 @@ Kirigami.ScrollablePage {
                 // rather than as a source that was taken away. The message
                 // above says so; this makes it true.
                 enabled: !App.dsmode.busy && (App.dsmode.running || (App.dsmode.available
-                         && App.dsmode.canStart && (App.dsmode.native || !App.device.thirdParty)))
+                         && App.dsmode.canStart))
                 onMoved: (wanted) => App.dsmode.setRunning(wanted)
             }
 
@@ -115,7 +115,7 @@ Kirigami.ScrollablePage {
 
             ModelSwitch {
                 objectName: "dsFusionTriggersToggle"
-                visible: App.dsmode.native
+                visible: App.dsmode.supportsFusion
                 text: "Use shared Fusion triggers"
                 description: App.dsmode.fusionTriggers
                              ? "Both triggers share one waveform. The game uses normal trigger travel."
@@ -126,12 +126,12 @@ Kirigami.ScrollablePage {
                 onMoved: (wanted) => App.dsmode.fusionTriggers = wanted
             }
 
-            FormCard.FormDelegateSeparator { visible: App.dsmode.native }
+            FormCard.FormDelegateSeparator { visible: App.dsmode.supportsFusion }
 
             ModelSwitch {
                 objectName: "dsMotorsToggle"
                 text: "Reproduce haptic audio on the pad's motors"
-                description: App.dsmode.native
+                description: App.dsmode.stereoWaveforms
                              ? "Apex 6 converts haptic audio to low/high-band rumble. "
                                + "Apex 6 Pro plays separate left and right grip waveforms."
                              : "The relay splits haptic audio into low and high frequencies "
@@ -191,9 +191,9 @@ Kirigami.ScrollablePage {
                                   + (App.dsmode.padDrops === 1
                                      ? " disconnection." : " disconnections.")
                                 : "")
-                             : (App.dsmode.native
-                                ? "The virtual pad stays attached. On reconnect, Apex 6 waits for new game feedback."
-                                : "The virtual pad stays attached. On reconnect, the relay reapplies saved effects on pads with force triggers.")
+                             : (App.dsmode.replaysTriggers
+                                ? "The virtual pad stays attached. On reconnect, the relay reapplies saved effects on pads with force triggers."
+                                : "The virtual pad stays attached. On reconnect, the relay waits for new game feedback.")
             }
 
             FormCard.FormDelegateSeparator {}

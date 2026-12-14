@@ -10,10 +10,10 @@ from threading import Event
 from flydigi.application.gpa6_profiles import EditorWrite
 from flydigi.application.restore import Preview
 from flydigi.application.settings import SettingChange
-from flydigi.domain.devices import Driver
+from flydigi.domain.devices import Driver, SettingsRoute
 from flydigi.domain.native import Snapshot
 
-from .gpa6 import NativeRequest, Poll, Read, Setting, Switch
+from flydigi.runtime.gpa6_jobs import NativeRequest, Poll, Read, Setting, Switch
 
 
 @dataclass(frozen=True)
@@ -108,11 +108,11 @@ class NativeJob:
             raise ValueError("A desktop setting cannot save a profile")
         if settings_request is not None:
             target = settings_request.target
-            if (request.driver is not Driver.APEX6 or target.driver is not request.driver
+            if (request.driver.settings is not SettingsRoute.INDEPENDENT or target.driver is not request.driver
                     or target.uid != request.uid or not isinstance(op, Setting)
                     or settings_request.change is not op.change or settings_request.baseline is not op.baseline):
                 raise ValueError("Expected the original independent settings request")
-        elif isinstance(op, Setting) and request.driver is Driver.APEX6:
+        elif isinstance(op, Setting) and request.driver.settings is SettingsRoute.INDEPENDENT:
             raise ValueError("Independent settings must retain the selected controller generation")
         object.__setattr__(self, "request", request)
         object.__setattr__(self, "settings_request", settings_request)

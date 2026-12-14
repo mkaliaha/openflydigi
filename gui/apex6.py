@@ -1,14 +1,10 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Apex 6 desktop adapter. No legacy commands or Qt dependencies live here."""
-from .jobs import gpa6 as jobs, reports
-from .jobs.gpa6_sessions import ApexSession
+"""Publish verified telemetry and present settings on the desktop."""
+from flydigi.runtime.apex_telemetry import ApexTelemetry
 
-from flydigi import gpa6, identity
-from flydigi.domain.devices import Driver
-from flydigi.drivers import apex_profiles
-from flydigi.storage.catalog import Catalog
+from .jobs import reports
 
 
 SETTING_FIELDS = {
@@ -33,48 +29,20 @@ def settings_state(raw):
 
 
 class Backend:
-    """Worker-side adapter bound to a full UUID for the life of the handle."""
+    """Translate complete samples into worker reports."""
     def __init__(self, worker, ctrl, verified_uid=None):
-        self.worker, self.ctrl = worker, ctrl
-        self.uid = verified_uid or gpa6.Protocol(ctrl).uid()
-        self.pad = apex_profiles.Apex6(ctrl, self.uid)
-        self.protocol = self.pad.reader
-
-    def _status(self):
-        request = jobs.NativeRequest(Driver.APEX6, self.uid, jobs.Poll())
-        return jobs.dispatch(request, ApexSession(self.pad)).state
+        self.worker = worker
+        self.telemetry = ApexTelemetry(ctrl, verified_uid)
+        self.pad = self.telemetry.pad
+        self.ctrl, self.uid = self.pad.ctrl, self.pad.uid
 
     def refresh_info(self):
-        with self.ctrl.claim():
-            info = self.protocol.info()
-            state = self._status()
-        info["battery_steps"] = 10
+        info, state = self.telemetry.sample()
         self.worker.publish(reports.InfoChanged(info))
         self.worker.publish(reports.NativeStatus(state))
 
     def refresh_status(self):
-        self.worker.publish(reports.NativeStatus(self._status()))
+        self.worker.publish(reports.NativeStatus(self.telemetry.status()))
 
     def refresh_transport(self):
-        with self.ctrl.claim():
-            info = self.protocol.info()
-            if self.protocol.uid() != self.uid:
-                raise identity.WrongDevice("Selected Apex 6 UUID changed.")
-        version = info["firmware"][0]
-        self.worker.publish(reports.VersionsChanged({
-            "main": ".".join(str((version >> shift) & 15) for shift in (12, 8, 4, 0)),
-            "third_party_available": False}))
-        # Settings refresh supplies takeover permission. There is no native
-        # equivalent of the legacy holder string, so do not guess one.
-
-    def editor_session(self, job, check, recovery):
-        if isinstance(job.operation, jobs.Setting):
-            return ApexSession(self.pad, cancelled=job.cancelled, dispatched=job.dispatched,
-                               publish_recovery=recovery.track(Catalog(job.driver).publisher()))
-        publish = None
-        if job.mutates:
-            action = "switch" if isinstance(job.operation, jobs.Switch) else "edit"
-            publish = recovery.track(Catalog(job.driver).publisher(action))
-        return ApexSession(self.pad, check_cancelled=check, dispatched=job.dispatched,
-                           publish_recovery=publish,
-                           verify_global=job.uid in self.worker._unverified_profiles)
+        self.worker.publish(reports.VersionsChanged(self.telemetry.versions()))

@@ -4,15 +4,15 @@
 """One queue transaction for both GPA6 desktop profile editors."""
 from __future__ import annotations
 
-from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
 from flydigi import device, gpa6, identity
-from flydigi.domain.devices import Driver, OperationCancelled, valid_uid
-from flydigi.drivers.journal import RolledBack
+from flydigi.domain.devices import Connection, OperationCancelled
 
-from . import gpa6 as jobs, reports, vader
+from flydigi.runtime import gpa6_jobs as jobs
+from flydigi.runtime.gpa6_sessions import run_request
+from . import reports
 from .base import Task
 from .executor import DeviceExecutor
 from .requests import NativeJob, SettingsReply
@@ -36,16 +36,6 @@ class Recovery:
                 raise ValueError(f"Could not create the recovery copy. No changes were sent. {exc}") from exc
             return self.path
         return save
-
-
-def _session(io, job, check, recovery):
-    if not valid_uid(job.uid, job.driver):
-        raise identity.WrongDevice("Expected the selected controller's complete UUID.")
-    if job.driver is Driver.APEX6:
-        return nullcontext(io.editor_backend(job.uid).editor_session(job, check, recovery))
-    if job.driver is Driver.VADER5:
-        return vader.editor_session(io, job, recovery)
-    raise ValueError("Unsupported native profile driver.")
 
 
 def _verified(job, result):
@@ -84,11 +74,7 @@ def _success(job: NativeJob, reply: jobs.Result, recovery: Recovery) -> reports.
 
 
 def _failure(io, job, exc, recovery):
-    # A verified rollback and an explicit refusal of A2 leave the
-    # established baseline intact. A missing reply proves neither.
-    rejected = (isinstance(job.operation, jobs.Switch)
-                and isinstance(exc, gpa6.CommandRejected) and exc.command == 0xa2)
-    uncertain = (job.dispatched.is_set() and not rejected and not isinstance(exc, RolledBack))
+    uncertain = jobs.mutation_uncertain(job.operation, exc, dispatched=job.dispatched.is_set())
     requires_reload = (uncertain or job.action in ("verify", "poll")
                        or isinstance(exc, (gpa6.ReloadRequired, identity.WrongDevice, device.DeviceNotFound, OSError)))
     # An aborted staging transfer or a stale preflight needs a fresh
@@ -111,7 +97,7 @@ def _failure(io, job, exc, recovery):
     if isinstance(exc, OperationCancelled) and not job.dispatched.is_set():
         return reports.NativeFinished(job, None, "", False)
     message = f"Profile {job.action} failed. {exc}"
-    if job.driver is Driver.APEX6:
+    if job.request.connection is Connection.SELECTION:
         io.native_failure(exc)
         io.publish(reports.Failed(message))
     return reports.NativeFinished(job, None, recovery.describe(message), requires_reload)
@@ -154,12 +140,13 @@ class NativeProfile(Task):
                 if job.settings_request is not None:
                     if io._selector and io._selector != "uid:" + job.uid:
                         raise identity.WrongDevice("The selected controller changed.")
-                elif job.driver is Driver.APEX6 and not io._profile_target_matches(job.uid):
+                elif job.request.connection is Connection.SELECTION and not io._profile_target_matches(job.uid):
                     raise gpa6.ReloadRequired("Controller changed or state unverified. Reload before writing.")
                 io._require_verified_native(job.uid)
-            with _session(io, job, check, recovery) as session:
-                check()
-                reply = jobs.dispatch(job.request, session)
+            reply = run_request(job.request, path=job.path, cancelled=job.cancelled,
+                                dispatched=job.dispatched, track=recovery.track,
+                                verify_global=job.uid in io._unverified_profiles,
+                                cached=lambda uid: io.editor_backend(uid).pad, check_cancelled=check)
             if not job.mutates:
                 check()
             report = _success(job, reply, recovery)

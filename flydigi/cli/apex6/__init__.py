@@ -11,6 +11,7 @@ import wave
 
 from ... import device, identity
 from ..common import Context, Effect, resolve, run
+from ..gpa6_options import check_guards
 from .parser import build_parser
 from .session import Invocation
 
@@ -19,6 +20,7 @@ def command(argv: list[str], context: Context) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     effect = resolve(parser, args)
+    check_guards(parser, args, effect)
     if effect not in (Effect.OFFLINE, Effect.FILE, Effect.INSPECT) and not args.experimental:
         parser.error("configuration writes and grip output require --experimental")
     try:

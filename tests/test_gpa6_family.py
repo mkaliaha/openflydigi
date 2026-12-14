@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from flydigi import gpa6, identity
 from flydigi.application.gpa6_profiles import EditorWrite
+from flydigi.application.settings import SettingChange, rebase_setting, reviewed_settings
 from flydigi.codecs.gpa6.blocks import global_field
 from flydigi.codecs.gpa6.lighting import LightingConfig
 from flydigi.domain.devices import Availability, Observation, Operation, support
@@ -46,6 +47,88 @@ class NativeFamilyTests(unittest.TestCase):
 
     def mutations(self):
         return [cmd for cmd, _ in self.pad.history if cmd not in (1, 4, 7, 0xa1, 0xa3)]
+
+    def test_bound_editor_requires_complete_one_shot_guard_even_before_begin(self):
+        for spec in VARIANTS:
+            self.prepare(spec)
+            family = vader5.Gpa6Vader5 if self.driver is vader5 else apex_profiles.Apex6
+            driver = family(self.pad, self.uid)
+            sent = Event()
+            with self.subTest(spec=spec), self.pad.claim():
+                port = driver.write_protocol(driver.snapshot(), check_cancelled=None, dispatched=sent)
+                writer = port.writer
+                blocks = self.before.freeze().blocks()
+                self.pad.history.clear()
+                with self.assertRaises(gpa6.ProtocolError):
+                    writer.write_ram(4, blocks[4], expected=writer.ram_info(4))
+                with self.assertRaises(gpa6.ProtocolError):
+                    writer.save_slot(0)
+                with self.assertRaises(gpa6.ProtocolError):
+                    port.arm_step_guard({1: blocks[1]}, None)
+                    writer.save_slot(0)
+                self.assertFalse(sent.is_set())
+                self.assertFalse(self.mutations())
+
+                port.arm_step_guard(blocks, None)
+                writer.save_slot(0)
+                self.assertTrue(sent.is_set())
+                with self.assertRaises(gpa6.ProtocolError):
+                    writer.save_slot(0)
+                self.assertEqual(self.mutations(), [0xa7])
+
+    def test_bound_editor_cannot_skip_a_failed_fingerprint_check(self):
+        for spec in VARIANTS:
+            self.prepare(spec)
+            family = vader5.Gpa6Vader5 if self.driver is vader5 else apex_profiles.Apex6
+            driver = family(self.pad, self.uid)
+            sent = Event()
+            with self.subTest(spec=spec), self.pad.claim():
+                port = driver.write_protocol(driver.snapshot(), check_cancelled=None, dispatched=sent)
+                blocks = self.before.freeze().blocks()
+                # A1 alone cannot detect an intervening change in lighting.
+                blocks[4] = bytes([blocks[4][0] ^ 1]) + blocks[4][1:]
+                port.arm_step_guard(blocks, None)
+                for _ in range(2):
+                    with self.assertRaises(gpa6.ReloadRequired):
+                        port.writer.save_slot(0)
+                self.assertFalse(sent.is_set())
+                self.assertFalse(self.mutations())
+
+    def test_all_zero_uid_is_not_a_valid_baseline_or_mutation_target(self):
+        for spec in VARIANTS:
+            self.prepare(spec)
+            self.pad.uid = "00" * 16
+            for operation in ("read", "status"):
+                with self.subTest(spec=spec, operation=operation):
+                    self.pad.history.clear()
+                    with self.assertRaises(identity.WrongDevice):
+                        if operation == "read":
+                            self.driver.read_config(self.pad, expected_uid=self.pad.uid)
+                        else:
+                            family = vader5.Gpa6Vader5 if self.driver is vader5 else apex_profiles.Apex6
+                            family(self.pad, self.pad.uid).status()
+                    self.assertFalse(self.copies)
+                    self.assertFalse(self.mutations())
+            if self.driver is apex_profiles:
+                # Direct calls without a discovery record must reject this too.
+                # Even an earlier read with the same invalid UUID cannot
+                # serve as identity evidence for a direct Save.
+                self.before.source["uid"] = self.pad.uid
+                for operation in ("snapshot", "save", "setting"):
+                    with self.subTest(spec=spec, operation=operation):
+                        self.pad.history.clear()
+                        with self.assertRaises(identity.WrongDevice):
+                            if operation == "snapshot":
+                                apex_profiles.snapshot(self.pad)
+                            elif operation == "save":
+                                apex_profiles.write_config(self.pad, self.before, expected_uid=self.pad.uid,
+                                                           expected_slot=0, expected_config=self.before,
+                                                           publish_recovery=self.copies.append, save=True)
+                            else:
+                                apex_profiles.set_setting(self.pad, "sleep_time", 23,
+                                                          publish_recovery=self.copies.append)
+                        self.assertFalse(self.copies)
+                        self.assertFalse(self.mutations())
 
     def external_setting_change(self):
         """A different client edits only RAM 1, on this pad and this slot."""
@@ -184,12 +267,40 @@ class NativeFamilyTests(unittest.TestCase):
                     pad_type(self.pad, self.uid).write_editor(save, publish_recovery=None)
                 self.assertFalse(self.copies or self.pad.history)
 
+    def test_setting_rebase_only_accepts_the_requested_field_and_bank(self):
+        for spec in VARIANTS:
+            with self.subTest(spec=spec):
+                self.prepare(spec)
+                before = self.before.freeze()
+                original = reviewed_settings(before)["sleep_time"]
+                value = 30 if original != 30 else 15
+                edit = SettingChange(before.uid, "sleep_time", value)
+                data = bytearray(before.global_data)
+                _, field = global_field(edit.name)
+                data[field] = bytes([value])
+                updated = rebase_setting(before, edit, bytes(data))
+                self.assertEqual(reviewed_settings(updated)["sleep_time"], value)
+                self.assertEqual(reviewed_settings(before)["sleep_time"], original)
+                data[-1] ^= 1
+                self.assertIsNone(rebase_setting(before, edit, bytes(data)))
+                self.assertEqual(reviewed_settings(replace(before, slot=(before.slot + 1) % 4)), {})
+
+    def test_profile_submission_uses_the_reviewed_palette(self):
+        for spec in VARIANTS:
+            with self.subTest(spec=spec):
+                self.prepare(spec)
+                base = self.before.freeze()
+                pending = EditorWrite.for_lighting(base, b"unsubmitted", save=False).candidate
+                edit = EditorWrite.for_profile(base, pending, save=True)
+                self.assertEqual(edit.candidate, base)
+                self.assertEqual(edit.written, (5, 6))
+
     def test_require_known_global_format_for_switch_but_keep_raw_inspection(self):
         for versions, state in ((None, Availability.VERIFY), ((99, 19, 10), Availability.UNAVAILABLE),
                                 ((22, 19, 10), Availability.AVAILABLE)):
             with self.subTest(versions=versions):
                 obs = Observation("pad", "mock:pad0", uid="aa" * 16, code="k6",
-                                  device_type=152, native=True, versions=versions)
+                                  device_type=152, dialect="gpa6", versions=versions)
                 self.assertEqual(support(obs, Operation.SWITCH).state, state)
                 self.assertTrue(support(obs, Operation.INSPECT).available)
 

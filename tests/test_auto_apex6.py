@@ -31,15 +31,15 @@ class AutoTests(unittest.TestCase):
         stack.enter_context(patch.object(ds5_session, "_directory", return_value=root / "locks"))
 
     def test_lock_excludes_relays_in_both_directions(self):
-        with ds5_session.claim(PAD, playback={"path": "mock:pad0"}):
+        with ds5_session.claim(PAD, route=ds5_session.APEX6, playback={"path": "mock:pad0"}):
             self.assertFalse(ds5_session.current(PAD))
             self.assertEqual(ds5_session.active_sessions(include_hid=True), {})
             self.assertIn(PAD, ds5_session.playback_sessions())
-            with self.assertRaises(ValueError), ds5_session.claim(PAD):
+            with self.assertRaises(ValueError), ds5_session.claim(PAD, route=ds5_session.APEX6):
                 self.fail()
-        with ds5_session.claim(PAD):
+        with ds5_session.claim(PAD, route=ds5_session.APEX6):
             self.assertEqual(ds5_session.playback_sessions(), {})
-            with self.assertRaises(ValueError), ds5_session.claim(PAD, playback={"path": "other"}):
+            with self.assertRaises(ValueError), ds5_session.claim(PAD, route=ds5_session.APEX6, playback={"path": "other"}):
                 self.fail()
 
     def test_default_off_and_separate_devices(self):
@@ -171,7 +171,7 @@ class AutoTests(unittest.TestCase):
             engine.tick()
             launch.assert_not_called()
             matches.return_value = {10: (game, 2)}
-            with ds5_session.claim(PAD), ds5_session.claim(SECOND, playback={"path": "mock:pad1"}):
+            with ds5_session.claim(PAD, route=ds5_session.APEX6), ds5_session.claim(SECOND, route=ds5_session.APEX6, playback={"path": "mock:pad1"}):
                 engine.tick()
                 launch.assert_not_called()
             proc = launch.return_value
@@ -282,7 +282,7 @@ class AutoTests(unittest.TestCase):
             engine.tick()
             launch.assert_not_called()
             audible.side_effect = lambda serial: serial == "2"
-            with ds5_session.claim(PAD):
+            with ds5_session.claim(PAD, route=ds5_session.APEX6):
                 engine.tick()
                 launch.assert_not_called()
             engine.tick()

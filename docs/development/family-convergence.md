@@ -13,13 +13,13 @@ Keep experimental firmware and all acceptance receipts outside Git and CI.
 
 | Phase | Check | Status |
 |---|---|---|
-| Baseline | Replay both native write orders and reproduce screen refusals | Verified |
+| Baseline | Replay both GPA6 write orders and reproduce screen refusals | Verified |
 | Screen and legacy | Refused transfers, capability checks, packed backup and restore | Verified including GUI warnings and both legacy images |
 | Plans and drivers | Shared ordering, cancellation, revalidation and rollback | Verified on four simulated identities and two pinned images |
 | Recovery | Portable and full scopes, existing packages, identity and provenance | Verified |
 | Configuration and CLI | Common guarded settings and profile operations, recovery before effects | Verified |
-| Desktop and runtime | Common settings ownership, selection, operation and capability policy | In progress |
-| Review and integration | Independent reviews, archived PR suites, local images, package checks | Pending |
+| Desktop and runtime | Common settings ownership, selection, operation and capability policy | Verified |
+| Review and integration | Independent reviews, archived PR suites, local images, package checks | In progress |
 
 ## Evidence
 
@@ -33,7 +33,7 @@ Keep experimental firmware and all acceptance receipts outside Git and CI.
   emulated storage matched after Save and a round trip through slot 2.
   This covers successful writes. Test interruption and reversal separately.
 
-- The indexed screen tests passed 94 legacy, 52 OTA and 47 native cases.
+- The indexed screen tests passed 94 legacy, 52 OTA and 47 GPA6 cases.
   The legacy settings script passed 112 checks including no display command
   on a screenless controller. Its command 3 response remains synthetic.
 - Both planners use the same byte-preserving transitions and write lighting
@@ -42,10 +42,10 @@ Keep experimental firmware and all acceptance receipts outside Git and CI.
   It checks the two changed records explicitly and compares the entire
   resulting store. An unchanged motor record can remain absent on Vader.
 
-- Both native writers now use the same dispatch and abort checks, including
+- Both GPA6 writers now use the same dispatch and abort checks, including
   inactive slot fingerprints, selection retirement and full-UID checks.
   The 208 focused tests include timing checks for repeated USB requests.
-  Replayed both native handlers with the staged driver.
+  Replayed both GPA6 handlers with the staged driver.
 - Legacy file operations passed all 21 family cases plus mapping, profile,
   macro, reply and GUI checks. Replayed both legacy images including Vader
   recording restoration and Apex 5 playback. A mixed v3.1 Vader profile
@@ -60,6 +60,19 @@ Keep experimental firmware and all acceptance receipts outside Git and CI.
   Legacy file readers remain supported. Both command-line tools can edit
   JSON, list portable profiles offline and verify a one-based outgoing slot.
   An older Apex restore spelling remains zero-based for compatibility.
-- Remaining work includes extracting device choices from Qt, replacing
-  ambiguous protocol flags and distinguishing GPA6 from independent
-  screen transfer and relay capabilities. Preserve external file keys.
+- The backend chooses controller features, handle lifetime, settings access,
+  profile write scope and verified rebases. The desktop publishes the results,
+  manages drafts and routes pages. QML receives the selected page's editor.
+  The focused checks passed 231 cases, 34 identity checks, 943 model checks
+  and strict type checking of 83 modules.
+- Review exposed a device swap during a settings read, a gap before motor
+  startup, invalid UUIDs, a missing four-block precondition on low-level
+  writes and a way to skip the settings review. Regressions cover each.
+  Firmware replay on both GPA6 images passed with the stronger write gate.
+- The CLI shares edit parsing, library commands, outgoing slot checks and
+  recovery destinations. Ambiguous slot, recovery and consent options fail
+  before device access. Tested 327 backend cases and four settings parity
+  cases including recovery paths. Existing package and status schemas remain
+  readable.
+- Next verify the GPA6 terminology pass across code, documentation and tests
+  and run the complete archive gates and local firmware acceptance.

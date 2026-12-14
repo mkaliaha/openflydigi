@@ -5,6 +5,8 @@
 from PySide6.QtCore import QObject, Property, Signal
 from PySide6.QtQml import QmlElement
 
+from flydigi.application.gpa6_draft import require_trigger_edit
+from flydigi.application.gpa6_edit import apex_feedback
 from flydigi.codecs.gpa6 import feedback, wire
 
 QML_IMPORT_NAME = "OpenFlydigi"
@@ -133,13 +135,7 @@ class Apex6HapticsModel(QObject):
 
     def _config(self):
         package = self._profile.nativeConfig
-        if package is None:
-            return None
-        features = package.source["features_raw"]
-        return feedback.HapticConfig(
-            package.mapping.blob, package.motors.blob, cfg_id=package.cfg_id,
-            haptic_grip=bool(features & (1 << wire.FEATURES.index("haptic_grip"))),
-            trigger_haptic=bool(features & (1 << wire.FEATURES.index("trigger_haptic"))))
+        return apex_feedback(package) if package is not None else None
 
     def state(self, target):
         key = self._profile.generation
@@ -153,12 +149,7 @@ class Apex6HapticsModel(QObject):
                         state["vibration"] = config.vibration(name)
                         if name != "grips":
                             state["scene"] = config.trigger_scene(name)
-                            entry = config.motors.trigger(name)
-                            if not config.trigger_haptic:
-                                raise wire.ProtocolError("This controller does not report trigger haptics.")
-                            if (entry["mode"] not in (0, 1, 2) or entry["record"] !=
-                                    bytes([entry["mode"]]) + entry["params"].ljust(10, b"\0")):
-                                raise wire.ProtocolError("The stored motor settings cannot be edited or restored exactly. They are kept unchanged.")
+                            require_trigger_edit(config, name)
                     except (ValueError, wire.ProtocolError) as exc:
                         state["issue"] = str(exc)
             self._cache_key = key

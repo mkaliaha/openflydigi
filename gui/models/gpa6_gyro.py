@@ -6,6 +6,7 @@
 from PySide6.QtCore import QObject, Property, Signal, Slot
 from PySide6.QtQml import QmlElement
 
+from flydigi.application import gpa6_draft
 from flydigi.codecs.gpa6 import wire
 from flydigi.domain import controls
 from .mapping_editor import MappingEditor
@@ -49,9 +50,7 @@ class Gpa6GyroModel(QObject):
             config = self._config()
             if config is not None:
                 try:
-                    state["motion"] = config.motion()
-                    if not self._profile.nativeConfig.source["features_raw"] & (1 << wire.FEATURES.index("imu")):
-                        raise wire.ProtocolError("This controller does not report a gyro.")
+                    state["motion"] = gpa6_draft.motion(self._profile.nativeConfig)
                 except wire.ProtocolError as exc:
                     state["issue"] = str(exc)
                 if not state["issue"]:

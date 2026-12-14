@@ -50,8 +50,9 @@ def serve(directory):
 
 def claim(directory, selector, usb=True):
     ds5_session._directory = lambda: directory
-    with ds5_session.claim(selector, native=usb, motors=usb, usb=usb, fusion_triggers=usb) as publish:
-        publish(dict(model="Apex 6 Pro", nickname="Desk"))
+    route = ds5_session.LEGACY if selector == FIRST else ds5_session.APEX6
+    with ds5_session.claim(selector, route=route, motors=usb, usb=usb, fusion_triggers=route == ds5_session.APEX6) as publish:
+        publish(dict(model="Apex 5" if selector == FIRST else "Apex 6 Pro", nickname="Desk"))
         print("ready", flush=True)
         time.sleep(60)
 
@@ -122,7 +123,8 @@ class HostHelperTests(unittest.TestCase):
         for include_hid in (False, True):
             with self.subTest(include_hid=include_hid):
                 sessions = host_client.sessions(include_hid=include_hid)
-                self.assertTrue(dsmode.state(FIRST, sessions=sessions)["fusion_triggers"])
+                self.assertFalse(dsmode.state(FIRST, sessions=sessions)["fusion_triggers"])
+                self.assertTrue(dsmode.state(SECOND, sessions=sessions)["fusion_triggers"])
                 with patch.object(host_client, "_call", side_effect=host_client.MissingHelper), \
                      patch.object(ds5_session, "_directory", return_value=self.directory), \
                      patch.object(environment, "is_flatpak", return_value=False):

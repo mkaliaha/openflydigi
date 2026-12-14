@@ -29,9 +29,8 @@ from .games import (ALL_ROUTES, APPLIABLE_ROUTE, ROUTE_NAMES, TIER_LABELS,
                     GameFilterModel, GameListModel, game_name, route_detail,
                     route_name)
 from .profile_catalog import ProfileCatalog
-from .lighting import (CYCLE_MAX, CYCLE_MIN, EFFECT_NAMES, EFFECTS,
-                       KEEP_CURRENT, ColourListModel, LightingEditor, LightingModel, from_hex,
-                       invert_cycle, to_hex)
+from .legacy_lighting import CYCLE_MAX, CYCLE_MIN, EFFECT_NAMES, EFFECTS, KEEP_CURRENT, invert_cycle
+from .lighting import ColourListModel, LightingEditor, LightingModel, from_hex, to_hex
 from .legacy_controls import (
     CURVE_PRESETS, DEFAULT_TARGET, KEY_CLUSTERS, MOTION_ENABLE_TYPES, MOTION_NO_KEY, MOTION_TARGETS,
     STICK_MAX, TARGETS, TURBO_MAX_HZ, TURBO_MODES, KeyMapModel, MotionModel, StickModel, StickSideModel,

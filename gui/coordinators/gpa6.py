@@ -4,16 +4,14 @@
 """GUI-thread commands and read completion for one native target."""
 from __future__ import annotations
 
-from dataclasses import replace
-
 from PySide6.QtCore import QObject, Property, Signal, Slot
 from PySide6.QtQml import QmlElement, QmlUncreatable
 
 from .gpa6_live import Gpa6Live
-from ..jobs.gpa6 import NativeRequest, Poll, Read, Setting, Switch
+from flydigi.runtime.gpa6_jobs import NativeRequest, Poll, Read, Setting, Switch
 from ..jobs.requests import NativeJob
 from flydigi.application.gpa6_profiles import EditorWrite
-from flydigi.codecs.gpa6.blocks import global_field
+from flydigi.application.settings import SETTINGS_BLOCKS, rebase_setting
 from flydigi.domain.native import Snapshot
 from flydigi.domain.sessions import Observation, Recovery, Review
 
@@ -111,8 +109,8 @@ class Gpa6Controller(QObject):
         return bool(self.live.running) or self.occupied or self._view.busy()
 
     @property
-    def restricted(self):
-        return self._view.restricted
+    def driver(self):
+        return self._driver
 
     @property
     def canRestore(self):
@@ -250,22 +248,19 @@ class Gpa6Controller(QObject):
             self._conflict()
 
     def setting_verified(self, change, observed):
-        """Rebase an independent A0 only on an otherwise exact reviewed block."""
+        """Advance the editor only after the backend verifies the readback."""
         before = self.session.baseline
         if (before is None or before.uid != change.uid or self.reloadRequired
-                or not self._selected() or 1 not in before.blocks()):
+                or not self._selected() or before.global_data is None):
             return
-        expected = bytearray(before.block(1))
-        _, field = global_field(change.name)
-        expected[field] = int(change.value).to_bytes(field.stop - field.start, "little")
-        if expected != observed:
+        verified = rebase_setting(before, change, observed)
+        if verified is None:
             self._conflict()
             return
-        if observed == before.block(1):
+        if verified == before:
             return
         self.cancel_probe()
-        values = tuple((ram, observed if ram == 1 else data) for ram, data in before.values)
-        self.written(replace(before, values=values), submitted=self.session.draft, written=(1,))
+        self.written(verified, submitted=self.session.draft, written=SETTINGS_BLOCKS)
         self.stateChanged.emit()
 
     def submit_setting(self, change):
@@ -279,11 +274,7 @@ class Gpa6Controller(QObject):
         if lighting:
             edit = EditorWrite.for_lighting(before, self.profile.nativeConfig.lighting, save=save)
         else:
-            # Save also commits applied RAM 4. A local palette is independent
-            # and must never leak into a profile submission.
-            current = self.profile.nativeConfig.freeze()
-            candidate = EditorWrite.for_lighting(current, before.block(4), save=False).candidate
-            edit = EditorWrite(before, candidate, lighting=False, save=save)
+            edit = EditorWrite.for_profile(before, self.profile.nativeConfig.freeze(), save=save)
         self._submit(edit)
 
     @property
@@ -459,10 +450,10 @@ class Gpa6Controller(QObject):
                 self.session.failed()
                 accepted = False
             elif isinstance(op, Setting):
-                accepted = self.written(result, submitted=submitted.candidate, written=(1,))
+                accepted = self.written(result, submitted=submitted.candidate, written=SETTINGS_BLOCKS)
             elif isinstance(op, EditorWrite):
                 accepted = self.written(result, submitted=submitted.candidate,
-                                        written=(4,) if op.lighting else (5, 6), saved=op.save,
+                                        written=op.written, saved=op.save,
                                         before=submitted.baseline)
             else:
                 accepted = self.read(result, preserve=job.preserve_edits,

@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from flydigi import ds5_session, host_client, registry
+from flydigi import ds5_session, host_client
 from flydigi.drivers import vader5
 from flydigi.storage import packages
 
@@ -46,40 +46,7 @@ class ScanDevices(Task):
     def run(self, io: DeviceExecutor):
         try:
             ScanRelays().run(io)
-            sessions = io._sessions
-            playback = ds5_session.playback_sessions()
-            entries = registry.list_devices(deep=True, skip_busy=bool(sessions or playback or io._session_error))
-            # The launcher holds the HID claim. Keep a read-only row for Stop
-            # and Auto, without authorizing editor writes to a recycled node.
-            for key, owner in playback.items():
-                entry = next((e for e in entries if registry.key(e) == key or
-                              (not e.get("uid") and e["path"] == owner["path"])), None)
-                if entry is None:
-                    continue
-                entry.update(uid=key[4:], code="k6", dialect="gpa6", model=entry.get("model") or "Apex 6",
-                             features=owner.get("features", {}), playback=owner, relay_only=True,
-                             error="xHaptics active")
-            # A native relay owns the vendor interface for its whole grip
-            # session. Keep it selectable for Stop, including after app restart.
-            for key, session in sessions.items():
-                info = session.get("pad", {})
-                match = next((e for e in entries if registry.key(e) == key), None)
-                if match is not None:
-                    if session["native"] or session.get("hide_physical"):
-                        match["relay_only"] = True
-                    continue
-                # An exclusive grip session can leave only an unidentified
-                # node in this scan. The relay row can stop emulation, never
-                # grant access to settings on a potentially reused path.
-                match = next((e for e in entries if not e.get("uid")
-                              and e["path"] == info.get("path")), None)
-                if match is None:
-                    match = {}
-                    entries.append(match)
-                match.update(kind="pad", uid=key[4:], path=info.get("path") or key,
-                             code=info.get("code") or ("k6" if session["native"] else ""),
-                             nickname=info.get("nickname"), model=info.get("model") or "DualSense relay",
-                             error="DualSense emulation active", relay_only=True)
+            entries = ds5_session.discover(io._sessions, helper_error=io._session_error)
         except OSError as exc:
             io.publish(reports.Failed(f"looking for devices: {exc}"))
         else:

@@ -5,10 +5,12 @@
 """Image edit state, independent of QObject and worker lifetime."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 import os
 
 from PySide6.QtCore import QUrl
 
+from flydigi.application.screens import APEX6_PANEL, LEGACY_PANEL
 from flydigi.codecs import panel
 from .imaging import CropFrame
 from .screen_encoding import unlink_all
@@ -20,24 +22,30 @@ from .screen_encoding import unlink_all
 # below worth choosing between.
 STAGE_WIDTH, STAGE_HEIGHT = panel.WIDTH * 2, panel.HEIGHT * 2
 
-# Measured on a wired Apex 5: ~19 exchanges a second, 466 writes and its share
-# of the erases per frame. Used for the estimate, which exists because a
-# six-minute upload with no warning reads as a hang.
-SECONDS_PER_FRAME = 25.0
-
 DEFAULT_INTERVAL_MS = 100
 
 
-def estimate_text(count, native=False):
-    """How long an upload of `count` frames takes, in words.
+@dataclass(frozen=True)
+class TransferEstimate:
+    """Measured transfer duration, excluding final screen synchronization."""
+    prefix: str
+    seconds_per_frame: float
+    startup_seconds: float = 0
 
-    Kept apart from the property that shows it so it can be worked out once,
-    where the frame count moves, rather than once per read -- see `publish`.
-    """
+
+# The wired Apex 5 handles roughly 19 exchanges per second, including
+# 466 writes and a share of the erases per frame. Pro timings include entry.
+_ESTIMATES = {
+    LEGACY_PANEL: TransferEstimate("Writing this takes ", 25),
+    APEX6_PANEL: TransferEstimate("Estimated on the Pro: ", 1.75, 5.5),
+}
+
+
+def estimate_text(count, timing):
+    """Format once when the number of frames or transfer method changes."""
     if not count:
         return ""
-    # Pro measurements include entry but exclude the final screen synchronization.
-    seconds = round(5.5 + count * 1.75) if native else int(count * SECONDS_PER_FRAME)
+    seconds = round(timing.startup_seconds + count * timing.seconds_per_frame)
     if seconds < 90:
         return f"about {seconds} seconds"
     minutes = seconds / 60.0
@@ -49,6 +57,7 @@ class ScreenDraft:
 
     def __init__(self):
         self.frame = CropFrame(panel.WIDTH, panel.HEIGHT, STAGE_WIDTH, STAGE_HEIGHT)
+        self.panel = LEGACY_PANEL
         self.interval = DEFAULT_INTERVAL_MS
         self.preview_files = ()
         self.replace()
@@ -61,12 +70,22 @@ class ScreenDraft:
         self.images = tuple(images)
         self.natural = (images[0].width(), images[0].height()) if images else (0, 0)
         self.frame.set_natural(*self.natural)
-        self.publish((), (), native=False)
+        self.publish((), ())
 
-    def publish(self, frames, paths, *, native):
+    def select_panel(self, spec):
+        self.panel = spec
+        self.interval = spec.bound_interval(self.interval)
+        self._estimate()
+
+    def _estimate(self):
+        timing = _ESTIMATES[self.panel]
+        self.estimate_prefix = timing.prefix
+        self.estimate = estimate_text(len(self.frames), timing)
+
+    def publish(self, frames, paths):
         self.frames = tuple(frames)
         self.unsettled = False
-        self.estimate = estimate_text(len(frames), native)
+        self._estimate()
         self.close()
         self.preview_files = tuple(paths)
         self.preview_urls = [QUrl.fromLocalFile(path).toString() for path in paths]

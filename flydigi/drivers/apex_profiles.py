@@ -20,7 +20,7 @@ from ..domain.native import EditResult, Snapshot
 from .access import verify_handle
 from . import bus, gpa6_write
 from .journal import report_restored, rollback_error
-from .native import ApexEditor, read_snapshot
+from .native import ApexEditor, read_snapshot, verified_uid
 from .gpa6_pad import Gpa6Pad
 
 
@@ -34,9 +34,7 @@ def snapshot(ctrl, *, expected_uid=None, recheck_info=False):
     with ctrl.claim(timeout=0):
         identity.require(ctrl, "k6")
         protocol = gpa6.Protocol(ctrl)
-        uid = protocol.uid()
-        if expected_uid is not None and uid != expected_uid:
-            raise identity.WrongDevice("selected Apex 6 UUID changed before snapshot")
+        uid = verified_uid(protocol, Driver.APEX6, expected_uid)
         info = protocol.info()
         capture = read_snapshot(protocol, uid, info, protocol.versions(),
                                 schema="openflydigi.apex6.snapshot.v1", decode=inspect_block,

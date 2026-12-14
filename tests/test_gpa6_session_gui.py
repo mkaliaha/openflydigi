@@ -9,7 +9,7 @@ import unittest
 
 from test_apex6_gui import App, MockBusTests, ProfileModel, apex_profiles, blocks, mock, until, xmul
 from test_gpa6_family import VARIANTS
-from gui.jobs.gpa6 import Read
+from flydigi.runtime.gpa6_jobs import Read
 from gui.models.lighting import LightingModel
 
 

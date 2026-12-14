@@ -219,10 +219,9 @@ class Gpa6ButtonsModel(QObject):
     @Slot()
     def removeAction(self):
         if self.editable and self.target_entry() is not None:
-            entries = deepcopy(self._read()["activators"])
-            del entries[self._action]
-            # A zero-action override prevents the entire 1.10 profile from loading.
-            self._set_entries(entries if entries or not self._profile.mappingFeaturesAvailable else None)
+            entries = self._targets.policy.without_activator(
+                self._read()["activators"], self._action, v110=self._profile.mappingFeaturesAvailable)
+            self._set_entries(entries)
 
     @Slot()
     def resetButton(self):

@@ -12,10 +12,11 @@ from flydigi.drivers import apex_profiles
 from flydigi.storage.catalog import Catalog
 from flydigi.storage.native import Library
 
-from . import gpa6 as jobs, reports
+from flydigi.runtime import gpa6_jobs as jobs
+from . import reports
 from .base import Task
 from .executor import DeviceExecutor
-from .gpa6_sessions import ApexSession
+from flydigi.runtime.gpa6_sessions import ApexSession
 from .requests import LibraryRequest
 
 def _refresh(catalog: Catalog, message: str) -> reports.LibraryFinished:

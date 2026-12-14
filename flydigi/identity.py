@@ -67,9 +67,11 @@ def name_for(device_type):
 def identify(ctrl, wait=0.6):
     """Use the same command-1 reply for inventory and firmware checks."""
     from . import gpa6
-    native = getattr(ctrl, "dialect", None) == "gpa6"
+    dialect = getattr(ctrl, "dialect", "legacy")
+    if dialect not in ("legacy", "gpa6"):
+        raise WrongDevice("Unknown controller protocol")
     try:
-        if native:
+        if dialect == "gpa6":
             info = gpa6.Protocol(ctrl).info()
         else:
             info = motion.read_info(ctrl, wait=wait)
@@ -77,10 +79,10 @@ def identify(ctrl, wait=0.6):
                 # A 2401 receiver can keep its name across the GPA6 change.
                 # Keep the handle in its legacy dialect. The dedicated Vader
                 # driver can opt in to further native requests.
-                info = ctrl.probe_native_info(wait)
+                info = ctrl.probe_gpa6_info(wait)
                 if info and code_for(info["device_type"]) != "f5":
                     raise WrongDevice("Unexpected native device on the Vader receiver")
-                native = True
+                dialect = "gpa6"
     except gpa6.ProtocolError as exc:
         raise WrongDevice(str(exc)) from exc
     if not info or "device_type" not in info:
@@ -88,7 +90,7 @@ def identify(ctrl, wait=0.6):
             "no reply to the identify read -- press a button to wake the pad, "
             "which leaves the USB bus entirely when it sleeps")
     device_type = info["device_type"]
-    if native:
+    if dialect == "gpa6":
         version = info["firmware"][0]
         firmware = firmware_name(version) if version else None
     else:
@@ -98,7 +100,7 @@ def identify(ctrl, wait=0.6):
         "code": code_for(device_type),
         "name": name_for(device_type),
         "firmware": firmware,
-        "native": native,
+        "dialect": dialect,
         "info": info,
     }
 

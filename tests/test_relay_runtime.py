@@ -31,27 +31,67 @@ class EligibilityTests(unittest.TestCase):
     def discover(pad):
         return registry.probe_pad(pad, {"path": pad.path, "kind": "pad"}, deep=True)
 
+    def test_routes_bind_the_launcher_claim_and_live_policy_to_the_same_driver(self):
+        for pad, route, other in ((FakePad(), ds5_session.LEGACY, ds5_session.APEX6),
+                                  (FakeApex6(), ds5_session.APEX6, ds5_session.LEGACY)):
+            row = self.discover(pad)
+            choice = ds5_session.relay_target(row)
+            with self.subTest(driver=route.driver):
+                self.assertIs(choice.route, route)
+                self.assertTrue(choice.available)
+                self.assertTrue(choice.controls(choice.selector).can_start)
+                self.assertFalse(choice.controls("uid:wrong").can_start)
+                self.assertFalse(choice.controls(choice.selector, playing=True).can_start)
+                blocked = choice.controls(choice.selector, third_party=True)
+                self.assertEqual(blocked.input_conflict, route == ds5_session.LEGACY)
+                self.assertNotEqual(blocked.can_start, blocked.input_conflict)
+                with self.assertRaises(ValueError):
+                    dsmode.relay_argv(device=choice.selector, route=other)
+                with patch.object(ds5_session, "_directory") as directory:
+                    with self.assertRaises(ValueError), ds5_session.claim(choice.selector, route=other):
+                        self.fail("mismatched USB owner")
+                    directory.assert_not_called()
+        for wrong in (self.discover(FakeVader5()), self.discover(FakeApex6(features=0x27)),
+                      dict(row, device_type=130), dict(row, code="f5"), dict(row, relay_only=True)):
+            self.assertFalse(ds5_session.relay_target(wrong).available)
+
+    def test_session_projection_preserves_stop_without_retargeting_a_reused_node(self):
+        row = self.discover(FakeApex6())
+        selector = registry.key(row)
+        sessions = {selector: dict(native=True, pad=dict(path=row["path"]))}
+        replacement = dict(row, uid="01" * 16)
+        with patch.object(registry, "list_devices", return_value=[replacement]) as scan, \
+                patch.object(ds5_session, "playback_sessions", return_value={}):
+            live, owned = ds5_session.discover(sessions)
+            scan.assert_called_once_with(deep=True, skip_busy=True)
+        self.assertEqual(live, replacement)
+        choice = ds5_session.relay_target(owned)
+        self.assertEqual(choice.selector, selector)
+        self.assertIs(choice.route, ds5_session.APEX6)
+        self.assertFalse(choice.available)
+        self.assertIsNone(registry.selection_target(owned))
+
     def test_discovery_legacy_and_native_relays_share_live_output_policy(self):
-        for pad, route in ((FakePad(), "legacy"), (FakePad(device_type=130), None),
+        for pad, route in ((FakePad(), ds5_session.LEGACY), (FakePad(device_type=130), None),
                            (FakeVader5(), None), (FakeApex6(features=0x27), None),
-                           (FakeApex6(features=0x10), "native"), (FakeApex6(features=0x80), "native")):
+                           (FakeApex6(features=0x10), ds5_session.APEX6), (FakeApex6(features=0x80), ds5_session.APEX6)):
             row = self.discover(pad)
             for operation in (Operation.LIVE, Operation.RELAY):
                 with self.subTest(operation=operation, row=row["model"], route=route):
                     self.assertEqual(support(observation(row), operation).available, bool(route))
-            for name, link in (("legacy", relay.PadLink(pad="Desk")),
-                               ("native", ds5_apex6.InputLink("Desk"))):
-                with self.subTest(name=name, route=route), patch.object(
+            for candidate, link in ((ds5_session.LEGACY, relay.PadLink(pad="Desk")),
+                                    (ds5_session.APEX6, ds5_apex6.InputLink("Desk"))):
+                with self.subTest(candidate=candidate, route=route), patch.object(
                         registry, "find", return_value=row), patch.object(
                         relay.evdev, "usb_device_of_hidraw", return_value="usb") as usb:
-                    if name == route:
-                        self.assertEqual(ds5_session.target("Desk", native=name == "native"),
+                    if candidate == route:
+                        self.assertEqual(ds5_session.target("Desk", route=candidate),
                                          registry.key(row))
                         self.assertIsNone(link._resolve())
                         usb.assert_called_once()
                     else:
                         with self.assertRaises(registry.DeviceNotFound):
-                            ds5_session.target("Desk", native=name == "native")
+                            ds5_session.target("Desk", route=candidate)
                         self.assertTrue(link._resolve())
                         usb.assert_not_called()
 
@@ -59,11 +99,12 @@ class EligibilityTests(unittest.TestCase):
         good = self.discover(FakeApex6())
         selector = registry.key(good)
         with patch.object(registry, "find") as find:
-            self.assertEqual(ds5_session.target(selector, native=True), selector)
-            for selected, native in ((selector, False), ("uid:" + "11" * 13, True),
-                                     ("uid:" + "00" * 16, True), (None, True), ("", False)):
-                with self.subTest(selected=selected, native=native), self.assertRaises(registry.DeviceNotFound):
-                    ds5_session.target(selected, native=native)
+            self.assertEqual(ds5_session.target(selector, route=ds5_session.APEX6), selector)
+            for selected, route in ((selector, ds5_session.LEGACY), ("uid:" + "11" * 13, ds5_session.APEX6),
+                                    ("uid:" + "00" * 16, ds5_session.APEX6), (None, ds5_session.APEX6),
+                                    ("", ds5_session.LEGACY)):
+                with self.subTest(selected=selected, route=route), self.assertRaises(registry.DeviceNotFound):
+                    ds5_session.target(selected, route=route)
             find.assert_not_called()
         for change in (dict(uid="01" * 16), dict(uid="00" * 16), dict(relay_only=True),
                        dict(dialect="legacy"), dict(error="Busy"), dict(device_type=130)):

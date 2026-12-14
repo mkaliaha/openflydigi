@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
-from typing import Mapping
+from flydigi.domain.devices import Feature
 
 
 @dataclass(frozen=True)
@@ -15,24 +15,25 @@ class Section:
     label: str
     icon: str
     page: str
-    native: bool = False
+    editor: bool = False
+    requires: Feature | None = None
 
 
 SECTIONS = (
     Section("devices", "Devices", "network-card", "DevicesPage"),
-    Section("controller", "Controller", "input-gaming", "ControllerPage", native=True),
-    Section("device", "Device", "preferences-system", "DeviceSettingsPage", native=True),
-    Section("buttons", "Buttons", "input-keyboard", "ButtonsPage", native=True),
-    Section("macros", "Macros", "media-record", "MacrosPage", native=True),
-    Section("sticks", "Sticks", "input-gamepad-symbolic", "SticksPage", native=True),
-    Section("gyro", "Gyro", "gnumeric-object-arrow", "GyroPage", native=True),
-    Section("vibration", "Vibration", "media-playback-start", "VibrationPage", native=True),
-    Section("triggers", "Triggers", "input-gamepad", "TriggersPage", native=True),
-    Section("lighting", "Lighting", "color-management", "LightingPage", native=True),
-    Section("screen", "Screen", "video-display", "ScreenPage"),
-    Section("games", "Games", "applications-games", "GamesPage"),
-    Section("xhaptics", "xHaptics", "audio-volume-high", "XHapticsPage"),
-    Section("dualsense", "DualSense", "input-gaming-symbolic", "DualSensePage"),
+    Section("controller", "Controller", "input-gaming", "ControllerPage", editor=True),
+    Section("device", "Device", "preferences-system", "DeviceSettingsPage", editor=True),
+    Section("buttons", "Buttons", "input-keyboard", "ButtonsPage", editor=True),
+    Section("macros", "Macros", "media-record", "MacrosPage", editor=True),
+    Section("sticks", "Sticks", "input-gamepad-symbolic", "SticksPage", editor=True),
+    Section("gyro", "Gyro", "gnumeric-object-arrow", "GyroPage", editor=True),
+    Section("vibration", "Vibration", "media-playback-start", "VibrationPage", editor=True),
+    Section("triggers", "Triggers", "input-gamepad", "TriggersPage", editor=True, requires=Feature.TRIGGERS),
+    Section("lighting", "Lighting", "color-management", "LightingPage", editor=True),
+    Section("screen", "Screen", "video-display", "ScreenPage", requires=Feature.SCREEN),
+    Section("games", "Games", "applications-games", "GamesPage", requires=Feature.GAME_BINDINGS),
+    Section("xhaptics", "xHaptics", "audio-volume-high", "XHapticsPage", requires=Feature.XHAPTICS),
+    Section("dualsense", "DualSense", "input-gaming-symbolic", "DualSensePage", requires=Feature.DUALSENSE),
     Section("dock", "Dock", "battery-full-charging", "DockPage"),
     Section("setup", "Setup", "configure", "SetupPage"),
 )
@@ -42,11 +43,7 @@ BY_KEY = {section.key: section for section in SECTIONS}
 @dataclass(frozen=True)
 class Selection:
     kind: str
-    native: bool
-    restricted: bool
-    capabilities: Mapping[str, object]
-    panel: bool
-    playing: bool
+    features: frozenset[Feature]
 
     @property
     def home(self) -> str:
@@ -58,23 +55,10 @@ class Selection:
             return True
         if self.kind == "dock" or key == "dock":
             return self.kind == key
-        if self.restricted:
-            return section.native
-        cap = self.capabilities
-        if key == "screen":
-            return self.panel if self.native else bool(cap.get("screen"))
-        if key == "xhaptics":
-            return self.native and bool(self.playing or cap.get("trigger_haptic") or cap.get("haptic_grip"))
-        if key == "dualsense":
-            return bool(cap.get("dualsense_relay"))
-        if key == "games":
-            return not self.native and bool(cap.get("adaptive_triggers"))
-        if key == "triggers":
-            return self.native or bool(cap.get("trigger_travel") or cap.get("adaptive_triggers"))
-        return True
+        return section.requires is None or section.requires in self.features
 
     def page(self, section: Section) -> str:
-        if self.native and section.native:
+        if section.editor and Feature.PROFILE_EDITOR in self.features:
             return "Gpa6Page"
         return section.page
 

@@ -51,7 +51,7 @@ from gui.app import App
 from gui.models.lighting import LightingModel
 from gui.models.profile import ProfileModel
 from gui.jobs.requests import NativeJob, LegacyReset
-from gui.jobs.gpa6 import NativeRequest, Read, Switch
+from flydigi.runtime.gpa6_jobs import NativeRequest, Read, Switch
 from flydigi.application.gpa6_profiles import EditorWrite
 from flydigi.domain.devices import Driver
 from gui.models.gpa6_buttons import SOURCES
@@ -1702,7 +1702,7 @@ class VaderGpa6Tests(MockBusTests):
         selector = "uid:" + self.apex.uid
         prompts = []
         self.app.confirmPadRequested.connect(lambda *args: prompts.append(args))
-        with ds5_session.claim(selector, native=True, hide_physical=True) as publish:
+        with ds5_session.claim(selector, route=ds5_session.APEX6, hide_physical=True) as publish:
             publish(masked=True)
             self.picker.refresh()
             until(lambda: self.picker.entry(0).get("relay_only"))
@@ -1725,7 +1725,7 @@ class VaderGpa6Tests(MockBusTests):
         until(lambda: self.app.thread.worker.executor._ctrl is None and not self.app.profile.loaded)
         self.assertTrue(self.picker.currentVader5Gpa6)
         self.assertEqual(self.picker.capabilities, {})
-        self.assertEqual(self.picker.relay_target(), ("", "", False))
+        self.assertEqual(self.picker.relay_target(), ds5_session.RelayTarget())
         self.assertIsNone(prefs.Prefs().primary_pad())
         self.assertFalse(self.app.padReady)
         devices = [self.picker.entry(i) for i in range(3)]
@@ -1750,6 +1750,68 @@ class VaderGpa6Tests(MockBusTests):
 
 
 class PickerStartupTests(MockBusTests):
+    def test_same_apex_uuid_on_another_path_rebinds_the_cached_connection(self):
+        self.configure(("k6", "k6"), (True, False))
+        first, second = mock.instance("mock:pad0"), mock.instance("mock:pad1")
+        second.uid = first.uid
+        self.launch()
+        profile = self.app.profile
+        profile.nativeButtons.addAction()
+        self.assertTrue(profile.dirty)
+        revision = profile.generation
+        worker = self.app.thread.worker
+        second.history.clear()
+        self.configure(("k6", "k6"), (False, True))
+        self.app.devices.refresh()
+        until(lambda: not self.app.selection.scan_pending and not worker._pending)
+        self.assertIs(worker.executor._ctrl, second)
+        self.assertTrue(profile.dirty and profile.canApply)
+        self.assertGreater(profile.generation, revision)
+        self.assertIn(0xa3, [command for command, _ in second.history])
+        self.assertFalse({0xa0, 0xa2, 0xa4, 0xa7}.intersection(command for command, _ in second.history))
+
+    def test_busy_or_unidentified_rows_cannot_keep_a_cached_handle(self):
+        self.configure(("k6",), (True,))
+        self.launch()
+        picker, executor = self.app.devices, self.app.thread.worker.executor
+        original = picker.entry(0)
+        selector = picker.pad
+        for change in (dict(error="Busy"), dict(probe="busy"), dict(code="f5"),
+                       dict(uid="00" * 16), dict(uid="11" * 13)):
+            with self.subTest(change=change):
+                picker.devicesReceived([dict(original, **change)])
+                until(lambda: not self.app.selection.pending_selections)
+                self.assertIsNone(executor._ctrl)
+                self.assertEqual(executor._selector, "")
+                self.assertEqual(picker.pad, selector)
+                picker.devicesReceived([original])
+                until(lambda: self.app.padReady and self.app.profile.loaded)
+
+    def test_manual_scan_rechecks_lighting_on_both_native_drivers(self):
+        for spec in (dict(code="k6"), dict(code="f5", dialect="gpa6")):
+            with self.subTest(spec=spec):
+                mock.reset()
+                self.desktop.clear()
+                self.bus.write_text(json.dumps({"hide_real": True, "devices": [spec]}))
+                pad = mock.instance("mock:pad0")
+                app = App()
+                self.addCleanup(app.shutdown)
+                app.navigation.activate()
+                app.start()
+                controller = app.vader5.native if spec["code"] == "f5" else app.profile.native
+                until(lambda: controller.ready and not app.thread.worker._pending)
+                before = controller.session.baseline
+                replacement = blocks.encode_lighting({
+                    "base": {"mode": 4, "config": {"brightness": 27, "speed": 50}}})
+                self.assertNotEqual(before.block(4), replacement)
+                pad.configs[0][4] = replacement
+                pad.history.clear()
+                app.devices.refresh()
+                until(lambda: not app.selection.scan_pending and not app.thread.worker._pending)
+                self.assertEqual(controller.session.baseline.block(4), replacement)
+                self.assertTrue({cmd for cmd, _ in pad.history} <= {1, 4, 7, 0xa1, 0xa3})
+                app.shutdown()
+
     def test_legacy_profile_and_lighting_edits_require_confirmation_before_configure(self):
         for code in ("k5", "f5"):
             with self.subTest(code=code):
@@ -1897,8 +1959,25 @@ class PickerStartupTests(MockBusTests):
                 patch.object(dsmode, "start", return_value=Mock(poll=lambda: None)) as start:
             self.launch()
             self.assertTrue(self.app.dsmode.canStart)
+            self.app.device.transportReceived({"third_party": True})
+            self.assertFalse(self.app.dsmode.inputConflict)
             self.app.dsmode.setRunning(True)
-            start.assert_called_once_with(device="uid:" + pad.uid, native=True, motors=True, haptics=False, hide_physical=False, fusion_triggers=False)
+            start.assert_called_once_with(device="uid:" + pad.uid, route=ds5_session.APEX6, motors=True,
+                                          haptics=False, hide_physical=False, fusion_triggers=False)
+
+    def test_force_trigger_relay_refuses_start_while_another_driver_owns_input(self):
+        self.configure(("k5",), (True,))
+        with patch.object(dsmode.usbip, "module_available", return_value=True), \
+                patch.object(dsmode, "start") as start:
+            self.launch()
+            self.assertTrue(self.app.dsmode.canStart)
+            self.app.device.transportReceived({"third_party": True})
+            self.assertTrue(self.app.dsmode.inputConflict)
+            self.assertFalse(self.app.dsmode.canStart)
+            self.app.dsmode.setRunning(True)
+            start.assert_not_called()
+            self.app.device.transportReceived({"third_party": False})
+            self.assertTrue(self.app.dsmode.canStart)
 
     def test_per_pad_relay_survives_selection_and_owns_only_its_pad(self):
         self.configure(("k6", "k5"), (True, True))
@@ -1912,11 +1991,11 @@ class PickerStartupTests(MockBusTests):
             first.hidePhysical = True
             first.fusionTriggers = True
             self.addCleanup(first._settings.remove, first._fusion_key)
-            self.assertTrue(type(first)(selector=a, native=True).fusionTriggers)
+            self.assertTrue(type(first)(selector=a, route=ds5_session.APEX6).fusionTriggers)
             self.addCleanup(first._settings.remove, first._hide_key)
-            self.assertTrue(type(first)(selector=a, native=True).hidePhysical)
+            self.assertTrue(type(first)(selector=a, route=ds5_session.APEX6).hidePhysical)
             first.setRunning(True)
-            start.assert_called_once_with(device=a, native=True, motors=False,
+            start.assert_called_once_with(device=a, route=ds5_session.APEX6, motors=False,
                                          haptics=False, hide_physical=True, fusion_triggers=True)
             self.assertTrue(first.busy)
             self.select(1, legacy)
@@ -1924,8 +2003,10 @@ class PickerStartupTests(MockBusTests):
             self.assertFalse(second.busy)
             self.assertTrue(second.motors)
             second.setRunning(True)
-            start.assert_called_with(device=b, native=False, motors=True, haptics=False, hide_physical=False, fusion_triggers=False)
-            with ds5_session.claim(a, native=True, hide_physical=True, fusion_triggers=True) as publish, ds5_session.claim(b, motors=True):
+            start.assert_called_with(device=b, route=ds5_session.LEGACY, motors=True,
+                                     haptics=False, hide_physical=False, fusion_triggers=False)
+            with ds5_session.claim(a, route=ds5_session.APEX6, hide_physical=True, fusion_triggers=True) as publish, \
+                    ds5_session.claim(b, motors=True):
                 publish(masked=True)
                 self.app.devices.refresh()
                 self.app.devices.select(0)
@@ -3651,7 +3732,7 @@ class FoundationTests(unittest.TestCase):
         self.app.reload()
         until(lambda: self.app.profile.loaded and self.app.lighting.loaded and self.app.settings.loaded)
         self.assertFalse(self.app.profile.apex6)
-        self.assertFalse(self.app.lighting.usesNative)
+        self.assertFalse(self.app.lighting.profileLighting)
         self.assertFalse(self.app.settings.apex6)
         self.assertFalse(self.app.lighting.dirty)
         self.app.profile.title = "Apex Five"
@@ -4132,6 +4213,55 @@ class ButtonModelTests(unittest.TestCase):
 
 
 class ValueTests(unittest.TestCase):
+    def test_cached_telemetry_reuses_verified_uid_and_checks_each_sample_once(self):
+        from gui.apex6 import Backend
+
+        for verified in (False, True):
+            with self.subTest(verified=verified):
+                pad = FakeApex6()
+                pad.main_firmware = 0x9086
+                worker = Mock()
+                backend = Backend(worker, pad, pad.uid if verified else None)
+                self.assertEqual([cmd for cmd, _ in pad.history], [] if verified else [4])
+                pad.history.clear()
+                backend.refresh_info()
+                backend.refresh_status()
+                backend.refresh_transport()
+                self.assertEqual([cmd for cmd, _ in pad.history], [1, 0xa1, 4, 0xa1, 4, 1, 4])
+                info, first, second, versions = [call.args[0] for call in worker.publish.call_args_list]
+                self.assertEqual(info.info["battery_steps"], 10)
+                self.assertEqual(first, second)
+                self.assertEqual(first.state[0], pad.slot)
+                self.assertEqual(versions.versions, {"main": "9.0.8.6", "third_party_available": False})
+
+    def test_cached_telemetry_rejects_invalid_identities_at_binding(self):
+        from gui.apex6 import Backend
+
+        for supplied in (None, "00" * 16, "ab" * 13, ""):
+            with self.subTest(supplied=supplied):
+                pad = FakeApex6(uid="00" * 16)
+                worker = Mock()
+                with self.assertRaises(identity.WrongDevice):
+                    Backend(worker, pad, supplied)
+                worker.publish.assert_not_called()
+                self.assertEqual([cmd for cmd, _ in pad.history], [4] if supplied is None else [])
+
+    def test_unqualified_screen_target_cannot_use_legacy_handover(self):
+        from flydigi.codecs import panel
+
+        worker = DeviceWorker()
+        io = worker.executor
+        io._controller = Mock()
+        io._code = "f5"
+        io._uid = "12" * 13
+        io._selector = "uid:" + io._uid
+        worker.set_pad_ready(True)
+        frames = (panel.frame_header() + bytes(panel.FRAME_LEN - 4),)
+        with patch("gui.jobs.live.upload_screen") as upload:
+            worker.upload_screen(frames, 100, False, io._selector, io._code)
+        self.assertFalse(upload.called)
+        io._controller.assert_not_called()
+
     def test_k6_identity_on_a_legacy_interface_is_not_admitted(self):
         worker = DeviceWorker()
         pad = TestPad(device_type=150)
@@ -4186,7 +4316,7 @@ class ValueTests(unittest.TestCase):
     def test_all_effects_and_eight_colours(self):
         pad = FakeApex6()
         model = LightingModel()
-        model.replaceNative(pad.ram(4))
+        model.replaceProfile(pad.ram(4))
         for mode in range(6):
             model.effect = mode
             while model.colours.canAdd:

@@ -8,11 +8,11 @@ from itertools import count
 from threading import Event
 from PySide6.QtCore import QObject, QThread, Signal, Slot
 
-from flydigi.domain.devices import Driver
+from flydigi.domain.devices import Connection, Driver, SettingsRoute
 from flydigi.domain.dock import DockSelection
 from .jobs import controller, devices, dock, library, live, native, profiles, reports, vader
 from .jobs.base import Completion, Job, Progress, Target, Task
-from .jobs.gpa6 import NativeRequest, Setting
+from flydigi.runtime.gpa6_jobs import NativeRequest
 from .jobs.queue import OrderedQueue
 from .jobs.requests import NativeJob
 
@@ -110,8 +110,8 @@ class DeviceWorker(QObject):
     @Slot(object)
     def settings_job(self, request):
         target = request.target
-        if target.driver is Driver.APEX6 and request.change is not None:
-            operation = NativeRequest(target.driver, target.uid, Setting(request.change, request.baseline))
+        if request.change is not None and target.driver.settings is SettingsRoute.INDEPENDENT:
+            operation = NativeRequest.setting(target.driver, target.uid, request.change, request.baseline)
             self.native_job(NativeJob(operation, settings_request=request))
             return
         self._submit(controller.ControllerSettings(request), self._pad)
@@ -187,7 +187,7 @@ class DeviceWorker(QObject):
 
     @Slot(object)
     def native_job(self, job):
-        target = self._pad if job.driver is Driver.APEX6 else None
+        target = self._pad if job.request.connection is Connection.SELECTION else None
         self._submit(native.NativeProfile(job), target)
 
     @Slot(object)

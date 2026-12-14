@@ -15,12 +15,12 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from flydigi import gpa6
-from flydigi.application import apex_profiles as plans
+from flydigi.application import apex_profiles as plans, gpa6_draft
 from flydigi.application.restore import preview
-from flydigi.codecs.gpa6 import actions, edits, feedback, inspection, layout, rules, targets
+from flydigi.codecs.gpa6 import actions, edits, feedback, inspection, layout, profile, rules, targets
 from flydigi.codecs.gpa6.issues import Handling
-from flydigi.drivers import apex_profiles, restore
-from flydigi.mock.apex6 import FakeApex6
+from flydigi.drivers import apex_profiles, restore, vader5
+from flydigi.mock.apex6 import FakeApex6, FakeVader5
 from flydigi.storage import apex6
 
 
@@ -92,6 +92,54 @@ class MappingExtension(unittest.TestCase):
         for spec in targets.CATALOG.values():
             width = sum(2 if name == "turbo_interval_10ms" else 1 for name, _, _ in spec.fields)
             self.assertLessEqual(width, 3)
+
+    def test_interactive_defaults_limits_and_choices_follow_the_loader(self):
+        apex = self.policy
+        vader = edits.EditPolicy(rules.VADER_7228, edits.Mode.DRAFT)
+        context = dict(layers=[0, 2], macros=[{"macro_id": 3}])
+        self.assertEqual(apex.new_target(FEATURE, {}, layer=0, context=context), indicator(0)["target"])
+        with self.assertRaises(ValueError):
+            vader.new_target(FEATURE, {}, layer=0, context=context)
+        self.assertEqual(apex.new_target("macro", {}, layer=0, context=context)["macro_id"], 3)
+        self.assertEqual(apex.new_target("layer_hold", {}, layer=0, context=context)["layer_id"], 2)
+        self.assertEqual(apex.target_choices("layer_id", context, v110=True), (2,))
+        self.assertEqual(apex.target_choices("id", context, v110=True), (*actions.ONBOARD_OUTPUTS, "none"))
+        self.assertEqual(vader.target_choices("id", context, v110=True), actions.ONBOARD_OUTPUTS)
+        self.assertEqual(apex.target_choices("button_id", context, v110=True), actions.ONBOARD_OUTPUTS)
+        for policy in (apex, vader):
+            keyboard = policy.new_target("btn_keyboard", {}, layer=0, context=context)
+            self.assertEqual(keyboard["key_id"], 4)
+            self.assertEqual(policy.target_fields(keyboard, v110=True)[0], ("key_id", 1, 254))
+            self.assertEqual(policy.target_fields(dict(keyboard, modifier=1), v110=True)[0], ("key_id", 0, 255))
+            with self.assertRaisesRegex(ValueError, "Shift"):
+                policy.new_target("layer_toggle", {}, layer=2, context=context)
+
+    def test_interactive_repair_reports_remaining_work_without_mutating_the_capture(self):
+        pad = FakeVader5()
+        stored = profile.MappingConfig(pad.ram(5))
+        for button in ("m1", "m2"):
+            stored.set_activators(button, [dict(type="simple", target=button)])
+        pad.configs[0][5] = bytes(stored.blob)
+        original = vader5.read_config(pad, expected_uid=pad.uid)
+        first = stored.copy()
+        first.set_activators("m1", None)
+        partial, issue = gpa6_draft.checked_mapping(original, first, original)
+        self.assertEqual(issue.buttons, ("M2",))
+        second = partial.mapping.copy()
+        second.set_activators("m2", None)
+        fixed, issue = gpa6_draft.checked_mapping(partial, second, original)
+        self.assertIsNone(issue)
+        self.assertIsNone(fixed.mapping.activators("m2"))
+        self.assertIsNotNone(partial.mapping.activators("m2"))
+        self.assertEqual(original.mapping.blob, stored.blob)
+
+    def test_zones_use_the_selected_engine_for_reachable_defaults(self):
+        curve = dict(start=(0, 255), points=[], end=(255, 0))
+        vader = edits.EditPolicy(rules.VADER_7228, edits.Mode.DRAFT)
+        self.assertEqual(vader.zone_start_limits("trigger", curve, 250), (0, 250))
+        self.assertEqual(self.policy.zone_start_limits("trigger", curve, 250), (6, 250))
+        self.assertEqual(vader.new_zone("trigger", curve)["stop"], 250)
+        self.assertEqual(vader.trigger_range(curve, repair=dict(start=251, stop=255)), (6, 250))
 
     def test_decoding_and_reencoding_leave_record_and_layer_bytes_unchanged(self):
         mapping = self.imported().mapping

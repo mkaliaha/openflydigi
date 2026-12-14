@@ -16,7 +16,6 @@ class NativeView:
     restoring: Callable[[], bool]
     message: Callable[[], str]
     components: Mapping[str, tuple[str, Mapping[str, object]]]
-    restricted: bool = False
     restore: Callable[[int], None] | None = None
     warning: str = ""
 
@@ -73,7 +72,6 @@ def bind_native_views(app):
     rotary["backups"] = ("VaderBackups", dict(pad=pad, controller=pad.native))
     pad.native.present(NativeView(
         selected=lambda: app.devices.currentVader5Gpa6,
-        restricted=True,
         restore=pad.restore,
         editable=lambda: pad.draftAvailable,
         busy=lambda: pad.busy or pad.writing,

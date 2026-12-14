@@ -31,7 +31,7 @@ from PySide6.QtQml import QmlElement
 
 from flydigi import settings
 from flydigi.application.settings import SettingChange
-from flydigi.domain.devices import Driver
+from flydigi.domain.devices import SettingsRoute, selected_driver
 from ..apex6 import SETTING_FIELDS, settings_state
 from .gpa6_settings import Gpa6SettingsModel, REPORT_RATES, RESOLUTIONS, SettingsView
 
@@ -146,7 +146,7 @@ class SettingsModel(QObject):
         return self.apex6 and any(self._pending)
 
     def _settings_view(self):
-        if not self._target or self._target.driver is not Driver.APEX6 or not self.loaded:
+        if not self._target or self._target.driver.settings is not SettingsRoute.INDEPENDENT or not self.loaded:
             return SettingsView()
         return SettingsView(
             self._target.uid, self._can_edit(),
@@ -166,7 +166,7 @@ class SettingsModel(QObject):
         self.changed.emit()
 
     def bind(self, code, uid):
-        driver = Driver.APEX6 if code == "k6" else Driver.LEGACY
+        driver = selected_driver(code) if uid else None
         if self._target and (self._target.uid, self._target.driver) == (uid, driver):
             return
         self.retire()
@@ -231,7 +231,7 @@ class SettingsModel(QObject):
             self._wanted.clear()
             return
         if request.baseline is not None and (self._review is None
-                                             or self._review.blocks().get(1) != reply.global_data):
+                                             or self._review.global_data != reply.global_data):
             self._wanted.clear()
             return
         if wanted != request.change:
@@ -255,7 +255,7 @@ class SettingsModel(QObject):
         fresh = request.sequence > self._last_observation and (not request.change or reviewed)
         if fresh and reply.observed is not None:
             self._last_observation = request.sequence
-            self._state = (settings_state(reply.observed) if self._target.driver is Driver.APEX6
+            self._state = (settings_state(reply.observed) if self._target.driver.settings is SettingsRoute.INDEPENDENT
                            else dict(reply.observed))
             self._loaded = True
             if (request.change is not None and reply.confirmed and not reply.error
@@ -270,8 +270,8 @@ class SettingsModel(QObject):
             return
         del self._pending[name]
         wanted = self._wanted.pop(name, None)
-        native = request.change is not None and request.target.driver is Driver.APEX6
-        if native:
+        route = request.target.driver.settings
+        if request.change is not None and route is SettingsRoute.INDEPENDENT:
             self._advance_native(reply, wanted, reviewed=fresh)
             if self._target is not request.target:
                 return
@@ -284,7 +284,7 @@ class SettingsModel(QObject):
         elif request.change:
             if not reply.confirmed:
                 self.failed.emit(describe_setting(name, self._state) + " (change not confirmed)", False)
-            elif not native and wanted != request.change and wanted.value != self._state.get(name):
+            elif route is SettingsRoute.COMMAND and wanted != request.change and wanted.value != self._state.get(name):
                 # Multiple edits during one exchange collapse to the last one.
                 # Never schedule another write after uncertain verification.
                 self._wanted[name] = wanted
@@ -314,7 +314,7 @@ class SettingsModel(QObject):
 
     def nativeSnapshot(self, snapshot):
         """Project the same RAM 1 that the native editor reviewed for Save."""
-        if (not self._target or self._target.driver is not Driver.APEX6
+        if (not self._target or self._target.driver.settings is not SettingsRoute.INDEPENDENT
                 or self._target.uid != snapshot.uid):
             return
         view = SettingsView.from_snapshot(snapshot, editable=True)

@@ -38,7 +38,7 @@ from . import device, identity, motion
 from .domain.selectors import key, matches
 from .drivers import access, bus
 from .drivers.access import verify_legacy
-from .domain.devices import Driver, Operation, Probe, valid_uid
+from .domain.devices import Connection, Driver, Operation, Probe, driver_for, support, valid_uid
 from .device import DeviceBusy, DeviceNotFound       # re-exported for callers
 
 KIND_PAD = "pad"
@@ -113,40 +113,41 @@ def probe_pad(ctrl, entry, deep=False):
     info = found["info"]
     device_type = found["device_type"]
     code = found["code"]
-    native = found["native"]
     entry.update(info=info, device_type=device_type, code=code,
                  model=identity.PRODUCT_NAMES.get(code), mac=info["mac"],
                  battery=info["battery_level"], charging=info["charging"],
                  connect_type=info["connect_type"], firmware=found["firmware"])
-    if native:
+    if found["dialect"] == "gpa6":
         entry.update(model=gpa6.SKUS.get(device_type, entry["model"]), battery_steps=10,
                      dialect="gpa6", experimental=device_type in gpa6.SKUS,
                      features={k: info[k] for k in gpa6.FEATURES})
-    if native and code == "f5":
-        from .drivers import vader5
-        if vader5.matches(found):
-            # Auto can cache this healthy node as ineligible. Only a deep
-            # probe verifies the UUID and formats for the native editor.
-            if not deep:
-                return entry
+        driver = driver_for(access.observation(entry))
+        if driver is None:
+            entry["error"] = identity.firmware_error(found) or "Unqualified GPA6 controller"
+        elif deep:
+            # Shallow discovery always stops at command 1, including on a
+            # shared receiver. Publish the UUID and versions together only
+            # after that driver's complete diagnostic exchange succeeds.
             try:
-                _, uid, versions = vader5.reader(ctrl, found)
-                entry.update(uid=uid, format_versions=versions, vader5_gpa6=True)
+                if driver is Driver.VADER5:
+                    from .drivers import vader5
+                    _, uid, versions = vader5.reader(ctrl, found)
+                    entry["vader5_gpa6"] = True
+                else:
+                    protocol = gpa6.Protocol(ctrl)
+                    uid = protocol.uid()
+                    if not valid_uid(uid, driver):
+                        raise identity.WrongDevice("Unexpected Apex 6 UUID")
+                    versions = protocol.versions()
+                entry.update(uid=uid, format_versions=versions)
             except (identity.WrongDevice, gpa6.ProtocolError) as exc:
                 entry["error"] = str(exc)
-            return entry
+        return entry
     entry["error"] = identity.firmware_error(found)
     if entry["error"]:
         return entry
-    entry["supported"] = not native and code in identity.SUPPORTED
-    if deep and native:
-        try:
-            protocol = gpa6.Protocol(ctrl)
-            entry["uid"] = protocol.uid()
-            entry["format_versions"] = protocol.versions()
-        except gpa6.ProtocolError as exc:
-            entry["error"] = str(exc)
-    elif deep:
+    entry["supported"] = code in identity.SUPPORTED
+    if deep:
         entry["uid"] = identity.read_uid(ctrl)
         entry["nickname"] = identity.read_nickname(ctrl)
     return entry
@@ -189,10 +190,10 @@ def probe(path, kind, deep=False, skip_busy=False):
             entry["report_layout"] = access.layout(handle)
             if kind == KIND_DOCK:
                 return probe_dock(handle, entry, deep=deep)
-            if skip_busy and getattr(handle, "dialect", None) == "gpa6":
-                with handle.claim(timeout=0):
-                    return probe_pad(handle, entry, deep=deep)
-            return probe_pad(handle, entry, deep=deep)
+            # Hold one claim for the complete observation. A receiver may
+            # identify as GPA6 even when the descriptor looks legacy.
+            with handle.claim(timeout=0 if skip_busy else device.CLAIM_TIMEOUT):
+                return probe_pad(handle, entry, deep=deep)
     except (OSError, DeviceBusy, DeviceNotFound, ValueError) as exc:
         state = (Probe.BUSY if isinstance(exc, DeviceBusy) else
                  Probe.MALFORMED if isinstance(exc, ValueError) else Probe.MISSING)
@@ -517,10 +518,90 @@ def resolve_vader5(selector):
     return target
 
 
-def open_verified_pad(selector, *codes, expected_uid, skip_busy=False):
-    """Legacy relay adapter until connection ownership moves into its worker."""
-    ctrl, target = open_identified_pad(selector, *codes, expected_uid=expected_uid, skip_busy=skip_busy)
-    return ctrl, target.observation.code
+def selection_target(entry):
+    """Freeze a usable discovery row. Opening its handle still verifies the UID.
+
+    A connection can expose telemetry even if a particular editor cannot
+    interpret the payloads. Each operation has its own format guards.
+    """
+    if entry.get("kind") != KIND_PAD or not entry.get("path") or entry.get("error"):
+        return None
+    try:
+        target = access.resolve_target(access.observation(entry), Operation.CONNECT)
+    except identity.WrongDevice:
+        return None
+    if target.driver is Driver.LEGACY and not entry.get("supported"):
+        return None
+    if target.driver is Driver.VADER5 and not entry.get("vader5_gpa6"):
+        return None
+    return target
+
+
+class PadInventory:
+    """Session choices from a single bus scan, independent of the UI.
+
+    A duplicate UUID is ambiguous even if one of its rows is unusable.
+    Identity includes the path, transport, build and formats. Changing
+    charge level, nickname or the order of the rows doesn't replace it.
+    """
+
+    def __init__(self, entries):
+        self._rows = {}
+        self._pads = {}
+        self._first = -1
+        for index, entry in enumerate(entries):
+            if entry["kind"] != KIND_PAD:
+                continue
+            self._pads[index] = entry
+            if self._first < 0:
+                self._first = index
+            selector = self._normalize(key(entry))
+            self._rows[selector] = -1 if selector in self._rows else index
+        self._targets = {row: selection_target(entries[row]) for row in self._rows.values() if row >= 0}
+
+    @staticmethod
+    def _normalize(selector):
+        return selector.lower() if selector.lower().startswith("uid:") else selector
+
+    def row(self, selector):
+        if selector.lower().startswith("uid:"):
+            return self._rows.get(self._normalize(selector), -1)
+        # A diagnostic row can gain a UUID when its full probe succeeds.
+        # Keep its original path or MAC until that unique upgrade.
+        found = [i for i, entry in self._pads.items() if matches(entry, selector)]
+        return found[0] if len(found) == 1 else -1
+
+    def restore(self, selector, *, startup):
+        if not selector:
+            return self._first
+        row = self.row(selector)
+        if startup and row < 0 and self._normalize(selector) not in self._rows:
+            # Only an absent preference on initial startup may adopt the
+            # sole usable controller. Never retarget an ambiguous or lost one.
+            usable = [row for row, target in self._targets.items() if target]
+            if len(usable) == 1:
+                return usable[0]
+        return row
+
+    def target(self, row, driver=None):
+        target = self._targets.get(row)
+        if driver is not None and target and target.driver is not driver:
+            return None
+        return target
+
+    def cached(self, row):
+        # A restricted receiver opens a fresh, narrowly scoped session per
+        # job. Never hand it to the persistent legacy/Apex handle owner.
+        target = self.target(row)
+        if target and target.driver.connection is Connection.SELECTION:
+            return target
+        return None
+
+    def auto_targets(self):
+        for row in self._targets:
+            target = self.target(row, Driver.LEGACY)
+            if target and support(target.observation, Operation.LIVE).available:
+                yield row, target
 
 
 def open_dock(selector=None):

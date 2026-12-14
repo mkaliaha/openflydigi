@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tests.test_apex6_gui import MockBusTests, mock, until
 from flydigi.storage import packages
-from gui.jobs.gpa6 import Read
+from flydigi.runtime.gpa6_jobs import Read
 
 
 class SettingsQueueTests(MockBusTests):

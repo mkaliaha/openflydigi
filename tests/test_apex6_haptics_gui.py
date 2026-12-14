@@ -21,7 +21,7 @@ from flydigi.codecs.gpa6.profiles import ProfileConfig
 from flydigi.codecs import legacy as legacy_codec
 from flydigi.mock.apex6 import FakeApex6
 from gui.app import App
-from gui.jobs.gpa6 import NativeRequest
+from flydigi.runtime.gpa6_jobs import NativeRequest
 from gui.jobs.requests import NativeJob
 from gui.models.lighting import LightingModel
 from gui.models.profile import ProfileModel

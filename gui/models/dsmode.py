@@ -24,6 +24,7 @@ from PySide6.QtCore import Property, QObject, QSettings, QThread, QTimer, Signal
 from PySide6.QtQml import QmlElement
 
 from flydigi import dsmode, host_client
+from flydigi.ds5_session import Capability, RelayControls
 
 # See gui/models/device.py for what these two names do.
 QML_IMPORT_NAME = "OpenFlydigi"
@@ -74,16 +75,17 @@ class DsModeModel(QObject):
     # screen for pressing the switch off.
     note = Signal(str)
 
-    def __init__(self, parent=None, *, selector="", native=False):
+    def __init__(self, parent=None, *, selector="", route=None):
         super().__init__(parent)
         self.selector = selector
-        self._native = native
+        self._route = route
+        self._features = route.capabilities if route else frozenset()
         self._settings = QSettings("openflydigi", "openflydigi")
         self._hide_key = f"dualsense/{selector}/hidePhysical"
         self._hide = self._settings.value(self._hide_key, False, type=bool) if selector else False
         self._fusion_key = f"dualsense/{selector}/fusionTriggers"
-        self._fusion = self._settings.value(self._fusion_key, False, type=bool) if native and selector else False
-        self._can_start = False
+        self._fusion = self._settings.value(self._fusion_key, False, type=bool) if self.supportsFusion else False
+        self._controls = RelayControls()
         self._state = dsmode.state(self.selector, sessions={})
         self._helper_error = ""
         self._proc = None
@@ -100,20 +102,40 @@ class DsModeModel(QObject):
     # -- state -------------------------------------------------------------
 
     @Property(bool, constant=True)
-    def native(self):
-        return self._native
+    def experimental(self):
+        return Capability.EXPERIMENTAL in self._features
+
+    @Property(bool, constant=True)
+    def supportsFusion(self):
+        return Capability.FUSION_TRIGGERS in self._features
+
+    @Property(bool, constant=True)
+    def exclusive(self):
+        return Capability.EXCLUSIVE_HANDLE in self._features
+
+    @Property(bool, constant=True)
+    def stereoWaveforms(self):
+        return Capability.STEREO_WAVEFORMS in self._features
+
+    @Property(bool, constant=True)
+    def replaysTriggers(self):
+        return Capability.REPLAY_TRIGGERS in self._features
+
+    @Property(bool, notify=changed)
+    def inputConflict(self):
+        return self._controls.input_conflict
 
     @Property(bool, notify=changed)
     def canStart(self):
-        return self._can_start and not self._helper_error
+        return self._controls.can_start and not self._helper_error
 
     @Property(str, notify=changed)
     def helperError(self):
         return self._helper_error
 
-    def set_can_start(self, ready):
-        if ready != self._can_start:
-            self._can_start = ready
+    def set_controls(self, controls):
+        if controls != self._controls:
+            self._controls = controls
             self.changed.emit()
 
     @Property(bool, notify=changed)
@@ -171,7 +193,7 @@ class DsModeModel(QObject):
 
     @fusionTriggers.setter
     def fusionTriggers(self, value):
-        if self.native and self.selector and not self.running and not self.busy and self._fusion != bool(value):
+        if self.supportsFusion and self.selector and not self.running and not self.busy and self._fusion != bool(value):
             self._fusion = bool(value)
             self._settings.setValue(self._fusion_key, self._fusion)
             self._settings.sync()
@@ -224,7 +246,7 @@ class DsModeModel(QObject):
     @Property(str, constant=True)
     def ignoreDevices(self):
         """SDL fallback when the selected physical pad remains visible."""
-        return dsmode.ignore_devices(self.native)
+        return dsmode.ignore_devices(self._route) if self._route else ""
 
     @Property(str, constant=True)
     def logPath(self):
@@ -270,10 +292,10 @@ class DsModeModel(QObject):
         self._starting = True
         self.statsChanged.emit()
         try:
-            self._proc = dsmode.start(device=self.selector, native=self.native,
+            self._proc = dsmode.start(device=self.selector, route=self._route,
                                       motors=self._motors, haptics=False, hide_physical=self._hide,
                                       fusion_triggers=self._fusion)
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             self._starting = False
             self._proc = None
             self._detail = ""

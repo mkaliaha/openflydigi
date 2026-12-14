@@ -12,7 +12,7 @@ from ..codecs.gpa6 import blocks
 from ..domain.native import Plan, Snapshot
 from ..domain.native_plan import Triggers, plan_blocks
 from ..domain.devices import Driver, ResolvedTarget, valid_uid
-from ..domain.settings import validate_global, validate_legacy
+from ..domain.settings import GLOBAL_VALUES, validate_global, validate_legacy
 
 Profile = TypeVar("Profile")
 
@@ -93,10 +93,22 @@ def set_settings(changes: tuple[SettingChange, ...],
     return port.execute(changes)
 
 
-def plan_settings(before: Snapshot, changes: tuple[SettingChange, ...], *,
-                  save_plan: Plan | None = None) -> Plan:
-    """Apply A0 fields without admitting any other draft or implicit migration."""
-    target = before if save_plan is None else save_plan.wanted
+SETTINGS_BLOCKS = (1,)
+
+
+def reviewed_settings(snapshot: Snapshot) -> dict[str, int | bool]:
+    """Only expose controls for a known format and the active slot's own settings."""
+    data = snapshot.global_data
+    if data is None or snapshot.slot is None or data[:2] != bytes((1, snapshot.slot)):
+        return {}
+    try:
+        values = blocks.global_config(data, snapshot.source()["format_versions"][0])
+    except ValueError:
+        return {}
+    return {key: values[key] for key in GLOBAL_VALUES}
+
+
+def _with_settings(before: Snapshot, changes: tuple[SettingChange, ...], target: Snapshot) -> Snapshot:
     data = bytearray(before.block(1))
     for edit in changes:
         if edit.uid != before.uid:
@@ -105,5 +117,18 @@ def plan_settings(before: Snapshot, changes: tuple[SettingChange, ...], *,
         _, region = blocks.global_field(edit.name)
         data[region] = int(edit.value).to_bytes(region.stop - region.start, "little")
     values = tuple((ram, bytes(data) if ram == 1 else blob) for ram, blob in target.values)
-    return plan_blocks(before, replace(target, values=values), triggers=Triggers.UNAVAILABLE,
+    return replace(target, values=values)
+
+
+def rebase_setting(before: Snapshot, change: SettingChange, observed: bytes) -> Snapshot | None:
+    """A readback may advance the review only if it matches the exact requested change."""
+    expected = _with_settings(before, (change,), before)
+    return expected if expected.global_data == observed else None
+
+
+def plan_settings(before: Snapshot, changes: tuple[SettingChange, ...], *,
+                  save_plan: Plan | None = None) -> Plan:
+    """Apply A0 fields without admitting any other draft or implicit migration."""
+    target = before if save_plan is None else save_plan.wanted
+    return plan_blocks(before, _with_settings(before, changes, target), triggers=Triggers.UNAVAILABLE,
                        save=save_plan is not None, allow_globals=True)

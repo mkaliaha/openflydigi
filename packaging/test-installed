@@ -55,7 +55,7 @@ config.write_text("""<busconfig>
     <allow own="*"/>
   </policy>
 </busconfig>""")
-with ds5_session.claim(selector, native=True, fusion_triggers=True) as publish:
+with ds5_session.claim(selector, route=ds5_session.APEX6, fusion_triggers=True) as publish:
     publish(dict(model="Test pad"))
     remote = host_client.sessions()
     assert remote[selector]["fusion_triggers"] and "start" not in remote[selector]

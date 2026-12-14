@@ -44,7 +44,7 @@ class Vader5Model(QObject):
         self._devices = devices
         self.gpa6 = Gpa6Profile(self, VaderLayout, editable=lambda: self.canEditDraft)
         self._session = self.gpa6.session
-        self._native = Gpa6Controller(self.gpa6, driver=Driver.VADER5, path=lambda: self._target[0])
+        self._native = Gpa6Controller(self.gpa6, driver=Driver.VADER5, path=lambda: self._target.observation.path)
         self._native.bind(lambda: self.available, self.changed, available=lambda: self.canReload)
         self._native.profileReplacing.connect(self.profileReplacing)
         self._native.stateChanged.connect(self._native_state)
@@ -110,7 +110,7 @@ class Vader5Model(QObject):
         return self.gpa6.baseline
 
     def _selection(self):
-        target = self._devices.vader5_target()
+        target = self._devices.selected_target(Driver.VADER5)
         foreground = target is not None and self._devices.currentVader5Gpa6
         switched = self.loaded and self._devices.pad != "uid:" + self._session.uid
         same = target == self._target and not switched
@@ -131,7 +131,7 @@ class Vader5Model(QObject):
         # for the same selected UUID. All writes still compare the live bytes.
         if not same:
             if switched or not self.loaded:
-                self._session.select(target[1] if target else "")
+                self._session.select(target.uid if target else "")
             else:
                 self._session.select(self._session.uid, retain=True)
         if switched:
@@ -295,7 +295,8 @@ class Vader5Model(QObject):
         self._message = ""
         self._recording = False
         self._session.invalidate()
-        request = VaderRequest(action, *self._target, baseline=self._session.baseline, **options)
+        request = VaderRequest(action, self._target.observation.path, self._target.uid,
+                               baseline=self._session.baseline, **options)
         submitted = request.preview.plan.wanted if request.preview is not None else None
         self._session.submit(request, submitted)
         if request.mutates:

@@ -63,14 +63,14 @@ def firmware_error(found: dict) -> str | None:
     if found["code"] != "f5":
         return None
     firmware = found["firmware"]
-    native = found["native"]
+    dialect = found["dialect"]
     # Command 1 yields four dotted nibbles. 7.1.4.4 and 7.1.5.4 speak
     # legacy, 7.2.2.8 speaks GPA6. The exact transition is unknown.
-    if not native and firmware and firmware.startswith("7.1."):
+    if dialect == "legacy" and firmware and firmware.startswith("7.1."):
         return None
     version = firmware or "unknown"
-    dialect = " (GPA6)" if native else ""
-    return (f"Vader 5 Pro firmware {version}{dialect} cannot use the legacy driver. "
+    label = " (GPA6)" if dialect == "gpa6" else ""
+    return (f"Vader 5 Pro firmware {version}{label} cannot use the legacy driver. "
             "Configuration requires 7.1.x.x firmware.")
 
 
