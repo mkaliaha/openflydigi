@@ -12,7 +12,8 @@ import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from flydigi import gpa6, gpa6_config, gpa6_profile
+from flydigi import gpa6
+from flydigi.codecs.gpa6 import blocks, migration, profile as xmul
 from flydigi.mock.apex6 import FakeVader5
 
 
@@ -27,14 +28,14 @@ class StorageTests(unittest.TestCase):
 
     def test_default_profile_and_optional_sparse_profile(self):
         self.assertEqual(self.protocol.info()["firmware"], (0x7228, 0, 0, 0, 0, 0, 0))
-        self.assertEqual(gpa6_config.global_config(self.initial[1], 22)["display_name"], "")
-        profile = gpa6_profile.MappingConfig(self.initial[5])
+        self.assertEqual(blocks.global_config(self.initial[1], 22)["display_name"], "")
+        profile = xmul.MappingConfig(self.initial[5])
         self.assertEqual(profile.motion()["keys"], ("lb", None))
         for side, strength in (("left", 153), ("right", 194)):
             self.assertEqual(profile.response_curve("stick", side)["start"], (13, 0))
             self.assertEqual(profile.vibration_curve("grip", side)["curve"]["end"], (255, strength))
 
-        sparse = gpa6_profile.MappingConfig(FakeVader5(sparse=True).ram(5))
+        sparse = xmul.MappingConfig(FakeVader5(sparse=True).ram(5))
         self.assertFalse(sparse.motion()["present"])
         self.assertFalse(sparse.vibration_curve("grip", "left")["present"])
         self.assertEqual(sparse.response_curve("stick", "left")["start"], (0, 0))
@@ -43,9 +44,9 @@ class StorageTests(unittest.TestCase):
         p = self.protocol
         p.set_global(32, bytes([8]))
         p.configure_trigger(0, 0)
-        light = gpa6_config.encode_lighting({"base": {"mode": 0}})
+        light = blocks.encode_lighting({"base": {"mode": 0}})
         p.write_ram(4, light, expected=p.ram_info(4))
-        profile = gpa6_profile.MappingConfig(gpa6_profile.upgrade_to_110(p.read_ram(5)))
+        profile = xmul.MappingConfig(migration.upgrade_to_110(p.read_ram(5)))
         profile.set_activators("c", [{"type": "simple", "target": "x"}])
         p.write_ram(5, profile.blob, expected=p.ram_info(5))
         changed = self.read()
@@ -116,7 +117,7 @@ class StorageTests(unittest.TestCase):
 
     def test_staged_a4_follows_the_active_slot_for_each_chunk_and_commit(self):
         p = self.protocol
-        data = gpa6_config.encode_lighting({"base": {"mode": 0}})
+        data = blocks.encode_lighting({"base": {"mode": 0}})
         fingerprint = struct.pack("<HI", len(data), zlib.crc32(data))
 
         def exchange(payload):
@@ -151,7 +152,7 @@ class StorageTests(unittest.TestCase):
     def test_changed_then_reverted_mapping_still_creates_a_stored_record(self):
         p = self.protocol
         crc = p.config_state()[1]
-        for data in (gpa6_profile.timing(self.initial[5], double_ms=480), self.initial[5]):
+        for data in (xmul.timing(self.initial[5], double_ms=480), self.initial[5]):
             p.write_ram(5, data, expected=p.ram_info(5))
         p.ask(0xa2, 11, bytes([1]))
         self.pad.run_tasks()

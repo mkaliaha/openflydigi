@@ -64,7 +64,8 @@ except ImportError:
     print("PySide6 not installed -- skipping shell tests")
     sys.exit(0)
 
-from flydigi import gpa6, gpa6_config, gpa6_profile, host_client, mock, prefs, setup
+from flydigi import gpa6, host_client, mock, prefs, setup
+from flydigi.codecs.gpa6 import blocks, migration, profile as xmul
 from gui import app as gui_app
 from gui import main as gui_main
 from tests.qml_harness import TestPad
@@ -1036,7 +1037,7 @@ def test_desktop_and_daemon_selections_survive_relaunch(qt_app):
 def test_vader5_mapping_repair(qt_app):
     with isolated_pad_bus({"kind": "pad", "code": "f5", "dialect": "gpa6"}):
         pad = mock.instance("mock:pad0")
-        original = gpa6_profile.MappingConfig(pad.ram(5))
+        original = xmul.MappingConfig(pad.ram(5))
         for key in ("m1", "m2"):
             original.set_activators(key, [{"type": "simple", "target": key}])
         pad.configs[pad.slot][5] = bytes(original.blob)
@@ -1142,9 +1143,9 @@ def test_native_colour_dialog_belongs_to_the_loaded_profile(qt_app):
     with isolated_pad_bus(dict(code="k6", device_type=150, firmware="9.0.8.6")):
         pad = mock.instance("mock:pad0")
         colours = [dict(r=i, g=128, b=55) for i in range(8)]
-        pad.configs[0][4] = gpa6_config.encode_lighting({
+        pad.configs[0][4] = blocks.encode_lighting({
             "base": dict(mode=3, config=dict(colors=colours, brightness=50, speed=40))})
-        pad.configs[1][4] = gpa6_config.encode_lighting({
+        pad.configs[1][4] = blocks.encode_lighting({
             "base": dict(mode=1, config=dict(color=colours[-1], brightness=20))})
         app, engine, window = load_shell(qt_app)
         window.resize(540, 432)
@@ -1197,7 +1198,7 @@ def test_native_colour_dialog_belongs_to_the_loaded_profile(qt_app):
 
 def test_vader5_sleep_input(qt_app):
     from threading import Event
-    from flydigi import vader5_backup
+    from flydigi.storage import vader5 as vader_packages
 
     with isolated_pad_bus({"kind": "pad", "code": "f5", "dialect": "gpa6"}):
         app, engine, window = load_shell(qt_app)
@@ -1212,13 +1213,13 @@ def test_vader5_sleep_input(qt_app):
         vader.requested.connect(lambda req: requested.append(req.setting.value)
                                 if req.action == "setting" else None)
         resume = Event()
-        save = vader5_backup._save_recovery
+        save = vader_packages.publish_recovery
 
         def pause(*args, **kwargs):
             resume.wait(3)
             return save(*args, **kwargs)
 
-        with patch.object(vader5_backup, "_save_recovery", pause):
+        with patch.object(vader_packages, "publish_recovery", pause):
             try:
                 type_number(window, field, 42)
                 check("typing minutes sends no prefix to the pad", not requested and not vader.busy)
@@ -1317,7 +1318,7 @@ def test_vader5_numeric_actions(qt_app):
         click(apply)
         QMetaObject.invokeMethod(confirm, "trigger")
         wait_for_vader(qt_app, vader)
-        actions = gpa6_profile.MappingConfig(pad.ram(5)).activators("m1")
+        actions = xmul.MappingConfig(pad.ram(5)).activators("m1")
         check("corrected Turbo input reaches the controller on Apply",
               actions and actions[0]["target"]["turbo_interval_10ms"] == 15 and not vader.dirty)
 
@@ -1438,7 +1439,7 @@ def test_native_profile_number_submission(qt_app):
                     check(f"{code} confirms {value}", confirm.property("enabled"))
                     QMetaObject.invokeMethod(confirm, "trigger")
                 pump(qt_app, 12)
-                zones = gpa6_profile.MappingConfig(pad.ram(5)).trigger_zones("left")
+                zones = xmul.MappingConfig(pad.ram(5)).trigger_zones("left")
                 check(f"{code} {button.objectName()} writes the complete value {value}",
                       not profile.dirty and zones and zones[0]["start"] == value
                       and sum(cmd == 0xa7 for cmd, _ in pad.history) == (button is save))
@@ -1498,7 +1499,7 @@ def test_apex6_apply_keeps_the_next_typed_value(qt_app):
         QTest.keyClick(window, Qt.Key.Key_5)
         QMetaObject.invokeMethod(page.findChild(QObject, "applyButton"), "click")
         pump(qt_app, 12)
-        stored = gpa6_profile.mapping_header(mock.instance("mock:pad0").ram(5))
+        stored = blocks.mapping_header(mock.instance("mock:pad0").ram(5))
         check("the complete number reaches the controller", stored["double_press_ms"] == 375)
         app.shutdown()
 
@@ -1507,7 +1508,7 @@ def test_vader5_profile_change_cancels_gestures(qt_app):
     with isolated_pad_bus({"kind": "pad", "code": "f5", "dialect": "gpa6"}):
         pad = mock.instance("mock:pad0")
         for slot, source, target in ((0, "m1", "x"), (1, "a", "b")):
-            profile = gpa6_profile.MappingConfig(pad.ram(5))
+            profile = xmul.MappingConfig(pad.ram(5))
             profile.set_activators(source, [dict(type="simple", target=target)])
             pad.configs[slot][5] = bytes(profile.blob)
         app, engine, window = load_shell(qt_app)
@@ -1618,7 +1619,7 @@ def test_vader5_controls_follow_confirmed_values(qt_app):
 def test_vader5_target_controls(qt_app):
     with isolated_pad_bus({"kind": "pad", "code": "f5", "dialect": "gpa6"}):
         pad = mock.instance("mock:pad0")
-        original = gpa6_profile.MappingConfig(pad.ram(5))
+        original = xmul.MappingConfig(pad.ram(5))
         keyboard = dict(type="btn_keyboard", key_id=255, modifier=0)
         turbo = dict(type="turbo_gamepad", button_id="a", turbo_interval_10ms=6554)
         original.set_activators("c", [dict(type="simple", target=t) for t in (keyboard, turbo, "m5", "m6")])
@@ -1709,7 +1710,7 @@ def test_vader5_target_edits(qt_app):
 def test_vader5_stepped_trigger(qt_app):
     with isolated_pad_bus({"kind": "pad", "code": "f5", "dialect": "gpa6"}):
         pad = mock.instance("mock:pad0")
-        original = gpa6_profile.MappingConfig(gpa6_profile.upgrade_to_110(pad.ram(5)))
+        original = xmul.MappingConfig(migration.upgrade_to_110(pad.ram(5)))
         original.set_trigger_zones("right", [dict(start=0, stop=90, target="x")])
         original.set_response_curve("trigger", "right", points=[(64, 0), (64, 255)])
         pad.configs[pad.slot][5] = bytes(original.blob)
@@ -1754,7 +1755,7 @@ def test_vader5_stepped_trigger(qt_app):
 def test_vader5_zone_playback_controls(qt_app):
     with isolated_pad_bus({"kind": "pad", "code": "f5", "dialect": "gpa6"}):
         pad = mock.instance("mock:pad0")
-        original = gpa6_profile.MappingConfig(pad.ram(5))
+        original = xmul.MappingConfig(pad.ram(5))
         original.set_trigger_zones("left", [dict(start=0, stop=255, target="a")])
         original.set_trigger_zones("right", [dict(start=0, stop=5, target="x")])
         original.set_stick_zones("right", [dict(start=64, stop=255, dir="up_left", target="x")],
@@ -1822,7 +1823,7 @@ def test_vader5_zone_playback_controls(qt_app):
 def test_vader5_mouse_error_on_sticks(qt_app):
     with isolated_pad_bus({"kind": "pad", "code": "f5", "dialect": "gpa6"}):
         pad = mock.instance("mock:pad0")
-        original = gpa6_profile.MappingConfig(pad.ram(5))
+        original = xmul.MappingConfig(pad.ram(5))
         original.set_trigger_zones("left", [dict(start=64, stop=180, target="x")])
         original.set_response_curve("trigger", "left", start=(10, 0))
         pad.configs[pad.slot][5] = bytes(original.blob)
@@ -1844,7 +1845,7 @@ def test_vader5_mouse_error_on_sticks(qt_app):
 def test_vader5_refused_vibration_level(qt_app):
     with isolated_pad_bus({"kind": "pad", "code": "f5", "dialect": "gpa6"}):
         pad = mock.instance("mock:pad0")
-        original = gpa6_profile.MappingConfig(pad.ram(5))
+        original = xmul.MappingConfig(pad.ram(5))
         original.set_activators("m1", [{"type": "simple", "target": "m1"}])
         pad.configs[pad.slot][5] = bytes(original.blob)
         app, engine, window = load_shell(qt_app)
@@ -1955,7 +1956,7 @@ def test_native_picker_selection(qt_app):
                     else:
                         profile.write(False)
                     wait_for_profile()
-                    stored = gpa6_profile.MappingConfig(pad.ram(5))
+                    stored = xmul.MappingConfig(pad.ram(5))
                     actions = stored.activators("m1", layer=3)
                     check("Apply writes both actions only on Shift 3 in the selected slot",
                           pad.slot == 0 and not stored.activators("m1") and actions
@@ -2017,13 +2018,14 @@ def test_vader5_library_buttons(qt_app):
 
 
 def test_apex6_library_playback_preview(qt_app):
-    from flydigi import gpa6_backup
+    from flydigi.storage import apex6 as apex_library
+    from flydigi.drivers import apex_profiles
     with isolated_pad_bus({"kind": "pad", "code": "k6", "device_type": 150, "firmware": "9.0.8.6"}):
         pad = mock.instance("mock:pad0")
-        package = gpa6_backup.read_config(pad)
+        package = apex_profiles.read_config(pad)
         package.mapping.set_trigger_zones("left", [dict(start=0, stop=255, target="x")])
         package.mapping.set_activators("m1", [dict(type="toggle", target=key) for key in ("a", "b")])
-        gpa6_backup.Library().add(package)
+        apex_library.Library().add(package)
         app, engine, window = load_shell(qt_app)
         window.show()
         window.openSection(ALL_SECTIONS.index("Controller"))
@@ -2378,7 +2380,7 @@ def test_vader5_same_slot_backups(qt_app):
         wait_for_vader(qt_app, editor)
 
         def remap(target):
-            mapping = gpa6_profile.MappingConfig(pad.ram(5))
+            mapping = xmul.MappingConfig(pad.ram(5))
             mapping.set_activators("m1", [dict(type="simple", target=target)])
             pad.configs[pad.slot][5] = bytes(mapping.blob)
 
@@ -2557,7 +2559,7 @@ def test_legacy_memory_only_switch(qt_app):
 
 def test_vader5_write_blocks_quit(qt_app):
     from threading import Event
-    from flydigi import vader5_backup
+    from flydigi.storage import vader5 as vader_packages
 
     with (isolated_pad_bus({"kind": "pad", "code": "f5", "dialect": "gpa6"}, "k6"),
           patch.object(host_client, "sessions", return_value={}),
@@ -2570,7 +2572,7 @@ def test_vader5_write_blocks_quit(qt_app):
         quits = []
         tray.quitRequested.connect(lambda: quits.append(True))
         started, resume = Event(), Event()
-        save_recovery = vader5_backup._save_recovery
+        save_recovery = vader_packages.publish_recovery
 
         def pause(*args, **kwargs):
             started.set()
@@ -2582,7 +2584,7 @@ def test_vader5_write_blocks_quit(qt_app):
             editor.buttons.addAction()
             editor.writeProfile(editor.revision, False)
             wait_for_vader(qt_app, editor)
-            with patch.object(vader5_backup, "_save_recovery", pause):
+            with patch.object(vader_packages, "publish_recovery", pause):
                 QMetaObject.invokeMethod(root.findChild(QObject, "vaderSave"), "click")
                 QMetaObject.invokeMethod(root.findChild(QObject, "vaderConfirmWrite"), "trigger")
                 check("the confirmed Save is busy on a clean editor",

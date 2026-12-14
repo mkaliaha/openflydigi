@@ -14,7 +14,9 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from test_apex6_gui import MockBusTests, QUrl, until
-from flydigi import gpa6_config, gpa6_macros, gpa6_profile, mock, vader5_backup as backup, vader5_library
+from flydigi import mock
+from flydigi.storage import vader5 as backup, vader5_library
+from flydigi.codecs.gpa6 import blocks, macros as native_macros, migration, profile as xmul
 
 
 class VaderButtonTests(MockBusTests):
@@ -26,7 +28,7 @@ class VaderButtonTests(MockBusTests):
         self.bus.write_text(json.dumps({"hide_real": True, "devices": [
             {"code": "k6"}, {"code": "f5", "dialect": "gpa6"}]}))
         self.pad = mock.instance("mock:pad1")
-        self.pad.configs[0][5] = gpa6_profile.timing(self.pad.ram(5), long_ms=725)
+        self.pad.configs[0][5] = xmul.timing(self.pad.ram(5), long_ms=725)
         self.launch()
         self.assertEqual(self.app.profile.nativeButtons.fixedLongPress, 0)
         self.editor = self.app.vader5
@@ -176,9 +178,9 @@ class VaderButtonTests(MockBusTests):
             with self.subTest(web=web):
                 # The older web convention needs one more centred step.
                 steps = [press, release] + ([centre] if web else [])
-                record = bytearray(gpa6_macros.encode_record(1, steps, "press_once", 0, web_balance=web))
+                record = bytearray(native_macros.encode_record(1, steps, "press_once", 0, web_balance=web))
                 record[5], record[17] = 0x79, 0x52  # reserved header and release bytes
-                original.blob[:] = gpa6_config.wrap_blob(data[:start] + record + data[end:])
+                original.blob[:] = blocks.wrap_blob(data[:start] + record + data[end:])
                 self.load_mapping(original)
                 m = self.editor.macros
                 m.step = 1
@@ -211,7 +213,7 @@ class VaderButtonTests(MockBusTests):
         data, _, [(_, start, end)], _ = cfg._macro_layout(0)
         raw = bytearray(data)
         raw[start + 24:end:7] = b"\x71\x72\x73"  # reserved bytes of all three stick targets
-        cfg.blob[:] = gpa6_config.wrap_blob(raw)
+        cfg.blob[:] = blocks.wrap_blob(raw)
         self.load_mapping(cfg)
         m = self.editor.macros
         m.removeStep()
@@ -227,7 +229,7 @@ class VaderButtonTests(MockBusTests):
     def test_space_station_recordings_at_the_step_limit_survive_switch_backup_and_edit(self):
         # Space Station 5.0.3.10 stops on the 32nd event. Fifteen A taps
         # followed by A+B lack both releases. Hold records only the presses.
-        mapping = gpa6_profile.MappingConfig(gpa6_profile.upgrade_to_110(self.pad.ram(5)))
+        mapping = xmul.MappingConfig(migration.upgrade_to_110(self.pad.ram(5)))
         mapping.set_macro(0, [])
         mapping.set_activators("m1", [dict(type="simple", target=dict(type="macro", macro_id=0))])
         data, _, [(_, start, end)], _ = mapping._macro_layout(0)
@@ -238,7 +240,7 @@ class VaderButtonTests(MockBusTests):
             with self.subTest(slot=slot):
                 record = bytes([0, mode, 0, 0, len(events), 0]) + b"".join(
                     struct.pack("<BBBxxH", event, 0, button, ms) for event, button, ms in events)
-                blob = gpa6_config.wrap_blob(data[:start] + record + data[end:])
+                blob = blocks.wrap_blob(data[:start] + record + data[end:])
                 self.pad.configs[slot - 1][5] = self.pad.stored_configs[slot - 1][5] = blob
                 self.editor.switchSlot(self.editor.revision, slot)
                 until(lambda: not self.editor.busy)
@@ -250,7 +252,7 @@ class VaderButtonTests(MockBusTests):
                 self.buttons.doublePress = 350
                 self.editor.writeProfile(self.editor.revision, True)
                 until(lambda: not self.editor.busy)
-                self.assertEqual(self.pad.ram(5), gpa6_profile.timing(blob, double_ms=350))
+                self.assertEqual(self.pad.ram(5), xmul.timing(blob, double_ms=350))
                 m.duplicate(1)
                 self.assertEqual(m.macroId, 1, m.error)
                 self.assertIn(reason, m.playbackWarning)
@@ -263,7 +265,7 @@ class VaderButtonTests(MockBusTests):
                 m.commit()
                 self.editor.writeProfile(self.editor.revision, True)
                 until(lambda: not self.editor.busy)
-                result = gpa6_profile.MappingConfig(self.pad.ram(5))
+                result = xmul.MappingConfig(self.pad.ram(5))
                 self.assertEqual(result.macro(0), saved.mapping.macro(0))
                 self.assertEqual(result.macro(1)["steps"][-1]["delay"], 1 + result.macro(0)["steps"][-1]["delay"])
         # A capped recording remains repairable.
@@ -299,7 +301,7 @@ class VaderButtonTests(MockBusTests):
         self.assertFalse(self.editor.mappingIssue)
         self.editor.writeProfile(self.editor.revision, True)
         until(lambda: not self.editor.busy)
-        saved = gpa6_profile.MappingConfig(self.pad.ram(5))
+        saved = xmul.MappingConfig(self.pad.ram(5))
         for i, key in enumerate(("m1", "m2")):
             self.assertEqual(saved.activators(key), mapping.activators(key))
             self.assertEqual([s["key"] for s in saved.macro(i)["steps"]], ["x", "x"])
@@ -407,7 +409,7 @@ class VaderButtonTests(MockBusTests):
             triggers.target = triggers.targetNames.index(f"{side} stick")
             self.editor.writeProfile(self.editor.revision, True)
             until(lambda: not self.editor.busy)
-            saved = gpa6_profile.MappingConfig(self.pad.stored_configs[0][5])
+            saved = xmul.MappingConfig(self.pad.stored_configs[0][5])
             self.assertEqual(saved.activators("c")[0]["target"], dict(type=f"layer_{mode.lower()}", layer_id=3))
             self.assertEqual(saved.stick_zones("left")["zones"][0]["target"],
                              dict(type=f"simulate_linear_{side.lower()}", linear_value=105))
@@ -435,7 +437,7 @@ class VaderButtonTests(MockBusTests):
         m.commit()
         self.editor.writeProfile(self.editor.revision, True)
         until(lambda: not self.editor.busy)
-        saved = gpa6_profile.MappingConfig(self.pad.stored_configs[0][5])
+        saved = xmul.MappingConfig(self.pad.stored_configs[0][5])
         for action in (saved.activators("c")[0], saved.stick_zones("left")["zones"][0],
                        saved.trigger_zones("left")[0]):
             self.assertEqual(action["target"], dict(type="simulate_linear_right", linear_value=0))
@@ -458,7 +460,7 @@ class VaderButtonTests(MockBusTests):
         tilt.active = mouse.active = False
         self.editor.writeProfile(self.editor.revision, True)
         until(lambda: not self.editor.busy)
-        self.assertEqual(gpa6_profile.MappingConfig(self.pad.stored_configs[0][5]).mapping_features(), {})
+        self.assertEqual(xmul.MappingConfig(self.pad.stored_configs[0][5]).mapping_features(), {})
         tilt.active = mouse.active = True
         self.assertNotIn("activation_slots", tilt.settings)
         self.assertEqual(mouse.settings["source"], "right_stick")
@@ -491,7 +493,7 @@ class VaderButtonTests(MockBusTests):
         self.buttons.doublePress = 170
         self.editor.writeProfile(self.editor.revision, False)
         until(lambda: not self.editor.busy)
-        header = gpa6_config.mapping_header(self.pad.ram(5))
+        header = blocks.mapping_header(self.pad.ram(5))
         self.assertEqual((header["long_press_ms"], header["double_press_ms"]), (725, 170))
 
     def test_repeated_timed_actions_refused_without_losing_the_existing_chord(self):

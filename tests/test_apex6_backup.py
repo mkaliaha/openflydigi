@@ -17,7 +17,10 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from flydigi import gpa6, gpa6_backup as backup, gpa6_config, gpa6_haptics, gpa6_profile, identity
+from flydigi import gpa6, identity
+from flydigi.codecs.gpa6 import blocks, feedback, profile as mapping
+from flydigi.drivers import apex_profiles
+from flydigi.storage import apex6 as backup
 from test_apex6_editing import captured_pad
 from flydigi.mock.pad import FakePad
 
@@ -28,11 +31,11 @@ def state(pad):
 
 def candidate(config):
     result = config.copy()
-    result.mapping.blob = bytearray(gpa6_profile.remap(result.mapping.blob, "m4", "b"))
-    result.lighting = gpa6_config.encode_lighting({"base": {"mode": 1,
+    result.mapping.blob = bytearray(mapping.remap(result.mapping.blob, "m4", "b"))
+    result.lighting = blocks.encode_lighting({"base": {"mode": 1,
         "config": {"color": {"r": 12, "g": 34, "b": 56}, "brightness": 25}}, "vibration": False})
     for side, scene in (("left", "pistol"), ("right", "rifle")):
-        result.motors.set_trigger(side, 1, gpa6_haptics.scene_params(scene))
+        result.motors.set_trigger(side, 1, feedback.scene_params(scene))
     result.name = "Test profile"
     return result
 
@@ -40,7 +43,7 @@ def candidate(config):
 class PackageTests(unittest.TestCase):
     def setUp(self):
         self.pad = captured_pad()
-        self.config = backup.read_config(self.pad, name="Saved profile")
+        self.config = apex_profiles.read_config(self.pad, name="Saved profile")
 
     def test_read_is_read_only_and_excludes_globals(self):
         self.assertEqual(set(self.config.blocks()), {4, 5, 6})
@@ -67,22 +70,22 @@ class PackageTests(unittest.TestCase):
                 with self.subTest(suite=suite, case=case.get("name", index)):
                     pad = captured_pad()
                     raw = bytes.fromhex(case["after"]["wrapped_hex"] if suite == "haptics" else case["after_hex"])
-                    version = int(gpa6_config.mapping_header(raw)["version"].split(".")[1]) + 10
+                    version = int(blocks.mapping_header(raw)["version"].split(".")[1]) + 10
                     pad.versions = (22, version, 10)
                     # Make the baseline format agree without using the tested encoder.
                     pad.configs[0][5] = bytes.fromhex(case["before"]["wrapped_hex"] if suite == "haptics" else case["before_hex"])
-                    config = backup.read_config(pad)
-                    config.mapping = gpa6_profile.MappingConfig(raw)
+                    config = apex_profiles.read_config(pad)
+                    config.mapping = mapping.MappingConfig(raw)
                     restored = backup.unpack_config(backup.pack_config(config))
-                    backup.write_config(pad, restored)
+                    apex_profiles.write_config(pad, restored)
                     self.assertEqual(pad.ram(5), raw)
-                    self.assertEqual(backup.read_config(pad).blocks(), restored.blocks())
+                    self.assertEqual(apex_profiles.read_config(pad).blocks(), restored.blocks())
                     count += 1
         self.assertEqual(count, 395)
 
     def test_unknown_mapping_tail_and_motor_reserved_bytes_survive(self):
-        raw = gpa6_config.unwrap_blob(self.config.mapping.blob, b"XMUL")
-        self.config.mapping.blob = bytearray(gpa6_config.wrap_blob(raw[:-2] + b"\x71\x03xyz\xff\0"))
+        raw = blocks.unwrap_blob(self.config.mapping.blob, b"XMUL")
+        self.config.mapping.blob = bytearray(blocks.wrap_blob(raw[:-2] + b"\x71\x03xyz\xff\0"))
         self.config.motors.blob[-3:] = b"abc"
         self.assertEqual(backup.unpack_config(backup.pack_config(self.config)).blocks(), self.config.blocks())
 
@@ -116,7 +119,7 @@ class PackageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "duplicate"):
             backup.unpack_config('{"schema":"a","schema":"b"}')
         with self.assertRaises(ValueError):
-            backup.unpack_config(json.dumps(gpa6_config.snapshot(self.pad)))
+            backup.unpack_config(json.dumps(apex_profiles.snapshot(self.pad)))
         with self.assertRaises(ValueError):
             backup.unpack_config(bytes(840))
 
@@ -134,7 +137,7 @@ class PackageTests(unittest.TestCase):
 class RestoreTests(unittest.TestCase):
     def setUp(self):
         self.pad = captured_pad()
-        self.original = backup.read_config(self.pad)
+        self.original = apex_profiles.read_config(self.pad)
         self.wanted = candidate(self.original)
         self.initial = state(self.pad)
         self.pad.history = deque(maxlen=20000)
@@ -147,8 +150,8 @@ class RestoreTests(unittest.TestCase):
         def capture(config):
             self.assertOriginal()
             recovery.append(backup.pack_config(config))
-        result = backup.write_config(self.pad, self.wanted, save=True, expected_uid=self.pad.uid,
-                                     expected_slot=0, before_write=capture)
+        result = apex_profiles.write_config(self.pad, self.wanted, save=True, expected_uid=self.pad.uid,
+                                     expected_slot=0, publish_recovery=capture)
         self.assertEqual(result.blocks(), self.wanted.blocks())
         self.assertEqual(len(recovery), 1)
         self.assertEqual(self.pad.global_data, self.initial[1])
@@ -159,15 +162,15 @@ class RestoreTests(unittest.TestCase):
         self.assertEqual(writes[-1], (0xa7, b"\1\0"))
         self.assertTrue(all(payload[0] == 0 for cmd, payload in writes if cmd == 0x53))
         self.assertTrue(all(payload[1] in (4, 5) for cmd, payload in writes if cmd == 0xa4 and payload[0] == 0))
-        backup.write_config(self.pad, backup.unpack_config(recovery[0]), expected_config=self.wanted, save=True)
+        apex_profiles.write_config(self.pad, backup.unpack_config(recovery[0]), expected_config=self.wanted, save=True)
         self.assertOriginal()
 
     def test_noop_does_not_write_or_create_recovery_but_explicit_save_works(self):
         def fail(_):
             raise AssertionError("no-op backup callback")
-        backup.write_config(self.pad, self.original, before_write=fail)
+        apex_profiles.write_config(self.pad, self.original, publish_recovery=fail)
         self.assertFalse(any(cmd in (0xa4, 0xa7, 0x53) for cmd, _ in self.pad.history))
-        backup.write_config(self.pad, self.original, save=True)
+        apex_profiles.write_config(self.pad, self.original, save=True)
         self.assertIn((0xa7, b"\1\0"), self.pad.history)
 
     def test_on_pad_remap_after_mapping_read_invalidates_the_reviewed_profile(self):
@@ -177,8 +180,8 @@ class RestoreTests(unittest.TestCase):
                 pad.main_firmware = 0x9086
                 pad.versions = (25, 110, 10)
                 pad.global_data[42] = 1  # Local mapping enabled.
-                profile = backup.read_config(pad)
-                shortcut = gpa6_profile.remap(pad.ram(5), "m1", "a")
+                profile = apex_profiles.read_config(pad)
+                shortcut = mapping.remap(pad.ram(5), "m1", "a")
                 send = pad.send
                 reads = 0
 
@@ -192,7 +195,7 @@ class RestoreTests(unittest.TestCase):
                     return send(report, **kwargs)
 
                 with patch.object(pad, "send", remap), self.assertRaisesRegex(gpa6.ReloadRequired, "mapping changed"):
-                    backup.write_config(pad, profile, expected_config=profile, save=save)
+                    apex_profiles.write_config(pad, profile, expected_config=profile, save=save)
                 self.assertEqual(pad.ram(5), shortcut)
                 self.assertFalse(any(cmd in (0xa4, 0xa7) for cmd, _ in pad.history))
 
@@ -203,7 +206,7 @@ class RestoreTests(unittest.TestCase):
                 pad.main_firmware = 0x9068
                 pad.global_data[42] = 1
                 original = pad.ram(5)
-                shortcut = gpa6_profile.remap(original, "m1", "a")
+                shortcut = mapping.remap(original, "m1", "a")
                 send = pad.send
 
                 def remap(report, **kwargs):
@@ -213,23 +216,23 @@ class RestoreTests(unittest.TestCase):
 
                 with patch.object(pad, "send", remap):
                     if phase == "unchanged":
-                        self.assertEqual(gpa6_config.edit_ram(pad, 5, bytes, save=True), original)
+                        self.assertEqual(apex_profiles.edit_ram(pad, 5, bytes, save=True).data, original)
                     else:
                         with self.assertRaisesRegex(gpa6.ReloadRequired, "mapping changed"):
-                            gpa6_config.edit_ram(pad, 5, bytes, save=True)
+                            apex_profiles.edit_ram(pad, 5, bytes, save=True)
                         self.assertEqual(pad.ram(5), shortcut)
                 self.assertEqual([cmd for cmd, _ in pad.history if cmd in (0xa1, 0xa4, 0xa7)],
                                  [0xa1] if phase == "before" else [0xa1, 0xa7, 0xa1])
 
     def test_read_only_timeouts_retry_but_checks_still_reject_changes(self):
         self.pad.faults[4] = deque(["drop", "drop"])
-        self.assertEqual(backup.read_config(self.pad).blocks(), self.original.blocks())
+        self.assertEqual(apex_profiles.read_config(self.pad).blocks(), self.original.blocks())
         # The first identity guard after recovery publication lost its reply
         # on hardware. Two lost replies must recover without replaying writes.
         def capture(_):
             self.pad.faults[4] = deque(["drop", "drop"])
-        backup.write_config(self.pad, self.wanted, before_write=capture)
-        self.assertEqual(backup.read_config(self.pad).blocks(), self.wanted.blocks())
+        apex_profiles.write_config(self.pad, self.wanted, publish_recovery=capture)
+        self.assertEqual(apex_profiles.read_config(self.pad).blocks(), self.wanted.blocks())
         writes = [p for cmd, p in self.pad.history if cmd == 0x53]
         self.assertEqual(len(writes), 4)
 
@@ -241,14 +244,14 @@ class RestoreTests(unittest.TestCase):
                 self.pad.history.clear()
                 self.pad.faults[4] = deque([fault] * 3)
                 with self.assertRaises(ValueError):
-                    backup.write_config(self.pad, self.wanted)
+                    apex_profiles.write_config(self.pad, self.wanted)
                 self.assertEqual(sum(cmd == 4 for cmd, _ in self.pad.history), count)
                 self.assertOriginal()
         self.pad.faults.clear()
         def malformed(*args, **kwargs):
             raise gpa6.ProtocolError('bad state')
         with patch.object(gpa6.Protocol, 'config_state', side_effect=malformed) as read:
-            with self.assertRaises(gpa6.ProtocolError): backup.read_config(self.pad)
+            with self.assertRaises(gpa6.ProtocolError): apex_profiles.read_config(self.pad)
             self.assertEqual(read.call_count, 1)
 
     def test_read_retries_do_not_hide_an_identity_change(self):
@@ -263,14 +266,14 @@ class RestoreTests(unittest.TestCase):
                 return []
             return send(report, **kwargs)
         with patch.object(self.pad, 'send', side_effect=replace), self.assertRaises(identity.WrongDevice):
-            backup.write_config(self.pad, self.wanted, before_write=capture)
+            apex_profiles.write_config(self.pad, self.wanted, publish_recovery=capture)
         self.assertFalse(any(cmd in (0xa4, 0xa7, 0x53) for cmd, _ in self.pad.history))
 
     def test_guard_timeout_after_first_write_recovers_or_rolls_back_at_limit(self):
         for drops in (2, 3):
             pad = captured_pad()
             original = state(pad)
-            wanted = candidate(backup.read_config(pad))
+            wanted = candidate(apex_profiles.read_config(pad))
             send = pad.send
             fired = []
             def lose_read(report, **kwargs):
@@ -281,16 +284,16 @@ class RestoreTests(unittest.TestCase):
                 return result
             with patch.object(pad, 'send', side_effect=lose_read):
                 if drops == 3:
-                    with self.assertRaises(gpa6.ReplyTimeout): backup.write_config(pad, wanted)
+                    with self.assertRaises(gpa6.ReplyTimeout): apex_profiles.write_config(pad, wanted)
                     self.assertEqual(state(pad), original)
                 else:
-                    backup.write_config(pad, wanted)
-                    self.assertEqual(backup.read_config(pad).blocks(), wanted.blocks())
+                    apex_profiles.write_config(pad, wanted)
+                    self.assertEqual(apex_profiles.read_config(pad).blocks(), wanted.blocks())
 
     def test_source_uid_and_slot_are_provenance_not_destination(self):
         self.wanted.source["uid"] = "ff" * 16
         self.wanted.source["slot"] = 3
-        backup.write_config(self.pad, self.wanted)
+        apex_profiles.write_config(self.pad, self.wanted)
         self.assertEqual(self.pad.slot, 0)
         self.assertFalse(any(cmd == 0xa2 for cmd, _ in self.pad.history))
 
@@ -300,7 +303,7 @@ class RestoreTests(unittest.TestCase):
                 with self.subTest(step=failure, after=after):
                     pad = captured_pad()
                     original = state(pad)
-                    config = candidate(backup.read_config(pad))
+                    config = candidate(apex_profiles.read_config(pad))
                     writes = [0]
                     def wrap(method):
                         def call(*args, **kwargs):
@@ -316,14 +319,14 @@ class RestoreTests(unittest.TestCase):
                     with patch.object(gpa6.Protocol, "write_ram", wrap(gpa6.Protocol.write_ram)), patch.object(
                             gpa6.Protocol, "configure_trigger", wrap(gpa6.Protocol.configure_trigger)):
                         with self.assertRaises(gpa6.ReplyTimeout):
-                            backup.write_config(pad, config)
+                            apex_profiles.write_config(pad, config)
                     self.assertEqual(state(pad), original)
 
     def test_real_lost_motor_ack_and_mapping_commit_ack_roll_back(self):
         for kind in ("motor", "mapping"):
             pad = captured_pad()
             original = state(pad)
-            config = candidate(backup.read_config(pad))
+            config = candidate(apex_profiles.read_config(pad))
             send = pad.send
             fired = []
             def lose(report, **kwargs):
@@ -334,20 +337,20 @@ class RestoreTests(unittest.TestCase):
                     return []
                 return result
             with patch.object(pad, "send", side_effect=lose), self.assertRaises(gpa6.ReplyTimeout):
-                backup.write_config(pad, config)
+                apex_profiles.write_config(pad, config)
             self.assertTrue(fired)
             self.assertEqual(state(pad), original)
 
     def test_mapping_begin_refusal_restores_quiesced_triggers(self):
         self.pad.faults[0xa4] = deque(["error"])
         with self.assertRaises(gpa6.ProtocolError):
-            backup.write_config(self.pad, self.wanted)
+            apex_profiles.write_config(self.pad, self.wanted)
         self.assertOriginal()
 
     def test_concurrent_edit_to_any_domain_refuses_rollback(self):
         for domain in (1, 4, 5, 6):
             pad = captured_pad()
-            config = candidate(backup.read_config(pad))
+            config = candidate(apex_profiles.read_config(pad))
             send = pad.send
             writes = []
             def concurrent(report, **kwargs):
@@ -362,13 +365,13 @@ class RestoreTests(unittest.TestCase):
                         pad.configs[0][domain] += b"external"
                 return result
             with patch.object(pad, "send", side_effect=concurrent), self.assertRaisesRegex(gpa6.ProtocolError, "rollback incomplete"):
-                backup.write_config(pad, config)
+                apex_profiles.write_config(pad, config)
             self.assertEqual(len(writes), 1)
 
     def test_identity_slot_or_format_change_never_writes_to_new_target(self):
         for change in ("uid", "slot", "versions"):
             pad = captured_pad()
-            config = candidate(backup.read_config(pad))
+            config = candidate(apex_profiles.read_config(pad))
             send = pad.send
             writes = []
             def race(report, **kwargs):
@@ -380,7 +383,7 @@ class RestoreTests(unittest.TestCase):
                     else: pad.versions = (22, 18, 10)
                 return result
             with patch.object(pad, "send", side_effect=race), self.assertRaisesRegex(gpa6.ProtocolError, "rollback incomplete"):
-                backup.write_config(pad, config)
+                apex_profiles.write_config(pad, config)
             self.assertEqual(len(writes), 1)
 
     def test_incompatible_metadata_and_nonrestorable_motor_bytes_preflight(self):
@@ -394,30 +397,30 @@ class RestoreTests(unittest.TestCase):
             config = self.wanted.copy()
             change(config)
             with self.assertRaises(ValueError):
-                backup.write_config(self.pad, config)
+                apex_profiles.write_config(self.pad, config)
             self.assertOriginal()
         self.assertFalse(any(cmd in (0xa4, 0x53, 0xa7) for cmd, _ in self.pad.history))
 
     def test_noncanonical_source_or_destination_is_not_silently_normalized(self):
         for side in ("source", "destination"):
             pad = captured_pad()
-            config = candidate(backup.read_config(pad))
+            config = candidate(apex_profiles.read_config(pad))
             if side == "source": pad.maps[0][11] = 42
             else:
                 config.motors.set_trigger("left", 0)
                 config.motors.blob[11] = 42
             initial = state(pad)
             with self.assertRaises(gpa6.ProtocolError):
-                backup.write_config(pad, config)
+                apex_profiles.write_config(pad, config)
             self.assertEqual(state(pad), initial)
 
     def test_unchanged_opaque_trigger_survives_noop_and_mapping_only_restore(self):
         self.pad.maps[0][11] = 42
-        config = backup.read_config(self.pad)
-        backup.write_config(self.pad, config)
+        config = apex_profiles.read_config(self.pad)
+        apex_profiles.write_config(self.pad, config)
         self.assertEqual(self.pad.maps[0][11], 42)
-        config.mapping.blob = bytearray(gpa6_profile.remap(config.mapping.blob, "m4", "a"))
-        backup.write_config(self.pad, config)
+        config.mapping.blob = bytearray(mapping.remap(config.mapping.blob, "m4", "a"))
+        apex_profiles.write_config(self.pad, config)
         self.assertEqual(self.pad.ram(5), config.mapping.blob)
         self.assertEqual(self.pad.ram(6), config.motors.blob)
         self.assertFalse(any(cmd == 0x53 for cmd, _ in self.pad.history))
@@ -426,9 +429,9 @@ class RestoreTests(unittest.TestCase):
         for kwargs in ({"expected_uid": "ff" * 16}, {"expected_slot": 3},
                        {"expected_config": self.wanted}):
             with self.assertRaises((ValueError, identity.WrongDevice)):
-                backup.write_config(self.pad, self.wanted, **kwargs)
+                apex_profiles.write_config(self.pad, self.wanted, **kwargs)
         with self.assertRaises(OSError):
-            backup.write_config(self.pad, self.wanted, before_write=lambda c: (_ for _ in ()).throw(OSError("disk full")))
+            apex_profiles.write_config(self.pad, self.wanted, publish_recovery=lambda c: (_ for _ in ()).throw(OSError("disk full")))
         self.assertOriginal()
         self.assertFalse(any(cmd in (0xa4, 0x53, 0xa7) for cmd, _ in self.pad.history))
 
@@ -436,13 +439,13 @@ class RestoreTests(unittest.TestCase):
         def race(_):
             self.pad.global_data[-1] = 42
         with self.assertRaises(gpa6.ProtocolError):
-            backup.write_config(self.pad, self.wanted, before_write=race)
+            apex_profiles.write_config(self.pad, self.wanted, publish_recovery=race)
         self.assertFalse(any(cmd in (0xa4, 0x53, 0xa7) for cmd, _ in self.pad.history))
 
     def test_save_failure_reports_uncertainty_without_reverting_applied_ram(self):
         self.pad.faults[0xa7] = deque(["drop"])
         with self.assertRaises(gpa6.ReplyTimeout):
-            backup.write_config(self.pad, self.wanted, save=True)
+            apex_profiles.write_config(self.pad, self.wanted, save=True)
         self.assertEqual({ram: self.pad.ram(ram) for ram in (4, 5, 6)}, self.wanted.blocks())
 
     def test_keyboard_interrupt_also_rolls_back(self):
@@ -455,13 +458,13 @@ class RestoreTests(unittest.TestCase):
                 raise KeyboardInterrupt()
             return result
         with patch.object(gpa6.Protocol, "write_ram", interrupt), self.assertRaises(KeyboardInterrupt):
-            backup.write_config(self.pad, self.wanted)
+            apex_profiles.write_config(self.pad, self.wanted)
         self.assertOriginal()
 
     def test_legacy_pad_is_refused_by_read_and_restore(self):
         pad = FakePad()
-        with self.assertRaises(identity.WrongDevice): backup.read_config(pad)
-        with self.assertRaises(identity.WrongDevice): backup.write_config(pad, self.wanted)
+        with self.assertRaises(identity.WrongDevice): apex_profiles.read_config(pad)
+        with self.assertRaises(identity.WrongDevice): apex_profiles.write_config(pad, self.wanted)
 
 
 class LibraryTests(unittest.TestCase):
@@ -469,7 +472,7 @@ class LibraryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             library = backup.Library(Path(directory) / "library")
             self.assertEqual(library.list(), [])
-            config = backup.read_config(captured_pad())
+            config = apex_profiles.read_config(captured_pad())
             entry = library.add(config, name="Game preset 🎮")
             output = Path(directory) / "export.json"
             library.export(entry, output)
@@ -509,7 +512,7 @@ class LibraryTests(unittest.TestCase):
             self.assertNotEqual(run("restore", file).returncode, 0)
             self.assertNotEqual(run("library", "restore", entry).returncode, 0)
             config = backup.load_config(file)
-            config.mapping.blob = bytearray(gpa6_profile.remap(config.mapping.blob, "m4", "b"))
+            config.mapping.blob = bytearray(mapping.remap(config.mapping.blob, "m4", "b"))
             changed = str(Path(directory) / "changed.json")
             backup.export_config(changed, config)
             result = run("--experimental", "--device", "mock:pad0", "restore", changed, "--slot", "0", "--save")

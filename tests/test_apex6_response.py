@@ -13,7 +13,10 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from flydigi import gpa6, gpa6_config, gpa6_profile
+from flydigi import gpa6
+from flydigi.codecs.gpa6 import blocks as native_blocks
+from flydigi.drivers import apex_profiles
+from flydigi.codecs.gpa6 import inspection, layout, profile as gpa6_profile
 from flydigi.codecs.legacy import curves
 from flydigi.domain import controls
 from test_apex6_editing import captured_pad
@@ -22,11 +25,12 @@ VENDOR = json.loads((ROOT / "tests/fixtures/apex6-config.json").read_text())
 
 
 def bare(blob):
-    return gpa6_config.unwrap_blob(blob, b"XMUL")
+    return native_blocks.unwrap_blob(blob, b"XMUL")
 
 
 def extensions(blob):
-    data, _, records = gpa6_profile._layout(blob)
+    parsed = layout.parse(blob)
+    data, records = parsed.data, parsed.extensions
     return {kind: bytes(data[start:stop]) for kind, start, stop in records}
 
 
@@ -75,22 +79,23 @@ class ResponseTests(unittest.TestCase):
             # records on both sides of the new response extension.
             data = bare(before)
             prefix = data[:-2] if extensions(before) else data
-            before = gpa6_config.wrap_blob(prefix + b"\x70\x03abc\x71\x02xy\xff\0")
+            before = native_blocks.wrap_blob(prefix + b"\x70\x03abc\x71\x02xy\xff\0")
             config = gpa6_profile.MappingConfig(before)
             config.set_stick("left", center=20, circular=False)
             after = extensions(config.blob)
             self.assertEqual({key: value for key, value in after.items() if key != 1}, extensions(before))
-            _, _, records = gpa6_profile._layout(before)
+            records = layout.parse(before).extensions
             self.assertEqual(bare(config.blob)[:records[0][1]], bare(before)[:records[0][1]])
-            self.assertEqual(gpa6_profile.describe(config.blob)["layers"], gpa6_profile.describe(before)["layers"])
+            self.assertEqual(inspection.describe(config.blob)["layers"], inspection.describe(before)["layers"])
 
     def test_flags_reserved_bytes_and_unused_points_survive(self):
-        data, _, records = gpa6_profile._layout(self.original)
+        parsed = layout.parse(self.original)
+        data, records = parsed.data, parsed.extensions
         _, start, _ = next(record for record in records if record[0] == 1)
         altered = bytearray(data)
         altered[start + 2 + 5:start + 2 + 11] = b"\x01\x02\x03\x04\xa5\x5a"
         altered[start + 2 + 11] = 0xf8
-        config = gpa6_profile.MappingConfig(gpa6_config.wrap_blob(altered))
+        config = gpa6_profile.MappingConfig(native_blocks.wrap_blob(altered))
         config.set_stick("left", circular=True, invert_x=True)
         after = bare(config.blob)
         self.assertEqual(after[start + 13], 0xfd)
@@ -178,12 +183,12 @@ class ResponseTests(unittest.TestCase):
         bad_count[46] = 3
         cases.append(bad_count)
         for data in cases:
-            blob = gpa6_config.wrap_blob(data)
+            blob = native_blocks.wrap_blob(data)
             config = gpa6_profile.MappingConfig(blob)
             with self.assertRaises(gpa6.ProtocolError):
                 config.set_stick("left", circular=True)
             self.assertEqual(config.blob, blob)
-            self.assertIn("decode_error", gpa6_profile.describe(blob)["response"]["stick"]["left"])
+            self.assertIn("decode_error", inspection.describe(blob)["response"]["stick"]["left"])
             # An unfamiliar left curve must not destroy button-edit support.
             mapped = gpa6_profile.remap(blob, "m1", "b")
             self.assertEqual(bare(mapped)[49:], data[40:])
@@ -200,13 +205,13 @@ class TransactionTests(unittest.TestCase):
     def test_write_readback_save_and_exact_restoration(self):
         pad = captured_pad()
         before = {ram: pad.ram(ram) for ram in (1, 4, 5, 6)}
-        after = gpa6_config.edit_ram(pad, 5, self.edit, save=True, expected_uid=pad.uid)
+        after = apex_profiles.edit_ram(pad, 5, self.edit, save=True, expected_uid=pad.uid).data
         self.assertEqual(after, pad.ram(5))
         self.assertEqual(gpa6_profile.MappingConfig(after).stick("left")["center"], 15)
         self.assertEqual(pad.stored_configs[0][5], after)
         for ram in (1, 4, 6):
             self.assertEqual(pad.ram(ram), before[ram])
-        gpa6_config.edit_ram(pad, 5, lambda _: before[5], save=True)
+        apex_profiles.edit_ram(pad, 5, lambda _: before[5], save=True)
         pad.power_cycle()
         self.assertEqual(pad.ram(5), before[5])
 
@@ -217,7 +222,7 @@ class TransactionTests(unittest.TestCase):
         chunks = (len(wanted) + 15) // 16
         pad.faults[0xa4] = deque([None] * (1 + chunks) + ["drop"])
         with self.assertRaises(gpa6.ReplyTimeout):
-            gpa6_config.edit_ram(pad, 5, self.edit)
+            apex_profiles.edit_ram(pad, 5, self.edit)
         self.assertEqual(pad.ram(5), before)
         self.assertIsNone(pad.transfer)
 
@@ -229,10 +234,10 @@ class TransactionTests(unittest.TestCase):
             config.set_stick("left", center=101)
             return config.blob
         with self.assertRaises(ValueError):
-            gpa6_config.edit_ram(pad, 5, invalid)
+            apex_profiles.edit_ram(pad, 5, invalid)
         self.assertFalse(any(command == 0xa4 for command, _ in pad.history))
         self.assertEqual(pad.ram(5), before)
-        gpa6_config.edit_ram(pad, 5, self.edit)
+        apex_profiles.edit_ram(pad, 5, self.edit)
 
 
 class CommandTests(unittest.TestCase):

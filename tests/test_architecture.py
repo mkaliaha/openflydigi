@@ -17,8 +17,6 @@ MODULES = {".".join(path.relative_to(ROOT).with_suffix("").parts).removesuffix("
 # Remove an edge when its last caller migrates. Even within an existing cycle
 # every other edge must still form an acyclic graph.
 DEFERRED = {
-    ("gpa6_config", "gpa6_backup"),
-    ("gpa6_config", "gpa6_profile"), ("gpa6_config", "gpa6_haptics"),
     ("host_client", "dsmode"), ("host_client", "setup"),
     ("xhaptics_presets", "xhaptics_games"),
 }
@@ -45,11 +43,39 @@ class ArchitectureTests(unittest.TestCase):
 import sys
 import flydigi.application.settings
 import flydigi.application.legacy_profiles
+import flydigi.application.apex_profiles
+import flydigi.domain.vader5
 import flydigi.domain.devices
 assert not any(mod in sys.modules for mod in (
     'flydigi.device', 'flydigi.mock', 'flydigi.registry', 'PySide6'))
 assert flydigi.device.Controller
 """], cwd=ROOT, check=True)
+
+    def test_no_private_module_helpers_across_boundaries(self):
+        layers = {"application", "codecs", "domain", "drivers", "storage"}
+        for module, path in MODULES.items():
+            package = module if path.stem == "__init__" else module.rpartition(".")[0]
+            tree = ast.parse(path.read_bytes(), str(path))
+            own = module.removeprefix("flydigi.").split(".")[0]
+            aliases = {}
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ImportFrom):
+                    parent = resolve_name("." * node.level + (node.module or ""), package)
+                    for alias in node.names:
+                        aliases[alias.asname or alias.name] = parent + "." + alias.name
+                elif isinstance(node, ast.Import):
+                    for alias in node.names:
+                        if alias.asname:
+                            aliases[alias.asname] = alias.name
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Attribute) or not isinstance(node.value, ast.Name):
+                    continue
+                target = aliases.get(node.value.id)
+                if target not in MODULES:
+                    continue
+                layer = target.removeprefix("flydigi.").split(".")[0]
+                if layer in layers and own != layer and not node.attr.startswith("__"):
+                    self.assertFalse(node.attr.startswith("_"), (module, node.lineno, target, node.attr))
 
     def test_dependencies(self):
         graph, deferred = TopologicalSorter(), set()
@@ -70,6 +96,8 @@ assert flydigi.device.Controller
                         self.assertNotEqual(other, "cli", edge)
                     if root == "flydigi" and layer in {"domain", "codecs"}:
                         self.assertIn(other, {"codecs", "domain"}, edge)
+                    if root == "flydigi" and layer == "drivers":
+                        self.assertNotEqual(other, "storage", edge)
                     if root == "flydigi" and layer == "application":
                         self.assertIn(other, {"application", "domain", "codecs"}, edge)
                     if layer in {"domain", "codecs"}:

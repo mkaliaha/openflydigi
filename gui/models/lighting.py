@@ -16,7 +16,9 @@ from PySide6.QtQml import QmlElement
 
 from flydigi import lighting
 from flydigi.codecs import legacy
-from ..apex6 import LightingConfig as Apex6LightingConfig, LIGHT_EFFECTS
+from flydigi.codecs.gpa6.lighting import MODES, LightingConfig as Apex6LightingConfig
+
+LIGHT_EFFECTS = [mode.title() for mode in MODES]
 
 # See gui/models/device.py for what these two names do.
 QML_IMPORT_NAME = "Apex5"

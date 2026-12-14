@@ -6,11 +6,13 @@ from __future__ import annotations
 
 from pathlib import Path
 from threading import Event
-from typing import Any, ContextManager, Protocol
+from typing import Any, Callable, ContextManager, Protocol
 
-from .. import gpa6_config, settings, vader5_backup
+from .. import settings
 from ..application.settings import SettingCancelled, SettingChange, SettingResult
 from ..domain.devices import Driver, Operation
+from ..domain.vader5 import Config
+from . import apex_profiles, vader5
 from .access import verify_handle
 
 
@@ -56,36 +58,40 @@ class ApexSettings:
             _check_selection(self.cancelled)
             # The editor compares the entire global block and guards rollback
             # against concurrent changes, including on a lost A0 reply.
-            state = gpa6_config.set_setting(
+            state = apex_profiles.set_setting(
                 self.ctrl, change.name, change.value, expected_uid=target.uid,
-                before_write=lambda: _check_selection(self.cancelled))
+                check_cancelled=lambda: _check_selection(self.cancelled))
         return SettingResult(target, changes, tuple(state.items()), None)
 
 
 class VaderSettings:
     driver = Driver.VADER5
 
-    def __init__(self, ctrl: Handle, baseline: vader5_backup.Config, *,
-                 recovery_path: Path, save: bool = False,
+    def __init__(self, ctrl: Handle, baseline: Config, *,
+                 publish_recovery: Callable[[Config], Path], save: bool = False,
                  cancelled: Event | None = None, dispatched: Event | None = None) -> None:
         self.ctrl = ctrl
         self.baseline = baseline.copy()
-        self.recovery_path = recovery_path
+        self.publish_recovery = publish_recovery
         self.save = save
         self.cancelled = cancelled
         self.dispatched = dispatched
 
-    def execute(self, changes: tuple[SettingChange, ...]) -> SettingResult[vader5_backup.Config]:
+    def execute(self, changes: tuple[SettingChange, ...]) -> SettingResult[Config]:
         wanted = self.baseline.copy()
         for change in changes:
             wanted.set_setting(change.name, change.value)
+        published: Path | None = None
+
+        def publish(before: Config) -> None:
+            nonlocal published
+            published = self.publish_recovery(before)
+
         with self.ctrl.claim(timeout=0):
             target = verify_handle(self.ctrl, expected_uid=changes[0].uid,
                                    driver=self.driver, operation=Operation.SETTING)
-            result = vader5_backup.write_config(
+            result = vader5.write_config(
                 self.ctrl, wanted, expected_uid=target.uid, expected_slot=self.baseline.cfg_id,
-                expected_config=self.baseline, recovery_path=self.recovery_path,
+                expected_config=self.baseline, publish_recovery=publish,
                 save=self.save, cancelled=self.cancelled, dispatched=self.dispatched)
-        changed = wanted.global_data != self.baseline.global_data
-        return SettingResult(target, changes, tuple(result.settings().items()), result,
-                             self.recovery_path if changed or self.save else None, self.save)
+        return SettingResult(target, changes, tuple(result.settings().items()), result, published, self.save)

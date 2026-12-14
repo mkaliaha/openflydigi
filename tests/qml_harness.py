@@ -409,13 +409,13 @@ class Fixture(QObject):
 
     @Property("QVariantMap", notify=changed)
     def nativeSettings(self):
-        from flydigi import gpa6_config
-        return gpa6_config.global_config(self._native.ram(1), 22) if self._native else {}
+        from flydigi.codecs.gpa6 import blocks
+        return blocks.global_config(self._native.ram(1), 22) if self._native else {}
 
     @Property("QVariantMap", notify=changed)
     def nativeLighting(self):
-        from flydigi import gpa6_config
-        return gpa6_config.lighting_config(self._native.ram(4)) if self._native else {}
+        from flydigi.codecs.gpa6 import blocks
+        return blocks.lighting_config(self._native.ram(4)) if self._native else {}
 
     @Property(int, notify=changed)
     def nativeSlot(self):
@@ -427,17 +427,17 @@ class Fixture(QObject):
 
     @Slot(int, str, result="QVariantList")
     def nativeActions(self, layer, source):
-        from flydigi.gpa6_profile import MappingConfig
+        from flydigi.codecs.gpa6.profile import MappingConfig
         return MappingConfig(self._native.ram(5)).activators(source, layer=layer) or []
 
     @Slot(int, result="QVariantList")
     def nativeMacros(self, layer):
-        from flydigi.gpa6_profile import MappingConfig
+        from flydigi.codecs.gpa6.profile import MappingConfig
         return MappingConfig(self._native.ram(5)).macros(layer=layer)
 
     @Slot(str, result="QVariantMap")
     def nativeFeedback(self, target):
-        from flydigi.gpa6_haptics import HapticConfig
+        from flydigi.codecs.gpa6.feedback import HapticConfig
         config = HapticConfig(self._native.ram(5), self._native.ram(6),
                               haptic_grip=bool(self._native.features & 128))
         result = {"vibration": config.vibration(target)}
@@ -447,18 +447,18 @@ class Fixture(QObject):
 
     @Slot(result="QVariantMap")
     def nativeMappingFeatures(self):
-        from flydigi.gpa6_profile import MappingConfig
+        from flydigi.codecs.gpa6.profile import MappingConfig
         return json.loads(json.dumps(MappingConfig(self._native.ram(5)).mapping_features()))
 
     @Slot(result="QVariantMap")
     def nativeGyro(self):
-        from flydigi.gpa6_profile import MappingConfig
+        from flydigi.codecs.gpa6.profile import MappingConfig
         config = MappingConfig(self._native.ram(5))
         return json.loads(json.dumps({**config.motion(), "curve": config.motion_curve()}))
 
     @Slot(str, str, int, result="QVariantMap")
     def nativeAnalog(self, control, side, layer):
-        from flydigi.gpa6_profile import MappingConfig
+        from flydigi.codecs.gpa6.profile import MappingConfig
         config = MappingConfig(self._native.ram(5))
         response = config.stick(side) if control == "stick" else config.trigger_curve(side)
         zones = getattr(config, control + "_zones")(side, layer=layer)

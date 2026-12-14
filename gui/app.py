@@ -1005,13 +1005,14 @@ class App(QObject):
         # Accept the slot, mapping and lighting as one snapshot. A cancelled
         # read must not leave a second, independently delivered lighting reply.
         if self._profile.currentProfileLoaded(request, config):
-            slot = config.cfg_id
+            slot = config.slot
             self._active_changed(slot)
-            self._apex6_lighting_loaded(config.lighting, config.source["uid"], slot)
+            self._apex6_lighting_loaded(config.block(4), config.uid, slot)
             self._status(f"Profile {slot + 1} read")
 
     def _apex6_lighting_loaded(self, blob, uid, slot):
-        if self._backend_key != ("k6", uid) or (self._profile.cfgId >= 0 and slot != self._profile.cfgId):
+        if (self._backend_key != ("k6", uid) or self._profile.reloadRequired
+                or (self._profile.cfgId >= 0 and slot != self._profile.cfgId)):
             return  # a read queued before a newer profile selection
         self._lighting.apex6ConfigLoaded(blob, uid, slot)
 
@@ -1065,16 +1066,19 @@ class App(QObject):
         self._device.status = (
             f"Profile {request.cfg_id + 1}: wrote {result.packets} packet(s), {where}")
 
-    def _apex6_profile_written(self, cfg_id, blob, saved):
-        if self._profile.apex6Written(cfg_id, blob, saved):
-            if saved:
-                self._lighting.profileSaved(cfg_id)
-            self._device.status = (f"Profile {cfg_id + 1} save acknowledged" if saved else
-                                   f"Profile {cfg_id + 1} applied and verified")
+    @Slot(object, object)
+    def _apex6_profile_written(self, request, observed):
+        if not self._profile.apex6Written(request, observed):
+            return
+        if request.save:
+            self._lighting.profileSaved(observed.slot)
+        outcome = "save acknowledged" if request.save else "applied and verified"
+        self._device.status = f"Profile {observed.slot + 1} {outcome}"
 
-    def _apex6_lighting_written(self, blob, saved, uid, slot, profile):
-        if self._lighting.confirmWritten(blob, saved, uid, slot):
-            self._profile.apex6LightingWritten(blob, saved, uid, slot, profile)
+    @Slot(object, str)
+    def _apex6_lighting_written(self, result, uid):
+        if self._lighting.confirmWritten(result.data, result.save_acknowledged, uid, result.slot):
+            self._profile.apex6LightingWritten(result, uid)
 
     def _lighting_written(self, packets, saved, blob, uid, slot):
         if not self._lighting.confirmWritten(blob, saved, uid, slot):

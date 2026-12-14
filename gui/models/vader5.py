@@ -11,23 +11,26 @@ from threading import Event
 from PySide6.QtCore import QObject, Property, QUrl, Signal, Slot
 from PySide6.QtQml import QmlElement
 
-from flydigi import gpa6_actions, gpa6_profile, vader5, vader5_backup as backup, vader5_edit
+from flydigi.application import vader5_edit
+from flydigi.domain import vader5
+from flydigi.domain.native import Snapshot
+from flydigi.codecs.gpa6 import actions, migration
 from flydigi.application.settings import SettingChange
 from flydigi.domain.settings import validate_global
-from ..apex6 import LightingConfig, LIGHT_EFFECTS
+from flydigi.codecs.gpa6.lighting import LightingConfig
 from .apex6_analog import Apex6AnalogModel
 from .apex6_buttons import Apex6ButtonsModel
 from .apex6_gyro import Apex6GyroModel
 from .apex6_macros import Apex6MacrosModel
 from .apex6_motion_mapping import Apex6MotionMappingModel
 from .apex6_target import BUTTON_LABELS
-from .lighting import from_hex, to_hex
+from .lighting import LIGHT_EFFECTS, from_hex, to_hex
 from .vader5_library import VaderLibraryModel
 
 QML_IMPORT_NAME = "Apex5"
 QML_IMPORT_MAJOR_VERSION = 1
 
-SOURCES = {k: BUTTON_LABELS[k] for k in gpa6_actions.BUTTONS}
+SOURCES = {k: BUTTON_LABELS[k] for k in actions.BUTTONS}
 SOURCES.update(m5="M5", m6="M6")
 
 
@@ -37,8 +40,8 @@ class VaderRequest:
     action: str
     path: str
     uid: str
-    baseline: object = None
-    candidate: object = None
+    baseline: Snapshot | None = None
+    candidate: Snapshot | None = None
     setting: SettingChange | None = None
     filename: str = ""
     slot: int = -1
@@ -262,8 +265,8 @@ class Vader5Model(QObject):
         self._recording = False
         self.generation += 1
         self._pending = VaderRequest(action, *self._target,
-                                     baseline=self._baseline.copy() if self.loaded else None,
-                                     candidate=candidate.copy() if candidate else None, **options)
+                                     baseline=self._baseline.freeze() if self.loaded else None,
+                                     candidate=candidate.freeze() if candidate else None, **options)
         if self._pending.mutates:
             self._writing = self._pending
         self.requested.emit(self._pending)
@@ -312,7 +315,7 @@ class Vader5Model(QObject):
                 return
             self._cancel_check()
         self._checking = VaderRequest("poll" if slot_only else "verify", *self._target,
-                                      baseline=self._baseline.copy())
+                                      baseline=self._baseline.freeze())
         self.requested.emit(self._checking)
 
     @Slot(int, QUrl, bool)
@@ -369,6 +372,8 @@ class Vader5Model(QObject):
                 self.changed.emit()
                 self.refreshOnConnect()
                 return
+        if isinstance(result, Snapshot):
+            result = vader5.Config.thaw(result)
         if request is self._checking:
             self._checking = None
             if not reload_required and (result is None or result.matches_snapshot(self._baseline)):
@@ -414,8 +419,8 @@ class Vader5Model(QObject):
             self._restore_info = message if self._profile_only else (
                 f"{request.filename}\nCaptured {result.source['captured_at']} "
                 f"from profile {result.cfg_id + 1} on {result.source['uid']}.")
-            for warning in vader5.inspect_mapping(result.mapping.blob).get("playback_warnings", ()):
-                self._restore_info += "\n" + warning
+            for issue in result.playback_issues():
+                self._restore_info += "\n" + issue.message
             self._message = ""
             if self._profile_only:
                 self.openRequested.emit()
@@ -490,9 +495,9 @@ class Vader5Model(QObject):
         candidate.mapping = mapping
         # A profile with several incompatible sections must be repairable one
         # side/layer at a time. Never send or export an edited old layout.
-        conflicts = gpa6_profile.zone_migration_conflicts(self.nativeConfig.mapping)
+        conflicts = migration.zone_migration_conflicts(self.nativeConfig.mapping)
         if conflicts:
-            remaining = gpa6_profile.zone_migration_conflicts(mapping)
+            remaining = migration.zone_migration_conflicts(mapping)
             if remaining and remaining < conflicts:
                 locations = sorted({f"{side} {control} ({'Shift ' + str(layer) if layer else 'base'})"
                                     for control, side, layer, _ in remaining})
@@ -501,8 +506,8 @@ class Vader5Model(QObject):
                 return candidate, advice + ", ".join(locations) + " before applying."
         candidate.upgrade_mapping()
         try:
-            backup.validate(candidate)
-        except backup.MappingRefused as exc:
+            vader5.validate(candidate)
+        except vader5.MappingRefused as exc:
             # A factory layout can have several overrides that won't load
             # together on 1.10. Permit progress one edit at a time, locally.
             # This includes Update macro. Device writes still need a valid map.

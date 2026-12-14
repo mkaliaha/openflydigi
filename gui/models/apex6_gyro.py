@@ -6,7 +6,7 @@
 from PySide6.QtCore import QObject, Property, Signal, Slot
 from PySide6.QtQml import QmlElement
 
-from flydigi import gpa6
+from flydigi.codecs.gpa6 import wire
 from flydigi.domain import controls
 from .apex6_buttons import SOURCES
 from .apex6_target import BUTTON_LABELS
@@ -49,18 +49,18 @@ class Apex6GyroModel(QObject):
             if config is not None:
                 try:
                     state["motion"] = config.motion()
-                    if not self._profile.nativeConfig.source["features_raw"] & (1 << gpa6.FEATURES.index("imu")):
-                        raise gpa6.ProtocolError("This controller does not report a gyro.")
-                except gpa6.ProtocolError as exc:
+                    if not self._profile.nativeConfig.source["features_raw"] & (1 << wire.FEATURES.index("imu")):
+                        raise wire.ProtocolError("This controller does not report a gyro.")
+                except wire.ProtocolError as exc:
                     state["issue"] = str(exc)
                 if not state["issue"]:
                     try:
                         curve = config.motion_curve()
                         nodes = [curve["start"], *curve["points"], curve["end"]]
                         if any(a[0] > b[0] for a, b in zip(nodes, nodes[1:])):
-                            raise gpa6.ProtocolError("Stored curve inputs are out of order")
+                            raise wire.ProtocolError("Stored curve inputs are out of order")
                         state["curve"] = curve
-                    except gpa6.ProtocolError as exc:
+                    except wire.ProtocolError as exc:
                         state["curve_issue"] = str(exc)
             self._cache, self._cache_key = state, key
         return self._cache
@@ -71,7 +71,7 @@ class Apex6GyroModel(QObject):
         try:
             candidate = self._config().copy()
             operation(candidate)
-        except (ValueError, gpa6.ProtocolError) as exc:
+        except (ValueError, wire.ProtocolError) as exc:
             self._error = str(exc)
             self.changed.emit()
             return

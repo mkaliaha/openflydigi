@@ -18,14 +18,18 @@ from dataclasses import dataclass
 from PySide6.QtCore import (Property, QAbstractListModel, QModelIndex, QObject,
                             Qt, QUrl, Signal, Slot)
 from PySide6.QtQml import QmlElement
-from flydigi import effects, gpa6_backup, gpa6_profile
+from flydigi import effects
 from flydigi.codecs import legacy
+from flydigi.codecs.gpa6 import blocks, migration, rules
+from flydigi.codecs.gpa6.profiles import ProfileConfig
 from flydigi.codecs.legacy import curves
 from flydigi.codecs.legacy import keys as legacy_keys
 from flydigi.codecs.legacy import layout
 from flydigi.codecs.legacy import macros as macro_codec
 from flydigi.codecs.legacy import motion as legacy_motion
 from flydigi.domain import controls
+from flydigi.domain.native import EditResult, Snapshot
+from ..apex6 import ProfileWrite
 from .apex6_buttons import Apex6ButtonsModel
 from .apex6_analog import Apex6AnalogModel
 from .apex6_macros import Apex6MacrosModel
@@ -1151,7 +1155,7 @@ class ProfileListModel(QAbstractListModel):
     def setStored(self, cfg_id, blob, title=None):
         if not 0 <= cfg_id < len(self._slots):
             return
-        self._slots[cfg_id]["blob"] = bytes(blob)
+        self._slots[cfg_id]["blob"] = blob if isinstance(blob, Snapshot) else bytes(blob)
         if title is not None:
             self._slots[cfg_id]["title"] = title
         self._touch(cfg_id)
@@ -1240,7 +1244,7 @@ class ProfileModel(QObject):
     # These mirror the worker's slot signatures exactly, so wiring is a
     # straight connect with no adapter in between.
     writeRequested = Signal(object)  # LegacyProfileWrite
-    apex6WriteRequested = Signal(int, bytes, bytes, bool, str)  # native package and source UUID
+    apex6WriteRequested = Signal(object)  # ProfileWrite
     loadRequested = Signal(int)
     loadCurrentRequested = Signal(object)
     resetRequested = Signal(object)      # LegacyReset
@@ -1263,7 +1267,6 @@ class ProfileModel(QObject):
         self._legacy_pending = None
         self._maintenance_pending = None
         self._native_pending = None
-        self._mapping_before_migration = None
         self._uid = ""
         # Which pad's buttons these pages are editing. The Apex 5 until told
         # otherwise, because that is the only model this project drives and a
@@ -1364,9 +1367,8 @@ class ProfileModel(QObject):
         self.titleChanged.emit()
         self.markChanged()
 
-    def _pack(self):
-        return (gpa6_backup.pack_config(self._edited) if self.apex6
-                else legacy.pack_config(self._edited))
+    def _snapshot(self):
+        return self._edited.freeze() if self.apex6 else legacy.pack_config(self._edited)
 
     @Slot(int)
     def loadFailed(self, cfg_id):
@@ -1417,18 +1419,21 @@ class ProfileModel(QObject):
         self._slots.setActive(cfg_id)
         self._load(cfg_id, current=True)
 
-    def apex6LightingWritten(self, blob, saved, uid, slot, profile=None):
+    def apex6LightingWritten(self, result: EditResult, uid):
+        slot, blob = result.slot, result.data
         if (self.apex6 and self._edited is not None and self._cfg_id == slot
                 and self._edited.source["uid"] == uid):
             self._edited.lighting = bytes(blob)
             stored = self._slots.stored(slot)
             if stored is not None:
-                baseline = gpa6_backup.unpack_config(stored, slot)
+                baseline = ProfileConfig.thaw(stored)
                 baseline.lighting = bytes(blob)
-                if profile is not None:
+                if result.after is not None and result.before is not None:
                     # The slot may have been remapped on the pad since it
                     # was opened. Never infer what was saved from that cache.
-                    before, after = profile
+                    before, after = result.before.blocks(), result.after.blocks()
+                    self._edited.source = result.after.source()
+                    baseline.source = result.after.source()
                     refresh = False
                     for ram, original, draft in (
                             (5, baseline.mapping.blob, self._edited.mapping.blob),
@@ -1448,8 +1453,8 @@ class ProfileModel(QObject):
                     if refresh:
                         self._generation += 1
                         self._refresh_native()
-                self._slots.setStored(slot, gpa6_backup.pack_config(baseline), self.title)
-            self._saved = bool(saved)
+                self._slots.setStored(slot, baseline.freeze(), self.title)
+            self._saved = result.save_acknowledged
             self.markChanged()
 
     @property
@@ -1461,21 +1466,21 @@ class ProfileModel(QObject):
     @property
     def mappingFeaturesAvailable(self):
         package = self.nativeConfig
-        return package is not None and gpa6_profile.supports_mapping_features(package.source["format_versions"][1])
+        return package is not None and blocks.supports_mapping_features(package.source["format_versions"][1])
 
     @Property(bool, notify=loadedChanged)
     def nativePlaybackLimits(self):
-        return self.nativeConfig is not None and gpa6_profile.has_press_limits(self.nativeConfig.source)
+        return self.nativeConfig is not None and rules.from_info(self.nativeConfig.source).measured
 
     def mappingFeatureConfig(self):
         package = self.nativeConfig
-        return gpa6_profile.mapping_feature_config(package.mapping.blob, package.source["format_versions"][1], package.cfg_id)
+        return migration.mapping_feature_config(package.mapping.blob, package.source["format_versions"][1], package.cfg_id)
 
     def setNativeMapping(self, config):
         if self.nativeConfig is not None and not self.reloadRequired:
             stored = self._slots.stored(self._cfg_id)
             if stored is not None:
-                config.restore_draft_layout(gpa6_backup.unpack_config(stored).mapping)
+                migration.restore_draft_layout(config, ProfileConfig.thaw(stored).mapping)
             self._edited.mapping = config
             self._generation += 1
             self._refresh_native()
@@ -1534,31 +1539,45 @@ class ProfileModel(QObject):
         return (self._native_pending is not None or self._legacy_pending is not None
                 or self._maintenance_pending is not None)
 
-    @Slot(int, bytes)
-    def apex6WriteFailed(self, slot, blob):
-        if self._native_pending == (slot, blob):
+    @Slot(object)
+    def apex6WriteFailed(self, request):
+        if request is self._native_pending:
             self._native_pending = None
             self.writingChanged.emit()
 
-    def apex6Written(self, slot, blob, saved):
-        if not self.apex6 or self._native_pending != (slot, blob):
+    def apex6Written(self, request, observed):
+        """Install the actual conversion while preserving later domain edits."""
+        if request is not self._native_pending:
             return False
         self._native_pending = None
-        self.writingChanged.emit()
-        if self._edited is None or slot != self._cfg_id:
+        slot = self._cfg_id
+        if (self.nativeConfig is None or observed.slot != slot
+                or observed.uid != self._edited.source["uid"]):
+            self.writingChanged.emit()
             return False
-        submitted = gpa6_backup.unpack_config(blob, slot)
-        if submitted.source["uid"] != self._edited.source["uid"]:
-            return False
-        if self._edited.mapping.blob == self._mapping_before_migration:
-            self._edited.mapping = submitted.mapping
+
+        # A late edit is relative to the submitted draft. The verified
+        # result becomes its new baseline, never a prediction made in Qt.
+        submitted = request.candidate
+        verified = ProfileConfig.thaw(observed)
+        refresh = False
+        if self._edited.mapping.blob == submitted.block(5):
+            if self._edited.mapping.blob != verified.mapping.blob:
+                self._edited.mapping = verified.mapping
+                refresh = True
+            self._discard_motion_drafts()
+        if (self._edited.motors.blob == submitted.block(6)
+                and self._edited.motors.blob != verified.motors.blob):
+            self._edited.motors = verified.motors
+            refresh = True
+        self._edited.source = observed.source()
+        self._slots.setStored(slot, observed, self.title)
+        self._saved = request.save
+        if refresh:
             self._generation += 1
             self._refresh_native()
-        if self._edited.mapping.blob == submitted.mapping.blob:
-            self._discard_motion_drafts()
-        self._slots.setStored(slot, blob, self.title)
-        self._saved = bool(saved)
         self.markChanged()
+        self.writingChanged.emit()
         return True
 
     @Property("QStringList", notify=keysChanged)
@@ -1655,8 +1674,8 @@ class ProfileModel(QObject):
     def dirty(self):
         """Whether the open profile or a native macro draft has unapplied edits.
 
-        Drafts are counted here for reconnect preservation, but do not enter
-        the packed profile until validated by Update macro.
+        Drafts count toward reconnect preservation. Only Update macro
+        validates and installs the new recording in the profile.
 
         **A field, and it used to be an 840-byte compare per read.** Derived
         state is still the right design -- nothing has to remember to set a flag
@@ -1670,7 +1689,7 @@ class ProfileModel(QObject):
     def _recompute_dirty(self):
         self._dirty = (self._edited is not None and self._cfg_id >= 0
                        and ((self.apex6 and self._native_macros.draftDirty)
-                            or self._pack() != self._slots.stored(self._cfg_id)))
+                            or self._snapshot() != self._slots.stored(self._cfg_id)))
         return self._dirty
 
     @Property(bool, notify=cfgIdChanged)
@@ -1823,7 +1842,7 @@ class ProfileModel(QObject):
         self.loadCurrentRequested.emit(self._current_read)
 
     def _open(self, blob, raw):
-        self._replace(gpa6_backup.unpack_config(blob, self._cfg_id) if self.apex6
+        self._replace(ProfileConfig.thaw(blob) if self.apex6
                       else legacy.unpack_config(blob, raw))
         # A read sees RAM, not flash. Retain the pending Save across
         # Reload only for this controller, slot and exact staged contents.
@@ -1869,8 +1888,12 @@ class ProfileModel(QObject):
         if target >= 0:
             self._load(target, current=self.apex6)
 
-    @Slot(int, bytes, str)
+    @Slot(int, object, str)
     def profileLoaded(self, raw, blob, title):
+        if isinstance(blob, Snapshot) != self.apex6:
+            return
+        if self.apex6 and (blob.slot != raw or (self._uid and blob.uid != self._uid)):
+            return
         # The picker shows 0–3 even when the response came from bank 4–7.
         # The draft, staged edits and writes must retain that exact bank.
         cfg_id = raw if self.apex6 else legacy.logical_slot(raw)
@@ -1892,14 +1915,14 @@ class ProfileModel(QObject):
         if request is not self._current_read:
             return False
         self._current_read = None
-        if config is None or not self.apex6 or config.source["uid"] != self._uid:
+        if config is None or not self.apex6 or config.uid != self._uid:
             return False
-        cfg_id = config.cfg_id
+        cfg_id = config.slot
         if self._cfg_id != cfg_id:
             self._cfg_id = cfg_id
             self._slots.setCurrent(cfg_id)
             self.cfgIdChanged.emit()
-        self.profileLoaded(cfg_id, gpa6_backup.pack_config(config), config.name)
+        self.profileLoaded(cfg_id, config, config.name)
         return True
 
     @Slot(int)
@@ -1964,28 +1987,15 @@ class ProfileModel(QObject):
             return
         previous = self._slots.stored(self._cfg_id) or b""
         if self.apex6:
-            slot, uid = self._cfg_id, self._edited.source["uid"]
-            try:
-                # Track the exact candidate the worker will write, including
-                # its on-device version, for the next optimistic comparison.
-                converted = gpa6_backup.mapping_for_profile(
-                    self._edited, gpa6_backup.unpack_config(previous, slot))
-                self._mapping_before_migration = None
-                if converted != self._edited.mapping.blob:
-                    self._mapping_before_migration = bytes(self._edited.mapping.blob)
-                    candidate = self._edited.copy()
-                    candidate.mapping.blob[:] = converted
-                    blob = gpa6_backup.pack_config(candidate)
-                else:
-                    blob = self._pack()
-            except ValueError as exc:
-                self.saveRefused.emit(str(exc))
+            if not isinstance(previous, Snapshot):
+                self.saveRefused.emit("Reload the profile before applying edits.")
                 return
-            self._native_pending = (slot, blob)
+            request = ProfileWrite(previous, self._snapshot(), bool(save))
+            self._native_pending = request
             self.writingChanged.emit()
-            self.apex6WriteRequested.emit(slot, blob, previous, bool(save), uid)
+            self.apex6WriteRequested.emit(request)
         else:
-            request = LegacyProfileWrite(self._cfg_id, self._pack(), previous, bool(save),
+            request = LegacyProfileWrite(self._cfg_id, self._snapshot(), previous, bool(save),
                                          self._uid, self._slots.active, self.config.cfg_id)
             self._legacy_pending = request
             self.writingChanged.emit()

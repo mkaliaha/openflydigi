@@ -7,12 +7,11 @@ import json
 import os
 import sys
 
-from ... import gpa6_config
 from ...application.settings import SettingChange, set_setting as change_setting
-from ...domain.devices import Driver, Operation
+from ...codecs.gpa6.blocks import global_config
 from ...domain.settings import GLOBAL_VALUES, validate_global
-from ...drivers import bus
-from ...drivers.access import verify_handle
+from ...drivers import apex_profiles, bus
+from ...storage import packages
 from ...drivers.settings import ApexSettings
 from .session import Invocation
 
@@ -27,7 +26,7 @@ def info(job: Invocation) -> int:
 
 def settings(job: Invocation) -> int:
     protocol = job.device.protocol
-    print(json.dumps(gpa6_config.global_config(protocol.read_ram(1), protocol.versions()[0]), indent=2))
+    print(json.dumps(global_config(protocol.read_ram(1), protocol.versions()[0]), indent=2))
     return 0
 
 
@@ -52,12 +51,7 @@ def set_setting(job: Invocation) -> int:
 
 def slot(job: Invocation) -> int:
     args = job.args
-    ctrl, uid, protocol = job.device.handle, job.device.uid, job.device.protocol
-    with ctrl.claim(timeout=0):
-        verify_handle(ctrl, expected_uid=uid, driver=Driver.APEX6, operation=Operation.SWITCH)
-        previous = protocol.slot()
-        if previous != args.number - 1:
-            protocol.select_slot(args.number - 1, previous=previous)
+    apex_profiles.select_slot(job.device.handle, args.number - 1, expected_uid=job.device.uid)
     print(f"Selected profile {args.number}")
     return 0
 
@@ -67,9 +61,9 @@ def snapshot(job: Invocation) -> int:
     if os.path.lexists(args.output):
         raise FileExistsError(f"output already exists: {args.output}")
     ctrl, uid = job.device.handle, job.device.uid
-    data = gpa6_config.snapshot(ctrl, expected_uid=uid)
+    data = apex_profiles.snapshot(ctrl, expected_uid=uid)
     data["mock"] = bus.is_mock(ctrl.path)
-    gpa6_config.write_snapshot(args.output, data)
+    packages.publish(args.output, data)
     print(f"Saved active slot {data['active_slot'] + 1} RAM to {args.output}"
           + (" [MOCK]" if data["mock"] else ""))
     for name, block in data["blocks"].items():

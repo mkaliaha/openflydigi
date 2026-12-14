@@ -88,14 +88,15 @@ def show(args, context):
 
 
 def vader5_snapshot(args, context):
-    from flydigi import gpa6_config, vader5
+    from ..drivers import vader5
+    from ..storage import packages
     if not args.device.strip():
         raise ValueError("Select the Vader 5 Pro with --device")
     target = registry.resolve_vader5(args.device)
     with registry.open_pad(target.observation.path) as ctrl:
         data = vader5.snapshot(ctrl, expected_uid=target.uid)
     try:
-        gpa6_config.write_snapshot(args.file, data)
+        packages.publish(args.file, data)
     except FileExistsError:
         raise ValueError(f"{args.file} already exists. Choose a new file.") from None
     print(f"Captured active RAM for slot {data['active_slot'] + 1} in {args.file}. "

@@ -64,11 +64,13 @@ The [desktop test inventory](../../gui/README.md#tests) also covers the native p
 
 ## Restorable profile packages and library
 
-`flydigi/gpa6_backup.py` combines mapping RAM 5, lighting RAM 4 and motor
-RAM 6 in one `ProfileConfig`. It uses `MappingConfig`, `MotorConfig`, snapshot
-consistency checks and the A4 and area-0 write paths. The library shares the
-profile API (`pack_config`, `unpack_config`, `read_config`, `write_config`,
-`cfg_id` and `copy()`) with the desktop and CLI.
+[ProfileConfig](../../flydigi/codecs/gpa6/profiles.py) combines mapping RAM 5,
+lighting RAM 4 and motor RAM 6. Freeze with `freeze()` before sharing a
+reviewed value. The [package adapter](../../flydigi/storage/apex6.py) owns
+`pack_config`, `unpack_config` and the local library. Both callers use the
+[profile driver](../../flydigi/drivers/apex_profiles.py) for `read_config`,
+`write_config`, bounded edits and explicit slot selection. A verified
+result describes the destination even when the file came from another slot.
 
 The versioned `openflydigi.apex6.profile.v1` JSON package includes a local name,
 source SKU/UUID/slot, firmware/format/capability metadata, and exact raw bytes
@@ -188,10 +190,10 @@ unused data cannot be restored through the supported commands. Other motor
 records and the rest of RAM 6 remain unchanged. This does not widen A4 writes
 to RAM 6 and does not change area-1 native streaming cleanup.
 
-`gpa6_haptics.HapticConfig` composes the existing `gpa6_profile.MappingConfig`
+`codecs.gpa6.feedback.HapticConfig` composes the existing `codecs.gpa6.profile.MappingConfig`
 with lossless motor data. `vibration`/`set_vibration` and
 `trigger_scene`/`set_trigger_scene` provide reusable backend controls.
-`gpa6_haptics.read` and `edit` bind a fresh state to its UUID and slot. Changes
+`drivers.feedback.read` and `edit` bind a fresh state to its UUID and slot. Changes
 across mapping/motors have ordered writes, full read-back and reverse rollback
 only when the exact candidate remains on the same device/profile. Selecting
 a scene zeros conflicting trigger vibration curves first; enabling vibration
@@ -515,7 +517,7 @@ short or padded final chunk, trimming to the reported total length. Reads are
 limited to 4096 bytes per block: a 16-byte chunk and one-byte index cannot
 address more without wrapping. No unproven paging extension is used.
 
-`flydigi/gpa6_config.py` holds an advisory claim throughout capture, checks all
+`flydigi/drivers/apex_profiles.py` holds an advisory claim throughout capture, checks all
 four fingerprints again after reading them, compares A1 state and format
 versions, and verifies the full UUID. These checks detect observed changes;
 they do not make the firmware reads atomic or exclude third-party writers.

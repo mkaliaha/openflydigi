@@ -13,14 +13,17 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from flydigi import gpa6, gpa6_config as config, gpa6_profile as profile
+from flydigi import gpa6
+from flydigi.codecs.gpa6 import blocks as native_blocks
+from flydigi.drivers import apex_profiles
+from flydigi.codecs.gpa6 import layout, profile
 from test_apex6_editing import captured_pad
 
 FIXTURE = json.loads((ROOT / "tests/fixtures/apex6-zones.json").read_text())
 
 
 def bare(blob):
-    return config.unwrap_blob(blob, b"XMUL")
+    return native_blocks.unwrap_blob(blob, b"XMUL")
 
 
 def zone(target="b", *, start=64, stop=255, direction=None):
@@ -31,14 +34,12 @@ def zone(target="b", *, start=64, stop=255, direction=None):
 
 
 def sections(blob):
-    result = {}
-    profile._layout(blob, zone_sections=result)
-    return result
+    return layout.parse(blob).zones
 
 
 class ZoneTests(unittest.TestCase):
     def setUp(self):
-        self.original = config.wrap_blob(bytes.fromhex(FIXTURE["cases"][0]["before_hex"]))
+        self.original = native_blocks.wrap_blob(bytes.fromhex(FIXTURE["cases"][0]["before_hex"]))
         self.config = profile.MappingConfig(self.original, cfg_id=2)
 
     def test_complete_edits_match_independent_vendor_encoder(self):
@@ -67,7 +68,7 @@ class ZoneTests(unittest.TestCase):
             for layer in (0, 1):
                 for side in ("left", "right"):
                     before = bare(self.original) + b"\x70\x03xyz\xff\0"  # v1.8 fixture has no TLVs
-                    current = profile.MappingConfig(config.wrap_blob(before))
+                    current = profile.MappingConfig(native_blocks.wrap_blob(before))
                     start, stop = sections(current.blob)[(layer, control, side)]
                     values = [zone(), zone("x", start=128)] if control == "trigger" else [zone(direction="down"), zone("x", direction="up_left")]
                     getattr(current, "set_" + control + "_zones")(side, values, layer=layer)
@@ -77,7 +78,7 @@ class ZoneTests(unittest.TestCase):
                     self.assertEqual(after[new_stop:], before[stop:])
 
     def test_shrinking_stick_zones_retains_all_unused_slots(self):
-        self.config.set_stick_zones("left", [zone(direction=direction) for direction in profile.DIRECTIONS], angle_mode="8way")
+        self.config.set_stick_zones("left", [zone(direction=direction) for direction in layout.DIRECTIONS], angle_mode="8way")
         before = bare(self.config.blob)
         start, stop = sections(before)[(0, "stick", "left")]
         self.config.set_stick_zones("left", [zone(direction="up", start=200)])
@@ -92,14 +93,14 @@ class ZoneTests(unittest.TestCase):
         start, stop = sections(before)[(0, "stick", "right")]
         before[start + 8:start + 10] = b"\xa5\x5a"
         before[start + 10:stop] = bytes(range(49))
-        current = profile.MappingConfig(config.wrap_blob(before))
+        current = profile.MappingConfig(native_blocks.wrap_blob(before))
         current.set_stick_zones("right", [zone("x", direction="left")])
         after = bare(current.blob)
         self.assertEqual(after[start + 8:stop], before[start + 8:stop])
         t_start, t_stop = sections(after)[(0, "trigger", "left")]
         altered = bytearray(after)
         altered[t_start + 6:t_stop] = b"\x96\x69"
-        current = profile.MappingConfig(config.wrap_blob(altered))
+        current = profile.MappingConfig(native_blocks.wrap_blob(altered))
         current.set_trigger_zones("left", [zone("x")])
         self.assertEqual(bare(current.blob)[t_start + 6:t_stop], b"\x96\x69")
 
@@ -107,7 +108,7 @@ class ZoneTests(unittest.TestCase):
         before = bytearray(bare(self.original))
         start, stop = sections(before)[(0, "stick", "left")]
         before[start + 5:start + 10] = b"\xfe\xf0\x01\x02\x03"
-        current = profile.MappingConfig(config.wrap_blob(before))
+        current = profile.MappingConfig(native_blocks.wrap_blob(before))
         decoded = current.stick_zones("left")
         self.assertEqual(decoded["zones"][0]["dir"], 254)
         self.assertEqual(decoded["zones"][0]["target"]["hex"], "f0010203")
@@ -136,7 +137,7 @@ class ZoneTests(unittest.TestCase):
         for control in ("trigger", "stick"):
             start, stop = sections(raw)[(0, control, "left")]
             empty = b"\x01\0" if control == "trigger" else b"\x01\x02\0" + bytes(range(56))
-            current = profile.MappingConfig(config.wrap_blob(raw[:start] + empty + raw[stop:]))
+            current = profile.MappingConfig(native_blocks.wrap_blob(raw[:start] + empty + raw[stop:]))
             self.assertEqual(current.trigger_zones("left") if control == "trigger" else current.stick_zones("left")["zones"], [])
             getattr(current, "set_" + control + "_zones")("left", [])
             self.assertEqual(bare(current.blob), raw[:start] + b"\0" + raw[stop:])
@@ -217,19 +218,19 @@ class TransactionTests(unittest.TestCase):
     def edit(blob):
         current = profile.MappingConfig(blob)
         current.set_trigger_zones("left", [zone(start=64, stop=127), zone("x", start=128)])
-        current.set_stick_zones("right", [zone(direction=d) for d in profile.DIRECTIONS], angle_mode="8way")
+        current.set_stick_zones("right", [zone(direction=d) for d in layout.DIRECTIONS], angle_mode="8way")
         return current.blob
 
     def test_guarded_write_save_powercycle_and_full_restoration(self):
         pad = captured_pad()
         before = {ram: pad.ram(ram) for ram in (1,4,5,6)}
-        written = config.edit_ram(pad, 5, self.edit, save=True, expected_uid=pad.uid)
+        written = apex_profiles.edit_ram(pad, 5, self.edit, save=True, expected_uid=pad.uid).data
         pad.power_cycle()
         self.assertEqual(pad.ram(5), written)
         self.assertEqual(len(profile.MappingConfig(written).stick_zones("right")["zones"]), 8)
         for ram in (1,4,6):
             self.assertEqual(pad.ram(ram), before[ram])
-        config.edit_ram(pad, 5, lambda _: before[5], save=True)
+        apex_profiles.edit_ram(pad, 5, lambda _: before[5], save=True)
         self.assertEqual({ram: pad.ram(ram) for ram in before}, before)
 
     def test_lost_commit_ack_restores_whole_original_profile(self):
@@ -238,7 +239,7 @@ class TransactionTests(unittest.TestCase):
         chunks = (len(self.edit(before)) + 15) // 16
         pad.faults[0xa4] = deque([None] * (1 + chunks) + ["drop"])
         with self.assertRaises(gpa6.ReplyTimeout):
-            config.edit_ram(pad, 5, self.edit)
+            apex_profiles.edit_ram(pad, 5, self.edit)
         self.assertEqual(pad.ram(5), before)
         self.assertIsNone(pad.transfer)
 
@@ -249,9 +250,9 @@ class TransactionTests(unittest.TestCase):
             current.set_trigger_zones("left", [zone(start=256)])
             return current.blob
         with self.assertRaises(ValueError):
-            config.edit_ram(pad, 5, invalid)
+            apex_profiles.edit_ram(pad, 5, invalid)
         self.assertFalse(any(command == 0xa4 for command, _ in pad.history))
-        config.edit_ram(pad, 5, self.edit)
+        apex_profiles.edit_ram(pad, 5, self.edit)
 
 
 class CommandTests(unittest.TestCase):

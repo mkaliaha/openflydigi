@@ -10,6 +10,8 @@ This is a wire codec, not a claim that every target works in every USB mode.
 BUTTONS = {name: i for i, name in enumerate((
     "a", "b", "x", "y", "lb", "rb", "back", "start", "ls", "rs",
     "up", "down", "left", "right", "c", "z", "m1", "m2", "m3", "m4", "m5", "m6"))}
+ONBOARD_OUTPUTS = tuple(name for name, number in BUTTONS.items() if number < 14)
+MAX_TURBO_110 = 6553  # units of 10 ms
 ACTIVATORS = ("simple", "timing_single", "timing_long", "timing_double",
               "pulse_press", "pulse_release", "toggle")
 
@@ -83,3 +85,8 @@ def decode_target(raw):
             value = "none" if value == 255 else names.get(value, value)
         result[field] = value
     return result
+
+
+def decode_activators(raw):
+    return [{"type": ACTIVATORS[raw[i]] if raw[i] < len(ACTIVATORS) else raw[i],
+             "target": decode_target(raw[i + 1:i + 5])} for i in range(0, len(raw), 5)]

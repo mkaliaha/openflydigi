@@ -16,16 +16,21 @@ select a slot. Never replay it, a write or an operation with failed readback.
 from PySide6.QtCore import QObject, QThread, Signal, Slot
 
 import time
+from functools import partial
 from threading import Event
 
-from flydigi import (blobs, charger, device, ds5_session, effects, factory_config, gpa6, gpa6_backup, gpa6_config, gpa6_haptics,
-                     gpa6_profile, gpa6_screen, host_client, identity, macros, motion,
-                     registry, screen_ota, settings, vader5, vader5_backup,
-                     vader5_library, vader5_live)
+from flydigi import (blobs, charger, device, ds5_session, effects, factory_config, gpa6,
+                     gpa6_screen, host_client, identity, macros, motion,
+                     registry, screen_ota, settings, vader5_live)
 
 from flydigi.application import legacy_profiles as profiles
 from flydigi.application.settings import set_setting
 from flydigi.codecs import legacy
+from flydigi.codecs.gpa6 import blocks, rules
+from flydigi.storage import apex6 as apex_library, packages, vader5_library
+from flydigi.storage import vader5 as vader_packages
+from flydigi.domain import vader5 as vader_config
+from flydigi.drivers import apex_profiles, feedback, vader5
 from flydigi.domain.devices import Driver, Operation
 from flydigi.drivers.access import verify_handle
 from flydigi.drivers.legacy_sessions import LegacyProfiles
@@ -33,6 +38,7 @@ from flydigi.drivers.settings import ApexSettings, LegacySettings, VaderSettings
 
 from .models.settings import SettingsReply
 from .apex6 import Backend as Apex6Backend
+from . import vader5 as vader_desktop
 
 
 class DeviceWorker(QObject):
@@ -40,10 +46,8 @@ class DeviceWorker(QObject):
 
     relay_sessions = Signal(object, str)
     info_changed = Signal(dict)          # battery, connection
-    # The blob is `legacy.pack_config`'s -- the profile, and its macro
-    # store behind it where the pad has one. One value, because a signal
-    # with two halves is a signal something reconnects with one.
-    profile_loaded = Signal(int, bytes, str)   # cfg_id, packed config, title
+    # Immutable native snapshot or legacy bytes (mapping and macro store).
+    profile_loaded = Signal(int, object, str)  # raw slot, profile, title
     library_finished = Signal(list, str)
     library_restored = Signal(str, int)
     profile_write_finished = Signal(object, object, bool)  # request, result, reload required
@@ -75,9 +79,9 @@ class DeviceWorker(QObject):
     backend_changed = Signal(str, str)   # open controller's device code and UID
     apex6_lighting_loaded = Signal(bytes, str, int)
     apex6_current_profile_loaded = Signal(object, object)
-    apex6_lighting_written = Signal(bytes, bool, str, int, object)
-    apex6_profile_written = Signal(int, bytes, bool)
-    apex6_profile_write_failed = Signal(int, bytes)
+    apex6_lighting_written = Signal(object, str)  # EditResult, UID
+    apex6_profile_written = Signal(object, object)  # ProfileWrite, verified Snapshot
+    apex6_profile_write_failed = Signal(object)    # original ProfileWrite
     apex6_reload_required = Signal(str, int)  # original UUID and requested slot
     profile_write_refused = Signal(str)  # stale request; the current pad is still connected
     profile_load_failed = Signal(int)
@@ -103,9 +107,9 @@ class DeviceWorker(QObject):
         self._uid = None
         # Discovery supplies a full UID. An empty picker cannot open a pad.
         self._selector = ""
-        # Command 166 also saves the running mapping when issued by lighting.
-        # Refuse even a queued request after an uncertain profile change,
-        # including across a reconnect, until a fresh read of that controller.
+        # Legacy 166 and native A7 may commit more than one editor's
+        # changes. Retain uncertainty across reconnects and reject queued
+        # mutations until this controller's complete active state is read.
         self._unverified_profiles = set()
         self._stopping = False
         self._apex6_backend = None
@@ -154,12 +158,19 @@ class DeviceWorker(QObject):
             if self._apex6_backend is None:
                 self._apex6_backend = Apex6Backend(self, ctrl, self._uid)
                 self.backend_changed.emit("k6", self._apex6_backend.uid)
+            uid = self._apex6_backend.uid
+            if operation == "load_profile":
+                # Unlike load_current_profile, this read can send A2.
+                self._require_verified_native(uid)
             getattr(self._apex6_backend, operation)(*args)
+            if operation == "load_current_profile":
+                self._unverified_profiles.discard(uid)
         except Exception as exc:
             if isinstance(exc, gpa6.ReloadRequired) and self._apex6_backend is not None:
                 if operation in ("load_profile", "write_profile", "write_lighting"):
-                    slot = args[4] if operation == "write_lighting" else args[0]
-                    self.apex6_reload_required.emit(self._apex6_backend.uid, slot)
+                    slot = (args[4] if operation == "write_lighting" else
+                            args[0].baseline.slot if operation == "write_profile" else args[0])
+                    self._native_uncertain(self._apex6_backend.uid, slot)
             cause = exc.__cause__ if isinstance(exc, gpa6.ReloadRequired) and exc.__cause__ else exc
             if isinstance(cause, (OSError, device.DeviceNotFound, identity.WrongDevice)):
                 self._drop()
@@ -172,7 +183,7 @@ class DeviceWorker(QObject):
             elif operation == "load_current_profile":
                 self.apex6_current_profile_loaded.emit(args[0], None)
             elif operation == "write_profile":
-                self.apex6_profile_write_failed.emit(args[0], args[1])
+                self.apex6_profile_write_failed.emit(args[0])
             elif operation == "write_lighting":
                 self.lighting_write_failed.emit(args[0], args[3], args[4])
         return True
@@ -300,7 +311,7 @@ class DeviceWorker(QObject):
         try:
             with registry.open_pad(path) as ctrl:
                 data = vader5.snapshot(ctrl, expected_uid=uid)
-            gpa6_config.write_snapshot(destination, data)
+            packages.publish(destination, data)
             message = f"Saved profile {data['active_slot'] + 1} diagnostics to {destination}."
         except FileExistsError:
             message = "That file already exists. Choose a new name."
@@ -310,7 +321,7 @@ class DeviceWorker(QObject):
 
     @Slot(dict)
     def vader_library(self, request):
-        self.vader_library_finished.emit(*vader5_library.local_action(request))
+        self.vader_library_finished.emit(*vader_desktop.local_action(request))
 
     @Slot(object)
     def vader_config(self, request):
@@ -333,15 +344,17 @@ class DeviceWorker(QObject):
         result = None
         reload_required = False
         try:
+            baseline = vader_config.Config.thaw(request.baseline) if request.baseline else None
+            candidate = vader_config.Config.thaw(request.candidate) if request.candidate else None
             if action == "preview":
-                wanted = vader5_backup.load_config(request.filename)
-                vader5_backup.check_compatible(request.baseline, wanted)
+                wanted = vader_packages.load_config(request.filename)
+                vader_config.check_compatible(baseline, wanted)
                 result, message = wanted, ""
             elif action == "library-preview":
                 profile = vader5_library.Library().get(request.filename)
                 message = (f"{profile.name}\nCaptured {profile.source['captured_at']} "
                            f"from profile {profile.cfg_id + 1} on {profile.source['uid']}.")
-                result = profile.for_destination(request.baseline)
+                result = profile.for_destination(baseline)
             elif action == "poll":
                 # A local shortcut can remap the active slot without switching.
                 # Use A1 as a hint and confirm changes with a complete read.
@@ -351,31 +364,31 @@ class DeviceWorker(QObject):
                         protocol, uid, _ = vader5.reader(ctrl)
                         if uid != request.uid:
                             raise identity.WrongDevice("Selected Vader 5 Pro UUID changed.")
-                        changed = not request.baseline.matches_active_state(protocol.config_state())
+                        changed = not baseline.matches_active_state(protocol.config_state())
                     if changed and not request.cancelled.is_set():
                         reload_required = True
-                        result = vader5_backup.read_config(ctrl, expected_uid=request.uid)
+                        result = vader5.read_config(ctrl, expected_uid=request.uid)
                         reload_required = False
             elif action in ("read", "verify", "backup", "library-backup"):
                 with registry.open_pad(request.path) as ctrl:
-                    current = vader5_backup.read_config(ctrl, expected_uid=request.uid)
+                    current = vader5.read_config(ctrl, expected_uid=request.uid)
                 if request.cancelled.is_set():
                     return
                 result = current
-                if (action in ("backup", "library-backup") and request.baseline is not None
-                        and current.cfg_id != request.baseline.cfg_id):
+                if (action in ("backup", "library-backup") and baseline is not None
+                        and current.cfg_id != baseline.cfg_id):
                     message = "The active profile changed. No backup was created."
                 elif action == "library-backup":
                     vader5_library.Library().add(current, name=request.filename or None)
                     message = f"Added profile {current.cfg_id + 1} to the Vader library."
                 elif action == "backup":
-                    vader5_backup.export_config(request.filename, current)
+                    vader_packages.export_config(request.filename, current)
                     message = f"Backed up profile {current.cfg_id + 1} and controller settings to {request.filename}."
                 else:
                     message = ""
             elif action in ("record", "vibration"):
                 with registry.open_pad(request.path) as ctrl:
-                    options = dict(expected_uid=request.uid, expected_slot=request.baseline.cfg_id, stop=request.stop)
+                    options = dict(expected_uid=request.uid, expected_slot=baseline.cfg_id, stop=request.stop)
                     if action == "record":
                         result = vader5_live.record(ctrl, ready=lambda: self.vader_recording_ready.emit(request),
                                                     **options)
@@ -384,25 +397,26 @@ class DeviceWorker(QObject):
                         vader5_live.test_vibration(ctrl, **options)
                         message = "Vibration test finished."
             elif action in ("switch", "profile", "lighting", "setting", "restore"):
-                recovery = vader5_backup.recovery_path()
+                recovery = vader_packages.recovery_path()
+                publish = partial(vader_packages.publish_recovery, recovery)
                 with registry.open_pad(request.path) as ctrl:
                     if request.cancelled.is_set():
                         return
-                    options = dict(expected_uid=request.uid, expected_config=request.baseline,
-                                   recovery_path=recovery, cancelled=request.cancelled, dispatched=request.dispatched)
+                    options = dict(expected_uid=request.uid, expected_config=baseline,
+                                   publish_recovery=publish, cancelled=request.cancelled, dispatched=request.dispatched)
                     if action == "switch":
-                        result = vader5_backup.switch_slot(ctrl, request.slot, **options)
+                        result = vader5.switch_slot(ctrl, request.slot, **options)
                         message = f"Selected profile {result.cfg_id + 1}."
                     else:
                         if action == "setting":
-                            port = VaderSettings(ctrl, request.baseline, recovery_path=recovery,
+                            port = VaderSettings(ctrl, baseline, publish_recovery=publish,
                                                  save=request.save, cancelled=request.cancelled,
                                                  dispatched=request.dispatched)
                             result = set_setting(request.setting, port).profile
                         else:
-                            result = vader5_backup.write_config(ctrl, request.candidate,
-                                                               expected_slot=request.baseline.cfg_id,
-                                                               save=request.save, **options)
+                            result = vader5.write_config(ctrl, candidate,
+                                                         expected_slot=baseline.cfg_id,
+                                                         save=request.save, **options)
                         message = ("Save queued. Flash persistence is unconfirmed." if request.save else
                                    "Restored to RAM." if action == "restore" else "Applied to RAM.")
                         message += " Read-back matched."
@@ -420,6 +434,8 @@ class DeviceWorker(QObject):
             message = f"Vader 5 Pro {action} failed. {exc}"
         if recovery is not None and recovery.is_file():
             message += f" Recovery copy at {recovery}"
+        if isinstance(result, vader_config.Config):
+            result = result.freeze()
         return result, message, reload_required
 
     @Slot(str)
@@ -721,6 +737,15 @@ class DeviceWorker(QObject):
         self.profile_write_refused.emit("Controller changed. Reload before applying the profile.")
         return False
 
+    def _native_uncertain(self, uid, slot):
+        # The UI cannot revoke requests that already reached this thread.
+        self._unverified_profiles.add(uid)
+        self.apex6_reload_required.emit(uid, slot)
+
+    def _require_verified_native(self, uid):
+        if uid in self._unverified_profiles:
+            raise gpa6.ReloadRequired("Profile state unverified. Reload the controller before writing.")
+
     def _native_target(self, selector):
         if not selector.startswith("uid:") or not selector[4:] or selector != self._selector:
             raise ValueError("The selected controller changed.")
@@ -731,20 +756,21 @@ class DeviceWorker(QObject):
 
     @Slot(dict)
     def profile_library(self, request):
-        library = gpa6_backup.Library()
+        library = apex_library.Library()
         action = request["action"]
         recovery = ""
         message = ""
         entries = []
 
-        def before_write(current):
+        def publish_recovery(current):
             nonlocal recovery
             # Use the verified destination, even when the library entry was
             # captured before the firmware update.
-            if gpa6_profile.has_press_limits(current.source):
-                warnings = "\n".join(config.playback_warnings())
-                if warnings != request.get("warnings", ""):
-                    raise ValueError("Review the current playback warnings before restoring. " + warnings)
+            if rules.from_info(current.source).measured:
+                issues = config.playback_issues()
+                if tuple(issue.identity for issue in issues) != request["issues"]:
+                    text = "\n".join(issue.message for issue in issues)
+                    raise ValueError("Review the current playback warnings before restoring. " + text)
             entry = library.add(current, name=f"Before restore — profile {current.cfg_id + 1}")
             recovery = str(library.directory / (entry + ".json"))
 
@@ -762,42 +788,41 @@ class DeviceWorker(QObject):
                 selector, slot = request["selector"], request["slot"]
                 ctrl = self._native_target(selector)
                 if action == "backup":
-                    config = gpa6_backup.read_config(ctrl, expected_uid=selector[4:])
+                    config = apex_profiles.read_config(ctrl, expected_uid=selector[4:])
                     if config.cfg_id != slot:
                         raise ValueError("Active slot changed before backup.")
                     library.add(config, name=request["name"] or None)
                     message = f"Profile {slot + 1} backed up."
                 else:
+                    self._require_verified_native(selector[4:])
                     config = library.get(request["entry"])
-                    if request.get("blocks") != config.describe()["blocks"]:
+                    if request.get("description") != config.describe():
                         raise ValueError("Library entry changed. Review it again before restoring.")
-                    gpa6_backup.write_config(ctrl, config, expected_uid=selector[4:],
-                                             expected_slot=slot, before_write=before_write, restore=True)
+                    apex_profiles.write_config(ctrl, config, expected_uid=selector[4:],
+                                               expected_slot=slot, publish_recovery=publish_recovery, restore=True)
                     message = f"Restored {config.name} to Profile {slot + 1}."
                     self.library_restored.emit(selector, slot)
         except Exception as exc:
             if action == "restore" and isinstance(exc, gpa6.ReloadRequired):
-                self.apex6_reload_required.emit(selector[4:], slot)
+                self._native_uncertain(selector[4:], slot)
             message = f"Profile library: {exc}"
         if recovery:
             message += f" Recovery copy: {recovery}"
         try:
-            entries = library.list(include_playback=True)
+            entries = library.list(include_issues=True)
             for entry in entries:
                 entry["label"] = entry.get("name") or f"Invalid package · {entry['id']}"
         except (ValueError, OSError) as exc:
             message += f" Could not read the library: {exc}"
         self.library_finished.emit(entries, message.strip())
 
-    @Slot(int, bytes, bytes, bool, str)
-    def write_apex6_profile(self, cfg_id, blob, previous, save, uid):
-        # The native backend verifies the package's source UUID and slot.
-        # A switch to a legacy pad must never reinterpret that package.
-        if not self._profile_target_matches(uid):
-            self.apex6_profile_write_failed.emit(cfg_id, blob)
-        elif not self._apex6("write_profile", cfg_id, blob, previous, save, uid):
+    @Slot(object)
+    def write_apex6_profile(self, request):
+        if not self._profile_target_matches(request.baseline.uid):
+            self.apex6_profile_write_failed.emit(request)
+        elif not self._apex6("write_profile", request):
             self.profile_write_refused.emit("Controller changed. Reload before applying the profile.")
-            self.apex6_profile_write_failed.emit(cfg_id, blob)
+            self.apex6_profile_write_failed.emit(request)
 
     @Slot(object)
     def write_profile(self, request):
@@ -827,7 +852,7 @@ class DeviceWorker(QObject):
             if stop.is_set():
                 return
             ctrl = self._native_target(selector)
-            with gpa6_haptics.VibrationTest(ctrl, expected_uid=selector[4:]) as test:
+            with feedback.VibrationTest(ctrl, expected_uid=selector[4:]) as test:
                 deadline = time.monotonic() + 10
                 while not stop.is_set() and time.monotonic() < deadline:
                     test.tick()
@@ -944,13 +969,15 @@ class DeviceWorker(QObject):
                                       operation=Operation.INSPECT)
                         if native:
                             protocol = gpa6.Protocol(ctrl)
-                            block = gpa6_config.global_config(protocol.read_ram(1), protocol.versions()[0])
+                            block = blocks.global_config(protocol.read_ram(1), protocol.versions()[0])
                         else:
                             block = settings.read_status(ctrl)
                     reply = SettingsReply(request, block)
                 else:
                     if request.change.uid != target.uid:
                         raise identity.WrongDevice("The settings edit belongs to another controller.")
+                    if native:
+                        self._require_verified_native(target.uid)
                     port = ApexSettings if native else LegacySettings
                     result = set_setting(request.change, port(ctrl, cancelled=target.retired))
                     reply = SettingsReply(request, result.observed, result.confirmed)

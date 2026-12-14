@@ -25,7 +25,8 @@ sys.path.insert(0, str(ROOT))
 from flydigi.cli import apex6
 from flydigi.cli.common import Context
 from tests.apex6_cli import invoke
-from flydigi import device, gpa6, gpa6_profile, identity, mock, registry, waveform, xhaptics, xhaptics_racing
+from flydigi import device, gpa6, identity, mock, registry, waveform, xhaptics, xhaptics_racing
+from flydigi.codecs.gpa6 import profile as gpa6_profile
 from flydigi.drivers import legacy_profiles
 from flydigi.mock.apex6 import FakeApex6
 

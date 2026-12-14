@@ -9,9 +9,10 @@ Playback modes are native strings: they are not the legacy numeric macro types.
 """
 import struct
 
-from . import gpa6
-from .domain import controls
-from .gpa6_actions import BUTTONS, decode_target, encode_target
+from .rules import APEX
+from .wire import ProtocolError
+from ...domain import controls
+from .actions import BUTTONS, decode_target, encode_target
 
 MODES = ("press_once", "press_loop_immediate", "press_loop_wait", "press_hold")
 STICKS = ("simulate_joystick_left", "simulate_joystick_right")
@@ -92,7 +93,7 @@ def validate_stored_record(macro):
                   check_balance=False)
 
 
-def encode_stored_record(macro_id, steps, mode, interval, previous=None, *, press_limits=False):
+def encode_stored_record(macro_id, steps, mode, interval, previous=None, *, rules=APEX):
     """Validate or edit an existing timeline without rewriting its coordinates.
 
     On measured firmware a stick Release centres the stick at any coordinates.
@@ -101,12 +102,12 @@ def encode_stored_record(macro_id, steps, mode, interval, previous=None, *, pres
     """
     args = macro_id, steps, mode, interval, previous
     try:
-        return encode_record(*args, press_limits=press_limits, web_balance=False)
+        return encode_record(*args, rules=rules, web_balance=False)
     except ValueError:
-        return encode_record(*args, press_limits=press_limits)
+        return encode_record(*args, rules=rules)
 
 
-def encode_record(macro_id, steps, mode, interval, previous=None, *, press_limits=False,
+def encode_record(macro_id, steps, mode, interval, previous=None, *, rules=APEX,
                   web_balance=True, check_balance=True):
     integer(macro_id, 255, "macro ID")
     if mode not in MODES:
@@ -119,7 +120,7 @@ def encode_record(macro_id, steps, mode, interval, previous=None, *, press_limit
     # Inserting or removing earlier steps moves a stored stick Release.
     # Match each event, stick and coordinate pair once, retaining its reserved byte.
     stored = {}
-    if press_limits and previous:
+    if rules.measured and previous:
         for offset in range(6, len(previous), 7):
             stored.setdefault(bytes(previous[offset:offset + 4]), []).append(previous[offset + 1:offset + 5])
     # Space Station stops recording at the event limit, even mid-chord.
@@ -143,7 +144,7 @@ def encode_record(macro_id, steps, mode, interval, previous=None, *, press_limit
         linear = kind in ("simulate_linear_left", "simulate_linear_right")
         event = bytes([0 if step["event"] == controls.MACRO_PRESS else 1])
         pressed = is_press(step["event"], decoded)
-        if press_limits and stick:
+        if rules.measured and stick:
             matches = stored.get(event + raw[:3])
             if matches:
                 raw = matches.pop(0)
@@ -179,27 +180,27 @@ def names(data, extensions):
     """Return the metadata TLV and raw name records, rejecting ambiguity."""
     found = [item for item in extensions if item[0] == 32]
     if len(found) > 1:
-        raise gpa6.ProtocolError("duplicate XMUL name metadata")
+        raise ProtocolError("duplicate XMUL name metadata")
     if not found:
         return None, b"", []
     _, start, end = found[0]
     raw = data[start + 2:end]
     if not raw or len(raw) < raw[0] + 2:
-        raise gpa6.ProtocolError("truncated XMUL name metadata")
+        raise ProtocolError("truncated XMUL name metadata")
     profile_name = raw[1:1 + raw[0]]
     count, position = raw[1 + raw[0]], 2 + raw[0]
     records, seen = [], set()
     for _ in range(count):
         if position + 3 > len(raw) or position + 3 + raw[position + 2] > len(raw):
-            raise gpa6.ProtocolError("truncated XMUL macro name")
+            raise ProtocolError("truncated XMUL macro name")
         layer, macro_id, size = raw[position:position + 3]
         if (layer, macro_id) in seen:
-            raise gpa6.ProtocolError("duplicate XMUL macro name")
+            raise ProtocolError("duplicate XMUL macro name")
         seen.add((layer, macro_id))
         records.append((layer, macro_id, raw[position + 3:position + 3 + size]))
         position += 3 + size
     if position != len(raw):
-        raise gpa6.ProtocolError("unsupported trailing XMUL name metadata")
+        raise ProtocolError("unsupported trailing XMUL name metadata")
     return found[0], profile_name, records
 
 

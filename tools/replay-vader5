@@ -11,6 +11,7 @@ import argparse
 import binascii
 from collections import Counter
 import contextlib
+from functools import partial
 import hashlib
 import json
 from pathlib import Path
@@ -25,8 +26,16 @@ from unicorn import arm_const as arm
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from flydigi import gpa6, gpa6_actions, gpa6_config, gpa6_haptics, gpa6_profile, vader5, vader5_edit
-from flydigi import vader5_backup as backup, vader5_library
+from flydigi import gpa6
+from flydigi.application import vader5_edit
+from flydigi.codecs.gpa6 import blocks as ram_blocks, inspection, migration, profile as xmul, rules
+from flydigi.codecs.gpa6.actions import BUTTONS
+from flydigi.codecs.gpa6.layout import ANGLE_MODES
+from flydigi.codecs.gpa6.motors import MotorConfig
+from flydigi.codecs.gpa6.playback import CONSUMER_IDS, zone_playback_warnings
+from flydigi.domain import vader5 as drafts
+from flydigi.drivers import vader5
+from flydigi.storage import vader5 as backup, vader5_library
 
 DIGEST = "16f5c6e953fa14758bc337e9f61c5ecad75dd7a01918b7a72a66763d82a542db"
 FLASH, SRAM = 0x08000000, 0x20000000
@@ -70,7 +79,7 @@ class ApexLoader(Machine):
 
     def load(self, blob):
         self.reset()
-        body = gpa6_config.unwrap_blob(bytes(blob), b"XMUL")
+        body = ram_blocks.unwrap_blob(bytes(blob), b"XMUL")
         assert self.call(0x24720) == 0
         self.cpu.mem_write(TX, body)
         return self.call(0x248d0, TX, len(body))
@@ -111,7 +120,7 @@ class ApexLoader(Machine):
         for slot in range(4):
             pad.change_profile(slot)
             pad.global_data[5] = 20 + slot
-            blob = gpa6_profile.timing(pad.ram(5), double_ms=140 + slot)
+            blob = xmul.timing(pad.ram(5), double_ms=140 + slot)
             pad.configs[slot][5] = blob
             self.cpu.mem_write(SRAM + 0xa960, pad.ram(1))
             self.cpu.mem_write(SRAM + 0x254, struct.pack("<HH", slot, len(blob)))
@@ -227,19 +236,19 @@ def apply_mapping(p, blob):
 def replay(fw, suite, raw):
     p = fw.boot()
     original = p.read_ram(5)
-    wanted = gpa6_config.wrap_blob(raw)
+    wanted = ram_blocks.wrap_blob(raw)
     try:
         loads = apply_mapping(p, wanted)
     except gpa6.ProtocolError as exc:
         after = p.read_ram(5)
         if str(exc).startswith("A4 status, RAM or slot mismatch: 020405"):
             assert suite == "activators" and after == original and fw.activate() == []
-            assert gpa6_profile.MappingConfig(wanted).layer_ids() == [0, 1, 3]
+            assert xmul.MappingConfig(wanted).layer_ids() == [0, 1, 3]
             return "commit refused"
         if str(exc) != "RAM fingerprint changed before read":
             raise
         assert suite == "gyro" and fw.activate() == [0] and len(after) == len(wanted) - 6
-        assert "tilt_stick" in gpa6_profile.MappingConfig(after).mapping_features()
+        assert "tilt_stick" in xmul.MappingConfig(after).mapping_features()
         return "normalized"
     assert loads in ([0], [5]), loads
     return "exact" if loads == [0] else "read back but failed to load"
@@ -247,12 +256,12 @@ def replay(fw, suite, raw):
 
 def inventory(fw, factory, web, apex):
     cases = list(mappings())
-    source = backup.read_config(fw, expected_uid=gpa6.Protocol(fw).uid())
+    source = vader5.read_config(fw, expected_uid=gpa6.Protocol(fw).uid())
 
     def accepted(raw):
         try:
-            blocks = {**source.blocks(), 5: gpa6_config.wrap_blob(raw)}
-            config = backup.Config(blocks, source.source)
+            blocks = {**source.blocks(), 5: ram_blocks.wrap_blob(raw)}
+            config = drafts.Config(blocks, source.source)
             restored = backup.unpack_config(backup.pack_config(config))
         except ValueError:
             return False
@@ -275,14 +284,14 @@ def inventory(fw, factory, web, apex):
         ["node", ROOT / "tools/vader5-web.cjs", web], input=json.dumps(inputs), text=True))
     assert bytes.fromhex(result["factory"]) == factory
     converted = [bytes.fromhex(value) for value in result["mappings"]]
-    assert gpa6_config.wrap_blob(converted.pop()) == gpa6_profile.upgrade_to_110(factory)
+    assert ram_blocks.wrap_blob(converted.pop()) == migration.upgrade_to_110(factory)
     results, diagnostics, python = Counter(), Counter(), Counter()
     assert len(cases) == len(converted)
     for (suite, original), raw in zip(cases, converted):
         status = replay(fw, suite, raw)
         results[suite, status] += 1
         try:
-            decoded = vader5.inspect_mapping(gpa6_config.wrap_blob(raw))
+            decoded = drafts.inspect_mapping(ram_blocks.wrap_blob(raw))
         except gpa6.ProtocolError:
             flag = "decode error"
         else:
@@ -292,7 +301,7 @@ def inventory(fw, factory, web, apex):
         diagnostics[flag] += 1
         # Compare our offline conversion. Keep the Apex live-write gate intact.
         try:
-            upgraded = original if original[4] == 10 else gpa6_profile.upgrade_to_110(original)[4:]
+            upgraded = original if original[4] == 10 else migration.upgrade_to_110(original)[4:]
         except gpa6.ProtocolError:
             assert suite == "zones" and status != "exact"
             python["refused zones"] += 1
@@ -310,7 +319,7 @@ def inventory(fw, factory, web, apex):
         rejected = Counter()
         for (suite, _), raw in zip(cases, converted):
             loaded = apex.load(raw) == 0
-            assert apex_accepts(gpa6_config.wrap_blob(raw)) == loaded, suite
+            assert apex_accepts(ram_blocks.wrap_blob(raw)) == loaded, suite
             if not loaded:
                 rejected[suite] += 1
         assert rejected == {"activators": 4, "zones": 8}, rejected
@@ -327,7 +336,7 @@ def settings(fw):
         p = fw.boot()
         p.write_ram(4, bytes.fromhex(case["wrapped_hex"]), expected=p.ram_info(4))
         counts["lighting"] += 1
-    for field, offset, values in gpa6_config.GLOBAL_FIELDS.values():
+    for field, offset, values in ram_blocks.GLOBAL_FIELDS.values():
         for value in values:
             p = fw.boot()
             expected = bytearray(p.read_ram(1))
@@ -341,7 +350,7 @@ def settings(fw):
     for index, side in enumerate(("left", "right")):
         for mode, params in modes:
             p = fw.boot()
-            expected = gpa6_haptics.MotorConfig(p.read_ram(6))
+            expected = MotorConfig(p.read_ram(6))
             expected.set_trigger(side, mode, params)
             p.configure_trigger(index, mode, params)
             assert p.read_ram(6) == expected.blob
@@ -384,8 +393,8 @@ def playback(fw, base):
     for bit, source in enumerate(("c", "z", "m1", "m2", "m3", "m4", "m5", "m6"), 16):
         for mode in ("direct", "press_once", "press_loop_immediate", "press_loop_wait", "press_hold", "toggle"):
             p = fw.boot()
-            assert fw.call(0x19040, bit) == gpa6_actions.BUTTONS[source]
-            cfg = gpa6_profile.MappingConfig(base)
+            assert fw.call(0x19040, bit) == BUTTONS[source]
+            cfg = xmul.MappingConfig(base)
             bind(cfg, source, mode)
             assert apply_mapping(p, cfg.blob) == [0]
             check_output(fw, bit, mode)
@@ -393,7 +402,7 @@ def playback(fw, base):
 
     # The pending RAM can describe a new profile while the old one still runs.
     p = fw.boot()
-    cfg = gpa6_profile.MappingConfig(base)
+    cfg = xmul.MappingConfig(base)
     bind(cfg, "m3", "direct", "x")
     assert apply_mapping(p, cfg.blob) == [0]
     bind(cfg, "m3", "direct", "y")
@@ -426,7 +435,7 @@ def activator_playback(fw, base, *, apex=False):
     def check(kind, targets, mask, spans, *, long_ms=725, double_ms=400):
         # Use the wire codec to include existing profiles the editor refuses
         # to create. Check queued Save and reload on the Vader dispatcher.
-        cfg = gpa6_profile.MappingConfig(gpa6_profile.timing(base, long_ms=long_ms, double_ms=double_ms))
+        cfg = xmul.MappingConfig(xmul.timing(base, long_ms=long_ms, double_ms=double_ms))
         cfg.set_activators(source, [{"type": kind, "target": key} for key in targets])
         load_for_playback(fw, cfg, apex)
         assert fw.step(0) == 0
@@ -456,13 +465,14 @@ def activator_playback(fw, base, *, apex=False):
 
 def output_playback(fw, base, *, apex=False):
     """Loading and retaining a mapping doesn't prove its outputs press and release."""
+    build = rules.APEX_PRO_9086 if apex else rules.VADER_7228
     m1, m2 = 1 << 18, 1 << 19
 
     def bind_actions(actions, *, warning, cfg=None):
-        cfg = cfg or gpa6_profile.MappingConfig(base)
+        cfg = cfg or xmul.MappingConfig(base)
         cfg.set_activators("m1", actions)
         load_for_playback(fw, cfg, apex)
-        warnings = gpa6_profile.describe(cfg.blob, press_limits=True, vader=not apex).get("playback_warnings")
+        warnings = inspection.describe(cfg.blob, rules=build).get("playback_warnings")
         assert bool(warnings) == warning, (actions, warnings)
         assert fw.step(0) == 0
 
@@ -479,7 +489,7 @@ def output_playback(fw, base, *, apex=False):
         assert trace[800:].count(4) == (0 if kind == "simple" else 500), kind
     # A single release leaves both Shift targets active. Later presses
     # distinguish alternating Hold Shift from re-entering Toggle Shift.
-    shift_probe = gpa6_profile.MappingConfig(base)
+    shift_probe = xmul.MappingConfig(base)
     shift_probe.ensure_layer(1)
     for layer, key in enumerate("ab"):
         shift_probe.set_activators("m3", [dict(type="simple", target=key)], layer=layer)
@@ -524,7 +534,7 @@ def output_playback(fw, base, *, apex=False):
             ("layer_toggle", "simple", "toggle", [20, *range(500, 1900)], [40])):
         actions = [dict(type=when, target=dict(type=shift, layer_id=1)), dict(type=other, target="x")]
         for order in (actions, actions[::-1]):
-            cfg = gpa6_profile.MappingConfig(base)
+            cfg = xmul.MappingConfig(base)
             cfg.ensure_layer(1)
             cfg.set_activators("m2", [dict(type="simple", target="y")], layer=1)
             bind_actions(order, warning=when == "simple", cfg=cfg)
@@ -536,7 +546,7 @@ def output_playback(fw, base, *, apex=False):
     # Repeat the gesture, then use a single short tap to exit. The first
     # down returns to Base even when the completed gesture selects Shift again.
     for kind in ("timing_long", "timing_double"):
-        cfg = gpa6_profile.MappingConfig(base)
+        cfg = xmul.MappingConfig(base)
         cfg.ensure_layer(1)
         for layer, key in enumerate("ab"):
             cfg.set_activators("m3", [dict(type="simple", target=key)], layer=layer)
@@ -556,7 +566,7 @@ def output_playback(fw, base, *, apex=False):
                   for when, key in zip(("timing_long", "simple", "simple"), "abx")], warning=True)
     assert {fw.step(m1) for _ in range(600)} == {0, 6}
     for duration in (299, 300, 500):
-        cfg = gpa6_profile.MappingConfig(base)
+        cfg = xmul.MappingConfig(base)
         for i, key in enumerate(keys):
             cfg.set_macro(i, [dict(key=key, event=1, delay=0), dict(key=key, event=0, delay=duration)])
         actions = [dict(type="simple" if i else "timing_long", target=dict(type="macro", macro_id=i))
@@ -570,7 +580,7 @@ def output_playback(fw, base, *, apex=False):
             actions = [dict(type=onset if i < 4 else release, target=dict(type="macro", macro_id=i))
                        for i in range(5)]
             for duration, hold in ((20, 20), (20, 21), (20, 100), (500, 100), (500, 501)):
-                cfg = gpa6_profile.MappingConfig(base)
+                cfg = xmul.MappingConfig(base)
                 for i, key in enumerate(keys):
                     cfg.set_macro(i, [dict(key=key, event=1, delay=0),
                                       dict(key=key, event=0, delay=duration if i < 4 else 20)])
@@ -579,7 +589,7 @@ def output_playback(fw, base, *, apex=False):
                 assert trace[:duration] == [15] * duration
                 assert trace.count(16) == (20 if hold > duration else 0), (onset, release, duration, hold)
     for mode in ("press_loop_immediate", "press_hold"):
-        cfg = gpa6_profile.MappingConfig(base)
+        cfg = xmul.MappingConfig(base)
         for i, key in enumerate(keys[:4]):
             steps = [dict(key=key, event=1, delay=0)]
             if mode != "press_hold":
@@ -592,7 +602,7 @@ def output_playback(fw, base, *, apex=False):
         assert [fw.step(m1 if t < 100 else 0) for t in range(121)] == [15] * 100 + [16] * 20 + [0]
     for targets, masks in ((keys, (31, 31)), (list(map(turbo, keys)), (3, 24)),
                            ([dict(type="macro", macro_id=i) for i in range(5)], (15, 30))):
-        cfg = gpa6_profile.MappingConfig(base)
+        cfg = xmul.MappingConfig(base)
         for i, key in enumerate(keys):
             cfg.set_macro(i, [dict(key=key, event=1, delay=0), dict(key=key, event=0, delay=20)])
         for order, mask in zip((targets, targets[::-1]), masks):
@@ -612,7 +622,7 @@ def output_playback(fw, base, *, apex=False):
     for kind, ids in (("btn_keyboard", [4, 5, 6, 7]), ("btn_consumer", [0, 1])):
         field = "key_id" if kind == "btn_keyboard" else "consumer_id"
         targets = [dict(type=kind, **{field: i}) for i in ids]
-        cfg = gpa6_profile.MappingConfig(base)
+        cfg = xmul.MappingConfig(base)
         steps = [dict(target=t, event=event, delay=30 if not event and i == 0 else 0)
                  for event in (1, 0) for i, t in enumerate(targets)]
         cfg.set_macro(1, steps)
@@ -623,7 +633,7 @@ def output_playback(fw, base, *, apex=False):
         else:
             assert fw.cpu.mem_read(fields + 11, 3) == bytes([2, 0, 0])
         for direct in (0, len(targets) - 1):
-            cfg = gpa6_profile.MappingConfig(base)
+            cfg = xmul.MappingConfig(base)
             outputs = targets[:direct]
             for i, target in enumerate(targets[direct:]):
                 cfg.set_macro(i, [dict(target=target, event=1, delay=0), dict(target=target, event=0, delay=20)])
@@ -641,7 +651,7 @@ def output_playback(fw, base, *, apex=False):
         fw.step(m1)
         assert fw.cpu.mem_read(fields + 11, 3) == bytes([1 << ids[-1], 0, 0])
     for delay in (0, 1):
-        cfg = gpa6_profile.MappingConfig(base)
+        cfg = xmul.MappingConfig(base)
         cfg.set_macro(1, [dict(key="x", event=1, delay=0), dict(key="x", event=0, delay=delay)])
         bind("simple", [dict(type="macro", macro_id=1)], warning=not delay, cfg=cfg)
         assert [fw.step(m1) for _ in range(30)].count(4) == delay
@@ -650,7 +660,7 @@ def output_playback(fw, base, *, apex=False):
         assert [fw.step(m1) for _ in range(42)] == [4] * 20 + [0] * delay + [4] * 20 + [0] * (2 - delay)
     for mode in ("press_once", "press_loop_immediate", "press_loop_wait", "press_hold"):
         for delay in (18, 19, 50):
-            cfg = gpa6_profile.MappingConfig(base)
+            cfg = xmul.MappingConfig(base)
             steps = [dict(key="x", event=1, delay=delay)]
             if mode != "press_hold":
                 steps.append(dict(key="x", event=0, delay=25))
@@ -660,7 +670,7 @@ def output_playback(fw, base, *, apex=False):
             trace = [fw.step(m1 if t < 125 else 0) for t in range(250)]
             assert trace.count(4) == (max(0, 19 - delay) if clipped else 25), (mode, delay)
     for duration, hold_b in ((10, False), (19, False), (20, False), (10, True)):
-        cfg = gpa6_profile.MappingConfig(base)
+        cfg = xmul.MappingConfig(base)
         steps = [dict(key="x", event=1, delay=0), dict(key="x", event=0, delay=duration)]
         if hold_b:
             steps.append(dict(key="b", event=1, delay=5))
@@ -673,7 +683,7 @@ def output_playback(fw, base, *, apex=False):
     # At the web recorder's event cap a chord may have no release frames.
     # Check the copied definition twice, including idle after release.
     for mode in ("press_once", "press_loop_immediate", "press_loop_wait", "press_hold"):
-        cfg = gpa6_profile.MappingConfig(base)
+        cfg = xmul.MappingConfig(base)
         if mode == "press_hold":
             steps = [dict(key=key, event=1, delay=0) for key in "ab" * 16]
             expected = [3] * 125
@@ -681,14 +691,14 @@ def output_playback(fw, base, *, apex=False):
             steps = [dict(key="x", event=1 - i % 2, delay=20 if i else 0) for i in range(30)]
             steps.extend([dict(key="a", event=1, delay=20), dict(key="b", event=1, delay=0)])
             expected = ([4] * 20 + [0] * 20) * 15 + [0] * 10
-        cfg.set_macro(1, steps, mode, interval=75, press_limits=True)
-        cfg.set_macro(2, copy_of=1, press_limits=True)
+        cfg.set_macro(1, steps, mode, interval=75, rules=build)
+        cfg.set_macro(2, copy_of=1, rules=build)
         bind("simple", [dict(type="macro", macro_id=2)], warning=True, cfg=cfg)
         for _ in range(2):
             assert [fw.step(m1) for _ in expected] == expected, mode
             assert not any(fw.step(0) for _ in range(100)), mode
     for event in (0, 1):
-        cfg = gpa6_profile.MappingConfig(base)
+        cfg = xmul.MappingConfig(base)
         steps = [dict(event=e, delay=delay, target=dict(type="simulate_joystick_left", axis_x=x, axis_y=0))
                  for e, delay, x in ((1, 0, 127), (event, 20, -40), (1, 20, 0))]
         cfg.set_macro(1, steps)
@@ -700,22 +710,22 @@ def output_playback(fw, base, *, apex=False):
     if not apex:
         # A stored Release may repeat the Press position without a
         # redundant centre step. Preserve the bytes through recovery.
-        cfg = gpa6_profile.MappingConfig(base)
+        cfg = xmul.MappingConfig(base)
         stick = dict(type="simulate_joystick_left", axis_x=127, axis_y=0)
         cfg.set_macro(1, [dict(event=1, delay=0, target=stick),
                           dict(event=0, delay=20, target=dict(stick, axis_x=0))])
         raw = bytearray(cfg.blob[4:])
         raw[raw.index(bytes.fromhex("01 2a 00 00 00 14 00")) + 2] = 127
-        cfg = gpa6_profile.MappingConfig(gpa6_config.wrap_blob(raw))
+        cfg = xmul.MappingConfig(ram_blocks.wrap_blob(raw))
         bind("simple", [dict(type="macro", macro_id=1)], warning=True, cfg=cfg)
-        saved = backup.read_config(fw, expected_uid=gpa6.Protocol(fw).uid())
+        saved = vader5.read_config(fw, expected_uid=gpa6.Protocol(fw).uid())
         assert backup.unpack_config(backup.pack_config(saved)).mapping.blob == cfg.blob
         for tick in range(180):
             fw.step(m1)
             axis, = struct.unpack("<h", fw.cpu.mem_read(INPUT + 0x26, 2))
             assert axis == (32512 if tick < 20 else 0)
     for kind in ("layer_toggle", "layer_hold"):
-        cfg = gpa6_profile.MappingConfig(base)
+        cfg = xmul.MappingConfig(base)
         cfg.ensure_layer(2)
         cfg.set_activators("m2", [dict(type="simple", target=dict(type=kind, layer_id=2))], layer=1)
         for layer, key in enumerate("abx"):
@@ -726,7 +736,7 @@ def output_playback(fw, base, *, apex=False):
             out = fw.step(m1 | (m2 if 100 <= tick < 200 else 0) | (1 << 20 if probe else 0))
             assert out == (2 if probe else 0), (kind, tick, out)
     for key in (0, 12, 13, 99, 100, 112, 113, 255):
-        silent = key not in gpa6_profile.CONSUMER_IDS
+        silent = key not in CONSUMER_IDS
         bind("simple", [dict(type="btn_consumer", consumer_id=key)], warning=silent)
         fw.step(m1)
         assert bool(any(fw.cpu.mem_read(fields, 14))) != silent, key
@@ -735,6 +745,7 @@ def output_playback(fw, base, *, apex=False):
 
 def zone_playback(fw, base, *, apex=False):
     """Compare warnings with actual zone output, including release at rest."""
+    build = rules.APEX_PRO_9086 if apex else rules.VADER_7228
     # The analog sample has its own valid byte after the four signed stick
     # axes and two triggers. The Pro passes 10-bit trigger values directly.
     sample = struct.Struct("<IBxhhhhHHB" if apex else "<IBxhhhhBBB")
@@ -753,12 +764,12 @@ def zone_playback(fw, base, *, apex=False):
 
     def load(cfg, side, warning):
         load_for_playback(fw, cfg, apex)
-        warnings = gpa6_profile.zone_playback_warnings(cfg, vader=not apex)
+        warnings = zone_playback_warnings(cfg, rules=build)
         assert bool(warnings) == warning, (cfg.trigger_zones(side), cfg.stick_zones(side), warnings)
 
     for index, side in enumerate(("left", "right")):
         for low, high in ((58, 255), (59, 255), (64, 255), (0, 68), (0, 69)):
-            cfg = gpa6_profile.MappingConfig(base)
+            cfg = xmul.MappingConfig(base)
             cfg.set_trigger_zones(side, [dict(start=64, stop=255, target="x")])
             cfg.set_response_curve("trigger", side, start=(0, low), end=(255, high))
             held = not apex and low >= 59
@@ -771,7 +782,7 @@ def zone_playback(fw, base, *, apex=False):
         # With an inverted response a Vader trigger releases above the
         # upper edge. Pro still treats a physical zero as zero output.
         for rest, stop in ((255, 180), (185, 180), (186, 180), (255, 250), (255, 251)):
-            cfg = gpa6_profile.MappingConfig(base)
+            cfg = xmul.MappingConfig(base)
             cfg.set_trigger_zones(side, [dict(start=64, stop=stop, target="x")])
             cfg.set_response_curve("trigger", side, start=(0, rest), end=(255, 0))
             held = not apex and (rest, stop) in ((185, 180), (255, 251))
@@ -781,7 +792,7 @@ def zone_playback(fw, base, *, apex=False):
                 assert step(index, trigger=508 if apex else 127) == 4
                 assert step(index) == (4 if held else 0)
         for start in (0, 5, 6):
-            cfg = gpa6_profile.MappingConfig(base)
+            cfg = xmul.MappingConfig(base)
             cfg.set_trigger_zones(side, [dict(start=start, stop=180, target="x")])
             cfg.set_response_curve("trigger", side, start=(0, 255), end=(255, 0))
             load(cfg, side, apex and start < 6)
@@ -791,7 +802,7 @@ def zone_playback(fw, base, *, apex=False):
                 side, start, states)
         if not apex:
             # Prime the upper edge before entering a descending plateau.
-            cfg = gpa6_profile.MappingConfig(base)
+            cfg = xmul.MappingConfig(base)
             cfg.set_trigger_zones(side, [dict(start=64, stop=180, target="x")])
             for end in (175, 176, 0):
                 cfg.set_response_curve("trigger", side, start=(0, 255), end=(255, end),
@@ -806,7 +817,7 @@ def zone_playback(fw, base, *, apex=False):
                     0, 0, 0, 0, 4 if bottom == 6 else 0, 0]
 
         for start in (*range(7), *range(250, 255)):
-            cfg = gpa6_profile.MappingConfig(base)
+            cfg = xmul.MappingConfig(base)
             cfg.set_trigger_zones(side, [dict(start=start, stop=255, target="x")])
             load(cfg, side, start < 6 or start > 250)
             assert step(index) == 0
@@ -818,15 +829,15 @@ def zone_playback(fw, base, *, apex=False):
             for tick in range(1000 if start < 6 else 1):
                 assert step(index) == (4 if start < 6 else 0), (side, start, tick)
 
-        for mode in gpa6_profile.ANGLE_MODES:
+        for mode in ANGLE_MODES:
             for start in range(250, 255):
-                cfg = gpa6_profile.MappingConfig(base)
+                cfg = xmul.MappingConfig(base)
                 cfg.set_stick_zones(side, [dict(start=start, stop=255, target="x", dir="up")], angle_mode=mode)
                 load(cfg, side, start > 250)
                 assert step(index) == 0
                 assert step(index, y=32767) == (4 if start == 250 else 0), (side, mode, start)
                 assert step(index) == 0
-            cfg = gpa6_profile.MappingConfig(base)
+            cfg = xmul.MappingConfig(base)
             diagonals = (("up_left", -1, 1), ("up_right", 1, 1), ("down_left", -1, -1), ("down_right", 1, -1))
             cfg.set_stick_zones(side, [dict(start=64, stop=255, target=key, dir=direction)
                                       for key, (direction, _, _) in zip("abxy", diagonals)], angle_mode=mode)
@@ -838,7 +849,7 @@ def zone_playback(fw, base, *, apex=False):
             assert step(index) == 0
     # This oblique sample exceeds the inscribed circle but fits both input
     # fields. A low peak warrants advice, not a blanket stick restriction.
-    cfg = gpa6_profile.MappingConfig(base)
+    cfg = xmul.MappingConfig(base)
     cfg.set_response_curve("stick", "left", start=(0, 0), end=(255, 128), points=[])
     cfg.set_stick_zones("left", [dict(start=150, stop=255, target="x", dir="up")])
     load(cfg, "left", True)
@@ -846,17 +857,17 @@ def zone_playback(fw, base, *, apex=False):
     assert step(0, x=20000, y=32767) == 4
     assert step(0) == 0
 
-    version = gpa6_config.mapping_header(base)["version"]
+    version = ram_blocks.mapping_header(base)["version"]
     if version == "1.10":
         scale = 4 if apex else 1
         for press, release in ((0, 0), (127, 255), (127, 0)):
-            cfg = gpa6_profile.MappingConfig(base)
+            cfg = xmul.MappingConfig(base)
             steps = [dict(event=e, delay=d, target=dict(type="simulate_linear_left", linear_value=level))
                      for e, d, level in ((1, 0, press), (0, 20, release))]
             cfg.set_macro(1, steps)
             cfg.set_activators("m1", [dict(type="simple", target=dict(type="macro", macro_id=1))])
             load_for_playback(fw, cfg, apex)
-            warnings = gpa6_profile.describe(cfg.blob, press_limits=True, vader=not apex).get("playback_warnings")
+            warnings = inspection.describe(cfg.blob, rules=build).get("playback_warnings")
             assert bool(warnings) == (not press or bool(release))
             for held in (0, 120):
                 step(0, trigger=held * scale)
@@ -864,7 +875,7 @@ def zone_playback(fw, base, *, apex=False):
                     step(0, trigger=held * scale, buttons=1 << 18)
                     pos = fw.cpu.mem_read(INPUT + (0x30 if apex else 0x2e), 2 if apex else 1)
                     assert int.from_bytes(pos, "little") == (press if tick < 20 else held) * scale
-        cfg = gpa6_profile.MappingConfig(base)
+        cfg = xmul.MappingConfig(base)
         cfg.ensure_layer(1)
         cfg.set_activators("m1", [dict(type="simple", target=dict(type="layer_hold", layer_id=1))])
         for key in ("a", "lb", "m2"):
@@ -879,7 +890,7 @@ def zone_playback(fw, base, *, apex=False):
             assert step(0, buttons=shift, trigger=440 if apex else 110) == (0 if shift else 8)
             step(0, buttons=shift)
         for end, stop in ((146, 149), (146, 151), (140, 149)):
-            cfg = gpa6_profile.MappingConfig(base)
+            cfg = xmul.MappingConfig(base)
             cfg.set_trigger_zones("left", [dict(start=147, stop=stop, target="a")])
             cfg.set_response_curve("trigger", "left", points=[(126, 0), (128, 179)], end=(255, end))
             jump_only = (end, stop) == (146, 149)
@@ -893,7 +904,7 @@ def zone_playback(fw, base, *, apex=False):
         # Always check a second pull without reloading. The filtered
         # position can stay above the zone even after a return to zero.
         def pulls(nodes, low, high, first, second):
-            cfg = gpa6_profile.MappingConfig(base)
+            cfg = xmul.MappingConfig(base)
             cfg.set_trigger_zones("left", [dict(start=low, stop=high, target="x")])
             cfg.set_response_curve("trigger", "left", start=nodes[0], end=nodes[-1], points=nodes[1:-1])
             load(cfg, "left", not (first and second))
@@ -920,7 +931,7 @@ def zone_playback(fw, base, *, apex=False):
             for start in (248, 249):
                 pulls([(0, 255), (135, 0)], start, 250, start == 248, start == 248)
             for end in (127, 128):
-                cfg = gpa6_profile.MappingConfig(base)
+                cfg = xmul.MappingConfig(base)
                 cfg.set_trigger_zones("left", [dict(start=0, stop=180, target="x")])
                 cfg.set_response_curve("trigger", "left", start=(127, 255), end=(end, 80))
                 load(cfg, "left", end == 127)
@@ -933,7 +944,7 @@ def zone_playback(fw, base, *, apex=False):
                 ([(120, 120), (132, 197)], 132, 134, ([123], []), ([491, 492], [485])),
                 ([(124, 121), (130, 189)], 150, 155, ([], []), ([509], [505, 506])),
                 ([(124, 121), (130, 189)], 150, 160, ([], [127]), ([509, 510, 511], [505, 506, 507, 508]))):
-            cfg = gpa6_profile.MappingConfig(base)
+            cfg = xmul.MappingConfig(base)
             cfg.set_response_curve("trigger", "left", start=(0, 0), end=(255, 255), points=points)
             cfg.set_trigger_zones("left", [dict(start=start, stop=stop, target="x")])
             rising, falling = pro_hits if apex else vader_hits
@@ -948,7 +959,7 @@ def zone_playback(fw, base, *, apex=False):
                     if step(0, trigger=t) == 4:
                         hits.append(t)
                 assert hits == expected, (apex, points, initial, hits)
-        cfg = gpa6_profile.MappingConfig(base)
+        cfg = xmul.MappingConfig(base)
         cfg.set_trigger_zones("left", [dict(start=39, stop=46, target="x")])
         cfg.set_response_curve("trigger", "left", points=[(237, 33), (237, 0)])
         load(cfg, "left", False)
@@ -962,7 +973,7 @@ def zone_playback(fw, base, *, apex=False):
             native = INPUT + output + 2 + (8 if trigger else 2)
             width = 1 if trigger and not apex else 2
             for has_zone in (False, True):
-                cfg = gpa6_profile.MappingConfig(base)
+                cfg = xmul.MappingConfig(base)
                 if has_zone:
                     zone = dict(start=64, stop=180, target="x")
                     if trigger:
@@ -981,14 +992,15 @@ def zone_playback(fw, base, *, apex=False):
 
 def tilt_playback(fw, base, *, apex=False):
     """Distinguish firmware default, empty and button-controlled tilt."""
+    build = rules.APEX_PRO_9086 if apex else rules.VADER_7228
     sample = struct.Struct("<IBxhhhhHHBx8hB" if apex else "<IBxhhhhBBBx8hB")
     size, engine, output = (84, 0x24904, 0x28) if apex else (70, 0x187f0, 0x26)
     for settings, expected in (({}, [True, True, True]), (dict(activation_slots=[]), [False] * 3),
                                (dict(activation_slots=[dict(button="m1", activation="hold")]), [False, True, False])):
-        cfg = gpa6_profile.MappingConfig(base)
+        cfg = xmul.MappingConfig(base)
         cfg.set_motion_mapping("tilt_stick", settings)
         load_for_playback(fw, cfg, apex)
-        warnings = gpa6_profile.describe(cfg.blob, press_limits=True, vader=not apex).get("playback_warnings")
+        warnings = inspection.describe(cfg.blob, rules=build).get("playback_warnings")
         assert bool(warnings) == (not any(expected))
         observed = []
         for mask in (0, 1 << 18, 0):
@@ -1016,13 +1028,13 @@ def shortcuts(fw, base, root):
         p = fw.boot()
         p.set_global(23, b"\1")
         assert gesture(*sequence) == [0]
-        return gpa6_profile.describe(p.read_ram(5))["layers"][0]
+        return drafts.inspect_mapping(p.read_ram(5))["layers"][0]
 
     for bit, source in enumerate(("c", "z", "m1", "m2", "m3", "m4", "m5", "m6"), 16):
         layer = record([(turbo | (1 << bit) | a, 1600)])
         assert layer["overrides"].get(source) == "a", (source, layer)
         p = fw.boot()
-        cfg = gpa6_profile.MappingConfig(base)
+        cfg = xmul.MappingConfig(base)
         bind(cfg, source, "direct", "x")
         assert apply_mapping(p, cfg.blob) == [0]
         p.set_global(23, b"\1")
@@ -1030,14 +1042,14 @@ def shortcuts(fw, base, root):
         assert gesture((turbo | key, 1700), (0, 400)) == [5]
         assert fw.step(key) == 4 and fw.step(0) == 0  # X still plays
         try:
-            backup.read_config(fw, expected_uid=p.uid())
+            vader5.read_config(fw, expected_uid=p.uid())
         except gpa6.ReloadRequired as exc:
             assert f"Turbo + {source.upper()} + A" in str(exc)
         else:
             raise AssertionError("an unplayable self-binding was accepted for recovery")
         assert gesture((turbo | key | a, 1700), (0, 400)) == [0]
         assert fw.step(key) == 1 and fw.step(0) == 0
-        repaired = backup.read_config(fw, expected_uid=p.uid())
+        repaired = vader5.read_config(fw, expected_uid=p.uid())
         assert repaired.mapping.activators(source)[0]["target"]["id"] == "a"
     layer = record([(m1 | turbo, 1700), (0, 400), (a, 120), (0, 570),
                     (y, 155), (0, 500), (turbo, 100), (0, 2000), (m1, 100)])
@@ -1049,17 +1061,17 @@ def shortcuts(fw, base, root):
     p.set_global(23, b"\1")
     for key in (m1, m2):
         assert gesture((turbo | key, 1700), (0, 400)) == [0]
-    original = backup.read_config(fw, expected_uid=p.uid())
-    assert vader5.inspect_mapping(original.mapping.blob)["layers"][0]["overrides"] == {"m1": "m1", "m2": "m2"}
+    original = vader5.read_config(fw, expected_uid=p.uid())
+    assert drafts.inspect_mapping(original.mapping.blob)["layers"][0]["overrides"] == {"m1": "m1", "m2": "m2"}
     wanted = vader5_edit.edited(original, {"bindings": [
         {"source": key, "activators": None} for key in ("m1", "m2")]})
     assert wanted.mapping.blob == base
     recovery = root / "shortcuts.json"
-    result = backup.write_config(fw, wanted, expected_uid=p.uid(), expected_slot=p.slot(),
-                                 expected_config=original, recovery_path=recovery)
+    result = vader5.write_config(fw, wanted, expected_uid=p.uid(), expected_slot=p.slot(),
+                                 expected_config=original, publish_recovery=partial(backup.publish_recovery, recovery))
     assert fw.activate() == [0]
-    restored = backup.write_config(fw, backup.load_config(recovery), expected_uid=p.uid(), expected_slot=p.slot(),
-                                   expected_config=result, recovery_path=root / "cleared.json")
+    restored = vader5.write_config(fw, backup.load_config(recovery), expected_uid=p.uid(), expected_slot=p.slot(),
+                                   expected_config=result, publish_recovery=partial(backup.publish_recovery, root / "cleared.json"))
     assert fw.activate() == [0] and restored.blocks() == original.blocks()
     print("Local self-bindings: 1.8 migration and restore, 1.10 refusal and on-pad recovery passed")
 
@@ -1073,7 +1085,7 @@ def shortcuts(fw, base, root):
             # byte-identical mappings. Only the shortcut should reach RAM.
             assert apply_mapping(p, base) == [0]
         p.set_global(23, b"\1")
-        before = backup.read_config(fw, expected_uid=p.uid())
+        before = vader5.read_config(fw, expected_uid=p.uid())
         source, target = ("m2", "a") if when == "matching" else ("m1", "x")
         wanted = vader5_edit.edited(before, {"bindings": [
             {"source": source, "activators": [{"type": "simple", "target": target}]}]})
@@ -1097,14 +1109,15 @@ def shortcuts(fw, base, root):
 
         with patch.object(fw, "send", intercept):
             try:
-                backup.write_config(fw, wanted, expected_uid=p.uid(), expected_slot=0,
-                                    expected_config=before, recovery_path=root / f"{when}.json", save=True)
+                vader5.write_config(fw, wanted, expected_uid=p.uid(), expected_slot=0,
+                                    expected_config=before, save=True,
+                                    publish_recovery=partial(backup.publish_recovery, root / f"{when}.json"))
             except gpa6.ReloadRequired:
                 assert phase == "remapped"
             else:
                 raise AssertionError("concurrent on-pad mapping was missed")
         expected = {"m1": "x", "m2": "a"} if when == "committed" else {"m2": "a"}
-        assert vader5.inspect_mapping(p.read_ram(5))["layers"][0]["overrides"] == expected
+        assert drafts.inspect_mapping(p.read_ram(5))["layers"][0]["overrides"] == expected
         if when == "matching":
             assert p.read_ram(5) == wanted.mapping.blob and fw.step(m2) == 1
         fw.call(0x22e34)
@@ -1116,7 +1129,7 @@ def shortcuts(fw, base, root):
     for when in ("before", "ack", "queued"):
         p = fw.boot()
         p.set_global(23, b"\1")
-        before = backup.read_config(fw, expected_uid=p.uid())
+        before = vader5.read_config(fw, expected_uid=p.uid())
         recovery = root / f"switch-{when}.json"
         states = switches = 0
 
@@ -1144,7 +1157,8 @@ def shortcuts(fw, base, root):
 
         with patch.object(fw, "send", switch_race):
             try:
-                backup.switch_slot(fw, 1, expected_uid=p.uid(), expected_config=before, recovery_path=recovery)
+                vader5.switch_slot(fw, 1, expected_uid=p.uid(), expected_config=before,
+                                   publish_recovery=partial(backup.publish_recovery, recovery))
             except gpa6.ReloadRequired as exc:
                 assert "mapping" in str(exc)
             else:
@@ -1152,18 +1166,18 @@ def shortcuts(fw, base, root):
         assert switches == p.slot() == int(when != "before")
         assert backup.load_config(recovery).blocks() == before.blocks()
         changed = fw.store[b"dev_map_0"] if when == "ack" else p.read_ram(5)
-        assert vader5.inspect_mapping(changed)["layers"][0]["overrides"] == {"m2": "a"}
+        assert drafts.inspect_mapping(changed)["layers"][0]["overrides"] == {"m2": "a"}
     print("On-pad remap detected before A2, at dispatch and during the queued switch")
 
 
 def repair_triggers(fw):
     p = fw.boot()
-    old = gpa6_profile.MappingConfig(p.read_ram(5))
+    old = xmul.MappingConfig(p.read_ram(5))
     for side in ("left", "right"):
         old.set_response_curve("trigger", side, start=(10, 0), end=(235, 255))
         old.set_trigger_zones(side, [dict(start=30, stop=192, target="x")])
     assert apply_mapping(p, old.blob) == [0]
-    original = backup.read_config(fw, expected_uid=p.uid())
+    original = vader5.read_config(fw, expected_uid=p.uid())
     fixed = vader5_edit.edited(original, {"zones": [
         dict(control="trigger", side=side, zones=[]) for side in ("left", "right")]})
     assert apply_mapping(p, fixed.mapping.blob) == [0]
@@ -1175,18 +1189,18 @@ def repair_triggers(fw):
     # Linear trigger curves do not make zero-width or Shift zones safe to
     # convert. The old loader accepts all three sections together.
     p = fw.boot()
-    old = gpa6_profile.MappingConfig(p.read_ram(5))
+    old = xmul.MappingConfig(p.read_ram(5))
     old.ensure_layer(1)
     old.set_trigger_zones("left", [dict(start=0, stop=0, target="a")])
     old.set_trigger_zones("right", [dict(start=1, stop=200, target={"type": "layer_hold", "layer_id": 1})])
     old.set_stick_zones("left", [dict(start=20, stop=20, dir="up", target="x")], layer=1)
     assert apply_mapping(p, old.blob) == [0]
-    original = backup.read_config(fw, expected_uid=p.uid())
+    original = vader5.read_config(fw, expected_uid=p.uid())
     fixed = vader5_edit.edited(original, {"zones": [
         dict(control="trigger", side="left", zones=[]),
         dict(control="trigger", side="right", zones=[]),
         dict(control="stick", side="left", layer=1, zones=[])]})
-    assert gpa6_config.mapping_header(fixed.mapping.blob)["version"] == "1.10"
+    assert ram_blocks.mapping_header(fixed.mapping.blob)["version"] == "1.10"
     assert apply_mapping(p, fixed.mapping.blob) == [0]
     assert p.read_ram(5) == fixed.mapping.blob
     print("Explicit clears repaired 1.8 zero-width and Shift zones across layers before upgrade")
@@ -1225,8 +1239,8 @@ def compare_vader_mock(fw):
         pad = FakeVader5(uid=p.uid(), auto_advance=False)
         with patch.object(fw, "send", compare):
             original = snapshot(p)
-            data = (gpa6_config.encode_lighting({"base": {"mode": 0}}) if ram == 4 else
-                    gpa6_profile.timing(original[5], double_ms=345))
+            data = (ram_blocks.encode_lighting({"base": {"mode": 0}}) if ram == 4 else
+                    xmul.timing(original[5], double_ms=345))
             # The firmware writes the destination slot before the host
             # discovers that the slot in the A4 acknowledgement changed.
             try:
@@ -1248,12 +1262,12 @@ def compare_vader_mock(fw):
 def persistence(fw, base):
     p = fw.boot()
     original = snapshot(p)
-    cfg = gpa6_profile.MappingConfig(base)
+    cfg = xmul.MappingConfig(base)
     bind(cfg, "c", "press_once")
     assert apply_mapping(p, cfg.blob) == [0]
     p.set_global(32, b"\x08")
     p.configure_trigger(1, 2, bytes.fromhex("00 40 06"))
-    lights = gpa6_config.encode_lighting({"base": {"mode": 0, "config": None}, "vibration": False})
+    lights = ram_blocks.encode_lighting({"base": {"mode": 0, "config": None}, "vibration": False})
     p.write_ram(4, lights, expected=p.ram_info(4))
     changed = snapshot(p)
     assert all(changed[k] != original[k] for k in original)
@@ -1280,7 +1294,7 @@ def persistence(fw, base):
     select(0)
     assert snapshot(p) == changed
     p.set_global(32, original[1][5:6])
-    motor = gpa6_haptics.MotorConfig(original[6]).trigger("right")
+    motor = MotorConfig(original[6]).trigger("right")
     p.configure_trigger(1, motor["mode"], motor["params"])
     p.write_ram(4, original[4], expected=p.ram_info(4))
     assert apply_mapping(p, original[5]) == [0]
@@ -1304,10 +1318,10 @@ def guarded_conflicts(fw, root):
     """Interleave real dispatcher edits after the writer has read their RAM."""
     send = fw.send
     cases = [("apply", 1), ("rollback", 1)]
-    cases.extend((op, ram) for op in ("save", "switch") for ram in gpa6_config.RAM_BLOCKS)
+    cases.extend((op, ram) for op in ("save", "switch") for ram in ram_blocks.RAM_BLOCKS)
     for action, ram in cases:
         p = fw.boot()
-        before = backup.read_config(fw, expected_uid=p.uid())
+        before = vader5.read_config(fw, expected_uid=p.uid())
         recovery = root / f"conflict-{action}-{ram}.json"
         wanted = before.copy()
         if action in ("apply", "rollback"):
@@ -1335,22 +1349,22 @@ def guarded_conflicts(fw, root):
                     if ram == 1:
                         p.set_global(32, bytes([28]))
                     elif ram == 4:
-                        lights = gpa6_config.encode_lighting({"base": {"mode": 0}})
+                        lights = ram_blocks.encode_lighting({"base": {"mode": 0}})
                         p.write_ram(4, lights, expected=p.ram_info(4))
                     elif ram == 5:
-                        assert apply_mapping(p, gpa6_profile.upgrade_to_110(before.mapping.blob)) == [0]
+                        assert apply_mapping(p, migration.upgrade_to_110(before.mapping.blob)) == [0]
                     else:
                         p.configure_trigger(1, 0)
                     external = snapshot(p)
             return send(report, **kwargs)
 
-        options = dict(expected_uid=p.uid(), expected_config=before, recovery_path=recovery)
+        options = dict(expected_uid=p.uid(), expected_config=before, publish_recovery=partial(backup.publish_recovery, recovery))
         with patch.object(fw, "send", intervene):
             try:
                 if action == "switch":
-                    backup.switch_slot(fw, 1, **options)
+                    vader5.switch_slot(fw, 1, **options)
                 else:
-                    backup.write_config(fw, wanted, expected_slot=0, save=action == "save", **options)
+                    vader5.write_config(fw, wanted, expected_slot=0, save=action == "save", **options)
             except gpa6.ReloadRequired:
                 assert external and external[ram] != before.blocks()[ram]
             else:
@@ -1365,13 +1379,13 @@ def guarded_writes(fw, root):
     """Run the shipping backup and edit path against the dispatcher and tasks."""
     p = fw.boot()
     uid = p.uid()
-    original = backup.read_config(fw, expected_uid=uid)
+    original = vader5.read_config(fw, expected_uid=uid)
     backup.export_config(root / "factory.json", original)
     assert not fw.store and not fw.activate()
 
     def apply(current, wanted, name, *, save=False):
-        result = backup.write_config(fw, wanted, expected_uid=uid, expected_slot=current.cfg_id,
-                                     expected_config=current, recovery_path=root / name, save=save)
+        result = vader5.write_config(fw, wanted, expected_uid=uid, expected_slot=current.cfg_id,
+                                     expected_config=current, publish_recovery=partial(backup.publish_recovery, root / name), save=save)
         assert backup.load_config(root / name).blocks() == current.blocks()
         assert result.blocks() == wanted.blocks()
         return result
@@ -1481,8 +1495,8 @@ def guarded_writes(fw, root):
 
         recovery = root / f"{prefix}-{before.cfg_id}.json"
         with patch.object(fw, "send", dispatch):
-            selected = backup.switch_slot(fw, slot, expected_uid=uid, expected_config=before,
-                                          recovery_path=recovery)
+            selected = vader5.switch_slot(fw, slot, expected_uid=uid, expected_config=before,
+                                          publish_recovery=partial(backup.publish_recovery, recovery))
         assert not pending and selections == [slot] and selected.cfg_id == slot
         assert backup.load_config(recovery).blocks() == before.blocks()
         assert selected.blocks() == snapshot(p)
@@ -1557,7 +1571,7 @@ def guarded_writes(fw, root):
 
 def apex_accepts(blob):
     try:
-        gpa6_profile.mapping_for_write(blob, 110)
+        migration.mapping_for_write(blob, 110)
     except gpa6.ProtocolError:
         return False
     return True
@@ -1567,28 +1581,28 @@ def output_ids(fw, base, apex):
     """Test wire-encodable outputs independently of the two editor policies."""
     def compare(cfg, expected, *, disable=False):
         assert apply_mapping(fw.boot(), cfg.blob) == ([0] if expected else [5])
-        assert bool(vader5.inspect_mapping(cfg.blob).get("activation_warnings")) != expected
+        assert bool(drafts.inspect_mapping(cfg.blob).get("activation_warnings")) != expected
         if apex:
             assert apex.load(cfg.blob) == (0 if expected or disable else 5)
             assert apex_accepts(cfg.blob) == (expected or disable)
 
     def nested(action, expected, *, disable=False):
         if action["type"] != "turbo_gamepad":
-            cfg = gpa6_profile.MappingConfig(base)
+            cfg = xmul.MappingConfig(base)
             cfg.set_macro(1, [dict(target=action, delay=17, event=e) for e in (1, 0)])
             compare(cfg, expected, disable=disable)
         zone = dict(target=action, start=5, stop=50)
-        cfg = gpa6_profile.MappingConfig(base)
+        cfg = xmul.MappingConfig(base)
         cfg.set_trigger_zones("left", [zone])
         compare(cfg, expected, disable=disable)
-        cfg = gpa6_profile.MappingConfig(base)
+        cfg = xmul.MappingConfig(base)
         cfg.set_stick_zones("left", [dict(zone, dir="up")])
         compare(cfg, expected, disable=disable)
 
     for target in (*range(22), 255):
         button = {"type": "btn_gamepad", "id": target}
         turbo = {"type": "turbo_gamepad", "button_id": target, "turbo_interval_10ms": 5}
-        cfg = gpa6_profile.MappingConfig(base)
+        cfg = xmul.MappingConfig(base)
         bind(cfg, "m1", "direct", target)
         compare(cfg, target < 14, disable=target == 255)
         if apex and (target < 14 or target == 255):
@@ -1598,13 +1612,13 @@ def output_ids(fw, base, apex):
         nested(button, target < 14, disable=target == 255)
         nested(turbo, target < 14)
     for key, modifier in ((0, 0), (254, 0), (255, 0), (255, 1), (255, 255)):
-        cfg = gpa6_profile.MappingConfig(base)
+        cfg = xmul.MappingConfig(base)
         keyboard = {"type": "btn_keyboard", "key_id": key, "modifier": modifier}
         cfg.set_activators("m1", [{"type": "simple", "target": keyboard}])
         compare(cfg, key < 255 or modifier != 0)
         nested(keyboard, key < 255 or modifier != 0)
     for interval in (1, 6553, 6554, 65535):
-        cfg = gpa6_profile.MappingConfig(base)
+        cfg = xmul.MappingConfig(base)
         turbo = {"type": "turbo_gamepad", "button_id": "x", "turbo_interval_10ms": interval}
         cfg.set_activators("m1", [{"type": "simple", "target": turbo}])
         compare(cfg, interval <= 6553)
@@ -1613,12 +1627,12 @@ def output_ids(fw, base, apex):
         # The K6 image has two 1.9 templates. The extra-button self binding
         # can result from clearing a local remap with the Turbo shortcut.
         for address in (0x32a0c, 0x32ac8):
-            cfg = gpa6_profile.MappingConfig(bytes(apex.cpu.mem_read(FLASH + address, 186)))
+            cfg = xmul.MappingConfig(bytes(apex.cpu.mem_read(FLASH + address, 186)))
             for actions in ([], [{"type": "simple", "target": "m1"}]):
                 cfg.set_activators("m1", actions)
                 assert apex.load(cfg.blob) == 0
-                assert gpa6_profile.mapping_for_write(cfg.blob, 19) == cfg.blob
-                assert apex.load(gpa6_profile.upgrade_to_110(cfg.blob)) == 5
+                assert migration.mapping_for_write(cfg.blob, 19) == cfg.blob
+                assert apex.load(migration.upgrade_to_110(cfg.blob)) == 5
                 assert not apex_accepts(cfg.blob)
         print("Apex 6 Pro loader control: 0–13 accepted, 14–21 refused, 255 only without turbo")
 
@@ -1634,8 +1648,8 @@ def main():
     fw = Firmware(args.image)
     apex = ApexLoader(args.apex_pro) if args.apex_pro else None
     factory = snapshot(fw.boot())[5]
-    assert gpa6_config.mapping_header(factory)["version"] == "1.8"
-    base = gpa6_profile.upgrade_to_110(factory)
+    assert ram_blocks.mapping_header(factory)["version"] == "1.8"
+    base = migration.upgrade_to_110(factory)
     inventory(fw, factory, args.web, apex)
     settings(fw)
     output_ids(fw, base, apex)
@@ -1646,7 +1660,7 @@ def main():
     zone_playback(fw, factory)
     zone_playback(fw, base)
     if apex:
-        activator_playback(apex, gpa6_config.wrap_blob(bytes.fromhex(fixture("mapping-110")["base"])), apex=True)
+        activator_playback(apex, ram_blocks.wrap_blob(bytes.fromhex(fixture("mapping-110")["base"])), apex=True)
         output_playback(apex, base, apex=True)
         tilt_playback(apex, base, apex=True)
         zone_playback(apex, base, apex=True)

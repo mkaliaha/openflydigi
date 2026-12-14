@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: MIT
 
 """Native XMUL gyro record, separate from the legacy motion wire format."""
-from . import gpa6
-from .domain import controls
-from .gpa6_actions import BUTTONS
+from .wire import ProtocolError
+from ...domain import controls
+from .actions import BUTTONS
 
 KEYS = {**BUTTONS, "lt": 22, "rt": 23}
 _ALIASES = {"select": "back", "thl": "ls", "thr": "rs"}
@@ -47,14 +47,14 @@ def offsets(raw):
     when editing. An unrecognized record is never rebuilt from guessed fields.
     """
     if len(raw) != 24:
-        raise gpa6.ProtocolError("unsupported gyro extension length")
+        raise ProtocolError("unsupported gyro extension length")
     for curve, flags in ((0, 11), (13, 0)):
         if (raw[curve + 4] <= 2 and raw[flags + 1] <= 3
                 and raw[flags + 10] <= 3 and raw[flags + 11] <= 3
                 and all(raw[p + 1] == 255 or (raw[p] <= 1 and raw[p + 1] <= 23)
                         for p in range(flags + 2, flags + 10, 2))):
             return curve, flags
-    raise gpa6.ProtocolError("unsupported gyro record fields/layout")
+    raise ProtocolError("unsupported gyro record fields/layout")
 
 
 def decode(raw):

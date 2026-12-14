@@ -66,6 +66,34 @@ step result on the original device and bank. The outcome records source
 verification separately from acknowledgement of command 171. Recovery
 never saves the normalized source to flash.
 
+## Native profiles
+
+The [structural parser](../../flydigi/codecs/gpa6/layout.py) records ranges
+in the original XMUL bytes. Keep layout conversion in
+[migration](../../flydigi/codecs/gpa6/migration.py), table-driven build
+evidence in [rules](../../flydigi/codecs/gpa6/rules.py), and authoring policy
+in [edits](../../flydigi/codecs/gpa6/edits.py). Loader acceptance and
+predicted playback are separate [inspection results](../../flydigi/codecs/gpa6/inspection.py).
+Use issue identities for matching and messages for presentation.
+
+[Immutable snapshots](../../flydigi/domain/native.py) retain their source
+and working slot separately. A [pure Apex plan](../../flydigi/application/apex_profiles.py)
+declares the required reads and orders changes to RAM and trigger modes.
+A narrow lighting edit on protocol 110 widens for Save so a required mapping
+conversion and the lighting change share one rollback journal. The
+[Vader planner](../../flydigi/domain/vader5.py) also checks global fields
+and the family’s loader restrictions. File publication stays in adapters.
+The caller supplies a recovery publisher wherever a fresh backup is required.
+
+The [Apex editor](../../flydigi/drivers/native.py) and [guarded Vader transport](../../flydigi/drivers/vader5.py)
+recheck the build and UUID at dispatch, including staged data and recovery.
+The [journal](../../flydigi/drivers/journal.py) records an effect only after
+the last guard and before transmitting the command. Roll back only from
+our exact intermediate bytes. A7 is outside the journal. Never infer flash
+contents from a verified RAM rollback or retry an ambiguous A2 or A7.
+These checks narrow the opportunity for concurrent changes. The device
+offers no atomic compare-and-write across domains.
+
 ## Desktop development
 
 Development setup, QML architecture, type generation, and static checks are in

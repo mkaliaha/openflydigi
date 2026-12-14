@@ -14,7 +14,10 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from test_apex6_gui import MockBusTests, QUrl, until
-from flydigi import mock, vader5_backup as backup, vader5_edit, vader5_library
+from flydigi import mock
+from flydigi.application import vader5_edit
+from flydigi.drivers import vader5
+from flydigi.storage import vader5 as backup, vader5_library
 
 
 class VaderLibraryTests(MockBusTests):
@@ -27,7 +30,7 @@ class VaderLibraryTests(MockBusTests):
         self.addCleanup(data.stop)
         self.pad = mock.instance("mock:pad1")
         self.pad.change_profile(1)
-        self.before = backup.read_config(self.pad, expected_uid=self.pad.uid)
+        self.before = vader5.read_config(self.pad, expected_uid=self.pad.uid)
         self.launch()
         self.editor = self.app.vader5
         self.library = self.editor.library

@@ -1,0 +1,149 @@
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+#
+# SPDX-License-Identifier: MIT
+
+"""Verify each ordered effect and roll back only this transaction's exact bytes."""
+import zlib
+
+from .. import gpa6
+from ..codecs.gpa6.blocks import global_field
+from ..codecs.gpa6.motors import MotorConfig, SIDES
+
+
+class RolledBack(gpa6.ProtocolError):
+    """The operation failed and the original RAM was verified again."""
+
+
+class RollbackTimeout(gpa6.ReplyTimeout, RolledBack):
+    """The original failure was a lost acknowledgement."""
+
+
+class RollbackIncomplete(gpa6.ReloadRequired):
+    """The reviewed state could not be established after a possible effect."""
+
+
+class UnrecoveredTimeout(gpa6.ReplyTimeout, RollbackIncomplete):
+    """A missing acknowledgement left RAM uncertain."""
+
+
+def rollback_error(exc, cleanup):
+    kind = UnrecoveredTimeout if isinstance(exc, gpa6.ReplyTimeout) else RollbackIncomplete
+    return kind(f"{exc}; rollback incomplete: {cleanup}")
+
+
+def report_restored(exc):
+    # Preserve cancellation, disconnect, identity and stale-selection handling.
+    if isinstance(exc, gpa6.ProtocolError) and not isinstance(exc, gpa6.ReloadRequired):
+        kind = RollbackTimeout if isinstance(exc, gpa6.ReplyTimeout) else RolledBack
+        raise kind(f"{exc}. Original RAM verified after rollback.") from exc
+
+
+class SaveUnconfirmed(gpa6.ReloadRequired):
+    """RAM verification cannot prove flash persistence after a missing reply."""
+
+
+class SaveTimeout(gpa6.ReplyTimeout, SaveUnconfirmed):
+    """A missing Save reply still counts as a timeout for protocol callers."""
+
+
+def save_slot(protocol, slot, *, verify=None, expected_mapping=None):
+    # This stage is outside the rollback journal. Even a refused Save can
+    # follow changes that are already active in RAM.
+    try:
+        if verify is not None:
+            verify()
+        protocol.save_slot(slot, expected_mapping=expected_mapping)
+    except Exception as exc:
+        error = SaveTimeout if isinstance(exc, gpa6.ReplyTimeout) else SaveUnconfirmed
+        raise error(f"Save unconfirmed. Reload and verify after reconnect. {exc}") from exc
+
+
+def write_profile_steps(protocol, slot, initial, steps, *, check_identity, read_ram, save,
+                        verify_staged=False, arm_step_guard=None, verify_mapping_crc=False):
+    """Apply ordered global, mapping, lighting and trigger writes under the caller's claim.
+
+    The caller supplies its participating blocks and read/identity guards.
+    For verify_mapping_crc, include RAM 5 and return A1 from check_identity.
+    Journal each mutation before sending it, since a lost ACK can follow a
+    successful write. A guarded transport calls the supplied callback after
+    its final check, just before transmission. An aborted staging transfer
+    cannot own a concurrent change even if the bytes match the proposal.
+    """
+
+    def read_state():
+        check_identity()
+        state = {ram: read_ram(ram) for ram in initial}
+        # A local remap can finish while RAM 6 is being read. Apex guards
+        # return their existing A1 reply so we can detect that change.
+        active = check_identity()
+        if verify_mapping_crc:
+            gpa6.check_mapping_crc(active, state[5], "during profile verification")
+        return state
+
+    def verify(expected):
+        if read_state() != expected:
+            raise gpa6.ReloadRequired("concurrent or partial profile change during configuration write")
+
+    def write(ram, selector, prior, after, *, rollback=False):
+        def record():
+            journal.append((ram, selector, prior, after))
+
+        if arm_step_guard is not None:
+            # Arm any transport-level guards for this direction of the step,
+            # including a rollback after a lost acknowledgment.
+            arm_step_guard(prior, None if rollback else record)
+        on_dispatch = record if arm_step_guard is None and not rollback else None
+        old, new = prior[ram], after[ram]
+        if ram == 1:
+            field, region = global_field(selector)
+            protocol.set_global(field, new[region], on_dispatch=on_dispatch)
+        elif ram == 6:
+            trigger = MotorConfig(new).trigger(selector)
+            protocol.configure_trigger(SIDES.index(selector), trigger["mode"], trigger["params"],
+                                       on_dispatch=on_dispatch)
+        else:
+            # Vader accepts A3 reads during the staging window. Avoid assuming
+            # that property of other firmware with the same command IDs.
+            protocol.write_ram(ram, new, expected=(slot, len(old), zlib.crc32(old)),
+                               before_commit=(lambda: verify(prior)) if verify_staged else None,
+                               previous_mapping=prior.get(5),
+                               on_commit=on_dispatch)
+
+    expected = initial
+    journal = []
+    try:
+        for ram, old, new, selector in steps:
+            if old != expected[ram]:
+                raise gpa6.ProtocolError("inconsistent configuration write sequence")
+            # The guarded Vader transport rechecks all four fingerprints at
+            # dispatch. Reuse the preceding read-back between its steps. Apex
+            # has no equivalent dispatch check, so retain its full preflight.
+            if arm_step_guard is None or expected is initial:
+                verify(expected)
+            prior = expected
+            expected = {**prior, ram: new}
+            write(ram, selector, prior, expected)
+            verify(expected)
+        if not steps:
+            verify(expected)
+    except BaseException as exc:
+        try:
+            for ram, selector, prior, after in reversed(journal):
+                current = read_state()
+                if current == prior:
+                    continue
+                if current != after:
+                    raise gpa6.ProtocolError("concurrent or partial profile change; automatic rollback refused")
+                write(ram, selector, after, prior, rollback=True)
+                verify(prior)
+        except BaseException as cleanup:
+            raise rollback_error(exc, cleanup) from exc
+        if journal:
+            report_restored(exc)
+        raise
+
+    if save:
+        # Save failure leaves verified RAM in place. Firmware may persist edits
+        # even before the explicit save.
+        save_slot(protocol, slot, verify=lambda: verify(expected),
+                   expected_mapping=expected[5] if verify_mapping_crc else None)

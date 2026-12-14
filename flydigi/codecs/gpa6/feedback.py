@@ -1,21 +1,13 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: MIT
 
-"""Apex 6 native profile feedback, matching web Space Station's controls.
-
-Mapping TLVs hold strengths; area-0 motor commands hold trigger modes. The
-editor coordinates them under one claim with fresh state, read-back and guarded
-rollback. This is separate from the native engine's area-1 streaming lifecycle.
-"""
+"""Ordered native feedback edits across XMUL and persistent trigger records."""
 import math
-import contextlib
-import select
-import threading
-import time
 
-from . import gpa6, gpa6_config, gpa6_profile, identity
+from .motors import MotorConfig, SIDES
+from .profile import MappingConfig
+from .wire import ProtocolError
 
-SIDES = ("left", "right")
 GRIP_LEVELS = (0, 51, 102, 153, 204, 255)
 HAPTIC_GRIP_LEVELS = (0, 128, 166, 204, 230, 255)
 BIND_PARAMS = bytes((0, 64, 6))
@@ -88,43 +80,11 @@ def set_trigger_level(mapping, side, level):
         points=[point(p) for p in curve["points"]])
 
 
-class MotorConfig:
-    """Lossless layout-2 motor data; only persistent trigger settings editable."""
-
-    def __init__(self, blob):
-        if len(blob) != 64 or blob[0] != 2:
-            raise gpa6.ProtocolError("unsupported motor configuration layout")
-        self.blob = bytearray(blob)
-
-    def trigger(self, side):
-        if side not in SIDES:
-            raise ValueError("trigger side must be left/right")
-        offset = 1 + SIDES.index(side) * 11
-        mode = self.blob[offset]
-        width = (0, 10, 3)[mode] if mode in (0, 1, 2) else 10
-        return {"mode": mode, "params": bytes(self.blob[offset + 1:offset + 1 + width]),
-                "record": bytes(self.blob[offset:offset + 11])}
-
-    def set_trigger(self, side, mode, params=b""):
-        old = self.trigger(side)
-        if type(mode) is not int or mode not in (0, 1, 2) or len(params) != (0, 10, 3)[mode]:
-            raise ValueError("invalid persistent trigger mode/parameters")
-        wanted = bytes([mode]) + bytes(params).ljust(10, b"\0")
-        if wanted == old["record"]:
-            return
-        # Firmware clears unused bytes. Refuse a source that cannot be restored
-        # exactly through the known commands instead of discarding opaque data.
-        if old["mode"] not in (0, 1, 2) or old["record"] != bytes([old["mode"]]) + old["params"].ljust(10, b"\0"):
-            raise gpa6.ProtocolError("selected trigger has an unsupported/non-restorable motor record")
-        offset = 1 + SIDES.index(side) * 11
-        self.blob[offset:offset + 11] = wanted
-
-
 class HapticConfig:
     """Editable view for CLI and future GUI, with ordered cross-domain edits."""
 
     def __init__(self, mapping_blob, motor_blob, *, haptic_grip=False, trigger_haptic=True, cfg_id=None):
-        self.mapping = gpa6_profile.MappingConfig(mapping_blob, cfg_id)
+        self.mapping = MappingConfig(mapping_blob, cfg_id)
         self.motors = MotorConfig(motor_blob)
         self.haptic_grip = bool(haptic_grip)
         self.trigger_haptic = bool(trigger_haptic)
@@ -152,6 +112,10 @@ class HapticConfig:
         return {"enabled": motor["mode"] == 2, "level": _display_level(curve),
                 "curve": curve, "motor_mode": motor["mode"]}
 
+    @property
+    def steps(self):
+        return tuple(self._steps)
+
     def _mapping_step(self, change):
         before = bytes(self.mapping.blob)
         change()
@@ -161,7 +125,7 @@ class HapticConfig:
 
     def _motor_step(self, side, mode, params=b""):
         if not self.trigger_haptic:
-            raise gpa6.ProtocolError("controller does not report trigger haptics")
+            raise ProtocolError("controller does not report trigger haptics")
         before = bytes(self.motors.blob)
         self.motors.set_trigger(side, mode, params)
         after = bytes(self.motors.blob)
@@ -193,7 +157,7 @@ class HapticConfig:
             self._mapping_step(change)
             return
         if not self.trigger_haptic:
-            raise gpa6.ProtocolError("controller does not report trigger haptics")
+            raise ProtocolError("controller does not report trigger haptics")
         if enabled is True:
             if self.motors.trigger(target)["mode"] == 1:
                 self._motor_step(target, 0)
@@ -239,7 +203,7 @@ class HapticConfig:
         if scene is None and travel is None and frequency is None:
             return
         if not self.trigger_haptic:
-            raise gpa6.ProtocolError("controller does not report trigger haptics")
+            raise ProtocolError("controller does not report trigger haptics")
         if scene == "normal":
             if travel is not None or frequency is not None:
                 raise ValueError("normal mode has no scene travel/frequency settings")
@@ -272,176 +236,3 @@ class HapticConfig:
             self._mapping_step(disable_vibration)
         for s, params in wanted.items():
             self._motor_step(s, 1, params)
-
-
-def _read(protocol, mapping_version):
-    fingerprints = {ram: protocol.ram_info(ram) for ram in (5, 6)}
-    if fingerprints[5][0] != fingerprints[6][0]:
-        raise gpa6.ProtocolError("profile changed while reading haptic settings")
-    blobs = {ram: protocol.read_ram(ram, expected=fingerprints[ram]) for ram in (5, 6)}
-    gpa6_config.mapping_header(blobs[5], protocol_version=mapping_version)
-    if any(protocol.ram_info(ram) != fingerprints[ram] for ram in (5, 6)):
-        raise gpa6.ProtocolError("haptic settings changed during read")
-    info = protocol.info()
-    return HapticConfig(blobs[5], blobs[6], haptic_grip=info["haptic_grip"],
-                        trigger_haptic=info["trigger_haptic"], cfg_id=fingerprints[5][0]), info
-
-
-def read(ctrl, *, expected_uid=None):
-    with ctrl.claim(timeout=0):
-        protocol, uid, _ = gpa6_config._editor(ctrl, expected_uid)
-        config, _ = _read(protocol, protocol.versions()[1])
-        if protocol.uid() != uid or protocol.slot() != config.cfg_id:
-            raise gpa6.ProtocolError("device/profile changed during haptic read")
-        return config
-
-
-def edit(ctrl, transform, *, save=False, expected_uid=None):
-    """Apply a pure HapticConfig edit with verified, reversible ordered writes.
-
-    On failure, restore only when the mapping and motor blocks still match our
-    expected state on the same UUID/profile. Concurrent edits are reported,
-    never overwritten. Explicit save errors remain outside rollback, like the
-    other configuration editors. Applied edits may persist without --save.
-    """
-    with ctrl.claim(timeout=0):
-        protocol, uid, verify_mapping_crc = gpa6_config._editor(ctrl, expected_uid)
-        version = protocol.versions()[1]
-        config, info = _read(protocol, version)
-        expected = {5: bytes(config.mapping.blob), 6: bytes(config.motors.blob)}
-        transform(config)
-        # A scene may alternate motor and mapping writes. Preserve that order
-        # and journal the actual bytes on each side of the first migration.
-        steps = []
-        mapping = expected[5]
-        for ram, old, new, side in config._steps:
-            if ram == 5:
-                old, new = mapping, gpa6_profile.mapping_for_write(new, version)
-                mapping = new
-            steps.append((ram, old, new, side))
-        if save and not gpa6_config.can_retain_mapping(info, version, mapping):
-            final = gpa6_profile.mapping_for_write(mapping, version)
-            if final != mapping:
-                steps.append((5, mapping, final, None))
-                mapping = final
-        config.mapping.blob[:] = mapping
-
-        def check_identity():
-            if protocol.uid() != uid:
-                raise identity.WrongDevice("UUID changed during haptic edit")
-            state = protocol.config_state()
-            if state[0] != config.cfg_id:
-                raise gpa6.ProtocolError("profile changed during haptic edit")
-            return state
-
-        if steps or save:
-            gpa6_config.write_profile_steps(protocol, config.cfg_id, expected, steps,
-                check_identity=check_identity, read_ram=protocol.read_ram, save=save,
-                verify_mapping_crc=verify_mapping_crc)
-        return config
-
-
-class VibrationTest:
-    """Vendor-style test: either trigger above 20% requests ordinary rumble.
-
-    Refresh a 150-ms effect every 50 ms, matching the browser test cadence.
-    Use the verified settings snapshot for the entire test. The worker
-    watches for disconnects without issuing status queries between holds.
-    Closing the output descriptor also removes the effect.
-    """
-
-    def __init__(self, ctrl, *, expected_uid=None, stop=None):
-        self.ctrl, self.expected_uid = ctrl, expected_uid
-        self._requested_stop = stop
-        self._stack = None
-
-    def _read_config(self):
-        return read(self.ctrl, expected_uid=self.expected_uid)
-
-    def __enter__(self):
-        from . import evdev, evdev_rumble
-        stack = contextlib.ExitStack()
-        try:
-            stack.enter_context(self.ctrl.claim(timeout=0))
-            self.config = self._read_config()
-            self._enabled = any(self.config.vibration(target)["enabled"] for target in ("grips", *SIDES))
-            root = evdev.usb_device_of_hidraw(self.ctrl.path)
-            if not root:
-                raise gpa6.ProtocolError("cannot resolve selected controller's USB input device")
-            path, _ = evdev.find_device(axes=True, usb_root=root, require_gamepad=True)
-            if path is None:
-                raise gpa6.ProtocolError("selected controller has no gamepad input node")
-            self.reader = evdev.Reader(path)
-            stack.callback(self.reader.close)
-            if not all(code in self.reader.abs for code in (evdev.ABS_Z, evdev.ABS_RZ)):
-                raise gpa6.ProtocolError("selected input node has no trigger axes")
-            self.output = evdev_rumble.RumbleOutput(path)
-            stack.callback(self.output.close)
-            # Either path can be recycled on detach. Check all three open
-            # descriptors before the output thread can issue any effect.
-            if not (evdev.input_belongs_to(self.ctrl.fd, self.ctrl.path, root)
-                    and evdev.input_belongs_to(self.reader.fileno(), path, root)
-                    and evdev.input_belongs_to(self.output.fd, path, root)):
-                raise gpa6.ProtocolError("selected controller changed while opening vibration test")
-            self.output.require_gamepad_rumble()
-            self._active = False
-            self._error = None
-            self._start_output(stack)
-            self._stack = stack.pop_all()
-            return self
-        finally:
-            stack.close()
-
-    def _start_output(self, stack):
-        self._stop = threading.Event()
-        self._worker = threading.Thread(target=self._run_output, name="gpa6-vibration-test", daemon=True)
-        self._worker.start()
-        stack.callback(self._stop_output)
-
-    def tick(self):
-        if self._stack is None:
-            raise RuntimeError("vibration test is not started")
-        if self._error is not None:
-            raise self._error
-        return self._active
-
-    def _tick_output(self):
-        from . import evdev
-        while select.select([self.reader], [], [], 0)[0]:
-            if not self.reader.read():
-                break
-        pressed = any(self.reader.axis(code) > .2 for code in (evdev.ABS_Z, evdev.ABS_RZ))
-        active = pressed and self._enabled
-        if active:
-            # The web's dual-rumble request uses max(grip, trigger) on each
-            # side, with either enabled trigger setting both request levels.
-            self.output.play(65535, 65535, 150)
-        elif self._active:
-            self.output.stop()
-        self._active = active
-
-    def _run_output(self):
-        try:
-            while not self._stop.is_set() and not (self._requested_stop and self._requested_stop.is_set()):
-                start = time.monotonic()
-                self.ctrl.check_connected()
-                self._tick_output()
-                self._stop.wait(max(0, .05 - (time.monotonic() - start)))
-        except Exception as exc:
-            self._error = exc
-        finally:
-            try:
-                self.output.stop()
-            except OSError as exc:
-                if self._error is None:
-                    self._error = exc
-            self._active = False
-
-    def _stop_output(self):
-        self._stop.set()
-        self._worker.join()
-
-    def __exit__(self, *exc):
-        if self._stack is not None:
-            stack, self._stack = self._stack, None
-            stack.close()

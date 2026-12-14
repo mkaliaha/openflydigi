@@ -18,7 +18,11 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from tests.apex6_cli import invoke
-from flydigi import gpa6, gpa6_config, gpa6_macros, gpa6_profile as profile, macros
+from flydigi import gpa6, macros
+from flydigi.codecs.gpa6 import blocks as native_blocks
+from flydigi.drivers import apex_profiles
+from flydigi.codecs.gpa6 import inspection, layout, profile, rules
+from flydigi.codecs.gpa6 import macros as gpa6_macros
 from flydigi.codecs.legacy import macros as legacy_macros
 from flydigi.domain import controls
 from test_apex6_editing import captured_pad
@@ -27,7 +31,7 @@ FIXTURE = json.loads((ROOT / "tests/fixtures/apex6-macros.json").read_text())
 
 
 def bare(blob):
-    return gpa6_config.unwrap_blob(blob, b"XMUL")
+    return native_blocks.unwrap_blob(blob, b"XMUL")
 
 
 def pair(key="a", delay=73):
@@ -42,7 +46,7 @@ def reference(macro_id):
 class MacroTests(unittest.TestCase):
     def setUp(self):
         case = next(c for c in FIXTURE["cases"] if c["name"] == "1.9-0-press_once")
-        self.original = gpa6_config.wrap_blob(bytes.fromhex(case["before_hex"]))
+        self.original = native_blocks.wrap_blob(bytes.fromhex(case["before_hex"]))
         self.config = profile.MappingConfig(self.original, cfg_id=2)
 
     def test_complete_profiles_match_independent_vendor_encoder(self):
@@ -105,7 +109,7 @@ class MacroTests(unittest.TestCase):
         changed[start + 5] = 0xa5
         changed[start + 9:start + 11] = b"\xc3\x7f"
         changed[-2:-2] = b"\x70\x03xyz"
-        self.config = profile.MappingConfig(gpa6_config.wrap_blob(changed))
+        self.config = profile.MappingConfig(native_blocks.wrap_blob(changed))
         self.config.set_macro(7, pair("x", 81))
         result = bare(self.config.blob)
         self.assertEqual(result[:start], changed[:start])
@@ -119,7 +123,7 @@ class MacroTests(unittest.TestCase):
         raw = bytearray(data)
         raw[start + 1] = 99
         raw[start + 6:start + 11] = b"\x80\x81\x82\x83\x84"
-        self.config = profile.MappingConfig(gpa6_config.wrap_blob(raw))
+        self.config = profile.MappingConfig(native_blocks.wrap_blob(raw))
         self.assertEqual(self.config.macro(7)["type"], 99)
         self.assertEqual(self.config.macro(7)["steps"][0]["event"], "unknown:128")
         self.config.set_macro(7, name="Only name")
@@ -171,11 +175,11 @@ class MacroTests(unittest.TestCase):
         raw = bytearray(data)
         raw[start + 6:end:7] = b"\x01\x00" * 16
         raw[start + 5], raw[start + 9] = 0xa5, 0x7f
-        for limits in (False, True):
-            cfg = profile.MappingConfig(gpa6_config.wrap_blob(raw))
-            cfg.set_macro(8, copy_of=7, press_limits=limits)
+        for build in (rules.APEX, rules.APEX_PRO_9086):
+            cfg = profile.MappingConfig(native_blocks.wrap_blob(raw))
+            cfg.set_macro(8, copy_of=7, rules=build)
             cfg.set_macro(9, copy_of=7, macro_type="press_once", interval=125,
-                          name="Copy", press_limits=limits)
+                          name="Copy", rules=build)
             result, _, records, _ = cfg._macro_layout(0)
             original, copied, renamed = [result[a:b] for _, a, b in records]
             self.assertEqual(original, raw[start:end])
@@ -185,9 +189,9 @@ class MacroTests(unittest.TestCase):
             edited = cfg.macro(8)["steps"]
             edited[1]["delay"] += 1
             with self.assertRaisesRegex(ValueError, "release before press"):
-                cfg.set_macro(8, edited, press_limits=limits)
+                cfg.set_macro(8, edited, rules=build)
             with self.assertRaisesRegex(ValueError, "release before press"):
-                cfg.set_macro(10, copy_of=7, macro_type="press_loop_wait", press_limits=limits)
+                cfg.set_macro(10, copy_of=7, macro_type="press_loop_wait", rules=build)
 
     def test_invalid_inputs_fail_atomically(self):
         bad = [dict(macro_id=True), dict(macro_id=256), dict(macro_id=5, layer=2),
@@ -232,7 +236,8 @@ class MacroTests(unittest.TestCase):
         self.config.set_macro(5, pair(), name="Комбо 🐾", layer=1)
         self.config.set_macro(7, name="Changed")
         self.assertEqual(self.config.macro(5, layer=1)["name"], "Комбо 🐾")
-        data, _, extensions = profile._layout(self.config.blob)
+        parsed = layout.parse(self.config.blob)
+        data, extensions = parsed.data, parsed.extensions
         self.assertEqual(gpa6_macros.names(data, extensions)[1], b"Keep profile")
         before = bytes(self.config.blob)
         with self.assertRaisesRegex(ValueError, "metadata limit"):
@@ -245,7 +250,8 @@ class MacroTests(unittest.TestCase):
             v18.set_macro(5, name="Not silently dropped")
 
     def test_names_can_create_a_missing_tail(self):
-        data, _, extensions = profile._layout(self.original)
+        parsed = layout.parse(self.original)
+        data, extensions = parsed.data, parsed.extensions
         config = profile.MappingConfig(data[:extensions[0][1]])
         config.set_macro(7, name="Name")
         self.assertEqual(config.macro(7)["name"], "Name")
@@ -270,7 +276,7 @@ class MacroTests(unittest.TestCase):
         self.assertEqual(config.blob, invalid)
         # Unrelated editors continue preserving opaque macro metadata.
         config.set_activators("a", [{"type": "simple", "target": "b"}])
-        self.assertIn("decode_error", profile.describe(config.blob)["layers"][0]["macros"])
+        self.assertIn("decode_error", inspection.describe(config.blob)["layers"][0]["macros"])
 
     def test_delete_removes_only_same_layer_references_including_stick_zones(self):
         c = self.config
@@ -298,7 +304,8 @@ class MacroTests(unittest.TestCase):
         c = self.config
         c.set_macro(5, pair())
         c.set_activators("a", [{"type": "simple", "target": reference(7)}, {"type": "simple", "target": "x"}])
-        raw, layers = profile._layers(c.blob)
+        parsed = layout.parse(c.blob)
+        raw, layers = parsed.data, parsed.layers
         entry = next(e for e in layers[0][3] if e[0] == 0)
         changed = bytearray(raw)
         changed[entry[2] - 5:entry[2]] = b"\x80\x81\x82\x83\x84"
@@ -341,11 +348,11 @@ class TransactionTests(unittest.TestCase):
     def test_guarded_write_save_and_exact_restoration(self):
         pad = captured_pad()
         before = {ram: pad.ram(ram) for ram in (1, 4, 5, 6)}
-        after = gpa6_config.edit_ram(pad, 5, self.edit, save=True, expected_uid=pad.uid)
+        after = apex_profiles.edit_ram(pad, 5, self.edit, save=True, expected_uid=pad.uid).data
         self.assertEqual(after, pad.stored_configs[0][5])
         for ram in (1, 4, 6):
             self.assertEqual(pad.ram(ram), before[ram])
-        gpa6_config.edit_ram(pad, 5, lambda _: before[5], save=True)
+        apex_profiles.edit_ram(pad, 5, lambda _: before[5], save=True)
         pad.power_cycle()
         self.assertEqual({ram: pad.ram(ram) for ram in before}, before)
 
@@ -355,7 +362,7 @@ class TransactionTests(unittest.TestCase):
         chunks = (len(self.edit(before)) + 15) // 16
         pad.faults[0xa4] = deque([None] * (1 + chunks) + ["drop"])
         with self.assertRaises(gpa6.ReplyTimeout):
-            gpa6_config.edit_ram(pad, 5, self.edit)
+            apex_profiles.edit_ram(pad, 5, self.edit)
         self.assertEqual(pad.ram(5), before)
         self.assertIsNone(pad.transfer)
 
@@ -366,7 +373,7 @@ class TransactionTests(unittest.TestCase):
             config.set_macro(5, pair()[:1])
             return config.blob
         with self.assertRaises(ValueError):
-            gpa6_config.edit_ram(pad, 5, invalid)
+            apex_profiles.edit_ram(pad, 5, invalid)
         self.assertFalse(any(command == 0xa4 for command, _ in pad.history))
 
 

@@ -13,8 +13,8 @@ through a restart without an explicit save. [Backup and recovery](../reference/a
 
 ## Configuration format reference
 
-This section consolidates the formats used by `flydigi/gpa6.py`,
-`gpa6_config.py` and `gpa6_profile.py`. Layouts come from the pinned vendor
+This section consolidates the formats used by `flydigi/gpa6.py` and
+`flydigi/codecs/gpa6/`. Layouts come from the pinned vendor
 [core, codec and contract](../research/apex6.md#evidence-and-versions). The [hardware findings](../research/apex6.md#apex-6-pro-hardware-findings-2026-11-07) distinguish what was
 actually exercised on Pro firmware 9.0.6.8. A recovered field or enum does not
 by itself mean its physical behavior has been tested or that the editor exposes
@@ -159,7 +159,7 @@ all bytes, not just the requested setting.
 ### Mapping profiles: RAM 5, XMUL versions
 
 Command 7 reports the mapping protocol. The header identifies the layout
-stored in a specific profile. `gpa6_config.MAPPING_LAYOUTS` permits these pairs.
+stored in a specific profile. `codecs.gpa6.blocks.MAPPING_LAYOUTS` permits these pairs.
 
 | Command 7 mapping protocol | Accepted XMUL header | Layout on write |
 |---|---|---|
@@ -265,7 +265,7 @@ the reserved records still occupy space.
 
 ### Richer button mappings
 
-`gpa6_profile.MappingConfig` exposes `activators(source, layer=0)` and
+`codecs.gpa6.profile.MappingConfig` exposes `activators(source, layer=0)` and
 `set_activators(source, actions, layer=0)`. Each action has `type` from the seven
 native activators above and a `target`. A target may be a gamepad-name shorthand
 or a dictionary using the fields below. The codec preserves up to five actions,
@@ -280,7 +280,7 @@ absent. Existing layers and extension order remain intact. New layer references
 must resolve in this profile; macro references must resolve uniquely in the
 selected layer. Macro definitions have a separate editor described below.
 
-The shared `gpa6_actions` codec represents the following four-byte targets.
+The shared `codecs.gpa6.actions` codec represents the following four-byte targets.
 Wire IDs exceed the set of valid onboard outputs. In [1.10 loader tests](../research/vader5.md#onboard-inputs-and-outputs)
 both Apex 6 Pro 9.0.8.6 and Vader 5 Pro 7.2.2.8 rejected gamepad outputs
 14–21 and explicit zero-action overrides. Only Apex accepted gamepad
@@ -316,7 +316,7 @@ zones, curves and names are preserved byte for byte. Reads expose unknown target
 bytes; typed writes refuse unknown types/fields and out-of-range values. Setters
 validate the complete edit before mutating the profile object. This API extends
 the existing Apex 6 profile object; it is not a legacy key-table/Qt adapter.
-Writes still go through `gpa6_config.edit_ram`, with its UUID/slot checks and
+Writes still go through `drivers.apex_profiles.edit_ram`, with its UUID/slot checks and
 conditional rollback. The legacy `map` command remains a simple replacement.
 
 `tests/fixtures/apex6-activators.json` contains 56 independent complete before/after
@@ -368,7 +368,7 @@ Dedicated WASD/mouse presets remain separate work.
 `MappingConfig.trigger_zones(side, layer=0)` returns active zones as
 `{start, stop, target}` records, or `[]` when absent.
 `set_trigger_zones(side, zones, layer=0)` replaces up to four zones; `[]` removes
-the whole selected section. Each target uses the shared `gpa6_actions` codec.
+the whole selected section. Each target uses the shared `codecs.gpa6.actions` codec.
 
 `stick_zones(side, layer=0)` returns `{angle_mode, zones}`, or `None` when absent.
 Stick zone records add `dir` to the trigger fields. `set_stick_zones(side,
@@ -625,7 +625,7 @@ for ambiguous observations.
 
 ### Macro editor
 
-OpenFlydigi's `gpa6_macros.LIMITS` follows the captured
+OpenFlydigi's `codecs.gpa6.macros.LIMITS` follows the captured
 [web editor](https://space_station.flydigi.com/assets/MacroPage-BQP-6oDL.js)
 contract. The editor allows **10 definitions per layer** and **32 actions
 per definition**, with repeat intervals of 0–10,000 ms. Absolute timestamps
@@ -633,7 +633,7 @@ are unsigned 16-bit milliseconds. The [XMUL 1.10](#xmul-110-on-pro-firmware-9086
 layout can represent up to 16 definitions per layer. Neither limit
 establishes physical firmware capacity.
 
-`gpa6_profile.MappingConfig` adds `macros(layer=0)`, `macro(macro_id, layer=0)`,
+`codecs.gpa6.profile.MappingConfig` adds `macros(layer=0)`, `macro(macro_id, layer=0)`,
 `set_macro(macro_id, steps=None, macro_type=None, interval=None, name=None,
 layer=0)`, `set_macros(definitions, layer=0)` and `clear_macro(macro_id, layer=0)`.
 The layer arguments are keyword-only. `macro_limits` reuses `domain.controls.MacroLimits`
@@ -697,7 +697,7 @@ only cleaned button and trigger-zone references.
 `tools/flydigi-apex6` exposes `macros` and `macro ID`, repeated `--step`, a
 shared-format `--steps-file`, `--mode`, `--interval`, `--name`, `--empty`,
 `--copy-from`, `--clear`, `--bind`, `--layer` and `--save`. Creation plus binding
-is one `gpa6_config.edit_ram` transaction with UUID/slot checks, full read-back
+is one `drivers.apex_profiles.edit_ram` transaction with UUID/slot checks, full read-back
 and exact-candidate rollback. Writes require `--experimental`; A4 persistence
 rules are unchanged. No legacy write path or GUI allowlist was widened.
 
@@ -714,11 +714,11 @@ guarded writes, lost commit ACK rollback and CLI opt-in.
 
 ### Stick and trigger response editor
 
-`gpa6_profile.MappingConfig` wraps an XMUL blob with the existing profile
+`codecs.gpa6.profile.MappingConfig` wraps an XMUL blob with the existing profile
 conventions: `blob`, `cfg_id`, `copy()`, `stick(side)`, `set_stick(side, ...)`,
 `trigger_curve(side)` and `set_trigger_curve(side, ...)`. It is an independent
 codec, not a subclass of the legacy flat-profile codec. Use the existing
-`gpa6_config.edit_ram(ctrl, 5, transform, ...)` transaction to apply it. The
+`drivers.apex_profiles.edit_ram(ctrl, 5, transform, ...)` transaction to apply it. The
 legacy device allowlist and legacy write functions remain unchanged.
 
 The shared stick facade uses 0–100 percent deadzones, existing curve preset IDs
