@@ -35,7 +35,7 @@ from flydigi.storage import vader5 as vader_packages
 from flydigi.domain.vader5 import MappingRefused
 from flydigi.storage import apex6 as apex_library
 from flydigi.drivers import apex_profiles
-from flydigi.codecs.gpa6 import actions, blocks, inspection, layout as native_layout, migration, profile as xmul
+from flydigi.codecs.gpa6 import actions, targets, blocks, inspection, layout as native_layout, migration, profile as xmul
 from flydigi.codecs.gpa6.profiles import ProfileConfig
 from flydigi import ds5_session, dsmode, host_client, mock, prefs, registry, settings
 from flydigi.application import legacy_profiles as profiles
@@ -2049,7 +2049,7 @@ class DesktopBacklogTests(MockBusTests):
         # destination's warning identities, even for this older capture.
         self.app.reload()
         until(lambda: self.app.profile.nativePlaybackLimits and self.app.profile.canApply)
-        with patch.object(ProfileConfig, "playback_issues", return_value=()):
+        with patch.object(ProfileConfig, "issues_for", return_value=()):
             review = self.library.reviewRestore(self.selector, 0, entry)
         self.library.restore(review)
         self.assertIn("Review the current playback warnings", self.completed())
@@ -2061,7 +2061,7 @@ class DesktopBacklogTests(MockBusTests):
         # The displayed sentences can stay identical while the underlying
         # reason changes. The worker must compare structured identities.
         changed = tuple(replace(issue, code="different") for issue in original)
-        with patch.object(ProfileConfig, "playback_issues", return_value=changed):
+        with patch.object(ProfileConfig, "issues_for", return_value=changed):
             self.library.restore(review)
             self.assertIn("Review the current playback warnings", self.completed())
             self.assertFalse({0xa4, 0x53, 0xa7}.intersection(cmd for cmd, _ in self.pad.history))
@@ -2069,7 +2069,7 @@ class DesktopBacklogTests(MockBusTests):
         self.completed()
         review = self.library.reviewRestore(self.selector, 0, entry)
         translated = tuple(replace(issue, message="Translated") for issue in original)
-        with patch.object(ProfileConfig, "playback_issues", return_value=translated):
+        with patch.object(ProfileConfig, "issues_for", return_value=translated):
             self.library.restore(review)
             self.assertIn("Restored", self.completed())
         self.library.restore(review)
@@ -3362,6 +3362,18 @@ class ButtonModelTests(unittest.TestCase):
         self.assertNotEqual(request.candidate.block(5), self.model.nativeConfig.mapping.blob)
         self.assertTrue(self.model.dirty)
 
+    def test_target_choices_follow_shared_eligibility_without_changing_macro_order(self):
+        limited = replace(targets.CATALOG["btn_mouse"], loaders=frozenset())
+        with patch.object(targets, "CATALOG", {**targets.CATALOG, "btn_mouse": limited}):
+            for editor in (self.editor, self.model.nativeTriggers, self.model.nativeMacros):
+                self.assertNotIn("Mouse button", editor.targetNames)
+            self.editor.addAction()
+            self.editor.target = self.editor.targetNames.index("Consumer key")
+            self.assertEqual(self.model.nativeConfig.mapping.activators("a")[0]["target"]["type"],
+                             "btn_consumer")
+            self.assertEqual(self.model.nativeMacros.targetNames[2], "Consumer key")
+        self.assertIn("Mouse button", self.editor.targetNames)
+
     def test_native_source_names_do_not_use_legacy_trigger_or_home_ids(self):
         self.assertEqual(len(self.editor.sourceNames), 20)
         self.assertFalse(set(SOURCES) & {"lt", "rt", "home", "c", "z"})
@@ -3407,7 +3419,7 @@ class ButtonModelTests(unittest.TestCase):
         self.editor.layer = 0
         self.editor.source = SOURCES.index("m4")
         self.editor.addAction()
-        self.editor.target = list(actions.TARGETS).index("layer_hold")
+        self.editor.target = list(targets.CATALOG).index("layer_hold")
         self.assertEqual(self.model.nativeConfig.mapping.activators("m4")[0]["target"],
                          {"type": "layer_hold", "layer_id": 3})
         self.assertEqual(self.editor.field(0)["choices"], ["Base", "Shift 3"])
@@ -3460,7 +3472,7 @@ class ButtonModelTests(unittest.TestCase):
             {"key": "a", "event": 0, "delay": 10}], name="Test")
         self.model.setNativeMapping(self.model.nativeConfig.mapping)
         self.editor.addAction()
-        for index, kind in enumerate(actions.TARGETS):
+        for index, kind in enumerate(targets.CATALOG):
             self.editor.target = index
             self.assertFalse(self.editor.error, kind)
             self.assertEqual(self.model.nativeConfig.mapping.activators("a")[0]["target"]["type"], kind)
@@ -3471,17 +3483,17 @@ class ButtonModelTests(unittest.TestCase):
     def test_missing_macro_and_invalid_values_are_atomic(self):
         self.editor.addAction()
         before = self.model._snapshot()
-        self.editor.target = list(actions.TARGETS).index("macro")
+        self.editor.target = list(targets.CATALOG).index("macro")
         self.assertIn("no macros", self.editor.error)
         self.assertEqual(self.model._snapshot(), before)
-        self.editor.target = list(actions.TARGETS).index("simulate_mouse_move")
+        self.editor.target = list(targets.CATALOG).index("simulate_mouse_move")
         before = self.model._snapshot()
         self.editor.setField(0, -129)
         self.assertTrue(self.editor.error)
         self.assertEqual(self.model._snapshot(), before)
         self.editor.longPress = 0
         self.assertEqual(self.model._snapshot(), before)
-        self.editor.target = list(actions.TARGETS).index("turbo_gamepad")
+        self.editor.target = list(targets.CATALOG).index("turbo_gamepad")
         before = self.model._snapshot()
         self.editor.setField(1, 15)
         self.assertIn("multiple of 10", self.editor.error)
@@ -3523,8 +3535,8 @@ class ButtonModelTests(unittest.TestCase):
                 self.editor.action = action_index
                 self.editor.activator = actions.ACTIVATORS.index(entry["type"])
                 target = actions.decode_target(actions.encode_target(entry["target"]))
-                self.editor.target = list(actions.TARGETS).index(target["type"])
-                for i, (field, _, _) in enumerate(actions.TARGETS[target["type"]][1]):
+                self.editor.target = list(targets.CATALOG).index(target["type"])
+                for i, (field, _, _) in enumerate(targets.CATALOG[target["type"]].fields):
                     choices = self.editor._targets._choices(field)
                     value = [v for v, _ in choices].index(target[field]) if choices else target[field]
                     if field == "turbo_interval_10ms":

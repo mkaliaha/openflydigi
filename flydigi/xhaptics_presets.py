@@ -41,22 +41,15 @@ def directory():
     return games.DATA_DIR / "xhaptics" / VERSION
 
 
-def game_profile(name):
-    """Resolve a downloaded profile by ID or accept an explicit JSON path."""
-    path = Path(name)
-    if not name or name in (".", ".."):
-        raise ValueError("specify a game profile name or JSON file")
-    if path.name == name and path.suffix != ".json":
-        path = directory() / "game_profiles" / (name + ".json")
-        if not path.is_file() and name != "default":
-            from . import xhaptics_games
-            packages = xhaptics_games.catalog()
-            if packages:
-                return xhaptics_games.select(packages, name).path
-            raise ValueError("no game catalog. Run tools/fetch-configs --xhaptics-list")
+def profile_file(path: Path) -> Path:
+    """Check a concrete path after the caller has resolved the game."""
     if not path.is_file():
         raise ValueError(f"missing game profile {path}. Run tools/fetch-configs --xhaptics for the default")
     return path
+
+
+def default_profile() -> Path:
+    return profile_file(directory() / "game_profiles/default.json")
 
 
 def _extract(installer):

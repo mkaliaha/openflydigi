@@ -41,7 +41,7 @@ from flydigi.codecs.legacy import macros as macro_codec
 from flydigi.codecs.legacy import motion as legacy_motion
 from flydigi.domain import controls
 from flydigi.drivers import legacy_profiles as transfers
-from flydigi import setup as system_setup
+from flydigi.host import environment, probes, readiness
 from gui import models
 from flydigi.mock import pad as mock_pad
 from tests.fake_pad import FakePad, blank_blob
@@ -2153,19 +2153,19 @@ def make_setup(*checks):
 
 
 def ok(check_id):
-    return system_setup.Check(check_id, check_id, system_setup.OK, "", None)
+    return readiness.Check(check_id, check_id, readiness.OK, "", None)
 
 
 def failing(check_id):
-    return system_setup.Check(check_id, check_id, system_setup.FAIL, "", "fix")
+    return readiness.Check(check_id, check_id, readiness.FAIL, "", "fix")
 
 
 def test_setup_reports_access_for_each_attached_device():
     from contextlib import ExitStack
     from unittest.mock import patch
 
-    nodes = {system_setup.device.FAMILY_PAD: ["/pad/a", "/pad/b"],
-             system_setup.device.FAMILY_DOCK: ["/dock/a"]}
+    nodes = {probes.device.FAMILY_PAD: ["/pad/a", "/pad/b"],
+             probes.device.FAMILY_DOCK: ["/dock/a"]}
     info = dict(info={"screen": True}, features={"screen": True}, code="k6", connect_type="dongle")
     real_open = os.open
 
@@ -2175,36 +2175,36 @@ def test_setup_reports_access_for_each_attached_device():
         raise PermissionError(path)
 
     with tempfile.NamedTemporaryFile(mode="w", suffix=".rules") as rules, ExitStack() as stack:
-        old = [line for line in system_setup._rule_lines(system_setup.RULES_SOURCE)
+        old = [line for line in probes.rule_lines(environment.RULES_SOURCE)
                if '"2502"' not in line]
         rules.write("\n".join(old))
         rules.flush()
-        stack.enter_context(patch.object(system_setup, "RULES_TARGET", rules.name))
-        stack.enter_context(patch.object(system_setup, "host_path", side_effect=lambda p: p))
-        stack.enter_context(patch.object(system_setup.device, "find_nodes", side_effect=nodes.get))
-        stack.enter_context(patch.object(system_setup.os, "open", side_effect=open_node))
-        stack.enter_context(patch.object(system_setup.os.path, "exists", return_value=False))
-        stack.enter_context(patch.object(system_setup.registry, "probe", return_value=info))
-        stack.enter_context(patch.object(system_setup, "desktop_installed", return_value=False))
+        stack.enter_context(patch.object(environment, "RULES_TARGET", rules.name))
+        stack.enter_context(patch.object(environment, "host_path", side_effect=lambda p: p))
+        stack.enter_context(patch.object(probes.bus, "find_nodes", side_effect=nodes.get))
+        stack.enter_context(patch.object(probes.os, "open", side_effect=open_node))
+        stack.enter_context(patch.object(probes.os.path, "exists", return_value=False))
+        stack.enter_context(patch.object(probes.registry, "probe", return_value=info))
+        stack.enter_context(patch.object(probes, "desktop", return_value=readiness.Desktop("", False, False)))
         stack.enter_context(patch.object(host_client, "info", side_effect=host_client.MissingHelper))
-        stack.enter_context(patch.object(system_setup.usbip, "module_loaded", return_value=False))
-        stack.enter_context(patch.object(system_setup.usbip, "module_available", return_value=True))
-        stack.enter_context(patch.object(system_setup.usbip, "module_installed", return_value=False))
-        rows = {c.id: c for c in system_setup.checks()}
+        stack.enter_context(patch.object(probes.usbip, "module_loaded", return_value=False))
+        stack.enter_context(patch.object(probes.usbip, "module_available", return_value=True))
+        stack.enter_context(patch.object(probes.usbip, "module_installed", return_value=False))
+        rows = {c.id: c for c in probes.checks()}
         info["connect_type"] = "wired"
-        with patch.object(system_setup, "_uhid_check") as legacy:
-            wired = {c.id: c for c in system_setup.checks(include_uhid=False)}
+        with patch.object(probes, "uhid") as legacy:
+            wired = {c.id: c for c in probes.checks(include_uhid=False)}
         check("desktop skips legacy HID probing and keeps USB DualSense",
               not legacy.called and "uhid" not in wired and "vhci" in wired)
-    check("older rules can provide wired screen access", wired["screen:/pad/a"].state == system_setup.OK
-          and wired["rules"].state == system_setup.FAIL)
-    check("first pad is accessible", rows["hidraw:/pad/a"].state == system_setup.OK)
+    check("older rules can provide wired screen access", wired["screen:/pad/a"].state == readiness.OK
+          and wired["rules"].state == readiness.FAIL)
+    check("first pad is accessible", rows["hidraw:/pad/a"].state == readiness.OK)
     check("second pad needs rules", rows["hidraw:/pad/b"].fix == "install-rules")
-    check("receiver screen upload needs a cable", rows["screen:/pad/a"].state == system_setup.SKIP
+    check("receiver screen upload needs a cable", rows["screen:/pad/a"].state == readiness.SKIP
           and "cable" in rows["screen:/pad/a"].detail)
     check("inaccessible dock needs rules", rows["dock:/dock/a"].fix == "install-rules")
-    check("USB DualSense can load its module on demand", rows["vhci"].state == system_setup.OK)
-    check("missing uhid affects its own route", rows["uhid"].state == system_setup.FAIL
+    check("USB DualSense can load its module on demand", rows["vhci"].state == readiness.OK)
+    check("missing uhid affects its own route", rows["uhid"].state == readiness.FAIL
           and rows["uhid"].fix is None)
 
 
@@ -2212,22 +2212,22 @@ def test_setup_distinguishes_static_uhid_node_from_live_device():
     from unittest.mock import patch
     with patch.object(os.path, "isdir", return_value=False) as registered, \
             patch.object(os.path, "exists", return_value=True) as node, \
-            patch.object(system_setup.usbip, "module_installed", return_value=True), \
+            patch.object(probes.usbip, "module_installed", return_value=True), \
             patch.object(os, "open", side_effect=PermissionError) as attempt:
-        idle = system_setup._uhid_check()
-        check("unloaded uhid skips the placeholder", idle.state == system_setup.SKIP
+        idle = readiness.uhid_check(probes.uhid())
+        check("unloaded uhid skips the placeholder", idle.state == readiness.SKIP
               and idle.fix is None and not attempt.called)
         registered.return_value = True
-        check("denied live uhid needs rules", system_setup._uhid_check().fix == "install-rules")
+        check("denied live uhid needs rules", readiness.uhid_check(probes.uhid()).fix == "install-rules")
         node.return_value = False
-        missing = system_setup._uhid_check()
-        check("missing live node has no rules action", missing.state == system_setup.FAIL and missing.fix is None)
+        missing = readiness.uhid_check(probes.uhid())
+        check("missing live node has no rules action", missing.state == readiness.FAIL and missing.fix is None)
 
 
 def test_setup_asks_for_root_only_when_something_needs_it():
     model = make_setup(ok("rules"), failing("vhci"))
     check("a missing module does not ask for rules", not model.rulesNeeded)
-    model = make_setup(system_setup.Check("dock:/dock/a", "", system_setup.FAIL, "", "install-rules"))
+    model = make_setup(readiness.Check("dock:/dock/a", "", readiness.FAIL, "", "install-rules"))
     check("an unreachable dock asks for rules", model.rulesNeeded)
     empty = make_setup()
     check("an empty checklist reports no usable results", empty.checks.count == 0)
@@ -2239,7 +2239,7 @@ def test_failed_setup_refresh_clears_previous_results():
     errors = []
     model.failed.connect(errors.append)
     try:
-        with patch.object(system_setup, "checks", side_effect=OSError("probe unavailable")):
+        with patch.object(probes, "checks", side_effect=OSError("probe unavailable")):
             model.refresh()
             for _ in range(200):
                 if not model.busy:
@@ -3380,6 +3380,9 @@ def test_an_upload_in_flight_locks_everything_that_would_disturb_it():
     check("the Apex 5 explains recovery if handover times out",
           "times out" in model.progressText and "reconnect" in model.progressText)
 
+    model.progressReceived(0, 200)
+    check("reconnect advice ends before the first packet",
+          "leave the controller plugged in" in model.progressText and "reconnect" not in model.progressText)
     model.progressReceived(50, 200)
     check("progress is a fraction", abs(model.progress - 0.25) < 1e-6, model.progress)
     check("only leave-connected guidance during a write",
@@ -3789,7 +3792,7 @@ def test_a_second_setup_reading_replaces_the_checklist():
     model._checks.setChecks([failing("unit")])
     check("the later reading is the one that counts", not model.unitInstalled)
     check("a check the reading no longer mentions is unknown, not what it was",
-          model._checks.state("hidraw") == system_setup.UNKNOWN,
+          model._checks.state("hidraw") == readiness.UNKNOWN,
           model._checks.state("hidraw"))
 
     model._checks.setChecks([ok("unit"), ok("hidraw"), ok("vhci"),
@@ -3800,13 +3803,13 @@ def test_a_second_setup_reading_replaces_the_checklist():
 def test_the_launcher_command_is_worked_out_once():
     """It opens /run/.containerenv and walks PATH -- not a getter's job.
 
-    Asserted against `flydigi.setup` rather than against itself, because the
+    Asserted against `flydigi.host.environment` rather than against itself, because the
     way a held answer goes wrong is by being something other than what would
     actually be installed.
     """
     calls = []
-    real = system_setup.desktop_exec
-    system_setup.desktop_exec = lambda: (calls.append(None) or real())
+    real = environment.desktop_exec
+    environment.desktop_exec = lambda: (calls.append(None) or real())
     try:
         model = models.SetupModel()
         first = model.desktopCommand
@@ -3814,7 +3817,7 @@ def test_the_launcher_command_is_worked_out_once():
         model._finished("refresh", [ok("unit")], "")
         second = model.desktopCommand
     finally:
-        system_setup.desktop_exec = real
+        environment.desktop_exec = real
 
     check("it is the command the entry would be given", first == real(), first)
     check("a reading does not change it", second == first, second)
@@ -3850,8 +3853,8 @@ def test_a_reported_setup_worker_is_still_there_to_be_waited_on():
     is also what stops a page taken twice from leaving two threads behind.
     """
     model = models.SetupModel()
-    real = system_setup.checks
-    system_setup.checks = lambda *, include_uhid=True: [ok("unit")] if not include_uhid else []
+    real = probes.checks
+    probes.checks = lambda *, include_uhid=True: [ok("unit")] if not include_uhid else []
     try:
         model.refresh()
         check("it is busy while the thread runs", model.busy)
@@ -3874,7 +3877,7 @@ def test_a_reported_setup_worker_is_still_there_to_be_waited_on():
         check("waiting leaves nothing behind",
               model._thread is None and model._previous is None)
     finally:
-        system_setup.checks = real
+        probes.checks = real
         model.wait(2000)
 
 

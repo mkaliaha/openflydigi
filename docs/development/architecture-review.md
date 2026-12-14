@@ -2,7 +2,11 @@
 
 Reviewed **14 December 2026** at `4d28e2c2fc250983ad5e3f8910ffc2dd9b2e90ed`
 on `research/13-vader5-gpa6`. The comparison point is local `main` at
-`56a49f9`. All line numbers refer to the reviewed revision.
+`56a49f9`. All line numbers and filenames refer to the reviewed revision.
+Links to retired files now point to the current owners of that behavior.
+To inspect the original source, use `git show 4d28e2c:flydigi/gpa6_config.py`
+with the original path. See the [migration record](architecture-progress.md)
+for changes since the review.
 
 [Implementation plan](architecture-plan.md) · [Current layout](architecture.md) · [Desktop behavior](desktop.md) · [Evidence and reproduction](#evidence-and-reproduction)
 
@@ -22,10 +26,10 @@ of an older mapping. Following the operation requires these steps.
 
 1. [The command](../../tools/flydigi-apex6) around lines 827–850 or
    [the Qt adapter](../../gui/apex6.py) at 158–176 chooses how to edit RAM 4.
-2. [The single-block editor](../../flydigi/gpa6_config.py) at 351–434 detects a
+2. [The single-block editor](../../flydigi/codecs/gpa6/blocks.py) at 351–434 detects a
    save on protocol 110, calls back up into the backup module and expands the
    edit into a profile transaction.
-3. [The backup writer](../../flydigi/gpa6_backup.py) at 223–291 decides whether
+3. [The backup writer](../../flydigi/drivers/apex_profiles.py) at 223–291 decides whether
    to retain XMUL 1.9, plans ordered writes and calls back into
    `gpa6_config.write_profile_steps`. Save has different failure semantics
    from the preceding writes.
@@ -97,12 +101,12 @@ It would overstate the cost of a new device to attribute every line to it.
   pad can still change its own state. The live identity, active bank and byte
   checks inside the existing writers remain necessary.
 - [Legacy profile writes](../../flydigi/profile_write.py) and the
-  [GPA6 journal](../../flydigi/gpa6_config.py) at 261–348 already centralize
+  [GPA6 journal](../../flydigi/drivers/journal.py) at 261–348 already centralize
   valuable decisions. Preserve exact-byte preconditions, ordered steps, the
   distinction between staging and committing, and refusal to undo someone
-  else's change. The [Vader guards](../../flydigi/vader5_backup.py) at 340–538
+  else's change. The [Vader guards](../../flydigi/drivers/vader5.py) at 340–538
   are stricter for documented reasons.
-- The [engine registry](../../flydigi/auto_engines.py), [process supervisor](../../flydigi/auto_mode.py)
+- The [engine registry](../../flydigi/runtime/engines.py), [process supervisor](../../flydigi/runtime/supervisor.py)
   and [per-UUID ownership](../../flydigi/ds5_session.py) are useful small
   interfaces. Keep independent game engines and the Go renderer isolated.
 - Keep measured behavior distinct from inferred support. See [hardware
@@ -133,7 +137,7 @@ They point to specific responsibilities to move.
 | `device ↔ blobs` | [device.py](../../flydigi/device.py) 445–465 builds a legacy separator probe through [blobs.py](../../flydigi/blobs.py) 17, which already depends on the transport | Put pure legacy framing below both. Let the legacy exchange policy choose probes. |
 | `registry ↔ charger` | [registry.py](../../flydigi/registry.py) 76–80, 175–192 opens and probes a dock. [charger.py](../../flydigi/charger.py) 264–289 also acts as a device picker. | Keep selection in discovery. Move convenience open/list calls out of the dock protocol. |
 | `gpa6_config / gpa6_profile / gpa6_haptics / gpa6_backup` | Profile codecs import envelope helpers from the editor. The editor imports motor records, profile transforms and backup workflows at 272, 372 and 389. The backup writer re-enters the editor. | Separate block codecs, transformations, operation planning, execution and package storage. Move the lighting-save escalation above all writers. |
-| `setup / host_client / dsmode` | [host_client.py](../../flydigi/host_client.py) 71–95 chooses a local fallback by importing its own callers. [setup.py](../../flydigi/setup.py) 26 also needs the client. | Give the app a host interface. Select D-Bus or local implementations at startup using a small environment probe. |
+| `setup / host_client / dsmode` | [host_client.py](../../flydigi/host_client.py) 71–95 chooses a local fallback by importing its own callers. [setup.py](../../flydigi/host/probes.py) 26 also needs the client. | Give the app a host interface. Select D-Bus or local implementations at startup using a small environment probe. |
 | `xhaptics_games ↔ xhaptics_presets` | [Preset lookup](../../flydigi/xhaptics_presets.py) 44–60 reaches into the [catalog](../../flydigi/xhaptics_games.py) that uses presets. | Extract shared paths and profile lookup, keep catalog download and bundle extraction independent. |
 
 [Controller.__new__](../../flydigi/device.py) at 285–309 can return an
@@ -149,9 +153,9 @@ There are at least four different questions about the selected device.
 
 | Question | Current decision sites |
 |---|---|
-| What did the transport observe? | [device.py](../../flydigi/device.py) 311–329, [identity.py](../../flydigi/identity.py) 236–279, [vader5.py](../../flydigi/vader5.py) 13–70 |
+| What did the transport observe? | [device.py](../../flydigi/device.py) 311–329, [identity.py](../../flydigi/identity.py) 236–279, [vader5.py](../../flydigi/drivers/vader5.py) 13–70 |
 | What did discovery verify? | [registry.py](../../flydigi/registry.py) 92–171 combines nullable fields with `supported`, `experimental` and `vader5_gpa6`. A shallow probe may intentionally omit proof. |
-| Which operation is allowed for this build and current data? | [identity.py](../../flydigi/identity.py) 120–222, [gpa6_config.py](../../flydigi/gpa6_config.py) 25–42, 161–169, [gpa6_profile.py](../../flydigi/gpa6_profile.py) 316–318 and the family writers |
+| Which operation is allowed for this build and current data? | [identity.py](../../flydigi/identity.py) 120–222, [gpa6_config.py](../../flydigi/codecs/gpa6/blocks.py) 25–42, 161–169, [gpa6_profile.py](../../flydigi/codecs/gpa6/profile.py) 316–318 and the family writers |
 | What does the UI offer? | [devices.py](../../gui/models/devices.py) 71–75, 213–215, 477–494, 537–552, 601–628 and [Main.qml](../../gui/qml/Main.qml) 176–204 |
 
 `supported` means legacy eligibility for pads in the registry. The desktop
@@ -178,28 +182,28 @@ patterns. Audit settings, rename, screen and dock paths too.
 
 ### M3 · Protocol representation, editing and firmware policy share one API — P1
 
-- [mapping.py](../../flydigi/mapping.py) spans 2,337 lines. It contains key
+- [mapping.py](../../flydigi/codecs/legacy/profile.py) spans 2,337 lines. It contains key
   catalogs and numerical transforms, live reads, bank selection, factory
   resets, packet writes, two macro storage models and a 55-method
   `MappingConfig`. Importing it for a stick calculation brings in device,
   lighting, identity and the separately licensed factory module.
-- [gpa6_profile.py](../../flydigi/gpa6_profile.py) spans 1,916 lines. Layout
+- [gpa6_profile.py](../../flydigi/codecs/gpa6/profile.py) spans 1,916 lines. Layout
   parsing and migration at 81–296, simulated playback and warning logic at
   297–940, and mutations of variable-length sections at 1096–1916 change
   for different reasons. Sharing one lossless structural parser is important.
   A split that lets every feature rediscover offsets would increase risk.
 - `describe(..., allow_disable, press_limits, vader, count_conflicts)` produces
   both presentation data and facts used to authorize writes. At 790–815 a
-  warning string participates in zone issue identity. [MappingRefused](../../flydigi/vader5_backup.py)
+  warning string participates in zone issue identity. [MappingRefused](../../flydigi/domain/vader5.py)
   125–152 counts warning strings for partial repairs. [The library worker](../../gui/worker.py)
   815–824 compares newline-joined warning text to what the user reviewed.
   A wording change can affect comparisons. Use structured issue codes, locations,
   relevant values and multiplicity. Keep rendering and translations at the edge.
-- There is useful reuse in [gpa6_actions.py](../../flydigi/gpa6_actions.py)
+- There is useful reuse in [gpa6_actions.py](../../flydigi/codecs/gpa6/actions.py)
   and [TargetFields](../../gui/models/apex6_target.py). Yet the second maps
   labels by dictionary position, looks through `_editor._profile` and knows
   DeviceType 130. The CLI, [button editor](../../gui/models/apex6_buttons.py)
-  192–199 and [Vader change loader](../../flydigi/vader5_edit.py) 86–116
+  192–199 and [Vader change loader](../../flydigi/application/vader5_edit.py) 86–116
   each decide when to check a new action. Zone checks follow the same pattern.
   A new output needs a stable identifier and a single rule for each context,
   including whether the user is inspecting, repairing, authoring or restoring.
@@ -212,11 +216,11 @@ arguments do little to explain which combinations are valid.
 | Path | Hidden obligation |
 |---|---|
 | [Legacy](../../flydigi/profile_write.py) 44–107 | Caller supplies code, active slot, optional UID and old/new mutable profiles. The writer patches the proposed tag and macro padding. Reading an inactive slot can itself select it. Command 166 saves the running bank. |
-| [Apex RAM edit](../../flydigi/gpa6_config.py) 351–434 | Caller selects transform and migration flags. The operation has its own commit marker and rollback path. A lighting save can widen its scope. |
-| [Apex feedback](../../flydigi/gpa6_haptics.py) 299–341 and [profile restore](../../flydigi/gpa6_backup.py) 186–291 | Both compute ordered transitions. The first tracks mapping and motor steps. The second compares an entire snapshot and optionally calls a recovery publisher. |
-| [Native Vader](../../flydigi/vader5_backup.py) 365–538 | A verified full recovery file, four-domain checks, restricted transport, cancellation boundary, deferred save and explicit switch are integral to correctness. |
+| [Apex RAM edit](../../flydigi/codecs/gpa6/blocks.py) 351–434 | Caller selects transform and migration flags. The operation has its own commit marker and rollback path. A lighting save can widen its scope. |
+| [Apex feedback](../../flydigi/codecs/gpa6/feedback.py) 299–341 and [profile restore](../../flydigi/drivers/apex_profiles.py) 186–291 | Both compute ordered transitions. The first tracks mapping and motor steps. The second compares an entire snapshot and optionally calls a recovery publisher. |
+| [Native Vader](../../flydigi/domain/vader5.py) 365–538 | A verified full recovery file, four-domain checks, restricted transport, cancellation boundary, deferred save and explicit switch are integral to correctness. |
 
-At [gpa6_config.py](../../flydigi/gpa6_config.py) 261–348, `before_write`
+At [gpa6_config.py](../../flydigi/codecs/gpa6/blocks.py) 261–348, `before_write`
 arms a transport guard and controls journal timing. The identically named
 argument at `gpa6_backup.py:235` publishes recovery. Steps are positional
 `(ram, old, new, selector)` tuples whose last field can denote a global field,
@@ -249,7 +253,7 @@ effect of this arrangement.
   macro steps and restore files. The read at 74–86 also re-engages effects.
 - `set 2 c a` and `set 2 a m1` each produced a write on the mock. The CLI uses
   the wire ID vocabulary. The desktop presents the narrower model-specific
-  source and target sets from [mapping.py](../../flydigi/mapping.py) 402–436.
+  source and target sets from [mapping.py](../../flydigi/codecs/legacy/profile.py) 402–436.
   The mock proves a packet was requested, not usable physical playback.
 - A simulated missing apply acknowledgement printed a message and returned
   shell success. An unacknowledged save also returned success. See 179–202,
@@ -270,7 +274,7 @@ contract. Exercise operations directly with a fake bus for most combinations.
 | Copy to Switch | [CLI](../../tools/flydigi-mapping) 389–414 reads the source, potentially selecting it, strips unsupported bindings and leaves normalized working memory in place. [Worker](../../gui/worker.py) 704–741 requires the source to be active, claims the sequence, restores the original on normal return and re-engages effects. | Different running state for a profile that needs stripping. An exception can also interrupt desktop restoration. A shared operation needs explicit postconditions and conditional cleanup. |
 | Legacy backup | [CLI](../../tools/flydigi-mapping) 438–442, 520–532 writes raw bytes and preserves a separate live macro store on restore. [Desktop](../../gui/models/profile.py) 2012–2073 exports packed data and constructs an empty store for a raw import. | A single 840-byte file can preserve or clear macros. This [documented difference](../guides/controllers.md#vader-5-pro) needs a visible import decision and backward-compatible decoding. |
 | Settings and screen controls | [Screen CLI](../../tools/flydigi-screen) 250–270 reports the requested value after an acknowledgement. [Worker](../../gui/worker.py) 1109–1129 reads actual state. [settings.py](../../flydigi/settings.py) 285–301 already describes verification. | “Accepted” and “now set to this value” have different meanings. Model the available evidence per setting. |
-| Screen upload | [CLI](../../tools/flydigi-screen) 306–398, [worker](../../gui/worker.py) 1132–1180 and [legacy helper](../../flydigi/screen_ota.py) 511–526 each orchestrate parts of the handover. [Apex 6](../../flydigi/gpa6_screen.py) 39–79 binds the new tty to the selected USB root. | Legacy automatic discovery rejects multiple bootloaders but can accept a sole matching port without relating it to the selected controller. A picture cannot be read back. Preserve explicit recovery and model-specific framing. |
+| Screen upload | [CLI](../../tools/flydigi-screen) 306–398, [worker](../../gui/worker.py) 1132–1180 and [legacy helper](../../flydigi/screen_ota.py) 511–526 each orchestrate parts of the handover. [Apex 6](../../flydigi/drivers/screens.py) 39–79 binds the new tty to the selected USB root. | Legacy automatic discovery rejects multiple bootloaders but can accept a sole matching port without relating it to the selected controller. A picture cannot be read back. Preserve explicit recovery and model-specific framing. |
 | Dock settings and effects | [CLI](../../tools/flydigi-charger) 36–75 and [DockModel](../../gui/models/dock.py) 50–75 repeat switch names, mode lists, colors and direction rules over [charger.py](../../flydigi/charger.py). | A new mode has several catalogs to update. The desktop's custom picture support is a valid difference in presentation. |
 
 These cases call for one implementation of each workflow with explicit
@@ -346,7 +350,7 @@ labels in QML. Use stable IDs for behavior.
   **twice**. Also inspect the profile read with effects at 596–606, third-party
   control at 767–771, preset at 913–916 and screen control at 1116–1120.
 - The [unnumbered legacy exchange](../../flydigi/device.py) 445–465 already
-  has a packet-level retry policy. [Apex backup](../../flydigi/gpa6_backup.py)
+  has a packet-level retry policy. [Apex backup](../../flydigi/drivers/apex_profiles.py)
   171–183 retries unanswered reads. Retrying an entire user action is a
   separate policy. Preserve firmware-required packet behavior while making
   operation replay an explicit choice.
@@ -376,11 +380,11 @@ the second. The resulting `games` object is empty. Atomic replacement protects
 a reader from a torn publication. It cannot merge a stale writer's snapshot.
 A lost explicit opt-out can restore a default-on vibration route.
 
-The other storage issue is ownership. [Apex packages](../../flydigi/gpa6_backup.py)
+The other storage issue is ownership. [Apex packages](../../flydigi/drivers/apex_profiles.py)
 contain validation, serialization, a directory library, device reads and the
-writer. [Vader backups](../../flydigi/vader5_backup.py) combine a different
-schema with recovery and guarded transports. [Vader library](../../flydigi/vader5_library.py)
-and [change files](../../flydigi/vader5_edit.py) reach into private digest and
+writer. [Vader backups](../../flydigi/domain/vader5.py) combine a different
+schema with recovery and guarded transports. [Vader library](../../flydigi/storage/vader5_library.py)
+and [change files](../../flydigi/application/vader5_edit.py) reach into private digest and
 JSON helpers. Share bounded decoding and publication primitives. Keep the
 distinct semantics of diagnostic, portable and same-slot recovery files.
 
@@ -440,10 +444,10 @@ Reuse lifecycle mechanics while preserving separate timing and replay rules.
 
 ### M13 · Installation and verification encode architectural assumptions — P1
 
-[setup.py](../../flydigi/setup.py) owns environment detection, unit generation,
+[setup.py](../../flydigi/host/probes.py) owns environment detection, unit generation,
 installation, desktop entries, permissions and readiness probes. Its 131-line
 `checks` function is also the aggregation point. Source installation copies a
-[helper subset](../../flydigi/helper_install.py) 18, 63–96. [Native staging](../../packaging/stage.py)
+[helper subset](../../flydigi/host/runtime.py) 18, 63–96. [Native staging](../../packaging/stage.py)
 16–67 copies packages recursively but explicitly lists scripts and writes
 Python launchers. [AppImage](../../packaging/appimage/bundle.py) selects from
 that list. [Relay detection](../../flydigi/dsmode.py) 181–199 also knows about

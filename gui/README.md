@@ -48,7 +48,7 @@ renaming the box or changing where the GUI runs.
 The application and organisation identifiers and desktop file ID are
 `openflydigi`. The display name is OpenFlydigi and the theme icon is
 `input-gaming`. Installation removes the old `flydigi-apex5.desktop` entry
-(`flydigi.setup.STALE_DESKTOP`) to avoid duplicate launchers.
+(`flydigi.host.environment.STALE_DESKTOP`) to avoid duplicate launchers.
 
 ## Import direction
 

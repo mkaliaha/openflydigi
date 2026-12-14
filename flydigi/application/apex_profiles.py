@@ -62,10 +62,8 @@ def mapping_for_profile(wanted: ProfileConfig, current: ProfileConfig, *, restor
     blob = wanted.mapping.blob
     same_origin = all(wanted.source[key] == current.source[key]
                       for key in ("uid", "slot", "firmware", "format_versions"))
-    if (same_origin and (restore or blob == current.mapping.blob)
-            and blocks.can_retain_mapping(current.source, version, blob)):
-        return bytes(blob)
-    return migration.mapping_for_write(blob, version)
+    retain = same_origin and (restore or blob == current.mapping.blob)
+    return migration.mapping_for_write(blob, version, retain_for=current.source if retain else None)
 
 
 def plan_profile(baseline: Snapshot, candidate: Snapshot, *, trigger_haptic: bool,
@@ -102,12 +100,12 @@ class RamEdit:
 
 def plan_edit(ram_id: int, before: bytes, version: int, transform: Callable[[bytes], bytes], *,
               save: bool, require_v110: bool = False, prepare_analog: bool = False) -> RamEdit:
-    """Only lighting Save on a migration-capable build requires the whole slot."""
+    """Read the whole slot before a lighting Save that must review the mapping."""
     if ram_id == 4:
         blocks.lighting_config(before)
         wanted = bytes(transform(before))
         blocks.lighting_config(wanted)
-        widen = save and blocks.supports_mapping_features(version)
+        widen = save and migration.requires_slot_review(version)
         return RamEdit(wanted, (1, 4, 5, 6) if widen else (4,))
     if ram_id != 5:
         raise ValueError("only lighting and mapping can be edited")
@@ -129,8 +127,8 @@ def plan_feedback(config: HapticConfig, original: bytes, info: dict[str, Any],
             old, new = mapping, migration.mapping_for_write(new, version)
             mapping = new
         steps.append(Step(ram, old, new, side))
-    if save and not blocks.can_retain_mapping(info, version, mapping):
-        final = migration.mapping_for_write(mapping, version)
+    if save:
+        final = migration.mapping_for_write(mapping, version, retain_for=info)
         if final != mapping:
             steps.append(Step(5, mapping, final, None))
             mapping = final

@@ -29,6 +29,9 @@ Existing backup locations, command names and slot numbering remain in use.
   reset commands. The controller may already have acted on the first
   request. Known reads and indexed mapping, lighting and macro transfer
   packets retain their retries.
+- Native button, zone and macro edits retain reserved bytes with their
+  original actions when a preceding action is removed or moved. Restore
+  checks the playback rules of the selected destination again before writing.
 - The desktop no longer retries a whole write when verification fails.
   It preserves edits made during a factory reset. Reload the selected
   controller before saving after an uncertain profile or lighting write,

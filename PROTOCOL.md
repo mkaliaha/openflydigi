@@ -738,8 +738,8 @@ Wait five seconds after command 31, then look for the CDC tty.
 
 **The tty needs a udev rule.** It lands as `root:dialout`, and a screen upload without one gets as
 far as finding the port and then cannot open it — with the pad already switched over. See
-`udev/72-flydigi-apex5.rules`; `flydigi/setup.py` fails an absent rules file even when every other
-device is already reachable.
+`udev/72-flydigi-apex5.rules`. [Setup](flydigi/host/readiness.py) reports missing rules even
+when every other device is already reachable.
 
 #### Space Station updater selection
 

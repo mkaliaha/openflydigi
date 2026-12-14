@@ -232,7 +232,7 @@ class EditTests(unittest.TestCase):
                     vader5_edit.edited(self.current, change(control, start))
             for start in (6 if control == "trigger" else 0, 250):
                 edited = vader5_edit.edited(self.current, change(control, start))
-                self.assertNotIn("playback_warnings", drafts.inspect_mapping(edited.mapping.blob))
+                self.assertNotIn("playback_warnings", edited.describe_mapping())
         for start in range(6):
             with self.assertRaisesRegex(ValueError, "held after release"):
                 vader5_edit.edited(self.current, change("trigger", start))
@@ -244,7 +244,7 @@ class EditTests(unittest.TestCase):
         bad = dict(start=0, stop=255, target="x")
         saved.mapping.set_trigger_zones("left", [bad, bad])
         saved = backup.unpack_config(backup.pack_config(saved))
-        self.assertEqual(len(drafts.inspect_mapping(saved.mapping.blob)["playback_warnings"]), 2)
+        self.assertEqual(len(saved.describe_mapping()["playback_warnings"]), 2)
         first = vader5_edit.edited(saved, change("trigger", 0))
         self.assertEqual(len(first.mapping.trigger_zones("left")), 1)
         with self.assertRaisesRegex(ValueError, "held after release"):
@@ -267,10 +267,10 @@ class EditTests(unittest.TestCase):
         for values in (dict(start=[0, 58]), dict(end=[255, 69]), dict(end=[255, 0], points=[[128, 255]]),
                        dict(start=[0, 100], points=[[0, 0]])):
             result = change(**values)
-            self.assertNotIn("playback_warnings", drafts.inspect_mapping(result.mapping.blob))
+            self.assertNotIn("playback_warnings", result.describe_mapping())
         before.mapping.set_response_curve("trigger", "right", start=(0, 64))
         snapshot = backup.unpack_config(backup.pack_config(before))
-        self.assertIn("held after release", drafts.inspect_mapping(snapshot.mapping.blob)["playback_warnings"][0])
+        self.assertIn("held after release", snapshot.describe_mapping()["playback_warnings"][0])
         self.assertEqual(change(start=[0, 0]).mapping.trigger_zones("right", layer=2),
                          before.mapping.trigger_zones("right", layer=2))
 
@@ -299,7 +299,7 @@ class EditTests(unittest.TestCase):
             changed = vader5_edit.edited(self.current, {
                 "curves": [dict(control="trigger", side="left", start=[0, 255], end=[end, 0])],
                 "zones": [dict(control="trigger", side="left", zones=[dict(start=start, stop=stop, target="x")])]})
-            warnings = drafts.inspect_mapping(changed.mapping.blob).get("playback_warnings", [])
+            warnings = changed.describe_mapping().get("playback_warnings", [])
             self.assertEqual(any("gradual squeeze" in w for w in warnings), missed)
 
     def test_inverted_trigger_zone_releases_above_its_upper_edge(self):
@@ -310,7 +310,7 @@ class EditTests(unittest.TestCase):
 
         for rest, stop in ((255, 180), (186, 180), (255, 250)):
             result = change(rest, stop)
-            self.assertNotIn("playback_warnings", drafts.inspect_mapping(result.mapping.blob))
+            self.assertNotIn("playback_warnings", result.describe_mapping())
         for rest, stop in ((185, 180), (255, 251)):
             with self.assertRaisesRegex(ValueError, "held after release"):
                 change(rest, stop)
@@ -335,7 +335,7 @@ class EditTests(unittest.TestCase):
                 vader5_edit.edited(before, {"curves": [curve(x, y)]})
         for x, y in ((64, 175), (64, 180), (64, 185), (66, 255)):
             changed = vader5_edit.edited(before, {"curves": [curve(x, y)]})
-            warnings = drafts.inspect_mapping(changed.mapping.blob).get("playback_warnings", [])
+            warnings = changed.describe_mapping().get("playback_warnings", [])
             self.assertEqual(any("after a full pull" in w for w in warnings), y in (180, 185))
         # A narrow zone entered only on the way down still works.
         zone["zones"][0]["stop"] = 65
@@ -353,15 +353,15 @@ class EditTests(unittest.TestCase):
             vader5_edit.edited(before, {"curves": [ramp], "zones": [zone]})
         before.mapping.set_response_curve(**curve(64, 255))
         restored = backup.unpack_config(backup.pack_config(before))
-        self.assertIn("skips its range", drafts.inspect_mapping(restored.mapping.blob)["playback_warnings"][0])
+        self.assertIn("skips its range", restored.describe_mapping()["playback_warnings"][0])
         zone["zones"][0].update(start=64, stop=255)
         repaired = vader5_edit.edited(restored, {"zones": [zone]})
-        self.assertNotIn("playback_warnings", drafts.inspect_mapping(repaired.mapping.blob))
+        self.assertNotIn("playback_warnings", repaired.describe_mapping())
 
     def test_tilt_empty_activation_warns_and_preserves_wire_distinction(self):
         for slots in (None, [], [{"button": "m1", "activation": "hold"}]):
             changed = vader5_edit.edited(self.current, {"tilt_stick": {"activation_slots": slots}})
-            decoded = drafts.inspect_mapping(backup.unpack_config(backup.pack_config(changed)).mapping.blob)
+            decoded = backup.unpack_config(backup.pack_config(changed)).describe_mapping()
             self.assertEqual(decoded["tilt_stick"].get("activation_slots"), slots)
             self.assertEqual("playback_warnings" in decoded, slots == [])
 

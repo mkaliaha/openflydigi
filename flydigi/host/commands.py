@@ -7,11 +7,24 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 
+SETUP = "apex5-setup"
+RELAY = "flydigi-ds5-usbip"
+SERVICE = "openflydigi-host"
+DAEMON = "flydigid"
+APEX6 = "flydigi-apex6"
+MONITOR = "flydigi-monitor"
+FORZA = "flydigi-forza"
+DSX = "flydigi-dsx"
+RENDERER = "xhaptics-render"
+VOICE_LIB = "libonnxruntime.so.1"
+
+
 @dataclass(frozen=True)
 class Command:
     script: str
     adapter: str
-    host: bool = False
+    # Other tools launched by this command, including its managed engines.
+    requires: tuple[str, ...] = ()
     public_name: str | None = None
 
     @property
@@ -20,27 +33,52 @@ class Command:
 
 
 COMMANDS = (
-    Command("apex5-setup", "setup"),
-    Command("flydigi-apex6", "apex6", host=True),
+    Command(SETUP, "setup"),
+    Command(APEX6, "apex6"),
     Command("flydigi-auto", "auto"),
     Command("flydigi-charger", "charger"),
     Command("flydigi-devices", "devices"),
     Command("flydigi-ds5", "ds5"),
-    Command("flydigi-ds5-usbip", "ds5_usbip"),
-    Command("flydigi-dsx", "dsx", host=True),
-    Command("flydigi-forza", "forza", host=True),
+    Command(RELAY, "ds5_usbip"),
+    Command(DSX, "dsx"),
+    Command(FORZA, "forza"),
     Command("flydigi-haptics", "haptics"),
     Command("flydigi-mapping", "mapping"),
-    Command("flydigi-monitor", "monitor", host=True),
+    Command(MONITOR, "monitor"),
     Command("flydigi-run", "run"),
     Command("flydigi-screen", "screen"),
     Command("flydigi-settings", "settings"),
     Command("flydigi-vader5", "vader5"),
-    Command("flydigid", "daemon", host=True),
+    Command(DAEMON, "daemon", requires=(APEX6, MONITOR, FORZA, DSX)),
     Command("fetch-configs", "fetch_configs", public_name="openflydigi-fetch-configs"),
     Command("xhaptics-profiles", "xhaptics_profiles"),
 )
 
-SERVICE = "openflydigi-host"
 SCRIPTS = tuple(item.script for item in COMMANDS)
-HOST_SCRIPTS = (SERVICE, *(item.script for item in COMMANDS if item.host))
+INSTALLED = tuple(item.installed for item in COMMANDS) + (RENDERER,)
+HOST_ACTIONS = {"setup": SETUP, "relay": RELAY}
+
+
+def dependencies(*roots: str) -> tuple[str, ...]:
+    """Collect private scripts in manifest order. Reject missing launch targets."""
+    by_name = {item.script: item for item in COMMANDS}
+    needed = set()
+    pending = list(roots)
+    while pending:
+        name = pending.pop()
+        if name not in needed:
+            needed.add(name)
+            pending.extend(by_name[name].requires)
+    return tuple(name for name in SCRIPTS if name in needed)
+
+
+# Only game detection and the bus service belong in the per-user runtime.
+# Its renderer and speech library are optional when building from source.
+HOST_SCRIPTS = (SERVICE, *dependencies(DAEMON))
+
+
+def appimage_commands() -> str:
+    """Installed name, execution mode and file, one row per public command."""
+    rows = [f"{item.installed} {'relay' if item.script == RELAY else 'python'} {item.script}"
+            for item in COMMANDS]
+    return "\n".join([*rows, f"{RENDERER} binary {RENDERER}"]) + "\n"

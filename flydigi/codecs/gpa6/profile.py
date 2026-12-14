@@ -12,7 +12,7 @@ import struct
 from ...domain import controls
 from . import curves, gyro, layout
 from . import macros as macro_codec
-from .actions import ACTIVATORS, BUTTONS, decode_activators, decode_target, encode_target
+from .actions import ACTIVATORS, BUTTONS, decode_activators, decode_target, encode_target, preserve_reserved
 from .blocks import unwrap_blob
 from .layout import (
     ANGLE_MODES, DIRECTIONS, MOTION_MODULES, MOUSE_SOURCES, TILT_AXES, TILT_OUTPUTS, ZONE_CONTROLS,
@@ -37,8 +37,8 @@ def remap(blob, source, target, *, layer=0):
     return bytes(config.blob)
 
 
-def _encode_layer_target(parsed: layout.Layout, layer, target, *, previous=None):
-    raw = encode_target(target, previous=previous)
+def _encode_layer_target(parsed: layout.Layout, layer, target):
+    raw = encode_target(target)
     if raw[0] in (20, 21) and raw[1] not in [item.number for item in parsed.layers]:
         raise ValueError("target mapping layer does not exist; create it first")
     if raw[0] == 30:
@@ -511,18 +511,18 @@ class MappingConfig:
         source_id = BUTTONS[source]
         old = next((entry for entry in entries if entry[0] == source_id), None)
         records = bytearray()
-        for index, action in enumerate(activators or ()):
+        for action in activators or ():
             if (not isinstance(action, dict) or set(action) != {"type", "target"}
                     or action["type"] not in ACTIVATORS):
                 raise ValueError("an activator requires a supported type and target")
-            previous = old[3][index * 5 + 1:index * 5 + 5] if old else None
-            target = _encode_layer_target(parsed, layer, action["target"], previous=previous)
+            target = _encode_layer_target(parsed, layer, action["target"])
             records.extend(bytes([ACTIVATORS.index(action["type"])]) + target)
         if activators is None:
             replacement = b""
         else:
             reserved = data[old[1] + 2:old[1] + 4] if old else b"\0\0"
-            replacement = bytes([source_id, len(activators)]) + reserved + records
+            targets = preserve_reserved(records, old.actions if old else b"", prefix=1)
+            replacement = bytes([source_id, len(activators)]) + reserved + targets
         start, stop = (old[1], old[2]) if old else (end, end)
         if data[start:stop] == replacement:
             return
@@ -623,9 +623,13 @@ class MappingConfig:
                             raise ValueError("unknown stick zone direction")
                         prefix += bytes([DIRECTIONS.index(zone["dir"])])
                     offset = header_size + index * stride
-                    previous = raw[offset + len(prefix):offset + stride] if raw[0] else None
-                    target = _encode_layer_target(parsed, layer, zone["target"], previous=previous)
+                    target = _encode_layer_target(parsed, layer, zone["target"])
                     replacement[offset:offset + stride] = prefix + target
+                if raw[0]:
+                    active = slice(header_size, header_size + len(zones) * stride)
+                    old_end = header_size + raw[header_size - 1] * stride
+                    replacement[active] = preserve_reserved(
+                        replacement[active], raw[header_size:old_end], prefix=stride - 4)
         if data[start:stop] == replacement:
             return
         result = data[:start] + replacement + data[stop:]

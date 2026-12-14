@@ -31,6 +31,8 @@ class BuildRules:
     evidence: str
     long_press_ms: int | None = None
     samples: TriggerSamples = TriggerSamples.NATIVE
+    verify_mapping_crc: bool = False
+    retained_mapping: tuple[int, str] | None = None  # advertised protocol, stored XMUL
 
     @property
     def measured(self) -> bool:
@@ -46,14 +48,22 @@ class BuildRules:
 
 
 APEX = BuildRules(Loader.APEX, "docs/protocol/gpa6.md")
-APEX_PRO_9086 = BuildRules(Loader.APEX, "tests/test_apex6_playback.py", 300)
+APEX_PRO_9068 = BuildRules(Loader.APEX, "docs/research/apex6.md", verify_mapping_crc=True)
+APEX_PRO_9086 = BuildRules(Loader.APEX, "tests/test_apex6_playback.py", 300,
+                           verify_mapping_crc=True, retained_mapping=(110, "1.9"))
 VADER_7228 = BuildRules(Loader.VADER, "docs/research/vader5.md", 300, TriggerSamples.SCALED)
-QUALIFIED_BUILDS = MappingProxyType({(150, 0x9086): APEX_PRO_9086, (130, 0x7228): VADER_7228})
+QUALIFIED_BUILDS = MappingProxyType({
+    (150, 0x9068): APEX_PRO_9068,
+    (150, 0x9086): APEX_PRO_9086,
+    (130, 0x7228): VADER_7228,
+})
 
 
 def from_info(info: Mapping[str, Any], *,
-              builds: Mapping[tuple[int, int], BuildRules] = QUALIFIED_BUILDS) -> BuildRules:
+              builds: Mapping[tuple[int, int], BuildRules] | None = None) -> BuildRules:
     """Match the exact SKU and main firmware. Other Apex builds stay inspectable."""
+    if builds is None:
+        builds = QUALIFIED_BUILDS
     sku, firmware = info["device_type"], info["firmware"][0]
     if (sku, firmware) in builds:
         return builds[sku, firmware]

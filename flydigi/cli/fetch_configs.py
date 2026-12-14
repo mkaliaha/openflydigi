@@ -21,7 +21,8 @@ import urllib.request
 import zipfile
 
 from .common import Effect, register, resolve, run
-from flydigi import games, setup
+from flydigi import games
+from flydigi.host import environment
 
 
 def log(msg):
@@ -79,7 +80,7 @@ def fetch_monitor_configs(data):
 
 
 def fetch_all_mods(data, context):
-    mod_dir = (games.DATA_DIR if setup.PACKAGED or setup.APPIMAGE else context.root) / "mods"
+    mod_dir = (games.DATA_DIR if environment.PACKAGED or environment.APPIMAGE else context.root) / "mods"
     os.makedirs(mod_dir, exist_ok=True)
     targets = [g for g in data if g.get("modDownLoadUrl")]
     for entry in targets:

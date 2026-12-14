@@ -7,7 +7,8 @@ from PySide6.QtCore import QEvent, QObject, Qt, QThreadPool, QTimer, Signal, Slo
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QApplication, QMenu, QStyle, QSystemTrayIcon
 
-from flydigi import host_client, setup
+from flydigi import host_client
+from flydigi.host import environment, services
 
 
 def relay_labels(sessions):
@@ -26,11 +27,11 @@ def game_detection(*, stop):
             return host_client.set_detection(False)
         return host_client.detection()[0]
     except host_client.MissingHelper:
-        if setup.is_flatpak():
+        if environment.is_flatpak():
             raise
         # A checkout can have standalone relays and no detector installed.
         # An older detector may still be running without a D-Bus helper.
-        running = setup.detector_state("is-active")
+        running = services.detector_state("is-active")
         if stop and running:
             raise
         return running

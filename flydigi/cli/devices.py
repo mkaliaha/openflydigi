@@ -26,7 +26,8 @@ import argparse
 import sys
 
 from .common import Effect, register, resolve, run
-from flydigi import charger, device, identity, mock, motion, registry
+from flydigi import charger, device, identity, motion, registry
+from flydigi.drivers import bus
 
 
 def kinds_from(args):
@@ -38,7 +39,7 @@ def kinds_from(args):
 
 
 def listing(args, context):
-    note = mock.summary()
+    note = bus.simulation_summary()
     if note:
         print(note)
     found = registry.list_devices(kinds_from(args), deep=True)

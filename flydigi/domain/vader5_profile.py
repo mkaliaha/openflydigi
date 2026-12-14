@@ -7,7 +7,8 @@ from __future__ import annotations
 import copy
 from typing import Any
 
-from ..codecs.gpa6 import inspection, rules
+from ..codecs.gpa6 import rules
+from ..codecs.gpa6.issues import Issue
 from ..codecs.gpa6.motors import MotorConfig, SIDES
 from ..codecs.gpa6.profiles import ProfileConfig
 from .native import Snapshot
@@ -54,9 +55,8 @@ class Profile(ProfileConfig):
         result.validate()
         return result
 
-    def playback_warnings(self) -> list[str]:
-        issues = inspection.playback_issues(self.mapping.blob, rules=rules.VADER_7228)
-        return [issue.message for issue in issues]
+    def playback_issues(self) -> tuple[Issue, ...]:
+        return self.issues_for(rules.from_info(self.source))
 
     def for_destination(self, current: Config) -> Config:
         self.validate()

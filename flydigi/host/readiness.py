@@ -1,0 +1,257 @@
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+
+"""Convert an immutable snapshot into the same setup checklist for Qt and CLI."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from enum import Enum
+from typing import Iterator, NamedTuple
+
+OK = "ok"
+FAIL = "fail"
+SKIP = "skip"
+UNKNOWN = "unknown"
+
+
+class Check(NamedTuple):
+    id: str
+    label: str
+    state: str
+    detail: str
+    fix: str | None = None
+
+
+@dataclass(frozen=True)
+class Rules:
+    path: str
+    expected: tuple[str, ...]
+    installed: tuple[str, ...]
+    obsolete: bool
+
+    @property
+    def current(self) -> bool:
+        return bool(self.expected) and self.installed == self.expected
+
+    @property
+    def bootloader(self) -> bool:
+        # A previous installation can cover the screen tty but miss a pad PID.
+        return any(line in self.installed for line in self.expected
+                   if 'ATTRS{idVendor}=="ffaa"' in line and 'ATTRS{idProduct}=="5555"' in line)
+
+
+@dataclass(frozen=True)
+class Access:
+    path: str
+    denied: bool = False
+    error: str | None = None
+
+    @property
+    def accessible(self) -> bool:
+        return not self.denied and self.error is None
+
+
+@dataclass(frozen=True)
+class Screen:
+    model: str
+    supported: bool = False
+    wired: bool = False
+    error: str | None = None
+
+
+@dataclass(frozen=True)
+class Device:
+    name: str
+    access: Access
+    screen: Screen | None = None
+
+
+class Driver(Enum):
+    ABSENT = "absent"
+    AVAILABLE = "available"
+    LOADED = "loaded"
+
+
+@dataclass(frozen=True)
+class Uhid:
+    driver: Driver
+    access: Access | None = None
+
+
+@dataclass(frozen=True)
+class Helper:
+    local: bool
+    detector_present: bool
+    flatpak: bool
+    version: int
+    owner: str | None = None
+    current: bool = False
+    error: str | None = None
+    detection_error: str | None = None
+    running: bool | None = None
+    enabled: bool | None = None
+
+    @property
+    def missing(self) -> bool:
+        return self.owner is None and self.error is None
+
+
+@dataclass(frozen=True)
+class Desktop:
+    path: str
+    exists: bool
+    current: bool
+    stale_box: str | None = None
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    packaged: bool
+    rules: Rules
+    pads: tuple[Device, ...]
+    docks: tuple[Device, ...]
+    uhid: Uhid | None
+    vhci: Driver
+    events: tuple[tuple[str, bool], ...]
+    helper: Helper
+    desktop: Desktop
+
+
+def _access(key: str, label: str, access: Access) -> Check:
+    if access.denied:
+        return Check(key, label, FAIL, f"{access.path} needs read/write access", "install-rules")
+    if access.error is not None:
+        return Check(key, label, UNKNOWN, f"{access.path}: {access.error}")
+    return Check(key, label, OK, access.path)
+
+
+def _screen(path: str, screen: Screen, rules: Rules) -> Check:
+    label = f"Screen upload · {screen.model}"
+    key = f"screen:{path}"
+    if screen.error is not None:
+        return Check(key, label, UNKNOWN, f"{path}: {screen.error}")
+    if not screen.supported:
+        return Check(key, label, SKIP, f"{path}: no supported screen")
+    if not screen.wired:
+        return Check(key, label, SKIP, f"{path}: connect this controller by USB cable")
+    if not rules.bootloader:
+        return Check(key, label, FAIL, f"{path}: screen bootloader needs udev access", "install-rules")
+    return Check(key, label, OK, f"{path}: wired controller and bootloader rules available")
+
+
+def uhid_check(uhid: Uhid) -> Check:
+    label = "Legacy HID-only DualSense (/dev/uhid)"
+    if uhid.driver is Driver.AVAILABLE:
+        return Check("uhid", label, SKIP, "Optional. Load uhid on the host for legacy HID-only mode.")
+    if uhid.driver is Driver.ABSENT:
+        return Check("uhid", label, FAIL, "No uhid driver found for the running kernel.")
+    if uhid.access is None:
+        return Check("uhid", label, FAIL, "The host driver is active but /dev/uhid is unavailable here.")
+    return _access("uhid", label, uhid.access)
+
+
+def _hardware(snapshot: Snapshot) -> Iterator[Check]:
+    for nodes, key, label in ((snapshot.pads, "hidraw", "Controller access"),
+                              (snapshot.docks, "dock", "Charging dock access")):
+        if not nodes:
+            yield Check(key, label, SKIP, "No device attached or awake")
+            if key == "hidraw":
+                yield Check("screen", "Screen uploads", SKIP,
+                            "Connect a screen-equipped controller by USB cable.")
+        for node in nodes:
+            path = node.access.path
+            yield _access(f"{key}:{path}", f"{label} · {node.name}", node.access)
+            if node.screen is not None and node.access.accessible:
+                yield _screen(path, node.screen, snapshot.rules)
+
+    if snapshot.uhid is not None:
+        yield uhid_check(snapshot.uhid)
+
+    label = "USB DualSense (vhci-hcd)"
+    if snapshot.vhci is Driver.LOADED:
+        yield Check("vhci", label, OK, "loaded")
+    elif snapshot.vhci is Driver.AVAILABLE:
+        yield Check("vhci", label, OK, "in this kernel, not loaded -- DualSense mode loads it when you turn it on")
+    else:
+        yield Check("vhci", label, FAIL, "Use a host kernel that provides vhci-hcd for USB DualSense")
+
+    label = "DualSense input nodes"
+    unreadable = [path for path, readable in snapshot.events if not readable]
+    if not snapshot.events:
+        yield Check("input", label, SKIP, "no DualSense present -- checked when the relay runs")
+    elif unreadable:
+        yield Check("input", label, FAIL, "unreadable: " + ", ".join(unreadable), "install-rules")
+    else:
+        yield Check("input", label, OK, f"{len(snapshot.events)} readable")
+
+
+def _rules(rules: Rules, packaged: bool) -> Check:
+    if rules.obsolete:
+        detail = "The obsolete 99- rules are still installed."
+    elif rules.current:
+        return Check("rules", "udev rules", OK, rules.path)
+    elif rules.installed:
+        detail = f"The installed rules at {rules.path} differ from this version."
+    else:
+        detail = "The rules for controller, dock and bootloader access are missing."
+    return Check("rules", "udev rules", FAIL, detail, None if packaged else "install-rules")
+
+
+def _unit(helper: Helper, packaged: bool) -> Check:
+    fix = None if packaged or helper.flatpak else "install-unit"
+    if helper.missing:
+        present = helper.local or packaged or helper.detector_present
+        if packaged:
+            detail = "D-Bus could not activate the packaged host helper."
+        elif present:
+            detail = "Reinstall to upgrade the existing service."
+        else:
+            detail = "Install the OpenFlydigi host helper to use game detection."
+        return Check("unit", "Host helper", FAIL if present else SKIP, detail, fix)
+    if not helper.local:
+        fix = None
+    if helper.error is not None:
+        return Check("unit", "Host helper", FAIL, helper.error, fix)
+    if helper.local and (packaged or not helper.current):
+        detail = ("A per-user helper overrides the package. Remove it from the source checkout."
+                  if packaged else "Reinstall to refresh the service files.")
+        return Check("unit", "Host helper", FAIL, detail, fix)
+    return Check("unit", "Host helper", OK, f"API {helper.version}. {helper.owner}", fix)
+
+
+def _desktop(entry: Desktop, packaged: bool) -> Check:
+    if entry.current:
+        return Check("desktop", "Menu entry", OK, entry.path)
+    if packaged:
+        return Check("desktop", "Menu entry", FAIL, f"Check the launcher at {entry.path}.")
+    if not entry.exists:
+        return Check("desktop", "Menu entry", SKIP, "not installed — start it from a terminal instead",
+                     "install-desktop")
+    detail = (f"points at the '{entry.stale_box}' container, which is not there any more"
+              if entry.stale_box else "points somewhere else")
+    return Check("desktop", "Menu entry", FAIL, detail + " — reinstall it from where the app runs",
+                 "install-desktop")
+
+
+def checks(snapshot: Snapshot) -> list[Check]:
+    """Absent hardware is optional. Only offer actions available to this installation."""
+    out = list(_hardware(snapshot))
+    if snapshot.packaged:
+        out = [c._replace(fix=None, detail=c.detail + ". Reconnect the device and check seat access.")
+               if c.fix == "install-rules" else c for c in out]
+    out.append(_rules(snapshot.rules, snapshot.packaged))
+    helper = snapshot.helper
+    out.append(_unit(helper, snapshot.packaged))
+    if helper.detection_error is not None:
+        out.append(Check("detection", "Game detection", FAIL, helper.detection_error))
+    out.append(_desktop(snapshot.desktop, snapshot.packaged))
+    for key, label, state, on, off, action in (
+        ("enabled", "Game detection at login", helper.enabled, "enabled", "off", "enable"),
+        ("running", "Game detection now", helper.running, "active", "stopped", "start"),
+    ):
+        if state is None:
+            out.append(Check(key, label, SKIP if helper.missing else UNKNOWN,
+                             "Helper required" if helper.missing else "Status unavailable"))
+        else:
+            out.append(Check(key, label, OK if state else SKIP, on if state else off, action))
+    return out

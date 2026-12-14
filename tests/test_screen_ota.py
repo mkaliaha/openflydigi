@@ -181,8 +181,12 @@ def test_the_tail_is_a_short_packet_not_a_padded_one():
 def test_progress_counts_erases_and_writes():
     chip = FakeScreenChip()
     seen = []
-    screen_ota.transfer(chip, Picture(Driver.LEGACY, frames(1)), progress=lambda done, total: seen.append((done, total)))
-    check("progress was reported", bool(seen))
+    def progress(done, total):
+        seen.append((done, total, chip.config))
+
+    screen_ota.transfer(chip, Picture(Driver.LEGACY, frames(1)), progress=progress)
+    check("transfer announced before the first serial command",
+          seen[0] == (0, seen[-1][1], None))
     check("it ends at the total", seen[-1][0] == seen[-1][1], str(seen[-1]))
     check("it never goes backwards",
           all(b[0] > a[0] for a, b in zip(seen, seen[1:])))

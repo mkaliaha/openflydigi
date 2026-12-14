@@ -104,6 +104,22 @@ class ZoneTests(unittest.TestCase):
         current.set_trigger_zones("left", [zone("x")])
         self.assertEqual(bare(current.blob)[t_start + 6:t_stop], b"\x96\x69")
 
+    def test_deleting_a_zone_keeps_the_surviving_targets_reserved_bytes(self):
+        for control in ("trigger", "stick"):
+            with self.subTest(control=control):
+                setter = "set_" + control + "_zones"
+                zones = [zone(target, direction="right" if control == "stick" else None)
+                         for target in ("b", "y")]
+                getattr(self.config, setter)("left", zones)
+                raw = bytearray(bare(self.config.blob))
+                start, _ = sections(raw)[(0, control, "left")]
+                header, stride = (3, 7) if control == "stick" else (2, 6)
+                last = start + header + stride - 1
+                raw[last], raw[last + stride] = 0xc4, 0x4c
+                config = profile.MappingConfig(layout.pack(raw))
+                getattr(config, setter)("left", zones[1:])
+                self.assertEqual(bare(config.blob)[last], 0x4c)
+
     def test_mode_only_preserves_unknown_direction_and_target(self):
         before = bytearray(bare(self.original))
         start, stop = sections(before)[(0, "stick", "left")]

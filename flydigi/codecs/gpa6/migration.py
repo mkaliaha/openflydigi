@@ -5,8 +5,8 @@
 import struct
 
 from ...domain import controls
-from . import gyro, layout
-from .blocks import mapping_header, supports_mapping_features
+from . import gyro, layout, targets
+from .blocks import can_retain_mapping, mapping_header, require_mapping_features, supports_mapping_features
 from .inspection import activation_issues
 from .rules import APEX
 from .profile import MappingConfig
@@ -20,13 +20,24 @@ def _writable_layout(blob, protocol_version):
     return bytes(blob)
 
 
-def mapping_for_write(blob, protocol_version):
-    """Check the final Apex mapping, including edits that migrate a 1.9 slot."""
-    candidate = _writable_layout(blob, protocol_version)
-    if supports_mapping_features(protocol_version):
+def requires_slot_review(protocol_version):
+    """Save can also persist a mapping alongside a lighting-only change."""
+    return supports_mapping_features(protocol_version) or targets.has_restrictions(APEX.loader)
+
+
+def mapping_for_write(blob, protocol_version, *, retain_for=None):
+    """Check the final Apex mapping, including old and retained layouts.
+
+    Only provide retain_for for the current controller's own eligible mapping.
+    The layout exception preserves bytes without bypassing target restrictions.
+    """
+    retained = retain_for is not None and can_retain_mapping(retain_for, protocol_version, blob)
+    candidate = bytes(blob) if retained else _writable_layout(blob, protocol_version)
+    if requires_slot_review(protocol_version):
         warnings = [issue.message for issue in activation_issues(candidate)]
         if warnings:
-            raise ProtocolError("XMUL 1.10 mapping refused: " + ", ".join(dict.fromkeys(warnings)))
+            version = mapping_header(candidate)["version"]
+            raise ProtocolError(f"XMUL {version} mapping refused: " + ", ".join(dict.fromkeys(warnings)))
     else:
         layout.parse(candidate)
     return candidate
@@ -103,8 +114,7 @@ def upgrade_to_110(blob):
 
 def mapping_feature_config(blob, protocol_version, cfg_id=None):
     """Stage an edit using the connected controller's advertised mapping protocol."""
-    if not supports_mapping_features(protocol_version):
-        raise ProtocolError("these mappings require Apex 6 mapping protocol 110")
+    require_mapping_features(protocol_version)
     return MappingConfig(_writable_layout(blob, protocol_version), cfg_id)
 
 

@@ -8,8 +8,9 @@ import os
 import subprocess
 
 from . import ds5_session
+from .host import environment, templates
 
-NAME = "org.openflydigi.HostHelper"
+NAME = templates.DBUS_NAME
 PATH = "/org/openflydigi/HostHelper"
 VERSION = 1
 INTERFACE = NAME + str(VERSION)
@@ -74,8 +75,7 @@ def sessions(*, include_hid=False):
     except MissingHelper:
         # A checkout can still run a standalone authenticated relay before
         # Setup is installed. Distrobox shares its records and PID namespace.
-        from . import setup
-        if setup.is_flatpak():
+        if environment.is_flatpak():
             raise
         records = ds5_session.active_sessions(include_hid=include_hid)
     else:
@@ -91,7 +91,7 @@ def stop_relay(selector, *, include_hid=False):
         method = "StopEmulation" if include_hid else "StopRelay"
         return _call(INTERFACE, method, "s", selector.lower(), timeout=8)[0]
     except MissingHelper:
-        from . import dsmode, setup
-        if setup.is_flatpak():
+        from . import dsmode
+        if environment.is_flatpak():
             raise
         return dsmode.stop_pad(selector, include_hid=include_hid)

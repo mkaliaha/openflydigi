@@ -10,7 +10,6 @@ from ..codecs.gpa6 import blocks, edits, migration, rules
 from ..codecs.gpa6.profile import MappingConfig
 from ..domain import vader5
 
-_POLICY = edits.EditPolicy(rules.VADER_7228, edits.Mode.BATCH)
 _MAPPING = {"add_layer", "macros", "bindings", "timing", "curves", "zones", "gyro", "tilt_stick", "stick_mouse"}
 _CURVE = {"start", "end", "points"}
 
@@ -80,7 +79,7 @@ def _lighting(before: bytes, base: dict[str, Any]) -> bytes:
     return before if {"mode": mode, "config": config} == original["base"] else candidate
 
 
-def _mapping(profile: MappingConfig, changes: dict[str, Any],
+def _mapping(profile: MappingConfig, policy: edits.EditPolicy, changes: dict[str, Any],
              zones: list[dict[str, Any]], curves: list[dict[str, Any]]) -> None:
     if "add_layer" in changes:
         if changes["add_layer"] == 0:
@@ -89,7 +88,7 @@ def _mapping(profile: MappingConfig, changes: dict[str, Any],
     if "timing" in changes:
         _fields("timing", changes["timing"], {"long_ms", "double_ms"})
         try:
-            _POLICY.set_timing(profile, **changes["timing"])
+            policy.set_timing(profile, **changes["timing"])
         except ValueError as exc:
             if "long_ms" in changes["timing"]:
                 raise ValueError(f"{exc} Omit long_ms to preserve the stored value.") from exc
@@ -103,11 +102,11 @@ def _mapping(profile: MappingConfig, changes: dict[str, Any],
         else:
             if not item.keys() - {"macro_id", "layer"}:
                 raise ValueError("specify at least one macro field")
-            _POLICY.set_macro(profile, **item)
+            policy.set_macro(profile, **item)
     for item in _records(changes, "bindings", ("layer", "source"), {"activators"}):
         if "activators" not in item:
             raise ValueError("binding requires activators or null to restore the default")
-        _POLICY.set_activators(profile, **item)
+        policy.set_activators(profile, **item)
     for item in curves:
         profile.set_response_curve(**item)
     for item in zones:
@@ -168,7 +167,7 @@ def adjust_strength(config: vader5.Config, baseline: vader5.Config, target: str,
 
 def keep_original_layout(result: vader5.Config, baseline: vader5.Config) -> None:
     """Undo a migration when the entire mapping has returned to its original contents."""
-    migration.restore_draft_layout(result.mapping, baseline.mapping, rules=rules.VADER_7228)
+    migration.restore_draft_layout(result.mapping, baseline.mapping, rules=rules.from_info(baseline.source))
 
 
 def edited(config: vader5.Config, changes: dict[str, Any]) -> vader5.Config:
@@ -205,9 +204,10 @@ def edited(config: vader5.Config, changes: dict[str, Any]) -> vader5.Config:
                 else:
                     curves.append(item)
             result.upgrade_mapping()
-            _mapping(result.mapping, changes, zones, curves)
+            policy = edits.EditPolicy(rules.from_info(config.source), edits.Mode.BATCH)
+            _mapping(result.mapping, policy, changes, zones, curves)
             if zones or "curves" in changes:
-                _POLICY.validate_zones(result.mapping, previous=config.mapping)
+                policy.validate_zones(result.mapping, previous=config.mapping)
         except TypeError as exc:
             raise ValueError(f"invalid mapping field type ({exc})") from exc
     if "vibration" in changes:

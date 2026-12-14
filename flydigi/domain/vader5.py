@@ -17,8 +17,8 @@ from typing import Any, Mapping, Protocol, Sequence
 from ..codecs.gpa6 import actions, blocks, feedback, inspection, macros, migration, profile, rules, wire
 from ..codecs.gpa6.issues import Issue
 from ..codecs.gpa6.motors import MotorConfig, SIDES
-from . import controls
-from .devices import Driver, VADER, valid_uid
+from . import builds, controls
+from .devices import Driver, valid_uid
 from .native import Plan, Snapshot, Step
 from .settings import validate_global
 
@@ -68,8 +68,11 @@ class Config:
         result._captured_mapping = snapshot.captured_mapping
         return result
 
+    def describe_mapping(self) -> dict[str, Any]:
+        return inspection.describe(self.mapping.blob, rules=rules.from_info(self.source))
+
     def playback_issues(self) -> tuple[Issue, ...]:
-        return inspection.playback_issues(self.mapping.blob, rules=rules.VADER_7228)
+        return inspection.playback_issues(self.mapping.blob, rules=rules.from_info(self.source))
 
     def matches_snapshot(self, other: Config) -> bool:
         """Check the controller, firmware, active slot and all captured RAM blocks."""
@@ -85,7 +88,7 @@ class Config:
         return copy.deepcopy(self)
 
     def settings(self) -> dict[str, Any]:
-        return blocks.global_config(self.global_data, VADER.versions[0])
+        return blocks.global_config(self.global_data, self.source["format_versions"][0])
 
     def set_setting(self, name: str, value: bool | int) -> None:
         validate_global(name, value)
@@ -133,11 +136,11 @@ def validate_source(source: dict[str, Any]) -> None:
         raise ValueError("missing or unexpected Vader backup source fields")
     firmware = source["firmware"]
     versions = source["format_versions"]
-    if (type(source["device_type"]) is not int or source["device_type"] != VADER.device_type
-            or type(source["features_raw"]) is not int or source["features_raw"] != VADER.features
-            or not isinstance(firmware, list) or len(firmware) != 7 or firmware[0] != VADER.firmware
-            or versions != list(VADER.versions)
+    if (not isinstance(firmware, list) or len(firmware) != 7
+            or not isinstance(versions, list) or len(versions) != 3
             or not all(type(v) is int and 0 <= v <= 65535 for v in firmware + versions)
+            or (build := builds.vader_for(source["device_type"], firmware[0], source["features_raw"])) is None
+            or tuple(versions) != build.versions
             or not valid_uid(source["uid"], Driver.VADER5) or type(source["mock"]) is not bool
             or type(source["slot"]) is not int or source["slot"] not in range(4)
             or not isinstance(source["captured_at"], str)
@@ -145,16 +148,12 @@ def validate_source(source: dict[str, Any]) -> None:
         raise ValueError("invalid Vader backup identity, firmware, formats or slot")
 
 
-def inspect_mapping(data: bytes | bytearray, *, count_conflicts: bool = False) -> dict[str, Any]:
-    """Report loader failures separately from accepted mappings with playback quirks."""
-    return inspection.describe(data, rules=rules.VADER_7228, count_conflicts=count_conflicts)
-
-
 class MappingRefused(wire.ProtocolError):
     """Firmware can refuse an otherwise readable mapping."""
 
-    def __init__(self, decoded: dict[str, Any], issues: tuple[Issue, ...]) -> None:
+    def __init__(self, decoded: dict[str, Any], issues: tuple[Issue, ...], build: rules.BuildRules) -> None:
         self.issues = tuple(issues)
+        self._build = build
         self._identities = Counter(issue.repair_identity for issue in self.issues)
         # Each direct self-binding on an extra button accounts for exactly
         # one warning. A local remap cannot repair other kinds of failures.
@@ -169,7 +168,7 @@ class MappingRefused(wire.ProtocolError):
 
     def is_partial_repair(self, previous: profile.MappingConfig) -> bool:
         """Only for editing a local draft. Both layouts must be compared as 1.10."""
-        issues = inspection.activation_issues(previous.blob, rules=rules.VADER_7228)
+        issues = inspection.activation_issues(previous.blob, rules=self._build)
         prior = Counter(issue.repair_identity for issue in issues)
         # Counter comparisons were added in Python 3.10.
         return self._identities != prior and not (self._identities - prior)
@@ -186,10 +185,11 @@ class MappingRefused(wire.ProtocolError):
 
 def _validate_mapping(config: _Profile) -> None:
     blob = config.mapping.blob
-    report = inspection.inspect_mapping(blob, rules=rules.VADER_7228)
+    build = rules.from_info(config.source)
+    report = inspection.inspect_mapping(blob, rules=build)
     decoded = report.decoded
     if report.activation:
-        raise MappingRefused(decoded, report.activation)
+        raise MappingRefused(decoded, report.activation, build)
     if decoded["version"] != "1.10":
         if blob != config._captured_mapping:
             raise wire.ProtocolError("Vader mapping edits require XMUL 1.10")

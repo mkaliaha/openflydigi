@@ -428,7 +428,7 @@ class BackupTests(unittest.TestCase):
                     body += bytes((kind, len(value))) + value + b"\xff\0"
                     blob = blocks.wrap_blob(body)
                     candidate = drafts.Config({**self.wanted.blocks(), 5: blob}, self.current.source)
-                    decoded = drafts.inspect_mapping(blob)
+                    decoded = candidate.describe_mapping()
                     if version == 10:
                         self.assertNotIn("activation_warnings", decoded)
                         drafts.check_compatible(self.current, backup.unpack_config(backup.pack_config(candidate)))

@@ -15,6 +15,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from flydigi import xhaptics_profiles as profiles
 from flydigi import games, xhaptics_games as audio, xhaptics_presets as presets  # noqa: E402
 
 
@@ -22,6 +23,9 @@ class GamePackages(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
+        config = patch.object(profiles, "directory", return_value=Path(tmp.name, "config"))
+        config.start()
+        self.addCleanup(config.stop)
         data = patch.object(games, "DATA_DIR", Path(tmp.name))
         data.start()
         self.addCleanup(data.stop)
@@ -63,11 +67,11 @@ class GamePackages(unittest.TestCase):
         self.assertEqual(len(packages), 2)
         with patch("urllib.request.urlopen") as get:
             for query in ("42", "Sample 42", "SAMPLE42"):
-                self.assertEqual(presets.game_profile(query), self.default)
+                self.assertEqual(profiles.resolve(query)[0], self.default)
             with self.assertRaisesRegex(ValueError, "ambiguous"):
-                presets.game_profile("sample")
+                profiles.resolve("sample")
             with self.assertRaisesRegex(ValueError, "no xHaptics"):
-                presets.game_profile("4")
+                profiles.resolve("4")
             get.assert_not_called()
         self.assertFalse((games.DATA_DIR / "gamelist.json").exists())
 
@@ -79,7 +83,7 @@ class GamePackages(unittest.TestCase):
             with patch("urllib.request.urlopen", return_value=io.BytesIO(blob)):
                 self.assertEqual(audio.install(package), ["grip_dsp/test", "trigger_dsp/test"])
             self.assertEqual(package.override.exists(), custom)
-            self.assertEqual(presets.game_profile("sample42"), package.override if custom else self.default)
+            self.assertEqual(profiles.resolve("sample42")[0], package.override if custom else self.default)
             self.assertEqual(json.loads(package.path.read_bytes())["grip"]["mix"]["grip"]["gain"], gain)
 
     def test_reject_invalid_updates(self):

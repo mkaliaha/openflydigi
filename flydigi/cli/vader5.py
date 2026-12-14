@@ -14,7 +14,7 @@ from flydigi.application import vader5_edit
 from flydigi.application.restore import preview
 from flydigi.application.settings import SettingChange, set_settings
 from flydigi.codecs.gpa6.blocks import lighting_config
-from flydigi.domain.vader5 import Config, inspect_mapping
+from flydigi.domain.vader5 import Config
 from flydigi.domain.vader5_profile import Profile
 from flydigi.drivers import restore as restores, vader5
 from flydigi.drivers.settings import VaderSettings
@@ -102,7 +102,7 @@ def show(config, preview):
         "uid": config.source["uid"], "slot": config.cfg_id + 1,
         "mock": config.source["mock"], "preview": preview,
         "settings": config.settings(), "lighting": lighting_config(config.lighting),
-        "mapping": inspect_mapping(config.mapping.blob),
+        "mapping": config.describe_mapping(),
         "vibration": {target: config.vibration(target) for target in ("grips", "left", "right")},
     }, ensure_ascii=False, indent=2))
 

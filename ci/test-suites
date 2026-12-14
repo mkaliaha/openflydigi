@@ -48,6 +48,7 @@ backend tests/test_identity.py
 backend tests/test_macros.py
 backend tests/test_legacy_profiles.py
 backend tests/test_mapping.py
+backend tests/test_mapping_extension.py
 backend tests/test_native_plans.py
 backend tests/test_native_restore.py
 backend tests/test_navigation.py
@@ -65,9 +66,11 @@ backend tests/test_renderer.py
 backend tests/test_screen.py
 backend tests/test_screen_ota.py
 backend tests/test_settings.py
+backend tests/test_setup.py
 shell tests/test_shell.py
 backend tests/test_vader5.py
 backend tests/test_vader5_backup.py
+models tests/test_vader5_builds_gui.py
 backend tests/test_vader5_edit.py
 backend tests/test_vader5_library.py
 backend tests/test_vader5_live.py

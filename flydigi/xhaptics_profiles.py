@@ -69,15 +69,15 @@ def resolve(name):
     """Return a base profile and the ordered files that override it."""
     layers = [directory() / "global.json"]
     if name == "default":
-        return presets.game_profile("default"), layers
+        return presets.default_profile(), layers
     if Path(name).name != name or name.endswith(".json"):
-        return presets.game_profile(name), []
+        return presets.profile_file(Path(name)), []
     try:
         custom = _named("custom", name)
     except ValueError:
         custom = None  # Catalog titles can contain punctuation.
     if custom and custom.is_file():
-        return presets.game_profile("default"), layers + [custom]
+        return presets.default_profile(), layers + [custom]
     local = presets.directory() / "game_profiles" / (name + ".json")
     if local.is_file():
         return local, []

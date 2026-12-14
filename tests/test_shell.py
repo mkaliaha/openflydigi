@@ -64,7 +64,8 @@ except ImportError:
     print("PySide6 not installed -- skipping shell tests")
     sys.exit(0)
 
-from flydigi import gpa6, host_client, mock, prefs, setup
+from flydigi import gpa6, host_client, mock, prefs
+from flydigi.host import probes
 from flydigi.codecs.gpa6 import blocks, migration, profile as xmul
 from gui import app as gui_app
 from gui.coordinators import selection as polling
@@ -2789,7 +2790,7 @@ def test_tray_controls(qt_app):
     with (patch.object(host_client, "detection", return_value=detector),
           patch.object(host_client, "set_detection", side_effect=stop_game),
           patch.object(host_client, "set_login", side_effect=AssertionError("changed login")),
-          patch.object(setup, "checks", return_value=[]),
+          patch.object(probes, "checks", return_value=[]),
           patch.object(host_client, "sessions", side_effect=list_sessions) as sessions,
           patch.object(host_client, "stop_relay", side_effect=stop_relay) as stop,
           patch.object(QSystemTrayIcon, "isSystemTrayAvailable", return_value=True) as available):

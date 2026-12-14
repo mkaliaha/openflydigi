@@ -47,16 +47,15 @@ with tempfile.TemporaryDirectory() as directory:
     stage.stage(native)
     shutil.copytree(native / "usr/libexec/openflydigi", runtime)
     shutil.copytree(native / "usr/lib/udev/rules.d", runtime / "udev", dirs_exist_ok=True)
-    entry = stage.setup.desktop_text("OpenFlydigi")
+    entry = stage.templates.desktop_text("OpenFlydigi")
     (app / "openflydigi.desktop").write_text(entry.replace("Icon=input-gaming", "Icon=openflydigi"))
 
 for name in ("desktop.py", "host-action.py"):
     copy_file(recipe / name, runtime / name)
 copy_file(recipe / "AppRun", app / "AppRun")
 (runtime / "version").write_text(version + "\n")
-commands = [item.installed for item in stage.inventory.COMMANDS]
-(runtime / "commands").write_text("\n".join([*commands, "xhaptics-render"]) + "\n")
-copy_file(ort / "lib/libonnxruntime.so.1.32.0", runtime / "bin/libonnxruntime.so.1")
+(runtime / "commands").write_text(stage.inventory.appimage_commands())
+copy_file(ort / "lib/libonnxruntime.so.1.32.0", runtime / "bin" / stage.inventory.VOICE_LIB)
 
 # Debian's Python locates its standard library relative to the executable.
 distro_copy(sys.executable, app / "usr/bin/python3")

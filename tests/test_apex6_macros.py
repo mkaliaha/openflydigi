@@ -117,6 +117,17 @@ class MacroTests(unittest.TestCase):
         self.assertEqual(result[start + 5], 0xa5)
         self.assertEqual(result[start + 9:start + 11], b"\xc3\x7f")
 
+    def test_reserved_bytes_follow_macro_events_after_deletion_and_retiming(self):
+        self.config.set_macro(7, pair("a") + pair("x"))
+        data, _, records, _ = self.config._macro_layout(0)
+        _, start, end = records[0]
+        raw = bytearray(data)
+        raw[start + 10:end:7] = b"\x01\x02\x03\x04"
+        config = profile.MappingConfig(layout.pack(raw))
+        config.set_macro(7, pair("x", 96))
+        data, _, records, _ = config._macro_layout(0)
+        self.assertEqual(data[start + 10:records[0][2]:7], b"\x03\x04")
+
     def test_unknown_stored_events_modes_and_targets_can_be_renamed_losslessly(self):
         data, _, records, _ = self.config._macro_layout(0)
         start = records[0][1]

@@ -11,24 +11,24 @@ checklist:
     tools/apex5-setup
 
 Only install-rules needs administrator access. It uses pkexec on the host.
-See flydigi.setup.escalation_for for container launch options.
+See flydigi.host.environment.escalation_for for container launch options.
 """
 import argparse
 import os
-import subprocess
 
 from .common import Effect, register, resolve, run
-from flydigi import host_client, setup
+from flydigi import host_client
+from flydigi.host import environment, install, probes, readiness
 
-MARK = {setup.OK: "ok", setup.FAIL: "FAIL", setup.SKIP: "--", setup.UNKNOWN: "?"}
+MARK = {readiness.OK: "ok", readiness.FAIL: "FAIL", readiness.SKIP: "--", readiness.UNKNOWN: "?"}
 
 
 def show(args):
-    checks = setup.checks()
+    checks = probes.checks()
     width = max(len(c.label) for c in checks)
     for c in checks:
         print(f"  [{MARK[c.state]:>4}]  {c.label:<{width}}  {c.detail}")
-    failed = [c for c in checks if c.state == setup.FAIL]
+    failed = [c for c in checks if c.state == readiness.FAIL]
     if failed:
         fixes = sorted({c.fix for c in failed if c.fix})
         # Not every failure has a fix here -- a kernel without vhci-hcd is real
@@ -45,18 +45,9 @@ def show(args):
 
 def install_rules(args):
     """Copy the rules into /etc, escalating first if we are not root."""
-    setup.require_source_install()
     if os.geteuid() != 0:
-        argv = setup.escalation("install-rules")
-        print("escalating: " + " ".join(argv))
-        try:
-            return subprocess.run(argv).returncode
-        except OSError as exc:
-            print(f"could not escalate ({exc}).\nRun this on the host instead:\n"
-                  f"  sudo cp {setup.RULES_SOURCE} {setup.RULES_TARGET}\n"
-                  f"  sudo udevadm control --reload && sudo udevadm trigger")
-            return 1
-    print(f"installed {setup.install_rules()}")
+        return install.request_rules(capture=False, announce=lambda cmd: print(f"escalating: {cmd}", flush=True)).returncode
+    print(f"installed {install.install_rules()}")
     return 0
 
 
@@ -100,41 +91,41 @@ def stop_relay(args):
 
 
 def install_unit(args):
-    print(f"wrote {setup.install_unit()}")
+    print(f"wrote {install.install_unit()}")
     return 0
 
 
 def remove_unit(args):
-    setup.remove_unit()
+    install.remove_unit()
     print("unit removed")
     return 0
 
 
 def install_desktop(args):
     try:
-        path = setup.install_desktop()
+        path = install.install_desktop()
     except RuntimeError as exc:
         print(exc)
         return 1
     print(f"wrote {path}")
-    print(f"  runs: {setup.desktop_exec()}")
+    print(f"  runs: {environment.desktop_exec()}")
     return 0
 
 
 def remove_desktop(args):
-    setup.remove_desktop()
+    install.remove_desktop()
     print("menu entry removed")
     return 0
 
 
 def set_enabled(args):
-    state = setup.set_enabled(args.cmd == "enable")
+    state = host_client.set_login(args.cmd == "enable")
     print("start at login: " + ("on" if state else "off"))
     return 0 if state == (args.cmd == "enable") else 1
 
 
 def set_running(args):
-    state = setup.set_running(args.cmd == "start")
+    state = host_client.set_detection(args.cmd == "start")
     print("daemon: " + ("running" if state else "stopped"))
     return 0 if state == (args.cmd == "start") else 1
 

@@ -6,6 +6,7 @@
 from datetime import datetime, timezone
 
 from .. import identity, gpa6
+from ..codecs.gpa6 import rules
 from ..codecs.gpa6.blocks import RAM_BLOCKS
 
 
@@ -27,7 +28,7 @@ class ApexEditor(gpa6.Protocol):
         self.formats = self.versions()
         self.build = self._build(info)
         self.expected_slot = None
-        self.verify_mapping_crc = info["device_type"] == 150 and info["firmware"][0] in (0x9068, 0x9086)
+        self.verify_mapping_crc = rules.from_info(info).verify_mapping_crc
 
     def check_dispatch(self, *, staging=False):
         if self._check_cancelled is not None:

@@ -49,7 +49,8 @@ def preview(package: Package, destination: Snapshot, *, save: bool = False) -> P
         trigger_haptic = bool(source["features_raw"] & (1 << FEATURES.index("trigger_haptic")))
         plan = plan_profile(destination, package.contents, trigger_haptic=trigger_haptic, restore=True, save=save)
         profile = ProfileConfig.thaw(plan.wanted)
-        issues = profile.playback_issues() if rules.from_info(source).measured else ()
+        build = rules.from_info(source)
+        issues = profile.issues_for(build) if build.measured else ()
     else:
         current = vader5.Config.thaw(destination)
         if package.scope is RestoreScope.VADER_PROFILE:

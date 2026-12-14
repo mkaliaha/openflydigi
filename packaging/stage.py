@@ -11,14 +11,14 @@ import sys
 
 SOURCE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SOURCE))
-from flydigi import setup
+from flydigi.host import templates
 from flydigi.host import commands as inventory
 
 
 def stage(dest):
     if dest == Path("/"):
         raise ValueError("specify a staging directory")
-    runtime = setup.PACKAGE_ROOT
+    runtime = templates.PACKAGE_ROOT
     tree = dest / runtime.relative_to("/")
     commands = dest / "usr/bin"
     commands.mkdir(parents=True, exist_ok=True)
@@ -41,22 +41,23 @@ def stage(dest):
         (tree / "tools" / name).chmod(0o755)
     for command in inventory.COMMANDS:
         write(commands / command.installed, f'#!/bin/sh\nexec /usr/bin/python3 {runtime}/tools/{command.script} "$@"\n', 0o755)
-    write(commands / "openflydigi",
+    write(dest / templates.PACKAGE_LAUNCHER.lstrip("/"),
           f'#!/bin/sh\ncd {runtime} || exit 1\nexec /usr/bin/python3 -m gui "$@"\n', 0o755)
-    shutil.copyfile(SOURCE / "bin/xhaptics-render", tree / "bin/xhaptics-render")
-    (tree / "bin/xhaptics-render").chmod(0o755)
-    (commands / "xhaptics-render").symlink_to(os.path.relpath(runtime / "bin/xhaptics-render", "/usr/bin"))
+    renderer = Path("bin") / inventory.RENDERER
+    shutil.copyfile(SOURCE / renderer, tree / renderer)
+    (tree / renderer).chmod(0o755)
+    (commands / inventory.RENDERER).symlink_to(os.path.relpath(runtime / renderer, "/usr/bin"))
 
-    rules = Path("/usr/lib/udev/rules.d") / setup.RULES_NAME
-    write(dest / rules.relative_to("/"), Path(setup.RULES_SOURCE).read_text())
-    (tree / "udev" / setup.RULES_NAME).symlink_to(os.path.relpath(rules, runtime / "udev"))
-    write(dest / setup.PACKAGE_DESKTOP.lstrip("/"), setup.desktop_text("/usr/bin/openflydigi"))
+    rules = Path("/usr/lib/udev/rules.d") / templates.RULES_NAME
+    write(dest / rules.relative_to("/"), (SOURCE / "udev" / templates.RULES_NAME).read_text())
+    (tree / "udev" / templates.RULES_NAME).symlink_to(os.path.relpath(rules, runtime / "udev"))
+    write(dest / templates.PACKAGE_DESKTOP.lstrip("/"), templates.desktop_text(templates.PACKAGE_LAUNCHER))
     python = "/usr/bin/python3"
     helper = runtime / "tools" / inventory.SERVICE
     units = dest / "usr/lib/systemd/user"
-    write(units / setup.SERVICE, setup.unit_text(python, runtime / "tools/flydigid"))
-    write(units / setup.HELPER_SERVICE, setup.helper_unit_text(python, helper))
-    write(dest / "usr/share/dbus-1/services" / setup.ACTIVATION.name, setup.activation_text(python, helper))
+    write(units / templates.SERVICE, templates.unit_text(python, runtime / "tools" / inventory.DAEMON))
+    write(units / templates.HELPER_SERVICE, templates.helper_unit_text(python, helper))
+    write(dest / "usr/share/dbus-1/services" / templates.ACTIVATION_NAME, templates.activation_text(python, helper))
 
 
 if __name__ == "__main__":

@@ -449,6 +449,14 @@ def transfer(link, picture, progress=None):
             raise OtaError(f"opcode {opcode}: expected a reply for {expect}, got {got}")
         return result, body
 
+    erases = (len(data) + ERASE_BLOCK - 1) // ERASE_BLOCK
+    writes = (len(data) + WRITE_CHUNK - 1) // WRITE_CHUNK
+    total = erases + writes
+    done = 0
+    # Retire the bootloader reconnect hint before sending any serial command.
+    if progress:
+        progress(done, total)
+
     _result, body = exchange(OP_PIC_GET_BASE, bytes([
         picture_type(len(frames)),
         len(frames) & 0xFF,
@@ -459,17 +467,12 @@ def transfer(link, picture, progress=None):
         raise OtaError("the pad did not return a picture base address")
     base = struct.unpack("<I", body[:4])[0]
     if strict:
-        erase_size = ((len(data) + ERASE_BLOCK - 1) // ERASE_BLOCK) * ERASE_BLOCK
+        erase_size = erases * ERASE_BLOCK
         if base % ERASE_BLOCK or base + erase_size > 0x100000000:
             raise OtaError("screen returned an unaligned or overflowing picture address")
         time.sleep(0.2)  # The native updater settles after the base-address reply.
 
     exchange(OP_PIC_GET_VERSION, expect=OP_PIC_GET_VERSION)
-
-    erases = (len(data) + ERASE_BLOCK - 1) // ERASE_BLOCK
-    writes = (len(data) + WRITE_CHUNK - 1) // WRITE_CHUNK
-    total = erases + writes
-    done = 0
 
     for index in range(erases):
         exchange(OP_ERASE, struct.pack("<I", base + index * ERASE_BLOCK),

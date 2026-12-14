@@ -25,7 +25,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from flydigi import games, prefs, setup  # noqa: E402
+from flydigi.host import environment, probes, templates
+from flydigi import games, prefs  # noqa: E402
 from flydigi.storage import files, preferences as store
 from tests import game_data
 
@@ -389,19 +390,19 @@ def main():
     b = "# SPDX-License-Identifier: CC0-1.0\n\nKERNEL==\"hidraw*\", TAG+=\"uaccess\"\n"
     # REUSE-IgnoreEnd
     results.append(check("rule comparison ignores comments",
-                         setup.effective_rules(a) == setup.effective_rules(b)))
+                         templates.effective_rules(a) == templates.effective_rules(b)))
     results.append(check("rule comparison sees a real change",
-                         setup.effective_rules(a) != setup.effective_rules(
+                         templates.effective_rules(a) != templates.effective_rules(
                              a.replace("hidraw", "hidraw9"))))
 
     # The unit has to name the host interpreter and the daemon, since it runs
     # on the host while this may be imported from inside the container.
-    unit = setup.unit_text()
-    interpreter = setup.host_python()
+    unit = environment.registration_files()[environment.UNIT_PATH]
+    interpreter = environment.host_python()
     results.append(check("unit runs the host interpreter", interpreter in unit,
                          interpreter))
     results.append(check("the interpreter it names actually exists",
-                         os.path.exists(setup.host_path(interpreter)),
+                         os.path.exists(environment.host_path(interpreter)),
                          interpreter))
     results.append(check("unit points at flydigid", "tools/flydigid" in unit))
     results.append(check("unit starts at login when enabled",
@@ -409,8 +410,8 @@ def main():
 
     # The launcher is written into the shared home but run by the host's menu,
     # so from inside a container it has to re-enter that container by name.
-    command = setup.desktop_exec()
-    box = setup.container_name()
+    command = environment.desktop_exec()
+    box = environment.container_name()
 
     def shell_words(command):
         # Decode a desktop string, then its quoted Exec argument and field codes.
@@ -419,7 +420,7 @@ def main():
         return shlex.split(script.replace("%%", "%"))
 
     results.append(check("the launcher changes directory first",
-                         shell_words(command)[:2] == ["cd", setup.ROOT], command))
+                         shell_words(command)[:2] == ["cd", environment.ROOT], command))
     results.append(check("the launcher starts the app module",
                          command.endswith('-m gui"'), command))
     if box:
@@ -432,62 +433,62 @@ def main():
                              command.startswith("bash -lc"), command))
 
     results.append(check("native launcher setup probes for PySide6",
-                         setup.desktop_target_runs_the_app() is bool(
+                         probes.desktop_target_runs_the_app() is bool(
                              box or _pyside_here()), str(box)))
 
     # The entry records which box to re-enter at the moment it is written, so
     # what it names has to be checked, not just that a file is there.
     results.append(check("the box is read out of a distrobox Exec line",
-                         setup._named_container(
+                         templates.named_container(
                              'distrobox enter -n a-box -- bash -lc "x"') == "a-box"))
     results.append(check("and out of a toolbox one",
-                         setup._named_container('toolbox run -c a-box bash -lc "x"')
+                         templates.named_container('toolbox run -c a-box bash -lc "x"')
                          == "a-box"))
     results.append(check("a native Exec line names no box",
-                         setup._named_container('bash -lc "x"') is None))
+                         templates.named_container('bash -lc "x"') is None))
 
     with tempfile.TemporaryDirectory() as tmp:
-        real = setup.DESKTOP_PATH
+        real = environment.DESKTOP_PATH
         try:
             def entry_saying(line):
-                setup.DESKTOP_PATH = os.path.join(tmp, "e.desktop")
-                with open(setup.DESKTOP_PATH, "w") as fh:
+                environment.DESKTOP_PATH = os.path.join(tmp, "e.desktop")
+                with open(environment.DESKTOP_PATH, "w") as fh:
                     fh.write(f"[Desktop Entry]\nExec={line}\n")
 
             entry_saying(command)
             results.append(check("an entry for this checkout counts as installed",
-                                 setup.desktop_installed()))
+                                 probes.desktop_installed()))
 
             entry_saying('bash -lc "cd /somewhere/else && exec python3 -m gui"')
             results.append(check("an entry for another checkout does not",
-                                 not setup.desktop_installed()))
+                                 not probes.desktop_installed()))
 
-            with patch.object(setup, "ROOT", os.path.join(tmp, """pad's "%f" $HOME `id` ; other""")):
-                quoted = setup.desktop_exec()
+            with patch.object(environment, "ROOT", os.path.join(tmp, """pad's "%f" $HOME `id` ; other""")):
+                quoted = environment.desktop_exec()
                 entry_saying(quoted)
                 results.append(check("the checkout is one literal shell argument",
-                                     shell_words(quoted) == ["cd", setup.ROOT, "&&", "exec",
+                                     shell_words(quoted) == ["cd", environment.ROOT, "&&", "exec",
                                                              "python3", "-m", "gui"]
-                                     and "%%f" in quoted and setup.desktop_installed(), quoted))
-            if setup.container_name():
-                entry_saying(f'distrobox enter -n not-this-box -- {setup._desktop_command()}')
+                                     and "%%f" in quoted and probes.desktop_installed(), quoted))
+            if environment.container_name():
+                entry_saying(f'distrobox enter -n not-this-box -- {environment.shell_command()}')
                 results.append(check("an entry naming another box does not",
-                                     not setup.desktop_installed()))
+                                     not probes.desktop_installed()))
         finally:
-            setup.DESKTOP_PATH = real
+            environment.DESKTOP_PATH = real
 
-    entry = setup.desktop_text()
+    entry = templates.desktop_text(environment.desktop_exec(), environment.container_name())
     # Against `gui/main.py` itself rather than against a literal: the two names
     # have to agree or the window is not associated with its launcher, and a
     # test that spells the answer out passes happily while they drift apart.
     # Read as text, because this file is one of the ones that must not import Qt.
-    with open(os.path.join(setup.ROOT, "gui", "main.py")) as fh:
+    with open(os.path.join(environment.ROOT, "gui", "main.py")) as fh:
         declared = re.search(r'setDesktopFileName\("([^"]+)"\)', fh.read())
     results.append(check("the entry is named to match setDesktopFileName",
                          declared is not None
-                         and setup.DESKTOP_NAME == declared.group(1) + ".desktop"))
+                         and templates.DESKTOP_NAME == declared.group(1) + ".desktop"))
     results.append(check("the entry it replaces is not the one it installs",
-                         setup.STALE_DESKTOP != setup.DESKTOP_PATH))
+                         environment.STALE_DESKTOP != environment.DESKTOP_PATH))
     results.append(check("the entry declares itself an application",
                          "Type=Application" in entry))
     results.append(check("the entry does not open a terminal",

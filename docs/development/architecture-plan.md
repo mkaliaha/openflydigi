@@ -1,10 +1,11 @@
 # Architecture plan for OpenFlydigi
 
 **Proposed on 14 December 2026** for `research/13-vader5-gpa6` at
-`4d28e2c`. This is a migration plan. The paths in the target design are
-proposals. [The review](architecture-review.md) records current behavior,
-source references and reproductions. [Current architecture](architecture.md)
-and [desktop behavior](desktop.md) describe the application as shipped.
+`4d28e2c`. [The review](architecture-review.md) describes the original
+behavior. The [implementation record](architecture-progress.md) tracks
+verified phases and design changes. See [current architecture](architecture.md),
+[desktop behavior](desktop.md) and [unreleased changes](architecture-changes.md)
+for the implemented interfaces and compatibility decisions.
 
 [Target structure](#target-structure-and-dependency-rules) ·
 [Contracts](#contracts-to-agree-on-first) ·

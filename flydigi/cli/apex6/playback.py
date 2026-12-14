@@ -14,6 +14,7 @@ import wave
 from ... import device, ds5_session, gpa6, identity, registry, waveform, xhaptics
 from ...runtime.playback import control
 from ...drivers import bus
+from ...host.commands import RENDERER
 from .session import Invocation
 
 
@@ -39,7 +40,7 @@ def fusion_options(args, parser, root):
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     if args.renderer is None:
-        binary = root / "bin" / "xhaptics-render"
+        binary = root / "bin" / RENDERER
         if not binary.is_file() or not os.access(binary, os.X_OK):
             parser.error("missing xhaptics-render. Run make -C xhaptics first")
         args.renderer = str(binary)
@@ -65,7 +66,7 @@ def forza(job: Invocation) -> int:
         parser.error("forza-play requires a port in 1..65535 and does not support --reconnect")
     ctrl, uid, protocol = job.device.handle, job.device.uid, job.device.protocol
     from flydigi import xhaptics_presets, xhaptics_racing
-    binary = job.context.root / "bin" / "xhaptics-render"
+    binary = job.context.root / "bin" / RENDERER
     profile = xhaptics_presets.directory() / "racing" / (args.game + ".json")
     command = [str(binary), "forza-monitor", "-motor-stream", "-profile", str(profile),
                "-preset", args.preset, "-port", str(args.port), "-duration", args.duration]

@@ -20,7 +20,7 @@ legacy slot may activate it. The model check here is only one part of that
 decision. The access layer also checks identity, framing and current support.
 """
 from . import motion
-from .domain.devices import firmware_name
+from .domain.builds import firmware_name
 from .domain.models import (
     CAPABILITIES, DEVICE_TYPES, PRODUCT_NAMES, SUPPORTED, UID_LEN, can, code_for, firmware_error,
 )

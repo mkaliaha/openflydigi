@@ -7,10 +7,10 @@ from [physical test results](../../PROGRESS.md).
 
 ## Phase gates
 
-Mark a phase verified only after checking its exit criteria against the
-integrated tree. Keep the specific remaining work here, including any
-deliberate changes to the design. Run independent reviews of the changes
-before closing each phase.
+Each phase includes independent review and verification against the
+integrated tree. See the [unreleased changes](architecture-changes.md) for
+compatibility decisions and [current architecture](architecture.md) for
+the resulting interfaces.
 
 | Phase | State | Deliverables and verification |
 |---|---|---|
@@ -21,7 +21,7 @@ before closing each phase.
 | 4 | Verified | Plain edit sessions, scoped jobs, Qt coordinators, editor projections and discard behavior. Run pure, Qt, Kirigami and static checks. |
 | 5 | Verified | Verify locked preferences, reviewed packages, raw macro choice, screen handover and dock catalog and updates. |
 | 6 | Verified | Exercise Auto, relay and renderer ownership, control events, failure and timing contracts. Compare synthetic streams and run Go checks. |
-| 7 | In progress | Consolidate host setup and packaging, smoke-test installed trees, remove retired paths, enforce imports and types, prove all three extension exercises. |
+| 7 | Verified | Consolidate host setup and packaging, smoke-test installed trees, remove retired paths, enforce imports and types, prove all three extension exercises. |
 
 ## Verification scope
 
@@ -151,7 +151,8 @@ existing simulated profiles, including Save timeouts and rejected edits.
   and identical effects, output, statuses and final bytes. It added 354
   build reads, 354 UUID reads, 170 format reads and 56 slot checks.
   The 19 Vader operations added a build and UID check at each dispatch.
-  Timing on real controllers and the firmware emulator remain unverified.
+  Controller timing remains unverified. Phase 7 records the separate
+  offline Vader firmware replay.
 
 Phase 3 passed through `cb7b996`. The integrated suite ran 56 backend
 scripts, ten model scripts including 904 custom checks, 481 shell checks
@@ -175,8 +176,8 @@ staged installation, test inventory and whitespace passed.
 - Screen framing, immutable encoder results and the Qt projection have
   separate owners. An unfinished gesture or an incomplete encode cannot
   send old or partial frames. The focused run passed 908 custom checks.
-  Dock editing, navigation and native session integration, independent
-  review, documentation and the complete phase gate remain open.
+  Dock editing, navigation and native sessions followed in the integrated
+  review below.
 
 Independent review and integration found additional Phase 4 issues.
 
@@ -236,7 +237,10 @@ version selection, install staging, test inventory and whitespace passed.
   captures and 20 CLI traces. Review exposed a truncated heartbeat, stale
   readback, disconnect or duplicate UID retaining a queued request, lost
   acknowledgements and illegal switch levels. Reproduced and fixed these
-  cases. A passive refresh leaves the lighting draft intact.
+  cases. A passive refresh leaves the lighting draft intact. The first
+  CLI comparison used a mock configuration that allowed physical discovery.
+  Only the mock dock appeared. All 20 traces matched again with physical
+  discovery disabled.
 - The panel codec and picture preparation are shared. Negative cases include
   invalid frames before selection, wrong UID or cable, an existing or second
   bootloader, wrong USB root, replaced descriptor, missing ACK and partial
@@ -272,7 +276,7 @@ with no missed 8 ms deadlines or drops. The deterministic Python workload
 peaked at 32 ticks normally and 120 during a 104 ms interruption with 12
 missed deadlines, 88 dropped ticks and one resync. A relay burst of 4,096
 edges reached 4,097 input events and over 2,100 pending trigger changes.
-Repeat the same workloads after extraction and check cleanup.
+The same workloads were repeated after extraction, including worker cleanup.
 
 - [Engine registration](../../flydigi/runtime/engines.py) and supervision
   are separate. A test engine leased one output, failed, restarted at
@@ -319,6 +323,73 @@ behavior still require separate device acceptance.
 
 ### Phase 7
 
-Check the installed command graph, split source installation and probes,
-remove the remaining import exceptions and exercise a new device build
-and mapping action. The third exercise ran during the supervisor change.
+This phase covered installation, probes, command dependencies and the
+remaining import exceptions. The new build and mapping exercises joined
+the engine exercise from Phase 6.
+
+- The local fallback and both D-Bus listings have one public v1 projection.
+  Missing flags from older helpers default to false. The private start time
+  remains available for stop verification. The simulated lock holder
+  produced identical records on an activated bus and a private bus with no
+  activation directory.
+- Retired `setup.py` and `helper_install.py`. Separated pure readiness and
+  templates from environment discovery, service control, probes, source
+  changes and runtime generations. Tested private HOME and XDG directories,
+  a real helper and activation bus, and a stand-in for the service manager.
+  Rejected foreign units before contacting services. A failed upgrade restores
+  the registration bytes, previous generation and a previously active
+  detector. Inactive and unknown detector states do not cause a start.
+- Native staging and AppDir dispatch consume one manifest of 19 Python
+  commands plus the renderer. The private host subset consists of the
+  service and five tools, derived from the daemon's launches. Package
+  recipes retain platform dependency names and voice-library policy.
+  Verified the script targets, help and Steam wrapper exit propagation
+  from an isolated home, mock settings write and readback, offline frame,
+  Vader backup, AppDir aliases, service entry points and renderer discovery.
+  The native Fedora 45 tree in an offline container loaded the Qt singleton
+  and all 17 installed pages. No host configuration was changed.
+- Removed the last three backend cycle exceptions. The AST check covers
+  local imports and GUI runtime edges, with annotation-only GUI references
+  still checked for layer direction. Only the bus adapter imports the mock
+  package. The application, codec and domain layers stay Qt-free.
+
+#### Extension checks
+
+| Test-only change | What the exercise exposed | Result |
+|---|---|---|
+| [Vader build](../../tests/test_vader5_builds_gui.py) | Some operations still selected the original timing rule. A changed build at final verification could pass if the bytes matched. | One hardware qualification lookup and one independent playback lookup. Both are required. The fixture changes 300 to 450 ms, exercises both interfaces, review, recovery and guarded restore, and rejects neighboring revisions and stale evidence. |
+| [Mapping target](../../tests/test_mapping_extension.py) | Positional reuse could move reserved bytes from deleted bindings, zones or steps. Older and retained layouts and implicit saves could bypass a model restriction. | One target declaration supplies fields, loader restrictions, zone support and individual warnings. Checked exact bytes, partial repair, warning identity after translation, confirmed restore and rollback. |
+| [Live engine](../../tests/test_auto_sessions.py) | Registration and supervision had been coupled. | One supervisor handles the test engine and both shipped engines. The fake clock proves restart, lease release and independent use of the other pad. |
+
+After these fixes the three test declarations add **zero** shipped builds,
+actions or engines and require **zero** edits to unrelated coordinators,
+pages, dispatch or supervisor branches. The synthetic fixtures are separate
+from the offline 7.2.2.8 Vader replay. The latter exercised 275 global,
+124 motor and 12 lighting edits, slot remaps, Save, conflict and restore.
+
+#### Final verification
+
+All seven suites passed on the archived tree at `52e3268`. The run covered
+66 backend scripts, 12 Qt model scripts including 935 custom checks, 483
+shell checks, 184 QML cases, Go audio and voice tests including inference
+and vet, and package staging. The installed Fedora tree also passed the
+separate activation, fallback and desktop checks above.
+
+After review, `dfe545f` moved the first progress notification ahead of
+the first serial request on both Apex families. The desktop can replace
+the reconnect hint as soon as the transfer starts. The Qt update is
+asynchronous. Repeated all 66 backend and 12 model scripts, including
+43 Apex screen tests, 52 legacy serial checks, 94 screen checks and
+936 custom model checks. Verified the three upload help forms.
+
+The dependency check covered 250 Python modules with no runtime cycles
+or layer violations. Generated 40 Qt types and 118 constant properties
+with zero qmllint warnings. Python 3.9 imports and help, mypy on 68 files,
+test registration, REUSE, actionlint, version selection and whitespace
+checks passed.
+
+Physical acceptance is limited to the Phase 5 handover checks. The
+base Apex 6 and native Vader paths still rely on simulation or replay.
+The Phase 6 overload timing result remains a limit. Package staging and
+the container installation leave full RPM, Debian and AppImage testing
+on target systems to the release process.
