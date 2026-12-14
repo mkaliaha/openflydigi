@@ -1,6 +1,6 @@
 # Architecture
 
-For the CLI, desktop and runtime assessment at `4d28e2c`, see the
+For the CLI, desktop and runtime assessment at `ae4c5ca`, see the
 [architecture review](architecture-review.md). The [migration plan](architecture-plan.md)
 describes the proposed boundaries, implementation order and acceptance tests.
 

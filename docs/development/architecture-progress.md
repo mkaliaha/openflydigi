@@ -2,7 +2,7 @@
 
 This is the implementation record for the [plan](architecture-plan.md).
 The [review](architecture-review.md) describes the starting point at
-`4d28e2c`. Keep that evidence separate from the current architecture and
+`ae4c5ca`. Keep that evidence separate from the current architecture and
 from [physical test results](../../PROGRESS.md).
 
 ## Phase gates
@@ -12,16 +12,21 @@ integrated tree. See the [unreleased changes](architecture-changes.md) for
 compatibility decisions and [current architecture](architecture.md) for
 the resulting interfaces.
 
-| Phase | State | Deliverables and verification |
-|---|---|---|
-| 0 | Verified | Register omitted cases, check minimum Python and test inventory. Reproduce and fix selection, input validation, job lifetime, storage, session projection, Auto and feedback failures. Run all seven suites. |
-| 1 | Verified | Separate framing, bus and observation from authorization. Verify targets on the claimed handle. Compare legacy, Apex and native Vader settings across CLI and Qt including lost readback. |
-| 2 | Verified | Importable command handlers, explicit effects and exit status, pure legacy edits and shared reads, reset, Apply, Save and guarded Switch copy. Check subprocess output and failure traces. |
-| 3 | Verified | Separate native codecs, issues, planning, execution and package storage. Compare byte-exact proposals, recovery, conflict and rollback paths. |
-| 4 | Verified | Plain edit sessions, scoped jobs, Qt coordinators, editor projections and discard behavior. Run pure, Qt, Kirigami and static checks. |
-| 5 | Verified | Verify locked preferences, reviewed packages, raw macro choice, screen handover and dock catalog and updates. |
-| 6 | Verified | Exercise Auto, relay and renderer ownership, control events, failure and timing contracts. Compare synthetic streams and run Go checks. |
-| 7 | Verified | Consolidate host setup and packaging, smoke-test installed trees, remove retired paths, enforce imports and types, prove all three extension exercises. |
+Each snapshot below has the same Git tree as the end of its original
+phase. The log retains the original commit IDs of individual test runs.
+Some ran before a phase's last fixes. For example, the CD2 fixture source
+`91010a5` is available at the phase 4 snapshot `fcaab6b`.
+
+| Phase | Snapshot | State | Deliverables and verification |
+|---|---|---|---|
+| 0 | `c90efb4` | Verified | Register omitted cases, check minimum Python and test inventory. Reproduce and fix selection, input validation, job lifetime, storage, session projection, Auto and feedback failures. Run all seven suites. |
+| 1 | `9d1bfc7` | Verified | Separate framing, bus and observation from authorization. Verify targets on the claimed handle. Compare legacy, Apex and native Vader settings across CLI and Qt including lost readback. |
+| 2 | `9878b95` | Verified | Importable command handlers, explicit effects and exit status, pure legacy edits and shared reads, reset, Apply, Save and guarded Switch copy. Check subprocess output and failure traces. |
+| 3 | `2e801cf` | Verified | Separate native codecs, issues, planning, execution and package storage. Compare byte-exact proposals, recovery, conflict and rollback paths. |
+| 4 | `fcaab6b` | Verified | Plain edit sessions, scoped jobs, Qt coordinators, editor projections and discard behavior. Run pure, Qt, Kirigami and static checks. |
+| 5 | `4bd5bf0` | Verified | Verify locked preferences, reviewed packages, raw macro choice, screen handover and dock catalog and updates. |
+| 6 | `cde67ec` | Verified | Exercise Auto, relay and renderer ownership, control events, failure and timing contracts. Compare synthetic streams and run Go checks. |
+| 7 | `33b9817` | Verified | Consolidate host setup and packaging, smoke-test installed trees, remove retired paths, enforce imports and types, prove all three extension exercises. |
 
 ## Verification scope
 
@@ -35,7 +40,7 @@ dispatch. Keep the previous file formats readable.
 ## Implementation log
 
 - Started on `architecture/migration` from the reviewed Vader branch.
-  Preserved the supplied plan, review and links as the baseline.
+  The original plan, review and links are available at `646c585`.
 
 ### Phase 0
 

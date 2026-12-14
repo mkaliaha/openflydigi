@@ -1,10 +1,11 @@
 # OpenFlydigi architecture review
 
 Reviewed **14 December 2026** at `4d28e2c2fc250983ad5e3f8910ffc2dd9b2e90ed`
-on `research/13-vader5-gpa6`. The comparison point is local `main` at
+on `research/13-vader5-gpa6`. The same tree is available at `ae4c5ca` in
+the reorganized history. The comparison point was local `main` at
 `56a49f9`. All line numbers and filenames refer to the reviewed revision.
 Links to retired files now point to the current owners of that behavior.
-To inspect the original source, use `git show 4d28e2c:flydigi/gpa6_config.py`
+To inspect the original source, use `git show ae4c5ca:flydigi/gpa6_config.py`
 with the original path. See the [migration record](architecture-progress.md)
 for changes since the review.
 
@@ -75,7 +76,7 @@ It does not certify every protocol handler, firmware image or DSP algorithm.
 | Public Python scripts listed by `packaging/stage.py` | 19 | 4,909 |
 | `xhaptics/` Go excluding `*_test.go` | 34 | 6,481 |
 
-The 36 branch commits changed 147 files, with 20,053 insertions and 1,873
+The original 36 branch commits changed 147 files, with 20,053 insertions and 1,873
 deletions. Of those, 8,746 insertions are tests. The change includes legacy
 Vader work, research, diagnostics and documentation as well as native support.
 It would overstate the cost of a new device to attribute every line to it.
@@ -587,9 +588,11 @@ before enabling the case. The manual lists begin at 4618 and 2236 respectively.
 
 ### How the structural measurements were made
 
-Use `git diff --stat 56a49f9...4d28e2c` for the branch and
-`git log --format= --name-only 56a49f9..4d28e2c | sort | uniq -c | sort -nr`
-for file touches. Count physical lines in tracked sources. The public CLI
+Use `git diff --stat 56a49f9...ae4c5ca` for the same file and line totals.
+Per-file commit counts depend on the original 36 commits. To reproduce
+those counts with the archived research history, run
+`git log --format= --name-only 56a49f9..4d28e2c | sort | uniq -c | sort -nr`.
+Count physical lines in tracked sources. The public CLI
 inventory comes from `COMMANDS` in `packaging/stage.py`. It excludes the
 private host helper, development probes and research scripts.
 
