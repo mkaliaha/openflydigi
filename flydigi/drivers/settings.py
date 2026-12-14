@@ -6,18 +6,14 @@ from __future__ import annotations
 
 from pathlib import Path
 from threading import Event
-from typing import Any, Callable, ContextManager, Protocol
+from typing import Callable
 
 from .. import settings
 from ..application.settings import SettingCancelled, SettingChange, SettingResult
 from ..domain.devices import Driver, Operation
 from ..domain.vader5 import Config
 from . import apex_profiles, vader5
-from .access import verify_handle
-
-
-class Handle(Protocol):
-    def claim(self, timeout: float = ...) -> ContextManager[Any]: ...
+from .access import Handle, verify_handle
 
 
 def _check_selection(cancelled: Event | None) -> None:

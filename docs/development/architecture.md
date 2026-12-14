@@ -94,6 +94,33 @@ contents from a verified RAM rollback or retry an ambiguous A2 or A7.
 These checks narrow the opportunity for concurrent changes. The device
 offers no atomic compare-and-write across domains.
 
+## Files, screens and CD2
+
+[Local file primitives](../../flydigi/storage/files.py) accept bounded
+regular files and portable JSON. [Packages](../../flydigi/storage/packages.py)
+add fingerprints and no-overwrite publication. Family codecs validate the
+contents. A [native preview](../../flydigi/application/restore.py) binds one
+package, restore scope, destination, converted plan and issue identities.
+[Restore](../../flydigi/drivers/restore.py) reopens the source under the
+claim, checks the verified live baseline, publishes recovery when needed
+and rechecks the file before dispatch. [Legacy backup review](../../flydigi/application/legacy_import.py)
+also records the destination store layout. The desktop asks for a decision
+when the raw file lacks the separate macro recordings.
+
+[Screen preparation](../../flydigi/application/screens.py) freezes complete
+[panel frames](../../flydigi/codecs/panel.py) before upgrade entry. The
+[driver](../../flydigi/drivers/screens.py) verifies the claimed HID and saves
+its USB path. After command 31 the wired HID can disappear. Accept only the
+matching bootloader at that path. An explicit recovery port is a separate
+request without a controller selector. Recheck the port and open descriptor
+before configuring the serial link. Never replay a picture upload.
+
+[CD2](../../flydigi/domain/cd2.py) owns the switch and effect catalog.
+[Picture sampling](../../flydigi/codecs/dock_picture.py) and [frame generation](../../flydigi/codecs/cd2.py)
+have no transport dependencies. [Dock operations](../../flydigi/application/dock.py)
+distinguish confirmed readback from a submitted write. A returned lighting
+header cannot establish the contents of every animation frame.
+
 ## Desktop development
 
 [EditSession](../../flydigi/domain/sessions.py) tracks verified domains,

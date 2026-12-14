@@ -36,6 +36,11 @@ Existing backup locations, command names and slot numbering remain in use.
   writes until it reads both the profile and lighting. A failed
   verification read keeps the draft. Dock replies apply only to the
   original request and dock.
+- Screen uploads now require the wired pad and a matching USB path.
+  Apex 5 accepts `--i-know` for compatibility and always checks the cable.
+  If bootloader discovery times out before writing, reconnect the pad
+  to the same USB port and check the [recovery instructions](../guides/screen.md).
+  The uploader never replays an interrupted upload.
 - `flydigi-screen on`, `off` and `statusbar` now require a matching
   settings readback. A CD2 switch also reports a mismatch as failure.
   Both return 1 for an unconfirmed setting.
@@ -48,6 +53,14 @@ Existing backup locations, command names and slot numbering remain in use.
   Scripts should inspect the controller before issuing another command.
 
 ## Desktop
+
+- For a raw legacy profile with a separate macro store, choose **Keep
+  current macros** or **Clear macros**. The imported button assignments can
+  still refer to recordings that are absent. Review the draft before Apply.
+  Packed profiles include the recordings. The CLI keeps the live store for
+  raw files.
+- Native restore previews include the exact file, destination, conversion
+  and playback warnings. Replacing the source file requires a new review.
 
 - Confirmations expire when the selected device, slot, reviewed file or
   draft changes. A dismissed restore requires a fresh review. While a

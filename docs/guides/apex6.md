@@ -109,7 +109,12 @@ and lighting edits. Reload and slot selection ask before discarding pending edit
 Open **Apex 6 profile library** on Controller to back up the active slot under a local name
 or restore a saved profile to the displayed controller and slot. The library is also
 available from Devices while disconnected for import, export and removal.
-Restores that change the slot create a recovery entry before writing.
+Before restoring, check the selected profile, any mapping conversion and
+the playback warnings in the prompt. If the file or the destination changes
+during the review, reload the profile and open the library again. A restore
+that changes RAM first creates and verifies a recovery entry. The entry
+contains mapping, lighting and motor data. Controller-wide settings stay
+with the destination.
 On-device renaming, factory reset and Switch copying remain unavailable.
 [Two-pad desktop tests](../research/apex6.md#two-pad-desktop-acceptance)
 cover selection, reconnects, slot changes and lighting on an Apex 5 and a Pro.
@@ -189,7 +194,15 @@ material you want to preserve. The Apex 6 route accepts 1–150 frames and frame
 intervals of 1–2500 ms, rounded to the nearest 10 ms with a 10 ms minimum.
 It checks identity and connection before switching the screen chip, binds the
 bootloader to the selected USB port, and validates each erase/write reply.
-After reset is acknowledged, leave the controller connected while it syncs.
+Keep the pad connected throughout writing, reset and synchronization.
+
+**If bootloader detection times out before writing**, unplug the USB cable
+and reconnect the pad to the same port. If the bootloader appears, verify its
+tty and follow the recovery instructions below. If the controller returns
+in normal mode, try another port or hub. A wired Apex 6 Pro switched
+automatically on a port where an [Apex 5](screen.md#safety-requirements)
+needed a reconnect. The workaround remains unverified on Apex 6.
+
 An interrupted upload can be restarted with the complete source file and
 `--experimental-apex6 --port /dev/ttyACM0` (use the actual bootloader port),
 instead of `--device`. Recovery accepts only an FFAA:5555 bootloader; that mode

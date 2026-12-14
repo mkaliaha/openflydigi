@@ -11,7 +11,8 @@ from uuid import uuid4
 from PySide6.QtCore import QRectF, QStandardPaths, Qt
 from PySide6.QtGui import QImage, QPainter
 
-from flydigi import charger
+from flydigi.domain import cd2
+from flydigi.codecs import cd2 as lighting, dock_picture
 from . import imaging
 from .imaging import CropFrame, decode_image, rgb_bytes
 
@@ -60,7 +61,7 @@ FILMSTRIP_WIDTH, FILMSTRIP_HEIGHT = 1180, 72
 
 def decode_limit(width, height):
     """`imaging.decode_limit` against this window. See it for the reasoning."""
-    return imaging.decode_limit(charger.CROP_WIDTH, charger.CROP_HEIGHT,
+    return imaging.decode_limit(dock_picture.CROP_WIDTH, dock_picture.CROP_HEIGHT,
                                 width, height)
 
 
@@ -77,7 +78,7 @@ def _mean_delay(delays):
     usable = [d for d in delays if d > 0]
     if not usable:
         return DEFAULT_INTERVAL_MS
-    mean = charger.js_round(sum(usable) / len(usable))
+    mean = lighting.js_round(sum(usable) / len(usable))
     return max(INTERVAL_MIN_MS, min(INTERVAL_MAX_MS, mean))
 
 
@@ -85,11 +86,11 @@ def _load_note(total, read):
     """What to say about a file with more frames than can be used."""
     if total > read:
         return (f"{total} frames in the file and {read} read — the frame count "
-                f"is one byte on the wire, so {charger.MAX_FRAMES} is the "
-                f"ceiling. The bar starts on the first {charger.SAFE_FRAMES}.")
-    if read > charger.SAFE_FRAMES:
+                f"is one byte on the wire, so {cd2.MAX_FRAMES} is the "
+                f"ceiling. The bar starts on the first {cd2.SAFE_FRAMES}.")
+    if read > cd2.SAFE_FRAMES:
         return (f"{read} frames, and the bar starts on the first "
-                f"{charger.SAFE_FRAMES} — as many as Space Station will send "
+                f"{cd2.SAFE_FRAMES} — as many as Space Station will send "
                 f"at once, and the most this dock has been given.")
     return ""
 
@@ -102,7 +103,7 @@ class DockImage:
     """One decoded source. Sampling and colour conversion share a crop revision."""
 
     def __init__(self):
-        self.frame = CropFrame(charger.CROP_WIDTH, charger.CROP_HEIGHT, STAGE_WIDTH, STAGE_HEIGHT)
+        self.frame = CropFrame(dock_picture.CROP_WIDTH, dock_picture.CROP_HEIGHT, STAGE_WIDTH, STAGE_HEIGHT)
         self.interval = DEFAULT_INTERVAL_MS
         self.filmstrip = ""
         self.revision = 0
@@ -123,7 +124,7 @@ class DockImage:
 
     def open(self, path):
         try:
-            image = decode_image(path, self.frame, charger.MAX_FRAMES)
+            image = decode_image(path, self.frame, cd2.MAX_FRAMES)
         except ValueError as exc:
             self.clear()
             self.image_message = str(exc)
@@ -132,7 +133,7 @@ class DockImage:
         self.images = image.frames
         self.frame.set_natural(self.images[0].width(), self.images[0].height())
         self.interval = _mean_delay(image.delays)
-        self.trim = (0, min(len(self.images), charger.SAFE_FRAMES) - 1)
+        self.trim = (0, min(len(self.images), cd2.SAFE_FRAMES) - 1)
         self.preview_frame = 0
         self.image_message = _load_note(image.total, len(self.images))
         self.reframe()
@@ -156,7 +157,7 @@ class DockImage:
             self._hexed = {}
             self._computed = self.revision
         if index not in self._samples:
-            self._samples[index] = tuple(charger.sample_frame(rgb_bytes(self.render(index))))
+            self._samples[index] = tuple(dock_picture.sample_frame(rgb_bytes(self.render(index))))
         return self._samples[index]
 
     def colours(self):
@@ -170,12 +171,12 @@ class DockImage:
 
     def pack(self):
         first, last = self.trim
-        return charger.pack_frames([self.sample(i) for i in range(first, last + 1)])
+        return lighting.pack_frames([self.sample(i) for i in range(first, last + 1)])
 
     def set_trim(self, low, high):
         """Both ends at once, so a drag cannot cross itself mid-update.
 
-        Bounded at one frame and at `charger.SAFE_FRAMES`, which is Space
+        Bounded at one frame and at `cd2.SAFE_FRAMES`, which is Space
         Station's own ceiling. When the span has to give it is the end that did
         *not* move that gives, so the handle under the pointer stays under it.
         """
@@ -186,11 +187,11 @@ class DockImage:
         high = max(0, min(last, int(high)))
         if high < low:
             low, high = high, low
-        if high - low + 1 > charger.SAFE_FRAMES:
+        if high - low + 1 > cd2.SAFE_FRAMES:
             if low != self.trim[0]:
-                high = low + charger.SAFE_FRAMES - 1
+                high = low + cd2.SAFE_FRAMES - 1
             else:
-                low = high - charger.SAFE_FRAMES + 1
+                low = high - cd2.SAFE_FRAMES + 1
         if (low, high) != self.trim:
             self.trim = (low, high)
             if not 0 <= self.preview_frame < high - low + 1:

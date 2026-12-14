@@ -374,7 +374,8 @@ Gyro, Vibration, Triggers, Lighting, xHaptics on supported pads and DualSense. S
 
 Native Triggers exposes scenes and response/zones without depending on the legacy
 force-effect capability flag. Profile library actions reuse `storage.apex6.Library`.
-Native screen uploads reuse `gpa6_screen.upload_picture` with the submitting UUID.
+Both screen families call `application.screens.upload_screen` with the submitting
+UID and immutable frames. The driver validates the USB handover under a claim.
 The Vibration page shares the CLI’s `drivers.feedback.VibrationTest` backend.
 The worker ends the test after ten seconds or when the user presses Stop.
 

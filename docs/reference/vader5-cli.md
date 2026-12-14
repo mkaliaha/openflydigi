@@ -69,6 +69,11 @@ paths keep the destination’s global settings and unknown motor bytes.
 Omit `--profile-only` to restore a full backup to its original controller
 and slot, including global settings.
 
+Keep the selected JSON file in place until the restore finishes. OpenFlydigi
+checks the file again before writing, including its scope and the proposed
+bytes for this particular destination. A changed file or controller state
+requires a fresh review.
+
 ## Preview, apply, save and recover
 
 Save this example as `edits.json`. It replaces macro 1 in the base layer,

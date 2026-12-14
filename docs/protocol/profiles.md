@@ -21,10 +21,19 @@ stored trigger effects on capable pads.
 | Interface | v3.1 backup | v3.2 backup |
 |---|---|---|
 | CLI `backup` and `restore` | 840-byte profile | 840-byte profile only. Restore leaves the existing macro store in place. |
-| Desktop `legacy.pack_config` | 840-byte profile | 2,500 bytes on Vader 5 Pro 7.1.5.4, including the 1,660-byte macro transfer. Older 2,460-byte files are accepted. Applying a bare v3.2 profile writes an empty macro store. |
+| Desktop `legacy.pack_config` | 840-byte profile | 2,500 bytes on Vader 5 Pro 7.1.5.4, including the 1,660-byte macro transfer. Older 2,460-byte files are accepted. A bare v3.2 import requires a choice between keeping the current macros and clearing them. |
 
-Both interfaces reject a restore when the backup's protocol version differs
-from the target slot. The 840-byte length alone cannot distinguish v3.1 from v3.2.
+Both interfaces [check the backup](../../flydigi/application/legacy_import.py)
+against the target slot’s protocol version. The 840-byte length alone cannot
+distinguish v3.1 from v3.2. The destination supplies the slot tag, separate
+store version and any extra transfer padding. The desktop app can extend an
+81-packet store for an 83-packet target if its recordings fit the firmware’s
+playback limits. It refuses to truncate an 83-packet store for a smaller target.
+
+For a bare v3.2 import, the [desktop choice](../guides/controllers.md#vader-5-pro)
+uses the selected slot’s last verified store. The app checks the file again
+when you choose and stages the result in the editor. Apply verifies the
+controller’s current profile and macro contents before sending changes.
 
 Use `tools/flydigi-mapping --help` for command syntax. The global
 `--profiles N` defaults to four. Commands cover inspection (`list`, `show`),

@@ -4,7 +4,6 @@
 """Full same-controller, same-slot recovery documents for native Vader 5."""
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
 from typing import Any
@@ -12,6 +11,7 @@ import uuid
 
 from ..codecs.gpa6.blocks import RAM_BLOCKS
 from ..codecs.gpa6.wire import MAX_RAM_SIZE, ProtocolError
+from ..domain.native import Package, RestoreScope
 from ..domain.vader5 import Config, validate, validate_source
 from . import packages
 
@@ -35,7 +35,7 @@ def _document(config: Config) -> dict[str, Any]:
 
 
 def pack_config(config: Config) -> bytes:
-    return (json.dumps(_document(config), indent=2) + "\n").encode()
+    return packages.encode(_document(config), ensure_ascii=True)
 
 
 def decode_blocks(raw: object, domains: dict[int, str]) -> dict[int, bytes]:
@@ -78,8 +78,12 @@ def load_config(path: Path | str) -> Config:
     return unpack_config(packages.read(path))
 
 
+def load_package(path: Path | str) -> Package:
+    return packages.capture(path, RestoreScope.VADER_FULL, lambda raw: unpack_config(raw).freeze())
+
+
 def export_config(path: Path | str, config: Config) -> None:
-    packages.publish(path, _document(config))
+    packages.publish_bytes(path, pack_config(config))
 
 
 def recovery_path() -> Path:

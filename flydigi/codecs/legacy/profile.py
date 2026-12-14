@@ -116,6 +116,19 @@ class MappingConfig:
         # agrees with what `read_status` will report for the slot afterwards.
         struct.pack_into("<H", self.blob, OFF_DATA_VERSION, int(value) & 0xFFFF)
 
+    def adopt_metadata(self, target: "MappingConfig") -> None:
+        """Keep slot-owned fields in a draft with the same transfer layout.
+
+        Command 172 returns four bytes beyond the firmware storage buffer on
+        the 83-packet layout. They may change even on an unmodified slot.
+        """
+        self.data_version = target.data_version
+        if self.macro_store is not None and target.macro_store is not None:
+            self.macro_store.version = target.macro_store.version
+            if self.macro_store.firmware_layout and target.macro_store.firmware_layout:
+                end = MACRO_STORE_DATA_BYTES
+                self.macro_store.blob[end:] = target.macro_store.blob[end:]
+
     def normalise_for_switch(self):
         """Strip what a Switch cannot run, and say what was stripped.
 

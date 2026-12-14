@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from enum import Enum
 from typing import Any, NamedTuple, Protocol
 
 
@@ -73,6 +74,21 @@ class Snapshot:
             source.pop("captured_at", None)
         return (self.uid == other.uid and self.slot == other.slot
                 and self.values == other.values and current == previous)
+
+
+class RestoreScope(Enum):
+    APEX_PROFILE = "apex-profile"
+    VADER_PROFILE = "vader-profile"
+    VADER_FULL = "vader-backup"
+
+
+@dataclass(frozen=True)
+class Package:
+    """The exact document and the authorized interpretation of its contents."""
+    path: str
+    sha256: str
+    scope: RestoreScope
+    contents: Snapshot
 
 
 class Step(NamedTuple):

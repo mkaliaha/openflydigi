@@ -9,5 +9,6 @@ mypy --follow-imports=silent --check-untyped-defs --disallow-untyped-defs \
     gui/navigation_policy.py gui/models/mapping_editor.py \
     gui/jobs/base.py gui/jobs/reports.py gui/jobs/requests.py \
     flydigi/domain flydigi/application flydigi/storage \
+    flydigi/codecs/cd2.py flydigi/codecs/dock_picture.py flydigi/drivers/screens.py flydigi/drivers/dock.py flydigi/drivers/restore.py \
     flydigi/drivers/access.py flydigi/drivers/settings.py flydigi/drivers/legacy_sessions.py \
     flydigi/host/commands.py flydigi/cli/common.py flydigi/cli/apex6/session.py

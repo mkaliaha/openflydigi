@@ -300,8 +300,7 @@ Kirigami.ScrollablePage {
                 objectName: "screenHint"
                 text: {
                     if (App.screen.busy)
-                        return App.screen.progressText
-                               + " — leave the pad plugged in.";
+                        return App.screen.progressText;
                     if (App.screen.frameCount === 0)
                         return "Choose a picture to send.";
                     // Before the generic line, because it is the one reason the

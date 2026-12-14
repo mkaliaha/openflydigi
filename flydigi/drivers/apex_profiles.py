@@ -104,7 +104,7 @@ def write_config(ctrl, config, *, save=False, expected_uid=None, expected_slot=N
         def read_ram(ram):
             return _read_retry(protocol.read_ram, ram)
 
-        if plan.steps and publish_recovery is not None:
+        if (plan.steps or plan.save) and publish_recovery is not None:
             publish_recovery(before.copy())
         write_profile_steps(protocol, slot, expected, plan.steps,
             check_identity=check_identity, read_ram=read_ram, save=plan.save, verify_mapping_crc=protocol.verify_mapping_crc)

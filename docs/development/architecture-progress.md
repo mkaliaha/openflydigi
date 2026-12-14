@@ -19,14 +19,15 @@ before closing each phase.
 | 2 | Verified | Importable command handlers, explicit effects and exit status, pure legacy edits and shared reads, reset, Apply, Save and guarded Switch copy. Check subprocess output and failure traces. |
 | 3 | Verified | Separate native codecs, issues, planning, execution and package storage. Compare byte-exact proposals, recovery, conflict and rollback paths. |
 | 4 | Verified | Plain edit sessions, scoped jobs, Qt coordinators, editor projections and discard behavior. Run pure, Qt, Kirigami and static checks. |
-| 5 | In progress | Verify locked preferences, reviewed packages, raw macro choice, screen handover and dock catalog and updates. |
-| 6 | Pending | Exercise Auto, relay and renderer ownership, control events, failure and timing contracts. Compare synthetic streams and run Go checks. |
+| 5 | Verified | Verify locked preferences, reviewed packages, raw macro choice, screen handover and dock catalog and updates. |
+| 6 | In progress | Exercise Auto, relay and renderer ownership, control events, failure and timing contracts. Compare synthetic streams and run Go checks. |
 | 7 | Pending | Consolidate host setup and packaging, smoke-test installed trees, remove retired paths, enforce imports and types, prove all three extension exercises. |
 
 ## Verification scope
 
-Use isolated fakes and mock buses with real devices hidden. No controller
-writes, host service changes or hardware acceptance are part of these runs.
+Use isolated fakes and mock buses with real devices hidden. Exclude controller
+writes, host service changes and hardware acceptance from these runs.
+Record separately requested device checks below.
 In particular, keep base Apex 6 and native Vader qualification distinct
 from physical Pro testing. Never retry a whole mutation after ambiguous
 dispatch. Keep the previous file formats readable.
@@ -221,8 +222,54 @@ version selection, install staging, test inventory and whitespace passed.
 
 ### Phase 5
 
-The locked preference store and common package primitives landed early.
-Recheck them alongside native restore previews, both legacy store lengths,
-the explicit desktop macro choice, USB handover and the CD2 catalog.
-Review found four trailing transfer bytes could keep a verified Vader draft
-dirty. Include this case in the packed-format checks.
+- Shared bounded regular-file reads and portable JSON now cover preferences
+  and packages. Tests include a FIFO, duplicates, nonfinite numbers, excessive
+  nesting, contending processes, failed fsync and interrupted replacement.
+  Unknown fields survive independent edits. No startup migration.
+- Reviewed Apex and Vader restores reopen the original file and check scope,
+  conversion, destination and warnings before writing. Both stale Vader file
+  tests wrote the old package before the fix. Legacy raw files require a
+  desktop keep or clear decision on separate-store models. CLI raw imports
+  preserve the store. Checked both packed lengths, four transfer padding
+  bytes and a dismissed review. The file's button assignments remain intact.
+- CD2 uses one catalog and shared operations. Matched 15 generated frame
+  captures and 20 CLI traces. Review exposed a truncated heartbeat, stale
+  readback, disconnect or duplicate UID retaining a queued request, lost
+  acknowledgements and illegal switch levels. Reproduced and fixed these
+  cases. A passive refresh leaves the lighting draft intact.
+- The panel codec and picture preparation are shared. Negative cases include
+  invalid frames before selection, wrong UID or cable, an existing or second
+  bootloader, wrong USB root, replaced descriptor, missing ACK and partial
+  transfer. An explicit port remains available for recovery. The legacy
+  override can no longer bypass cable verification.
+- **Separate hardware check requested by the user.** Backed up readable
+  settings on a wired Apex 5 (7.0.4.5) and active RAM on an Apex 6 Pro
+  (9.0.8.6). Only switched the screen and watched USB events. Never opened
+  the serial port or sent any picture. On Apex 5 the chipset paths missed
+  the normal timeout. A CPU-connected port through a hub exposed the tty
+  in 1.61 seconds. The Pro took 0.82 seconds on one of the same chipset
+  ports. Both replaced the wired HID on the original USB path. Earlier HID
+  sightings could be a receiver. Removed the provisional different-port
+  desktop prompt in favor of exact path matching. See [measurements](../../PROTOCOL.md#8-the-screen).
+  The guides and both clients explain when to reconnect after a timeout.
+
+After reconnection the Apex 5 settings and screen flags matched the backup.
+The Pro's UUID, active slot, configuration versions and all four active
+blocks matched. The comparison does not establish a chipset defect.
+
+Phase 5 passed on `87ae016` with 60 backend scripts, 11 Qt model scripts
+(934 custom checks), 483 shell cases and 184 QML cases. The Apex 6 note
+follow-up passed 42 screen cases, 52 legacy checks and 935 model checks.
+Generated 40 types and 120 constant properties without lint warnings.
+Python 3.9 minimum imports and help, mypy (45 files), licensing, actionlint,
+version selection and staging passed. Verified help for all three uploads.
+
+### Phase 6
+
+Auto, relay, renderer and Python control work are separate. Before changing
+the runtime, the synthetic Go baseline sent 400 packets over 3.2 seconds
+with no missed 8 ms deadlines or drops. The deterministic Python workload
+peaked at 32 ticks normally and 120 during a 104 ms interruption with 12
+missed deadlines, 88 dropped ticks and one resync. A relay burst of 4,096
+edges reached 4,097 input events and over 2,100 pending trigger changes.
+Repeat the same workloads after extraction and check cleanup.

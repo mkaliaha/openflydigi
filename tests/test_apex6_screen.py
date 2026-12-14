@@ -18,9 +18,12 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from flydigi import gpa6, gpa6_screen, identity, screen, screen_ota
+from flydigi import gpa6, identity, screen_ota
+from flydigi.application.screens import Picture, upload_screen
+from flydigi.domain.devices import Driver, RecoveryPort
+from flydigi.drivers.screens import ScreenTransport
 from flydigi.mock.apex6 import FakeApex6
-from flydigi.mock.pad import FakePad
+from flydigi.mock.pad import FakePad, FakeScreenChip
 
 
 def frames(count):
@@ -110,7 +113,7 @@ class TransferTests(unittest.TestCase):
         patch("flydigi.screen_ota.time.sleep").start()
 
     def upload(self, **kwargs):
-        return screen_ota.upload(self.chip, self.frames, strict=True, **kwargs)
+        return screen_ota.transfer(self.chip, Picture(Driver.APEX6, self.frames, **kwargs))
 
     def test_independent_vendor_packet_sequences(self):
         fixture = json.loads((ROOT / "tests/fixtures/apex6-screen.json").read_text())
@@ -118,7 +121,7 @@ class TransferTests(unittest.TestCase):
             with self.subTest(count=case["count"]):
                 chip = ScreenChip()
                 data = frames(case["count"])
-                screen_ota.upload(chip, data, case["interval_ms"], case["restore_default"], strict=True)
+                screen_ota.transfer(chip, Picture(Driver.APEX6, data, case["interval_ms"], case["restore_default"]))
                 digest = hashlib.sha256()
                 for packet in chip.packets:
                     digest.update(struct.pack("<i", len(packet)))
@@ -142,7 +145,7 @@ class TransferTests(unittest.TestCase):
                 (self.frames,float("nan")),(self.frames,2501), (self.frames,True)]:
             with self.subTest(interval=interval, count=len(data)):
                 with self.assertRaises(screen_ota.OtaError):
-                    screen_ota.upload(self.chip, data, interval, strict=True)
+                    screen_ota.transfer(self.chip, Picture(Driver.APEX6, data, interval))
         self.assertEqual(self.chip.packets, [])
 
     def test_error_result_stops_before_next_command(self):
@@ -220,7 +223,7 @@ class TransferTests(unittest.TestCase):
     def test_legacy_frame_limit_precedes_upgrade_entry(self):
         with patch.object(screen_ota,"enter_upgrade_mode") as enter:
             with self.assertRaises(screen_ota.OtaError):
-                screen_ota.upload_picture(object(),self.frames*256)
+                upload_screen(Picture(Driver.LEGACY, self.frames * 256), "01" * 13, ScreenTransport(object()))
             enter.assert_not_called()
 
 
@@ -231,13 +234,17 @@ class SelectionTests(unittest.TestCase):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
         self.stack.enter_context(patch("flydigi.screen_ota.time.sleep"))
-        self.root = self.stack.enter_context(patch("flydigi.gpa6_screen.evdev.usb_device_of_hidraw",return_value="/sys/usb/3-3"))
+        self.root = self.stack.enter_context(patch("flydigi.evdev.usb_device_of_hidraw",return_value="/sys/usb/3-3"))
         self.ports = self.stack.enter_context(patch("flydigi.screen_ota.find_ports",return_value=[]))
-        self.wait = self.stack.enter_context(patch("flydigi.gpa6_screen._wait_for_port",return_value="/dev/ttyACM8"))
+        def appear(*args, **kwargs):
+            self.ports.return_value = ["/dev/ttyACM8"]
+            return "/dev/ttyACM8"
+        self.wait = self.stack.enter_context(patch("flydigi.screen_ota.wait_for_port", side_effect=appear))
+        self.tty_root = self.stack.enter_context(patch("flydigi.evdev.usb_device", return_value="/sys/usb/3-3"))
         self.link = self.stack.enter_context(patch("flydigi.screen_ota.OtaLink",return_value=self.chip))
 
-    def upload(self, **kwargs):
-        return gpa6_screen.upload_picture(self.pad,self.data,expected_uid=self.pad.uid,**kwargs)
+    def upload(self):
+        return upload_screen(Picture(Driver.APEX6, self.data), self.pad.uid, ScreenTransport(self.pad))
 
     def assert_no_switch(self):
         self.assertNotIn(31,[cmd for cmd,_ in self.pad.history])
@@ -252,25 +259,26 @@ class SelectionTests(unittest.TestCase):
         native=bytes.fromhex("5aa51f0304000000000000000000000000000000000000000000000000000026")
         self.assertEqual(recorded,[b"\0"+native])
         self.assertEqual(self.chip.memory,self.data[0])
-        self.wait.assert_called_once_with("/sys/usb/3-3")
+        self.wait.assert_called_once_with("/sys/usb/3-3", legacy=False)
         self.link.assert_called_once_with("/dev/ttyACM8",usb_root="/sys/usb/3-3")
         self.assertTrue(all(cmd in (1,4,31) for cmd,_ in self.pad.history))
 
     def test_receiver_or_unknown_connection_is_refused(self):
         for mode in (1,2):
             self.pad.connection_mode=mode
-            with self.assertRaisesRegex(screen_ota.OtaError,"wired"): self.upload()
+            with self.assertRaisesRegex(identity.WrongDevice, "cable"): self.upload()
         self.assert_no_switch()
 
     def test_missing_screen_capability_and_legacy_pad_are_refused(self):
         self.pad.features &= ~8
         with self.assertRaises(identity.WrongDevice): self.upload()
         self.assert_no_switch()
-        with self.assertRaises(gpa6.ProtocolError): gpa6_screen.upload_picture(FakePad(),self.data)
+        with self.assertRaises(identity.WrongDevice):
+            upload_screen(Picture(Driver.APEX6, self.data), self.pad.uid, ScreenTransport(FakePad()))
 
     def test_changed_uuid_is_refused(self):
         with self.assertRaises(identity.WrongDevice):
-            gpa6_screen.upload_picture(self.pad,self.data,expected_uid="wrong")
+            upload_screen(Picture(Driver.APEX6, self.data), "bb" * 16, ScreenTransport(self.pad))
         self.assert_no_switch()
         with patch.object(gpa6.Protocol,"uid",side_effect=[self.pad.uid,"changed"]):
             with self.assertRaises(identity.WrongDevice): self.upload()
@@ -282,6 +290,86 @@ class SelectionTests(unittest.TestCase):
         self.root.return_value="/sys/usb/3-3"; self.ports.return_value=["/dev/ttyACM8"]
         with self.assertRaises(screen_ota.OtaError): self.upload()
         self.assert_no_switch()
+
+    def test_legacy_handover_transfers_once_and_keeps_short_payload(self):
+        pad = FakePad()
+        self.link.return_value = chip = FakeScreenChip()
+        with patch.object(pad, "send", wraps=pad.send) as sent:
+            upload_screen(Picture(Driver.LEGACY, self.data), pad.uid, ScreenTransport(pad))
+        switches = [call.args[0] for call in sent.call_args_list if call.args[0][3] == 31]
+        self.assertEqual(len(switches), 1)
+        self.assertEqual(switches[0][5], screen_ota.CHIP_SCREEN)
+        self.wait.assert_called_once_with("/sys/usb/3-3", legacy=True)
+        self.assertEqual(chip.contents(), self.data[0])
+        self.assertIsNotNone(chip.reset)
+
+    def test_legacy_hid_can_disappear_at_switch_without_an_ack(self):
+        pad = FakePad()
+        send = pad.send
+        switches = []
+        def disappear(packet, **kwargs):
+            if switches:
+                self.fail("HID used after switch")
+            if packet[3] == 31:
+                switches.append(packet)
+                self.root.return_value = None
+                raise OSError("disconnected")
+            return send(packet, **kwargs)
+
+        self.link.return_value = chip = FakeScreenChip()
+        appear = self.wait.side_effect
+        with patch.object(pad, "send", side_effect=disappear), patch.object(pad, "close") as close:
+            def after_close(*args, **kwargs):
+                close.assert_called_once()
+                return appear(*args, **kwargs)
+            self.wait.side_effect = after_close
+            upload_screen(Picture(Driver.LEGACY, self.data), pad.uid, ScreenTransport(pad))
+        self.assertEqual(len(switches), 1)
+        self.wait.assert_called_once_with("/sys/usb/3-3", legacy=True)
+        self.assertEqual(chip.contents(), self.data[0])
+
+    def test_disconnected_legacy_upload_never_reenters_or_resets(self):
+        pad = FakePad()
+        self.link.return_value = chip = FakeScreenChip()
+        def unplug(done, total):
+            if chip.writes:
+                raise OSError("disconnected")
+        with self.assertRaisesRegex(OSError, "disconnected"):
+            upload_screen(Picture(Driver.LEGACY, self.data), pad.uid, ScreenTransport(pad), unplug)
+        self.wait.assert_called_once()
+        self.link.assert_called_once()
+        self.assertEqual(chip.writes, 1)
+        self.assertIsNone(chip.reset)
+
+    def test_legacy_other_or_changed_usb_port_is_refused(self):
+        pad = FakePad()
+        self.root.side_effect = [None, "/sys/usb/3-3", "/sys/usb/3-4"]
+        with patch.object(pad, "send", wraps=pad.send) as sent:
+            for failure in (screen_ota.OtaError, identity.WrongDevice):
+                with self.assertRaises(failure):
+                    upload_screen(Picture(Driver.LEGACY, self.data), pad.uid, ScreenTransport(pad))
+            self.assertFalse(any(call.args[0][3] == 31 for call in sent.call_args_list))
+        self.wait.assert_not_called()
+        self.link.assert_not_called()
+
+    def test_legacy_late_competing_tty_refused_before_any_serial_packet(self):
+        pad = FakePad()
+        self.ports.side_effect = [[], ["/dev/ttyACM8"], ["/dev/ttyACM8", "/dev/ttyACM9"]]
+        self.link.return_value = chip = FakeScreenChip()
+        with self.assertRaisesRegex(screen_ota.OtaError, "selection changed"):
+            upload_screen(Picture(Driver.LEGACY, self.data), pad.uid, ScreenTransport(pad))
+        self.assertIsNone(chip.config)
+
+    def test_cancelled_handover_stops_before_upgrade_entry(self):
+        def cancel():
+            raise RuntimeError("cancelled")
+        for driver, pad in [(Driver.APEX6, self.pad), (Driver.LEGACY, FakePad())]:
+            with patch.object(pad, "send", wraps=pad.send) as sent:
+                with self.assertRaisesRegex(RuntimeError, "cancelled"):
+                    upload_screen(Picture(driver, self.data), pad.uid,
+                                  ScreenTransport(pad, check_cancelled=cancel))
+                self.assertFalse(any(call.args[0][3] == 31 for call in sent.call_args_list))
+        self.wait.assert_not_called()
 
     def test_bad_content_rejected_before_identity_or_switch(self):
         self.data=[b"bad"]
@@ -297,13 +385,14 @@ class SelectionTests(unittest.TestCase):
 
     def test_recovery_requires_explicit_matching_bootloader(self):
         with self.assertRaises(screen_ota.OtaError):
-            gpa6_screen.upload_picture(None,self.data,port="/dev/ttyACM8")
+            upload_screen(Picture(Driver.APEX6, self.data), RecoveryPort("/dev/ttyACM8"), ScreenTransport())
         self.ports.return_value=["/dev/ttyACM8"]
-        with patch("flydigi.gpa6_screen.evdev.usb_device",return_value="/sys/usb/3-3"):
-            gpa6_screen.upload_picture(None,self.data,port="/dev/ttyACM8")
+        with patch("flydigi.evdev.usb_device",return_value="/sys/usb/3-3"):
+            upload_screen(Picture(Driver.APEX6, self.data), RecoveryPort("/dev/ttyACM8"), ScreenTransport())
         self.assertEqual(self.chip.memory,self.data[0])
         self.assertEqual(list(self.pad.history),[])
-        with self.assertRaises(ValueError): self.upload(port="/dev/ttyACM8")
+        with self.assertRaises(ValueError):
+            upload_screen(Picture(Driver.APEX6, self.data), RecoveryPort("/dev/ttyACM8"), ScreenTransport(self.pad))
 
 
 class CliTests(unittest.TestCase):
@@ -322,17 +411,17 @@ class CliTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/"image.bin"; path.write_bytes(frames(1)[0])
             with patch.object(self.cli.registry,"open_pad",return_value=pad), \
-                    patch.object(self.cli.gpa6_screen,"upload_picture",return_value=0x120000) as upload:
+                    patch.object(self.cli,"upload_screen",return_value=0x120000) as upload:
                 self.assertEqual(self.run_cli("send",str(path),"--experimental-apex6","--device","/dev/hidraw9"),0)
-                self.assertEqual(upload.call_args.kwargs["expected_uid"],pad.uid)
-                self.assertEqual(upload.call_args.args[1],tuple(frames(1)))
+                self.assertEqual(upload.call_args.args[1],pad.uid)
+                self.assertEqual(upload.call_args.args[0].frames,tuple(frames(1)))
 
     def test_missing_optin_or_invalid_route_never_uploads(self):
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/"image.bin"; path.write_bytes(frames(1)[0])
             with patch.object(self.cli.registry,"open_pad",return_value=WiredPad()), \
-                    patch.object(self.cli.screen_ota,"find_port",return_value=None), \
-                    patch.object(self.cli.gpa6_screen,"upload_picture") as upload:
+                    patch.object(screen_ota,"find_ports",return_value=[]), \
+                    patch.object(self.cli,"upload_screen") as upload:
                 self.assertEqual(self.run_cli("send",str(path),"--device","/dev/hidraw9"),1)
                 for options in [[],["--device","/dev/hidraw9","--via","hid"],
                                 ["--device","/dev/hidraw9","--i-know"],
@@ -342,24 +431,38 @@ class CliTests(unittest.TestCase):
 
     def test_legacy_recovery_never_overrides_an_explicit_pad(self):
         port = "/dev/ttyACM8"
-        with tempfile.TemporaryDirectory() as tmp, \
+        pad = FakePad()
+        with patch.object(pad, "send", wraps=pad.send) as sent, tempfile.TemporaryDirectory() as tmp, \
                 patch.object(screen_ota, "find_ports", return_value=[port]), \
                 patch.object(screen_ota, "OtaLink") as link, \
-                patch.object(self.cli, "open_pad") as opened, \
-                patch.object(self.cli.motion, "read_info", return_value={"connect_type": "wired"}):
+                patch.object(self.cli.registry, "open_verified_legacy", return_value=(pad, {"uid": pad.uid})) as opened:
             path = Path(tmp) / "image.bin"
             path.write_bytes(frames(1)[0])
             args = ("send", str(path))
             self.assertEqual(self.run_cli(*args, "--device", "uid:1234"), 1)
-            opened.return_value.__enter__.return_value.send.assert_not_called()
+            self.assertEqual(opened.call_count, 1)
+            link.assert_not_called()
             self.assertEqual(self.run_cli(*args, "--port", port, "--device", "uid:1234"), 1)
             self.assertEqual(self.run_cli(*args, "--port", "/dev/ttyACM7"), 1)
             link.assert_not_called()
             with patch("flydigi.evdev.usb_device", return_value="/sys/usb/3-3"), \
-                    patch.object(screen_ota, "upload", return_value=0x120000) as upload:
+                    patch.object(screen_ota, "transfer", return_value=0x120000) as upload:
                 self.assertEqual(self.run_cli(*args, "--port", port), 0)
                 link.assert_called_once_with(port, usb_root="/sys/usb/3-3")
                 upload.assert_called_once()
+            opened.assert_called_once()
+            self.assertFalse(any(call.args[0][3] == 31 for call in sent.call_args_list))
+
+    def test_legacy_override_cannot_send_command_31_over_receiver(self):
+        pad = FakePad(wired=False)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(pad, "send", wraps=pad.send) as sent, \
+                patch.object(self.cli.registry, "open_verified_legacy", return_value=(pad, {"uid": pad.uid})), \
+                patch.object(screen_ota, "find_ports", return_value=[]) as scan:
+            path = Path(tmp) / "image.bin"
+            path.write_bytes(frames(1)[0])
+            self.assertEqual(self.run_cli("send", str(path), "--i-know"), 1)
+            self.assertFalse(any(call.args[0][3] == 31 for call in sent.call_args_list))
+            scan.assert_not_called()
 
     def test_zero_interval_is_rejected_before_open(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -411,6 +514,16 @@ class SerialLinkTests(unittest.TestCase):
                 screen_ota.OtaLink("/dev/ttyACM8",usb_root="/sys/usb/3-3")
             close.assert_called_once_with(123)
 
+    def test_replaced_tty_is_refused_before_asserting_serial_lines(self):
+        with tempfile.NamedTemporaryFile() as first, tempfile.NamedTemporaryFile() as second, \
+                patch.object(screen_ota.OtaLink, "_configure") as configure, \
+                patch("flydigi.evdev.usb_device", return_value="/sys/usb/3-3"), \
+                patch.object(screen_ota, "find_ports", return_value=[first.name]), \
+                patch("flydigi.screen_ota.os.stat", return_value=os.fstat(second.fileno())):
+            with self.assertRaisesRegex(screen_ota.OtaError, "changed"):
+                screen_ota.OtaLink(first.name, usb_root="/sys/usb/3-3")
+            configure.assert_not_called()
+
     def test_port_discovery_walks_usb_ancestors_and_filters_selected_root(self):
         with tempfile.TemporaryDirectory() as tmp:
             roots=[]; tty_paths=[]
@@ -423,10 +536,26 @@ class SerialLinkTests(unittest.TestCase):
             with patch("flydigi.screen_ota.glob.glob",side_effect=[tty_paths,[]]):
                 self.assertEqual(screen_ota.find_ports(usb_root=roots[1]),["/dev/ttyACM1"])
 
+    def test_legacy_does_not_adopt_a_tty_on_another_root(self):
+        with patch.object(screen_ota, "find_ports", return_value=["/dev/ttyACM0"]), \
+                patch("flydigi.evdev.usb_device", return_value="/sys/usb/other"):
+            with self.assertRaisesRegex(screen_ota.OtaError, "different USB port"):
+                screen_ota.wait_for_port("/sys/usb/3-3", legacy=True, timeout=0)
+
+    def test_legacy_timeout_explains_manual_reconnect_before_any_image_bytes(self):
+        with patch.object(screen_ota, "find_ports", return_value=[]):
+            with self.assertRaisesRegex(screen_ota.OtaError, "No image data.*reconnect.*same port.*--port"):
+                screen_ota.wait_for_port("/sys/usb/3-3", legacy=True, timeout=0)
+
+    def test_native_timeout_recovery_keeps_experimental_route(self):
+        with patch.object(screen_ota, "find_ports", return_value=[]):
+            with self.assertRaisesRegex(screen_ota.OtaError, "reconnect.*same port.*--experimental-apex6 --port"):
+                screen_ota.wait_for_port("/sys/usb/3-3", timeout=0)
+
     def test_multiple_bootloaders_on_selected_port_are_ambiguous(self):
         with patch("flydigi.screen_ota.find_ports",return_value=["/dev/ttyACM0","/dev/ttyACM1"]):
             with self.assertRaisesRegex(screen_ota.OtaError,"multiple"):
-                gpa6_screen._wait_for_port("/sys/usb/3-3")
+                screen_ota.wait_for_port("/sys/usb/3-3")
 
 
 if __name__=="__main__": unittest.main()

@@ -14,8 +14,89 @@ sys.path.insert(0, str(ROOT))
 from flydigi import factory_config
 from flydigi.codecs import legacy
 from flydigi.application import legacy_profiles as profiles
+from flydigi.application.legacy_import import Backup, MacroChoice
+from flydigi.domain import controls
 from flydigi.drivers.legacy_sessions import LegacyProfiles
 from flydigi.mock.pad import FakePad
+
+
+class ImportTests(unittest.TestCase):
+    def setUp(self):
+        pad = FakePad(device_type=130)
+        self.steps = [{"delay": 0, "key": "a", "event": controls.MACRO_PRESS},
+                      {"delay": 80, "key": "a", "event": controls.MACRO_RELEASE}]
+        target = legacy.MappingConfig(pad.blobs[0], 0, legacy.MacroStore(pad.macro_blobs[0]))
+        target.set_macro("m1", self.steps)
+        target.macro_store.blob[-4:] = b"live"
+        target.macro_store.version = 0x0100
+        target.data_version = 7
+        self.target = legacy.pack_config(target)
+        source = target.copy()
+        source.title = "Backup"
+        source.data_version = 44
+        source.macro_store = source.macro_store.empty_copy()
+        source.set_macro("m2", self.steps)
+        source.macro_store.version = 0xffff
+        source.macro_store.blob[-4:] = b"file"
+        self.source = legacy.pack_config(source)
+
+    def test_raw_separate_store_requires_an_explicit_choice(self):
+        source = bytearray(self.source[:840])
+        target = bytearray(self.target)
+        review = Backup(source).review(target, 5)
+        source[:] = target[:] = b"replaced"
+        self.assertEqual((review.bank, review.source, review.destination),
+                         (5, self.source[:840], self.target))
+        self.assertTrue(review.needs_choice)
+        for choice in (None, "keep", "clear"):
+            with self.assertRaises(ValueError):
+                review.resolve(choice)
+        kept = legacy.unpack_config(review.resolve(MacroChoice.KEEP))
+        cleared = legacy.unpack_config(review.resolve(MacroChoice.CLEAR))
+        self.assertEqual(kept.title, "Backup")
+        self.assertEqual(kept.data_version, 7)
+        self.assertEqual(kept.macro_page, self.target[840:])
+        self.assertEqual(cleared.blob, kept.blob)
+        self.assertEqual(cleared.macro_page, kept.macro_store.empty_copy().blob)
+        self.assertFalse(cleared.macros())
+
+    def test_packed_transfers_preserve_target_metadata_and_all_record_bytes(self):
+        for size in (2460, 2500):
+            with self.subTest(size=size):
+                review = Backup(self.source[:size]).review(self.target, 0)
+                self.assertFalse(review.needs_choice)
+                with self.assertRaises(ValueError):
+                    review.resolve(MacroChoice.CLEAR)
+                data = review.resolve()
+                self.assertEqual(len(data), 2500)
+                end = min(size, 2496)
+                self.assertEqual(data[840:842], self.target[840:842])
+                self.assertEqual(data[842:end], self.source[842:end])
+                self.assertEqual(data[end:-4], b"\xff" * (2496 - end))
+                self.assertEqual(data[-4:], b"live")
+                self.assertEqual(legacy.unpack_config(data).data_version, 7)
+        self.assertEqual(len(Backup(self.source[:2460]).review(self.target[:2460], 0).resolve()), 2460)
+        with self.assertRaisesRegex(ValueError, "larger macro store"):
+            Backup(self.source).review(self.target[:2460], 0)
+
+    def test_sdk_conversion_obeys_firmware_playback_bounds(self):
+        source = legacy.unpack_config(self.source[:2460])
+        source.set_macro("m2", self.steps * 33)
+        backup = Backup(legacy.pack_config(source))
+        with self.assertRaisesRegex(ValueError, "64 steps"):
+            backup.review(self.target, 0)
+
+    def test_unsupported_malformed_and_cross_format_transfers_fail_closed(self):
+        inline = bytes(FakePad().blobs[0])
+        self.assertEqual(Backup(inline).review(inline, 0).resolve(), inline)
+        for data in (bytes(840), self.source[:-1], self.source[:841], self.source[:839],
+                     inline + self.source[840:], self.source[:842] + b"xx" + self.source[844:]):
+            with self.subTest(size=len(data)), self.assertRaises(ValueError):
+                Backup(data)
+        for data, target in ((inline, self.target), (self.source, inline),
+                             (self.source[:840], self.target[:840])):
+            with self.assertRaises(ValueError):
+                Backup(data).review(target, 0)
 
 
 class SwitchTests(unittest.TestCase):

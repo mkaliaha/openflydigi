@@ -146,6 +146,12 @@ profile and keep a full backup. Selecting the pad reads only its active slot.
    Check actual playback, reconnect and reload. A matching read alone
    cannot show that the firmware activated a mapping.
 
+Leave the backup file in place until the restore finishes. If you edit or
+replace the file, change the destination, or switch slots after opening the
+preview, cancel it and review the current profile again. Check the scope in
+the prompt. A library copy keeps the destination’s global settings, while a
+full restore includes them.
+
 **Start trigger zones at 6–250 with the default response.** Lower starts
 can leave a button held after release. On an inverted Vader trigger,
 place the zone below the resting output. With a response falling from
@@ -178,11 +184,23 @@ macro transfer. The app also accepts older 2,460-byte packed backups.
 Apex 5 and Vader 5 Pro backups use different profile formats, even when
 both files are 840 bytes long. Restore a backup to a matching profile format.
 
-**Applying a raw CLI backup in the desktop app can clear the slot’s macros.**
-The CLI saves only the 840-byte profile. CLI restore leaves the existing
-macro store in place. The desktop app accepts that same file and prepares
-an empty macro store for Apply. [Check receiver support](../../PROGRESS.md#vader-5-boundaries)
-before making changes.
+**A raw CLI backup has no separate macro store.** The CLI still saves just
+the 840-byte profile and keeps the slot’s live macros on restore. When you
+open that file with **Restore from a file** in the desktop app, you now
+choose how to prepare the draft.
+
+- **Keep current macros** uses the recordings last read from the selected
+  slot or verified after Apply. Any local macro edits you agreed to discard
+  are excluded.
+- **Clear macros** prepares an empty macro store. Applying this draft removes
+  every recording in the slot, including any the editor cannot display.
+- **Cancel** leaves the draft unchanged.
+
+Both choices restore the button mappings from the file. A button assigned
+to a missing recording may do nothing. Check **Buttons** and **Macros**
+before applying the draft. A packed desktop backup supplies its own
+recordings and skips this choice.
+[Check receiver support](../../PROGRESS.md#vader-5-boundaries) before making changes.
 
 **Use Apply and save for macro playback.** On [emulated firmware 7.1.5.4](../protocol/profiles.md#vader-5-pro-firmware-replay),
 Apply alone stages the bytes in memory. Keep the edited profile active
@@ -370,7 +388,9 @@ display chip into bootloader mode without exposing the serial device needed to
 finish the transfer.
 
 **Disconnect other screen bootloaders first.** The Apex 5 uploader refuses
-to switch modes if a screen bootloader is already visible. For recovery, use
+to switch modes if a screen bootloader is already visible. If detection times
+out before writing, [reconnect the cable to the same port](screen.md#safety-requirements).
+For recovery, use
 `--port /dev/ttyACM0` with the actual tty in place of `--device`. Both Apex
 generations use `ffaa:5555`, and the bootloader cannot report the pad UUID.
 Keep a copy of your image because the device offers no image read-back.
@@ -399,5 +419,16 @@ tools/flydigi-charger lighting-sync on
 tools/flydigi-charger list
 ~~~
 
-Dock lighting effects are generated as frame data and uploaded; they are not a
-single firmware mode byte. Uploads therefore take several seconds.
+With several docks connected, run `tools/flydigi-charger list` and select
+one with `tools/flydigi-charger --device uid:YOUR_UID show`. Use the same
+selector when changing lighting or a switch.
+
+Each effect uploads a complete animation. Leave the dock connected until
+the transfer finishes. The app and CLI read back the lighting header and
+check the selected dock's UID. The dock cannot return the stored frames.
+If a transfer stops partway through, select the dock again and upload the
+whole effect to replace any partial animation.
+
+Switch changes apply immediately. Turning on **Sleep while docked** makes
+both devices go dark while charging. Lighting sync and the power display
+keep their settings and become visible again when sleep is off.

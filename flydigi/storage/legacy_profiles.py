@@ -6,27 +6,17 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-import stat
 import tempfile
 
 from ..codecs.legacy import PROFILE_BYTES
 from ..codecs.legacy.macros import MACRO_STORE_SIZES
+from . import files
 
 MAX_PROFILE_SIZE = PROFILE_BYTES + max(MACRO_STORE_SIZES)
 
 
 def load(path: Path | str) -> bytes:
-    # A FIFO selected in a file dialog must not block worker shutdown.
-    def open_regular(name: str, flags: int) -> int:
-        return os.open(name, flags | os.O_NONBLOCK)
-
-    with open(path, "rb", opener=open_regular) as stream:
-        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-            raise ValueError("Select a regular profile file.")
-        data = stream.read(MAX_PROFILE_SIZE + 1)
-    if len(data) > MAX_PROFILE_SIZE:
-        raise ValueError(f"Profile exceeds the {MAX_PROFILE_SIZE} byte limit.")
-    return data
+    return files.read(path, maximum=MAX_PROFILE_SIZE, label="profile")
 
 
 def export(path: Path | str, packed: bytes) -> None:

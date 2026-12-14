@@ -108,8 +108,7 @@ Kirigami.Dialog {
                 library.destination = App.devices.pad
                 library.destinationLabel = App.devices.currentLabel
                 library.slot = App.profile.cfgId
-                const review = App.library.reviewRestore(library.destination, library.slot,
-                                                         library.chosenId, App.profile.nativePlaybackLimits)
+                const review = App.library.reviewRestore(library.destination, library.slot, library.chosenId)
                 if (review) {
                     restorePrompt.review = App.navigation.reviewRestore(review)
                     library.chosenWarnings = App.library.reviewWarnings(review)

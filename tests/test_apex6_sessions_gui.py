@@ -86,6 +86,116 @@ class LegacyTests(unittest.TestCase):
             self.app.processEvents()
         self.assertFalse(self.editor.fileBusy)
 
+    def vader(self):
+        pad = FakePad(device_type=130)
+        self.original = bytes(pad.blobs[0]) + bytes(pad.macro_blobs[0])
+        self.editor.modelCode = "f5"
+        self.editor.profileLoaded(0, self.original, "")
+
+    def test_verified_padding_updates_both_drafts_without_erasing_later_edits(self):
+        from flydigi.application.legacy_profiles import WriteResult
+
+        requests = []
+        self.editor.writeRequested.connect(requests.append)
+        for later in (False, True):
+            with self.subTest(later=later):
+                self.vader()
+                self.editor.title = "Submitted"
+                self.editor.write(False)
+                request = requests.pop()
+                if later:
+                    self.editor.title = "Later"
+                verified = request.blob[:-4] + b"tail"
+                self.editor.finishWrite(request, WriteResult(1, verified=verified))
+                self.assertEqual(self.editor.dirty, later)
+                self.assertTrue(self.editor.saveNeeded)
+                self.assertEqual(self.editor.config.macro_page[-4:], b"tail")
+                self.assertEqual(self.editor.slots.stored(0), verified)
+                if later:
+                    self.assertEqual(self.editor.title, "Later")
+                    self.editor.title = "Submitted"
+                    self.assertFalse(self.editor.dirty)
+
+    def review(self, path):
+        self.editor.restore(str(path))
+        self.wait()
+        self.assertGreater(self.editor.macroReviewId, 0)
+        return self.editor.macroReviewId
+
+    def test_raw_import_review_is_one_shot_even_for_identical_files(self):
+        self.vader()
+        self.editor.title = "Local"
+        written = []
+        self.editor.writeRequested.connect(written.append)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "profile.bin")
+            path.write_bytes(self.original[:840])
+            cancelled = self.review(path)
+            self.editor.cancelMacroImport(cancelled)
+            current = self.review(path)
+            self.assertNotEqual(cancelled, current)
+            self.editor.resolveMacroImport(cancelled, "clear")
+            self.editor.cancelMacroImport(cancelled)
+            self.editor.resolveMacroImport(current, "")
+            self.editor.write(True)
+            self.assertEqual(self.editor.macroReviewId, current)
+            self.assertEqual(self.editor.title, "Local")
+            self.editor.resolveMacroImport(current, "keep")
+            self.editor.resolveMacroImport(current, "clear")
+            self.wait()
+        self.assertFalse(self.editor.macroReviewId or self.editor.dirty)
+        self.assertEqual(self.editor.config.macro_page, self.original[840:])
+        self.assertEqual(written, [])
+
+    def test_replaced_raw_backup_must_be_reviewed_again(self):
+        self.vader()
+        self.editor.title = "Local"
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "profile.bin")
+            path.write_bytes(self.original[:840])
+            review = self.review(path)
+            path.write_bytes(self.original[:839] + bytes([self.original[839] ^ 1]))
+            self.editor.resolveMacroImport(review, "clear")
+            self.wait()
+            self.assertEqual(self.editor.title, "Local")
+            self.assertIn("changed", self.errors[-1])
+            self.assertFalse(self.editor.macroReviewId)
+
+    def test_raw_import_expires_on_edit_revert_reload_or_disconnect(self):
+        self.vader()
+        with patch.object(legacy_profiles, "load", return_value=self.original[:840]):
+            title = self.editor.title
+            review = self.review("path")
+            self.editor.title = "Later"
+            self.editor.title = title
+            self.assertFalse(self.editor.macroReviewId)
+            self.editor.resolveMacroImport(review, "clear")
+            review = self.review("path")
+            self.editor.forget()
+            self.editor.profileLoaded(0, self.original, "")
+            self.assertFalse(self.editor.macroReviewId)
+            self.editor.resolveMacroImport(review, "clear")
+            review = self.review("path")
+            self.editor.cancelSelection()
+            self.assertFalse(self.editor.macroReviewId)
+            self.editor.resolveMacroImport(review, "clear")
+        self.assertFalse(self.editor.fileBusy or self.editor.dirty)
+
+    def test_confirmation_does_not_authorize_overwriting_a_later_edit(self):
+        self.vader()
+        release = Event()
+        raw = self.original[:840]
+        with patch.object(legacy_profiles, "load", return_value=raw):
+            review = self.review("path")
+        with patch.object(legacy_profiles, "load", lambda _: release.wait(2) and raw):
+            self.editor.resolveMacroImport(review, "keep")
+            self.assertTrue(self.editor.fileBusy)
+            self.editor.title = "Later"
+            release.set()
+            self.wait()
+        self.assertEqual(self.editor.title, "Later")
+        self.assertIn("Newer edits", self.errors[-1])
+
     def test_failed_ordinary_reload_keeps_legacy_draft(self):
         self.editor.title = "Important"
         self.editor.forget()
@@ -326,8 +436,7 @@ class RestoreTests(MockBusTests):
         self.assertNotEqual(self.original, self.updated)
         self.pad.history = deque()
         entry = self.library.entries[0]["id"]
-        self.review = self.library.reviewRestore(self.app.devices.pad, 0, entry,
-                                                self.profile.nativePlaybackLimits)
+        self.review = self.library.reviewRestore(self.app.devices.pad, 0, entry)
         self.number = self.nav.reviewRestore(self.review)
         self.assertTrue(self.number)
 
@@ -337,6 +446,18 @@ class RestoreTests(MockBusTests):
         self.library.restore(self.review)
         self.assertFalse(self.library.busy)
         self.assertEqual(self.pad.ram(5), self.updated)
+
+    def test_replaced_apex_document_requires_new_review(self):
+        from flydigi.storage import apex6
+
+        path = apex6.Library().path(self.library.entries[0]["id"])
+        path.write_bytes(path.read_bytes() + b" ")
+        self.nav.proceed(self.number)
+        until(lambda: not self.library.busy)
+        self.assertIn("package or restore scope changed", self.library.message)
+        self.assertEqual(self.pad.ram(5), self.updated)
+        self.assertEqual(len(self.library.entries), 1)
+        self.assertFalse({0xa4, 0xa7, 0x53}.intersection(cmd for cmd, _ in self.pad.history))
 
     def test_external_change_invalidates_review_even_on_same_slot(self):
         current = apex_profiles.read_config(self.pad)

@@ -12,7 +12,7 @@ from PySide6.QtQml import QmlElement
 
 from flydigi.application import vader5_edit
 from flydigi.domain import vader5
-from flydigi.domain.native import Snapshot
+from flydigi.domain.native import RestoreScope, Snapshot
 from flydigi.domain.sessions import EditSession, Recovery, Review
 from flydigi.codecs.gpa6 import actions, migration
 from flydigi.application.settings import SettingChange
@@ -55,7 +55,6 @@ class Vader5Model(QObject):
         self._lights = {}
         self._message = self._restore_info = ""
         self._mapping_issue = ""
-        self._profile_only = False
         self._library = VaderLibraryModel(self)
         self._library.deviceRequested.connect(self._library_request)
         # These are independent views over the common XMUL codec. The Apex
@@ -194,7 +193,7 @@ class Vader5Model(QObject):
 
     @Property(bool, notify=changed)
     def restoreProfileOnly(self):
-        return self._restore is not None and self._profile_only
+        return self._restore is not None and self._restore.package.scope is RestoreScope.VADER_PROFILE
 
     @Property(bool, notify=changed)
     def profileDirty(self):
@@ -264,7 +263,8 @@ class Vader5Model(QObject):
         self._session.invalidate()
         request = VaderRequest(action, *self._target, baseline=self._session.baseline,
                                candidate=candidate.freeze() if candidate else None, **options)
-        self._session.submit(request, request.candidate)
+        submitted = request.preview.plan.wanted if request.preview is not None else request.candidate
+        self._session.submit(request, submitted)
         if request.mutates:
             self._writing = request
         self.requested.emit(request)
@@ -356,7 +356,7 @@ class Vader5Model(QObject):
     @Slot(int)
     def restore(self, revision):
         if revision == self.revision and self._restore and not self.dirty:
-            self._submit("restore", candidate=self._restore)
+            self._submit("restore", preview=self._restore)
 
     @Slot(object, object, str, bool)
     def finished(self, request, result, message, reload_required=False):
@@ -380,7 +380,7 @@ class Vader5Model(QObject):
             return  # Unchanged background reads must not invalidate open dialogs.
         self._message = message
         if isinstance(result, Snapshot):
-            if action not in ("preview", "library-preview") and result.uid != self._session.uid:
+            if result.uid != self._session.uid:
                 result, reload_required = None, True
                 self._message = "Controller changed. Verify the selected profile before continuing."
             else:
@@ -400,16 +400,20 @@ class Vader5Model(QObject):
             if not self._macros.recorded(request.layer, request.macro_id, result):
                 self._message = f"Recording rejected. {self._macros.error}"
         elif result is not None and action in ("preview", "library-preview"):
-            self._profile_only = action == "library-preview"
             self._restore = result
-            self._restore_info = message if self._profile_only else (
-                f"{request.filename}\nCaptured {result.source['captured_at']} "
-                f"from profile {result.cfg_id + 1} on {result.source['uid']}.")
-            for issue in result.playback_issues():
+            source = result.package.contents.source()
+            label = result.package.contents.name if self.restoreProfileOnly else request.filename
+            self._restore_info = (f"{label}\nCaptured {source['captured_at']} "
+                                  f"from profile {source['slot'] + 1} on {source['uid']}.")
+            for issue in result.issues:
                 self._restore_info += "\n" + issue.message
             self._message = ""
-            if self._profile_only:
+            if self.restoreProfileOnly:
                 self.openRequested.emit()
+        elif action == "restore" and result is None:
+            # Even a pre-dispatch failure retires this single-use preview.
+            self._restore = None
+            self._restore_info = ""
         elif result is not None and action in ("profile", "lighting", "setting"):
             # The worker result is a complete readback. A7 must never
             # install a staged lighting palette alongside a mapping edit.

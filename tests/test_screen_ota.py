@@ -19,7 +19,10 @@ from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from flydigi import screen, screen_ota
+from flydigi import screen_ota
+from flydigi.application.screens import Picture
+from flydigi.domain.devices import Driver
+from flydigi.codecs import panel
 from tests.fake_pad import FakeScreenChip
 
 PASSED = []
@@ -33,8 +36,8 @@ def check(name, condition, detail=""):
 
 
 def frames(count, first=0):
-    return [screen.encode_frame(bytes([(first + n) % 256, n % 256, 7])
-                                * (screen.WIDTH * screen.HEIGHT))
+    return [panel.encode_frame(bytes([(first + n) % 256, n % 256, 7])
+                                * (panel.WIDTH * panel.HEIGHT))
             for n in range(count)]
 
 
@@ -117,26 +120,26 @@ def test_the_checksum_is_stable_and_not_a_standard_crc32():
 def test_a_single_frame_lands_byte_identical():
     chip = FakeScreenChip()
     payload = frames(1)
-    base = screen_ota.upload(chip, payload, interval_ms=100)
+    base = screen_ota.transfer(chip, Picture(Driver.LEGACY, payload, 100))
     check("used the base the chip gave us", base == chip.base, hex(base))
     check("the frame arrived unchanged", chip.contents() == payload[0])
     check("nothing was refused for unerased flash", chip.refused == 0, chip.refused)
     check("metadata says one PNG frame at 10",
           chip.config == (screen_ota.PIC_TYPE_PNG, 1, 10, 0), str(chip.config))
     length, crc = chip.reset
-    check("the reset carries the byte count", length == screen.FRAME_LEN, length)
+    check("the reset carries the byte count", length == panel.FRAME_LEN, length)
     check("the reset carries our checksum", crc == screen_ota.checksum(payload[0]))
 
 
 def test_an_animation_lands_in_order():
     chip = FakeScreenChip()
     payload = frames(4)
-    screen_ota.upload(chip, payload, interval_ms=40, restore_default=True)
-    check("all four frames, concatenated", chip.contents() == screen.join_frames(payload))
+    screen_ota.transfer(chip, Picture(Driver.LEGACY, payload, 40, True))
+    check("all four frames, concatenated", chip.contents() == panel.join_frames(payload))
     check("metadata says four GIF frames at 4, restoring defaults",
           chip.config == (screen_ota.PIC_TYPE_GIF, 4, 4, 1), str(chip.config))
     check("the reset counts every byte",
-          chip.reset[0] == 4 * screen.FRAME_LEN, chip.reset[0])
+          chip.reset[0] == 4 * panel.FRAME_LEN, chip.reset[0])
 
 
 def test_every_block_is_erased_before_it_is_written():
@@ -148,8 +151,8 @@ def test_every_block_is_erased_before_it_is_written():
     """
     chip = FakeScreenChip()
     payload = frames(2)
-    screen_ota.upload(chip, payload)
-    size = 2 * screen.FRAME_LEN
+    screen_ota.transfer(chip, Picture(Driver.LEGACY, payload))
+    size = 2 * panel.FRAME_LEN
     expected_blocks = (size + screen_ota.ERASE_BLOCK - 1) // screen_ota.ERASE_BLOCK
     check("one erase per 4096 bytes", len(chip.erased) == expected_blocks,
           f"{len(chip.erased)} != {expected_blocks}")
@@ -167,18 +170,18 @@ def test_the_tail_is_a_short_packet_not_a_padded_one():
     """
     chip = FakeScreenChip()
     payload = frames(1)
-    screen_ota.upload(chip, payload)
-    expected_writes = (screen.FRAME_LEN + screen_ota.WRITE_CHUNK - 1) // screen_ota.WRITE_CHUNK
+    screen_ota.transfer(chip, Picture(Driver.LEGACY, payload))
+    expected_writes = (panel.FRAME_LEN + screen_ota.WRITE_CHUNK - 1) // screen_ota.WRITE_CHUNK
     check("one write per 55 bytes", chip.writes == expected_writes,
           f"{chip.writes} != {expected_writes}")
     check("and not one byte more than the frame",
-          len(chip.contents()) == screen.FRAME_LEN, len(chip.contents()))
+          len(chip.contents()) == panel.FRAME_LEN, len(chip.contents()))
 
 
 def test_progress_counts_erases_and_writes():
     chip = FakeScreenChip()
     seen = []
-    screen_ota.upload(chip, frames(1), progress=lambda done, total: seen.append((done, total)))
+    screen_ota.transfer(chip, Picture(Driver.LEGACY, frames(1)), progress=lambda done, total: seen.append((done, total)))
     check("progress was reported", bool(seen))
     check("it ends at the total", seen[-1][0] == seen[-1][1], str(seen[-1]))
     check("it never goes backwards",
@@ -194,13 +197,13 @@ def test_silence_stops_the_upload():
             return None
 
     try:
-        screen_ota.upload(Deaf(), frames(1))
+        screen_ota.transfer(Deaf(), Picture(Driver.LEGACY, frames(1)))
         check("silence raises", False)
     except screen_ota.OtaError as exc:
         check("silence raises", "no reply" in str(exc), str(exc))
 
     try:
-        screen_ota.upload(chip, [])
+        screen_ota.transfer(chip, Picture(Driver.LEGACY, []))
         check("an empty upload is refused", False)
     except screen_ota.OtaError:
         check("an empty upload is refused", True)
@@ -219,7 +222,7 @@ def test_a_reply_for_the_wrong_opcode_is_not_accepted():
             return self._reply(screen_ota.OP_ERASE, b"\x00\x00\x00\x00")
 
     try:
-        screen_ota.upload(Confused(), frames(1))
+        screen_ota.transfer(Confused(), Picture(Driver.LEGACY, frames(1)))
         check("a mismatched reply raises", False)
     except screen_ota.OtaError as exc:
         check("a mismatched reply raises", "expected a reply" in str(exc), str(exc))
@@ -248,7 +251,7 @@ def test_entering_upgrade_mode_names_the_screen_and_nothing_else():
                   not sent and "--port" in str(exc))
     with patch.object(screen_ota, "find_ports", return_value=["/dev/ttyACM0", "/dev/ttyACM1"]):
         try:
-            screen_ota.wait_for_port(timeout=0)
+            screen_ota.wait_for_port("/sys/usb/3-3", legacy=True, timeout=0)
             check("refuse ambiguous bootloader selection", False)
         except screen_ota.OtaError as exc:
             check("refuse ambiguous bootloader selection", "multiple" in str(exc))

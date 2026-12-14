@@ -37,7 +37,7 @@ from flydigi.storage import apex6 as apex_library
 from flydigi.drivers import apex_profiles
 from flydigi.codecs.gpa6 import actions, blocks, inspection, layout as native_layout, migration, profile as xmul
 from flydigi.codecs.gpa6.profiles import ProfileConfig
-from flydigi import screen_ota, ds5_session, dsmode, host_client, mock, prefs, registry, settings
+from flydigi import ds5_session, dsmode, host_client, mock, prefs, registry, settings
 from flydigi.application import legacy_profiles as profiles
 from flydigi.cli import apex6 as apex_cli, settings as settings_cli, vader5 as vader_cli
 from flydigi.cli.common import Context
@@ -55,7 +55,6 @@ from gui.models.apex6_buttons import SOURCES
 from gui.worker import DeviceThread, DeviceWorker
 from gui.jobs import reports
 from gui.jobs.base import Completion, Progress
-from gui.jobs.live import upload_legacy_screen
 from tests.qml_harness import TestPad
 
 QT = QCoreApplication.instance() or QCoreApplication([])
@@ -246,7 +245,7 @@ class DeviceQueueTests(unittest.TestCase):
         self.assertTrue(self.submissions[-1].eligible())
 
     def test_dock_upload_checks_ownership_after_encoding_and_drains_after_start(self):
-        from flydigi import charger
+        from flydigi.codecs import cd2 as lighting
         from flydigi.mock.dock import FakeDock
         from gui.models.dock import DockModel
 
@@ -259,7 +258,7 @@ class DeviceQueueTests(unittest.TestCase):
                 model.selectionChanged.connect(port.select_dock)
                 model.lightingRequested.connect(port.write_dock_lighting)
                 model.setSelector(selector)
-                encode = charger.serialise
+                encode = lighting.serialise
 
                 def during_encoding(config):
                     result = encode(config)
@@ -279,7 +278,7 @@ class DeviceQueueTests(unittest.TestCase):
                 if event == "after start":
                     port.dock_progress.connect(lambda *_: model.setSelector(""))
                 with patch("flydigi.registry.open_dock", return_value=dock), \
-                        patch.object(charger, "serialise", during_encoding):
+                        patch.object(lighting, "serialise", during_encoding):
                     model.apply()
                 if event == "after start":
                     self.assertTrue(dock.packs)
@@ -2013,7 +2012,7 @@ class DesktopBacklogTests(MockBusTests):
         return self.library.entries[0]["id"]
 
     def restore(self, entry):
-        review = self.library.reviewRestore(self.selector, 0, entry, False)
+        review = self.library.reviewRestore(self.selector, 0, entry)
         self.library.restore(review)
 
     def test_offline_export_remove_import(self):
@@ -2050,10 +2049,12 @@ class DesktopBacklogTests(MockBusTests):
         # destination's warning identities, even for this older capture.
         self.app.reload()
         until(lambda: self.app.profile.nativePlaybackLimits and self.app.profile.canApply)
-        self.restore(entry)
+        with patch.object(ProfileConfig, "playback_issues", return_value=()):
+            review = self.library.reviewRestore(self.selector, 0, entry)
+        self.library.restore(review)
         self.assertIn("Review the current playback warnings", self.completed())
         self.assertFalse({0xa4, 0x53, 0xa7}.intersection(cmd for cmd, _ in self.pad.history))
-        review = self.library.reviewRestore(self.selector, 0, entry, True)
+        review = self.library.reviewRestore(self.selector, 0, entry)
         self.assertIn("held after release", self.library.reviewWarnings(review))
         self.assertIn("leave an output held", self.library.reviewWarnings(review))
         original = config.playback_issues()
@@ -2066,7 +2067,7 @@ class DesktopBacklogTests(MockBusTests):
             self.assertFalse({0xa4, 0x53, 0xa7}.intersection(cmd for cmd, _ in self.pad.history))
         self.library.refresh()
         self.completed()
-        review = self.library.reviewRestore(self.selector, 0, entry, True)
+        review = self.library.reviewRestore(self.selector, 0, entry)
         translated = tuple(replace(issue, message="Translated") for issue in original)
         with patch.object(ProfileConfig, "playback_issues", return_value=translated):
             self.library.restore(review)
@@ -2099,7 +2100,7 @@ class DesktopBacklogTests(MockBusTests):
         profile, settings = self.app.profile, self.app.settings
         until(lambda: settings.loaded)
         previous = settings.quickSwitch
-        self.library.reviewRestore(self.selector, 0, entry, False)
+        self.library.reviewRestore(self.selector, 0, entry)
         approved = self.library._review.request
         profile.nativeButtons.addAction()
         self.pad.history = deque()
@@ -2142,7 +2143,7 @@ class DesktopBacklogTests(MockBusTests):
 
     def test_delayed_screen_upload_cannot_follow_picker(self):
         self.select(1, mock.instance("mock:pad1"))
-        with patch("flydigi.gpa6_screen.upload_picture") as upload:
+        with patch("gui.jobs.live.upload_screen") as upload:
             self.app.requestScreenUpload.emit([], 100, False, self.selector, "k6")
             until(lambda: "changed before screen" in self.app.device.error)
             upload.assert_not_called()
@@ -3648,23 +3649,29 @@ class ValueTests(unittest.TestCase):
             self.assertEqual(model.hasSpeed, mode in (2, 3, 4, 5))
 
     def test_legacy_screen_refuses_an_existing_bootloader(self):
-        from flydigi import device, screen
+        from flydigi.codecs import panel
         pad = TestPad()
         worker = DeviceWorker()
         io = worker.executor
         io._controller = lambda: pad
+        io._code = "k5"
         io._uid, io._selector = pad.uid, "uid:" + pad.uid
-        frames = (screen.frame_header() + bytes(screen.FRAME_LEN - 4),)
+        io._drop = lambda: None
+        frames = (panel.frame_header() + bytes(panel.FRAME_LEN - 4),)
+        failures = []
+        worker.failed.connect(failures.append)
         with patch("flydigi.screen_ota.find_ports", return_value=["/dev/ttyACM8"]), \
                 patch("flydigi.screen_ota.OtaLink") as link:
-            with self.assertRaisesRegex(screen_ota.OtaError, "nothing to upload"):
-                upload_legacy_screen(io, [], 100, False)
+            worker.upload_screen([], 100, False, io._selector, "k5")
+            self.assertIn("nothing to upload", failures[-1])
             self.assertEqual(pad.asked, [])
-            with self.assertRaisesRegex(screen_ota.OtaError, "--port"):
-                upload_legacy_screen(io, frames, 100, False)
+            worker.set_pad_ready(True)
+            worker.upload_screen(frames, 100, False, io._selector, "k5")
+            self.assertIn("--port", failures[-1])
             pad.uid = "cc" * 13
-            with self.assertRaisesRegex(device.DeviceNotFound, "UID changed"):
-                upload_legacy_screen(io, frames, 100, False)
+            worker.set_pad_ready(True)
+            worker.upload_screen(frames, 100, False, io._selector, "k5")
+            self.assertIn("UID changed", failures[-1])
             link.assert_not_called()
             self.assertNotIn(31, pad.asked)
 
@@ -3679,7 +3686,7 @@ class ValueTests(unittest.TestCase):
         self.assertFalse(pad.asked)
         native = FakeApex6()
         worker.executor._controller = lambda: native
-        with patch("flydigi.screen_ota.find_port", return_value=None):
+        with patch("flydigi.screen_ota.find_ports", return_value=[]):
             worker.upload_screen([], 100, False, "uid:" + native.uid, "k6")
         self.assertFalse(any(cmd == 31 for cmd, _ in native.history))
 

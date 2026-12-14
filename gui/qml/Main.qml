@@ -110,6 +110,54 @@ Kirigami.ApplicationWindow {
         }
     }
 
+    // A file read can outlive ControllerPage. Each review belongs to one
+    // file and draft, even while a previous dialog is still closing.
+    Connections {
+        target: App.profile
+        function onFilesChanged() { macroImport.sync() }
+    }
+
+    Kirigami.PromptDialog {
+        id: macroImport
+        objectName: "macroImportDialog"
+        property int review
+        readonly property bool current: review > 0 && review === App.profile.macroReviewId
+        function sync() {
+            if (review && review !== App.profile.macroReviewId) {
+                close()
+            } else if (!review && App.profile.macroReviewId) {
+                review = App.profile.macroReviewId
+                open()
+            }
+        }
+        title: "Keep the current macros?"
+        subtitle: "This backup contains no macro recordings. Keep the macros last read from profile "
+                  + (App.profile.cfgId + 1) + " or clear them in the draft. "
+                  + "Both choices restore the file’s button mappings. A button mapped to a missing "
+                  + "recording may do nothing. Check Buttons and Macros before applying the draft."
+        standardButtons: Kirigami.Dialog.Cancel
+        onClosed: {
+            const previous = review
+            review = 0
+            App.profile.cancelMacroImport(previous)
+            sync()
+        }
+        customFooterActions: [
+            Kirigami.Action {
+                objectName: "keepCurrentMacros"
+                text: "Keep current macros"
+                enabled: macroImport.current
+                onTriggered: App.profile.resolveMacroImport(macroImport.review, "keep")
+            },
+            Kirigami.Action {
+                objectName: "clearCurrentMacros"
+                text: "Clear macros"
+                enabled: macroImport.current
+                onTriggered: App.profile.resolveMacroImport(macroImport.review, "clear")
+            }
+        ]
+    }
+
     Connections {
         target: App.navigation
         function onFinishInput() { root.finishNumberEdit() }

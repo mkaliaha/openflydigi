@@ -6,15 +6,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from threading import Event
-import json
 
+from flydigi.application.restore import Preview
 from flydigi.application.settings import SettingChange
 from flydigi.domain.devices import Driver
 from flydigi.domain.native import Snapshot
-
-
-def description(document: dict) -> str:
-    return json.dumps(document, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
 @dataclass(frozen=True)
@@ -25,9 +21,7 @@ class LibraryRequest:
     name: str = ""
     selector: str = ""
     slot: int = -1
-    destination: Snapshot | None = None
-    description: str = ""
-    issues: tuple = ()
+    preview: Preview | None = None
 
 
 @dataclass(frozen=True, eq=False)
@@ -91,6 +85,7 @@ class VaderRequest:
     uid: str
     baseline: Snapshot | None = None
     candidate: Snapshot | None = None
+    preview: Preview | None = None
     setting: SettingChange | None = None
     filename: str = ""
     slot: int = -1
@@ -105,7 +100,8 @@ class VaderRequest:
 
     @property
     def mutates(self) -> bool:
-        return self.action == "switch" or self.candidate is not None or self.setting is not None
+        return (self.action == "switch" or self.candidate is not None
+                or self.preview is not None or self.setting is not None)
 
 
 @dataclass(frozen=True, eq=False)

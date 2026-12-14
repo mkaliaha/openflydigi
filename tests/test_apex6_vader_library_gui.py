@@ -60,6 +60,43 @@ class VaderLibraryTests(MockBusTests):
         self.assertEqual(self.library.entries, [])
         self.assertTrue(target.is_file())
 
+    def stale_preview(self, *, portable):
+        self.app.devices.select(1)
+        self.editor.reload(self.editor.revision)
+        self.wait()
+        source = vader5_edit.edited(self.before, {
+            "lighting": {"mode": 4, "config": {"brightness": 20, "speed": 42}},
+        })
+        if portable:
+            library = vader5_library.Library()
+            entry = library.add(source, name="Game")
+            path = library.path(entry)
+            self.library.refresh()
+            self.wait()
+            self.library.restore(self.selector, 1, entry)
+        else:
+            path = self.bus.with_name("full.json")
+            backup.export_config(path, source)
+            self.editor.chooseFile(self.editor.revision, QUrl.fromLocalFile(str(path)), True)
+        self.wait()
+        self.assertTrue(self.editor.restoreInfo)
+        self.assertEqual(self.editor.restoreProfileOnly, portable)
+        self.pad.history = deque()
+        path.write_bytes(b" " + path.read_bytes())
+        self.editor.restore(self.editor.revision)
+        self.wait()
+        self.assertEqual(self.pad.ram(4), self.before.blocks()[4])
+        self.assertFalse(any(c in (0x53, 0xa0, 0xa2, 0xa4, 0xa7) for c, _ in self.pad.history))
+        self.assertIn("changed", self.editor.message)
+        self.assertFalse(self.editor.restoreInfo)
+        self.assertTrue(self.editor.editable)
+
+    def test_replaced_full_backup_expires_the_open_preview(self):
+        self.stale_preview(portable=False)
+
+    def test_replaced_portable_entry_expires_the_open_preview(self):
+        self.stale_preview(portable=True)
+
     def test_preview_copy_requires_the_selected_slot_and_explicit_confirmation(self):
         source = vader5_edit.edited(self.before, {
             "lighting": {"mode": 4, "config": {"brightness": 20, "speed": 42}},

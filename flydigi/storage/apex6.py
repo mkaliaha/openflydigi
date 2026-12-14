@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import copy
 import hashlib
-import json
 import os
 from pathlib import Path
 from typing import Any
@@ -14,6 +13,7 @@ import uuid
 
 from ..codecs.gpa6.profiles import DOMAINS, ProfileConfig, integer, validate, validate_source
 from ..codecs.gpa6.wire import MAX_RAM_SIZE
+from ..domain.native import Package, RestoreScope
 from . import packages
 from .packages import MAX_PACKAGE_SIZE
 
@@ -31,10 +31,7 @@ def _document(config: ProfileConfig) -> dict[str, Any]:
 
 def pack_config(config: ProfileConfig) -> bytes:
     """Pack a complete profile into one portable, versioned bytes value."""
-    content = (json.dumps(_document(config), ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode("utf-8")
-    if len(content) > MAX_PACKAGE_SIZE:
-        raise ValueError("profile package is too large")
-    return content
+    return packages.encode(_document(config), sort_keys=True)
 
 
 def unpack_config(data: bytes | str, cfg_id: int | None = None) -> ProfileConfig:
@@ -70,10 +67,13 @@ def load_config(path: Path | str) -> ProfileConfig:
     return unpack_config(packages.read(path))
 
 
+def load_package(path: Path | str) -> Package:
+    return packages.capture(path, RestoreScope.APEX_PROFILE, lambda raw: unpack_config(raw).freeze())
+
+
 def export_config(path: Path | str, config: ProfileConfig) -> None:
     """Reuse atomic, no-overwrite snapshot publication for portable packages."""
-    document = json.loads(pack_config(config))
-    packages.publish(path, document)
+    packages.publish_bytes(path, pack_config(config))
 
 
 class Library(packages.Library):
@@ -92,22 +92,31 @@ class Library(packages.Library):
         config = config.copy()
         if name is not None:
             config.name = name
-        pack_config(config)  # validate before creating a directory
-        self.directory.mkdir(parents=True, exist_ok=True)
+        content = pack_config(config)
+        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         entry_id = uuid.uuid4().hex
-        export_config(self.path(entry_id), config)
+        packages.publish_bytes(self.path(entry_id), content)
         return entry_id
 
-    def list(self, *, include_playback: bool = False, include_issues: bool = False) -> list[dict[str, Any]]:
+    def publish_recovery(self, current: ProfileConfig) -> str:
+        """The verified recovery entry stays portable and excludes global settings."""
+        entry = self.add(current, name=f"Before restore — profile {current.cfg_id + 1}")
+        recovered = self.get(entry)
+        if recovered.source != current.source or recovered.blocks() != current.blocks():
+            raise ValueError(f"Apex recovery backup did not verify at {self.path(entry)}")
+        return entry
+
+    def list(self, *, include_playback: bool = False, include_packages: bool = False) -> list[dict[str, Any]]:
         result = []
         for entry_id, path in self.entries():
             try:
-                config = self.get(entry_id)
+                package = load_package(path)
+                config = ProfileConfig.thaw(package.contents)
                 entry = {"id": entry_id, **config.describe()}
+                if include_packages:
+                    entry["package"] = package
                 if include_playback:
                     entry["playback_warnings"] = config.playback_warnings()
-                if include_issues:
-                    entry["playback_issues"] = tuple(config.playback_issues())
                 result.append(entry)
             except (OSError, ValueError) as exc:
                 result.append({"id": entry_id, "error": str(exc)})
