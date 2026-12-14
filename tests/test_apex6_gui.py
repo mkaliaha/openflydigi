@@ -3651,8 +3651,10 @@ class FoundationTests(unittest.TestCase):
         model.effect = 2
         model.speed = 88
         self.app.editing.read_the_rest(keep_edits=True)
+        controller = self.app.profile.gpa6Controller
+        self.assertTrue(controller.refreshing)
         self.app.requestInfo.emit()
-        until(lambda: self.app.device.connected)
+        until(lambda: self.app.device.connected and controller.canReload)
         self.assertTrue(model.dirty)
         self.assertEqual(model.speed, 88)
         self.app.reload()
