@@ -19,7 +19,7 @@ import OpenFlydigi
 Controls.ToolBar {
     id: root
     position: Controls.ToolBar.Footer
-    enabled: App.padReady && !App.lighting.writing
+    enabled: App.padReady && !App.lighting.writing && !App.profile.fileBusy && !App.profile.macroReviewId
 
 
     contentItem: RowLayout {

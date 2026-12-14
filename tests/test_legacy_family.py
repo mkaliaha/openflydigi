@@ -13,12 +13,13 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from flydigi import device, lighting
+from flydigi import device, factory_config, lighting
 from flydigi.application import legacy_profiles as profiles
 from flydigi.cli import mapping
 from flydigi.cli.common import Context
 from flydigi.codecs import legacy
 from flydigi.domain.devices import Operation, OperationCancelled
+from flydigi.drivers import legacy_profiles as packets
 from flydigi.drivers.legacy_family import Apex5, LegacyVader5
 from flydigi.drivers.legacy_sessions import LegacyProfiles
 from flydigi.mock.pad import FakePad
@@ -143,6 +144,16 @@ class SaveTests(unittest.TestCase):
                     self.save(False)
                 self.assertEqual(self.commands[self.commands.index(164):], [164, 4, 161, 165, 4, 161])
                 self.assertEqual(self.pad.active, 4)
+
+    def test_cli_rename_keeps_complete_utf16_characters(self):
+        for model in (128, 130):
+            self.prepare(model)
+            for title, expected in (("123456789🚗", "123456789"), ("12345678🚗", "12345678🚗")):
+                with self.subTest(model=model, title=title), patch.object(mapping.registry, "open_pad",
+                                                                        return_value=self.pad):
+                    streams = Context(stdout=StringIO(), stderr=StringIO())
+                    self.assertEqual(mapping.main(["rename", "0", title, "--save"], streams), 0)
+                    self.assertEqual(legacy.MappingConfig(self.pad.saved[0]).title, expected)
 
     def test_cli_save_reviews_lighting_before_edit(self):
         for model, code in ((128, "k5"), (130, "f5")):
@@ -407,6 +418,26 @@ class BackupTests(unittest.TestCase):
         self.assertEqual(self.cli("restore"), 0)
         self.assertIn("v3.1", self.error)
         self.assertFalse(set(self.trace) & {172, 173, 174})
+
+    def test_mixed_vader_macro_commands_explain_which_recordings_they_access(self):
+        # 56a49f966 allowed restoring an Apex backup onto a recorded Vader
+        # slot by length. Replay its profile-only write with the captured
+        # Apex factory profile. The 7.1.5.4 handler can still play M1 here.
+        original = packets.select_and_read(self.pad, 0)
+        inline = legacy.MappingConfig(factory_config.for_slot(0, "k5"), 0)
+        packets.write_config(self.pad, 0, inline, old=original)
+        self.assertTrue(packets.apply_config(self.pad, 0))
+        self.assertTrue(packets.save_config(self.pad, packets.next_data_version(inline.data_version)))
+        for line in ("show 0", "macros 0", "macro-set 0 m1 press:x wait:80 release:x --save",
+                     "macro-clear 0 m1 --save", "set 0 m1 x --save", "clear 0 m1 --save"):
+            streams = Context(stdout=StringIO(), stderr=StringIO())
+            with self.subTest(line=line), patch.object(mapping.registry, "open_pad", return_value=self.pad):
+                self.assertEqual(mapping.main(line.split(), streams), 0)
+                self.assertIn("inline", streams.stderr.getvalue())
+                self.assertIn("still play", streams.stderr.getvalue())
+                if line == "macros 0":
+                    self.assertIn("no inline macros", streams.stdout.getvalue())
+                self.assertEqual(self.pad.saved_macros[0], original.macro_page)
 
 
 if __name__ == "__main__":

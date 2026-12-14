@@ -272,6 +272,84 @@ def test_apex5_reload_follows_the_profile_chosen_on_the_pad(qt_app):
             app.shutdown()
 
 
+def test_legacy_profile_actions_follow_the_file_and_reload_state(qt_app):
+    from flydigi.storage import legacy_profiles
+    from gui.jobs.profiles import profiles
+
+    with isolated_pad_bus("k5"), tempfile.TemporaryDirectory() as directory:
+        app, engine, window = load_shell(qt_app)
+        resume, entered = Event(), Event()
+
+        def delayed(operation):
+            def run(*args, **kwargs):
+                entered.set()
+                resume.wait(5)
+                return operation(*args, **kwargs)
+            return run
+
+        try:
+            pump(qt_app)
+            window.show()
+            window.openSection(ALL_SECTIONS.index("Controller"))
+            pump(qt_app, 8)
+            profile = app.profile
+            name = window.findChild(QObject, "profileName")
+            field = next(c for c in name.findChildren(QObject) if c.metaObject().indexOfSignal("textEdited()") >= 0)
+            backup = window.findChild(QObject, "backupButton")
+            save = window.findChild(QObject, "saveButton")
+            # A native file picker may still be open when the same pad
+            # reconnects with another profile running.
+            revision = profile.backupRevision()
+            pad = mock.instance("mock:pad0")
+            bus = os.environ[mock.ENV]
+            with open(bus) as source:
+                spec = json.load(source)
+            for present in (False, True):
+                if present:
+                    pad.active = 1
+                spec["devices"][0]["present"] = present
+                with open(bus, "w") as target:
+                    json.dump(spec, target)
+                app.selection.scan_devices()
+                pump(qt_app)
+            errors = []
+            profile.restoreFailed.connect(errors.append)
+            profile.backup(os.path.join(directory, "first.bin"), revision)
+            check("a stale file picker cannot export the new running bank",
+                  profile.cfgId == 1 and errors and not profile.fileBusy)
+            field.forceActiveFocus()
+            QTest.keyClick(window, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+            QTest.keyClick(window, Qt.Key.Key_A)
+            pump(qt_app, 3)
+            with patch.object(legacy_profiles, "export", delayed(legacy_profiles.export)):
+                profile.backup(os.path.join(directory, "copy.bin"), profile.backupRevision())
+                pump(qt_app, 3)
+                check("an export disables Save and a second backup",
+                      entered.is_set() and profile.fileBusy and not save.isEnabled() and not backup.isEnabled())
+                resume.set()
+                pump(qt_app, 8)
+            check("Save returns for the unapplied edit", save.isEnabled() and backup.isEnabled())
+            resume.clear()
+            entered.clear()
+            with patch.object(profiles, "read_editor", delayed(profiles.read_editor)):
+                app.navigation.proceed(app.navigation.requestProfile(-1))
+                pump(qt_app, 5)
+                check("a retained read blocks backup but still permits typing",
+                      entered.is_set() and profile.refreshing and not backup.isEnabled() and name.isEnabled())
+                field.forceActiveFocus()
+                QTest.keyClick(window, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+                QTest.keyClick(window, Qt.Key.Key_B)
+                pump(qt_app, 3)
+                resume.set()
+                pump(qt_app)
+            check("a newer draft stays visible and locked until reload",
+                  profile.reloadRequired and profile.title == "b" and not name.isEnabled() and not save.isEnabled(),
+                  str((profile.title, profile.reloadRequired, name.isEnabled(), save.isEnabled())))
+        finally:
+            resume.set()
+            app.shutdown()
+
+
 def test_gpa6_controller_page_follows_a_shortcut_without_reload(qt_app):
     for spec in (dict(code="k6", device_type=152, firmware="9.0.4.1"),
                  dict(code="k6", device_type=150, firmware="9.0.8.6"),
@@ -3382,6 +3460,7 @@ def main():
         for test in (test_the_window_loads_and_pushes_its_first_page,
                      test_startup_reads_only_the_open_profile,
                      test_apex5_reload_follows_the_profile_chosen_on_the_pad,
+                     test_legacy_profile_actions_follow_the_file_and_reload_state,
                      test_gpa6_controller_page_follows_a_shortcut_without_reload,
                      test_gpa6_apex_recheck_retains_drafts,
                      test_apex_switch_cancels_gestures_started_during_backup,

@@ -310,25 +310,26 @@ class ProfileTests(unittest.TestCase):
         editor = profiles.LegacyDraft()
         editor.session.select(self.pad.uid)
         editor.session.browse(0)
-        packed = bytes(self.pad.blobs[4])
+        before = profiles.read_editor(self.port, select=4).baseline
+        packed = before.packed
         self.assertEqual(editor.received_slot(4, packed), 0)
         self.assertIsNone(editor.received_slot(4, object()))
         editor.open(packed, 4)
         editor.current.title = "Submitted"
         candidate = editor.snapshot()
         editor.current.title = "Later"
-        result = profiles.WriteResult(1, saved=True, data_version=42)
+        result = profiles.save_editor(self.port, before, profile=candidate)
         with self.assertRaises(profiles.ProfileWriteRefused):
-            editor.confirm(candidate, 0, result)
+            editor.confirm(0, result)
         self.assertEqual(editor.session.baseline, packed)
-        saved, title = editor.confirm(candidate, 4, result)
+        saved, title = editor.confirm(4, result)
         self.assertEqual(editor.session.draft, editor.snapshot())
         self.assertEqual(title, "Submitted")
         self.assertEqual(editor.current.title, "Later")
-        self.assertEqual(editor.current.data_version, 42)
+        self.assertEqual(editor.current.data_version, result.data_version)
         self.assertEqual(editor.session.baseline, saved)
         self.assertTrue(editor.profile_dirty)
-        editor.confirm(editor.snapshot(), 4, profiles.WriteResult(1, saved=True, data_version=43))
+        editor.confirm(4, profiles.save_editor(self.port, result.committed, profile=editor.snapshot()))
         self.assertFalse(editor.profile_dirty)
         self.assertEqual(editor.session.draft, editor.session.baseline)
 

@@ -285,6 +285,12 @@ class LedConfig:
     def _all_frames(self):
         self.loop = (0, max(0, self.frames - 1))
 
+    def restore_effect(self, verified):
+        """Undo frame generation without changing speed, brightness or grip sync."""
+        for offset in (OFF_MODE, OFF_LOOP_START, OFF_LOOP_END):
+            self.blob[offset] = verified[offset]
+        self.blob[OFF_FRAMES:] = verified[OFF_FRAMES:]
+
     def apply_effect(self, effect, colours=()):
         """Generate frames for one of Space Station's effect ids.
 

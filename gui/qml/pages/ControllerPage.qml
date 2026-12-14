@@ -176,7 +176,7 @@ Kirigami.ScrollablePage {
                 // would truncate on its own, the model truncates too, and the
                 // two chase each other into a binding loop. The model is the
                 // one that has to be right, so it is the only one that clips.
-                enabled: App.profile.loaded
+                enabled: App.profile.loaded && !App.profile.reloadRequired
                 placeholderText: "unnamed"
 
                 // Deliberately not `text: App.profile.title`. The model caps
@@ -272,10 +272,14 @@ Kirigami.ScrollablePage {
             FormCard.FormButtonDelegate {
                 objectName: "backupButton"
                 text: "Back up this profile…"
-                description: App.profile.separateRecordingWarning
+                description: "Exports the last verified profile without unapplied edits. "
+                             + App.profile.separateRecordingWarning
                 icon.name: "document-save-as"
-                enabled: App.profile.loaded
-                onClicked: backupDialog.open()
+                enabled: App.profile.loaded && !discard.busy && !App.profile.refreshing && !App.profile.macroReviewId
+                onClicked: {
+                    backupDialog.revision = App.profile.backupRevision()
+                    backupDialog.open()
+                }
             }
 
             FormCard.FormDelegateSeparator {}
@@ -284,7 +288,8 @@ Kirigami.ScrollablePage {
                 objectName: "restoreButton"
                 text: "Restore from a file…"
                 icon.name: "document-open"
-                enabled: App.profile.loaded
+                enabled: App.padReady && App.profile.loaded && !discard.busy && !App.profile.refreshing
+                         && !App.profile.reloadRequired && !App.profile.macroReviewId
                 onClicked: {
                     restoreDialog.review = App.navigation.prepare("import")
                     if (restoreDialog.review)
@@ -306,7 +311,7 @@ Kirigami.ScrollablePage {
                 description: "The pad's own reset. It cannot be aimed at one "
                              + "profile — every slot goes back, names included."
                 icon.name: "edit-clear-all"
-                enabled: App.padReady && !discard.busy
+                enabled: App.padReady && !discard.busy && !App.profile.reloadRequired
                 onClicked: resetAllDialog.request()
             }
         }
@@ -442,7 +447,8 @@ Kirigami.ScrollablePage {
         title: "Back up profile"
         fileMode: Dialogs.FileDialog.SaveFile
         nameFilters: ["Profile dump (*.bin)"]
-        onAccepted: App.profile.backup(selectedFile)
+        property int revision
+        onAccepted: App.profile.backup(selectedFile, revision)
     }
 
     Dialogs.FileDialog {

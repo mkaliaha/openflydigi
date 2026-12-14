@@ -93,19 +93,18 @@ class LegacyDraft:
     def mark_changed(self) -> None:
         self.session.edited(self.snapshot() if self.current is not None and self.session.slot >= 0 else None)
 
-    def confirm(self, submitted: bytes, raw: int, result: WriteResult) -> tuple[bytes, str]:
+    def confirm(self, raw: int, result: WriteResult) -> tuple[bytes, str]:
         """Adopt only device metadata in the live draft so later local edits survive."""
         if self.current is None or self.session.raw != raw:
             raise ProfileWriteRefused("The open profile changed. Reload before continuing.")
-        verified = legacy.unpack_config(result.verified or submitted, raw)
-        if result.data_version is not None:
-            verified.data_version = result.data_version
+        # Both Apply and confirmed Save supply the complete readback.
+        assert result.verified is not None
+        verified = legacy.unpack_config(result.verified, raw)
         self.session.invalidate()
         self.current.adopt_metadata(verified)
-        packed = legacy.pack_config(verified)
-        self.session.verified_bytes(packed, saved=result.saved, contents=legacy.profile_contents(verified))
+        self.session.verified_bytes(result.verified, saved=result.saved, contents=legacy.profile_contents(verified))
         self.mark_changed()
-        return packed, verified.title
+        return result.verified, verified.title
 
 
 @dataclass(frozen=True)

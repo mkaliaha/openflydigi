@@ -124,13 +124,21 @@ def parse_steps(tokens):
     return steps
 
 
-def show_macros(config):
+def warn_mixed_macros(job, config):
+    warning = legacy_import.separate_recording_warning(job.code, config)
+    if warning:
+        print(f"warning: {warning} Only inline macros are shown or edited. "
+              "Separate recordings can still play.", file=sys.stderr)
+    return bool(warning)
+
+
+def show_macros(config, *, inline_only):
     warning = config.macro_warning
     if warning:
         print(f"warning: {warning}", file=sys.stderr)
     stored = config.macros()
     if not stored and not warning:
-        print("no macros in this profile")
+        print("no inline macros in this profile" if inline_only else "no macros in this profile")
         return
     for macro in stored:
         kind = macro_codec.MACRO_TYPES.get(macro["type"], macro["type"])
@@ -508,27 +516,27 @@ def show_profile(job):
         turbo = f" turbo {frequency}" if frequency else ""
         print(f"  {key:<7} -> {target}{turbo}{note}")
     print(f"  gyro    -> {describe_motion(config)}")
-    if config.macros() or config.macro_warning:
+    inline_only = warn_mixed_macros(job, config)
+    if config.macros() or config.macro_warning or inline_only:
         print()
-        show_macros(config)
+        show_macros(config, inline_only=inline_only)
 
 
 def macros(job):
-    show_macros(job.read().draft())
+    config = job.read().draft()
+    show_macros(config, inline_only=warn_mixed_macros(job, config))
 
 
 def remap(job):
     args = job.args
-    snapshot = job.read()
-    new = snapshot.draft()
+    snapshot, new = macro_draft(job)
     mode = buttons.TURBO_TOGGLE if args.turbo_toggle else buttons.TURBO_WHILE_HELD
     new.set_mapping(args.key, args.target, mode, args.turbo)
     return job.commit(snapshot, new)
 
 
 def clear(job):
-    snapshot = job.read()
-    new = snapshot.draft()
+    snapshot, new = macro_draft(job)
     new.set_mapping(job.args.key, None)
     return job.commit(snapshot, new)
 
@@ -541,11 +549,13 @@ def rename(job):
 
 
 def macro_draft(job):
+    """Remapping a button can remove its macro, just like macro-clear."""
     snapshot = job.read()
     config = snapshot.draft()
-    limit = config.macro_limits.interval_max
-    if job.args.interval is not None and job.args.interval > limit:
-        raise ValueError(f"this profile accepts intervals up to {limit} ms")
+    warn_mixed_macros(job, config)
+    interval = getattr(job.args, "interval", None)
+    if interval is not None and interval > config.macro_limits.interval_max:
+        raise ValueError(f"this profile accepts intervals up to {config.macro_limits.interval_max} ms")
     return snapshot, config
 
 
@@ -553,8 +563,8 @@ def record_macro(job):
     args = job.args
     snapshot, config = macro_draft(job)
     if config.mapping(args.key)[0] == "macro":
-        print(f"note: {args.key} already runs a macro, so pressing it "
-              "now plays that one rather than recording it")
+        print(f"note: {args.key} is bound to a macro in this profile. "
+              "Pressing it may play a recording instead of recording the key.")
 
     def ready():
         print(f"Recording for {args.seconds:g} s — play the sequence on "
@@ -582,10 +592,9 @@ def set_macro(job):
 
 
 def clear_macro(job):
-    snapshot = job.read()
-    config = snapshot.draft()
+    snapshot, config = macro_draft(job)
     if config.macro(job.args.key) is None:
-        raise ValueError(f"{job.args.key} has no macro on it")
+        raise ValueError(f"no macro for {job.args.key} in this profile")
     config.clear_macro(job.args.key)
     return job.commit(snapshot, config)
 

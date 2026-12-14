@@ -186,6 +186,9 @@ class MappingConfig:
     @title.setter
     def title(self, value):
         raw = value.encode("utf-16-le")[:TITLE_BYTES]
+        # A final high surrogate means the cut split a two-unit character.
+        if raw and 0xd8 <= raw[-1] <= 0xdb:
+            raw = raw[:-2]
         self.blob[OFF_TITLE : OFF_TITLE + TITLE_BYTES] = raw.ljust(TITLE_BYTES, b"\x00")
 
     def _entry(self, key):

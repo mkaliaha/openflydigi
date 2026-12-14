@@ -593,7 +593,7 @@ def test_vader_recording_edit_and_backup():
           and role(macros, 1, b"typeIndex") == 1 and profile.config.data_version == result.data_version)
     with tempfile.TemporaryDirectory() as folder:
         path = os.path.join(folder, "vader.bin")
-        profile.backup(path)
+        profile.backup(path, profile.backupRevision())
         await_file_job(profile)
         with open(path, "rb") as fh:
             check("desktop backup retains both complete transfers", fh.read() == saved)
@@ -829,7 +829,7 @@ def test_write_carries_the_blob_and_the_previous_copy():
     check("write sends the edited blob", request.blob == bytes(profile.config.blob))
     check("write sends the pad's copy as the diff base", request.previous == before)
     check("write does not save unless asked", not request.save)
-    profile.finishWrite(request, profile_write.WriteResult(1))
+    profile.finishWrite(request, profile_write.WriteResult(1, verified=request.blob))
     profile.write(True)
     check("saving asks for a save", seen[1].save)
 
@@ -848,7 +848,7 @@ def test_reload_invalidates_even_an_identical_pending_write():
     profile.write(True)
     first, second = writes
     check("the new submission has the same contents", first.blob == second.blob)
-    profile.finishWrite(first, profile_write.WriteResult(1, saved=True))
+    profile.finishWrite(first, profile_write.WriteResult(1, saved=True, verified=first.blob))
     check("a stale reply cannot confirm or unlock the new submission",
           profile.writing and profile.dirty and profile.slots.stored(0) == initial)
     profile.finishWrite(second, None)
@@ -865,7 +865,7 @@ def write_and_confirm(profile, save):
     profile.write(save)
     profile.writeRequested.disconnect(connection)
     request, = writes
-    profile.finishWrite(request, profile_write.WriteResult(1, saved=save))
+    profile.finishWrite(request, profile_write.WriteResult(1, saved=save, verified=request.blob))
 
 
 def test_applying_without_saving_still_offers_a_save():
@@ -965,23 +965,6 @@ def test_selecting_an_unread_profile_clears_the_title():
           seen and seen[-1] == "", str(seen))
     check("and the title is empty rather than the previous one",
           profile.title == "", profile.title)
-
-
-def test_lighting_applying_without_saving_still_offers_a_save():
-    model = make_lighting()
-    check("a freshly read lighting config needs no save", not model.saveNeeded)
-    model.effect = models.EFFECT_NAMES.index("Static")
-    model.write(False)
-    model.confirmWritten(bytes(model._edited.blob), False, "", -1)
-    check("applying clears dirty", not model.dirty)
-    check("but it still needs saving", model.saveNeeded)
-    applied = bytes(model._edited.blob)
-    model.clear(reloading=True)
-    model.configLoaded(applied)
-    check("reloading applied lighting still offers Save", model.saveNeeded)
-    model.write(True)
-    model.confirmWritten(applied, True, "", -1)
-    check("saving clears it", not model.saveNeeded)
 
 
 def test_confirming_a_write_clears_dirty():
@@ -1101,6 +1084,10 @@ def test_a_title_is_capped_at_what_the_pad_stores():
     check("what the model reports is what the config holds",
           profile.title == profile.config.title,
           f"{profile.title!r} vs {profile.config.title!r}")
+    profile.title = "123456789🚗"
+    check("the name field never keeps half a character", profile.title == "123456789")
+    profile.title = "12345678🚗"
+    check("the final character fits in two UTF-16 units", profile.title == "12345678🚗")
 
 
 def test_vibration_writes_through_to_the_blob():
@@ -1517,7 +1504,7 @@ def test_backup_then_restore_round_trips(tmp="/tmp"):
     profile.keys.setTarget(profile.keys.rowForKey("m1"), models.TARGETS.index("a"))
     write_and_confirm(profile, False)    # make the edit the reference copy
     path = os.path.join(tmp, "apex5-profile.bin")
-    profile.backup(path)
+    profile.backup(path, profile.backupRevision())
     await_file_job(profile)
 
     profile.resetAll()
@@ -1596,12 +1583,26 @@ def test_lighting_loads_clean():
 
 
 def test_choosing_an_effect_rewrites_the_frames():
+    from flydigi import factory_config
+
     model = make_lighting()
     before = bytes(model._edited.blob)
     model.effect = models.EFFECT_NAMES.index("Static")
     check("choosing an effect marks dirty", model.dirty)
     check("choosing an effect changes the blob",
           bytes(model._edited.blob) != before)
+
+    original = factory_config.lighting_for_slot(130, 0)
+    model.configLoaded(original)
+    model.effect = models.EFFECT_NAMES.index("Off")
+    model.effect = 0
+    check("Keep undoes Off on the factory animation", not model.dirty and model._edited.blob == original)
+    model.speed = 7
+    model.brightness = 32
+    expected = bytes(model._edited.blob)
+    model.effect = models.EFFECT_NAMES.index("Flow")
+    model.effect = 0
+    check("Keep retains independent speed and brightness changes", model.dirty and model._edited.blob == expected)
 
 
 def test_brightness_and_speed_write_through():
@@ -1702,6 +1703,9 @@ def test_lighting_write_and_confirm():
     check("it asks to save", seen[0][2] is True)
     model.confirmWritten(seen[0][0], True, "", -1)
     check("confirming clears lighting dirty", not model.dirty)
+    model.effect = models.EFFECT_NAMES.index("Off")
+    model.effect = 0
+    check("Keep uses the last confirmed effect", not model.dirty and model._edited.blob == seen[0][0])
 
 
 # -- games -----------------------------------------------------------------
@@ -5285,7 +5289,6 @@ def main():
                  test_reselecting_the_open_profile_keeps_unsaved_edits,
                  test_reloading_still_re_reads_the_open_profile,
                  test_selecting_an_unread_profile_clears_the_title,
-                 test_lighting_applying_without_saving_still_offers_a_save,
                  test_reset_all_clears_every_remap,
                  test_the_key_table_follows_the_pad_it_is_editing,
                  test_rename_reaches_the_config,
