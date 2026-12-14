@@ -61,8 +61,6 @@ class DockSession:
     pending: dict[str, SwitchRequest] = field(default_factory=dict)
     _wanted: dict[str, bool] = field(default_factory=dict)
     _uncertain: set[str] = field(default_factory=set)
-    _changed_since_read: set[str] = field(default_factory=set)
-    _superseded_header: DockRequest | None = None
 
     @property
     def selector(self) -> str:
@@ -70,7 +68,6 @@ class DockSession:
 
     def refresh(self, *, recovering: bool = False) -> DockRefresh:
         self.read = DockRefresh(self.selection, recovering)
-        self._changed_since_read.clear()
         return self.read
 
     def current(self, request: DockRequest) -> bool:
@@ -78,7 +75,7 @@ class DockSession:
 
     def switches_read(self, values: dict[str, bool]) -> None:
         for name, value in values.items():
-            if name not in self.pending and name not in self._changed_since_read:
+            if name not in self.pending:
                 self.confirmed[name] = value
                 self._uncertain.discard(name)
 
@@ -91,7 +88,6 @@ class DockSession:
         self._wanted[name] = value
         if name in self.pending:
             return None
-        self._changed_since_read.add(name)
         request = SwitchRequest(self.selection, name, self.confirmed.get(name, False), value)
         self.pending[name] = request
         return request
@@ -101,7 +97,6 @@ class DockSession:
         if self.pending.get(name) is not request:
             return None
         del self.pending[name]
-        self._changed_since_read.add(name)
         # On lost acknowledgement the old level is provisional. Do not retry
         # the write or suppress an explicit user choice before a fresh read.
         if ok:
@@ -126,28 +121,23 @@ class DockSession:
         self.submitted = self.draft
         return self.upload
 
-    def finish_upload(self, request: DockRequest, ok: bool, observed: DockLights | None = None) -> bool:
+    def finish_upload(self, request: DockRequest, ok: bool, observed: DockLights | None) -> bool:
         if request is not self.upload:
             return False
-        self.upload = None
         if observed is not None:
-            # An older refresh can still contribute battery and switch data.
-            self._superseded_header = self.read
-        if not ok:
-            self.submitted = None
-            if observed is not None:
-                self.observed = observed
-        elif observed is not None:
-            self.lighting_read(observed)
+            # Even reverting to the old baseline during upload is a newer edit.
+            if ok and self.draft == self.submitted:
+                self.draft = observed
+            self.observed = observed
+        self.upload = None
+        self.submitted = None
         return True
 
-    def lighting_read(self, fresh: DockLights, request: DockRequest | None = None) -> None:
-        # The acknowledgement lacks a header. Wait for a later read, even
-        # when the user has since reverted the controls to the old baseline.
-        if self.upload is not None or (request is not None and request is self._superseded_header):
+    def lighting_read(self, fresh: DockLights) -> None:
+        # The worker delivers accepted jobs in order. A refresh arriving
+        # during an upload predates it. A refresh arriving after it is newer.
+        if self.upload is not None:
             return
-        keep = self.dirty if self.submitted is None else self.draft != self.submitted
-        self.observed = fresh
-        self.submitted = None
-        if not keep:
+        if not self.dirty:
             self.draft = fresh
+        self.observed = fresh
