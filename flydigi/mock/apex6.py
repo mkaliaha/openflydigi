@@ -87,7 +87,7 @@ class FakeApex6:
         self.frame_count = 0
         self.faults = {}  # command -> deque of None/error/packet_error/drop/malformed/write_error/disconnect
         self._lock = threading.RLock()
-        self._bus = False
+        self._entry_for = None
 
     def __enter__(self):
         return self
@@ -313,9 +313,8 @@ class FakeApex6:
         return self._reply(0x53, b"\0")
 
     def check_connected(self):
-        if self._bus:
-            from . import entry_for
-            entry = entry_for(self.path)
+        if self._entry_for is not None:
+            entry = self._entry_for(self.path)
             if entry is None or not entry.get("present", True):
                 raise OSError("emulated Apex 6 disconnected")
         if not self.present:
@@ -586,7 +585,7 @@ class FakeVader5(FakeApex6):
         return super().send(report, wait, until)
 
 
-def build_pad(path, index, entry):
+def build_pad(path, index, entry, *, entry_for=None):
     if entry.get("code") == "f5":
         pad = FakeVader5(uid=entry.get("uid", f"{index + 1:026x}000000"), path=path)
         pad.device_type = int(entry.get("device_type", pad.device_type))
@@ -610,5 +609,5 @@ def build_pad(path, index, entry):
             pad._init_profile_state()
     pad.features = int(entry.get("features", pad.features))
     pad.versions = tuple(entry.get("versions", pad.versions))
-    pad._bus = True
+    pad._entry_for = entry_for
     return pad

@@ -1,0 +1,55 @@
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+#
+# SPDX-License-Identifier: MIT
+
+"""Combine Linux and optional simulated devices at the handle factory.
+
+Discovery chooses the path. A factory call opens exactly that path and
+never substitutes a different device when the selected one disappears.
+"""
+import os
+from typing import Iterator, Optional
+
+from .. import charger, device, mock
+
+
+def is_mock(path: str) -> bool:
+    return mock.is_mock(path)
+
+
+def find_nodes(family: int = device.FAMILY_PAD) -> Iterator[str]:
+    """Keep physical nodes first, followed by mock nodes in fixture order."""
+    simulated = mock.enabled()
+    if not (simulated and mock.hide_real()):
+        yield from device.find_nodes(family)
+    if simulated:
+        yield from mock.nodes(family)
+
+
+def family_of(path: str) -> Optional[int]:
+    """Identify a node's family without opening it or sending a report."""
+    if is_mock(path):
+        found = mock.locate(path)
+        return mock.FAMILIES[found[0]] if found else None
+    ids = device.hid_ids(os.path.basename(path))
+    if ids is not None and ids[0] == device.VID:
+        return ids[1] >> 12
+    return None
+
+
+def _open(path: str, family: int, real_handle):
+    if is_mock(path):
+        if family_of(path) != family or path not in mock.nodes(family):
+            raise device.DeviceNotFound(f"{path} is not an attached mock {device.FAMILY_NAMES[family]}")
+        return mock.instance(path)
+    if mock.enabled() and mock.hide_real():
+        raise device.DeviceNotFound("Physical devices are hidden by the mock bus")
+    return real_handle(path)
+
+
+def open_pad(path: str):
+    return _open(path, device.FAMILY_PAD, device.Controller)
+
+
+def open_dock(path: str):
+    return _open(path, device.FAMILY_DOCK, charger.Dock)

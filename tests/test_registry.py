@@ -205,6 +205,14 @@ def test_a_device_is_found_by_any_of_its_names():
     listed = registry.list_devices(deep=True)
     couch = listed[1]
 
+    uid = couch["uid"]
+    native = dict(couch, uid=uid + "000000")
+    check("full legacy UIDs never match native UUIDs that share their prefix",
+          not registry.matches(native, uid) and not registry.matches(native, "uid:" + uid))
+    check("short prefixes still require ambiguity handling",
+          registry.matches(native, uid[:6]) and registry.matches(couch, uid[:6]))
+    check("empty typed selectors are refused",
+          not any(registry.matches(couch, text) for text in ("uid:", "uid: ", "mac:", "name:", "path:")))
     check("by nickname", registry.find("Couch")["path"] == couch["path"])
     check("by nickname, case-insensitively",
           registry.find("couch")["path"] == couch["path"])

@@ -83,6 +83,9 @@ jobs:
         with:
           persist-credentials: false
       - run: ci/fedora-deps "$SUITE"
+      - name: Check application and driver contracts
+        if: matrix.suite == 'backend'
+        run: ci/check-types
       - name: Run suite
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"

@@ -283,7 +283,7 @@ class CommandTests(unittest.TestCase):
         main = runpy.run_path(str(ROOT / 'tools/flydigi-apex6'), run_name='gyro_cli_test')['main']
         def run(*args):
             output = io.StringIO()
-            with patch.dict(main.__globals__, {'open_selected':lambda _:pad}), \
+            with patch.dict(main.__globals__, {'open_selected':lambda _:(pad, pad.uid)}), \
                     patch.object(sys,'argv',['flydigi-apex6','--experimental','gyro',*args]), \
                     redirect_stdout(output), redirect_stderr(io.StringIO()):
                 status = main()

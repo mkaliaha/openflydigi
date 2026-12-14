@@ -17,6 +17,29 @@ describes the proposed boundaries, implementation order and acceptance tests.
 | `pipewire/` | Retained negative-result experiment; not installed |
 | `docs/` | [Guides, reference, development and research](../README.md) |
 
+## Selection and settings
+
+See the [migration record](architecture-progress.md) for verified phases.
+The registry projects discovery as dictionaries for display. Freeze a row
+with [observation](../../flydigi/drivers/access.py). A [support decision](../../flydigi/domain/devices.py)
+can require more evidence. Only a verified target carries a driver and
+complete UID. Relay-only rows let the owner stop a session. They confer
+no permission to write to a controller.
+
+Open the selected handle through the [bus](../../flydigi/drivers/bus.py)
+and registry. Keep the original identity through reconnect. Hold the claim
+from live verification through the last readback and any guarded recovery.
+The restricted Vader reader owns its native 2401 probe. Ordinary legacy
+handles retain the legacy command restrictions.
+
+CLI and Qt submit [setting changes](../../flydigi/application/settings.py)
+in protocol units. The [drivers](../../flydigi/drivers/settings.py)
+verify the same target, dispatch once and report observed state. Legacy
+reads back individual settings. Apex verifies the global block and guards
+rollback. Vader requires the reviewed profile and recovery publication.
+Check retirement before dispatch. After dispatch, finish verification and
+any needed recovery even if the request has retired.
+
 ## Desktop development
 
 Development setup, QML architecture, type generation, and static checks are in

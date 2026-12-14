@@ -63,7 +63,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from flydigi import device, effects, evdev, identity, mapping, motion
+from flydigi import device, effects, evdev, identity, mapping, motion, registry
 
 # The mapped stick and the untouched one beside it.
 STICKS = {"right": (evdev.ABS_RX, evdev.ABS_RY),
@@ -533,7 +533,7 @@ def main():
             ap.error(f"there is no window {index}")
 
     try:
-        ctrl = device.Controller()
+        ctrl = registry.open_pad()
     except device.DeviceNotFound as exc:
         sys.exit(f"error: {exc}")
     try:

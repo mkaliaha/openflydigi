@@ -84,7 +84,6 @@ class App(QObject):
     requestRelaySessions = Signal()
     requestLighting = Signal()
     requestTransport = Signal()
-    requestScreen = Signal()
     requestScreenUpload = Signal(list, int, bool, str, str)
     requestSettings = Signal()
     requestVibration = Signal(dict)
@@ -225,12 +224,12 @@ class App(QObject):
         self.requestStatus.connect(worker.refresh_status)
         self.requestLighting.connect(worker.load_lighting)
         self.requestTransport.connect(worker.refresh_transport)
-        self.requestScreen.connect(worker.refresh_screen)
         self.requestScreenUpload.connect(worker.upload_screen)
         self.requestVibrationTest.connect(worker.test_vibration)
         self.requestMacroRecording.connect(worker.record_macro)
         worker.vibration_test_finished.connect(self._vibration_test_finished)
-        self.requestSettings.connect(worker.refresh_settings)
+        self.requestSettings.connect(self._settings.refresh)
+        self._settings.readRequested.connect(worker.settings_job)
         # Connect these only while info from the chosen handle is on screen.
         # Loading a profile belongs here too: it can change the running slot.
         self._pad_actions = (
@@ -244,10 +243,9 @@ class App(QObject):
             (self._profile.switchCopyRequested, worker.copy_to_switch),
             (self._lighting.writeRequested, worker.write_lighting),
             (self._lighting.apex6WriteRequested, worker.write_apex6_lighting),
-            (self._settings.writeRequested, worker.write_setting),
-            (self._settings.apex6WriteRequested, worker.write_apex6_setting),
+            (self._settings.writeRequested, worker.settings_job),
             (self._screen.uploadRequested, self._screen_upload_starting),
-            (self._screen.settingRequested, worker.set_screen_setting),
+            (self._screen.settingRequested, self._settings.setScreenSetting),
         )
         self.requestDevices.connect(worker.refresh_devices)
         worker.scan_finished.connect(self._scan_finished)
@@ -292,9 +290,10 @@ class App(QObject):
         worker.apex6_lighting_loaded.connect(self._apex6_lighting_loaded)
         worker.apex6_lighting_written.connect(self._apex6_lighting_written)
         worker.vibration_applied.connect(self._vibration_applied)
-        worker.settings_changed.connect(self._settings.stateReceived)
-        worker.setting_written.connect(self._settings.writeFinished)
-        worker.screen_status.connect(self._screen.statusReceived)
+        worker.settings_finished.connect(self._settings.finished)
+        self._settings.observed.connect(self._settings_observed)
+        self._settings.failed.connect(self._settings_failed)
+        self._settings.status.connect(self._status)
         worker.screen_progress.connect(self._screen.progressReceived)
         worker.screen_finished.connect(self._screen_finished)
         worker.devices_changed.connect(self._devices.devicesReceived)
@@ -391,6 +390,7 @@ class App(QObject):
 
     @Slot()
     def shutdown(self):
+        self._settings.retire()
         self._xhaptics.shutdown()
         self.stopVibrationTest()
         self._cancel_macro_recording()
@@ -486,6 +486,8 @@ class App(QObject):
                     and self._devices.pad != f"uid:{self._backend_key[1]}")
 
     def _set_pad_ready(self, ready):
+        if not ready:
+            self._settings.retire()
         if ready == self._pad_ready:
             return
         self._pad_ready = ready
@@ -883,6 +885,8 @@ class App(QObject):
         if (self.thread is None or self._pending_selections
                 or (self._polling and not self._requested_pad)):
             return
+        if self._backend_key:
+            self._settings.bind(*self._backend_key)
         self._set_pad_ready(True)
         self._screen.infoReceived(info)
         self._device.infoReceived(info)
@@ -895,13 +899,16 @@ class App(QObject):
             return
         self._backend_key = key
         self._clear_pad_editors(code, uid)
+        if not self._polling and not self._requested_pad:
+            # Standalone pages can request a reload before the first handle opens.
+            self.requestSettings.emit()
 
     def _clear_pad_editors(self, code, uid=""):
         self._native_refresh_pending = None
         self._profile.clear(uid)
         self._profile.modelCode = code
         self._lighting.clear(code == "k6")
-        self._settings.clear()
+        self._settings.bind(code, uid)
         self._screen.clearStatus()
         self._device.versionsReceived({})
         self._device.transportReceived({})
@@ -996,6 +1003,19 @@ class App(QObject):
         self._devices_timer.stop()
         self.requestScreenUpload.emit(frames, interval, restore, f"uid:{uid}", code)
 
+    def _settings_observed(self, state):
+        if state.get("apex6"):
+            self._device.transportReceived({"third_party": state["third_party"], "control_by": ""})
+        else:
+            self._screen.statusReceived(state)
+
+    def _settings_failed(self, message, disconnected):
+        if disconnected:
+            self._pad_unavailable()
+            self._device.failed(message)
+        else:
+            self._setup_failed(message)
+
     def _status(self, message):
         self._device.status = message
 
@@ -1039,7 +1059,7 @@ class App(QObject):
             self._devices_timer.start()
             self._resume_polling()
         if ok and not self._profile.apex6:
-            self.requestScreen.emit()
+            self.requestSettings.emit()
 
     def _vibration_applied(self, name, sides):
         self._device.status = f"{name}: applied to {sides or 'nothing'}"

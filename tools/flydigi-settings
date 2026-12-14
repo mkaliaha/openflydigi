@@ -36,6 +36,8 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from flydigi import device, identity, registry, settings  # noqa: E402
+from flydigi.application.settings import SettingChange, set_setting
+from flydigi.drivers.settings import LegacySettings
 
 # The switches, as the command line spells them. Everything unsupported on a k5
 # is still here -- the pad says what it supports and `show` prints that, which
@@ -134,9 +136,10 @@ def main():
             with registry.open_pad(args.device) as ctrl:
                 identity.require(ctrl)
                 return show(settings.read_status(ctrl))
-        ctrl, _ = registry.open_verified_legacy(args.device)
+        ctrl, selected = registry.open_verified_legacy(args.device)
         with ctrl, ctrl.claim():
             if args.cmd == "restart":
+                registry.verify_legacy(ctrl, expected_uid=selected["uid"])
                 # No read-back: the pad is on its way off the bus, and a read
                 # here would either time out or reopen a handle that is about
                 # to go stale anyway.
@@ -160,7 +163,12 @@ def main():
                 rate = {hz: wire for wire, hz in settings.REPORT_RATE_HZ.items()}
                 name, value = "report_rate", rate[args.hz]
 
-            return show(settings.apply(ctrl, name, value))
+            result = set_setting(SettingChange(selected["uid"], name, value), LegacySettings(ctrl))
+            show(result.observed)
+            if not result.confirmed:
+                print(f"{args.cmd} unconfirmed by controller readback", file=sys.stderr)
+                return 1
+            return 0
     except (OSError, device.DeviceNotFound, device.DeviceBusy, settings.SettingsError,
             identity.WrongDevice) as exc:
         print(exc, file=sys.stderr)

@@ -14,7 +14,7 @@ command ids:
 Both are checksummed, and the pad answers a bad checksum by staying silent
 rather than by reporting an error.
 """
-from . import device
+from .codecs.legacy.framing import checksummed as build
 
 # NewXInput moves 20 bytes per packet; older protocols use 10.
 PKG_SIZE = 20
@@ -34,21 +34,6 @@ def profile_slots(cfg_id):
 
 class ProtocolError(Exception):
     pass
-
-
-def build(cmd_id, payload=b""):
-    """Build a checksummed vendor packet.
-
-    The length byte counts the command and length bytes themselves, so it is
-    payload length + 2 and the checksum lands at 3 + length. Flydigi's
-    `CreateSimpleCommand` + `Crc(3, 3 + len)` in one step.
-    """
-    buf = device.build(cmd_id)
-    length = len(payload) + 2
-    buf[4] = length
-    buf[5 : 5 + len(payload)] = payload
-    buf[3 + length] = device.checksum(buf, 3, 3 + length)
-    return buf
 
 
 def replies(ctrl, buf, wait, until=None):

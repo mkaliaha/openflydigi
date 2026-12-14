@@ -406,7 +406,7 @@ class SnapshotTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / "snapshot.json"
             self.pad.faults[0xa3] = deque([None, "drop", "drop", "drop"])
-            with patch.dict(main.__globals__, {"open_selected": lambda _: self.pad}), \
+            with patch.dict(main.__globals__, {"open_selected": lambda _: (self.pad, self.pad.uid)}), \
                     patch.object(sys, "argv", ["flydigi-apex6", "snapshot", str(target)]), \
                     patch.object(self.pad, "close") as close:
                 with self.assertRaises(gpa6.ReplyTimeout):

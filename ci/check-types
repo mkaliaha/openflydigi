@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+
+# Follow calls into the pre-migration code without requiring an annotation
+# campaign in modules which have not moved yet.
+mypy --follow-imports=silent --check-untyped-defs --disallow-untyped-defs \
+    flydigi/domain flydigi/application flydigi/storage \
+    flydigi/drivers/access.py flydigi/drivers/settings.py

@@ -63,7 +63,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from flydigi import device, evdev, identity, mapping
+from flydigi import device, evdev, identity, mapping, registry
 
 # Below this the reading is centre noise rather than a deflection the user meant.
 NOISE_FLOOR = 0.02
@@ -250,8 +250,8 @@ def main():
         report(*sweep(args.seconds, args.side))
         return 0
 
-    ctrl = device.Controller()
-    # This probe writes a profile blob, and a bare Controller() is whichever
+    ctrl = registry.open_pad()
+    # This probe writes a profile blob, and a bare registry.open_pad() is whichever
     # Flydigi pad answered first.
     try:
         identity.require(ctrl)

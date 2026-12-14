@@ -11,7 +11,8 @@ visible::
     FLYDIGI_MOCK_BUS='pad,pad:f5=Couch,dock,dock:1=Shelf' tools/flydigi-devices list
 
 Use a JSON file to change the bus while the app runs. Set `hide_real` to
-true to exclude physical devices from enumeration::
+true to exclude physical devices from enumeration and block direct physical
+paths in the handle factory::
 
     FLYDIGI_MOCK_BUS=~/mock-bus.json python3 -m gui
 
@@ -33,6 +34,8 @@ in the same order so index-based paths and identities stay stable.
 import json
 import os
 
+from ..device import DeviceNotFound, FAMILY_DOCK, FAMILY_PAD
+
 ENV = "FLYDIGI_MOCK_BUS"
 
 # Distinctive on purpose. Anything that treats a device path as a filename gets
@@ -43,11 +46,6 @@ PREFIX = "mock:"
 KIND_PAD = "pad"
 KIND_DOCK = "dock"
 
-# Families, repeated rather than imported: `flydigi/device.py` imports this
-# module, so importing it back at module level would be a cycle. They are two
-# constants that have never moved.
-FAMILY_PAD = 2
-FAMILY_DOCK = 6
 FAMILIES = {KIND_PAD: FAMILY_PAD, KIND_DOCK: FAMILY_DOCK}
 
 _spec = None            # the parsed spec, or None when nothing is loaded
@@ -213,8 +211,7 @@ def instance(path):
     means a device that goes absent and comes back is the same device, which is
     what makes the reconnect paths worth exercising against it.
 
-    The imports are late because `flydigi/device.py` imports this module, and
-    the fakes import `flydigi/device.py`.
+    Load the requested simulator only when its first handle is opened.
     """
     if not is_mock(path):
         return None
@@ -222,7 +219,6 @@ def instance(path):
         return _devices[path]
     found = locate(path)
     if found is None:
-        from ..device import DeviceNotFound
         listed = len(spec()["devices"]) if spec() else 0
         raise DeviceNotFound(
             f"{path} is not on the mock bus -- {ENV} lists {listed} device(s)")
@@ -232,7 +228,7 @@ def instance(path):
         fake = build_dock(path, index, entry)
     elif entry.get("code") == "k6" or (entry.get("code") == "f5" and entry.get("dialect") == "gpa6"):
         from .apex6 import build_pad
-        fake = build_pad(path, index, entry)
+        fake = build_pad(path, index, entry, entry_for=entry_for)
     else:
         from .pad import build_pad
         fake = build_pad(path, index, entry)

@@ -4,19 +4,10 @@
 
 """Every Flydigi device attached, and which one the caller meant.
 
-`flydigi/device.py` finds *a* device: it filters `/dev/hidraw*` down to a family
-and hands back the first match in sorted-node order. That is the whole of the
-selection this project had, and it has two consequences a desk with more than
-one device on it runs into immediately -- `hidraw10` sorts before `hidraw2`, and
-a pad that sleeps and comes back reclaims a different minor. So "the pad" is not
-a stable thing to name, and a second one of anything is unreachable.
-
-This module is the layer above that. It enumerates a family, asks each device
-what it is, and turns a **selector** -- a node path, a uid, a mac, or a nickname
--- into one open handle, refusing an ambiguous one rather than guessing. The
-dock had a private version of this (`charger.list_docks`, `charger.open_dock`);
-those now call in here, so pads and docks are chosen the same way and a tool's
-`--device` means the same thing whatever it is pointed at.
+The bus factory enumerates command interfaces by family and opens one
+path at a time. This module handles discovery, selection and ambiguity.
+A selected path can move or be reused. Services verify the observed UID
+and operation on the open handle under its claim before sending changes.
 
 **What identifies a device.** Three names, cheapest first, and a caller may use
 any of them:
@@ -38,23 +29,22 @@ dock's heartbeat carries its type, firmware and four switches, so an inventory
 of the bus costs one read per device. `deep=True` adds the uid and the nickname,
 two more each, and is what a list a person reads should ask for.
 
-**A device that will not answer is listed, not dropped.** Same rule as
-`charger.list_docks` had: "there is something here and it will not talk" is the
-state a caller most needs to see, and it is the ordinary state of a sleeping pad
--- which, on this hardware, has left the USB bus entirely and so is not listed
-at all. A node that is present and mute is a different thing, and worth saying.
+A silent interface remains listed for diagnosis. A sleeping controller
+that has left the USB bus entirely has no interface to enumerate.
 """
 import os
 
 from . import device, identity, motion
+from .domain.selectors import key, matches
+from .drivers import access, bus
+from .drivers.access import verify_legacy
+from .domain.devices import Driver, Operation, Probe, valid_uid
 from .device import DeviceBusy, DeviceNotFound       # re-exported for callers
 
 KIND_PAD = "pad"
 KIND_DOCK = "dock"
 
-# What each kind is on the wire, and what opens one. The dock's opener is
-# imported late: `flydigi/charger.py` calls back in here for its own
-# `list_docks`, and a module-level import either way round would be a cycle.
+# The handle factory owns transport selection.
 FAMILIES = {KIND_PAD: device.FAMILY_PAD, KIND_DOCK: device.FAMILY_DOCK}
 KINDS = tuple(FAMILIES)
 
@@ -63,21 +53,12 @@ KINDS = tuple(FAMILIES)
 # "charging dock" rather than "dock", so both stay as they were written.
 NOUNS = {KIND_PAD: "controller", KIND_DOCK: "charging dock"}
 
-# How a stored selector says which sort of name it is. A bare selector is
-# matched against all of them; these exist so a config file can be unambiguous,
-# and so `path:` can be written down while still reading as the guess it is.
-PREFIXES = ("uid", "mac", "name", "path")
-
-
 class Ambiguous(DeviceNotFound):
     """A selector matched more than one device. Never resolved by guessing."""
 
 
 def _opener(kind):
-    if kind == KIND_DOCK:
-        from . import charger
-        return charger.Dock
-    return device.Controller
+    return {KIND_DOCK: bus.open_dock, KIND_PAD: bus.open_pad}[kind]
 
 
 # --------------------------------------------------------------------------
@@ -86,7 +67,7 @@ def _opener(kind):
 
 def nodes(kind=KIND_PAD):
     """Every command interface of one kind, in node order. No exchanges."""
-    return list(device.find_nodes(FAMILIES[kind]))
+    return list(bus.find_nodes(FAMILIES[kind]))
 
 
 def blank(path, kind):
@@ -101,7 +82,7 @@ def blank(path, kind):
         "kind": kind,
         "family": FAMILIES[kind],
         "product": device.hid_name(os.path.basename(path)),
-        "mock": device.is_mock(path),
+        "mock": bus.is_mock(path),
         "device_type": None,
         "code": None,
         "model": None,
@@ -125,6 +106,7 @@ def probe_pad(ctrl, entry, deep=False):
     try:
         found = identity.identify(ctrl)
     except identity.WrongDevice as exc:
+        entry["probe"] = (Probe.MALFORMED if exc.__cause__ else Probe.MISSING).value
         entry["error"] = str(exc)
         return entry
 
@@ -176,6 +158,7 @@ def probe_dock(dock, entry, deep=False):
     try:
         info = charger.read_info(dock)
     except charger.ProtocolError as exc:
+        entry["probe"] = Probe.MALFORMED.value
         entry["error"] = str(exc)
         return entry
     entry["info"] = info
@@ -203,6 +186,7 @@ def probe(path, kind, deep=False, skip_busy=False):
     entry = blank(path, kind)
     try:
         with _opener(kind)(path) as handle:
+            entry["report_layout"] = access.layout(handle)
             if kind == KIND_DOCK:
                 return probe_dock(handle, entry, deep=deep)
             if skip_busy and getattr(handle, "dialect", None) == "gpa6":
@@ -210,7 +194,9 @@ def probe(path, kind, deep=False, skip_busy=False):
                     return probe_pad(handle, entry, deep=deep)
             return probe_pad(handle, entry, deep=deep)
     except (OSError, DeviceBusy, DeviceNotFound, ValueError) as exc:
-        entry["error"] = str(exc)
+        state = (Probe.BUSY if isinstance(exc, DeviceBusy) else
+                 Probe.MALFORMED if isinstance(exc, ValueError) else Probe.MISSING)
+        entry.update(error=str(exc), probe=state.value)
         return entry
 
 
@@ -269,21 +255,6 @@ def list_docks(deep=True):
 # Naming
 # --------------------------------------------------------------------------
 
-def key(entry):
-    """The most stable name this device has, in `kind:value` form.
-
-    What goes in a config file. A `path:` key is deliberately still produced
-    for a device that answered nothing -- it is a worse name and it is the only
-    one there is, and a caller that stores it gets the behaviour it would have
-    had anyway rather than nothing at all.
-    """
-    if entry.get("uid"):
-        return f"uid:{entry['uid']}"
-    if entry.get("mac"):
-        return f"mac:{entry['mac']}"
-    return f"path:{entry['path']}"
-
-
 def label(entry):
     """What to call this device on screen or in a line of output.
 
@@ -316,55 +287,6 @@ def describe(entry):
     return "  ".join(parts)
 
 
-def _normalise_mac(text):
-    return text.replace(":", "").replace("-", "").lower()
-
-
-def matches(entry, selector):
-    """Whether `selector` names this device.
-
-    A selector may be typed (`uid:`, `mac:`, `name:`, `path:`) or bare. Bare is
-    tried against every name, because a person copying a uid out of a listing
-    should not also have to say which column it came from -- and the four
-    spaces do not collide: a node path starts with a slash, a mac has colons or
-    is eight hex digits, a uid is twenty-six, and a nickname is neither.
-
-    A uid or mac may be given as a **prefix**, since nobody types twenty-six hex
-    digits. A nickname must match in full, case-insensitively: prefix-matching
-    names would make "Desk" ambiguous the moment a "Desk 2" appeared, which is
-    exactly when a second pad shows up.
-    """
-    if not selector:
-        return True
-    selector = selector.strip()
-    kind, _, value = selector.partition(":")
-    if kind in PREFIXES and value:
-        selector, typed = value.strip(), kind
-    else:
-        typed = None
-
-    if typed in (None, "path") and entry["path"] == selector:
-        return True
-    if typed == "path":
-        return False
-
-    uid = (entry.get("uid") or "").lower()
-    if typed in (None, "uid") and uid and uid.startswith(selector.lower()):
-        return True
-    if typed == "uid":
-        return False
-
-    mac = _normalise_mac(entry.get("mac") or "")
-    wanted = _normalise_mac(selector)
-    if typed in (None, "mac") and mac and wanted and mac.startswith(wanted):
-        return True
-    if typed == "mac":
-        return False
-
-    nickname = (entry.get("nickname") or "").lower()
-    return bool(nickname) and nickname == selector.lower()
-
-
 def find(selector=None, kinds=KINDS, deep=True, *, skip_busy=False):
     """The one device `selector` names. Raises rather than picking for you.
 
@@ -373,7 +295,7 @@ def find(selector=None, kinds=KINDS, deep=True, *, skip_busy=False):
     match paths and macs.
 
     **A bare lookup takes the first device rather than refusing.** It is the
-    same rule `open_device` follows and the same one `charger.open_dock` always
+    same rule `open_device` follows and the same one `open_dock` always
     had: naming nothing is what every caller that has only ever seen one device
     does, and answering it with "that is ambiguous" would turn plugging in a
     second device into an error in the tools that have not been pointed at one.
@@ -384,10 +306,7 @@ def find(selector=None, kinds=KINDS, deep=True, *, skip_busy=False):
             raise DeviceNotFound("Empty device selector")
     kinds = (kinds,) if isinstance(kinds, str) else tuple(kinds)
     entries = list_devices(kinds, deep=deep, skip_busy=skip_busy)
-    if selector and selector.startswith("uid:") and len(selector[4:]) in (2 * identity.UID_LEN, 32):
-        found = [e for e in entries if key(e).lower() == selector.lower()]
-    else:
-        found = [e for e in entries if matches(e, selector)]
+    found = [e for e in entries if matches(e, selector)]
     if not found:
         raise DeviceNotFound(_nothing_matched(selector, kinds))
     if not selector:
@@ -421,14 +340,7 @@ def kind_of(path):
     a path can be opened with the right handle class without an inventory of
     the bus first.
     """
-    from . import mock
-    found = mock.locate(path)
-    if found:
-        return found[0]
-    ids = device.hid_ids(os.path.basename(path))
-    if ids is None or ids[0] != device.VID:
-        return None
-    family = ids[1] >> 12
+    family = bus.family_of(path)
     return next((k for k, f in FAMILIES.items() if f == family), None)
 
 
@@ -440,11 +352,10 @@ def _node_selector(selector):
     would mean one exchange with every other device on the bus to confirm what
     the caller had already said.
     """
-    from . import mock
     text = selector.strip()
     if text.startswith("path:"):
         text = text[len("path:"):].strip()
-    if text.startswith("/") or mock.is_mock(text):
+    if text.startswith("/") or bus.is_mock(text):
         return text
     return None
 
@@ -462,7 +373,9 @@ def open_device(selector=None, kinds=KINDS):
     not have.
     """
     kinds = (kinds,) if isinstance(kinds, str) else tuple(kinds)
-    if not selector:
+    if selector is not None and not selector.strip():
+        raise DeviceNotFound("Empty device selector")
+    if selector is None:
         for kind in kinds:
             for path in nodes(kind):
                 return _opener(kind)(path)
@@ -508,30 +421,9 @@ def open_pad(selector=None):
 
 def require_legacy_uid(uid):
     """Refuse an incomplete discovery result before falling back to its path."""
-    if (not isinstance(uid, str) or len(uid) != 2 * identity.UID_LEN
-            or any(c not in "0123456789abcdef" for c in uid)):
+    if not valid_uid(uid, Driver.LEGACY):
         raise DeviceNotFound("Selected legacy device did not report a full UID")
     return uid
-
-
-def verify_legacy(handle, *, kind=KIND_PAD, capability=None, expected_uid=None):
-    """Identify a claimed handle, preserving the existing firmware gates."""
-    if kind == KIND_DOCK:
-        from . import charger
-        found = charger.require(handle)
-        uid = charger.read_uid(handle)
-    elif kind == KIND_PAD:
-        found = (identity.require(handle) if capability is None else
-                 identity.require_capability(handle, capability))
-        if found["native"]:
-            raise identity.WrongDevice("Expected a legacy controller")
-        uid = identity.read_uid(handle)
-    else:
-        raise ValueError(f"Unknown device kind {kind!r}")
-    require_legacy_uid(uid)
-    if expected_uid is not None and uid != expected_uid:
-        raise DeviceNotFound(f"Selected {NOUNS[kind]} UID changed")
-    return dict(found, uid=uid)
 
 
 def open_verified_legacy(selector=None, *, kind=KIND_PAD, capability=None, expected_uid=None):
@@ -576,25 +468,57 @@ def open_capable_pad(selector, capability):
     raise DeviceNotFound(f"no available controller with {capability.replace('_', ' ')}")
 
 
-def open_verified_pad(selector, *codes, expected_uid, skip_busy=False):
-    """Open a pad and check its model, dialect and selected UID on that handle.
-
-    A caller targeting a node path directly can pass expected_uid=None.
-    A caller that resolved a device identity must pass the full observed UID.
-    """
-    if skip_busy and selector and not _node_selector(selector):
-        selector = find(selector, KIND_PAD, skip_busy=True)["path"]
+def open_identified_pad(selector, *codes, expected_uid, skip_busy=False):
+    """Return one verified handle and its immutable connection identity."""
+    if selector is not None and not selector.strip():
+        raise DeviceNotFound("Empty device selector")
+    if selector and not _node_selector(selector):
+        entry = (find(selector, KIND_PAD, skip_busy=True) if skip_busy
+                 else find(selector, KIND_PAD, deep=True))
+        if not entry.get("uid"):
+            raise identity.WrongDevice("Selected controller did not report a UUID")
+        if expected_uid is not None and entry["uid"] != expected_uid:
+            raise identity.WrongDevice("Selected controller UUID changed during discovery")
+        selector, expected_uid = entry["path"], entry["uid"]
     ctrl = open_pad(selector)
     try:
-        code = identity.require(ctrl, *codes)["code"]
-        if (code == "k6") != (getattr(ctrl, "dialect", None) == "gpa6"):
-            raise identity.WrongDevice("Controller identity and protocol do not match")
-        if expected_uid is not None and identity.read_uid(ctrl) != expected_uid:
-            raise identity.WrongDevice("Selected controller UUID changed while opening")
-        return ctrl, code
+        with ctrl.claim(timeout=0 if skip_busy else device.CLAIM_TIMEOUT):
+            target = access.identify_pad(ctrl, *codes, expected_uid=expected_uid)
+        return ctrl, target
     except BaseException:
         ctrl.close()
         raise
+
+
+def open_apex6(selector):
+    """The native CLI alone requires an unambiguous default Apex 6."""
+    expected_uid = None
+    if selector is None:
+        entries = [e for e in list_pads(deep=True)
+                   if e.get("code") == "k6" and e.get("uid") and not e.get("error")]
+        if not entries:
+            raise DeviceNotFound("no Apex 6 found; use FLYDIGI_MOCK_BUS=pad:k6 to emulate")
+        if len(entries) > 1:
+            raise Ambiguous("multiple Apex 6 pads found; select one with --device")
+        selector, expected_uid = entries[0]["path"], entries[0]["uid"]
+    return open_identified_pad(selector, "k6", expected_uid=expected_uid)
+
+
+def resolve_vader5(selector):
+    """Only a restricted deep probe with the full native UUID can qualify."""
+    entry = find(selector, KIND_PAD)
+    if not entry.get("vader5_gpa6"):
+        raise identity.WrongDevice(entry.get("error") or "select a Vader 5 Pro GPA6 on firmware 7.2.2.8")
+    target = access.resolve_target(access.observation(entry), Operation.EDIT)
+    if target.driver is not Driver.VADER5:
+        raise identity.WrongDevice("Expected a native Vader 5 Pro")
+    return target
+
+
+def open_verified_pad(selector, *codes, expected_uid, skip_busy=False):
+    """Legacy relay adapter until connection ownership moves into its worker."""
+    ctrl, target = open_identified_pad(selector, *codes, expected_uid=expected_uid, skip_busy=skip_busy)
+    return ctrl, target.observation.code
 
 
 def open_dock(selector=None):

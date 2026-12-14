@@ -15,8 +15,8 @@ before closing each phase.
 | Phase | State | Deliverables and verification |
 |---|---|---|
 | 0 | Verified | Register omitted cases, check minimum Python and test inventory. Reproduce and fix selection, input validation, job lifetime, storage, session projection, Auto and feedback failures. Run all seven suites. |
-| 1 | In progress | Separate framing, bus and observation from authorization. Verify targets on the claimed handle. Compare legacy, Apex and native Vader settings across CLI and Qt including lost readback. |
-| 2 | Pending | Importable command handlers, explicit effects and exit status, pure legacy edits and shared reads, reset, Apply, Save and guarded Switch copy. Check subprocess output and failure traces. |
+| 1 | Verified | Separate framing, bus and observation from authorization. Verify targets on the claimed handle. Compare legacy, Apex and native Vader settings across CLI and Qt including lost readback. |
+| 2 | In progress | Importable command handlers, explicit effects and exit status, pure legacy edits and shared reads, reset, Apply, Save and guarded Switch copy. Check subprocess output and failure traces. |
 | 3 | Pending | Separate native codecs, issues, planning, execution and package storage. Compare byte-exact proposals, recovery, conflict and rollback paths. |
 | 4 | Pending | Plain edit sessions, scoped jobs, Qt coordinators, editor projections and discard behavior. Run pure, Qt, Kirigami and static checks. |
 | 5 | Pending | Verify locked preferences, reviewed packages, raw macro choice, screen handover and dock catalog and updates. |
@@ -57,3 +57,25 @@ the affected suites and focused cases after review fixes. Audio, voice
 including inference, Go vet and staging passed on Fedora 45 archives.
 Python 3.9 ran in an offline container. REUSE, actionlint, package version
 selection and whitespace checks passed. No physical behavior was inferred.
+
+### Phase 1
+
+- Isolated selector matching, identity facts and eligibility. Discovery
+  remains advisory. Tests cover a claimed handle, a reused path, incomplete
+  evidence, relay-only rows and preservation of the 2401 restriction.
+- Moved framing below the transport, isolated mock selection at the bus
+  factory and removed five deferred dependency edges. A pure settings import
+  leaves the transport unloaded. Added a mypy job for migrated contracts.
+- Compared quick-switch intent, observed results, packets, recovery and mock
+  state across CLI and Qt for legacy, Apex 6 and native Vader. Tested a lost
+  verification reply and cancellation before dispatch and during recovery.
+- Review identified a second UUID read replacing the pinned Apex identity,
+  retirement during a delayed claim and stale restart and slot operations.
+  Added reproductions and rechecked the original identity under the claim.
+  Updated the QML test to wait for a fresh read from the mock pad.
+
+Integrated checks through `dd63562` passed. The backend ran 53 scripts.
+Ten model scripts passed including 901 custom checks. The shell passed
+480 checks and QML passed 181. Generated 38 QML types and ran qmllint
+with zero warnings. Python 3.9 imports and help, mypy, REUSE, actionlint,
+version selection and a temporary Fedora installation all passed.

@@ -20,6 +20,12 @@ The Apex 6 CLI and backup format do not support Vader 5 Pro.
 See the [migration notes](../development/architecture-changes.md) for updated
 legacy selector and remap checks and the effects of reading a slot.
 
+For scripts using `flydigi-settings`, check the exit code even if the
+controller reported settings on stdout. An unconfirmed write returns 1.
+Invalid arguments such as `sleep 61` return 2. Use `sleep never` or a value
+from 0 to 60 minutes. After lost readback, check `show` before deciding
+whether to send another command.
+
 | Command | Purpose |
 |---|---|
 | `tools/apex5-setup` | Check and manage udev rules, user service, autostart, and desktop entry |

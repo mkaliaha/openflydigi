@@ -13,12 +13,21 @@ the fake pad, which models two things the hardware taught us: a command-19 reply
 echoes the value and never the sub-id, and an unsupported setting acknowledges
 without changing anything.
 """
+from collections import deque
+import contextlib
+import io
 import os
+import runpy
 import sys
+from threading import Event
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from flydigi import blobs, device, settings
+from flydigi import blobs, device, gpa6, registry, settings
+from flydigi.application.settings import SettingCancelled, SettingChange, set_setting, set_settings
+from flydigi.drivers.settings import ApexSettings, LegacySettings
+from flydigi.mock.apex6 import FakeApex6
 from tests.fake_pad import FakePad
 
 PASSED = []
@@ -245,6 +254,24 @@ def test_restart_is_acknowledged():
     check("and counted it", pad.restarts == 1)
 
 
+def test_restart_refuses_a_replacement_after_opening():
+    tool = os.path.join(os.path.dirname(os.path.dirname(__file__)), "tools", "flydigi-settings")
+    pad = FakePad()
+    original = registry.open_verified_legacy
+
+    def replaced(*args, **kwargs):
+        selected = original(*args, **kwargs)
+        pad.uid = "ff" * 13
+        return selected
+
+    with patch.object(sys, "argv", [tool, "--device", pad.path, "restart"]), \
+            patch.object(registry, "open_verified_legacy", side_effect=replaced), \
+            patch.object(registry, "open_pad", return_value=pad), \
+            contextlib.redirect_stderr(io.StringIO()):
+        check("restart refuses the replacement", runpy.run_path(tool)["main"]() == 1
+              and pad.restarts == 0)
+
+
 def test_the_screen_bits_are_the_same_block_narrowed():
     """The screen page and this one read one reply, not two.
 
@@ -265,8 +292,152 @@ def test_the_screen_bits_are_the_same_block_narrowed():
           narrow["status_bar_usable"] == whole["status_bar_always_on_usable"] is True)
 
 
+def test_cli_validates_values_and_reports_actual_state():
+    def command(*args):
+        tool = os.path.join(os.path.dirname(os.path.dirname(__file__)), "tools", "flydigi-settings")
+        pad = FakePad()
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(sys, "argv", [tool, "--device", pad.path, *args]), \
+                patch("flydigi.registry.open_pad", return_value=pad), \
+                patch.object(pad, "send", wraps=pad.send) as send, \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                runpy.run_path(tool, run_name="__main__")
+            except SystemExit as exc:
+                status = exc.code
+        return status, [call.args[0][3] for call in send.call_args_list], out.getvalue(), err.getvalue()
+
+    for args in (("sleep", "-1"), ("sleep", "61"), ("xbox-home", "off"), ("report-rate", "500")):
+        result, trace, _, _ = command(*args)
+        check(f"{args} rejected before mutation", result == 2 and set(trace) <= {1, 4}, str(trace))
+    result, trace, out, err = command("motion-debounce", "on")
+    check("acknowledged unsupported switch is reported as unconfirmed",
+          result == 1 and "unsupported" in out and "unconfirmed" in err, str(trace))
+    result, trace, out, err = command("quick-switch", "off")
+    check("one write reads back the observed setting",
+          result == 0 and not err and trace.count(19) == 1 and trace[-1] == 3
+          and "off" in out.split("quick-switch")[1].splitlines()[0], str(trace))
+
+
+def test_setting_operation_checks_intent_and_identity_before_writing():
+    pad = FakePad()
+    port = LegacySettings(pad)
+    request = SettingChange(pad.uid, "quick_switch", False)
+    with patch.object(pad, "send", wraps=pad.send) as send:
+        for changes in ((), (request, request), (SettingChange(pad.uid[:10], "quick_switch", False),),
+                        (SettingChange(pad.uid, "quick_switch", 1),),
+                        (SettingChange(pad.uid, "sleep_minutes", False),),
+                        (SettingChange(pad.uid, "sleep_time", 15),)):
+            try:
+                set_settings(changes, port)
+                check(f"refuse {changes}", False)
+            except ValueError:
+                check(f"refuse {changes} before opening", not send.called)
+        try:
+            set_setting(SettingChange("ff" * 13, "quick_switch", False), port)
+            check("refuse a stale selection", False)
+        except device.DeviceNotFound:
+            check("refuse a stale selection", all(c.args[0][3] in (1, 4) for c in send.call_args_list))
+
+
+def test_a_failed_readback_never_redispatches_the_setting():
+    pad = FakePad()
+    with patch.object(settings, "read_status", side_effect=OSError("readback lost")), \
+            patch.object(settings, "set_feature", wraps=settings.set_feature) as setter:
+        try:
+            set_setting(SettingChange(pad.uid, "quick_switch", False), LegacySettings(pad))
+            check("surface a failed readback", False)
+        except OSError as exc:
+            check("surface a failed readback", str(exc) == "readback lost")
+    check("one request dispatches once even on read failure",
+          setter.call_count == 1 and settings.read_status(pad)["quick_switch"] is False)
+
+
+def test_native_setting_requires_a_restorable_original_field():
+    # Decoding 2 for display yields False. Neither a false no-op nor a
+    # rollback that writes 0 would correctly represent this unknown value.
+    for wanted in (False, True):
+        pad = FakeApex6()
+        pad.global_data[6] = 2
+        try:
+            set_setting(SettingChange(pad.uid, "quick_switch", wanted), ApexSettings(pad))
+            check(f"refuse unrecognized source byte before setting {wanted}", False)
+        except gpa6.ProtocolError:
+            check(f"refuse unrecognized source byte before setting {wanted}",
+                  pad.global_data[6] == 2 and not any(cmd == 0xa0 for cmd, _ in pad.history))
+
+
+def test_retired_selection_cancels_dispatch_after_verification():
+    retired = Event()
+    legacy = FakePad()
+    send = legacy.send
+
+    def retire_on_uid(packet, **kwargs):
+        response = send(packet, **kwargs)
+        if packet[3] == 4:
+            retired.set()
+        return response
+
+    with patch.object(legacy, "send", side_effect=retire_on_uid) as writes:
+        try:
+            set_setting(SettingChange(legacy.uid, "quick_switch", False),
+                        LegacySettings(legacy, cancelled=retired))
+            check("legacy dispatch cancelled after UID verification", False)
+        except SettingCancelled:
+            check("legacy dispatch cancelled after UID verification", retired.is_set()
+                  and all(c.args[0][3] in (1, 4) for c in writes.call_args_list))
+
+    retired.clear()
+    apex = FakeApex6()
+    read_ram = gpa6.Protocol.read_ram
+
+    def retire_after_baseline(protocol, ram_id, **kwargs):
+        block = read_ram(protocol, ram_id, **kwargs)
+        retired.set()
+        return block
+
+    with patch.object(gpa6.Protocol, "read_ram", retire_after_baseline):
+        try:
+            set_setting(SettingChange(apex.uid, "quick_switch", False),
+                        ApexSettings(apex, cancelled=retired))
+            check("Apex dispatch cancelled after global read", False)
+        except SettingCancelled:
+            check("Apex dispatch cancelled after global read", retired.is_set()
+                  and not any(cmd == 0xa0 for cmd, _ in apex.history))
+
+
+def test_retiring_after_a_lost_reply_never_cancels_rollback():
+    retired = Event()
+    pad = FakeApex6()
+    before = bytes(pad.global_data)
+    pad.faults[0xa0] = deque(["drop"])
+    write = gpa6.Protocol.set_global
+
+    def retire_on_write(protocol, field, data):
+        try:
+            return write(protocol, field, data)
+        finally:
+            retired.set()
+
+    with patch.object(gpa6.Protocol, "set_global", retire_on_write):
+        try:
+            set_setting(SettingChange(pad.uid, "quick_switch", False),
+                        ApexSettings(pad, cancelled=retired))
+            check("lost ACK surfaced after retirement", False)
+        except gpa6.ReplyTimeout:
+            check("lost ACK surfaced after retirement", retired.is_set())
+    check("retirement allows exact rollback without repeating the edit",
+          bytes(pad.global_data) == before and sum(cmd == 0xa0 for cmd, _ in pad.history) == 2)
+
+
 def main():
-    for test in (test_the_reply_a_real_pad_gave_decodes_feature_by_feature,
+    for test in (test_cli_validates_values_and_reports_actual_state,
+                 test_setting_operation_checks_intent_and_identity_before_writing,
+                 test_a_failed_readback_never_redispatches_the_setting,
+                 test_native_setting_requires_a_restorable_original_field,
+                 test_retired_selection_cancels_dispatch_after_verification,
+                 test_retiring_after_a_lost_reply_never_cancels_rollback,
+                 test_the_reply_a_real_pad_gave_decodes_feature_by_feature,
                  test_precision_is_in_declaration_order_not_by_bit_depth,
                  test_sensitivity_and_report_rate_read_as_words,
                  test_a_short_or_foreign_reply_is_refused,
@@ -279,6 +450,7 @@ def main():
                  test_sleep_time_is_clamped_to_what_the_picker_offers,
                  test_applying_an_unknown_name_raises_rather_than_writing_nothing,
                  test_restart_is_acknowledged,
+                 test_restart_refuses_a_replacement_after_opening,
                  test_the_screen_bits_are_the_same_block_narrowed):
         test()
     total = len(PASSED) + len(FAILED)

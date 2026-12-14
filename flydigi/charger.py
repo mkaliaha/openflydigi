@@ -46,6 +46,7 @@ import os
 
 from . import device, motion
 from .device import DeviceBusy, DeviceNotFound      # re-exported for callers
+from .domain.models import DOCK_TYPES
 
 PACKET_LEN = 32
 PACK_PACKET_LEN = 64
@@ -184,31 +185,6 @@ class WrongDock(Exception):
     """Something answered on a dock node, and it is not a CD2."""
 
 
-# `ChargerDeviceType` -> the product name Space Station shows for it. Every
-# member is a CD2 variant; the special editions differ in artwork, not in
-# protocol, and all five are `cd2`.
-#
-# **This table is the guard, because Flydigi have none.**
-# `FlydigiChargerUtil.GetDeviceCodeById` returns the literal string "cd2" for
-# any argument whatsoever, so their SDK drives anything in the 0x6xxx family as
-# a CD2 without ever asking. Ours asks.
-#
-# The gen-1 dock -- the Vader 4's -- has never been on this bus, so what it
-# enumerates as is unmeasured. Two things make it unlikely to reach this code:
-# it must carry vendor 0x37d7 with a product id of 0x6xxx to be found at all,
-# and Flydigi's own `IsOldProtocol()` is `VendorId != 0x37D7`, so anything that
-# does carry that vendor id speaks the `5a a5` dialect this module writes. A
-# device that gets past both and answers with an unknown type is refused here
-# rather than driven on the assumption it is a CD2.
-DOCK_TYPES = {
-    0: "Controller Charging Dock 2 Pro",
-    1: "Controller Charging Dock 2 Pro EVA .ver",
-    2: "Honkai: Star Rail Castorice Controller Charging Dock",
-    3: "Genshin Impact Skirk - Void Star Game Controller Charging Dock",
-    4: "Elysia Elite Gaming Controller Charging Dock",
-}
-
-
 def name_for(device_type):
     return DOCK_TYPES.get(device_type)
 
@@ -247,48 +223,6 @@ def require(dock, wait=0.5):
     return info
 
 
-def find_dock():
-    return device.find_device(device.FAMILY_DOCK)
-
-
-# Enumerating and choosing are `flydigi/registry.py`'s now, for every kind of
-# device at once. These two keep their names and their shapes because they are
-# what `tools/flydigi-charger` and the tests call, and because a dock is still
-# the only device with a uid this project has actually read off hardware -- but
-# the matching, the ambiguity refusal and the error messages are the shared
-# ones, so `--device` means the same thing whatever it is pointed at.
-#
-# The import is late: `flydigi/registry.py` reaches into this module for the
-# dock's own probe, and a cycle at import time would be the price of tidiness.
-
-def list_docks():
-    """Every dock on the bus: {path, uid, nickname, info} for each.
-
-    Costs three exchanges per dock -- heartbeat, uid, nickname -- and needs the
-    node free. A dock that does not answer is reported with `info` None rather
-    than omitted, because "there is a device here and it will not talk" is the
-    thing a caller most needs to see.
-
-    **Only one dock has ever been measured**, so ordering between two of them
-    is `find_nodes`' sorted-node order and nothing better. Selecting by uid is
-    the stable way to name one; the node number is not.
-    """
-    from . import registry
-    return registry.list_devices(registry.KIND_DOCK, deep=True)
-
-
-def open_dock(path=None, uid=None):
-    """Open one dock, by node or by uid. Bare, it takes the first one.
-
-    A uid is matched case-insensitively and may be given as a prefix, since the
-    full 26 hex digits are not something anyone types. A nickname works here
-    too now, since both arguments are handed to the same resolver -- so
-    `--uid shelf` finds the dock somebody named Shelf.
-    """
-    from . import registry
-    return registry.open_device(path or uid, registry.KIND_DOCK)
-
-
 def build(cmd_id, payload=b"", size=PACKET_LEN):
     buf = bytearray(size)
     buf[0] = REPORT_ID_OUT
@@ -308,13 +242,8 @@ class Dock(device.Controller):
     claim, draining stale replies -- is `device.Controller`'s and is right here
     unchanged. Only the node it opens and the packet it builds differ.
 
-    The node it opens is now declared rather than looked up: `FAMILY` is what
-    the base class resolves a bare construction with, so `Dock()` finds a dock
-    and `Dock("mock:dock0")` gets the fake one, both through the single path in
-    `device.Controller.__new__`.
+    The registry supplies an explicit path through the bus factory.
     """
-
-    FAMILY = device.FAMILY_DOCK
 
     def command(self, cmd_id, payload=b"", wait=0.5, size=PACKET_LEN):
         return self.send(build(cmd_id, payload, size), wait=wait,

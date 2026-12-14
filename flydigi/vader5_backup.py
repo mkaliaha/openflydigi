@@ -21,6 +21,7 @@ import zlib
 
 from . import (gpa6, gpa6_backup, gpa6_config, gpa6_haptics, gpa6_macros,
                gpa6_profile, identity, mapping, vader5)
+from .domain.settings import validate_global
 
 SCHEMA = "openflydigi.vader5.backup.v1"
 SOURCE_FIELDS = {"device_type", "features_raw", "firmware", "format_versions",
@@ -61,11 +62,7 @@ class Config:
         return gpa6_config.global_config(self.global_data, vader5.VERSIONS[0])
 
     def set_setting(self, name, value):
-        if name not in gpa6_config.GLOBAL_FIELDS:
-            raise ValueError(f"unsupported Vader setting {name}")
-        allowed = gpa6_config.GLOBAL_FIELDS[name][2]
-        if type(value) is not type(allowed[0]) or value not in allowed:
-            raise ValueError(f"invalid value for {name}")
+        validate_global(name, value)
         _, region = gpa6_config.global_field(name)
         self.global_data[region] = int(value).to_bytes(region.stop - region.start, "little")
 
@@ -198,10 +195,8 @@ def validate(config):
     if config.cfg_id != config.source["slot"] or config.global_data[:2] != bytes([1, config.cfg_id]):
         raise gpa6.ProtocolError("Vader global prefix or active slot mismatch")
     config.settings()
-    for name, (_, _, values) in gpa6_config.GLOBAL_FIELDS.items():
-        _, region = gpa6_config.global_field(name)
-        if int.from_bytes(config.global_data[region], "little") not in values:
-            raise gpa6.ProtocolError(f"unsupported value of {name} in Vader backup")
+    for name in gpa6_config.GLOBAL_FIELDS:
+        gpa6_config.restorable_global(config.global_data, name)
 
 
 def _digest(doc):

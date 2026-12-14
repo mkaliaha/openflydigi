@@ -28,11 +28,15 @@ import select
 import threading
 import time
 
+from . import gpa6
+
+# Keep the existing transport imports for effects, mapping and screen
+# until their packet builders move into codecs.
+from .codecs.legacy.framing import (
+    MAGIC1, MAGIC2, PACKET_LEN, REPORT_ID_OUT, ack_ok, acked, build, checksum, checksummed,
+)
+
 VID = 0x37D7
-PACKET_LEN = 32
-MAGIC1 = 0x5A
-MAGIC2 = 0xA5
-REPORT_ID_OUT = 0x03
 
 # Vendor collection: usage page 0xffa0. Identical on wired and dongle.
 VENDOR_DESC_PREFIX = b"\x06\xa0\xff"
@@ -111,11 +115,6 @@ class DeviceBusy(Exception):
     """Another process held the pad for longer than we were willing to wait."""
 
 
-def checksum(buf, start, end):
-    """8-bit sum over [start, end). Matches Flydigi ByteExtension.Crc."""
-    return sum(buf[start:end]) & 0xFF
-
-
 def hid_ids(node):
     """(vendor, product) for a hidraw node, or None if it declares neither.
 
@@ -147,18 +146,6 @@ def hid_name(node):
     return ""
 
 
-def is_mock(path):
-    """Whether a path belongs to the mock bus rather than to the kernel.
-
-    A separate question from "is the mock bus on": a real pad and a fake one
-    are enumerated together, so what matters about a given device is which of
-    the two it is. Everything a person can see it through says so --
-    `registry.describe`, `flydigi-devices list`, the app's device list.
-    """
-    from . import mock
-    return mock.is_mock(path)
-
-
 def find_nodes(family=FAMILY_PAD):
     """Every Flydigi command interface of one device family, in node order.
 
@@ -170,22 +157,7 @@ def find_nodes(family=FAMILY_PAD):
     vendor id and the nibble and nothing else, so requiring a usage page of a
     dock would be this project inventing a condition Flydigi do not have, and
     would silently hide any dock that ordered its collections differently.
-
-    **Mock devices come out of here too, and only when asked for.** This is the
-    one place the whole stack agrees on what is attached -- the tools, the
-    daemon and the app all reach the bus through it -- so it is the one place a
-    device that is not there has to be added, or they would disagree about what
-    exists. `FLYDIGI_MOCK_BUS` unset means not a line of this runs.
     """
-    from . import mock
-    mocking = mock.enabled()
-    if not (mocking and mock.hide_real()):
-        yield from _real_nodes(family)
-    if mocking:
-        yield from mock.nodes(family)
-
-
-def _real_nodes(family):
     for path in sorted(glob.glob("/dev/hidraw*")):
         node = os.path.basename(path)
         ids = hid_ids(node)
@@ -197,7 +169,6 @@ def _real_nodes(family):
         try:
             with open(f"/sys/class/hidraw/{node}/device/report_descriptor", "rb") as fh:
                 descriptor = fh.read()
-                from . import gpa6
                 if ids[1] in gpa6.PRODUCT_IDS:
                     try:
                         gpa6.report_layout(descriptor)
@@ -210,62 +181,6 @@ def _real_nodes(family):
             continue
 
 
-def find_device(family=FAMILY_PAD):
-    """Return the hidraw path of the Flydigi vendor command interface.
-
-    Works in both wired and dongle mode -- the node number changes but the
-    report descriptor prefix does not.
-
-    Confirmed on hardware: a sleeping Apex 5 does not merely stop answering,
-    it leaves the USB bus. `usb 3-4: USB disconnect` with no matching connect,
-    and nothing under /dev/hidraw* carrying the vendor id -- indistinguishable
-    from an unplugged cable at this level, which is why the message names both.
-
-    With two devices of the same family attached this still returns whichever
-    node sorts first, and `identity.require` is still what refuses the wrong
-    one. What it no longer does is return a *different kind* of device.
-    """
-    for path in find_nodes(family):
-        return path
-    if family == FAMILY_PAD:
-        raise DeviceNotFound(
-            "no Flydigi controller found -- press a button to wake the pad, "
-            "since it leaves the USB bus entirely when it sleeps, or check "
-            "the cable")
-    if family == FAMILY_DOCK:
-        raise DeviceNotFound(
-            "no Flydigi charging dock found -- check that it is plugged into "
-            "the host and not just into power")
-    raise DeviceNotFound(
-        f"no Flydigi {FAMILY_NAMES.get(family, f'device of family {family}')} "
-        f"found")
-
-
-def build(cmd_id, payload=b""):
-    buf = bytearray(PACKET_LEN)
-    buf[0] = REPORT_ID_OUT
-    buf[1] = MAGIC1
-    buf[2] = MAGIC2
-    buf[3] = cmd_id
-    buf[4] = len(payload)
-    buf[5 : 5 + len(payload)] = payload
-    return buf
-
-
-def acked(cmd_id):
-    """`Controller.send`'s `until` for a command its own ACK ends.
-
-    A free function rather than a method so the fakes in `tests/` and
-    `flydigi/mock/` do not have to grow a copy of it: it interprets bytes and
-    needs no handle. `Controller.ack_ok` is what a caller then tests each reply
-    with, so stopping here returns the very reply it was going to accept --
-    the answer is unchanged and only the waiting is shorter.
-    """
-    def check(replies):
-        return Controller.ack_ok(replies[-1], cmd_id)
-    return check
-
-
 class Controller:
     """Open handle to the vendor interface.
 
@@ -274,45 +189,11 @@ class Controller:
     talking over each other; see below.
     """
 
-    # What a bare construction goes looking for. A subclass that drives another
-    # kind of device says so here rather than resolving a path of its own, so
-    # that the resolving happens once, in `__new__`, where the mock bus is also
-    # consulted. `flydigi/charger.py:Dock` is the one subclass.
-    FAMILY = FAMILY_PAD
     dialect = "legacy"
     unnumbered_legacy = False
 
-    def __new__(cls, path=None):
-        """Resolve which device this is, and hand back a fake for a fake one.
-
-        The resolving moved up here from `__init__` because the answer decides
-        whether there is an `__init__` to run at all: a mock path has no file
-        behind it, so what comes back is the in-process device from
-        `flydigi/mock/`, and Python skips `__init__` for a `__new__` that
-        returned something that is not an instance of the class. That fake
-        answers `send`, `command`, `claim` and `close` -- the whole of what
-        anything here asks of a handle.
-
-        Doing it in `__init__` instead would mean opening the file first and
-        deciding afterwards, which cannot work: there is no file. Doing it in
-        every caller would mean every caller knowing about mock devices, which
-        is the coupling this avoids -- `Controller()` is written in a dozen
-        places and none of them should have to care.
-        """
-        path = path or find_device(cls.FAMILY)
-        from . import mock
-        fake = mock.instance(path)
-        if fake is not None:
-            return fake
-        handle = super().__new__(cls)
-        handle.path = path
-        return handle
-
-    def __init__(self, path=None):
-        # `path` is deliberately not read here: `__new__` had to resolve it to
-        # decide whether this is a real device, and asking the bus a second
-        # time could get a second answer -- the node numbers move.
-        from . import gpa6
+    def __init__(self, path: str):
+        self.path = path
         node = os.path.basename(self.path)
         ids = hid_ids(node)
         if ids and ids[0] == VID and ids[1] in gpa6.PRODUCT_IDS:
@@ -459,14 +340,12 @@ class Controller:
                 # A different read lets a retry through even across handles.
                 # Keep these probes out of write sequences.
                 if attempt == 0 and attempts > 1 and buf[3] in (1, 2, 3, 4, 16, 161, 163, 167, 172):
-                    from . import blobs
-                    separator = blobs.build(1 if buf[3] == 16 else 16)
+                    separator = checksummed(1 if buf[3] == 16 else 16)
                     self._send_report(b"\0" + separator[1:], 0.25, bool)
         return []
 
     def probe_native_info(self, wait):
         """Try only GPA6 command 1 on an unresponsive legacy Vader receiver."""
-        from . import gpa6
         if not self.unnumbered_legacy:
             raise ValueError("Expected an unnumbered Vader receiver")
         replies = self._send_report(b"\0" + gpa6.frame(1), wait, bool)
@@ -477,11 +356,10 @@ class Controller:
 
     def _send_report(self, buf, wait, until):
         if self.dialect == "gpa6":
-            from .gpa6 import ProtocolError
             if (len(buf) != self.report_layout.output_size + 1
                     or buf[0] != self.report_layout.output_id
                     or buf[1:3] != b"\x5a\xa5"):
-                raise ProtocolError("legacy packets are refused on GPA6 devices")
+                raise gpa6.ProtocolError("legacy packets are refused on GPA6 devices")
         with self.claim():
             # Apex 6 firmware 9.0.6.8 suppresses identical control requests
             # repeated within 100 ms. Pace only exact repeats; waveform frames
@@ -524,10 +402,4 @@ class Controller:
     def command(self, cmd_id, payload=b"", wait=0.3, until=None):
         return self.send(build(cmd_id, payload), wait=wait, until=until)
 
-    @staticmethod
-    def ack_ok(reply, cmd_id):
-        """Interpret a reply the way Flydigi's ParseAckData does."""
-        if not reply or len(reply) < 7:
-            return False
-        body = reply[1:]  # strip report-id byte
-        return body[2] == cmd_id and body[5] == 1
+    ack_ok = staticmethod(ack_ok)

@@ -22,10 +22,18 @@ on the Screen page where someone looking for them will be. Two more are absent
 because the pad says so: motion debounce and audio come back unsupported on a
 k5, and `usable` is what hides them rather than a hard-coded list.
 """
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from threading import Event
+
 from PySide6.QtCore import Property, QObject, Signal, Slot
 from PySide6.QtQml import QmlElement
 
 from flydigi import settings
+from flydigi.application.settings import SettingChange
+from flydigi.domain.devices import Driver
+from ..apex6 import SETTING_FIELDS, settings_state
 
 # See gui/models/device.py for what these two names do.
 QML_IMPORT_NAME = "Apex5"
@@ -51,8 +59,7 @@ SWITCHES = ("quick_switch", "stick_debounce", "auto_calibration",
             "stick_rebound", "mapping_switch")
 
 # What each setting is called in a sentence. Here rather than in the QML because
-# the worker builds the "it is now …" line, and a label that only existed in a
-# page would leave that line naming a wire field.
+# both pages share one command block and report readback in the status bar.
 SETTING_LABELS = {
     "quick_switch": "Quick-switch config",
     "xbox_home": "The Xbox home button",
@@ -93,38 +100,144 @@ def describe_setting(name, state):
     return f"{label}: {'on' if state.get(name) else 'off'}"
 
 
+@dataclass(frozen=True, eq=False)
+class SettingsTarget:
+    """A connection generation. Even A → B → A retires the first target."""
+    uid: str
+    driver: Driver
+    retired: Event = field(default_factory=Event)
+
+
+@dataclass(frozen=True, eq=False)
+class SettingsRequest:
+    target: SettingsTarget
+    sequence: int
+    name: str = ""  # Page field, empty for an explicit refresh.
+    change: SettingChange | None = None
+
+
+@dataclass(frozen=True)
+class SettingsReply:
+    request: SettingsRequest
+    observed: dict | None = None
+    confirmed: bool = False
+    error: str = ""
+    disconnected: bool = False
+
+
 @QmlElement
 class SettingsModel(QObject):
-    """The command-3 block, as something QML can bind to."""
+    """One verified block, with optimistic edits kept separately per field."""
 
     changed = Signal()
-    # name, value -- the worker writes it and reads the block back.
-    writeRequested = Signal(str, int)
-    apex6WriteRequested = Signal(str, int, str)
+    readRequested = Signal(object)
+    writeRequested = Signal(object)
+    observed = Signal(dict)
+    failed = Signal(str, bool)
+    status = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._state = {}
-        # Setting name -> what it read before a write moved it, for as long as
-        # that write is in the air. See `_remember`.
+        self._wanted = {}
         self._pending = {}
         self._loaded = False
+        self._target = None
+        self._sequence = self._last_observation = 0
 
-    def clear(self):
-        self._state = {}
+    def retire(self):
+        if not self._target:
+            return
+        self._target.retired.set()
+        self._target = None
         self._pending.clear()
+        self._wanted.clear()
         self._loaded = False
+        self.changed.emit()
+
+    def bind(self, code, uid):
+        driver = Driver.APEX6 if code == "k6" else Driver.LEGACY
+        if self._target and (self._target.uid, self._target.driver) == (uid, driver):
+            return
+        self.retire()
+        self._state = {}
+        if uid:
+            self._target = SettingsTarget(uid, driver)
         self.changed.emit()
 
     @Property(bool, notify=changed)
     def apex6(self):
         return bool(self._state.get("apex6"))
 
+    def _value(self, name, default=None):
+        return self._wanted.get(name, self._state.get(name, default))
+
+    @Slot()
+    def refresh(self):
+        if self._target:
+            self._sequence += 1
+            request = SettingsRequest(self._target, self._sequence)
+            self._pending[""] = request
+            self.readRequested.emit(request)
+
+    @Slot(int, bool)
+    def setScreenSetting(self, sub_id, value):
+        name = {settings.SUB_OFF_SCREEN: "always_on",
+                settings.SUB_STATUS_BAR: "status_bar_always_on"}.get(sub_id)
+        if name and not self.apex6:
+            self._write(name, value)
+
     def _write(self, name, value):
-        if self.apex6:
-            self.apex6WriteRequested.emit(name, value, self._state["uid"])
-        else:
-            self.writeRequested.emit(name, value)
+        if not self._loaded or not self._target or self._value(name) == value:
+            return
+        if self.apex6 and name not in SETTING_FIELDS:
+            return
+        self._wanted[name] = value
+        if name not in self._pending:
+            self._submit(name, value)
+        self.changed.emit()
+
+    def _submit(self, name, value):
+        field = SETTING_FIELDS[name] if self.apex6 else name
+        change = SettingChange(self._target.uid, field, value)
+        self._sequence += 1
+        request = SettingsRequest(self._target, self._sequence, name, change)
+        self._pending[name] = request
+        self.writeRequested.emit(request)
+
+    @Slot(object)
+    def finished(self, reply):
+        request = reply.request
+        name = request.name
+        if self._target is not request.target or self._pending.get(name) is not request:
+            return
+        del self._pending[name]
+        wanted = self._wanted.pop(name, None)
+        # Another command can read this same block. It can update the verified
+        # baseline, but only the owning request can settle an optimistic edit.
+        fresh = request.sequence > self._last_observation
+        if fresh and reply.observed is not None:
+            self._last_observation = request.sequence
+            self._state = (settings_state(reply.observed) if self._target.driver is Driver.APEX6
+                           else dict(reply.observed))
+            self._loaded = True
+            self.observed.emit(self._state)
+            if self._target is not request.target:
+                return
+        if reply.error:
+            self.failed.emit(reply.error, reply.disconnected)
+        elif request.change:
+            if not reply.confirmed:
+                self.failed.emit(describe_setting(name, self._state) + " (change not confirmed)", False)
+            elif wanted != request.change.value and wanted != self._state.get(name):
+                # Multiple edits during one exchange collapse to the last one.
+                # Never schedule another write after uncertain verification.
+                self._wanted[name] = wanted
+                self._submit(name, wanted)
+            elif fresh:
+                self.status.emit("Controller setting verified" if self.apex6 else
+                                 describe_setting(name, self._state))
+        self.changed.emit()
 
     @Property(bool, notify=changed)
     def xboxHome(self):
@@ -142,39 +255,6 @@ class SettingsModel(QObject):
     def thirdParty(self, value):
         self._set_flag("third_party", value)
 
-    # -- what the worker hands back ----------------------------------------
-
-    @Slot(dict)
-    def stateReceived(self, state):
-        self._state = dict(state)
-        self._loaded = True
-        # The pad has spoken about all of it, so nothing is waiting to be put
-        # back any more.
-        self._pending.clear()
-        self.changed.emit()
-
-    def _remember(self, name):
-        """Keep what a setting read before a write moves it optimistically.
-
-        Every control on this page writes as it is touched and shows the new
-        value at once, because a pad that answers in milliseconds should not
-        feel like it lags. What was missing is the other half: a write the pad
-        refuses left the control showing a state it never took, and only the
-        *next* successful write put it right. `setdefault`, so a second click
-        while the first is still in the air still remembers the value the page
-        started from.
-        """
-        self._pending.setdefault(name, self._state.get(name))
-
-    @Slot(str, bool)
-    def writeFinished(self, name, ok):
-        """The write landed, or it did not and the control goes back."""
-        was = self._pending.pop(str(name), None)
-        if ok or was is None:
-            return
-        self._state[str(name)] = was
-        self.changed.emit()
-
     @Property(bool, notify=changed)
     def loaded(self):
         """False until the first read. The page shows nothing rather than zeroes."""
@@ -183,7 +263,7 @@ class SettingsModel(QObject):
     # -- the switches -------------------------------------------------------
 
     def _flag(self, name):
-        return bool(self._state.get(name))
+        return bool(self._value(name))
 
     def _usable(self, name):
         # Unread means unavailable, not unsupported: a page built before the
@@ -191,12 +271,7 @@ class SettingsModel(QObject):
         return self._loaded and bool(self._state.get(f"{name}_usable"))
 
     def _set_flag(self, name, value):
-        value = bool(value)
-        self._remember(name)
-        if self._flag(name) != value:
-            self._state[name] = value
-            self.changed.emit()
-        self._write(name, 1 if value else 0)
+        self._write(name, bool(value))
 
     @Property(bool, notify=changed)
     def quickSwitch(self):
@@ -269,15 +344,11 @@ class SettingsModel(QObject):
 
     @Property(int, notify=changed)
     def sleepMinutes(self):
-        return int(self._state.get("sleep_minutes", 0))
+        return int(self._value("sleep_minutes", 0))
 
     @sleepMinutes.setter
     def sleepMinutes(self, value):
         value = max(0, min(self.sleepMax, int(value)))
-        self._remember("sleep_minutes")
-        if self.sleepMinutes != value:
-            self._state["sleep_minutes"] = value
-            self.changed.emit()
         self._write("sleep_minutes", value)
 
     @Property(int, notify=changed)
@@ -302,7 +373,7 @@ class SettingsModel(QObject):
     @Property(int, notify=changed)
     def precision(self):
         """Index into `precisionNames`, or -1 for a value outside the enum."""
-        wire = int(self._state.get("precision", -1))
+        wire = int(self._value("precision", -1))
         values = self._precision_values()
         return values.index(wire) if wire in values else -1
 
@@ -311,11 +382,7 @@ class SettingsModel(QObject):
         values = self._precision_values()
         if not 0 <= int(index) < len(values) or self.precision == int(index):
             return
-        self._remember("precision")
-        wire = values[int(index)]
-        self._state["precision"] = wire
-        self.changed.emit()
-        self._write("precision", wire)
+        self._write("precision", values[int(index)])
 
     @Property(list, constant=True)
     def sensitivityNames(self):
@@ -323,18 +390,14 @@ class SettingsModel(QObject):
 
     @Property(int, notify=changed)
     def sensitivity(self):
-        wire = int(self._state.get("sensitivity", -1))
+        wire = int(self._value("sensitivity", -1))
         return SENSITIVITY_WIRE.index(wire) if wire in SENSITIVITY_WIRE else -1
 
     @sensitivity.setter
     def sensitivity(self, index):
         if not 0 <= int(index) < len(SENSITIVITY_WIRE) or self.sensitivity == int(index):
             return
-        self._remember("sensitivity")
-        wire = SENSITIVITY_WIRE[int(index)]
-        self._state["sensitivity"] = wire
-        self.changed.emit()
-        self._write("sensitivity", wire)
+        self._write("sensitivity", SENSITIVITY_WIRE[int(index)])
 
     @Property("QStringList", constant=True)
     def reportRateNames(self):
@@ -343,18 +406,14 @@ class SettingsModel(QObject):
     @Property(int, notify=changed)
     def reportRate(self):
         rates = (125, 250, 500, 1000)
-        value = self._state.get("report_rate")
+        value = self._value("report_rate")
         return rates.index(value) if value in rates else -1
 
     @reportRate.setter
     def reportRate(self, index):
         if not self.apex6 or not 0 <= int(index) < 4 or self.reportRate == int(index):
             return
-        self._remember("report_rate")
-        value = (125, 250, 500, 1000)[int(index)]
-        self._state["report_rate"] = value
-        self.changed.emit()
-        self._write("report_rate", value)
+        self._write("report_rate", (125, 250, 500, 1000)[int(index)])
 
     # -- report rate, which is shown and not offered -----------------------
 
@@ -371,7 +430,7 @@ class SettingsModel(QObject):
         """
         if not self._loaded:
             return ""
-        value = int(self._state.get("report_rate", 0))
+        value = int(self._value("report_rate", 0))
         if self.apex6:
             return f"{value} Hz"
         rate = settings.report_rate_hz(value)

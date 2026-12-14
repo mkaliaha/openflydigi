@@ -21,6 +21,8 @@ import zlib
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from flydigi import device, gpa6, gpa6_config as config, gpa6_profile as profile, identity, registry
+from flydigi.application.settings import SettingChange, set_setting
+from flydigi.drivers.settings import ApexSettings
 from flydigi.mock.apex6 import FakeApex6
 from flydigi.mock.pad import FakePad
 
@@ -160,8 +162,20 @@ class EditingTests(unittest.TestCase):
         before = bytes(self.pad.global_data)
         self.pad.faults[0xa0] = deque(["drop"])
         with self.assertRaises(gpa6.ReplyTimeout):
-            config.set_setting(self.pad, "sleep_time", 30)
+            set_setting(SettingChange(self.pad.uid, "sleep_time", 30), ApexSettings(self.pad))
         self.assertEqual(bytes(self.pad.global_data), before)
+        writes = [data for cmd, data in self.pad.history if cmd == 0xa0]
+        self.assertEqual(len(writes), 2)
+        self.assertNotEqual(writes[0], writes[1])  # One edit, one rollback.
+
+    def test_selected_identity_and_field_are_required_before_global_write(self):
+        driver = ApexSettings(self.pad)
+        with self.assertRaises(ValueError):
+            set_setting(SettingChange(self.pad.uid, "quick_switch", 1), driver)
+        self.assertFalse(self.pad.history)
+        with self.assertRaises(identity.WrongDevice):
+            set_setting(SettingChange("ff" * 16, "quick_switch", False), driver)
+        self.assertNotIn(0xa0, (cmd for cmd, _ in self.pad.history))
 
     def test_supported_global_fields_round_trip(self):
         before = bytes(self.pad.global_data)
@@ -359,11 +373,41 @@ class CommandTests(unittest.TestCase):
             self.assertEqual(result.returncode, 2)
             self.assertIn("require --experimental", result.stderr)
 
+    def test_setting_and_slot_do_not_adopt_another_uuid_after_opening(self):
+        main = runpy.run_path(str(ROOT / "tools/flydigi-apex6"))["main"]
+        original = registry.open_identified_pad
+
+        def replaced(*args, **kwargs):
+            result = original(*args, **kwargs)
+            pad.uid = "ff" * 16
+            return result
+
+        for action in (("set-setting", "quick_switch", "off"), ("slot", "2")):
+            pad = FakeApex6()
+            for selector, error in (("", device.DeviceNotFound), (pad.path, identity.WrongDevice)):
+                args = ["flydigi-apex6", "--device", selector, "--experimental", *action]
+                with patch.object(registry, "open_identified_pad", side_effect=replaced), \
+                        patch.object(registry, "open_pad", return_value=pad), \
+                        patch.object(sys, "argv", args), self.assertRaises(error):
+                    main()
+                self.assertFalse(any(cmd in (0xa0, 0xa2) for cmd, _ in pad.history))
+
+    def test_setting_command_prints_the_verified_global_block(self):
+        main = runpy.run_path(str(ROOT / "tools/flydigi-apex6"))["main"]
+        pad, out = FakeApex6(), io.StringIO()
+        args = ["flydigi-apex6", "--experimental", "set-setting", "quick_switch", "off"]
+        with patch.dict(main.__globals__, {"open_selected": lambda _: (pad, pad.uid)}), \
+                patch.object(sys, "argv", args), redirect_stdout(out):
+            self.assertEqual(main(), 0)
+        self.assertEqual(json.loads(out.getvalue()), config.global_config(pad.global_data, 22))
+        self.assertIs(json.loads(out.getvalue())["quick_switch"], False)
+        self.assertEqual([cmd for cmd, _ in pad.history if cmd in (0xa0, 0xa7)], [0xa0])
+
     def test_slot_command_skips_current_slot_and_waits_for_a_delayed_selection(self):
         main = runpy.run_path(str(ROOT / "tools/flydigi-apex6"))["main"]
         for number, readings, switches in (("1", [0], 0), ("2", [0, 0, 1], 1)):
             pad = FakeApex6()
-            with patch.dict(main.__globals__, {"open_selected": lambda _: pad}), \
+            with patch.dict(main.__globals__, {"open_selected": lambda _: (pad, pad.uid)}), \
                     patch.object(sys, "argv", ["flydigi-apex6", "--experimental", "slot", number]), \
                     patch.object(gpa6.Protocol, "slot", side_effect=readings), redirect_stdout(io.StringIO()):
                 self.assertEqual(main(), 0)
@@ -379,7 +423,7 @@ class CommandTests(unittest.TestCase):
             return data
 
         output, errors = io.StringIO(), io.StringIO()
-        with patch.dict(main.__globals__, {"open_selected": lambda _: pad}), \
+        with patch.dict(main.__globals__, {"open_selected": lambda _: (pad, pad.uid)}), \
                 patch.object(sys, "argv", ["flydigi-apex6", "--experimental", "light", "--save"]), \
                 patch.object(gpa6.Protocol, "read_ram", switch_after_read), \
                 redirect_stdout(output), redirect_stderr(errors):

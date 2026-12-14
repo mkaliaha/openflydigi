@@ -4,61 +4,27 @@
 
 """Which Flydigi device is on the other end, and what it is allowed to be sent.
 
-**`find_device` cannot tell two Flydigi pads apart.** It narrows to the
-controller family -- vendor id, the product id's top nibble, and the vendor
-collection's report-descriptor prefix -- and any pad that publishes a vendor
-node matches all three, so a second one plugged in beside an Apex 5, or instead
-of it, opens exactly the same way. Nothing above that layer notices, which would
-mean an Apex 5 profile written into another pad's flash with no error anywhere.
-
-**Which pads those are is a shorter list than it looks.** `IsOldProtocol()` is
-`VendorId != 0x37D7`, so only the `5a a5` generation carries this vendor id at
-all -- Apex 5, Apex 6, Vader 5. Everything older is an XInput device, `045e:028e`
-with no HID vendor collection, cabled or on its dongle alike; Windows reaches
-those through the HID front end `xusb22` synthesises, and nothing on Linux can
-see them. Measured on a Vader 4 Pro.
-
-So the device that would open exactly like an Apex 5 and take an Apex 5 profile
-into its flash is a **Vader 5 or an Apex 6**, not a Vader 4. That is why this
-gate is not decoration, and why `SUPPORTED` names a code rather than trusting
-the transport.
--> docs/research/devices.md
-
-The nibble separates *kinds* of device, never models: it is what keeps the CD2
-charging dock -- same vendor, same descriptor prefix -- out of a pad handle, and
-it does nothing at all about two pads. That is this module's job and it always
-was. See `flydigi/device.py` for the split and `flydigi/charger.py:require` for
-the dock's own version of the gate below.
+Family detection prevents confusing a dock with a controller. Different
+controller models and firmware generations can share a family, product ID
+and even a receiver name. Always identify the handle used for an operation.
+See docs/research/devices.md for the model table and historical protocols.
 
 A **command-1 read** gives the model and main firmware. `DeviceType` is a
 number per SKU, and Flydigi's own `FlydigiControllerFactory` dispatches on it.
 Vader 5 Pro also needs a firmware check because the same model can speak
 two different protocols.
 
-`require` is the gate. Call it once per connection before anything writes:
-
-    with device.Controller() as ctrl:
-        identity.require(ctrl, "k5")        # raises WrongDevice otherwise
-        mapping.write_config(ctrl, ...)
-
-Inventory can identify unsupported pads. Check the guard before reading
-configuration too, since a profile read can change the active slot.
-
-**Refusing the wrong pad and choosing the right one are different jobs**, and
-this module now does both. `require` is the first: it takes whatever
-`find_device` handed over and decides whether it may be written to. The second
-is `read_uid`, `read_nickname` and `write_nickname` at the bottom of this file
--- names for a particular pad, so a caller can ask for that one rather than for
-whichever node sorted first. What turns those into a selection is
-`flydigi/registry.py`; what turns a selection into a device the whole stack
-agrees on is its `open_pad`.
-
-The table is `docs/research/devices.md`, which is the same dispatch read
-out of the SDK. Codes are Flydigi's, and they do not follow the product names:
-`k2` is the Apex **4**, and there is no `k3` or `k4`.
+Inventory can identify unsupported pads. Use the verified access layer
+before reading configuration or writing, since even reading an inactive
+legacy slot may activate it. The model check here is only one part of that
+decision. The access layer also checks identity, framing and current support.
 """
 from . import motion
-from .device import build, checksum
+from .domain.devices import firmware_name
+from .domain.models import (
+    CAPABILITIES, DEVICE_TYPES, PRODUCT_NAMES, SUPPORTED, UID_LEN, can, code_for, firmware_error,
+)
+from .codecs.legacy.framing import build, checksum
 
 
 class WrongDevice(Exception):
@@ -67,121 +33,6 @@ class WrongDevice(Exception):
 
 class NicknameRefused(Exception):
     """The pad did not acknowledge a nickname write."""
-
-
-# DeviceType -> DeviceCode, from `FlydigiControllerUtil.GetDeviceCodeById`. One
-# entry per SKU rather than per model, which is why a single code owns several
-# numbers -- 128 and 129 are the Apex 5 base model and the Eva edition, and
-# SDL's own Flydigi driver recognises exactly that pair.
-#
-# `GetDeviceCodeById` maps neither `K5LZ = 136` nor `F5_DBZ = 144`, and never
-# returns `fp1` or `fp2` for anything; those reach the dispatch only through
-# `RecognizeDeviceCodeFromProductName`, which derives a code from the product
-# string. The entries below marked "by name" are the enum's own names for those
-# SKUs rather than something the dispatch produces, and they are here because
-# this table exists so a refusal can say *what* it found.
-DEVICE_TYPES = {
-    24: "k1", 26: "k1", 29: "k1",
-    84: "k2", 86: "k2", 87: "k2", 92: "k2", 93: "k2",
-    102: "k2", 103: "k2", 104: "k2",
-    128: "k5", 129: "k5", 133: "k5", 134: "k5", 135: "k5", 136: "k5",
-    149: "k6", 150: "k6", 152: "k6",
-    # `f3` is the plain Vader 3 alone; the three Pro SKUs are their own code.
-    28: "f3",
-    80: "f3p", 81: "f3p", 88: "f3p",
-    85: "f4", 91: "f4",
-    130: "f5", 144: "f5", 145: "f5",
-    25: "fp1", 30: "fp1", 31: "fp1",                        # by name
-    82: "fp2", 83: "fp2", 89: "fp2", 90: "fp2", 94: "fp2",  # by name
-    95: "fp3",
-    97: "fp3",                                              # by name
-    132: "fp4", 146: "fp4", 147: "fp4", 148: "fp4",
-}
-
-# As Flydigi's own locales name them, so a refusal reads the way the box does.
-# They have no strings for `fp1` or `fp2`; those two names follow the pattern
-# and nothing else.
-PRODUCT_NAMES = {
-    "k1": "Apex 3",
-    "k2": "Apex 4",          # not the Apex 2
-    "k5": "Apex 5",
-    "k6": "Apex 6",
-    "f3": "Vader 3",
-    "f3p": "Vader 3 Pro",
-    "f4": "Vader 4",
-    "f5": "Vader 5 Pro",
-    "fp1": "Direwolf",
-    "fp2": "Direwolf 2",
-    "fp3": "Direwolf 3",
-    "fp4": "Direwolf 4",
-}
-
-# Legacy models. Vader 5 Pro kept its DeviceType across a protocol change,
-# so both discovery and the guard on a newly opened handle check firmware.
-SUPPORTED = ("k5", "f5")
-
-
-def firmware_error(found):
-    """Return a refusal for unsupported Vader firmware, including missing versions."""
-    if found["code"] != "f5":
-        return None
-    firmware = found["firmware"]
-    native = found["native"]
-    # Command 1 yields four dotted nibbles. 7.1.4.4 and 7.1.5.4 speak
-    # legacy, 7.2.2.8 speaks GPA6. The exact transition is unknown.
-    if not native and firmware and firmware.startswith("7.1."):
-        return None
-    version = firmware or "unknown"
-    dialect = " (GPA6)" if native else ""
-    return (f"Vader 5 Pro firmware {version}{dialect} cannot use the legacy driver. "
-            "Configuration requires 7.1.x.x firmware.")
-
-
-# What each model can do, keyed by DeviceCode. **Driving a pad and being able
-# to ask it for a particular thing are different questions**, and conflating
-# them is a trap with a specific shape: `registry.drivable_pads` filters on
-# model and firmware, and the daemon fans the tier-1 vibration bind out to every
-# pad it returns. Add a model to SUPPORTED that has no adaptive triggers and
-# the daemon starts sending it command 82 at every game launch -- a command
-# Flydigi's own software never sends to that pad. So the capability is asked
-# for by name rather than inferred from "we support it".
-#
-# Only entries for models in SUPPORTED are load-bearing today. The Vader 5 line
-# is here because the *shape* is what stops the trap, and because these facts
-# are known: the whole Vader family are XInput pads with extra buttons, a gyro
-# and adjustable sticks, and none of them has ever had adaptive triggers. What
-# they have instead is a vibration motor in each trigger, which is the block at
-# blob offset 154 that `MappingConfig.trigger_motor` already reads and writes.
-#
-#   adaptive_triggers -- force triggers: the six live effects, 81 and 82, and
-#                        the stored block. `IsSupportForceTrigger`.
-#   trigger_motors    -- a motor per trigger, blob offset 154.
-#                        `IsSupportTriggerVibration`.
-#   screen            -- the 160x80 panel and its upload.
-#   factory_profile   -- the odd one out: not hardware, but whether this project
-#                        holds that model's factory profile bytes. Restoring a
-#                        single slot means *writing* a factory config, since the
-#                        firmware's reset resets all four and ignores the slot it
-#                        is given -- so it needs the real bytes for the real
-#                        model. Writing an Apex 5's to a Vader would install a
-#                        key table with nothing on C and Z and call it factory,
-#                        so this asks per model rather than per project.
-#
-#                        **Both models have one now, and they are not equally
-#                        good.** The Apex 5's was read off the pad here; the
-#                        Vader 5's was translated from the file Space Station
-#                        ships, which makes it what their own restore *writes*
-#                        rather than what a factory Vader holds. That is a real
-#                        difference and it is stated in `factory_config.py`
-#                        rather than smoothed over -- but it is also the same
-#                        bytes Space Station would send, which is the standard a
-#                        restore has to meet and not a lower one.
-CAPABILITIES = {
-    "k5": {"adaptive_triggers": True, "trigger_motors": False, "screen": True,
-           "factory_profile": True},
-    "f5": {"adaptive_triggers": False, "trigger_motors": True, "screen": False,
-           "factory_profile": True},
-}
 
 
 def require_capability(ctrl, capability, wait=0.6):
@@ -201,26 +52,6 @@ def require_capability(ctrl, capability, wait=0.6):
             "The pad answered normally -- it is the right kind of device and the "
             "wrong model for this.")
     return found
-
-
-def can(code, capability):
-    """Whether this model has `capability`. Unknown models can nothing.
-
-    Deliberately not "unknown means probably yes": a model nobody has listed is
-    a model nobody has checked, and the failure this exists to prevent is
-    sending a command to a pad that has no such hardware.
-    """
-    return bool(CAPABILITIES.get(code, {}).get(capability))
-
-
-def code_for(device_type):
-    """Flydigi's `DeviceCode` for a `DeviceType`, or None if it is not in the table.
-
-    None is not an error on its own -- Flydigi ship SKUs faster than this table
-    is updated, and a number missing from it is an unknown model rather than a
-    broken read.
-    """
-    return DEVICE_TYPES.get(int(device_type))
 
 
 def name_for(device_type):
@@ -259,7 +90,7 @@ def identify(ctrl, wait=0.6):
     device_type = info["device_type"]
     if native:
         version = info["firmware"][0]
-        firmware = ".".join(str((version >> s) & 15) for s in (12, 8, 4, 0)) if version else None
+        firmware = firmware_name(version) if version else None
     else:
         firmware = info.get("main_firmware")
     return {
@@ -332,17 +163,13 @@ def require_apex6_info(ctrl):
 #     write. Not an identifier the pad guarantees, and the only one a person can
 #     read out loud, which is what makes it worth having.
 #
-# **Reading is settled; writing is not.** Commands 1, 2 and 4 have all been sent
-# to the pad on this desk and answered where the SDK said they would. Command 24
-# has never been sent by anything here -- see `nickname_packet` for why sending
-# Flydigi's own bytes is unlikely to work, and `tools/flydigi-devices name` for
-# the one run that settles it.
+# Command 24 was checked with ASCII, Cyrillic and CJK names. See
+# nickname_packet for the vendor checksum variant and readback behavior.
 
 CMD_READ_UID = 4
 CMD_READ_NICKNAME = 2
 CMD_WRITE_NICKNAME = 24
 
-UID_LEN = 13
 # **26, measured to the byte.** The payload starts at buf[5] in a 32-byte
 # packet, which leaves 27 bytes -- but the pad stores `buf[4] - 1` of them,
 # one more than the name, whether or not anything was written there. So a

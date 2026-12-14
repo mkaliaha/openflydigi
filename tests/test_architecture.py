@@ -7,6 +7,8 @@ import ast
 from graphlib import TopologicalSorter
 from importlib.util import resolve_name
 from pathlib import Path
+import subprocess
+import sys
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -15,9 +17,7 @@ MODULES = {".".join(path.relative_to(ROOT).with_suffix("").parts).removesuffix("
 # Remove an edge when its last caller migrates. Even within an existing cycle
 # every other edge must still form an acyclic graph.
 DEFERRED = {
-    ("device", "blobs"), ("device", "mock"), ("registry", "mock"),
-    ("mock.apex6", "mock"),
-    ("charger", "registry"), ("gpa6_config", "gpa6_backup"),
+    ("gpa6_config", "gpa6_backup"),
     ("gpa6_config", "gpa6_profile"), ("gpa6_config", "gpa6_haptics"),
     ("host_client", "dsmode"), ("host_client", "setup"),
     ("xhaptics_presets", "xhaptics_games"),
@@ -40,6 +40,16 @@ def imports(tree, package):
 
 
 class ArchitectureTests(unittest.TestCase):
+    def test_pure_imports_do_not_initialize_real_or_simulated_devices(self):
+        subprocess.run([sys.executable, "-c", """
+import sys
+import flydigi.application.settings
+import flydigi.domain.devices
+assert not any(mod in sys.modules for mod in (
+    'flydigi.device', 'flydigi.mock', 'flydigi.registry', 'PySide6'))
+assert flydigi.device.Controller
+"""], cwd=ROOT, check=True)
+
     def test_dependencies(self):
         graph, deferred = TopologicalSorter(), set()
         for module, path in MODULES.items():
@@ -52,6 +62,8 @@ class ArchitectureTests(unittest.TestCase):
                 other = dependency.split(".")[0]
                 edge = source, dependency
                 if module.startswith("flydigi"):
+                    if source in {"device", "blobs", "charger"}:
+                        self.assertNotIn(other, {"mock", "drivers", "registry"}, edge)
                     self.assertNotIn(root, {"gui", "PySide6", "PyQt6", "tools"}, edge)
                     if layer in {"domain", "codecs"}:
                         self.assertNotIn(root, {"argparse", "os", "pathlib", "subprocess", "fcntl"}, edge)

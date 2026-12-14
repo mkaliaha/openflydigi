@@ -20,6 +20,7 @@ import tempfile
 import zlib
 
 from . import gpa6, identity
+from .domain.settings import GLOBAL_VALUES, validate_global
 
 RAM_BLOCKS = {1: "global", 4: "lighting", 5: "mapping", 6: "motors"}
 # Command 7 describes the device's mapping protocol. Updated controllers can
@@ -138,17 +139,19 @@ def global_config(data, version):
             "xinput_home": p[52] == 1}
 
 
-# A0 field ID, offset within the 80-byte global payload, accepted values.
-GLOBAL_FIELDS = {
-    "sleep_time": (32, 3, tuple(range(256))),
-    "quick_switch": (20, 4, (False, True)),
-    "stick_center_auto_adjust": (25, 39, (False, True)),
-    "local_mapping": (23, 40, (False, True)),
-    "usb_report_rate_hz": (33, 41, (125, 250, 500, 1000)),
-    "stick_resolution": (34, 43, (8, 9, 10, 11, 12)),
-    "allow_third_party": (37, 47, (False, True)),
-    "xinput_home": (38, 52, (False, True)),
+# Command A0 field ID and its offset within the 80-byte global payload.
+_GLOBAL_LAYOUT = {
+    "sleep_time": (32, 3),
+    "quick_switch": (20, 4),
+    "stick_center_auto_adjust": (25, 39),
+    "local_mapping": (23, 40),
+    "usb_report_rate_hz": (33, 41),
+    "stick_resolution": (34, 43),
+    "allow_third_party": (37, 47),
+    "xinput_home": (38, 52),
 }
+GLOBAL_FIELDS = {name: (field, offset, GLOBAL_VALUES[name])
+                 for name, (field, offset) in _GLOBAL_LAYOUT.items()}
 
 
 def global_field(name):
@@ -156,6 +159,19 @@ def global_field(name):
     command, offset, _ = GLOBAL_FIELDS[name]
     start = offset + 2
     return command, slice(start, start + (2 if name == "usb_report_rate_hz" else 1))
+
+
+def restorable_global(data, name):
+    """Return exact A0 rollback bytes from a format-checked global block.
+
+    The display decoder projects unknown switch bytes to False. Never use
+    such a projection as evidence that a write can be reverted.
+    """
+    _, region = global_field(name)
+    raw = bytes(data[region])
+    if len(raw) != region.stop - region.start or int.from_bytes(raw, "little") not in GLOBAL_VALUES[name]:
+        raise gpa6.ProtocolError(f"unsupported value of {name} in global settings")
+    return raw
 
 
 def _editor(ctrl, expected_uid=None):
@@ -169,26 +185,25 @@ def _editor(ctrl, expected_uid=None):
     return protocol, uid, verify_mapping_crc
 
 
-def set_setting(ctrl, name, value, *, expected_uid=None):
+def set_setting(ctrl, name, value, *, expected_uid=None, before_write=None):
     """Apply one global field and verify all other global bytes are preserved."""
-    if name not in GLOBAL_FIELDS:
-        raise ValueError("unsupported Apex 6 setting")
+    validate_global(name, value)
     field, region = global_field(name)
-    allowed = GLOBAL_FIELDS[name][2]
-    boolean = type(allowed[0]) is bool
-    if type(value) is not (bool if boolean else int) or value not in allowed:
-        raise ValueError(f"invalid value for {name}")
     with ctrl.claim(timeout=0):
         protocol, uid, _ = _editor(ctrl, expected_uid)
         version = protocol.versions()[0]
         before = protocol.read_ram(1)
-        old = global_config(before, version)[name]
-        if old == value:
-            return global_config(before, version)
-        width = region.stop - region.start
+        decoded = global_config(before, version)
+        old = restorable_global(before, name)
+        encoded = int(value).to_bytes(len(old), "little")
+        if old == encoded:
+            return decoded
         wanted = bytearray(before)
-        encoded = int(value).to_bytes(width, "little")
         wanted[region] = encoded
+        # A retired selection can still cancel a pending write. After the
+        # first A0, finish verification and any guarded rollback unconditionally.
+        if before_write is not None:
+            before_write()
         try:
             protocol.set_global(field, encoded)
             after = protocol.read_ram(1)
@@ -202,7 +217,7 @@ def set_setting(ctrl, name, value, *, expected_uid=None):
                 if protocol.uid() == uid:
                     current = protocol.read_ram(1)
                     if current == wanted:
-                        protocol.set_global(field, int(old).to_bytes(width, "little"))
+                        protocol.set_global(field, old)
                         if protocol.read_ram(1) != before:
                             raise gpa6.ProtocolError("global setting rollback did not verify")
             except Exception as cleanup:

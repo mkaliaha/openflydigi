@@ -99,7 +99,7 @@ TestCase {
         //
         // That is invisible while every write succeeds, and it is what makes a
         // *failure* unreportable: a setting the pad refuses is put back in the
-        // model (`SettingsModel.writeFinished`) and the switch went on showing
+        // model (`SettingsModel.finished`) and the switch went on showing
         // what the click had put there, so the page claimed a write that never
         // happened. `components/ModelSwitch.qml` is the fix; this is the case
         // that fails without it.
@@ -120,10 +120,10 @@ TestCase {
         compare(toggle.checked, !was, "the click did not move the control");
 
         // The model now says something the control was not told by a click.
-        App.settings.stateReceived({
-            "quick_switch": was, "quick_switch_usable": true,
-            "sleep_minutes": App.settings.sleepMinutes,
-            "precision": 0, "sensitivity": 0});
+        seen = Fixture.settingsReads;
+        Pad.reset();
+        App.refreshSettings();
+        tryVerify(() => Fixture.settingsReads > seen, 5000, "the fresh read was never answered");
         tryCompare(toggle, "checked", was, 2000,
                    "the switch stopped following the model after being clicked");
     }
