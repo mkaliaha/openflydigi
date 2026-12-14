@@ -111,9 +111,9 @@ class SettingsModel(QObject):
         worker.settings_finished.connect(self.finished)
 
     def _dispatch(self, request):
-        if request.baseline is None and request.target.driver.settings is not SettingsRoute.EDITOR:
+        if not request.requires_editor:
             self._standalone(request)
-        elif not self._controller.submit_setting(request):
+        elif self._controller is None or not self._controller.submit_setting(request):
             self._settle(SettingsReply(request, error="Settings changed. Reload the controller."), submitted=False)
 
     def _can_edit(self):
@@ -123,7 +123,7 @@ class SettingsModel(QObject):
         return any(req.change and req.baseline is None for req in self._pending.values())
 
     def _settings_view(self):
-        if not self._target or self._target.driver.settings is SettingsRoute.COMMAND or not self.loaded:
+        if not self._target or not self._target.uses_profile or not self.loaded:
             return SettingsView()
         return SettingsView(
             self._target.uid, self._can_edit(),
@@ -165,7 +165,7 @@ class SettingsModel(QObject):
         transport = self._controls.transport(self._state)
         if transport is not None:
             self.transportObserved.emit(transport)
-        elif self._controls.route is SettingsRoute.COMMAND:
+        elif not self._target.uses_profile:
             self.screenObserved.emit(self._state)
         if self._target is target:
             self.observed.emit(self._state)
@@ -179,7 +179,7 @@ class SettingsModel(QObject):
         if (self._controller is not None and self._controller.loaded
                 and self._controller.connected and not self._recovery_required):
             self._controller.refresh()
-        elif self._controls.route is not SettingsRoute.EDITOR:
+        elif self._target.standalone:
             self._sequence += 1
             request = SettingsRequest(self._target, self._sequence)
             self._pending[""] = request
@@ -194,7 +194,7 @@ class SettingsModel(QObject):
         field = self._controls.field(name)
         if not field or not self.loaded or not self._target:
             return
-        if self._controls.route is not SettingsRoute.COMMAND:
+        if self._target.uses_profile:
             self.gpa6Settings.write(field, value)
         elif self._value(name) != value:
             self._enqueue(SettingChange(self._target.uid, field, value))
@@ -208,7 +208,7 @@ class SettingsModel(QObject):
         self._sequence += 1
         request = SettingsRequest(self._target, self._sequence, change.name, change, self._review)
         self._pending[change.name] = request
-        if self._controller and self._controls.route is not SettingsRoute.COMMAND:
+        if self._controller and self._target.uses_profile:
             self._controller.cancel_probe()
         self.writeRequested.emit(request)
 
@@ -248,7 +248,7 @@ class SettingsModel(QObject):
         if self._pending.get(name) is not request:
             return
         del self._pending[name]
-        route = request.target.driver.settings
+        profile = request.target.uses_profile
         follow = None
         if request.change is not None:
             follow = self._edits.complete(
@@ -263,12 +263,10 @@ class SettingsModel(QObject):
             self.failed.emit(reply.error, reply.disconnected)
         elif request.change:
             if not reply.confirmed:
-                message = (describe_setting(name, self._state) if route is SettingsRoute.COMMAND
-                           else "Controller setting")
+                message = "Controller setting" if profile else describe_setting(name, self._state)
                 self.failed.emit(message + " (change not confirmed)", False)
-            elif fresh and (not follow or route is not SettingsRoute.COMMAND):
-                message = (describe_setting(name, self._state) if route is SettingsRoute.COMMAND
-                           else "Controller setting verified")
+            elif fresh and (not follow or profile):
+                message = "Controller setting verified" if profile else describe_setting(name, self._state)
                 if reply.recovery_path:
                     message += f". Recovery copy at {reply.recovery_path}"
                 self.status.emit(message)
@@ -292,7 +290,7 @@ class SettingsModel(QObject):
 
     def gpa6Snapshot(self, snapshot):
         """Project the same RAM 1 that the GPA6 editor reviewed for Save."""
-        if (not self._target or self._target.driver.settings is SettingsRoute.COMMAND
+        if (not self._target or not self._target.uses_profile
                 or self._target.uid != snapshot.uid):
             return
         # A complete review supersedes prior passive reads, even when the

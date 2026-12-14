@@ -9,7 +9,6 @@ covers both, the original identity, the name and all block bytes.
 """
 from __future__ import annotations
 
-from abc import ABC, abstractmethod
 from dataclasses import dataclass
 import hashlib
 import os
@@ -17,7 +16,7 @@ from pathlib import Path
 from typing import Any, Callable, Generic, TypeVar
 import uuid
 
-from ..codecs.gpa6.blocks import RAM_BLOCKS
+from ..codecs.gpa6.blocks import RAM_BLOCKS, global_config
 from ..codecs.gpa6.profiles import Gpa6Config, ProfileConfig, integer, validate_name
 from ..codecs.gpa6.wire import MAX_RAM_SIZE
 from ..domain.gpa6_profile import Package, RestoreScope, Snapshot, validate_provenance
@@ -134,27 +133,23 @@ def folder(family: str, kind: str) -> Path:
     return data / "openflydigi" / family / kind
 
 
-def recovery_path(family: str) -> Path:
-    return folder(family, "recovery") / (uuid.uuid4().hex + ".json")
+def recovery_path(family: str, *, kind: str = "recovery") -> Path:
+    return folder(family, kind) / (uuid.uuid4().hex + ".json")
 
 
 C = TypeVar("C", bound=Gpa6Config)
+P = TypeVar("P", bound=ProfileConfig)
 
 
 @dataclass(frozen=True)
 class Format(Generic[C]):
-    """A trusted interpretation of a document, chosen before opening a file.
-
-    Only portable formats supply extract. It must open the corresponding
-    full format first, so an invalid fourth block cannot be silently dropped.
-    """
+    """A trusted interpretation of a document, chosen before opening a file."""
     scope: RestoreScope
     model: type[C]
     label: str
     construct: Callable[[Document], C]
     title: Callable[[C], str]
-    validate: Callable[[C], None] | None = None
-    extract: Callable[[Document], C] | None = None
+    validate: Callable[[C], None] | None
 
     def require(self, value: object) -> C:
         # A portable type can inherit another model's editing operations.
@@ -163,24 +158,27 @@ class Format(Generic[C]):
             raise ValueError(f"Expected {self.label}")
         return value
 
-    def pack(self, config: C) -> bytes:
+    def checked(self, config: C) -> C:
         self.require(config)
         if self.validate:
             self.validate(config)
-        return _pack(self.scope, config.freeze(), name=self.title(config))
+        return config
+
+    def _encode(self, config: C) -> tuple[Snapshot, bytes]:
+        verified = self.checked(config)
+        original = verified.freeze()
+        return original, _pack(self.scope, original, name=self.title(verified))
+
+    def pack(self, config: C) -> bytes:
+        return self._encode(config)[1]
 
     def export(self, path: Path | str, config: C) -> None:
         packages.publish_bytes(path, self.pack(config))
 
     def from_document(self, document: Document, *, allow_backup: bool = False) -> C:
-        if document.scope is self.scope:
-            config = self.construct(document)
-            if self.validate:
-                self.validate(config)
-            return config
-        if allow_backup is True and document.scope.full and self.extract:
-            return self.extract(document)
-        raise ValueError(f"Expected {self.label}")
+        if document.scope is not self.scope:
+            raise ValueError(f"Expected {self.label}")
+        return self.checked(self.construct(document))
 
     def unpack(self, data: bytes | str, *, allow_backup: bool = False) -> C:
         return self.from_document(decode(data), allow_backup=allow_backup)
@@ -198,33 +196,83 @@ class Format(Generic[C]):
         return self.package(source, raw, self.unpack(raw, allow_backup=allow_backup))
 
 
-def publish_recovery(path: Path | str, before: C, *, export: Callable[[Path, C], None],
-                     load: Callable[[Path], C]) -> Path:
-    """Reopen the durable file and verify every original byte before dispatch."""
-    original = before.freeze()
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    export(path, before)
-    recovered = load(path).freeze()
-    if (recovered.source() != original.source() or recovered.name != original.name
-            or recovered.blocks().keys() != RAM_BLOCKS.keys() or not recovered.same_baseline(original)):
-        raise ValueError(f"GPA6 recovery backup did not verify at {path}")
-    return path
+@dataclass(frozen=True)
+class Backup(Format[C]):
+    """All four RAM blocks for the original controller and slot."""
+    family: str
+    thaw: Callable[[Snapshot], C]
+
+    def __post_init__(self) -> None:
+        if not self.scope.full:
+            raise ValueError("A controller backup requires full scope")
+
+    def checked(self, config: C) -> C:
+        super().checked(config)
+        validate_provenance(config.source, self.scope.driver)
+        slot = config.active_slot()
+        data = config.require_global()
+        if slot != config.source["slot"] or data[:2] != bytes((1, slot)):
+            raise ValueError("A full backup requires the original controller slot")
+        # A malformed file cannot establish that the selected pad changed.
+        global_config(data, config.source["format_versions"][0])
+        return config
+
+    def recovery_path(self) -> Path:
+        return recovery_path(self.family)
+
+    def publish_recovery(self, path: Path | str, before: C) -> Path:
+        """Verify both the original file and its interpretation as a full restore."""
+        original, content = self._encode(before)
+        path = Path(path)
+        raw = packages.publish_recovery(path, content, label="GPA6 recovery backup")
+        recovered = self.unpack(raw).freeze()
+        if (recovered.source() != original.source() or recovered.name != original.name
+                or recovered.blocks().keys() != RAM_BLOCKS.keys() or not recovered.same_baseline(original)):
+            raise ValueError(f"GPA6 recovery backup did not verify at {path}")
+        return path
 
 
-P = TypeVar("P", bound=ProfileConfig)
+@dataclass(frozen=True)
+class Portable(Format[P], Generic[P, C]):
+    """Only explicit extraction may omit the global block of a verified backup."""
+    backup: Backup[C]
+
+    def __post_init__(self) -> None:
+        if self.scope.full or self.scope.driver is not self.backup.scope.driver:
+            raise ValueError("A portable profile requires the same controller's backup format")
+
+    def _project(self, verified: C) -> P:
+        # Use the portable constructor even when both formats share a model.
+        # It sets the working slot without inheriting RAM 1 or changing the source.
+        document = Document(self.scope, verified.source, self.backup.title(verified), verified.profile_blocks())
+        return super().checked(self.construct(document))
+
+    def checked(self, config: P) -> P:
+        # The direct export and library APIs also accept a live ProfileConfig.
+        # Never discard a mismatched global block just because the type matches.
+        if self.require(config).observed_global is not None:
+            return self.from_capture(self.backup.require(config))
+        return super().checked(config)
+
+    def from_capture(self, config: C) -> P:
+        return self._project(self.backup.checked(config))
+
+    def from_document(self, document: Document, *, allow_backup: bool = False) -> P:
+        if allow_backup is True and document.scope is self.backup.scope:
+            return self._project(self.backup.from_document(document))
+        return super().from_document(document)
 
 
-class Library(packages.Library, ABC, Generic[P, C]):
+class Library(packages.Library, Generic[P, C]):
     """One immutable catalog contract. All public library actions are profile-only."""
-    profile: Format[P]
-    backup: Format[C]
+    profile: Portable[P, C]
 
-    def __init__(self, directory: Path | str | None, *, family: str,
-                 thaw: Callable[[Snapshot], C], portable: Callable[[C], P]) -> None:
-        super().__init__(folder(family, "profiles") if directory is None else directory)
-        self._thaw = thaw
-        self._portable = portable
+    def __init__(self, directory: Path | str | None, *, publish: Callable[[C, Path | str | None], Path],
+                 publish_entry: Callable[[C, str], str] | None = None) -> None:
+        self.backup = self.profile.backup
+        super().__init__(folder(self.backup.family, "profiles") if directory is None else directory)
+        self._publish = publish
+        self._publish_entry = publish_entry
 
     def _capture(self, snapshot: Snapshot, expected_slot: int | None) -> C:
         """A live catalog operation always starts from the complete selected slot."""
@@ -236,10 +284,10 @@ class Library(packages.Library, ABC, Generic[P, C]):
         if (len(snapshot.values) != len(RAM_BLOCKS) or snapshot.blocks().keys() != RAM_BLOCKS.keys()
                 or any(type(ram) is not int for ram, _ in snapshot.values)):
             raise ValueError("A live capture requires all four GPA6 configuration blocks")
-        return self._thaw(snapshot)
+        return self.backup.thaw(snapshot)
 
     def add_capture(self, snapshot: Snapshot, *, name: str | None, expected_slot: int | None) -> str:
-        return self.add(self._capture(snapshot, expected_slot), name=name)
+        return self.add(self.profile.from_capture(self._capture(snapshot, expected_slot)), name=name)
 
     def export_capture(self, path: Path | str, snapshot: Snapshot, *, full: bool,
                        expected_slot: int | None) -> None:
@@ -249,14 +297,19 @@ class Library(packages.Library, ABC, Generic[P, C]):
         if full:
             self.backup.export(path, config)
         else:
-            self.profile.export(path, self._portable(config))
+            self.profile.export(path, self.profile.from_capture(config))
 
-    @abstractmethod
     def recover(self, before: Gpa6Config, operation: str, destination: Path | str | None) -> tuple[Path, str | None]:
-        """Publish a verified recovery at this model's existing location and return its optional ID."""
+        """An explicit file takes precedence over an automatic entry or recovery path."""
+        current = self.backup.require(before)
+        if destination is None and operation in ("switch", "restore") and self._publish_entry is not None:
+            entry = self._publish_entry(current, operation)
+            return self.path(entry), entry
+        return self._publish(current, destination), None
 
     def add(self, config: P | C, *, name: str | None = None) -> str:
-        profile = config if type(config) is self.profile.model else self._portable(self.backup.require(config))
+        profile = (config if type(config) is self.profile.model
+                   else self.profile.from_capture(self.backup.require(config)))
         if name is not None:
             profile = profile.copy()
             profile.name = name

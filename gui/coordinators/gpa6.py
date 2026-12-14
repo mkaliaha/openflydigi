@@ -37,11 +37,10 @@ class Gpa6Controller(QObject):
     snapshotChanged = Signal(object, object)
     notice = Signal(str)
 
-    def __init__(self, profile, *, driver, path=lambda: ""):
+    def __init__(self, profile, *, path=lambda: ""):
         super().__init__(profile)
         self.profile = profile
         self.session = profile.session
-        self._driver = driver
         self._path = path
         self._writing = None
         self._publishing = False
@@ -123,7 +122,7 @@ class Gpa6Controller(QObject):
 
     @property
     def driver(self):
-        return self._driver
+        return self.profile.driver
 
     @property
     def canRestore(self):
@@ -276,10 +275,12 @@ class Gpa6Controller(QObject):
         return self.ready and review is self.session.baseline
 
     def submit_setting(self, request):
-        if (not self.ready or request.target.retired.is_set() or request.target.driver != self.driver
-                or request.target.uid != self.session.uid or request.baseline is not self.session.baseline):
+        if not self.ready:
             return False
-        self._submit(Setting(request.change, request.baseline), settings_request=request)
+        edit = request.editor_edit(self.driver, self.session.uid, self.session.baseline)
+        if edit is None:
+            return False
+        self._submit(edit, settings_request=request)
         return True
 
     def finish_setting(self, reply, *, reviewed):
@@ -362,7 +363,7 @@ class Gpa6Controller(QObject):
         if self.occupied or not self.session.uid or not self._selected():
             return
         self.cancel_probe()
-        request = Gpa6Request(self._driver, self.session.uid, operation)
+        request = Gpa6Request(self.driver, self.session.uid, operation)
         job = Gpa6Job(request, path=self._path(), preserve_edits=preserve, background=background,
                       settings_request=settings_request)
         if not background:

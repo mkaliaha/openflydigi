@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import QObject, Signal
 
-from flydigi.application import gpa6_draft
+from flydigi.application import gpa6_draft, gpa6_profiles
 
 from .gpa6_analog import Gpa6AnalogModel
 from .gpa6_buttons import Gpa6ButtonsModel
@@ -23,9 +23,9 @@ class Gpa6Profile(QObject):
     feedback = Signal(str)
     conflict = Signal()
 
-    def __init__(self, parent, layout, *, editable):
+    def __init__(self, parent, layout, *, driver, editable):
         super().__init__(parent)
-        self.layout = layout
+        self.driver = driver
         self.buttonLabels = layout.labels
         self._editable = editable
         self.session = gpa6_draft.ProfileSession()
@@ -62,7 +62,7 @@ class Gpa6Profile(QObject):
     @property
     def baseline(self):
         snapshot = self.session.baseline
-        return self.layout.thaw(snapshot) if snapshot is not None else None
+        return gpa6_profiles.draft(self.driver, snapshot) if snapshot is not None else None
 
     @property
     def current(self):
@@ -152,7 +152,7 @@ class Gpa6Profile(QObject):
         """Install an authoritative read or discard on selection change."""
         if snapshot is not None:
             self.session.opened(snapshot, snapshot.slot, snapshot.slot)
-        self.gpa6Config = self.layout.thaw(snapshot) if snapshot is not None else None
+        self.gpa6Config = gpa6_profiles.draft(self.driver, snapshot) if snapshot is not None else None
         self.mappingIssue = ""
         self._discard_motion()
         # A deliberate reload discards all local palettes even when the
@@ -173,7 +173,7 @@ class Gpa6Profile(QObject):
                                              written=written, before=before)
         if saved is not None:
             self.session.saved = saved
-        self.gpa6Config = self.layout.thaw(merge.draft)
+        self.gpa6Config = gpa6_profiles.draft(self.driver, merge.draft)
         if merge.conflicting:
             self.conflict.emit()
         if merge.mapping_replaced:

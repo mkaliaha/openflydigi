@@ -115,6 +115,50 @@ class Gpa6QueueTests(MockBusTests):
                     self.job(gpa6.CurrentSetting(request.change), settings_request=request)
                 self.assertFalse(self.pad.history)
 
+    def test_editor_only_settings_never_invalidate_the_other_cached_connection(self):
+        for driver in self.targets():
+            before = self.read()
+            if driver is Driver.APEX6:
+                selected = self.worker.executor._ctrl
+                self.assertIsNotNone(selected)
+                continue
+            request = self.setting(before)
+            self.pad.history.clear()
+            selected.history.clear()
+            with patch.object(self.worker.executor, "_controller") as connect:
+                for invalid in (SettingsRequest(request.target, 2), replace(request, baseline=None)):
+                    self.worker.settings_job(invalid)
+                    reply, = self.settings
+                    self.settings.clear()
+                    self.assertIs(reply.request, invalid)
+                    self.assertTrue(reply.error)
+                    self.assertFalse(reply.disconnected or reply.confirmed)
+                connect.assert_not_called()
+            self.assertIs(self.worker.executor._ctrl, selected)
+            self.assertFalse(selected.history or self.pad.history)
+
+    def test_wrong_readback_after_dispatch_keeps_the_original_controller_locked(self):
+        for driver in self.targets():
+            before = self.read()
+            dispatch = gpa6.dispatch
+
+            def swap(*args):
+                result = dispatch(*args)
+                return replace(result, snapshot=replace(result.snapshot, uid="aa" * 16))
+
+            with patch.object(gpa6, "dispatch", swap):
+                job, result, message, recovery = self.apply_setting(self.setting(before))
+            self.assertIsNone(result)
+            self.assertTrue(job.dispatched.is_set() and Path(recovery).is_file(), message)
+            self.assertIn(before.uid, self.worker.executor._unverified_profiles)
+            self.assertNotIn("aa" * 16, self.worker.executor._unverified_profiles)
+            # A request-scoped reader must leave the other selection alone.
+            self.assertEqual(self.worker.executor._ctrl is None, driver is Driver.APEX6)
+            if driver is Driver.APEX6:
+                self.worker.set_pad_ready(True)
+            self.read()
+            self.assertNotIn(before.uid, self.worker.executor._unverified_profiles)
+
     def test_settings_share_the_editor_task_and_retain_the_original_request(self):
         for driver in self.targets():
             before = self.read()

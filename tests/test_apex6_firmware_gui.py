@@ -139,6 +139,28 @@ class FirmwareProfileTests(Desktop):
         self.assertIn("skips its range", triggers.error)
         self.assertEqual(triggers.nodes[2]["x"], 65)
 
+    def test_retained_self_binding_stays_repairable_without_submitting_invalid_xmul(self):
+        old = xmul.MappingConfig(vector("legacy"))
+        old.set_activators("m1", [{"type": "simple", "target": "m1"}])
+        self.pad.configs[0][5] = bytes(old.blob)
+        self.pad.main_firmware = 0x9086
+        config = apex_profiles.read_config(self.pad)
+        self.model.profileLoaded(0, config.freeze(), "Profile 1")
+        buttons = self.model.gpa6Buttons
+        buttons.source = buttons.sourceNames.index("M2")
+        buttons.addAction()
+        self.assertIn("m1", self.model.gpa6Controller.mappingIssue)
+        for save in (True, False):
+            self.model.write(save)
+            self.assertFalse(self.sent)
+        buttons.source = buttons.sourceNames.index("M1")
+        buttons.resetButton()
+        self.assertFalse(self.model.gpa6Controller.mappingIssue)
+        self.model.write(False)
+        request, = self.sent
+        self.assertEqual(blocks.mapping_header(request.candidate.block(5))["version"], "1.10")
+        self.assertEqual(self.pad.ram(5), old.blob)
+
     def test_failed_migration_leaves_working_profile_and_retry_baseline_exact(self):
         self.model.write(True)
         first = self.sent.pop()

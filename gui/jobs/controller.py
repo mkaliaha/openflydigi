@@ -5,12 +5,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from flydigi import blobs, identity, motion
+from flydigi import blobs, motion
 from flydigi.application import legacy_profiles as profiles
-from flydigi.application.settings import set_setting
-from flydigi.domain.devices import SettingsRoute
 from flydigi.drivers.legacy_sessions import read_versions
-from flydigi.drivers.settings import LegacySettings, read_settings
 from flydigi.runtime.controller import GameBinding
 from .requests import SettingsRequest, SettingsReply
 
@@ -184,21 +181,10 @@ class ControllerSettings(Task):
             if target.retired.is_set() or io.stopping.is_set():
                 return
             try:
-                if io._selector and io._selector != "uid:" + target.uid:
-                    raise identity.WrongDevice("The selected controller changed.")
-                if not read and target.driver.settings is not SettingsRoute.COMMAND:
-                    raise ValueError("Expected a legacy settings edit.")
-                ctrl = io._controller()
-                if target.retired.is_set():
+                observed = request.command(io._selector, io._controller)
+                if observed is None:
                     return
-                if read:
-                    block = read_settings(ctrl, driver=target.driver, expected_uid=target.uid)
-                    reply = SettingsReply(request, block)
-                else:
-                    if request.change.uid != target.uid:
-                        raise identity.WrongDevice("The settings edit belongs to another controller.")
-                    result = set_setting(request.change, LegacySettings(ctrl, cancelled=target.retired))
-                    reply = SettingsReply(request, dict(result.fields), result.confirmed)
+                reply = SettingsReply(request, *observed)
             except Exception as exc:
                 transient, disconnected = io.settings_failure(exc)
                 if read and transient and attempt == 1:

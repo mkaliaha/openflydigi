@@ -5,17 +5,15 @@
 from __future__ import annotations
 
 import argparse
-from typing import Any, Callable
 
-from .. import device, identity, registry
-from ..application import vader5_edit
+from .. import registry
 from ..domain.devices import Driver
 from ..domain.gpa6_profile import Snapshot
 from ..domain.vader5 import Config
 from ..drivers import vader5
-from .common import Context, run
+from .common import Context
 from .gpa6_options import device_selector
-from .gpa6_profiles import Changes, Invocation, register_profiles, report_verified
+from .gpa6_profiles import Invocation, register_profiles, report_verified, run_profiles
 
 
 class VaderCommands(Invocation[Config]):
@@ -28,12 +26,6 @@ class VaderCommands(Invocation[Config]):
         target = registry.resolve_vader5(self.args.device)
         ctrl = self.cleanup.enter_context(registry.open_pad(target.observation.path))
         return vader5.Gpa6Vader5(ctrl, target.uid)
-
-    def edited_config(self, current: Config, changes: Changes) -> Config:
-        return vader5_edit.edited(current, changes)
-
-    def vibration(self, config: Config) -> Callable[[str], dict[str, Any]]:
-        return config.vibration
 
     def exported(self, snapshot: Snapshot, *, full: bool) -> None:
         slot = snapshot.source()["slot"] + 1
@@ -66,5 +58,4 @@ def command(argv: list[str], context: Context) -> int:
 
 
 def main(argv: list[str] | None = None, context: Context | None = None) -> int:
-    return run(argv, context, command, interrupt=130,
-               errors=(device.DeviceNotFound, device.DeviceBusy, identity.WrongDevice, OSError, ValueError))
+    return run_profiles(argv, context, command)

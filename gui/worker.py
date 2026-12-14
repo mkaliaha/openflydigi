@@ -8,13 +8,11 @@ from itertools import count
 from threading import Event
 from PySide6.QtCore import QObject, QThread, Signal, Slot
 
-from flydigi.domain.devices import Connection, SettingsRoute
 from flydigi.domain.dock import DockSelection
 from .jobs import controller, devices, dock, library, live, gpa6_profile, profiles, reports, vader
 from .jobs.base import Completion, Job, Progress, Target, Task
-from flydigi.runtime.gpa6_jobs import Gpa6Request
 from .jobs.queue import OrderedQueue
-from .jobs.requests import Gpa6Job
+from .jobs.requests import Gpa6Job, SettingsReply
 
 
 class DeviceWorker(QObject):
@@ -108,9 +106,12 @@ class DeviceWorker(QObject):
 
     @Slot(object)
     def settings_job(self, request):
-        target = request.target
-        if request.change is not None and target.driver.settings is SettingsRoute.INDEPENDENT:
-            operation = Gpa6Request.setting(target.driver, target.uid, request.change, request.baseline)
+        try:
+            operation = request.standalone_edit()
+        except ValueError as exc:
+            self.settings_finished.emit(SettingsReply(request, error=str(exc)))
+            return
+        if operation is not None:
             self.gpa6_job(Gpa6Job(operation, settings_request=request))
             return
         self._submit(controller.ControllerSettings(request), self._pad)
@@ -182,7 +183,7 @@ class DeviceWorker(QObject):
 
     @Slot(object)
     def gpa6_job(self, job):
-        target = self._pad if job.request.connection is Connection.SELECTION else None
+        target = self._pad if job.uses_selection else None
         self._submit(gpa6_profile.Gpa6ProfileTask(job), target)
 
     @Slot(object)

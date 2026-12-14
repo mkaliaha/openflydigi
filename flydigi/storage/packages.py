@@ -65,6 +65,16 @@ def publish_bytes(path: Path | str, content: bytes) -> None:
         os.close(folder)
 
 
+def publish_recovery(path: Path, content: bytes, *, label: str) -> bytes:
+    """Reopen the durable private copy before allowing any controller mutation."""
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    publish_bytes(path, content)
+    observed = read(path, label=label)
+    if observed != content:
+        raise ValueError(f"{label} did not verify at {path}")
+    return observed
+
+
 class Library:
     """A directory of immutable UUID-named entries. Each family validates its own schema."""
     def __init__(self, directory: Path | str) -> None:

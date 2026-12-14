@@ -14,9 +14,7 @@ from typing import Callable
 from .. import device, gpa6, identity
 from ..domain import builds
 from ..domain.devices import Driver
-from ..domain.vader5 import (
-    Config, MappingRefused, plan, validate,
-)
+from ..domain.vader5 import Config, plan, validate
 from . import bus, gpa6_capture, gpa6_write
 from .gpa6_editor import Gpa6Editor
 from .gpa6_pad import Gpa6Pad
@@ -106,17 +104,6 @@ def snapshot(ctrl, *, expected_uid, operation=None):
     return data
 
 
-def _from_snapshot(snapshot):
-    config = Config(gpa6_capture.ram(snapshot), gpa6_capture.source(snapshot))
-    try:
-        validate(config)
-    except MappingRefused as exc:
-        # Advice for live RAM only. A bad import or proposed edit says
-        # nothing about the controller's current shortcut settings.
-        raise gpa6.ReloadRequired(exc.recovery(config)) from exc
-    return config
-
-
 def read_config(ctrl, *, expected_uid):
     return Gpa6Vader5(ctrl, expected_uid).read()
 
@@ -139,6 +126,8 @@ class Gpa6Vader5(Gpa6Pad[Config]):
     """Only a restricted reader may qualify GPA6 Vader on a shared receiver."""
 
     driver = Driver.VADER5
+    config_type = Config
+    recovery_required = True
 
     def _status_reader(self):
         protocol, uid, _ = reader(self.ctrl)
@@ -149,9 +138,6 @@ class Gpa6Vader5(Gpa6Pad[Config]):
     def _capture(self, operation):
         return snapshot(self.ctrl, expected_uid=self.uid, operation=operation)
 
-    def from_snapshot(self, capture):
-        return _from_snapshot(capture)
-
     def _check_switch_review(self, baseline):
         if baseline is None or baseline.uid != self.uid:
             raise identity.WrongDevice("selected Vader UUID differs from the reviewed configuration")
@@ -160,10 +146,9 @@ class Gpa6Vader5(Gpa6Pad[Config]):
     def _selection_transport(self, destination):
         return _SlotTransport(self.ctrl, destination)
 
-    def write_protocol(self, capture, *, check_cancelled, dispatched):
-        editor = gpa6_write.read_retry(Gpa6Editor, _WriteTransport(self.ctrl), self.uid, driver=self.driver,
-                                       check_cancelled=check_cancelled, dispatched=dispatched)
-        return editor.bind(capture, recovery_required=True)
+    def _editor(self, *, check_cancelled, dispatched):
+        return Gpa6Editor(_WriteTransport(self.ctrl), self.uid, driver=self.driver,
+                          check_cancelled=check_cancelled, dispatched=dispatched)
 
 
 def switch_slot(ctrl, slot: int, *, expected_uid: str, expected_config: Config,

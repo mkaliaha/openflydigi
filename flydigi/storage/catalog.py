@@ -23,11 +23,13 @@ _LIBRARIES: dict[Driver, type[apex6.Library] | type[vader5_library.Library]] = {
 
 def restore_loader(scope: RestoreScope, *, allow_backup: bool = False) -> Loader:
     """Bind the decoder before review. Only explicit extraction may omit globals."""
-    for library in _LIBRARIES.values():
-        if scope is library.profile.scope:
-            return partial(library.profile.load_package, allow_backup=allow_backup)
-        if scope is library.backup.scope:
-            return library.backup.load_package
+    if not isinstance(scope, RestoreScope):
+        raise ValueError("Unsupported GPA6 restore scope")
+    profile = _LIBRARIES[scope.driver].profile
+    if scope is profile.backup.scope:
+        return profile.backup.load_package
+    if scope is profile.scope:
+        return partial(profile.load_package, allow_backup=allow_backup)
     raise ValueError("Unsupported GPA6 restore scope")
 
 

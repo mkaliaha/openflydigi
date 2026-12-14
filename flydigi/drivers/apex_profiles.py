@@ -41,25 +41,18 @@ def snapshot(ctrl, *, expected_uid=None, recheck_info=False, operation=None):
                              schema="openflydigi.apex6.snapshot.v1", recheck_info=recheck_info)
 
 
-def _from_snapshot(snapshot, name=None):
-    source, data = gpa6_capture.source(snapshot), gpa6_capture.ram(snapshot)
-    slot = source["slot"]
-    config = ProfileConfig(data[5], data[4], data[6], source, observed_global=data[1],
-                           name=name or f"Profile {slot + 1}", cfg_id=slot)
-    validate(config)
-    return config
-
-
 def read_config(ctrl, *, name=None, expected_uid=None, verify_global=False):
     if expected_uid is not None:
         config = Apex6(ctrl, expected_uid).read(verify_global=verify_global)
-        if name:
-            config.name = name
-            validate(config)
-        return config
-    if verify_global:
-        raise ValueError("A recovery read requires the original controller UID")
-    return _from_snapshot(gpa6_write.read_retry(snapshot, ctrl, expected_uid=expected_uid), name)
+    else:
+        if verify_global:
+            raise ValueError("A recovery read requires the original controller UID")
+        capture = gpa6_write.read_retry(snapshot, ctrl)
+        config = Apex6(ctrl, capture["uid"]).from_snapshot(capture)
+    if name:
+        config.name = name
+        config.validate()
+    return config
 
 
 def write_config(ctrl, config, *, save=False, expected_uid=None, expected_slot=None,
@@ -100,6 +93,8 @@ class Apex6(Gpa6Pad[ProfileConfig]):
     """Base and Pro share a GPA6 transport. Board flags qualify actuators."""
 
     driver = Driver.APEX6
+    config_type = ProfileConfig
+    recovery_required = False
 
     @cached_property
     def reader(self):
@@ -111,16 +106,11 @@ class Apex6(Gpa6Pad[ProfileConfig]):
     def _capture(self, operation):
         return snapshot(self.ctrl, expected_uid=self.uid, recheck_info=True, operation=operation)
 
-    def from_snapshot(self, capture):
-        return _from_snapshot(capture)
-
     def _selection_transport(self, destination):
         return self.ctrl
 
-    def write_protocol(self, capture, *, check_cancelled, dispatched):
-        editor = gpa6_write.read_retry(ApexEditor, self.ctrl, self.uid, check_cancelled=check_cancelled,
-                                       dispatched=dispatched)
-        return editor.bind(capture, recovery_required=False)
+    def _editor(self, *, check_cancelled, dispatched):
+        return ApexEditor(self.ctrl, self.uid, check_cancelled=check_cancelled, dispatched=dispatched)
 
 
 def switch_slot(ctrl, number: int, *, expected_uid: str, expected_config: Snapshot | None,

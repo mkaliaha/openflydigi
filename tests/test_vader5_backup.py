@@ -225,21 +225,21 @@ class BackupTests(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             self.switch()
         self.recovery = self.recovery.with_name("second.json")
-        export = backup.export_config
-        def change(path, config):
-            export(path, config)
+        publish = packages.publish_bytes
+        def change(path, content):
+            publish(path, content)
             self.pad.configs[2][4] = self.wanted.lighting
-        with patch.object(backup, "export_config", change), self.assertRaisesRegex(gpa6.ProtocolError, "changed"):
+        with patch.object(packages, "publish_bytes", change), self.assertRaisesRegex(gpa6.ProtocolError, "changed"):
             self.switch()
         self.assertEqual([], self.mutations())
 
     def test_selection_change_while_preparing_a_write_prevents_transmission(self):
         stop = Event()
-        export = backup.export_config
-        def change(path, config):
-            export(path, config)
+        publish = packages.publish_bytes
+        def change(path, content):
+            publish(path, content)
             stop.set()
-        with patch.object(backup, "export_config", change), self.assertRaisesRegex(gpa6.ProtocolError, "cancelled"):
+        with patch.object(packages, "publish_bytes", change), self.assertRaisesRegex(gpa6.ProtocolError, "cancelled"):
             vader5.write_config(self.pad, self.wanted, expected_uid=self.pad.uid,
                                 expected_config=self.current, expected_slot=2, publish_recovery=partial(backup.publish_recovery, self.recovery),
                                 save=True, cancelled=stop)
@@ -444,7 +444,7 @@ class BackupTests(unittest.TestCase):
     def test_noop_save_recovery_and_failing_publication(self):
         self.write(self.current)
         self.assertFalse(self.recovery.exists())
-        with patch.object(backup, "load_config", return_value=self.wanted):
+        with patch.object(packages, "read", return_value=backup.pack_config(self.wanted)):
             with self.assertRaisesRegex(ValueError, "did not verify"):
                 self.write()
         with self.assertRaises(FileExistsError):
@@ -462,11 +462,11 @@ class BackupTests(unittest.TestCase):
         with patch.dict(self.pad.configs[2], {4: self.wanted.lighting}), self.assertRaisesRegex(ValueError, "changed"):
             self.write()
         self.assertFalse(self.recovery.exists())
-        export = backup.export_config
-        def replace(path, config):
-            export(path, config)
+        publish = packages.publish_bytes
+        def replace(path, content):
+            publish(path, content)
             self.pad.uid = "02" * 13 + "000000"
-        with patch.object(backup, "export_config", replace), self.assertRaises(identity.WrongDevice):
+        with patch.object(packages, "publish_bytes", replace), self.assertRaises(identity.WrongDevice):
             self.write()
         self.assertEqual([], self.mutations())
 

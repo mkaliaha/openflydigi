@@ -248,3 +248,36 @@ packaging version checks and the test inventory passed. The optional
 monitor checks also passed against the four local game configurations.
 All controller tests in this pass used isolated mocks or local firmware
 with simulated peripherals. No physical hardware was exercised.
+
+## Follow-up from 43b97b8
+
+The local backup is `backup/pre-gpa6-followup-43b97b8`. Review the
+remaining model differences by operation. Keep file compatibility, exact
+rollback and the qualified transport limits throughout.
+
+- [x] Use the same edit document, feedback view and persistent motor
+  capabilities for both controllers. Binding-only edits retain existing
+  binding parameters and custom grip curves. A binding is independent of
+  scene support. The staged tree passed 410 focused tests, 34 identity
+  checks, strict typing and both GPA6 firmware profile and parity runs.
+- [x] Share CLI preview, submission and display. Defer unrelated leaf options.
+  The staged contracts passed strict typing and 22 command tests. The same
+  mixed edit matched its preview on both mock builds. The help and usage
+  text matched the prior parser across all 58 nodes.
+- [x] Consolidate recovery publication, reopening and scope checks. Reject
+  malformed files without retiring a live review. Direct export and library
+  calls verify live globals before dropping them from portable profiles.
+  The staged tree passed 429 focused tests, 34 identity checks and typing.
+- [x] Move worker routing and session decisions out of presentation. Retain the
+  selected connection generation on every queued setting. The staged tree
+  passed 165 focused tests, 34 identity checks and 93 strict type checks.
+- [x] Unify the active-read and editor binding paths. Validate the combination
+  of stored layout and advertised protocol under build rules. Firmware
+  parity and profile replay, 443 focused tests, 34 identity checks and
+  strict typing passed. The factory XMUL 1.8 exception remains restricted
+  to Vader on its qualified 110 build.
+- [x] Share active-edit planning and destination warning evaluation. Check
+  binding support, projection and recovery against the destination build.
+  The staged tree passed 456 focused tests, 34 identity checks, strict
+  typing and paired firmware replay.
+- [ ] Repeat the paired traces, independent review and integrated checks.

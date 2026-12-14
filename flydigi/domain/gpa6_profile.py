@@ -96,12 +96,16 @@ class Snapshot:
     captured_mapping: bytes | None = None
 
     @classmethod
-    def capture(cls, config: Profile, *, captured_mapping: bytes | None = None) -> Snapshot:
+    def capture(cls, config: Profile, *, captured_mapping: bytes | None = None,
+                global_data: bytes | bytearray | None = None) -> Snapshot:
         source = _freeze(config.source)
         if not isinstance(source, _Object):
             raise ValueError("Missing profile source")
+        values = config.blocks()
+        if global_data is not None:
+            values = {**values, 1: bytes(global_data)}
         return cls(config.source["uid"], config.cfg_id, getattr(config, "name", ""), source,
-                   tuple(sorted((ram, bytes(blob)) for ram, blob in config.blocks().items())),
+                   tuple(sorted((ram, bytes(blob)) for ram, blob in values.items())),
                    None if captured_mapping is None else bytes(captured_mapping))
 
     def source(self) -> dict[str, Any]:

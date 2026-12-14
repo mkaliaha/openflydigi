@@ -38,6 +38,9 @@ def vader_for(sku: int | None, firmware: str | int | None, flags: int | None) ->
         if firmware != (version if type(firmware) is int else firmware_name(version)):
             continue
         mapping = rules.QUALIFIED_BUILDS.get((device, version))
-        if mapping is not None and mapping.loader is rules.Loader.VADER and mapping.evidence:
+        # Retaining an old factory layout is only reversible if the exact
+        # writable layout is also known and supported by this editor.
+        if (mapping is not None and mapping.loader is rules.Loader.VADER and mapping.evidence
+                and mapping.edit_layout == "1.10" and build.versions[1] == 110):
             return build
     return None

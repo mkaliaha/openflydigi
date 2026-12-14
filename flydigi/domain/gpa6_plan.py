@@ -4,18 +4,11 @@
 """Plan reversible changes between validated, destination-bound GPA6 snapshots."""
 from __future__ import annotations
 
-from enum import Enum
-
 from ..codecs.gpa6 import blocks, feedback
 from ..codecs.gpa6.motors import MotorConfig, SIDES
+from ..codecs.gpa6.rules import Triggers as Triggers
 from ..codecs.gpa6.wire import ProtocolError
 from .gpa6_profile import Plan, Snapshot, Step
-
-
-class Triggers(Enum):
-    UNAVAILABLE = "unavailable"
-    HAPTIC = "haptic"
-    VIBRATION = "vibration"
 
 
 def _globals(current: bytes, wanted: bytes) -> list[Step]:

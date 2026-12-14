@@ -598,7 +598,7 @@ class ApexCliTests(unittest.TestCase):
         self.assertEqual(self.pad.global_data[5], 45)
 
     def test_same_document_has_matching_intent_on_independent_builds(self):
-        from flydigi.application.gpa6_edit import apex_feedback, edited_apex
+        from flydigi.application.gpa6_edit import edited
         from flydigi.drivers.apex_profiles import Apex6
         from flydigi.storage.gpa6_packages import load_changes
         other = registry.open_pad("mock:pad2")
@@ -607,14 +607,14 @@ class ApexCliTests(unittest.TestCase):
         second = vader5.read_config(other, expected_uid=other.uid)
         before = first.freeze(), second.freeze()
         changes = load_changes(self.file)
-        apex = edited_apex(first, changes)
-        vader = vader5_edit.edited(second, changes)
+        apex = edited(first, changes)
+        vader = edited(second, changes)
         self.assertEqual(before, (first.freeze(), second.freeze()))
         self.assertEqual(apex.mapping.activators("m2"), vader.mapping.activators("m2"))
         self.assertEqual(apex.mapping.macro(1), vader.mapping.macro(1))
         self.assertEqual(apex.lighting, vader.lighting)
         self.assertEqual(blocks.global_config(apex.observed_global, 25)["sleep_time"], vader.settings()["sleep_time"])
-        self.assertEqual(apex_feedback(apex).vibration("grips")["level"], vader.vibration("grips")["level"])
+        self.assertEqual(apex.vibration("grips")["level"], vader.vibration("grips")["level"])
         self.assertNotEqual(apex.mapping.vibration_curve("grip", "left"), vader.mapping.vibration_curve("grip", "left"))
         self.assertEqual(self.mutations(), [])
 

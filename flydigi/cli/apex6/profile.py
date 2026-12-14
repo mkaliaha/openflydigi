@@ -26,7 +26,7 @@ def save_current(job: Invocation, *, require_v110=False):
         blocks.require_mapping_features(current.source["format_versions"][1])
     if hasattr(args, "layer") and args.layer not in current.mapping.layer_ids():
         raise ValueError("selected mapping layer does not exist")
-    return job.write_config(current, current, edit_globals=False)
+    return job.save_current(current)
 
 
 def mapping_config(job: Invocation, transform, **options):

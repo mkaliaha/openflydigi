@@ -9,17 +9,15 @@ import argparse
 from dataclasses import dataclass
 from functools import cached_property
 import json
-from typing import Any, Callable
+from typing import Any
 
 from ... import gpa6, registry
-from ...application.gpa6_profiles import BatchWrite, plan_active
-from ...application.gpa6_edit import apex_feedback, edited_apex
 from ...codecs.gpa6.profiles import ProfileConfig
 from ...domain.devices import Driver
 from ...domain.gpa6_profile import Snapshot
 from ...drivers import apex_profiles
 from ..common import Effect
-from ..gpa6_profiles import Changes, Invocation as ProfileCommands
+from ..gpa6_profiles import Invocation as ProfileCommands
 
 
 @dataclass(frozen=True)
@@ -71,15 +69,6 @@ class Invocation(ProfileCommands[ProfileConfig]):
         ctrl, target = registry.open_apex6(self.args.device)
         self.cleanup.callback(ctrl.close)
         return apex_profiles.Apex6(ctrl, target.uid)
-
-    def edited_config(self, current: ProfileConfig, changes: Changes) -> ProfileConfig:
-        wanted = edited_apex(current, changes)
-        request = BatchWrite(current.freeze(), wanted.freeze(), save=self.save, edit_globals="settings" in changes)
-        plan = plan_active(self.driver, request)
-        return ProfileConfig.thaw(plan.wanted)
-
-    def vibration(self, config: ProfileConfig) -> Callable[[str], dict[str, Any]]:
-        return apex_feedback(config).vibration
 
     def exported(self, snapshot: Snapshot, *, full: bool) -> None:
         config = ProfileConfig.thaw(snapshot)

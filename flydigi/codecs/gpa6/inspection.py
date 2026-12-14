@@ -24,10 +24,10 @@ class Inspection:
     playback: tuple[Issue, ...]
 
 
-def _decode(parsed, config, protocol_version):
+def _decode(parsed, config, protocol_version, rules):
     data, layers = parsed.data, parsed.layers
     modules = parsed.modules()
-    result = mapping_header(data, protocol_version=protocol_version)
+    result = mapping_header(data, protocol_version=protocol_version, build=rules)
     result.update(modules)
     names = {value: key for key, value in BUTTONS.items()}
     result["decoded_scope"] = "button activators, macros, zones, gyro, tilt, stick mouse, timing and stick/trigger response"
@@ -67,7 +67,7 @@ def _decode(parsed, config, protocol_version):
 def inspect_mapping(blob, *, protocol_version=None, rules: BuildRules = APEX) -> Inspection:
     parsed = layout.parse(blob)
     config = MappingConfig(blob)
-    decoded = _decode(parsed, config, protocol_version)
+    decoded = _decode(parsed, config, protocol_version, rules)
     activation = tuple(loader.activation_issues(parsed, decoded, rules))
     predicted = ()
     if rules.measured:
@@ -78,7 +78,7 @@ def inspect_mapping(blob, *, protocol_version=None, rules: BuildRules = APEX) ->
 
 def activation_issues(blob, *, rules: BuildRules = APEX) -> tuple[Issue, ...]:
     parsed = layout.parse(blob)
-    decoded = _decode(parsed, MappingConfig(blob), None)
+    decoded = _decode(parsed, MappingConfig(blob), None, rules)
     return tuple(loader.activation_issues(parsed, decoded, rules))
 
 

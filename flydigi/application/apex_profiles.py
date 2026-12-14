@@ -12,38 +12,12 @@ from ..codecs.gpa6 import blocks, inspection, migration, profile
 from ..codecs.gpa6.feedback import HapticConfig
 from ..codecs.gpa6.profiles import ProfileConfig, validate
 from ..codecs.gpa6.wire import ProtocolError
-from ..domain.gpa6_profile import Plan, Snapshot, Step
+from ..domain.gpa6_profile import Plan, RestoreScope, Snapshot, Step
 from ..domain.gpa6_plan import Triggers, plan_blocks
+from .gpa6_profiles import bind_mapping, check_full_source
 
 # IMU, lighting, trigger haptics/vibration and grip technology affect profiles.
 PROFILE_FEATURES = 0xb3
-
-
-def mapping_for_profile(wanted: ProfileConfig, current: ProfileConfig, *, restore: bool = False) -> bytes:
-    """Keep a known working 1.9 mapping for recovery or an unrelated edit."""
-    version = current.source["format_versions"][1]
-    blob = wanted.mapping.blob
-    same_origin = all(wanted.source[key] == current.source[key]
-                      for key in ("uid", "slot", "firmware", "format_versions"))
-    retain = same_origin and (restore or blob == current.mapping.blob)
-    return migration.mapping_for_write(blob, version, retain_for=current.source if retain else None)
-
-
-def check_full_source(baseline: Snapshot, candidate: Snapshot) -> None:
-    sources = []
-    for value in (baseline, candidate):
-        source = value.source()
-        source.pop("captured_at", None)
-        if (type(source.get("mock")) is not bool or type(value.slot) is not int
-                or (source["uid"], source["slot"]) != (value.uid, value.slot)):
-            raise ProtocolError("Full recovery requires the original controller, provenance and slot")
-        data = value.blocks().get(1)
-        if data is None or data[:2] != bytes([1, source["slot"]]):
-            raise ProtocolError("Missing or mismatched global settings for this slot")
-        blocks.global_config(data, source["format_versions"][0])
-        sources.append(source)
-    if sources[0] != sources[1]:
-        raise ProtocolError("Full backup differs from the active controller, firmware or slot")
 
 
 def plan_profile(baseline: Snapshot, candidate: Snapshot, *, trigger_haptic: bool,
@@ -73,11 +47,8 @@ def plan_profile(baseline: Snapshot, candidate: Snapshot, *, trigger_haptic: boo
         raise ProtocolError("backup format_versions is incompatible with the selected controller")
     if (wanted.source["features_raw"] ^ before.source["features_raw"]) & PROFILE_FEATURES:
         raise ProtocolError("backup capabilities are incompatible with the selected controller")
-    if not include_globals or save or before.mapping.blob != wanted.mapping.blob:
-        mapped = mapping_for_profile(wanted, before, restore=restore)
-        if full and mapped != wanted.mapping.blob:
-            raise ProtocolError("Full recovery cannot migrate XMUL. Review a portable profile instead.")
-        wanted.mapping.blob[:] = mapped
+    scope = RestoreScope.APEX_FULL if full else RestoreScope.APEX_PROFILE
+    bind_mapping(before, wanted, review_unchanged=save or not include_globals, restore=scope if restore else None)
     if not include_globals:
         wanted.observed_global = before.observed_global
     wanted.source = before.source

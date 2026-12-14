@@ -13,8 +13,8 @@ from .profile import MappingConfig
 from .wire import ProtocolError
 
 
-def _writable_layout(blob, protocol_version):
-    header = mapping_header(blob, protocol_version=protocol_version)
+def _writable_layout(blob, protocol_version, *, build=APEX):
+    header = mapping_header(blob, protocol_version=protocol_version, build=build)
     if supports_mapping_features(protocol_version) and header["version"] != "1.10":
         return upgrade_to_110(blob)
     return bytes(blob)
@@ -112,10 +112,10 @@ def upgrade_to_110(blob):
     return layout.pack(result)
 
 
-def mapping_feature_config(blob, protocol_version, cfg_id=None):
+def mapping_feature_config(blob, protocol_version, cfg_id=None, *, build=APEX):
     """Stage an edit using the connected controller's advertised mapping protocol."""
     require_mapping_features(protocol_version)
-    return MappingConfig(_writable_layout(blob, protocol_version), cfg_id)
+    return MappingConfig(_writable_layout(blob, protocol_version, build=build), cfg_id)
 
 
 def _inactive_slots(blob):

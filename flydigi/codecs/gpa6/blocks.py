@@ -55,7 +55,7 @@ def unwrap_blob(data, magic):
     return data[4:]
 
 
-def mapping_header(data, *, protocol_version=None):
+def mapping_header(data, *, protocol_version=None, build=rules.APEX):
     """Inspect the stored XMUL header and optionally check the device protocol."""
     data = unwrap_blob(data, b"XMUL")
     if len(data) < 28:
@@ -66,7 +66,8 @@ def mapping_header(data, *, protocol_version=None):
     if protocol_version is not None:
         if protocol_version not in MAPPING_LAYOUTS:
             raise wire.ProtocolError("unsupported mapping protocol version")
-        if version not in MAPPING_LAYOUTS[protocol_version]:
+        factory = build.factory_mapping
+        if version not in MAPPING_LAYOUTS[protocol_version] and factory != (protocol_version, f"1.{version}"):
             raise wire.ProtocolError("mapping header and source protocol version disagree")
     if data[8] != 1 or data[20] != 0:
         raise wire.ProtocolError("unsupported XMUL slot count/ID")

@@ -26,6 +26,10 @@ class Profile(ProfileConfig):
         self.validate()
 
     @classmethod
+    def from_active(cls, ram: dict[int, bytes], source: dict[str, Any]) -> Profile:
+        raise ValueError("A portable profile cannot represent live settings. Project a checked configuration instead.")
+
+    @classmethod
     def from_config(cls, config: Config, name: str | None = None) -> Profile:
         validate(config)
         if name is None:

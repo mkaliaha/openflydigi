@@ -44,9 +44,9 @@ class Vader5Model(QObject):
     def __init__(self, devices):
         super().__init__(devices)
         self._devices = devices
-        self.gpa6 = Gpa6Profile(self, VaderLayout, editable=lambda: self.canEditDraft)
+        self.gpa6 = Gpa6Profile(self, VaderLayout, driver=Driver.VADER5, editable=lambda: self.canEditDraft)
         self._session = self.gpa6.session
-        self._gpa6_controller = Gpa6Controller(self.gpa6, driver=Driver.VADER5, path=lambda: self._target.observation.path)
+        self._gpa6_controller = Gpa6Controller(self.gpa6, path=lambda: self._target.observation.path)
         self._gpa6_controller.bind(lambda: self.available, self.changed, available=lambda: self.canReload)
         self._gpa6_controller.profileReplacing.connect(self.profileReplacing)
         self._gpa6_controller.stateChanged.connect(self._gpa6_state)
