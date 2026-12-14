@@ -29,6 +29,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from flydigi import auto_apex5 as engine
 from flydigi import games, identity, mock, prefs, registry   # noqa: E402
+from flydigi.runtime import processes as matcher, auto, auto_output as output
 from tests import game_data
 
 PASSED = []
@@ -71,7 +72,7 @@ def main():
     os.environ[mock.ENV] = path
     mock.reset()
     try:
-        with patch.object(engine, "log"):
+        with patch.object(engine, "log"), patch.object(output, "log"):
             run(game)
     finally:
         os.environ.pop(mock.ENV, None)
@@ -82,9 +83,17 @@ def main():
 
 
 def check_game_detection():
-    game = {"processGameName": "SHProto-Win64-Shipping"}
-    other = {"processGameName": "OtherGame"}
-    scanner = engine.Scanner(games.process_index([game, other]))
+    game = {"id": 1, "processGameName": "SHProto-Win64-Shipping"}
+    other = {"id": 2, "processGameName": "OtherGame"}
+    scanner = matcher.Scanner(games.process_index([game, other]))
+    settings = Mock()
+    settings.route.return_value = "monitor"
+    settings.auto.return_value = True
+
+    def candidate():
+        running = engine.choices(scanner.matches, settings, None)
+        return (running[0].game, running[0].mapped_pid) if running else (None, None)
+
     exe = "SHProto-Win64-Shipping.exe"
     processes = {"10": {"comm": "sh", "cmdline": b"sh\0/game/" + exe.encode(), "maps": ""}}
 
@@ -99,24 +108,24 @@ def check_game_detection():
             patch("builtins.open", side_effect=proc_file):
         scanner.refresh()
         check("a shell carrying the game path cannot start Auto",
-              scanner.candidate() == (None, None))
+              candidate() == (None, None))
         processes["11"] = dict(comm="wine", cmdline=exe.encode() + b"\0/game/OtherGame.exe", maps="")
         scanner.refresh()
-        check("Wine waits for game-process evidence", scanner.candidate() == (None, None))
+        check("Wine waits for game-process evidence", candidate() == (None, None))
         processes["11"]["comm"] = exe[:15]
         scanner.refresh()
         check("a truncated game process name starts a preset while the monitor waits",
-              scanner.candidate() == (game, None) and scanner.is_running(game))
+              candidate() == (game, None))
         processes["11"]["maps"] = f"1000-2000 r-xp 00000000 00:01 1 /game/{exe}\n"
         # Examine the argument for the other title first, regardless of Python's hash seed.
-        names = engine.candidate_names
-        with patch.object(engine, "candidate_names", side_effect=lambda pid: sorted(names(pid))):
+        names = matcher.candidate_names
+        with patch.object(matcher, "candidate_names", side_effect=lambda pid: sorted(names(pid))):
             scanner.refresh()
-        check("the mapped executable supplies the game PID", scanner.candidate() == (game, 11))
+        check("the mapped executable supplies the game PID", candidate() == (game, 11))
         del processes["11"]
         scanner.refresh()
         check("a surviving launcher cannot keep or restart the preset",
-              not scanner.is_running(game) and scanner.candidate() == (None, None))
+              not engine.choices(scanner.matches, settings, None) and candidate() == (None, None))
 
 
 def check_active_routes():
@@ -133,7 +142,8 @@ def check_active_routes():
             trace.append("poll")
             tick += 1
 
-        def bind(ctrl, _game):
+        def bind(ctrl, _game, *, guard):
+            guard()
             trace.append("bind")
             if isinstance(failures, Exception):
                 raise failures
@@ -157,9 +167,7 @@ def check_active_routes():
         stopped.wait.side_effect = step
         stopped.is_set.side_effect = lambda: tick == len(rows)
         scanner = Mock()
-        scanner.candidate.side_effect = lambda: (
-            (None, None) if rows[tick] is None else (title, 41))
-        scanner.is_running.side_effect = lambda _game: rows[tick] is not None
+        scanner.refresh.side_effect = lambda: {} if rows[tick] is None else {41: (title, 2)}
         original_prefs = prefs.Prefs
 
         previous = None
@@ -184,8 +192,8 @@ def check_active_routes():
                 patch.object(games, "process_index", return_value={}), \
                 patch.object(engine, "_catalog_stamp", return_value=None), \
                 patch.object(engine.time, "monotonic", side_effect=lambda: tick), \
-                patch.object(engine.effects, "apply_game", side_effect=bind), \
-                patch.object(engine, "clear_triggers", side_effect=lambda: trace.append("clear")):
+                patch.object(output.effects, "apply_game", side_effect=bind), \
+                patch.object(output.TriggerOutput, "clear", side_effect=lambda _: trace.append("clear")):
             engine.watch(args, stopped)
         return trace
 
@@ -210,10 +218,10 @@ def check_active_routes():
 
 
 def check_unconfirmed_cleanup():
-    for result, detail in ((False, "no-ack"), (engine.device.DeviceBusy("claimed"), "claimed")):
-        with patch.object(engine.effects, "normal", side_effect=[result, True] * 2) as normal, \
-                patch.object(engine, "log") as log:
-            engine.clear_triggers()
+    for result, detail in ((False, "no-ack"), (output.device.DeviceBusy("claimed"), "claimed")):
+        with patch.object(output.effects, "normal", side_effect=[result, True] * 2) as normal, \
+                patch.object(output, "log") as log:
+            outputs.clear(set())
         check("both sides of both pads tried even on a failed first side",
               [c.args[1] for c in normal.call_args_list] == [1, 2, 1, 2])
         messages = [c.args[0] for c in log.call_args_list]
@@ -232,14 +240,28 @@ def check_binding_identity(game):
         attempted = set()
         with patch.object(registry, "drivable_pads", return_value=[entry]), \
                 patch.object(identity, "read_uid", return_value=live_uid), \
-                patch.object(engine.effects, "apply_game", return_value=[("left", True)]) as bind, \
-                patch.object(engine.effects, "reset_triggers") as reset, \
+                patch.object(output.effects, "apply_game", return_value=[("left", True)]) as bind, \
+                patch.object(output.effects, "reset_triggers") as reset, \
                 patch.object(engine, "log"):
-            applied, bound = engine._apply_bindings(game, [entry], attempted)
-            engine.clear_triggers()
+            current = session(game)
+            applied = outputs.bind(current, entry)
+            attempted = current.attempted
+            outputs.clear(set())
         check(f"fan-out refuses a bind with {problem}",
-              not bind.called and not attempted and not applied and not bound)
+              not bind.called and not attempted and not applied and not current.bound)
         check(f"fan-out refuses a reset with {problem}", not reset.called)
+
+
+outputs = output.TriggerOutput(lambda: False)
+
+
+def session(game):
+    return auto.Session(auto.Choice(prefs.key(game), game, "vibration", True, None))
+
+
+def refresh(current, reassert=False):
+    outputs.refresh(current, output.attached_nodes(), reassert)
+    return any(current.bound.values())
 
 
 def run(game):
@@ -248,10 +270,10 @@ def run(game):
     check_unconfirmed_cleanup()
     check_binding_identity(game)
 
-    check("the pad is present when any pad is", engine.pad_present())
+    check("the pad is present when any pad is", bool(output.attached_nodes()))
 
     # -- tier 1 fans out ---------------------------------------------------
-    check("the bind is applied", engine.apply_for(game, "vibration"))
+    check("the bind is applied", refresh(session(game)))
     pads = {registry.label(e): mock.instance(e["path"])
             for e in registry.list_pads(deep=True)}
     check("the first pad got it", pads["Desk"].live_binds != {},
@@ -272,7 +294,7 @@ def run(game):
     # what is actually in question -- that the second pad is not forgotten.
     for pad in pads.values():
         pad.live_effects.clear()
-    engine.clear_triggers()
+    outputs.clear(set())
     check("the first pad was told to clear",
           [mode for mode, _params in pads["Desk"].live_effects.values()] == [0, 0],
           str(pads["Desk"].live_effects))
@@ -286,14 +308,14 @@ def run(game):
     spec = mock.spec()
     spec["devices"][1]["present"] = False
     check("applying still succeeds with one pad asleep",
-          engine.apply_for(game, "vibration"))
+          refresh(session(game)))
     spec["devices"][1]["present"] = True
 
     spec["devices"][0]["present"] = False
     spec["devices"][1]["present"] = False
     check("and fails when no pad it drives is there",
-          not engine.apply_for(game, "vibration"))
-    check("even though a Vader is attached", engine.pad_present())
+          not refresh(session(game)))
+    check("even though a Vader is attached", bool(output.attached_nodes()))
     spec["devices"][0]["present"] = True
     spec["devices"][1]["present"] = True
 
@@ -302,12 +324,12 @@ def run(game):
     # The next stable-node poll must not repeat the legacy fallback probe.
     spec["devices"].append({"code": "f5", "dialect": "gpa6"})
     native = mock.instance(registry.nodes()[-1])
-    bound = {}
-    attempted = set()
+    current = session(game)
+    bound, attempted = current.bound, current.attempted
     check("initial refresh records acknowledged pad identities",
-          engine.refresh_bindings(game, bound, attempted=attempted), str(bound))
+          refresh(current), str(bound))
     check("a shallow native Vader probe caches an ineligible node without opening its editor",
-          bound.get(engine._node_key(native.path), False) is None
+          bound.get(output.node_key(native.path), False) is None
           and list(native.history) == [(1, b"")], str(bound))
     desk_id = "uid:" + pads["Desk"].uid
     couch_id = "uid:" + pads["Couch"].uid
@@ -319,101 +341,108 @@ def run(game):
           str(attempted))
 
     spec["devices"][1]["present"] = False
-    engine.refresh_bindings(game, bound)
+    refresh(current)
     check("only the disconnected pad is forgotten", set(filter(None, bound.values())) == {desk_id},
           str(bound))
     pads["Couch"].live_binds.clear()
 
     calls = []
-    real_apply_game = engine.effects.apply_game
+    real_apply_game = output.effects.apply_game
 
-    def recording_apply(ctrl, selected_game):
+    def recording_apply(ctrl, selected_game, **kwargs):
         calls.append(ctrl.path)
-        return real_apply_game(ctrl, selected_game)
+        return real_apply_game(ctrl, selected_game, **kwargs)
 
-    engine.effects.apply_game = recording_apply
+    output.effects.apply_game = recording_apply
     try:
         spec["devices"][1]["present"] = True
-        engine.refresh_bindings(game, bound)
-        engine.refresh_bindings(game, bound)
+        refresh(current)
+        refresh(current)
     finally:
-        engine.effects.apply_game = real_apply_game
+        output.effects.apply_game = real_apply_game
     check("the reconnected pad is rebound", pads["Couch"].live_binds != {},
           str(pads["Couch"].live_binds))
     check("only the reconnected pad is bound and the next poll does not rebind it",
           calls == [pads["Couch"].path], str(calls))
 
     with patch.object(registry, "probe", wraps=registry.probe) as probe:
-        engine.refresh_bindings(game, bound)
+        refresh(current)
         check("stable nodes need no controller queries", not probe.called)
-    real_node_key = engine._node_key
-    with patch.object(engine, "_node_key", side_effect=lambda path:
-                      (path, 2) if path == pads["Desk"].path else real_node_key(path)), \
+    real_node_key = output.node_key
+    with patch.object(output, "node_key", side_effect=lambda path:
+                      auto.Node(path, (2,)) if path == pads["Desk"].path else real_node_key(path)), \
             patch.object(registry, "probe", wraps=registry.probe) as probe:
-        engine.refresh_bindings(game, bound)
+        refresh(current)
         check("reused node name triggers a fresh probe of just that pad",
               [call.args[0] for call in probe.call_args_list] == [pads["Desk"].path])
 
     calls.clear()
-    engine.effects.apply_game = recording_apply
+    output.effects.apply_game = recording_apply
     try:
-        engine.refresh_bindings(game, bound, reassert=True)
+        refresh(current, reassert=True)
     finally:
-        engine.effects.apply_game = real_apply_game
+        output.effects.apply_game = real_apply_game
     check("reassert still rewrites every attached compatible pad",
           set(calls) == {pads["Desk"].path, pads["Couch"].path}, str(calls))
     check("only explicit reassertion repeats the native Vader probe",
           list(native.history) == [(1, b"")] * 2, str(native.history))
 
     # -- a partial or missing ACK stays eligible for the next poll ----------
-    bound = {}
+    current = session(game)
+    bound = current.bound
     attempts = 0
 
-    def one_no_ack(ctrl, selected_game):
+    def one_no_ack(ctrl, selected_game, **kwargs):
         nonlocal attempts
         if ctrl.path == pads["Couch"].path:
             attempts += 1
             if attempts == 1:
                 return [("left", True), ("right", False)]
-        return real_apply_game(ctrl, selected_game)
+        return real_apply_game(ctrl, selected_game, **kwargs)
 
-    engine.effects.apply_game = one_no_ack
+    output.effects.apply_game = one_no_ack
     try:
-        engine.refresh_bindings(game, bound)
+        refresh(current)
         check("a partially acknowledged pad is not marked bound",
               couch_id not in bound.values(), str(bound))
         check("another pad can remain bound", desk_id in bound.values(), str(bound))
-        engine.refresh_bindings(game, bound)
+        refresh(current)
     finally:
-        engine.effects.apply_game = real_apply_game
+        output.effects.apply_game = real_apply_game
     check("the no-ACK pad is retried on the next poll", attempts == 2,
           f"attempts={attempts}")
     check("the retry records it after complete ACKs", couch_id in bound.values(),
           str(bound))
 
     check("a skipped side is allowed when another side ACKs",
-          engine._binding_succeeded([("left", True), ("right", None)]))
+          output.binding_succeeded([("left", True), ("right", None)]))
     check("at least one side must be attempted",
-          not engine._binding_succeeded([("left", None), ("right", None)]))
+          not output.binding_succeeded([("left", None), ("right", None)]))
 
-    engine.effects.apply_game = lambda _ctrl, _game: [
+    output.effects.apply_game = lambda _ctrl, _game, **_: [
         ("left", False), ("right", None)]
     try:
-        check("apply_for remains boolean and false without a complete ACK",
-              engine.apply_for(game, "vibration") is False)
+        check("no confirmed binding is recorded without a complete ACK",
+              refresh(session(game)) is False)
     finally:
-        engine.effects.apply_game = real_apply_game
+        output.effects.apply_game = real_apply_game
 
     # -- every other tier acts on one pad ----------------------------------
-    argv = engine.driver_argv(game, "telemetry", "uid:abc123")
+    helper = Mock()
+    helper.start.return_value = True
+    owner = auto.Engine(outputs, helper, reassert=0, stopping=lambda: False, log=output.log)
+    selected = auto.Choice("g", game, "telemetry", True, None)
+    owner.tick(auto.Poll(0, (selected,), "Couch", ()))
+    argv = helper.start.call_args.args[1]
     check("a driver is told which pad", "--device" in argv, str(argv))
-    check("and which one", argv[argv.index("--device") + 1] == "uid:abc123",
-          str(argv))
-    check("a driver with no choice made is not told one",
-          "--device" not in engine.driver_argv(game, "telemetry", None),
-          str(engine.driver_argv(game, "telemetry", None)))
-    check("the vibration route starts no driver",
-          engine.driver_argv(game, "vibration", "uid:abc123") is None)
+    check("the full UID pins a nickname across child startup",
+          argv[argv.index("--device") + 1] == couch_id, str(argv))
+    owner.close()
+    owner.tick(auto.Poll(1, (selected,), None, ()))
+    check("a driver with no choice made gets the first available capable pad",
+          helper.start.call_args.args[1][-1] == desk_id, str(helper.start.call_args))
+    owner.close()
+    check("the vibration route starts no driver", output.driver_argv(game, "vibration") is None)
 
     # -- supporting a pad is not the same as it having the hardware --------
     #
@@ -437,7 +466,7 @@ def run(game):
         check("but not for a bind its triggers cannot take",
               not any(e["code"] == "f5" for e in
                       registry.drivable_pads(capability="adaptive_triggers")))
-        engine.apply_for(game, "vibration")
+        refresh(session(game))
         check("so the bind still reaches the Apex 5",
               pads["Desk"].live_binds != {}, str(pads["Desk"].live_binds))
         check("and still does not reach the Vader",
@@ -450,29 +479,20 @@ def run(game):
     # The loop used to log "not restarting it" and then restart it on the next
     # poll, every poll, because nothing recorded the death. Both halves are
     # asserted here: that it does try again, and that it stops.
-    deaths = {}
-    spent, again = engine.spend_restart(deaths, "g", game, ran_for=0.0)
-    check("a driver that dies at once is started again", again and spent == 1)
-    check("and is not refused yet", not engine.refused(deaths, "g"))
-
-    for _ in range(engine.DRIVER_RESTARTS - 1):
-        _spent, again = engine.spend_restart(deaths, "g", game, ran_for=0.0)
-    check("the whole budget is spendable", again)
-    spent, again = engine.spend_restart(deaths, "g", game, ran_for=0.0)
-    check("the one past it is not", not again, f"spent={spent}")
-    check("and the game is refused thereafter", engine.refused(deaths, "g"))
-
-    # The pad sleeping mid-game looks exactly like a driver dying, and it comes
-    # back by itself -- so a driver that had been running is not spending the
-    # same budget as a config that cannot work.
-    spent, again = engine.spend_restart(
-        deaths, "g", game, ran_for=engine.DRIVER_SETTLED_SECONDS)
-    check("a driver that settled first is forgiven", again and spent == 1,
-          f"spent={spent}")
-    check("and is startable again", not engine.refused(deaths, "g"))
-
-    check("a game nobody has lost a driver for is never refused",
-          not engine.refused({}, "unheard-of"))
+    budget = auto.Restarts()
+    spent = budget.failed("g", ran_for=0.0)
+    check("a driver that dies at once is started again", spent == 1)
+    check("and is not refused yet", not budget.refused("g"))
+    for _ in range(auto.DRIVER_RESTARTS - 1):
+        budget.failed("g", ran_for=0.0)
+    check("the whole budget is spendable", not budget.refused("g"))
+    spent = budget.failed("g", ran_for=0.0)
+    check("the one past it is not", spent == auto.DRIVER_RESTARTS + 1, f"spent={spent}")
+    check("and the game is refused thereafter", budget.refused("g"))
+    spent = budget.failed("g", ran_for=auto.DRIVER_SETTLED_SECONDS)
+    check("a driver that settled first is forgiven", spent == 1, f"spent={spent}")
+    check("and is startable again", not budget.refused("g"))
+    check("a game nobody has lost a driver for is never refused", not budget.refused("unheard-of"))
 
     # -- and the choice comes from the file the app writes ------------------
     settings = prefs.Prefs(os.path.join(tempfile.mkdtemp(), "games.json"))

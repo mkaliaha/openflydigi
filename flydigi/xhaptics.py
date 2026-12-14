@@ -7,10 +7,10 @@ import os
 import select
 import struct
 import subprocess
-import sys
 import time
 
 from . import evdev, gpa6, identity
+from .runtime.playback import Control, child
 from .waveform import GripSession, SAMPLES
 
 
@@ -197,6 +197,10 @@ class _Controls:
         self.sent = self.pending
 
 
+START_TIMEOUT = 15.0
+STALL_TIMEOUT = 2.0
+
+
 def pump(session, worker, axes=None):
     """Read arbitrary pipe fragments and service HID deadlines independently."""
     fd = worker.stdout.fileno()
@@ -208,9 +212,14 @@ def pump(session, worker, axes=None):
         control_fd = worker.stdin.fileno()
         os.set_blocking(control_fd, False)
         controls.update(axes)
+    deadline = time.monotonic() + START_TIMEOUT
     try:
         while True:
-            timeout = max(0, session.next_packet - session.clock()) if session.active else None
+            timeout = deadline - time.monotonic()
+            if timeout <= 0:
+                raise OSError("Fusion renderer stalled" if session.active else "Fusion renderer stalled during startup")
+            if session.active:
+                timeout = min(timeout, max(0, session.next_packet - session.clock()))
             writers = [control_fd] if axes is not None and controls.pending != controls.sent else []
             ready, writable, _ = select.select(readers, writers, [], timeout)
             if axes is not None and axes in ready:
@@ -227,9 +236,12 @@ def pump(session, worker, axes=None):
                 if not data:
                     if partial:
                         raise ValueError("incomplete motor record at renderer exit")
-                    result = worker.wait(timeout=2)
-                    if result:
-                        return result
+                    # EOF can precede child failure. Only drain on confirmed
+                    # success and never keep output armed for a long exit wait.
+                    try:
+                        status = worker.wait(timeout=session.period)
+                    except subprocess.TimeoutExpired:
+                        status = None
                     break
                 data = partial + data
                 end = len(data) // _ROUTED.size * _ROUTED.size
@@ -240,19 +252,22 @@ def pump(session, worker, axes=None):
                         # Do not suppress game rumble on a worker startup error.
                         session.start()
                     session._feed_routed(frames)
+                    # Only complete records extend the deadline. Input events
+                    # and an occasional stray byte must not pin the pad.
+                    deadline = time.monotonic() + STALL_TIMEOUT
             if session.active:
                 session.tick()
         # A finite render can end between packet boundaries. Finish complete
         # packets only, at their original cadence.
-        while session.active and len(session.queue) >= (SAMPLES if session.primed else session.PRIME):
+        while status == 0 and session.active and len(session.queue) >= (SAMPLES if session.primed else session.PRIME):
             time.sleep(max(0, session.next_packet - session.clock()))
             session.tick()
-        return 0
     finally:
         session.stop()
+    return status if status is not None else worker.wait(timeout=2)
 
 
-def play(ctrl, uid, command, reader, *, experimental, trigger_profile, grips, diagnostics=None):
+def play(ctrl, uid, command, reader, *, experimental, trigger_profile, grips, control=None):
     triggers = trigger_profile is not None
     session = FusionSession(ctrl, experimental=experimental, expected_uid=uid,
                             stream_triggers=triggers, stream_grips=grips)
@@ -261,33 +276,12 @@ def play(ctrl, uid, command, reader, *, experimental, trigger_profile, grips, di
     if triggers:
         command = [*command, "-trigger-profile", trigger_profile]
     command = [*command, "-controls-stdin" if grips else "-pressure-stdin"]
-    options = {}
-    if diagnostics:
-        options = dict(stderr=subprocess.PIPE, env=dict(os.environ, OPENFLYDIGI_XHAPTICS_STATS="1"))
-    with controller_input(ctrl) as axes, \
-            subprocess.Popen(command, pass_fds=(reader,), stdout=subprocess.PIPE,
-                             stdin=subprocess.PIPE, **options) as worker:
+    control = control or Control()
+    with controller_input(ctrl) as axes:
         try:
-            if diagnostics:
-                diagnostics.start(session, worker.stderr)
-            result = pump(session, worker, axes)
-        except subprocess.TimeoutExpired as exc:
-            raise OSError("renderer did not exit after closing stdout") from exc
+            with child(command, session, control, stdin=True, pass_fds=(reader,)) as worker:
+                result = pump(session, worker, axes)
         finally:
-            if worker.poll() is None:
-                worker.terminate()
-                try:
-                    worker.wait(timeout=2)
-                except subprocess.TimeoutExpired:
-                    worker.kill()
-                    worker.wait()
-            summary = (f"Fusion packets={session.sent} idle={session.idle} dropped={session.dropped} "
-                       f"underruns={session.underruns} resyncs={session.resyncs}")
-            print(summary, file=sys.stderr)
-            if diagnostics:
-                diagnostics.finish(summary)
-    if diagnostics:
-        # The monitor has consumed the renderer's final stderr and the motors
-        # have stopped. Never wait for game shutdown on the packet path.
-        result = diagnostics.result = diagnostics.renderer_result(result)
-    return result
+            control.finish(f"Fusion packets={session.sent} idle={session.idle} dropped={session.dropped} "
+                           f"underruns={session.underruns} resyncs={session.resyncs}")
+    return control.complete(result)

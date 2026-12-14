@@ -39,6 +39,12 @@ def apply_config(name, session):
         return
 
     try:
+        effects.vibration_bindings(game)
+    except ValueError as exc:
+        log(f"invalid preset: {exc}; launching without trigger config")
+        return
+
+    try:
         ctrl = session.enter_context(registry.open_capable_pad(None, "adaptive_triggers"))
         session.callback(reset, ctrl)
         for side, ok in effects.apply_game(ctrl, game):

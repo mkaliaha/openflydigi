@@ -139,5 +139,6 @@ files = [
     "gui/models/screen_encoding.py",
     "gui/models/screen_draft.py",
     "gui/models/dock_image.py",
+    "gui/models/playback_status.py",
     "gui/worker.py",
 ]

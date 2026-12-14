@@ -5,11 +5,13 @@
 import sys
 import time
 
-from PySide6.QtCore import QObject, Property, QProcess, QThreadPool, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import QObject, Property, QProcess, QProcessEnvironment, QThreadPool, QTimer, QUrl, Signal, Slot
 from PySide6.QtQml import QmlElement
 
+from flydigi.codecs import renderer
 from flydigi import xhaptics_diagnostics as diagnostics_store
 from flydigi import xhaptics_desktop as desktop, xhaptics_games, xhaptics_profiles as profiles
+from .playback_status import PlaybackStatus
 
 QML_IMPORT_NAME = "Apex5"
 QML_IMPORT_MAJOR_VERSION = 1
@@ -82,12 +84,13 @@ class XHapticsModel(QObject):
         self._diagnostics_since = 0
         self._data = {}
         self._busy = self._listing = self._stopping = False
-        self._capturing = False
+        self._launching = False
+        self._playback = PlaybackStatus()
         self._streams = []
         self._serial = ""
         self._scanning = False
         self._voice = ""
-        self._error = self._stream_error = self._status = self._log = ""
+        self._error = self._stream_error = self._status = ""
         self._selector = ""
         self._output = {}
         self._grips = self._triggers = self._ready = False
@@ -274,7 +277,7 @@ class XHapticsModel(QObject):
         self._diagnostics_since = 0
         self.diagnosticsChanged.emit()
         if not self.running and self._status:
-            self._log = self._status = ""
+            self._status = ""
             self.playbackChanged.emit()
         self._streams, self._serial, self._stream_error = [], "", ""
         self.streamsChanged.emit()
@@ -349,7 +352,7 @@ class XHapticsModel(QObject):
 
     @Slot(str, bool, bool)
     def start(self, serial, grips, triggers):
-        if self.running or not self._ready or self._busy or self._fetching:
+        if self._closed or self._launching or self.running or not self._ready or self._busy or self._fetching:
             return
         if self._mode() != "audio":
             if not self._data.get("racingReady"):
@@ -364,12 +367,25 @@ class XHapticsModel(QObject):
             source = self._serial = serial
         argv = desktop.command(self._selector, self._data["game"], source, grips, triggers)
         self._output = dict(serial=serial, grips=grips, triggers=triggers)
-        self.streamsChanged.emit()
-        self._log = ""
-        self._capturing = False
-        self._status = "Starting playback…"
-        self._diagnostics_since = time.time()
-        self.diagnosticsChanged.emit()
+        # Signals are synchronous. A slot can stop, replace the pad or
+        # shut down before QProcess has a Starting state to terminate.
+        self._launching = True
+        try:
+            self.streamsChanged.emit()
+            if self._output:
+                self._diagnostics_since = time.time()
+                self.diagnosticsChanged.emit()
+        finally:
+            self._launching = False
+        if not self._output or self._closed or not self._ready:
+            self._diagnostics_since = 0
+            self._output = {}
+            return
+        self._playback = PlaybackStatus(serial if self._mode() == "audio" else "")
+        self._status = self._playback.message
+        environment = QProcessEnvironment.systemEnvironment()
+        environment.insert(renderer.EVENTS, "1")
+        self._process.setProcessEnvironment(environment)
         self._process.start(argv[0], argv[1:])
         self.playbackChanged.emit()
 
@@ -378,38 +394,45 @@ class XHapticsModel(QObject):
             self._process.terminate()
         self.playbackChanged.emit()
 
-    def _read(self):
-        chunk = bytes(self._process.readAllStandardOutput()).decode(errors="replace")
-        self._log = (self._log + chunk)[-3000:]
-        if not self._stopping and chunk:
-            if not self._capturing and ("Capturing " in self._log or "Waiting for Horizon Data Out" in self._log):
-                self._capturing = True
-                self.refreshDevices.emit()
-            self._status = self._log.strip().split("\n")[-1]
+    def _read(self, *, final=False):
+        chunk = bytes(self._process.readAllStandardOutput())
+        if self._stopping or self._closed or not self._output:
+            return
+        ready = self._playback.ready
+        self._playback.receive(chunk, final=final)
+        if not ready and self._playback.ready and not final:
+            self.refreshDevices.emit()
+        if not final and not self._stopping and self._output and self._status != self._playback.message:
+            self._status = self._playback.message
             self.playbackChanged.emit()
 
     def _failed(self, error):
         if error == QProcess.FailedToStart:
             self._stopping = False
             self._deadline.stop()
+            if self._closed or not self._output:
+                return
             self._status = self._process.errorString()
             self.playbackChanged.emit()
 
     def _finished(self, code, _status):
         self._deadline.stop()
-        self._read()
+        self._read(final=True)
         if not self._output:
             self._status = ""
         elif self._stopping or not code:
             self._status = "Playback stopped"
         else:
-            self._status = self._log.strip() or f"Playback exited with status {code}"
+            self._status = self._playback.finished(code)
         self._stopping = False
         self.playbackChanged.emit()
         self.refreshDevices.emit()
 
     @Slot()
     def stop(self):
+        if self._launching:
+            self._output = {}
+            return
         if self.running and not self._stopping:
             self._stopping = True
             self._status = "Stopping playback…"

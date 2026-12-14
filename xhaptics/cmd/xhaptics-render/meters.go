@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"os"
 	"time"
 
 	"github.com/mkaliaha/openflydigi/xhaptics"
@@ -36,20 +37,43 @@ func (l *levels) record(input float64, routed []xhaptics.RoutedMotorFrame, voice
 	}
 }
 
+type meterReport struct {
+	capture *playback
+	sample  levels
+}
+
 // A slow diagnostics reader may miss a window. Never block the audio loop.
 type meters struct {
 	levels
 	next    time.Time
-	reports chan levels
+	capture *playback
+	measure bool
+	reports chan meterReport
 	done    chan struct{}
 }
 
-func newMeters(dst io.Writer) *meters {
-	m := &meters{reports: make(chan levels, 1), done: make(chan struct{})}
+func newMeters(dst io.Writer, source *playback) *meters {
+	structured := eventsEnabled()
+	measure := structured || os.Getenv("OPENFLYDIGI_XHAPTICS_STATS") == "1"
+	if source == nil && !measure {
+		return nil
+	}
+	m := &meters{capture: source, measure: measure, reports: make(chan meterReport, 1), done: make(chan struct{})}
 	go func() {
 		defer close(m.done)
-		for sample := range m.reports {
-			data, err := json.Marshal(sample)
+		for item := range m.reports {
+			if target := item.capture; target != nil {
+				if structured {
+					writeEvent(dst, controlEvent{Event: "capture_ready", Serial: target.Serial})
+				}
+				fmt.Fprintf(dst, "Capturing %q (serial %d)\n", target.App, target.Serial)
+				continue
+			}
+			if structured {
+				writeEvent(dst, controlEvent{Event: "levels", levels: &item.sample})
+				continue
+			}
+			data, err := json.Marshal(item.sample)
 			if err == nil {
 				fmt.Fprintf(dst, "XH_STATS %s\n", data)
 			}
@@ -59,12 +83,21 @@ func newMeters(dst io.Writer) *meters {
 }
 
 func (m *meters) update(now time.Time, input float64, routed []xhaptics.RoutedMotorFrame, voice bool) {
+	// Announce a live capture only on the first complete, processed hop.
+	// The first update owns the initially empty channel. Silence is valid.
+	if m.capture != nil {
+		m.reports <- meterReport{capture: m.capture}
+		m.capture = nil
+	}
+	if !m.measure {
+		return
+	}
 	m.record(input, routed, voice)
 	if m.next.IsZero() {
 		m.next = now.Add(time.Second)
 	} else if !now.Before(m.next) {
 		select {
-		case m.reports <- m.levels:
+		case m.reports <- meterReport{sample: m.levels}:
 		default:
 		}
 		m.levels = levels{}
@@ -74,7 +107,7 @@ func (m *meters) update(now time.Time, input float64, routed []xhaptics.RoutedMo
 
 func (m *meters) close() {
 	if !m.next.IsZero() {
-		m.reports <- m.levels
+		m.reports <- meterReport{sample: m.levels}
 	}
 	close(m.reports)
 	<-m.done

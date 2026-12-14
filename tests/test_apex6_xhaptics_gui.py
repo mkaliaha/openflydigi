@@ -369,6 +369,74 @@ class PageTests(ProfileFixture):
                 self.until(lambda: not self.model.running)
         self.assertFalse(shell.WARNINGS)
 
+    def test_reentrant_stop_during_startup_cancels_the_launch(self):
+        with patch.object(self.model._process, "start") as launch:
+            for signal, cancel in ((self.model.streamsChanged, self.model.stop),
+                                   (self.model.diagnosticsChanged, self.model.shutdown)):
+                signal.connect(cancel)
+                self.model.start("12", True, True)
+                signal.disconnect(cancel)
+                launch.assert_not_called()
+                self.assertFalse(self.model.running)
+
+    def test_reentrant_target_change_does_not_launch_or_report_for_the_previous_pad(self):
+        from PySide6.QtCore import QProcess
+
+        def replace():
+            self.model.streamsChanged.disconnect(replace)
+            self.model.target("uid:" + "ab" * 16, {}, False)
+
+        with patch.object(self.model._process, "start") as launch:
+            self.model.streamsChanged.connect(replace)
+            self.model.start("12", True, True)
+            launch.assert_not_called()
+            self.model._failed(QProcess.FailedToStart)
+            self.assertEqual(self.model.status, "")
+            self.assertEqual(self.model.output, {})
+
+    def test_structured_capture_and_late_stop(self):
+        code = r"""
+import os, time
+assert os.environ["OPENFLYDIGI_XHAPTICS_EVENTS"] == "1"
+os.write(2, b'XH_EVENT {"version":1,"event":"startup"}\nCapturing misleading log\n')
+os.write(2, b'XH_EVENT {"version":1,"event":"capture_')
+time.sleep(.05)
+os.write(2, b'ready","serial":12}\nXH_EVENT {"version":1,"event":"levels","input":0,"gripPeak":1,"triggerPeak":0,"voice":false}\n')
+time.sleep(20)
+"""
+        with patch.object(desktop, "command", return_value=[sys.executable, "-c", code]):
+            self.model.start("12", True, True)
+            self.until(lambda: self.model.status == "Capturing stream #12")
+            self.model.stop()
+            self.until(lambda: not self.model.running)
+            self.assertEqual(self.model.status, "Playback stopped")
+            self.model.start("12", True, True)
+            self.model.stop()
+            self.until(lambda: not self.model.running)
+            self.assertEqual(self.model.status, "Playback stopped")
+
+    def test_legacy_and_versioned_display_boundaries(self):
+        from gui.models.playback_status import PlaybackStatus
+        old = PlaybackStatus("12")
+        old.receive(b"Capturing Example\n")
+        self.assertTrue(old.ready)
+        new = PlaybackStatus("12")
+        new.receive(b'XH_EVENT {"version":1,"event":"startup"}\nCapturing Example\n')
+        new.receive(b'XH_EVENT {"version":1,"event":"capture_ready","serial":34}\n')
+        self.assertFalse(new.ready)
+        new.receive(b'XH_EVENT {"version":1,"event":"capture_ready","serial":12}\n')
+        self.assertFalse(new.ready)
+        self.assertIn("different playback stream", new.finished(1))
+        failed = PlaybackStatus("12")
+        failed.receive(b'XH_EVENT {"version":1,"event":"failure","code":"renderer","message":"lost"}\n')
+        failed.receive(b'XH_EVENT {"version":1,"event":"capture_ready","serial":12}', final=True)
+        self.assertFalse(failed.ready)
+        self.assertEqual(failed.message, "lost")
+        self.assertEqual(failed.finished(1), "lost")
+        horizon = PlaybackStatus()
+        horizon.receive(b'XH_EVENT {"version":1,"event":"waiting"}\n')
+        self.assertTrue(horizon.ready)
+
     def test_worker_failure_and_shutdown(self):
         with patch.object(desktop, "command", return_value=[sys.executable, "-c", "raise SystemExit('bad stream')"]):
             self.model.start("12", True, True)

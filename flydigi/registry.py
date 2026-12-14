@@ -452,20 +452,22 @@ def open_verified_legacy(selector=None, *, kind=KIND_PAD, capability=None, expec
         raise
 
 
-def open_capable_pad(selector, capability):
-    """Open the selected pad, or the first available pad with this capability."""
-    def checked(candidate):
-        ctrl, _ = open_verified_legacy(candidate, capability=capability)
-        return ctrl
-
+def open_verified_capable_pad(selector, capability):
+    """Return the chosen handle and the identity observed under its claim."""
     if selector is not None:
-        return checked(selector)
+        return open_verified_legacy(selector, capability=capability)
     for path in nodes(KIND_PAD):
         try:
-            return checked(path)
+            return open_verified_legacy(path, capability=capability)
         except (identity.WrongDevice, DeviceNotFound, DeviceBusy, OSError, ValueError):
             continue
     raise DeviceNotFound(f"no available controller with {capability.replace('_', ' ')}")
+
+
+def open_capable_pad(selector, capability):
+    """Open the selected pad, or the first available pad with this capability."""
+    ctrl, _ = open_verified_capable_pad(selector, capability)
+    return ctrl
 
 
 def open_identified_pad(selector, *codes, expected_uid, skip_busy=False):

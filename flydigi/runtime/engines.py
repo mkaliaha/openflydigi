@@ -18,14 +18,14 @@ class Engine:
     add_options: Optional[Callable[[argparse.ArgumentParser], None]] = None
 
 
-def _seconds(value):
+def _seconds(value: str) -> float:
     seconds = float(value)
     if not math.isfinite(seconds) or seconds < 0:
         raise argparse.ArgumentTypeError("expected a finite, nonnegative number of seconds")
     return seconds
 
 
-def apex5_options(parser):
+def apex5_options(parser: argparse.ArgumentParser) -> None:
     group = parser.add_argument_group("Apex 5 adaptive triggers")
     group.add_argument("--interval", type=_seconds, default=1.0,
                        help="seconds between Apex 5 game scans (default: 1)")
@@ -35,7 +35,7 @@ def apex5_options(parser):
                        help="override the Apex 5 primary pad for single-pad routes")
 
 
-def apex5_command(args):
+def apex5_command(args: argparse.Namespace) -> list[str]:
     command = [sys.executable, "-m", "flydigi.auto_apex5",
                "--interval", str(args.interval), "--reassert", str(args.reassert)]
     if args.device is not None:

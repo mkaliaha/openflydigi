@@ -11,6 +11,7 @@ a GUI later.
 pad in a way that survives it leaving the USB bus, which it does every time it
 falls asleep.
 """
+from contextlib import ExitStack
 import os
 import threading
 import time
@@ -228,6 +229,17 @@ def release(state):
     return state
 
 
+def best_effort(log):
+    """Losing the progress sink must never break physical teardown."""
+    def emit(message):
+        if log is not None:
+            try:
+                log(message)
+            except (OSError, ValueError):
+                pass  # closed terminal or unavailable log
+    return emit
+
+
 class PadLink:
     """The physical Apex 5, held loosely enough to survive it going away.
 
@@ -297,6 +309,7 @@ class PadLink:
         self.ctrl = None
         self.name = None
         self.motion_on = False
+        self._motion_requested = False
         self.has_triggers = False
         # Bumped every time a node is newly opened, so a caller can tell "the
         # same pad I had last iteration" from "a pad that has just arrived and
@@ -306,7 +319,7 @@ class PadLink:
         self.drops = 0
         self.broken = False
         self.lock = threading.RLock()
-        self._log = log or (lambda _msg: None)
+        self._log = best_effort(log)
         self._now = clock
         self._next_try = 0.0
         self._next_check = 0.0
@@ -347,19 +360,23 @@ class PadLink:
                 if reader is None:
                     self.path = self.usb_root = None
                     return False, problem
-                if self.uid:
-                    try:
-                        self._verify_input_peer()
-                        if (evdev.usb_device_of_hidraw(self.path) != self.usb_root
-                                or not reader.belongs_to(self.usb_root)):
-                            raise DeviceNotFound("Selected input changed while opening")
-                    except (OSError, DeviceBusy, DeviceNotFound, identity.WrongDevice, gpa6.ProtocolError) as exc:
-                        reader.close()
-                        self.path = self.usb_root = None
-                        return False, str(exc)
-                    if self.identified:
-                        self.identified(self.entry)
-                self.reader, self.name = reader, name
+                # The reader is ours as soon as open returns. Publication and
+                # peer verification can fail or be interrupted before adoption.
+                with ExitStack() as pending:
+                    pending.callback(reader.close)
+                    if self.uid:
+                        try:
+                            self._verify_input_peer()
+                            if (evdev.usb_device_of_hidraw(self.path) != self.usb_root
+                                    or not reader.belongs_to(self.usb_root)):
+                                raise DeviceNotFound("Selected input changed while opening")
+                        except (OSError, DeviceBusy, DeviceNotFound, identity.WrongDevice, gpa6.ProtocolError) as exc:
+                            self.path = self.usb_root = None
+                            return False, str(exc)
+                        if self.identified:
+                            self.identified(self.entry)
+                    self.reader, self.name = reader, name
+                    pending.pop_all()
                 self.generation += 1
                 self._next_check = self._now() + self.CHECK_INTERVAL
             if self.want_ctrl and self.ctrl is None:
@@ -375,6 +392,8 @@ class PadLink:
                         # not tolerate a gap in the socket, and moving it to a
                         # thread would mean two threads racing to be the first
                         # to talk to a pad that has just woken.
+                        # A missing acknowledgement cannot disprove dispatch.
+                        self._motion_requested = True
                         self.motion_on = motion.enable(self.ctrl)
             if self.mask:
                 if self.want_ctrl and self.ctrl is None:
@@ -572,7 +591,7 @@ class PadLink:
         finally:
             handles = self.reader, self.ctrl
             self.reader = self.ctrl = self.name = None
-            self.motion_on = False
+            self.motion_on = self._motion_requested = False
             # A returning pad may have a new node or USB port.
             self.path = self.usb_root = None
             for handle in handles:
@@ -592,9 +611,10 @@ class PadLink:
         with self.lock:
             try:
                 if restore and self.ctrl is not None:
-                    if self.motion_on:
+                    if self._motion_requested:
                         try:
-                            motion.disable(self.ctrl)
+                            if not motion.disable(self.ctrl):
+                                self._log("motion cleanup unconfirmed")
                         except (OSError, DeviceBusy) as exc:
                             self._log(f"motion cleanup failed: {exc}")
                     try:

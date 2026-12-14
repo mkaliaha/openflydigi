@@ -90,3 +90,13 @@ Existing backup locations, command names and slot numbering remain in use.
   reports a failure. Ordinary controller disconnects still use reconnect.
   Both host helper listings include Fusion trigger status. An older helper
   that omits the flag is interpreted as reporting it off.
+- Apex 6 Auto keeps the last usable game catalog across a failed refresh.
+  Each selected controller has its own playback session and retry state.
+  UUIDs match regardless of letter case. Multiple entries for the same
+  controller in `auto.json` or `racing.json` suspend Auto until corrected.
+- Updated renderers report capture readiness separately from the launch
+  message. Older renderers keep their text fallback. Closing playback or
+  changing pads during startup cancels the pending launch. A stalled stream
+  stops output. A failed diagnostics write does not determine game exit.
+- Legacy DualSense feedback now discards stale audio and bounds trigger
+  backlog during an overload. Releases precede a later re-arm.

@@ -20,6 +20,7 @@ import time
 
 from . import ds5, ds5_rotary, ds5_trigger_waveform, dsmode, evdev, gpa6, haptics, identity, registry, relay, usbip, waveform
 from .device import DeviceBusy, DeviceNotFound
+from .runtime.relay_workers import RelayWorker, Wakeup
 from .ds5_usbip import DualSense, EP_HID_IN, FEATURE_REPORTS
 
 PCM_WIDTH = 8  # four signed 16-bit channels
@@ -446,7 +447,7 @@ class Feedback:
         self.clock, self.open_pad = clock, open_pad or _open_feedback_pad
         self.open_rumble = open_rumble or ds5_rotary.open_rumble
         self.input_path = None
-        self.log = log or (lambda _msg: None)
+        self.log = relay.best_effort(log)
         self.lock = threading.Lock()
         self.blocks = deque()
         self.queued_bytes = 0
@@ -462,9 +463,7 @@ class Feedback:
         self.dropped_bytes = self.invalid_urbs = self.output_reports = 0
         self.rumble_active_reports = self.trigger_reports = self.trigger_active_reports = 0
         self.sent = 0
-        self.failed = None
-        self.stop_event = threading.Event()
-        self.thread = None
+        self.worker = RelayWorker("Apex 6 feedback", self._run)
         self._problem = None
         self.recovery = None
 
@@ -595,19 +594,24 @@ class Feedback:
             self._clear()
         session, ctrl = self.session, self.ctrl
         self.session = self.ctrl = None
-        try:
+        with ExitStack() as cleanup:
+            if self.mask:
+                cleanup.callback(self.mask.restore)
+            if ctrl is not None:
+                cleanup.callback(ctrl.close)
             if session is not None:
                 session.stop()
-        finally:
-            if ctrl is not None:
-                ctrl.close()
-            if self.mask:
-                self.mask.restore()
+
+    def _current(self, epoch, *, active=False):
+        with self.lock:
+            return (self.connected and self.epoch == epoch and not self.worker.cancelled.is_set()
+                    and (not active or self.accepting))
 
     def _recover_motion(self):
         try:
             with self.lock:
-                if self.recovery is None:
+                if (self.recovery is None or self.worker.cancelled.is_set()
+                        or not self.accepting or self.session_epoch != self.epoch):
                     return
                 command = self.recovery.next_command(self.clock())
             if command == 0x11:
@@ -625,12 +629,17 @@ class Feedback:
         try:
             if self.session is not None and (not connected or epoch != self.session_epoch):
                 self._disconnect()
-            if not connected:
+            if not connected or self.worker.cancelled.is_set():
                 return
             if self.session is None:
                 if self.clock() < self.next_try:
                     return
                 self.ctrl = self.open_pad("uid:" + self.uid)
+                # The input may have gone away or the owner stopped while
+                # opening the feedback handle. Do not start a retired session.
+                if not self._current(epoch):
+                    self._disconnect()
+                    return
                 session = DualSenseSession(
                     self.ctrl, experimental=True, expected_uid=self.uid,
                     input_path=input_path, open_rumble=self.open_rumble, log=self.log,
@@ -639,12 +648,15 @@ class Feedback:
                     gain=self.gain, clock=self.clock, max_latency=MAX_LATENCY)
                 session.start()
                 self.session = session
+                if not self._current(epoch):
+                    self._disconnect()
+                    return
                 if self.mask:
                     self.mask.hide(self.ctrl.fd)
                 self.session_epoch = epoch
                 with self.lock:
                     self._clear()
-                    self.accepting = self.connected and self.epoch == epoch
+                    self.accepting = self.connected and self.epoch == epoch and not self.worker.cancelled.is_set()
                     if self.accepting and session.owns_raw_motion:
                         self.recovery = MotionRecovery(self.uid)
                 self._problem = None
@@ -678,6 +690,10 @@ class Feedback:
             self.session.rumble = rumble
             self.session.effects = effects
             self.session.travel = travel
+            # Feeding PCM can outlive an input generation. Retain the old
+            # session only for cleanup, never for a late output tick.
+            if not self._current(epoch, active=True):
+                return
             if self.session.tick():
                 self.sent += 1
             self._recover_motion()
@@ -696,35 +712,27 @@ class Feedback:
         try:
             if self.mask:
                 self.step()
-                if self.session is None:
+                if self.session is None and not self.worker.cancelled.is_set():
                     raise RuntimeError(f"Could not open feedback for physical masking: {self._problem}")
-            while not self.stop_event.is_set():
+            while not self.worker.cancelled.is_set():
                 self.step()
-                self.stop_event.wait(0.002)
-        except Exception as exc:
-            self.failed = exc
-            self.log(f"Apex 6 feedback stopped: {exc}")
+                self.worker.cancelled.wait(0.002)
         finally:
-            try:
-                self._disconnect()
-            except Exception as exc:
-                self.failed = self.failed or exc
-                self.log(f"Apex 6 cleanup failed: {exc}")
+            self._disconnect()
+
+    @property
+    def failed(self):
+        return self.worker.failed
 
     def start(self):
-        if self.thread is not None:
-            raise RuntimeError("feedback worker already started")
-        self.thread = threading.Thread(target=self._run, name="apex6-feedback", daemon=True)
-        self.thread.start()
+        self.worker.start()
 
     def close(self):
-        if self.thread is None:
-            self._disconnect()
+        if self.worker.started:
+            self.worker.close()
         else:
-            self.stop_event.set()
-            self.thread.join(timeout=10)
-            if self.thread.is_alive():
-                raise RuntimeError("Apex 6 output worker did not finish cleanup")
+            # Synchronous users exercise the same state machine with step().
+            self._disconnect()
 
 
 def run(args, log, diagnostics=None):
@@ -741,21 +749,24 @@ def run(args, log, diagnostics=None):
         feedback.on_haptics(data, packets)
         if diagnostics:
             with meter_lock:
-                meter_blocks.append(data[-MAX_BYTES:])
+                meter_blocks.append((time.monotonic(), data[-MAX_BYTES:]))
 
     device = DualSense(on_output=feedback.on_output, on_haptics=on_haptics)
     server = usbip.Server(device)
-    with dsmode.attached(server, args, log, native=True) as (selector, publish, mask):
-        feedback.mask = mask
-        _serve(args, log, diagnostics, feedback, device, server,
-               InputLink(selector, motion=not args.no_motion, fusion_triggers=fusion_triggers,
-                         log=log, identified=publish),
-               meter_lock, meter_blocks)
+    with Wakeup() as wake:
+        feedback.worker.on_exit = server.worker.on_exit = wake.notify
+        with dsmode.attached(server, args, log, native=True) as (selector, publish, mask):
+            feedback.mask = mask
+            _serve(args, log, diagnostics, feedback, device, server,
+                   InputLink(selector, motion=not args.no_motion, fusion_triggers=fusion_triggers,
+                             log=log, identified=publish),
+                   meter_lock, meter_blocks, wake.fd)
 
 
-def _serve(args, log, diagnostics, feedback, device, server, pad, meter_lock, meter_blocks):
+def _serve(args, log, diagnostics, feedback, device, server, pad, meter_lock, meter_blocks, wake_fd=None):
     loopback = None
     try:
+        server.worker.check()
         connected, problem = pad.open()
         if not connected:
             raise RuntimeError(problem)
@@ -764,6 +775,7 @@ def _serve(args, log, diagnostics, feedback, device, server, pad, meter_lock, me
         feedback.set_connected(True, pad.reader.path)
         state = relay.build_state(pad.reader, ds5.InputState())
         feedback.set_travel(state.l2, state.r2)
+        server.worker.check()
         feedback.start()
         log(f"experimental Apex 6 input: {pad.name} ({pad.reader.path}); UUID {pad.uid}")
         log(f"grip audio {'enabled' if args.motors else 'disabled (use --motors)'}; "
@@ -771,7 +783,9 @@ def _serve(args, log, diagnostics, feedback, device, server, pad, meter_lock, me
         if not feedback.mask:
             log("games: set " + dsmode.ignore_devices(native=True))
         if args.verify:
-            time.sleep(1.5)
+            select.select([wake_fd] if wake_fd is not None else [], [], [], 1.5)
+            server.worker.check()
+            feedback.worker.check()
             path, _ = device.gamepad_node()
             if path:
                 loopback = evdev.Reader(path)
@@ -783,10 +797,8 @@ def _serve(args, log, diagnostics, feedback, device, server, pad, meter_lock, me
         next_report = 0.0
         next_status = time.monotonic() + 10
         while True:
-            if server.failed:
-                raise RuntimeError(f"USB/IP server failed: {server.failed}")
-            if feedback.failed:
-                raise RuntimeError(f"Apex 6 feedback failed: {feedback.failed}")
+            server.worker.check()
+            feedback.worker.check()
             if pad.poll():
                 if last_motion is not None:
                     state.sensor_timestamp = int(time.monotonic() * 3_000_000) & 0xffffffff
@@ -799,7 +811,12 @@ def _serve(args, log, diagnostics, feedback, device, server, pad, meter_lock, me
                 else:
                     relay.release(state)
             watch = pad.fds() + ([loopback.fileno()] if loopback else [])
+            if wake_fd is not None:
+                watch.append(wake_fd)
             ready, _, _ = select.select(watch, [], [], 0.004)
+            if wake_fd in ready:
+                server.worker.check()
+                feedback.worker.check()
             if pad.reader and pad.reader.fileno() in ready and pad.read_input():
                 relay.build_state(pad.reader, state)
                 feedback.set_travel(state.l2, state.r2)
@@ -827,8 +844,9 @@ def _serve(args, log, diagnostics, feedback, device, server, pad, meter_lock, me
                 with meter_lock:
                     blocks = list(meter_blocks)
                     meter_blocks.clear()
-                for data in blocks:
-                    diagnostics.feed(data)
+                for stamp, data in blocks:
+                    if now - stamp <= MAX_LATENCY:
+                        diagnostics.feed(data)
             if now >= next_status:
                 next_status = now + 10
                 log(f"reports={reports} evdev={frames} motion={motion_frames} out={feedback.output_reports} "
@@ -857,11 +875,10 @@ def _serve(args, log, diagnostics, feedback, device, server, pad, meter_lock, me
     except KeyboardInterrupt:
         log("stopping")
     finally:
-        try:
-            feedback.close()
-        finally:
-            pad.close(restore=False)
+        with ExitStack() as cleanup:
             if loopback:
-                loopback.close()
-    if feedback.failed:
-        raise RuntimeError(f"Apex 6 feedback cleanup failed: {feedback.failed}")
+                cleanup.callback(loopback.close)
+            cleanup.callback(pad.close, restore=False)
+            feedback.close()
+    feedback.worker.check()
+    server.worker.check()
