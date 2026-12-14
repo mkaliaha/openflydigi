@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from PySide6.QtCore import QObject, Property, QUrl, Signal, Slot
 from PySide6.QtQml import QmlElement, QmlUncreatable
 
-from .navigation_policy import BY_KEY, SECTIONS, Draft, Intent, Review, Selection
+from .navigation_policy import BY_KEY, SECTIONS, Draft, Intent, NativeWrite, Review, Selection
 
 QML_IMPORT_NAME = "Apex5"
 QML_IMPORT_MAJOR_VERSION = 1
@@ -138,7 +138,8 @@ class Navigation(QObject):
         return Draft(app.devices.pad, app.selection.generation, app.draftRevision, profile.cfgId,
                      vader.revision, profile.modelCode, profile.dirty, lights.dirty, vader.dirty,
                      not profile.apex6 and profile.saveNeeded,
-                     not profile.apex6 and lights.saveNeeded, profile.cfgId in slots)
+                     not profile.apex6 and lights.saveNeeded, profile.cfgId in slots,
+                     profile.generation, lights.revision)
 
     @property
     def stagedChanges(self):
@@ -179,22 +180,29 @@ class Navigation(QObject):
             return "Select the controller before restoring a library entry."
         return ""
 
+    def _cancel_restore(self, review):
+        if review and review.intent == Intent.RESTORE:
+            self.app.library.cancelReview(review.destination)
+
     def _retire(self):
         previous, self._review = self._review, None
-        if previous and previous.intent == Intent.RESTORE:
-            self.app.library.cancelReview(previous.destination)
+        self._cancel_restore(previous)
 
     def _prepare(self, intent, destination="", configure=False):
+        self._number += 1
+        number = self._number
         self.finishInput.emit()
+        if self._number != number:
+            return 0
         self._retire()
         reason = self._blocked(intent)
         if reason:
             self.app.device.error = reason
         else:
-            self._number += 1
-            self._review = Review(self._number, self._draft(), intent, destination, configure)
+            self._review = Review(number, self._draft(), intent, destination, configure)
         self.reviewChanged.emit()
-        return self.validReview
+        # A listener can open another prompt before this call returns.
+        return number if self._valid(number) else 0
 
     @Slot(str, result=int)
     def prepare(self, intent):
@@ -210,6 +218,31 @@ class Navigation(QObject):
         if not number:
             self.app.library.cancelReview(library_review)
         return number
+
+    def _can_write(self, edit):
+        app = self.app
+        if app.devices.currentIsDock or app.vader5.available != edit.vader:
+            return False
+        if edit.vader:
+            pad = app.vader5
+            if not pad.editable:
+                return False
+            if edit.lighting:
+                return edit.save or pad.lightingDirty
+            return not pad.macros.draftDirty and not pad.mappingIssue and (edit.save or pad.profileDirty)
+        profile = app.profile
+        if not (app.padReady and profile.apex6 and profile.canApply):
+            return False
+        if edit.lighting:
+            return app.lighting.canWrite and (edit.save or app.lighting.dirty)
+        return not profile.nativeMacros.draftDirty and (edit.save or profile.dirty)
+
+    @Slot(bool, bool, bool, result=int)
+    def requestNativeWrite(self, vader, lighting, save):
+        edit = NativeWrite(vader, lighting, save)
+        if not self._can_write(edit):
+            return 0
+        return self._prepare(Intent.NATIVE_WRITE, edit)
 
     @Slot(int, result=int)
     def reviewVaderSlot(self, slot):
@@ -238,11 +271,16 @@ class Navigation(QObject):
             return 0
         return number
 
+    def _eligible(self, review):
+        if not review.matches(self._number, self._draft()) or self._blocked(review.intent):
+            return False
+        if review.intent == Intent.NATIVE_WRITE:
+            return self._can_write(review.destination)
+        return review.intent != Intent.RESTORE or self.app.library.validReview(review.destination)
+
     def _valid(self, number):
         review = self._review
-        if not review or not review.matches(number, self._draft()) or self._blocked(review.intent):
-            return False
-        return review.intent != Intent.RESTORE or self.app.library.validReview(review.destination)
+        return review is not None and review.number == number and self._eligible(review)
 
     @Property(int, notify=reviewChanged)
     def validReview(self):
@@ -264,8 +302,13 @@ class Navigation(QObject):
     def _consume(self, number):
         if not self._valid(number):
             return False
-        self._review = None
+        review, self._review = self._review, None
         self.reviewChanged.emit()
+        # Qt can synchronously change the draft, connection or write gates,
+        # or prepare and dismiss a new review. Recheck even for close/tray.
+        if not self._eligible(review):
+            self._cancel_restore(review)
+            return False
         return True
 
     @Slot(int)
@@ -281,7 +324,15 @@ class Navigation(QObject):
         if not self._consume(number):
             return
         intent, target = review.intent, review.destination
-        if intent == Intent.RELOAD:
+        if intent == Intent.NATIVE_WRITE:
+            if target.vader:
+                pad = self.app.vader5
+                write = pad.writeLighting if target.lighting else pad.writeProfile
+                write(review.draft.vader_revision, target.save)
+            else:
+                editor = self.app.lighting if target.lighting else self.app.profile
+                editor.write(target.save)
+        elif intent == Intent.RELOAD:
             self.app.reload()
         elif intent == Intent.SLOT:
             self.app.profile.select(target)

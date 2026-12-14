@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from flydigi.domain.dock import DockLights, DockSelection, DockSession
 from flydigi.domain.native import Snapshot
-from flydigi.domain.sessions import EditSession, Recovery, Review
+from flydigi.domain.sessions import EditSession, Observation, Recovery, Review
 
 
 class Profile:
@@ -121,6 +121,61 @@ class SessionTests(unittest.TestCase):
         editor = self.editor
         editor.edited(native(b"draft"))
         self.assertEqual(editor.review_external(native(light=b"changed"), verification=False), Review.MERGE)
+
+    def test_native_poll_compares_only_qualified_fingerprints(self):
+        editor = self.editor
+        editor.active = editor.slot
+        status = (0, 0, 0, 0, 0, 0)
+        self.assertEqual(editor.observe_native(status, mapping_crc=False), Observation.IGNORE)
+        self.assertEqual(editor.observe_native(status), Observation.READ)
+        self.assertEqual(editor.observe_native((1, *status[1:]), mapping_crc=False), Observation.READ)
+        self.assertEqual(editor.baseline, native())
+
+    def test_draft_switch_back_verifies_all_blocks_even_when_a1_matches(self):
+        for owner in ("profile", "child", "independent"):
+            with self.subTest(owner=owner):
+                editor = EditSession()
+                editor.opened(native(), 0, 0)
+                editor.active = editor.slot
+                editor.edited(native(b"edit") if owner == "profile" else native(),
+                              child_dirty=owner == "child")
+                extra = frozenset({4}) if owner == "independent" else frozenset()
+                prior = editor.draft
+                checksums = (int.from_bytes(native().block(5)[2:4], "little"), 0, 0, 0, 0)
+                away = (1, *checksums)
+                back = (0, *checksums)
+                self.assertEqual(editor.observe_native(away, independent=extra), Observation.AWAY)
+                self.assertEqual(editor.observe_native(away, independent=extra), Observation.IGNORE)
+                self.assertEqual(editor.observe_native(back, independent=extra), Observation.READ)
+                self.assertEqual(editor.recovery, Recovery.AWAY)
+                self.assertEqual(editor.review_external(native(motors=b"changed"), verification=True,
+                                                        independent=extra), Review.CONFLICT)
+                self.assertEqual(editor.draft, prior)
+                self.assertEqual(editor.observe_native(back, independent=extra), Observation.IGNORE)
+                self.assertEqual(editor.observe_native(away, independent=extra), Observation.IGNORE)
+                self.assertEqual(editor.recovery, Recovery.CONFLICT)
+
+    def test_a_status_or_full_verification_cannot_authorize_an_uncertain_write(self):
+        editor = self.editor
+        editor.failed(dispatched=True)
+        self.assertEqual(editor.observe_native((1, 0, 0, 0, 0, 0)), Observation.IGNORE)
+        for observed in (native(), native(b"external"), replace(native(), slot=1)):
+            self.assertEqual(editor.review_external(observed, verification=True), Review.CONFLICT)
+            self.assertEqual(editor.recovery, Recovery.RELOAD)
+            self.assertEqual(editor.baseline, native())
+
+    def test_a_failed_background_read_allows_one_automatic_verification(self):
+        editor = self.editor
+        editor.active = editor.slot
+        editor.edited(native(b"mine"))
+        status = (editor.slot, 0, 0, 0, 0, 0)
+        editor.failed(verification=True)
+        self.assertEqual(editor.recovery, Recovery.VERIFY)
+        self.assertEqual(editor.observe_native(status, mapping_crc=False), Observation.READ)
+        editor.failed(verification=True)
+        self.assertEqual(editor.recovery, Recovery.CONFLICT)
+        self.assertEqual(editor.observe_native(status), Observation.IGNORE)
+        self.assertEqual(editor.draft, native(b"mine"))
 
     def test_stage_ledger_uses_raw_bank_and_content(self):
         editor = self.editor

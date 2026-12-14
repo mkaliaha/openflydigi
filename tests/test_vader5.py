@@ -388,7 +388,10 @@ class MacroTests(unittest.TestCase):
                 self.pad, 2, edited, before, code="f5", save=True, expected_active=2)
         commands = [c.args[0][3] for c in send.call_args_list]
         self.assertEqual([cmd for cmd in commands if cmd in (163, 172)], [163, 172] * 3)
-        frames = [c.args[0] for c in send.call_args_list if c.args[0][3] not in (161, 163, 172)]
+        # A low-level write also verifies model and UID before staging.
+        self.assertIn(1, commands)
+        self.assertIn(4, commands)
+        frames = [c.args[0] for c in send.call_args_list if c.args[0][3] not in (1, 4, 161, 163, 172)]
         self.assertTrue(result.saved)
         self.assertEqual([f[3] for f in frames], [164, 165, 173, 174, 173, 174, 174, 166])
         self.assertEqual(frames[2][5:9], bytes([2, 0, 1, 20]))

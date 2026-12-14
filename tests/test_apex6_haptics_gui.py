@@ -237,30 +237,39 @@ class FeedbackWorkerTests(unittest.TestCase):
         self.assertEqual(self.pad.ram(5), before)
         self.assertEqual(self.pad.ram(6), wanted_motors)
 
-    def test_stale_motor_mapping_slot_and_uuid_refused_before_writes(self):
+    def assert_stale_feedback_refused(self):
+        # A stale baseline retires the editor. Each cause gets a fresh
+        # session so a refusal cannot hide a missing guard in the next case.
+        draft = self.profile.nativeConfig.freeze()
+        self.pad.history.clear()
+        self.errors.clear()
+        self.apply()
+        self.assertTrue(self.errors)
+        self.assertTrue(self.profile.dirty)
+        self.assertEqual(self.profile.nativeConfig.freeze(), draft)
+        self.assertFalse(self.profile.canApply or self.app.lighting.canWrite)
+        self.assertFalse(any(cmd in (0x53, 0xa0, 0xa2, 0xa4, 0xa7) for cmd, _ in self.pad.history))
+
+    def test_stale_motors_refused_before_writes(self):
         self.editor.left.scene = 5
-        for change in ("motors", "mapping", "slot", "uid"):
-            with self.subTest(change=change):
-                old_uid, old_map, old_motor = self.pad.uid, self.pad.ram(5), self.pad.ram(6)
-                if change == "motors":
-                    self.pad.maps[0][1] = 2
-                    self.pad.maps[0][2:5] = feedback.BIND_PARAMS
-                elif change == "mapping":
-                    self.pad.configs[0][5] = xmul.timing(old_map, long_ms=4321)
-                elif change == "slot":
-                    self.pad.change_profile(1)
-                else:
-                    self.pad.uid = "ff" * 16
-                self.pad.history.clear()
-                self.errors.clear()
-                self.apply()
-                self.assertTrue(self.errors)
-                self.assertTrue(self.profile.dirty)
-                self.assertFalse(any(cmd in (0x53, 0xa4, 0xa7) for cmd, _ in self.pad.history))
-                self.pad.uid = old_uid
-                self.pad.change_profile(0)
-                self.pad.configs[0][5] = old_map
-                self.pad.maps[0][:] = old_motor
+        self.pad.maps[0][1] = 2
+        self.pad.maps[0][2:5] = feedback.BIND_PARAMS
+        self.assert_stale_feedback_refused()
+
+    def test_stale_mapping_refused_before_writes(self):
+        self.editor.left.scene = 5
+        self.pad.configs[0][5] = xmul.timing(self.pad.ram(5), long_ms=4321)
+        self.assert_stale_feedback_refused()
+
+    def test_stale_slot_refused_before_writes(self):
+        self.editor.left.scene = 5
+        self.pad.change_profile(1)
+        self.assert_stale_feedback_refused()
+
+    def test_stale_uuid_refused_before_writes(self):
+        self.editor.left.scene = 5
+        self.pad.uid = "ff" * 16
+        self.assert_stale_feedback_refused()
 
     def test_failed_mapping_and_motor_writes_rollback_and_keep_edits(self):
         self.editor.grips.level = 2

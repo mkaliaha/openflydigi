@@ -76,6 +76,19 @@ def export_config(path: Path | str, config: ProfileConfig) -> None:
     packages.publish_bytes(path, pack_config(config))
 
 
+def publish_recovery(before: ProfileConfig) -> Path:
+    """Keep automatic editor copies separate from the user's named library."""
+    data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+    folder = data / "openflydigi/apex6/recovery"
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = folder / (uuid.uuid4().hex + ".json")
+    export_config(path, before)
+    recovered = load_config(path)
+    if recovered.source != before.source or recovered.blocks() != before.blocks():
+        raise ValueError(f"Apex recovery backup did not verify at {path}")
+    return path
+
+
 class Library(packages.Library):
     """Named immutable entries, each a self-contained portable profile file."""
 

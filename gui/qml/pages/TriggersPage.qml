@@ -33,15 +33,6 @@ Kirigami.ScrollablePage {
             explanation: "Pick a profile on the Controller page."
         }
 
-        // The legacy views below deliberately omit trigger-motor controls. The profile blob has a
-        // 29-byte trigger-vibration block at offset 154 and this pad does not
-        // have the hardware for it: `GenerateControllerApex5` sets seven
-        // capability flags and `IsSupportTriggerVibration` is not one of them,
-        // while Vader 3, 4 and 5 all set it. Space Station reads and writes
-        // that block only when the flag is on, so on an Apex 5 nobody touches
-        // it. Trigger *haptics* do exist here -- they come out of the force
-        // triggers above, via the effect vocabulary, not a separate motor.
-
         Loader {
             Layout.fillWidth: true
             active: App.profile.apex6 && App.profile.loaded
@@ -90,23 +81,18 @@ Kirigami.ScrollablePage {
             Layout.topMargin: Kirigami.Units.largeSpacing
 
             FormCard.FormTextDelegate {
+                visible: App.devices.adaptiveTriggers
                 text: "Where this applies"
-                description: "Stored in the profile, so it works with no game "
-                             + "integration and nothing running. A game that "
-                             + "drives the triggers itself overrides it while "
-                             + "it runs."
+                description: "The profile stores the effect. A game that drives the triggers can override it during play."
             }
 
-            FormCard.FormDelegateSeparator {}
+            FormCard.FormDelegateSeparator { visible: App.devices.adaptiveTriggers }
 
             FormCard.FormTextDelegate {
+                visible: App.devices.triggerTravel
                 text: "About the travel window"
-                description: "It narrows the physical pull, not what the game "
-                             + "reads: the trigger still reports its full range "
-                             + "over whatever travel is left. Bringing the end "
-                             + "in is a hair trigger, which this pad has no "
-                             + "switch for. It applies under every effect, "
-                             + "including General."
+                description: "Set where the trigger starts responding and where it reaches full output. "
+                             + "Moving the end closer to the start shortens the pull."
             }
         }
     }

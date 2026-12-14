@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+
+"""The same active profile and manual switch contract on every native pad."""
+from collections import deque
+from dataclasses import replace
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from flydigi import gpa6, identity
+from flydigi.application.gpa6_profiles import EditorWrite
+from flydigi.domain.devices import Availability, Observation, Operation, support
+from flydigi.drivers import apex_profiles, vader5
+from flydigi.mock.apex6 import build_pad
+
+
+VARIANTS = (
+    dict(code="k6", device_type=149, features=0x1f),
+    dict(code="k6", device_type=150, firmware="9.0.8.6"),
+    dict(code="f5", dialect="gpa6", firmware="7.2.2.8"),
+    dict(code="k6", device_type=152, firmware="9.0.4.1"),
+)
+
+
+class NativeFamilyTests(unittest.TestCase):
+    def prepare(self, spec):
+        self.pad = build_pad("mock:pad0", 0, spec)
+        self.driver = vader5 if spec["code"] == "f5" else apex_profiles
+        self.uid = self.pad.uid
+        self.pad.history = deque()
+        self.copies = []
+        self.before = self.driver.read_config(self.pad, expected_uid=self.uid)
+
+    def switch(self, slot=1, publish=None):
+        expected = self.before if self.driver is vader5 else self.before.freeze()
+        return self.driver.switch_slot(self.pad, slot, expected_uid=self.uid, expected_config=expected,
+                                       publish_recovery=publish or self.copies.append)
+
+    def mutations(self):
+        return [cmd for cmd, _ in self.pad.history if cmd not in (1, 4, 7, 0xa1, 0xa3)]
+
+    def test_passive_poll_rejects_replaced_peer_after_a1(self):
+        state = gpa6.Protocol.config_state
+        for spec in VARIANTS:
+            with self.subTest(spec=spec):
+                self.prepare(spec)
+                pad_type = vader5.Gpa6Vader5 if self.driver is vader5 else apex_profiles.Apex6
+                pad = pad_type(self.pad, self.uid)
+                self.pad.history.clear()
+                self.assertEqual(pad.status()[0], 0)
+
+                def replace_peer(protocol):
+                    result = state(protocol)
+                    self.pad.uid = "ab" * 13 + "000000"
+                    return result
+
+                with patch.object(gpa6.Protocol, "config_state", replace_peer), self.assertRaises(identity.WrongDevice):
+                    pad.status()
+                self.assertEqual([cmd for cmd, _ in self.pad.history if cmd >= 0xa0], [0xa1, 0xa1])
+                self.assertEqual(self.pad.history[-1][0], 4)
+                self.assertFalse(self.mutations())
+
+    def test_editor_authority_excludes_other_pages_and_other_devices(self):
+        for spec in VARIANTS:
+            with self.subTest(spec=spec):
+                self.prepare(spec)
+                base = self.before.freeze()
+                for ram in base.blocks():
+                    changed = tuple((key, data + b"x" if key == ram else data) for key, data in base.values)
+                    with self.assertRaises(gpa6.ProtocolError):
+                        EditorWrite(base, replace(base, values=changed), lighting=ram != 4, save=True)
+                with self.assertRaises(gpa6.ProtocolError):
+                    EditorWrite(base, replace(base, slot=2), lighting=True, save=False)
+                pad_type = vader5.Gpa6Vader5 if self.driver is vader5 else apex_profiles.Apex6
+                save = EditorWrite(base, base, lighting=False, save=True)
+                self.pad.history.clear()
+                with self.assertRaises(identity.WrongDevice):
+                    pad_type(self.pad, "ff" * 16).write_editor(save, publish_recovery=self.copies.append)
+                with self.assertRaises(ValueError):
+                    pad_type(self.pad, self.uid).write_editor(save, publish_recovery=None)
+                self.assertFalse(self.copies or self.pad.history)
+
+    def test_require_known_global_format_for_switch_but_keep_raw_inspection(self):
+        for versions, state in ((None, Availability.VERIFY), ((99, 19, 10), Availability.UNAVAILABLE),
+                                ((22, 19, 10), Availability.AVAILABLE)):
+            with self.subTest(versions=versions):
+                obs = Observation("pad", "mock:pad0", uid="aa" * 16, code="k6",
+                                  device_type=152, native=True, versions=versions)
+                self.assertEqual(support(obs, Operation.SWITCH).state, state)
+                self.assertTrue(support(obs, Operation.INSPECT).available)
+
+    def test_unknown_format_stops_before_backup_or_selection(self):
+        for versions in ((99, 19, 10), (0, 19, 0)):
+            with self.subTest(versions=versions):
+                self.prepare(VARIANTS[0])
+                self.pad.versions = versions
+                self.assertIn("decode_error", self.driver.snapshot(
+                    self.pad, expected_uid=self.uid)["blocks"]["global"])
+                with self.assertRaises((identity.WrongDevice, gpa6.ProtocolError)):
+                    self.driver.switch_slot(self.pad, 1, expected_uid=self.uid,
+                                            expected_config=None, publish_recovery=self.copies.append)
+                self.assertFalse(self.copies or self.mutations())
+
+    def test_unreadable_or_wrong_bank_globals_stop_before_dispatch(self):
+        for spec in VARIANTS:
+            for reason in ("short", "wrong bank"):
+                with self.subTest(spec=spec, reason=reason):
+                    self.prepare(spec)
+                    read = self.pad.ram
+
+                    def malformed(ram):
+                        data = read(ram)
+                        if ram == 1:
+                            return data[:-1] if reason == "short" else b"\x01\x03" + data[2:]
+                        return data
+
+                    with patch.object(self.pad, "ram", malformed), self.assertRaises(gpa6.ProtocolError):
+                        self.switch()
+                    self.assertFalse(self.copies or self.mutations())
+
+    def test_malformed_global_prefix_denies_even_an_unchanged_save(self):
+        for spec in VARIANTS:
+            with self.subTest(spec=spec):
+                self.prepare(spec)
+                original = self.pad.ram
+
+                def wrong_slot(ram):
+                    raw = original(ram)
+                    return b"\x01\x03" + raw[2:] if ram == 1 else raw
+
+                with patch.object(self.pad, "ram", wrong_slot), self.assertRaises(gpa6.ProtocolError):
+                    self.driver.write_config(self.pad, self.before, expected_uid=self.uid, expected_slot=0,
+                                             expected_config=self.before, save=True,
+                                             publish_recovery=self.copies.append)
+                self.assertFalse(self.copies or self.mutations())
+
+    def test_shortcut_during_final_build_query_prevents_switch(self):
+        from flydigi.drivers.gpa6_pad import _Selection
+        info = _Selection.info
+        for spec in VARIANTS:
+            with self.subTest(spec=spec):
+                self.prepare(spec)
+
+                def shortcut(protocol):
+                    result = info(protocol)
+                    self.pad.change_profile(2)
+                    return result
+
+                with patch.object(_Selection, "info", shortcut), self.assertRaises(gpa6.ReloadRequired):
+                    self.switch()
+                self.assertEqual(self.pad.slot, 2)
+                self.assertFalse(self.mutations())
+
+    def test_only_one_mutation_with_a_detached_backup_and_verified_destination(self):
+        for spec in VARIANTS:
+            with self.subTest(spec=spec):
+                self.prepare(spec)
+                self.assertTrue(self.switch(0).freeze().same_baseline(self.before.freeze()))
+                self.assertFalse(self.copies or self.mutations())
+                result = self.switch()
+                self.assertEqual(self.mutations(), [0xa2])
+                copy, = self.copies
+                self.assertTrue(copy.freeze().same_baseline(self.before.freeze()))
+                self.assertEqual(result.cfg_id, 1)
+                self.assertEqual(result.blocks(), {key: self.pad.ram(key) for key in result.blocks()})
+
+    def test_post_backup_replacement_or_lighting_change_cannot_authorize_switch(self):
+        for spec in VARIANTS:
+            for field in ("uid", "lighting"):
+                with self.subTest(spec=spec, field=field):
+                    self.prepare(spec)
+
+                    def changed(_):
+                        if field == "uid":
+                            self.pad.uid = "bb" * 13 + "000000"
+                        else:
+                            from flydigi.codecs.gpa6.lighting import LightingConfig
+                            other = LightingConfig(self.pad.ram(4))
+                            other.mode = 2
+                            self.pad.configs[0][4] = other.encode()
+
+                    with self.assertRaises((identity.WrongDevice, gpa6.ReloadRequired)):
+                        self.switch(publish=changed)
+                    self.assertFalse(self.mutations())
+
+    def test_post_dispatch_failure_requires_reload_without_a_second_switch(self):
+        for spec in VARIANTS:
+            with self.subTest(spec=spec):
+                self.prepare(spec)
+                self.pad.faults[0xa2] = deque(["drop"])
+                with self.assertRaises(gpa6.ReloadRequired):
+                    self.switch()
+                self.assertEqual(self.mutations(), [0xa2])
+                self.assertEqual(len(self.copies), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

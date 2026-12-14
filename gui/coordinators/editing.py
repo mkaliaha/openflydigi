@@ -5,7 +5,7 @@
 """Synchronize the profile and lighting editors with verified device replies."""
 from PySide6.QtCore import QObject, Signal, Slot
 
-from flydigi.application.legacy_profiles import Destination, EditorSnapshot
+from flydigi.application.legacy_profiles import Destination, EditorBaseline, EditorSnapshot
 from flydigi.codecs import legacy
 
 
@@ -45,6 +45,7 @@ class Editing(QObject):
         profile.cfgIdChanged.connect(self.profile_loading)
         selection.reconnect.connect(self.reconnected)
         selection.resetEditors.connect(self.clear_pad_editors)
+        selection.retired.connect(self.retire_refresh)
         selection.retired.connect(profile.cancelSelection)
         selection.retired.connect(lighting.cancelSelection)
 
@@ -59,11 +60,12 @@ class Editing(QObject):
         worker.library_restored.connect(library.restored)
         self._profile.loadRequested.connect(worker.load_profile)
         self._profile.loadCurrentRequested.connect(worker.load_current_profile)
-        self._profile.writeRequested.connect(worker.write_profile)
+        self._worker = worker
+        self._profile.writeRequested.connect(self.submit_legacy_profile)
         self._profile.apex6WriteRequested.connect(worker.write_apex6_profile)
         self._profile.resetRequested.connect(worker.reset_profile)
         self._profile.switchCopyRequested.connect(worker.copy_to_switch)
-        self._lighting.writeRequested.connect(worker.write_lighting)
+        self._lighting.writeRequested.connect(self.submit_legacy_lighting)
         self._lighting.apex6WriteRequested.connect(submit_apex_lighting)
         self._vader5.library.requested.connect(worker.vader_library)
         worker.vader_library_finished.connect(self._vader5.library.finished)
@@ -88,6 +90,27 @@ class Editing(QObject):
         worker.legacy_lighting_uncertain.connect(self.legacy_lighting_uncertain)
         worker.apex6_lighting_loaded.connect(self.apex6_lighting_loaded)
         worker.apex6_lighting_written.connect(self.apex6_lighting_written)
+
+    def _legacy_baseline(self, uid, raw):
+        profile = self._profile.legacyBaseline(uid, raw)
+        lights = self._lighting.legacyBaseline(uid, raw)
+        if profile is not None and lights is not None:
+            return EditorBaseline(uid, raw, profile, lights)
+        return None
+
+    def submit_legacy_profile(self, request):
+        before = self._legacy_baseline(request.uid, request.raw) if request.save else None
+        self._worker.write_profile(request, before)
+
+    def submit_legacy_lighting(self, blob, previous, save, uid, slot):
+        before = self._legacy_baseline(uid, slot) if save else None
+        self._worker.write_lighting(blob, previous, save, uid, slot, before)
+
+    def retire_refresh(self):
+        # A failed info poll can retire the connection before its A1 reply
+        # ever arrives. The next connection has no discard approval, even
+        # for the same UUID and an unchanged draft revision.
+        self.native_refresh_pending = None
 
     def reconnected(self):
         self.read_the_rest(keep_edits=True)
@@ -159,15 +182,19 @@ class Editing(QObject):
 
     def guard_lighting(self):
         profile = self._profile
+        if profile.apex6:
+            # Both editors write against the same verified native snapshot.
+            self._lighting.setProfileBlocked(profile.writing or not profile.canApply)
+            return
         self._lighting.setProfileBlocked(profile.writing or profile.reloadRequired or profile.refreshing
                                          or (profile.loaded and profile.cfgId != profile.slots.active))
 
     def profile_loading(self):
         if self._profile.reloadRequired:
-            # Keep the draft but revoke its write target. The next verified
-            # profile read must refresh lighting even on the same slot.
+            # Revoke the write target. A matching recheck must keep the
+            # lighting draft. A deliberate reload reads both editors anew.
             self._lighting.setActive(-1)
-            if self._profile.apex6:
+            if self._profile.apex6 and not self._profile.verifyRequired:
                 self._lighting_profile = -1
             return
         slot = self._profile.cfgId
@@ -177,7 +204,14 @@ class Editing(QObject):
 
     @Slot(str, int)
     def apex6_reload_required(self, uid, slot):
-        if self.selection.backend_key == ("k6", uid) and self._profile.requireReload(slot):
+        if self.selection.backend_key != ("k6", uid):
+            return
+        if slot == -1:
+            # Settings apply across profiles. An uncertain A0 revokes the
+            # active editor even if a quick switch has changed its slot.
+            self._settings.setRecoveryRequired(True)
+            slot = self._profile.cfgId
+        if self._profile.requireReload(slot):
             self.native_refresh_pending = None
 
     def legacy_status(self, raw):
@@ -225,7 +259,7 @@ class Editing(QObject):
             # Even an explicit discard only covers the draft reviewed then.
             if (revision == self.revision and not (self._profile.writing or self._lighting.writing)
                     and not (keep_edits and (self._profile.dirty or self._lighting.dirty))):
-                if not keep_edits and not self._profile.reloadRequired:
+                if not keep_edits:
                     self._lighting.clear(apex6=True, reloading=True)
                 self._profile.reloadActive(slot, retain=self._lighting.dirty or self._lighting.saveNeeded)
                 return
@@ -285,7 +319,11 @@ class Editing(QObject):
                 self._lighting.configLoaded(config.lighting.data, config.uid, config.lighting.slot)
             else:
                 self.apex6_lighting_loaded(config.block(4), config.uid, slot)
+                self._settings.setRecoveryRequired(False)
             self._device.status = f"Profile {slot + 1} read"
+        elif self._profile.verifyRequired and not self._profile.refreshing:
+            # A later Check again must not inherit a failed discard approval.
+            self._lighting.cancelReload()
         self._profile.finishSelection(request)
 
     def apex6_lighting_loaded(self, blob, uid, slot):
@@ -311,6 +349,8 @@ class Editing(QObject):
     def profile_write_finished(self, request, result, reload_required):
         if not self._profile.finishWrite(request, result, reload_required=reload_required):
             return
+        if result.committed is not None:
+            self._lighting.legacyProfileSaved(result.committed)
         where = "saved to flash" if result.saved else "in memory only"
         self._device.status = (
             f"Profile {request.cfg_id + 1}: wrote {result.packets} packet(s), {where}")
@@ -329,8 +369,10 @@ class Editing(QObject):
         if self._lighting.confirmWritten(result.data, result.save_acknowledged, uid, result.slot):
             self._profile.apex6LightingWritten(result, uid)
 
-    def lighting_written(self, packets, saved, blob, uid, slot):
+    def lighting_written(self, packets, saved, blob, uid, slot, committed):
         if not self._lighting.confirmWritten(blob, saved, uid, slot):
             return
+        if committed is not None:
+            self._profile.legacyLightingSaved(committed)
         where = "saved to flash" if saved else "in memory only"
         self._device.status = f"Lighting: wrote {packets} packet(s), {where}"

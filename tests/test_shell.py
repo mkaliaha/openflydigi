@@ -308,6 +308,68 @@ def test_gpa6_controller_page_follows_a_shortcut_without_reload(qt_app):
                 app.shutdown()
 
 
+def test_gpa6_apex_recheck_retains_drafts(qt_app):
+    with isolated_pad_bus(dict(code="k6", device_type=150, firmware="9.0.8.6")):
+        app, engine, window = load_shell(qt_app)
+        try:
+            window.show()
+            window.openSection(ALL_SECTIONS.index("Controller"))
+            pump(qt_app, 12)
+            pad = mock.instance("mock:pad0")
+            profile = app.profile
+            profile.nativeButtons.addAction()
+            app.lighting.effect = 2
+            draft = profile.nativeConfig.freeze()
+            original = pad.ram(4)
+            slot = pad.slot
+            pad.history.clear()
+            pad.change_profile((slot + 1) % 4)
+            app.pollProfile()
+            pump(qt_app, 12)
+            pad.configs[slot][4] = blocks.encode_lighting({
+                "base": {"mode": 4, "config": {"brightness": 27, "speed": 50}}})
+            pad.change_profile(slot)
+            app.pollProfile()
+            pump(qt_app, 12)
+            button = window.findChild(QObject, "reloadButton")
+            row = window.findChild(QObject, "reloadRow")
+            discard = window.findChild(QObject, "discardConflictingProfile")
+            check("a real conflict offers a nondestructive recheck and a separate discard",
+                  profile.reloadRequired and not app.lighting.canWrite and discard and discard.isVisible()
+                  and button.property("text") == row.property("text") == "Check again")
+            QMetaObject.invokeMethod(row, "click")
+            pump(qt_app, 12)
+            check("a conflicting recheck leaves both drafts locked and opens no discard dialog",
+                  profile.reloadRequired and profile.dirty and app.lighting.dirty
+                  and not any(d.property("visible") for d in window.findChildren(QObject, "discardProfileDialog")))
+            pad.configs[slot][4] = original
+            QMetaObject.invokeMethod(button, "click")
+            pump(qt_app, 12)
+            check("a matching recheck re-enables editing with the same mapping and lighting drafts",
+                  profile.canApply and app.lighting.canWrite and profile.nativeConfig.freeze() == draft
+                  and profile.dirty and app.lighting.dirty and app.lighting.effect == 2
+                  and button.property("text") == "Reload from pad")
+            pad.configs[slot][5] = xmul.timing(pad.ram(5), long_ms=4321)
+            app.pollProfile()
+            pump(qt_app, 12)
+            QMetaObject.invokeMethod(discard, "click")
+            pump(qt_app, 6)
+            prompt = next((d for d in window.findChildren(QObject, "discardProfileDialog")
+                           if d.property("visible")), None)
+            check("discarding a real conflict still waits for approval",
+                  prompt and profile.dirty and app.lighting.dirty and not profile.canApply)
+            if prompt:
+                QMetaObject.invokeMethod(prompt.findChild(QObject, "confirmProfileDiscard"), "trigger")
+                pump(qt_app, 12)
+                check("confirmed reload replaces both drafts with the active profile",
+                      profile.canApply and app.lighting.canWrite and not profile.dirty and not app.lighting.dirty
+                      and profile.nativeConfig.mapping.blob == pad.ram(5) and app.lighting.effect != 2)
+            check("a recheck only reads the active profile",
+                  not {0x53, 0xa0, 0xa2, 0xa4, 0xa7}.intersection(cmd for cmd, _ in pad.history))
+        finally:
+            app.shutdown()
+
+
 def test_apex_switch_cancels_gestures_started_during_backup(qt_app):
     from flydigi.storage.apex6 import Library
 
@@ -1141,6 +1203,7 @@ def test_apex6_pages_and_switching_back_to_apex5(qt_app):
         native.features |= 1 << gpa6.FEATURES.index("screen")
         native.change_profile(2)
         app, engine, window = load_shell(qt_app)
+        window.show()
         pump(qt_app)
         check("native startup reads the current slot", app.profile.cfgId == native.slot == 2)
         check("native startup loads settings and lighting", app.settings.loaded and app.lighting.loaded)
@@ -1197,15 +1260,33 @@ def test_apex6_pages_and_switching_back_to_apex5(qt_app):
               window.property("openPageTitle") == "Controller" and window.property("showingVaderPage")
               and window.findChild(QObject, "vaderBackup").isEnabled())
         window.openSection(ALL_SECTIONS.index("Triggers"))
-        for row, name, supported in ((0, "Apex 6", True), (1, "Apex 5", True), (2, "legacy Vader", False)):
+        for row, name in enumerate(("Apex 6", "Apex 5", "legacy Vader")):
             app.selectDevice(row, False)
             deadline = time.monotonic() + 5
             while not (app.padReady and app.profile.loaded) and time.monotonic() < deadline:
                 pump(qt_app, 1)
             check(f"Vader Triggers follows {name} capabilities",
-                  window.property("openPageTitle") == ("Triggers" if supported else "Controller")
+                  window.property("openPageTitle") == "Triggers"
                   and not window.property("showingVaderPage")
-                  and ("Triggers" in window.property("drawerSections").toVariant()) == supported)
+                  and "Triggers" in window.property("drawerSections").toVariant())
+            if row:
+                pump(qt_app, 4)
+                page = next((p for p in window.findChildren(QObject, "triggersPage") if p.isVisible()), None)
+                check(f"{name} shows travel and gates adaptive effects independently",
+                      page is not None and page.findChild(QObject, "strokeStart_left").isVisible()
+                      and page.findChild(QObject, "effect_left").isVisible() == (row == 1))
+            if row == 2:
+                side = app.profile.triggers.left
+                original = bytes(app.profile.config.blob)
+                side.effect = 3
+                check("Vader rejects force effects even through the model", not app.profile.dirty)
+                side.strokeStart = 32
+                edited = bytes(app.profile.config.blob)
+                check("Vader travel touches only the left curve",
+                      side.strokeStart == 32 and edited != original
+                      and edited[:123] == original[:123] and edited[130:] == original[130:])
+                app.reload()
+                pump(qt_app, 8)
             app.selectDevice(3, False)
             wait_for_vader(qt_app, app.vader5)
         app.devices.select(1)
@@ -1399,10 +1480,10 @@ def test_native_colour_dialog_belongs_to_the_loaded_profile(qt_app):
         entered, resume = Event(), Event()
         read = apex6.Backend.load_current_profile
 
-        def delayed(backend, request):
+        def delayed(backend, request, **options):
             entered.set()
             resume.wait(4)
-            read(backend, request)
+            read(backend, request, **options)
 
         with patch.object(apex6.Backend, "load_current_profile", delayed):
             try:
@@ -1675,7 +1756,7 @@ def test_native_profile_number_submission(qt_app):
             field = page.findChild(QObject, "nativeZoneStart")
             apply = page.findChild(QObject, "vaderApply" if vader else "applyButton")
             save = page.findChild(QObject, "vaderSave" if vader else "saveButton")
-            confirm = page.findChild(QObject, "vaderConfirmWrite")
+            confirm = page.findChild(QObject, "vaderConfirmWrite" if vader else "nativeConfirmWrite")
 
             def click(button):
                 QTest.mouseClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
@@ -1688,15 +1769,14 @@ def test_native_profile_number_submission(qt_app):
                     type_number(window, field, value)
                     click(button)
                     check(f"{code} {button.objectName()} rejects {value} without applying the old start",
-                          profile.dirty and not profile.writing and (not vader or not confirm.property("enabled"))
+                          profile.dirty and not profile.writing and not confirm.property("enabled")
                           and not any(cmd in (0xa4, 0xa7) for cmd, _ in pad.history))
             for button, value in ((save, 85), (apply, 90)):
                 pad.history.clear()
                 type_number(window, field, value)
                 click(button)
-                if vader:
-                    check(f"{code} confirms {value}", confirm.property("enabled"))
-                    QMetaObject.invokeMethod(confirm, "trigger")
+                check(f"{code} confirms {value}", confirm.property("enabled"))
+                QMetaObject.invokeMethod(confirm, "trigger")
                 pump(qt_app, 12)
                 zones = xmul.MappingConfig(pad.ram(5)).trigger_zones("left")
                 check(f"{code} {button.objectName()} writes the complete value {value}",
@@ -1757,6 +1837,7 @@ def test_apex6_apply_keeps_the_next_typed_value(qt_app):
               not app.profile.writing and field.property("contentItem").property("text") == "37")
         QTest.keyClick(window, Qt.Key.Key_5)
         QMetaObject.invokeMethod(page.findChild(QObject, "applyButton"), "click")
+        QMetaObject.invokeMethod(page.findChild(QObject, "nativeConfirmWrite"), "trigger")
         pump(qt_app, 12)
         stored = blocks.mapping_header(mock.instance("mock:pad0").ram(5))
         check("the complete number reaches the controller", stored["double_press_ms"] == 375)
@@ -2323,6 +2404,7 @@ def test_apex6_uncertain_save_disables_both_editors(qt_app):
         pad.faults[0xa7] = deque(["drop"])
         save = window.findChild(QObject, "saveButton")
         QMetaObject.invokeMethod(save, "click")
+        QMetaObject.invokeMethod(window.findChild(QObject, "nativeConfirmWrite"), "trigger")
         pump(qt_app, 20)
         check("a lost Apex Save retains drafts and disables the profile footer",
               app.profile.reloadRequired and app.profile.dirty and app.lighting.dirty
@@ -2596,8 +2678,8 @@ def test_vader5_same_receiver_refresh(qt_app):
         app.selection.poll_pad()
         check("background slot checks leave the editor available", editor.editable)
         finish()
-        check("the connected poll checks one identity and slot without reading all RAM",
-              [cmd for cmd, _ in pad.history] == [1, 4, 7, 0xa1] and not other.history
+        check("the connected poll qualifies the reader and confirms the UUID after status without reading RAM",
+              [cmd for cmd, _ in pad.history] == [1, 4, 7, 0xa1, 4] and not other.history
               and editor.revision == revision)
         pad.change_profile(0)
         app.selection.poll_pad()
@@ -3087,6 +3169,7 @@ def main():
                      test_startup_reads_only_the_open_profile,
                      test_apex5_reload_follows_the_profile_chosen_on_the_pad,
                      test_gpa6_controller_page_follows_a_shortcut_without_reload,
+                     test_gpa6_apex_recheck_retains_drafts,
                      test_apex_switch_cancels_gestures_started_during_backup,
                      test_the_models_reflect_what_the_pad_reported,
                      test_a_charging_pad_says_so_rather_than_a_level,

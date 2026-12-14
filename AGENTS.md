@@ -24,7 +24,8 @@ profile module and its generators have a separate license from most backend code
   [migration record](docs/development/architecture-progress.md). Keep
   domain and codec code pure. CLI and Qt share application operations.
   Verify the original full identity on the claimed handle before effects.
-  Keep GPA6 behavior consistent between Apex 6, Apex 6 Pro and Vader 5 Pro.
+  Keep behavior consistent within each [controller family](docs/development/controller-families.md).
+  This covers Apex 5 with legacy Vader and Apex 6 and Pro with GPA6 Vader.
   Share policy and tests for common features. Document the hardware or
   firmware evidence for any differences and keep unverified capabilities gated.
   Register shipped commands and their launch dependencies in

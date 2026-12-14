@@ -77,7 +77,7 @@ class ActiveLightingTests(MockBusTests):
             pad.history.clear()
             app.selection.poll_pad()
             until(lambda: not editor._checking and not editor.busy)
-            self.assertEqual([cmd for cmd, _ in pad.history], [1, 4, 7, 0xa1])
+            self.assertEqual([cmd for cmd, _ in pad.history], [1, 4, 7, 0xa1, 4])
             editor.setLight("mode", 1)
             editor.writeLighting(editor.revision, True)
             until(lambda: not editor.busy)
@@ -202,14 +202,15 @@ class BuildExtension(unittest.TestCase):
         original = self.read()
         wanted = original.copy()
         wanted.set_setting("quick_switch", not original.settings()["quick_switch"])
-        read_config = vader5.read_config
+        snapshot = vader5.snapshot
         publications = []
 
         def changed_build(*args, **kwargs):
-            self.pad.main_firmware = 0x7228  # independently qualified, same UID and formats
-            return read_config(*args, **kwargs)
+            if publications:
+                self.pad.main_firmware = 0x7228  # independently qualified, same UID and formats
+            return snapshot(*args, **kwargs)
 
-        with patch.object(vader5, "read_config", side_effect=changed_build):
+        with patch.object(vader5, "snapshot", side_effect=changed_build):
             with self.assertRaisesRegex(gpa6.ReloadRequired, "changed after write"):
                 vader5.write_config(self.pad, wanted, expected_uid=self.pad.uid,
                                     expected_slot=original.cfg_id, expected_config=original,

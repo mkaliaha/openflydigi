@@ -129,6 +129,7 @@ class HapticTests(unittest.TestCase):
 
     def test_guarded_apply_and_restore_both_domains(self):
         pad=captured_pad();before={ram:pad.ram(ram) for ram in (1,4,5,6)}
+        pad.history = deque()  # Keep the first trigger step through full-slot Save verification.
         result=haptics.edit(pad,lambda c:c.set_vibration('left',enabled=False,level=2),save=True)
         self.assertEqual(pad.ram(5),result.mapping.blob)
         self.assertEqual(pad.ram(6),result.motors.blob)

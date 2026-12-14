@@ -22,6 +22,8 @@ Edits land in working memory. Use --save to commit them to flash and
 activate new macros on Vader 5 Pro. Back up before writing. Use the
 desktop app for Vader backups that include the separate macro store.
 """
+from __future__ import annotations
+
 import argparse
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -147,21 +149,29 @@ class Job:
     code: str
     device_type: int
 
-    def read(self) -> profiles.ProfileSnapshot:
+    def read(self) -> profiles.ProfileSnapshot | profiles.EditorBaseline:
+        if getattr(self.args, "save", False):
+            return profiles.read_editor(self.port, select=self.args.cfg).baseline
         return profiles.select_and_read(self.port, self.args.cfg)
 
-    def commit(self, snapshot: profiles.ProfileSnapshot, new: legacy.MappingConfig) -> int:
+    def commit(self, snapshot: profiles.ProfileSnapshot | profiles.EditorBaseline,
+               new: legacy.MappingConfig) -> int:
         slot, save = self.args.cfg, self.args.save
-        edit = profiles.ProfileEdit(slot, legacy.logical_slot(slot), snapshot.packed,
-                                    legacy.pack_config(new), save, raw=snapshot.raw)
-        result = profiles.apply_profile(self.port, edit)
+        if save:
+            if not isinstance(snapshot, profiles.EditorBaseline):
+                raise profiles.ProfileWriteRefused("Reload the profile and lighting before saving.")
+            result = profiles.save_editor(self.port, snapshot, profile=legacy.pack_config(new))
+        else:
+            edit = profiles.ProfileEdit(slot, legacy.logical_slot(slot), snapshot.packed,
+                                        legacy.pack_config(new), False, raw=snapshot.raw)
+            result = profiles.apply_profile(self.port, edit)
         return report_write(slot, new, snapshot.draft(), save, self.code, result)
 
 
 def report_write(cfg_id, new, old, save, code, result):
     print(f"wrote {result.packets} packet(s) to profile {cfg_id}")
     if result.macro_reapplied:
-        print("re-applied the profile so the pad plays the new macro")
+        print("re-applied the profile after editing its inline macros")
     if result.saved:
         print(f"saved to flash (slot tag now {result.data_version})")
     elif save:
@@ -191,7 +201,7 @@ def build_parser():
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p = sub.add_parser("list", help="browse profiles, then restore the active bank. "
-                        "Selecting slots can discard unsaved Vader changes")
+                        "Selecting slots can discard unsaved mapping and lighting changes")
     register(p, list_profiles, Effect.SELECT)
     p = sub.add_parser("show", help="show one profile in full")
     register(p, show_profile, Effect.SELECT)

@@ -24,6 +24,10 @@ Use **Controller** to read the active profile, select one of four slots or
 save the current slot. **Device** applies global settings immediately.
 **Lighting** offers six effects and up to eight colours. Choose **Apply**
 or **Apply and save**. Use **Apply / Save profile** for mappings and feedback.
+Review the controller and profile number before confirming. The desktop
+verifies a [recovery copy](controllers.md#gpa6-recovery-files) before writing.
+Lighting Apply leaves the mapping alone. Saving can also update its format
+when the firmware requires a conversion.
 
 In **Buttons**, assign up to five actions to a button in each of four layers
 (Base and three Shift layers). Choose from seven press behaviors and set

@@ -76,14 +76,13 @@ class NativePlans(unittest.TestCase):
             with self.assertRaises(ValueError):
                 replace(valid, wanted=changed)
 
-    def test_only_migration_capable_lighting_save_needs_the_entire_slot(self):
+    def test_every_save_needs_the_entire_slot_and_apply_stays_narrow(self):
         for version in (18, 19, 110):
             pad = pad_for(version)
-            old = pad.ram(4)
-            for save in (True, False):
-                edit = plan_edit(4, old, version, bytes, save=save)
-                self.assertEqual(edit.data, old)
-                self.assertEqual(edit.required_reads, (1, 4, 5, 6) if save and version == 110 else (4,))
+            for ram in (4, 5):
+                for save in (True, False):
+                    edit = plan_edit(ram, pad.ram(ram), version, bytes, save=save)
+                    self.assertEqual(edit.required_reads, (1, 4, 5, 6) if save else (ram,))
 
     def test_saved_layout_and_metadata_match_the_exact_proposal(self):
         for firmware, touched in ((0x9068, (5,)), (0x9086, ())):

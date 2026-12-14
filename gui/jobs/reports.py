@@ -16,7 +16,7 @@ from flydigi.domain.native import EditResult, Snapshot
 
 if TYPE_CHECKING:
     from flydigi.application.restore import Preview
-    from flydigi.application.legacy_profiles import EditorSnapshot, ResetResult, SwitchCopy, WriteResult
+    from flydigi.application.legacy_profiles import EditorBaseline, EditorSnapshot, ResetResult, SwitchCopy, WriteResult
     from .requests import ProfileWrite
     from flydigi.application.dock import Observation as DockObservation
     from flydigi.domain.dock import DockRequest, DockLights, SwitchRequest
@@ -166,9 +166,10 @@ class LightingWritten:
     blob: bytes
     uid: str
     slot: int
+    committed: EditorBaseline | None
 
     def notify(self, port: DeviceWorker) -> None:
-        port.lighting_written.emit(self.packets, self.saved, self.blob, self.uid, self.slot)
+        port.lighting_written.emit(self.packets, self.saved, self.blob, self.uid, self.slot, self.committed)
 
 
 @dataclass(frozen=True)
@@ -275,7 +276,7 @@ class VaderSnapshotFinished:
 @dataclass(frozen=True)
 class VaderConfigFinished:
     request: VaderRequest
-    observed: Snapshot | Preview | list | None
+    observed: Snapshot | Preview | list | tuple[int, ...] | None
     message: str
     reload: bool
 

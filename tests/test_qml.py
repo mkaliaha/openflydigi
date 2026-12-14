@@ -51,9 +51,10 @@ def main():
     # and a page that only lays out correctly under Basic would pass here and
     # fail in front of a user.
     QQuickStyle.setStyle("org.kde.desktop")
-    # Explicit GPA6 switches publish recovery entries. Standalone runs
-    # must keep mock profiles out of the user's real library too.
-    with tempfile.TemporaryDirectory() as data, patch.dict(os.environ, XDG_DATA_HOME=data):
+    # Controller selections persist in QSettings. Explicit GPA6 switches
+    # publish recovery entries. Keep both in the test's own directories.
+    with tempfile.TemporaryDirectory() as data, patch.dict(
+            os.environ, XDG_DATA_HOME=data, XDG_CONFIG_HOME=os.path.join(data, "config")):
         return QUICK_TEST_MAIN_WITH_SETUP(
             "apex5", Setup, sys.argv, os.path.join(HERE, "qml"))
 

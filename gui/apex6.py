@@ -6,11 +6,12 @@ from .jobs.requests import ApexSwitch, ProfileWrite
 
 from .jobs import reports
 
-from flydigi import gpa6
+from flydigi import gpa6, identity
 from flydigi.codecs.gpa6 import blocks
-from flydigi.codecs.gpa6.profiles import ProfileConfig
+from flydigi.application.gpa6_profiles import EditorWrite
 from flydigi.domain.native import EditResult, Snapshot
 from flydigi.drivers import apex_profiles
+from flydigi.storage import apex6 as packages
 from flydigi.storage.apex6 import Library
 
 
@@ -39,8 +40,9 @@ class Backend:
     """Worker-side adapter bound to a full UUID for the life of the handle."""
     def __init__(self, worker, ctrl, verified_uid=None):
         self.worker, self.ctrl = worker, ctrl
-        self.protocol = gpa6.Protocol(ctrl)
-        self.uid = verified_uid or self.protocol.uid()
+        self.uid = verified_uid or gpa6.Protocol(ctrl).uid()
+        self.pad = apex_profiles.Apex6(ctrl, self.uid)
+        self.protocol = self.pad.reader
 
     def _check(self, uid=None, slot=None):
         if (uid is not None and uid != self.uid) or self.protocol.uid() != self.uid:
@@ -49,16 +51,21 @@ class Backend:
             raise gpa6.ProtocolError("Active profile changed; reload before writing")
 
     def refresh_info(self):
-        info = self.protocol.info()
+        with self.ctrl.claim():
+            info = self.protocol.info()
+            state = self.pad.status()
         info["battery_steps"] = 10
         self.worker.publish(reports.InfoChanged(info))
-        self.refresh_status()
+        self.worker.publish(reports.NativeStatus(state))
 
     def refresh_status(self):
-        self.worker.publish(reports.NativeStatus(self.protocol.config_state()))
+        self.worker.publish(reports.NativeStatus(self.pad.status()))
 
     def refresh_transport(self):
-        info = self.protocol.info()
+        with self.ctrl.claim():
+            info = self.protocol.info()
+            if self.protocol.uid() != self.uid:
+                raise identity.WrongDevice("Selected Apex 6 UUID changed.")
         version = info["firmware"][0]
         self.worker.publish(reports.VersionsChanged({
             "main": ".".join(str((version >> shift) & 15) for shift in (12, 8, 4, 0)),
@@ -79,22 +86,22 @@ class Backend:
             publish_recovery=recover, check_cancelled=self.worker.check_cancelled)
         self.worker.publish(reports.CurrentProfileLoaded(request, config.freeze()))
 
-    def load_current_profile(self, request):
-        config = apex_profiles.read_config(self.ctrl, expected_uid=self.uid)
+    def load_current_profile(self, request, *, verify_global=False):
+        config = apex_profiles.read_config(self.ctrl, expected_uid=self.uid, verify_global=verify_global)
         self.worker.publish(reports.CurrentProfileLoaded(request, config.freeze()))
 
+    @staticmethod
+    def _recover(before):
+        try:
+            return packages.publish_recovery(before)
+        except (OSError, ValueError) as exc:
+            # A local publication failure must not disconnect the device.
+            raise ValueError(f"Could not verify the recovery backup. No changes were sent. {exc}") from exc
+
     def write_profile(self, request: ProfileWrite):
-        old = ProfileConfig.thaw(request.baseline)
-        config = ProfileConfig.thaw(request.candidate)
-        uid, slot = request.baseline.uid, request.baseline.slot
-        if slot is None or (old.source["uid"], old.source["slot"]) != (uid, slot):
-            raise gpa6.ProtocolError("Profile source changed. Reload before writing.")
-        if config.cfg_id != slot or config.source != old.source or config.lighting != old.lighting:
-            raise gpa6.ProtocolError("This editor only changes the current profile's mappings and feedback")
-        self._check(uid, slot)
-        verified = apex_profiles.write_config(
-            self.ctrl, config, save=request.save, expected_uid=self.uid,
-            expected_slot=slot, expected_config=old, check_cancelled=self.worker.check_cancelled)
+        edit = EditorWrite(request.baseline, request.candidate, lighting=False, save=request.save)
+        verified = self.pad.write_editor(
+            edit, publish_recovery=self._recover, check_cancelled=self.worker.check_cancelled)
         self.worker.publish(reports.Apex6ProfileWritten(request, verified.freeze()))
 
     def load_lighting(self):
@@ -107,30 +114,15 @@ class Backend:
         self.worker.publish(reports.Apex6LightingLoaded(data, self.uid, fingerprint[0]))
 
     def write_lighting(self, blob, previous, save, uid, slot, reviewed):
-        def edit(current):
-            if current != previous:
-                raise gpa6.ProtocolError("Lighting changed on the pad. Reload before writing.")
-            return blob
-
         if uid != self.uid:
             raise gpa6.ProtocolError("Controller changed. Reload before writing.")
-        if save:
-            # A7 persists the whole slot, even when the light bytes are
-            # unchanged. Build the candidate from the reviewed snapshot so
-            # local mapping and motor drafts cannot leak into this Save.
-            if (not isinstance(reviewed, Snapshot) or (reviewed.uid, reviewed.slot) != (uid, slot)
-                    or reviewed.block(4) != previous):
-                raise gpa6.ProtocolError("Reload the active profile before saving lighting.")
-            before = ProfileConfig.thaw(reviewed)
-            candidate = before.copy()
-            candidate.lighting = blob
-            verified = apex_profiles.write_config(
-                self.ctrl, candidate, save=True, expected_uid=uid, expected_slot=slot,
-                expected_config=before, check_cancelled=self.worker.check_cancelled)
-            result = EditResult(verified.lighting, slot, True, reviewed, verified.freeze())
-        else:
-            result = apex_profiles.edit_ram(self.ctrl, 4, edit, expected_uid=uid, expected_slot=slot,
-                                           check_cancelled=self.worker.check_cancelled)
+        if (not isinstance(reviewed, Snapshot) or (reviewed.uid, reviewed.slot) != (uid, slot)
+                or reviewed.block(4) != previous):
+            raise gpa6.ProtocolError("Reload the active profile before editing lighting.")
+        edit = EditorWrite.for_lighting(reviewed, blob, save=save)
+        verified = self.pad.write_editor(
+            edit, publish_recovery=self._recover, check_cancelled=self.worker.check_cancelled)
+        result = EditResult(verified.lighting, slot, save, reviewed, verified.freeze())
         self.worker.publish(reports.Apex6LightingWritten(result, uid))
         self.worker.publish(reports.Status("Lighting verified" + (" and profile save acknowledged" if result.save_acknowledged else
                                 "; the controller may retain applied changes without saving")))

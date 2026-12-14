@@ -57,6 +57,7 @@ TestCase {
         findChild(page, "nativeFeedbackLevel_left").moved(3);
         verify(!App.profile.nativeHaptics.right.enabled);
         findChild(page, "applyButton").clicked();
+        findChild(page, "nativeWriteDialog").customFooterActions[0].trigger();
         tryCompare(App.profile, "writing", false, 5000);
         compare(App.profile.dirty, false);
         compare(Fixture.nativeFeedback("grips").vibration.level, 2);
@@ -64,6 +65,7 @@ TestCase {
         compare(Fixture.nativeFeedback("left").vibration.level, 3);
         compare(Fixture.nativeFeedback("right").vibration.enabled, false);
         findChild(page, "saveButton").clicked();
+        findChild(page, "nativeWriteDialog").customFooterActions[0].trigger();
         tryVerify(() => Fixture.nativeSaveCount() === 1, 5000);
         tryCompare(App.profile, "writing", false, 5000);
     }
@@ -81,6 +83,7 @@ TestCase {
         compare(App.profile.nativeHaptics.left.modeText, "Rifle");
         compare(App.profile.nativeTriggers.nodes[0].x, 30);
         findChild(page, "applyButton").clicked();
+        findChild(page, "nativeWriteDialog").customFooterActions[0].trigger();
         tryCompare(App.profile, "writing", false, 5000);
         compare(Fixture.nativeFeedback("left").scene.scene, "rifle");
         compare(Fixture.nativeFeedback("left").scene.travel, 3);
@@ -93,6 +96,7 @@ TestCase {
         compare(App.profile.nativeTriggers.zoneNames.length, 0);
         verify(!findChild(page, "nativeSceneTravel_left").visible);
         findChild(page, "applyButton").clicked();
+        findChild(page, "nativeWriteDialog").customFooterActions[0].trigger();
         tryCompare(App.profile, "writing", false, 5000);
         compare(App.profile.dirty, false);
         compare(Fixture.nativeFeedback("left").scene.mode, "normal");

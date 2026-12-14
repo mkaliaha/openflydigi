@@ -11,6 +11,7 @@ from typing import Callable
 from .. import settings
 from ..application.settings import SettingCancelled, SettingChange, SettingResult
 from ..domain.devices import Driver, Operation
+from ..domain.settings import GlobalRecovery
 from ..domain.vader5 import Config
 from . import apex_profiles, vader5
 from .access import Handle, verify_handle
@@ -42,12 +43,21 @@ class LegacySettings:
 class ApexSettings:
     driver = Driver.APEX6
 
-    def __init__(self, ctrl: Handle, *, cancelled: Event | None = None) -> None:
+    def __init__(self, ctrl: Handle, *, cancelled: Event | None = None,
+                 publish_recovery: Callable[[GlobalRecovery], Path] | None = None) -> None:
         self.ctrl = ctrl
         self.cancelled = cancelled
+        self.publish_recovery = publish_recovery
 
     def execute(self, changes: tuple[SettingChange, ...]) -> SettingResult[None]:
         change, = changes
+        published: Path | None = None
+
+        def publish(before: GlobalRecovery) -> None:
+            nonlocal published
+            if self.publish_recovery is not None:
+                published = self.publish_recovery(before)
+
         with self.ctrl.claim(timeout=0):
             target = verify_handle(self.ctrl, expected_uid=change.uid,
                                    driver=self.driver, operation=Operation.SETTING)
@@ -56,8 +66,8 @@ class ApexSettings:
             # against concurrent changes, including on a lost A0 reply.
             state = apex_profiles.set_setting(
                 self.ctrl, change.name, change.value, expected_uid=target.uid,
-                check_cancelled=lambda: _check_selection(self.cancelled))
-        return SettingResult(target, changes, tuple(state.items()), None)
+                check_cancelled=lambda: _check_selection(self.cancelled), publish_recovery=publish)
+        return SettingResult(target, changes, tuple(state.items()), None, published)
 
 
 class VaderSettings:

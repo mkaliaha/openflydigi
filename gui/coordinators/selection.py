@@ -172,7 +172,10 @@ class Selection(QObject):
         if self.pending_selections or self._xhaptics.running:
             return
         if self._vader5.available:
-            self._vader5.revalidate(slot_only=not explicit)
+            if explicit:
+                self._vader5.revalidate()
+            else:
+                self.poll_profile()
         elif self.requested_pad:
             self.requestInfo.emit()
             if self.backend_key and self.backend_key[0] != "k6":
@@ -181,8 +184,8 @@ class Selection(QObject):
             self.scan_devices(explicit=explicit)
 
     def poll_profile(self):
-        # Avoid mapping and lighting transfers when only the running
-        # marker is needed. Native Vader owns its separate verification.
+        # Native editors both start with A1. Only a change or an outstanding
+        # verification needs a full read of the active slot.
         if (not self.polling or not self._window_visible or self.pending_selections
                 or self._devices.currentIsDock or self._screen.busy or self._xhaptics.running):
             return

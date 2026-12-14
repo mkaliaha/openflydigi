@@ -86,6 +86,7 @@ TestCase {
         choose(binding, "nativeTarget", 7);
         compare(App.profile.nativeButtons.fields[0].choices[0], "0 · Combo");
         findChild(binding, "applyButton").clicked();
+        findChild(binding, "nativeWriteDialog").customFooterActions[0].trigger();
         tryCompare(App.profile, "writing", false, 5000);
         compare(App.profile.dirty, false);
         let stored = Fixture.nativeMacros(0)[0];
@@ -96,6 +97,7 @@ TestCase {
         compare(stored.steps[1].delay, 75);
         compare(Fixture.nativeActions(0, "a")[0].target.macro_id, 0);
         findChild(binding, "saveButton").clicked();
+        findChild(binding, "nativeWriteDialog").customFooterActions[0].trigger();
         tryVerify(() => Fixture.nativeSaveCount() === 1, 5000);
         tryCompare(App.profile, "writing", false, 5000);
         binding.destroy();
@@ -103,6 +105,7 @@ TestCase {
         compare(editor.macroId, -1);
         compare(App.profile.nativeButtons.actionNames.length, 0);
         findChild(page, "applyButton").clicked();
+        findChild(page, "nativeWriteDialog").customFooterActions[0].trigger();
         tryCompare(App.profile, "writing", false, 5000);
         compare(Fixture.nativeMacros(0).length, 0);
         compare(Fixture.nativeActions(0, "a").length, 0);

@@ -7,7 +7,7 @@ from __future__ import annotations
 import binascii
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, NamedTuple, Protocol, Sequence
+from typing import Any, Mapping, NamedTuple, Protocol, Sequence
 
 
 class Profile(Protocol):
@@ -38,6 +38,16 @@ def _thaw(value: object) -> Any:
     if isinstance(value, tuple):
         return [_thaw(item) for item in value]
     return value
+
+
+def matches_active_blocks(state: Sequence[int], slot: int | None, blocks: Mapping[int, bytes], *,
+                          mapping_crc: bool, global_crc: bool) -> bool:
+    """Compare only A1 fields qualified on the selected build and present in the review."""
+    if slot is None or state[0] != slot:
+        return False
+    if mapping_crc and state[1 + slot] != int.from_bytes(blocks[5][2:4], "little"):
+        return False
+    return not global_crc or 1 not in blocks or state[5] == binascii.crc_hqx(b"XMUL" + blocks[1][2:], 0xffff)
 
 
 @dataclass(frozen=True)
@@ -74,12 +84,7 @@ class Snapshot:
         A portable profile omits globals. Lighting and motors have no A1
         fingerprint, so even a match cannot authorize a write.
         """
-        if self.slot is None or state[0] != self.slot:
-            return False
-        blocks = self.blocks()
-        if mapping_crc and state[1 + self.slot] != int.from_bytes(blocks[5][2:4], "little"):
-            return False
-        return 1 not in blocks or state[5] == binascii.crc_hqx(b"XMUL" + blocks[1][2:], 0xffff)
+        return matches_active_blocks(state, self.slot, self.blocks(), mapping_crc=mapping_crc, global_crc=True)
 
     def same_baseline(self, other: Snapshot) -> bool:
         """Capture timestamps and a library label carry no write authority."""

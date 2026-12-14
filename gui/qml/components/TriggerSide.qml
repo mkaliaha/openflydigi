@@ -17,7 +17,11 @@ FormCard.FormCard {
     required property var side
     required property string sideName
 
+    readonly property bool adaptive: App.devices.adaptiveTriggers
+    readonly property bool travel: App.devices.triggerTravel
+
     FormComboBox {
+        visible: root.adaptive
         objectName: "effect_" + root.sideName
         text: "Effect"
         model: App.profile.triggers.effectNames
@@ -37,7 +41,7 @@ FormCard.FormCard {
     // its mouse grab. The knobs could be clicked and not dragged. Roles and
     // `dataChanged` leave the delegates in place; see `EffectParamsModel`.
     Repeater {
-        model: root.side.effectParams
+        model: root.adaptive ? root.side.effectParams : null
 
         delegate: Loader {
             id: row
@@ -81,7 +85,7 @@ FormCard.FormCard {
         }
     }
 
-    FormCard.FormDelegateSeparator {}
+    FormCard.FormDelegateSeparator { visible: root.adaptive && root.travel }
 
     // Flydigi's "Stroke Setting", and it applies whatever the effect above is:
     // it is a separate block in the profile, not one of the effect's knobs. Two
@@ -90,6 +94,7 @@ FormCard.FormCard {
     // start <= end by swapping, so each slider reads back from the model rather
     // than trusting its own last position.
     SliderRow {
+        visible: root.travel
         objectName: "strokeStart_" + root.sideName
         label: "Travel start"
         description: "How far in before the trigger registers at all"
@@ -97,9 +102,10 @@ FormCard.FormCard {
         onMoved: (newValue) => root.side.strokeStart = newValue
     }
 
-    FormCard.FormDelegateSeparator {}
+    FormCard.FormDelegateSeparator { visible: root.travel }
 
     SliderRow {
+        visible: root.travel
         objectName: "strokeEnd_" + root.sideName
         label: "Travel end"
         description: "Where it reads fully pressed, short of the hard stop"

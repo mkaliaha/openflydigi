@@ -23,6 +23,25 @@ The dock follows the same rule for lighting. Each dock switch shows the
 latest intent while awaiting acknowledgement. A failed switch restores
 the last confirmed value without replacing the lighting draft.
 
+## Common GPA6 editor rules
+
+The [shared confirmation](../../gui/qml/components/Gpa6WriteDialog.qml)
+captures the controller, slot, editor, action and draft revisions. Recheck
+that authority after Qt signals return. Visiting another slot and coming
+back invalidates an old confirmation even if the same bytes return.
+The [family driver](../../flydigi/drivers/gpa6_pad.py) validates the
+submitted scope, verifies the recovery copy through the caller and checks
+the complete RAM state at the write boundary. A lighting Apply leaves
+XMUL unchanged. Save covers earlier applied changes even when this editor
+has no new bytes.
+
+While a draft belongs to another slot, poll status and keep both editors
+locked. Returning triggers one full automatic verification. A failed
+passive read can be retried on the next poll. Stop retrying when that
+verification fails or the bytes conflict. Offer **Check again** or a
+deliberate discard and reload. A failed reload retires any consent to
+discard. An ordinary poll cannot clear an unconfirmed mutation.
+
 ## Vader 5 Pro on GPA6
 
 The [Vader model](../../gui/models/vader5.py) owns the selected controller’s
@@ -168,9 +187,11 @@ Command 171 copies the running profile to its matching Switch-bank slot
 (4–7). Writes to XInput destinations 0–3 remain unmeasured. Use command
 166 to save the active XInput profile.
 
-The desktop and `flydigi-mapping` use the [same writer](../../flydigi/profile_write.py).
-It compares the live mapping and macro bytes with the original snapshot under
-the controller claim, including for a save with no changed packets. An onboard
+The desktop and `flydigi-mapping` use the [same writer](../../flydigi/drivers/legacy_family.py).
+Save compares the live mapping, macro and lighting bytes with the reviewed
+snapshot under the controller claim, including for a save with no changed
+packets. A successful Save updates both desktop indicators. A draft on
+the other page stays local until explicitly submitted. An onboard
 recording can leave the version tag unchanged. A mismatch stops the write
 and preserves the desktop draft. The writer verifies the staged bytes before
 Save and checks the result after acknowledgement. Readback verifies working

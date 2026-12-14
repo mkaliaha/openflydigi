@@ -11,7 +11,9 @@ from flydigi.application.settings import set_setting
 from flydigi.codecs.gpa6 import blocks
 from flydigi.domain.devices import Driver, Operation
 from flydigi.drivers.access import verify_handle
+from flydigi.drivers.journal import RollbackIncomplete
 from flydigi.drivers.settings import ApexSettings, LegacySettings
+from flydigi.storage import native_settings
 from .requests import SettingsRequest, SettingsReply
 
 from . import reports
@@ -224,6 +226,18 @@ class ControllerSettings(Task):
         request = self.request
         target = request.target
         read = request.change is None
+        recovery = ""
+
+        def publish(before):
+            nonlocal recovery
+            try:
+                path = native_settings.publish_recovery(before)
+            except (OSError, ValueError) as exc:
+                # A local publication failure is unrelated to USB connectivity.
+                raise ValueError(f"Could not create settings recovery copy. No change was sent. {exc}") from exc
+            recovery = str(path)
+            return path
+
         for attempt in (1, 2):
             if target.retired.is_set() or io.stopping.is_set():
                 return
@@ -251,10 +265,16 @@ class ControllerSettings(Task):
                         raise identity.WrongDevice("The settings edit belongs to another controller.")
                     if native:
                         io._require_verified_native(target.uid)
-                    port = ApexSettings if native else LegacySettings
-                    result = set_setting(request.change, port(ctrl, cancelled=target.retired))
-                    reply = SettingsReply(request, result.observed, result.confirmed)
+                        port = ApexSettings(ctrl, cancelled=target.retired, publish_recovery=publish)
+                    else:
+                        port = LegacySettings(ctrl, cancelled=target.retired)
+                    result = set_setting(request.change, port)
+                    reply = SettingsReply(request, result.observed, result.confirmed, recovery_path=recovery)
             except Exception as exc:
+                uncertain = isinstance(exc, RollbackIncomplete)
+                if uncertain:
+                    # A0 edits global RAM. Every slot can persist the change.
+                    io._native_uncertain(target.uid, -1)
                 cause = exc.__cause__ if isinstance(exc, gpa6.ReloadRequired) and exc.__cause__ else exc
                 transient = isinstance(cause, (OSError, device.DeviceNotFound, device.DeviceBusy,
                                                blobs.ProtocolError, settings.SettingsError))
@@ -264,6 +284,11 @@ class ControllerSettings(Task):
                 if read and transient and attempt == 1:
                     continue
                 action = "Reading controller settings" if read else "Changing controller settings"
-                reply = SettingsReply(request, error=f"{action}: {exc}", disconnected=disconnected)
+                message = f"{action}: {exc}"
+                if uncertain:
+                    message += " Reload the controller before writing."
+                if recovery:
+                    message += f" Recovery copy at {recovery}"
+                reply = SettingsReply(request, error=message, disconnected=disconnected, recovery_path=recovery)
             io.publish(reports.SettingsFinished(reply))
             return

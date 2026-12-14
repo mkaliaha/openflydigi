@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from functools import partial
 
 from flydigi import gpa6, identity, registry, vader5_live
+from flydigi.application.gpa6_profiles import EditorWrite
 from flydigi.application.restore import preview
 from flydigi.application.settings import set_setting
 from flydigi.storage import vader5 as vader_packages, vader5_library
@@ -32,7 +33,6 @@ def _vader_config(io, request):
     reload_required = False
     try:
         baseline = vader_config.Config.thaw(request.baseline) if request.baseline else None
-        candidate = vader_config.Config.thaw(request.candidate) if request.candidate else None
         if action in ("preview", "library-preview"):
             if action == "preview":
                 package = vader_packages.load_package(request.filename)
@@ -41,19 +41,11 @@ def _vader_config(io, request):
             result = preview(package, request.baseline)
             message = ""
         elif action == "poll":
-            # A local shortcut can remap the active slot without switching.
-            # Use A1 as a hint and confirm changes with a complete read.
+            # The editor owns the draft and decides whether A1 needs a full
+            # read. Its dirty domains can change even after this job starts.
             message = ""
             with registry.open_pad(request.path) as ctrl:
-                with ctrl.claim(timeout=0):
-                    protocol, uid, _ = vader5.reader(ctrl)
-                    if uid != request.uid:
-                        raise identity.WrongDevice("Selected Vader 5 Pro UUID changed.")
-                    changed = not request.baseline.matches_active_state(protocol.config_state())
-                if changed and not request.cancelled.is_set():
-                    reload_required = True
-                    result = vader5.read_config(ctrl, expected_uid=request.uid)
-                    reload_required = False
+                result = vader5.Gpa6Vader5(ctrl, request.uid).status()
         elif action in ("read", "verify", "backup", "library-backup"):
             with registry.open_pad(request.path) as ctrl:
                 current = vader5.read_config(ctrl, expected_uid=request.uid)
@@ -108,9 +100,11 @@ def _vader_config(io, request):
                                              dispatched=request.dispatched)
                         result = set_setting(request.setting, port).profile
                     else:
-                        result = vader5.write_config(ctrl, candidate,
-                                                     expected_slot=baseline.cfg_id,
-                                                     save=request.save, **options)
+                        edit = EditorWrite(request.baseline, request.candidate,
+                                           lighting=action == "lighting", save=request.save)
+                        result = vader5.Gpa6Vader5(ctrl, request.uid).write_editor(
+                            edit, publish_recovery=publish, cancelled=request.cancelled,
+                            dispatched=request.dispatched)
                     message = ("Save queued. Flash persistence is unconfirmed." if request.save else
                                "Restored to RAM." if action == "restore" else "Applied to RAM.")
                     message += " Read-back matched."

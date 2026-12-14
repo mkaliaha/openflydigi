@@ -6,7 +6,7 @@
 from PySide6.QtCore import Property, QAbstractListModel, QModelIndex, QObject, Qt, Signal, Slot
 from PySide6.QtQml import QmlElement
 from flydigi import effects
-from flydigi.domain import controls
+from flydigi.domain import controls, models
 from .profile_common import Decodes
 
 QML_IMPORT_NAME = "Apex5"
@@ -268,6 +268,8 @@ class TriggerSideModel(QObject):
                               config.trigger_bind(self._side))
 
     def _store(self, mode, values):
+        if not models.can(self._profile.modelCode, "adaptive_triggers"):
+            return
         config = self._profile.edited()
         if config is None:
             return

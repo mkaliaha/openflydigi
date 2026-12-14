@@ -19,7 +19,7 @@ describes the proposed boundaries, implementation order and acceptance tests.
 
 ## Selection and settings
 
-See the [migration record](architecture-progress.md) for verified phases.
+See the [migration record](architecture-progress.md) and [controller family review](controller-families.md) for verified phases.
 The registry projects discovery as dictionaries for display. Freeze a row
 with [observation](../../flydigi/drivers/access.py). A [support decision](../../flydigi/domain/devices.py)
 can require more evidence. Only a verified target carries a driver and
@@ -37,6 +37,9 @@ in protocol units. The [drivers](../../flydigi/drivers/settings.py)
 verify the same target, dispatch once and report observed state. Legacy
 reads back individual settings. Apex verifies the global block and guards
 rollback. Vader requires the reviewed profile and recovery publication.
+The desktop verifies a [settings recovery record](../../flydigi/storage/native_settings.py)
+before an Apex global edit. An unverifiable rollback blocks all slots of
+that UUID until a full read validates global RAM too.
 Check retirement before dispatch. After dispatch, finish verification and
 any needed recovery even if the request has retired.
 
@@ -55,9 +58,16 @@ Use [legacy codecs](../../flydigi/codecs/legacy/) for byte layouts and
 lossless edits. Keep builders private to an edit. One packed value carries
 a profile and any separate macro transfer. The [operation layer](../../flydigi/application/legacy_profiles.py)
 distinguishes passive status, selecting reads and browsing with restoration.
-[Claimed sessions](../../flydigi/drivers/legacy_sessions.py) implement its
-port using [packet transfers](../../flydigi/drivers/legacy_profiles.py)
-and the [verified writer](../../flydigi/profile_write.py). The caller
+[Claimed sessions](../../flydigi/drivers/legacy_sessions.py) bind the
+verified target to [LegacyPad](../../flydigi/drivers/legacy_family.py).
+This base owns passive status, raw bank selection, reset, Apply and Save.
+The concrete variants handle trigger replay and macro activation. Derive
+the macro transfer from the actual layout. Before command 166 the family
+checks the mapping, macro bytes and lighting against the reviewed bank.
+Only the submitted editor contributes new bytes. The paired result lets
+both views clear the saved state without discarding later local edits.
+Keep [packet transfers](../../flydigi/drivers/legacy_profiles.py)
+independent of the UI. The caller
 supplies the separately licensed factory data for a reset.
 
 Switch copy normalizes the running source one packet at a time. A lost
@@ -67,6 +77,24 @@ verification separately from acknowledgement of command 171. Recovery
 never saves the normalized source to flash.
 
 ## Native profiles
+
+[Gpa6Pad](../../flydigi/drivers/gpa6_pad.py) owns passive status, verified
+reads, selection, editor writes and the execution of validated plans.
+Apex 6 and Pro use the same adapter with capability and build rules.
+GPA6 Vader uses its own restricted reader and command permissions.
+Both use [shared operation plans](../../flydigi/application/gpa6_profiles.py)
+and a [single write transaction](../../flydigi/drivers/gpa6_write.py).
+To add a variant, qualify its transport, decode its snapshots, specify
+accepted transitions and run the [family tests](../../tests/test_gpa6_family.py).
+Do not fork the transaction or make a model name select the protocol.
+
+An explicit switch verifies the outgoing backup and rereads all four
+blocks before granting selection. Recheck fingerprints, formats, build,
+active state and full UID at dispatch. Verify the destination after the
+single A2. A passive A1 can trigger a read but cannot unlock a draft.
+The [edit session](../../flydigi/domain/sessions.py) distinguishes being
+away from a draft, a failed read, an actual conflict and an uncertain
+mutation. Only the last case always requires explicit Reload.
 
 The [structural parser](../../flydigi/codecs/gpa6/layout.py) records ranges
 in the original XMUL bytes. Keep layout conversion in
