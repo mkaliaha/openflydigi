@@ -16,7 +16,7 @@ ColumnLayout {
     spacing: Kirigami.Units.largeSpacing
 
     Kirigami.InlineMessage {
-        objectName: "nativeMacroError"
+        objectName: "gpa6MacroError"
         Layout.fillWidth: true
         visible: root.editor.error !== "" || root.editor.readIssue !== ""
         text: root.editor.error || root.editor.readIssue
@@ -24,7 +24,7 @@ ColumnLayout {
     }
 
     Kirigami.InlineMessage {
-        objectName: "nativeRecordingFull"
+        objectName: "gpa6RecordingFull"
         Layout.fillWidth: true
         visible: root.editor.recordingFull
         text: "The recording reached the 32-step limit. Check the final presses and releases before choosing Update macro."
@@ -37,7 +37,7 @@ ColumnLayout {
             description: "Create a definition here, then choose it as an output on the Buttons, Sticks or Triggers page in the same layer. Each layer holds up to 10 macros, with up to 32 steps each."
         }
         EditorComboBox {
-            objectName: "nativeMacroLayer"
+            objectName: "gpa6MacroLayer"
             text: "Layer"
             labels: root.editor.layerNames
             enabled: !root.editor.draftDirty
@@ -45,14 +45,14 @@ ColumnLayout {
             onActivated: (index) => root.editor.layer = index
         }
         FormCard.FormButtonDelegate {
-            objectName: "nativeMacroCreateLayer"
+            objectName: "gpa6MacroCreateLayer"
             visible: !root.editor.layerExists
             text: "Create this Shift layer"
             icon.name: "list-add"
             onClicked: root.editor.createLayer()
         }
         EditorComboBox {
-            objectName: "nativeMacroPicker"
+            objectName: "gpa6MacroPicker"
             text: "Macro"
             labels: root.editor.macroNames
             enabled: !root.editor.draftDirty && root.editor.macroNames.length > 0
@@ -70,7 +70,7 @@ ColumnLayout {
                     Controls.Label { text: "New macro ID"; Layout.fillWidth: true; wrapMode: Text.WordWrap }
                     EditorSpinBox {
                         id: newIdInput
-                        objectName: "nativeMacroNewId"
+                        objectName: "gpa6MacroNewId"
                         from: 0
                         to: 255
                         Binding on value { value: root.editor.newId; restoreMode: Binding.RestoreNone }
@@ -80,14 +80,14 @@ ColumnLayout {
                 }
                 RowLayout {
                     Controls.Button {
-                        objectName: "nativeMacroCreate"
+                        objectName: "gpa6MacroCreate"
                         text: "Create macro"
                         icon.name: "list-add"
                         enabled: root.editor.canAdd && !newIdInput.invalid
                         onClicked: root.editor.create(root.editor.newId)
                     }
                     Controls.Button {
-                        objectName: "nativeMacroCopy"
+                        objectName: "gpa6MacroCopy"
                         text: "Copy selected"
                         icon.name: "edit-copy"
                         enabled: root.editor.canAdd && root.editor.editable && !newIdInput.invalid
@@ -106,7 +106,7 @@ ColumnLayout {
             contentItem: ColumnLayout {
                 Controls.Label { text: "Name" }
                 Controls.TextField {
-                    objectName: "nativeMacroName"
+                    objectName: "gpa6MacroName"
                     Layout.fillWidth: true
                     placeholderText: "Optional name"
                     Binding on text { value: root.editor.name; restoreMode: Binding.RestoreNone }
@@ -115,7 +115,7 @@ ColumnLayout {
             }
         }
         FormComboBox {
-            objectName: "nativeMacroMode"
+            objectName: "gpa6MacroMode"
             text: "Playback"
             description: "Hold keeps each output active until its Release step or until the macro stops. Hold cannot include stick movement. In other modes, pair each press with a release and return sticks to centre."
             model: root.editor.modeNames
@@ -128,7 +128,7 @@ ColumnLayout {
             contentItem: RowLayout {
                 Controls.Label { text: "Repeat gap (ms)"; Layout.fillWidth: true; wrapMode: Text.WordWrap }
                 EditorSpinBox {
-                    objectName: "nativeMacroInterval"
+                    objectName: "gpa6MacroInterval"
                     from: 0
                     // Keep an out-of-range stored gap readable without
                     // silently clamping it. The model validates edited gaps.
@@ -157,7 +157,7 @@ ColumnLayout {
             description: "Delay is the wait before each step, in 1 ms units. A sequence can last up to 65535 ms. Edit all matching presses and releases, then Update macro. An empty sequence does nothing."
         }
         EditorComboBox {
-            objectName: "nativeMacroStep"
+            objectName: "gpa6MacroStep"
             text: "Step"
             labels: root.editor.stepNames
             enabled: root.editor.stepCount > 0
@@ -169,13 +169,13 @@ ColumnLayout {
             contentItem: ColumnLayout {
                 RowLayout {
                     Controls.Button {
-                        objectName: "nativeMacroAddStep"
+                        objectName: "gpa6MacroAddStep"
                         text: "Add step"
                         enabled: root.editor.stepCount < 32
                         onClicked: root.editor.addStep()
                     }
                     Controls.Button {
-                        objectName: "nativeMacroRemoveStep"
+                        objectName: "gpa6MacroRemoveStep"
                         text: "Remove step"
                         enabled: root.editor.stepCount > 0
                         onClicked: root.editor.removeStep()
@@ -183,13 +183,13 @@ ColumnLayout {
                 }
                 RowLayout {
                     Controls.Button {
-                        objectName: "nativeMacroMoveUp"
+                        objectName: "gpa6MacroMoveUp"
                         text: "Move earlier"
                         enabled: root.editor.step > 0
                         onClicked: root.editor.moveStep(-1)
                     }
                     Controls.Button {
-                        objectName: "nativeMacroMoveDown"
+                        objectName: "gpa6MacroMoveDown"
                         text: "Move later"
                         enabled: root.editor.step + 1 < root.editor.stepCount
                         onClicked: root.editor.moveStep(1)
@@ -198,7 +198,7 @@ ColumnLayout {
             }
         }
         FormComboBox {
-            objectName: "nativeMacroEvent"
+            objectName: "gpa6MacroEvent"
             text: "Event"
             model: ["Press", "Release"]
             enabled: root.editor.stepCount > 0
@@ -211,7 +211,7 @@ ColumnLayout {
             contentItem: RowLayout {
                 Controls.Label { text: "Delay before step (ms)"; Layout.fillWidth: true; wrapMode: Text.WordWrap }
                 EditorSpinBox {
-                    objectName: "nativeMacroDelay"
+                    objectName: "gpa6MacroDelay"
                     from: 0
                     to: 65535
                     Binding on value { value: root.editor.delay; restoreMode: Binding.RestoreNone }
@@ -220,7 +220,7 @@ ColumnLayout {
             }
         }
         FormComboBox {
-            objectName: "nativeMacroTarget"
+            objectName: "gpa6MacroTarget"
             text: "Output"
             enabled: root.editor.stepCount > 0
             model: root.editor.targetNames
@@ -238,14 +238,14 @@ ColumnLayout {
     }
 
     Kirigami.InlineMessage {
-        objectName: "nativeMacroPlaybackWarning"
+        objectName: "gpa6MacroPlaybackWarning"
         Layout.fillWidth: true
         visible: root.editor.playbackWarning !== ""
         text: root.editor.playbackWarning
         type: Kirigami.MessageType.Warning
     }
     Kirigami.InlineMessage {
-        objectName: "nativeMacroValidation"
+        objectName: "gpa6MacroValidation"
         Layout.fillWidth: true
         visible: root.editor.validation !== ""
         text: root.editor.validation
@@ -258,7 +258,7 @@ ColumnLayout {
             description: "Update macro validates this draft and puts it in the open profile. Apply or Save profile then writes the profile to the controller. Reload discards local edits and drafts."
         }
         FormCard.FormButtonDelegate {
-            objectName: "nativeMacroCommit"
+            objectName: "gpa6MacroCommit"
             text: "Update macro"
             icon.name: "dialog-ok"
             // The first edit, or the correction to an invalid sequence,
@@ -272,14 +272,14 @@ ColumnLayout {
             }
         }
         FormCard.FormButtonDelegate {
-            objectName: "nativeMacroDiscard"
+            objectName: "gpa6MacroDiscard"
             text: "Discard draft"
             icon.name: "edit-undo"
             enabled: root.editor.draftDirty
             onClicked: root.editor.discard()
         }
         FormCard.FormButtonDelegate {
-            objectName: "nativeMacroDelete"
+            objectName: "gpa6MacroDelete"
             text: "Delete this macro"
             description: "Also removes its button and stick/trigger-zone bindings in this layer. Other actions and layers stay intact."
             icon.name: "edit-delete"

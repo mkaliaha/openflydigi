@@ -22,7 +22,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tools")]
 from firmware_acceptance.apex import ApexLoader
-from firmware_acceptance.native_profiles import ApexProfiles, settings
+from firmware_acceptance.gpa6_profiles import ApexProfiles, settings
 from firmware_acceptance.machine import FLASH, INPUT
 from firmware_acceptance.vader import Firmware
 from flydigi import gpa6

@@ -17,7 +17,7 @@ ColumnLayout {
         Layout.fillWidth: true
         active: root.scenes
         visible: active
-        sourceComponent: NativeFeature { controller: root.controller; sectionId: "triggerScenes" }
+        sourceComponent: Gpa6Feature { controller: root.controller; sectionId: "triggerScenes" }
     }
     FormCard.FormHeader {
         visible: root.scenes

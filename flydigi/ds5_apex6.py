@@ -372,7 +372,7 @@ class DualSenseSession(waveform.GripSession):
 def _open_feedback_pad(selector):
     entry = registry.find(selector, registry.KIND_PAD, skip_busy=True)
     ds5_session.require_relay(entry, Driver.APEX6)
-    # The session verifies the open handle's native model, UUID and actuator
+    # The session verifies the open handle's GPA6 model, UUID and actuator
     # flags together under its exclusive claim before configuring any motors.
     return registry.open_pad(entry["path"])
 

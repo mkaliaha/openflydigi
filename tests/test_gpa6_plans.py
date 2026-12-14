@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: MIT
 
-"""Native profile evidence, byte ownership and ordered journal contracts."""
+"""GPA6 profile evidence, byte ownership and ordered journal contracts."""
 from collections import deque
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import replace
@@ -19,14 +19,14 @@ from flydigi import identity
 from flydigi.application.apex_profiles import plan_edit, plan_profile
 from flydigi.codecs.gpa6 import blocks, profile, wire
 from flydigi.drivers import apex_profiles, journal
-from flydigi.drivers.native import ApexEditor
+from flydigi.drivers.gpa6_editor import ApexEditor
 from flydigi.domain.devices import OperationCancelled
 from flydigi.storage.apex6 import Library, load_backup
 from tests.apex6_cli import invoke
 from test_apex6_backup import candidate, captured_pad
 from test_apex6_firmware import pad_for
-from flydigi.domain.native import Plan, Snapshot, Step
-from flydigi.domain.native_plan import Triggers, plan_blocks
+from flydigi.domain.gpa6_profile import Plan, Snapshot, Step
+from flydigi.domain.gpa6_plan import Triggers, plan_blocks
 
 
 class Draft:
@@ -41,7 +41,7 @@ class Draft:
         return self.data
 
 
-class NativePlans(unittest.TestCase):
+class Gpa6Plans(unittest.TestCase):
     def test_metadata_and_bytes_are_detached_in_both_directions(self):
         draft = Draft()
         value = Snapshot.capture(draft, captured_mapping=draft.data[5])

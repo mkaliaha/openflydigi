@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Native response and per-layer zones, sharing the profile transaction."""
+"""GPA6 response and per-layer zones, sharing the profile transaction."""
 from copy import deepcopy
 
 from PySide6.QtCore import QObject, Property, Signal, Slot
@@ -36,7 +36,7 @@ class Gpa6AnalogModel(QObject):
         self._cache = {}
 
     def _config(self):
-        package = self._profile.nativeConfig
+        package = self._profile.gpa6Config
         return package.mapping if package is not None else None
 
     def _read(self):
@@ -78,7 +78,7 @@ class Gpa6AnalogModel(QObject):
         if config is None:
             return
         try:
-            candidate = gpa6_draft.analog_config(self._profile.nativeConfig)
+            candidate = gpa6_draft.analog_config(self._profile.gpa6Config)
             before = bytes(candidate.blob)
             self._targets.policy.apply_analog(candidate, operation, previous=config)
             if candidate.blob == before:
@@ -88,7 +88,7 @@ class Gpa6AnalogModel(QObject):
             self._error = str(exc)
             self.changed.emit()
             return
-        self._profile.setNativeMapping(candidate)
+        self._profile.setGpa6Mapping(candidate)
 
     def refresh(self):
         self._cache_key = None
@@ -168,7 +168,7 @@ class Gpa6AnalogModel(QObject):
             self._error = str(exc)
             self.changed.emit()
             return
-        self._profile.setNativeMapping(candidate)
+        self._profile.setGpa6Mapping(candidate)
 
     @Property(int, notify=changed)
     def side(self):

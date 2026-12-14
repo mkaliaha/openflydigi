@@ -306,7 +306,7 @@ Kirigami.ApplicationWindow {
             return
         // Only pages that receive an editor belong to that controller.
         // Devices can keep its library open across a change of selection.
-        const properties = App.navigation.pageProperties(key)
+        const properties = section.properties
         const controller = properties.controller ?? null
         if (key === sectionId && section.page === currentPage && controller === pageController)
             return
@@ -435,7 +435,7 @@ Kirigami.ApplicationWindow {
         interval: 2000
         repeat: true
         running: root.showing && root.sectionId === "controller"
-                 && (App.padReady || App.navigation.currentNative?.connected === true)
+                 && (App.padReady || App.navigation.currentGpa6?.connected === true)
         onTriggered: App.pollProfile()
     }
 

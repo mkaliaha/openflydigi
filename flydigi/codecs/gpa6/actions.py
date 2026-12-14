@@ -3,7 +3,7 @@
 
 """GPA6 four-byte action targets shared by activators, macros and zones.
 
-Names follow the native target model; gamepad IDs also accept our button names.
+Names follow the GPA6 target model; gamepad IDs also accept our button names.
 This is a wire codec, not a claim that every target works in every USB mode.
 """
 

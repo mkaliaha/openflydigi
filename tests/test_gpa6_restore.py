@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: MIT
 
-"""Native package identity and consent, exercised only on simulated controllers."""
+"""GPA6 package identity and consent, exercised only on simulated controllers."""
 from collections import deque
 from dataclasses import replace
 from functools import partial
@@ -25,7 +25,7 @@ from flydigi.cli import apex6 as apex_cli, vader5 as vader_cli
 from flydigi.cli.common import Context
 from flydigi.codecs.gpa6 import blocks, inspection, rules
 from flydigi.domain.devices import Driver
-from flydigi.domain.native import RestoreScope
+from flydigi.domain.gpa6_profile import RestoreScope
 from flydigi.drivers import apex_profiles, bus, restore, vader5
 from flydigi.mock.apex6 import FakeApex6, FakeVader5
 from flydigi.storage import apex6, packages, vader5 as recovery, vader5_library
@@ -94,7 +94,7 @@ else:
         full = self.root / (recovery.__name__ + ".json")
         self.assertEqual(vader5_library.load_config(full, allow_backup=True).blocks(), profile.blocks())
 
-    def test_native_scope_and_complete_identity_are_covered_by_the_digest(self):
+    def test_gpa6_scope_and_complete_identity_are_covered_by_the_digest(self):
         apex = apex_profiles.read_config(FakeApex6())
         pad = FakeVader5()
         vader = vader5.read_config(pad, expected_uid=pad.uid)

@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: MIT
 
-"""Editable LGHT parameters shared by native lighting clients."""
+"""Editable LGHT parameters shared by GPA6 lighting clients."""
 from __future__ import annotations
 
 from typing import Any

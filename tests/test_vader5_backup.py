@@ -660,7 +660,7 @@ class BackupTests(unittest.TestCase):
                 self.assertEqual(self.mutations(), before_swap)
 
     def test_writes_avoid_consecutive_identical_control_queries(self):
-        # Native handles wait 100 ms before repeating an identical request.
+        # GPA6 handles wait 100 ms before repeating an identical request.
         for action in ("apply", "save", "switch"):
             with self.subTest(action=action):
                 self.prepare_pad()

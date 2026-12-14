@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: MIT
 
-"""Lossless native Vader drafts, restore validation and reversible write plans.
+"""Lossless GPA6 Vader drafts, restore validation and reversible write plans.
 
 The 7.2.2.8 loader accepts some older layouts. Keep their original bytes for
 recovery. New mapping edits use XMUL 1.10 under the qualified Vader rules.
@@ -17,8 +17,8 @@ from ..codecs.gpa6.issues import Issue
 from ..codecs.gpa6.motors import MotorConfig, SIDES
 from . import builds, controls
 from .devices import Driver
-from .native import SOURCE_FIELDS, Plan, Snapshot, validate_provenance
-from .native_plan import Triggers, plan_blocks
+from .gpa6_profile import SOURCE_FIELDS, Plan, Snapshot, validate_provenance
+from .gpa6_plan import Triggers, plan_blocks
 from .settings import validate_global
 
 

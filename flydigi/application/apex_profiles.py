@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: MIT
 
-"""Preflight native Apex writes using captured facts only."""
+"""Preflight GPA6 Apex writes using captured facts only."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -12,8 +12,8 @@ from ..codecs.gpa6 import blocks, inspection, migration, profile
 from ..codecs.gpa6.feedback import HapticConfig
 from ..codecs.gpa6.profiles import ProfileConfig, validate
 from ..codecs.gpa6.wire import ProtocolError
-from ..domain.native import Plan, Snapshot, Step
-from ..domain.native_plan import Triggers, plan_blocks
+from ..domain.gpa6_profile import Plan, Snapshot, Step
+from ..domain.gpa6_plan import Triggers, plan_blocks
 from .gpa6_profiles import EditorWrite
 
 # IMU, lighting, trigger haptics/vibration and grip technology affect profiles.

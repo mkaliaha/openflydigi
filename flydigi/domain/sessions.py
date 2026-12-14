@@ -14,7 +14,7 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import Sequence, Union
 
-from .native import Snapshot
+from .gpa6_profile import Snapshot
 
 Value = Union[bytes, Snapshot]
 
@@ -65,7 +65,7 @@ class Merge:
 def reconcile(baseline: Snapshot, draft: Snapshot, observed: Snapshot, *,
               submitted: Snapshot | None = None, written: tuple[int, ...] = (),
               before: Snapshot | None = None, child_dirty: bool = False) -> Merge:
-    """Merge whole native domains. Never splice independently edited XMUL bytes.
+    """Merge whole GPA6 domains. Never splice independently edited XMUL bytes.
 
     A widened save can normalize an *unsubmitted* block. The pre-write
     snapshot distinguishes normalization from an external edit to that block.
@@ -233,7 +233,7 @@ class EditSession:
         self.recovery = Recovery.AWAY
         self.invalidate()
 
-    def observe_native(self, state: Sequence[int], *, mapping_crc: bool = True, global_crc: bool = True,
+    def observe_gpa6(self, state: Sequence[int], *, mapping_crc: bool = True, global_crc: bool = True,
                        independent: frozenset[int] = frozenset()) -> Observation:
         """A1 is a read hint. It cannot grant write authority.
 
@@ -257,7 +257,7 @@ class EditSession:
 
     def review_external(self, observed: Snapshot, *, verification: bool,
                         independent: frozenset[int] = frozenset()) -> Review:
-        """Decide how to project a complete read of a selected native slot.
+        """Decide how to project a complete read of a selected GPA6 slot.
 
         The original authority remains frozen on conflicts. Repeating the
         same conflicting read must never turn it into the reviewed baseline.
@@ -303,10 +303,10 @@ class EditSession:
             self.staged[self.raw] = verified if contents is None else contents
         self.edited(self.draft, child_dirty=self.child_dirty)
 
-    def verified_native(self, observed: Snapshot, *, submitted: Snapshot | None = None,
+    def verified_gpa6(self, observed: Snapshot, *, submitted: Snapshot | None = None,
                         written: tuple[int, ...] = (), before: Snapshot | None = None) -> Merge:
         if not isinstance(self.baseline, Snapshot) or not isinstance(self.draft, Snapshot):
-            raise ValueError("Missing native baseline")
+            raise ValueError("Missing GPA6 baseline")
         merged = reconcile(self.baseline, self.draft, observed, submitted=submitted,
                            written=written, before=before, child_dirty=self.child_dirty)
         self.baseline = observed

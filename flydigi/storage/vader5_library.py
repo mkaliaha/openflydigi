@@ -1,28 +1,28 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: MIT
 
-"""Portable native Vader profile documents and immutable local entries."""
+"""Portable GPA6 Vader profile documents and immutable local entries."""
 from __future__ import annotations
 
 from pathlib import Path
 
-from ..domain.native import Package, RestoreScope
+from ..domain.gpa6_profile import Package, RestoreScope
 from ..domain.vader5 import Config
 from ..domain.vader5_profile import Profile
-from . import native, packages, vader5
+from . import gpa6_packages, packages, vader5
 
-SCHEMA = native.PROFILE_SCHEMA
+SCHEMA = gpa6_packages.PROFILE_SCHEMA
 
 
 def pack_config(profile: Profile) -> bytes:
-    return native.pack(RestoreScope.VADER_PROFILE, profile.freeze(), name=profile.name)
+    return gpa6_packages.pack(RestoreScope.VADER_PROFILE, profile.freeze(), name=profile.name)
 
 
 def export_config(path: Path | str, profile: Profile) -> None:
     packages.publish_bytes(path, pack_config(profile))
 
 
-def _portable(document: native.Document) -> Profile:
+def _portable(document: gpa6_packages.Document) -> Profile:
     if document.scope is RestoreScope.VADER_FULL:
         return Profile.from_config(vader5.from_document(document))
     if document.scope is not RestoreScope.VADER_PROFILE:
@@ -32,7 +32,7 @@ def _portable(document: native.Document) -> Profile:
 
 def unpack_config(raw: bytes | str, *, allow_backup: bool = False) -> Profile:
     """Only explicit imports can extract a portable profile from a full backup."""
-    document = native.decode(raw)
+    document = gpa6_packages.decode(raw)
     if document.scope.full and not allow_backup:
         raise ValueError("Expected a Vader 5 Pro GPA6 profile package.")
     return _portable(document)
@@ -47,9 +47,9 @@ def load_package(path: Path | str, *, allow_backup: bool = False) -> Package:
                             lambda raw: unpack_config(raw, allow_backup=allow_backup).freeze())
 
 
-class Library(native.Library[Profile]):
+class Library(gpa6_packages.Library[Profile]):
     def __init__(self, directory: Path | str | None = None) -> None:
-        super().__init__(native.folder("vader5", "profiles") if directory is None else directory,
+        super().__init__(gpa6_packages.folder("vader5", "profiles") if directory is None else directory,
                          RestoreScope.VADER_PROFILE, project=_portable, pack_profile=pack_config)
 
     def add(self, config: Config | Profile, *, name: str | None = None) -> str:

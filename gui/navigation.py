@@ -9,7 +9,7 @@ from PySide6.QtQml import QmlElement, QmlUncreatable
 
 from flydigi.domain.devices import Driver, Feature, controller_features
 from .coordinators.gpa6 import Gpa6Controller
-from .navigation_policy import BY_KEY, SECTIONS, Draft, Intent, NativeWrite, Review, Selection
+from .navigation_policy import SECTIONS, Draft, Intent, Gpa6Write, Review, Selection
 
 QML_IMPORT_NAME = "OpenFlydigi"
 QML_IMPORT_MAJOR_VERSION = 1
@@ -45,19 +45,19 @@ class Navigation(QObject):
 
     @Slot()
     def activate(self):
-        """Automatic native reads begin only once the window is ready."""
+        """Automatic GPA6 reads begin only once the window is ready."""
         if not self._window_active:
             self._window_active = True
             self.activated.emit()
 
     @Slot()
     def leavePage(self):
-        for native in self._controllers:
-            native.live.leave()
+        for controller in self._controllers:
+            controller.live.leave()
 
     def _selected(self):
         devices = self.app.devices
-        owner = self.currentNative
+        owner = self.currentGpa6
         features = controller_features(owner.driver if owner else Driver.LEGACY, devices.capabilities,
                                        panel=self.app.screen.reportedPanel, playing=self.app.xhaptics.running)
         return Selection(devices.currentKind, features)
@@ -76,8 +76,16 @@ class Navigation(QObject):
     @Property("QVariantList", notify=routesChanged)
     def sections(self):
         selected = self._selection
-        return [dict(key=s.key, name=s.label, icon=s.icon, visible=selected.visible(s),
-                     page=selected.page(s)) for s in SECTIONS]
+        owner = self.currentGpa6
+        routes = []
+        for section in SECTIONS:
+            page = selected.page(section)
+            properties = {}
+            if page != section.page:
+                properties = dict(sectionId=section.key, label=section.label, controller=owner)
+            routes.append(dict(key=section.key, name=section.label, icon=section.icon,
+                               visible=selected.visible(section), page=page, properties=properties))
+        return routes
 
     @Property(str, notify=routesChanged)
     def kind(self):
@@ -91,15 +99,8 @@ class Navigation(QObject):
     def nextSection(self, current, previous_kind):
         return self._selection.next_section(current, previous_kind)
 
-    @Slot(str, result="QVariantMap")
-    def pageProperties(self, key):
-        section = BY_KEY[key]
-        if self._selection.page(section) == section.page:
-            return {}
-        return dict(sectionId=key, label=section.label, controller=self.currentNative)
-
     @Property(Gpa6Controller, notify=routesChanged)
-    def currentNative(self):
+    def currentGpa6(self):
         # Resolve the selected owner once at the edge. A departing page
         # retains its own controller, never a proxy following the picker.
         if self.app.devices.currentIsDock:
@@ -108,7 +109,7 @@ class Navigation(QObject):
 
     def _draft(self):
         app, profile, lights = self.app, self.app.profile, self.app.lighting
-        current = self.currentNative
+        current = self.currentGpa6
         slots = app.devices.capabilities.get("factory_lighting_slots", ())
         inactive = app.editing.inactive_dirty(current)
         staged_profile, staged_lighting = app.editing.staged
@@ -143,14 +144,14 @@ class Navigation(QObject):
             return "Wait for the current write to finish."
         if app.editing.exclusive and (intent == Intent.PAD or self.needsDiscard):
             return "Wait for the current controller operation to finish."
-        native = self.currentNative
-        if native is not None and intent in (Intent.SLOT, Intent.RELOAD):
-            if not native.canReload or (intent == Intent.SLOT and not native.ready):
+        controller = self.currentGpa6
+        if controller is not None and intent in (Intent.SLOT, Intent.RELOAD):
+            if not controller.canReload or (intent == Intent.SLOT and not controller.ready):
                 return "Wait for the selected controller."
         elif intent in (Intent.RESET, Intent.RESET_ALL, Intent.SLOT, Intent.IMPORT, Intent.RESTORE):
             if not app.padReady or app.profile.reloadRequired:
                 return "Reload the selected controller before continuing."
-        if intent == Intent.NATIVE_RESTORE and (not native or not native.canRestore):
+        if intent == Intent.GPA6_RESTORE and (not controller or not controller.canRestore):
             return "Review the backup on the selected controller before restoring."
         if intent == Intent.RESTORE and app.devices.currentIsDock:
             return "Select the controller before restoring a library entry."
@@ -165,7 +166,7 @@ class Navigation(QObject):
         self._cancel_restore(previous)
 
     def _target(self):
-        return self.app.devices.pad, self.app.selection.generation, self.currentNative
+        return self.app.devices.pad, self.app.selection.generation, self.currentGpa6
 
     def _prepare(self, intent, destination="", configure=False):
         self._number += 1
@@ -204,41 +205,41 @@ class Navigation(QObject):
         return number
 
     @Slot(Gpa6Controller, int, result=int)
-    def reviewNativeRestore(self, owner, revision):
-        if owner is None or owner is not self.currentNative or revision != owner.revision:
+    def reviewGpa6Restore(self, owner, revision):
+        if owner is None or owner is not self.currentGpa6 or revision != owner.revision:
             return 0
-        return self._prepare(Intent.NATIVE_RESTORE, revision)
+        return self._prepare(Intent.GPA6_RESTORE, revision)
 
     def _can_write(self, edit):
-        controller = self.currentNative
+        controller = self.currentGpa6
         return (controller is not None and edit.controller is controller
                 and controller.can_write(lighting=edit.lighting, save=edit.save))
 
     @Slot(Gpa6Controller, bool, bool, result=int)
-    def requestNativeWrite(self, controller, lighting, save):
-        edit = NativeWrite(controller, lighting, save)
+    def requestGpa6Write(self, controller, lighting, save):
+        edit = Gpa6Write(controller, lighting, save)
         if not self._can_write(edit):
             return 0
-        return self._prepare(Intent.NATIVE_WRITE, edit)
+        return self._prepare(Intent.GPA6_WRITE, edit)
 
     @Slot(Gpa6Controller, int, result=int)
-    def requestNativeProfile(self, controller, slot):
-        if controller is None or controller is not self.currentNative:
+    def requestGpa6Profile(self, controller, slot):
+        if controller is None or controller is not self.currentGpa6:
             return 0
         return self.requestProfile(slot)
 
     @Slot(int, result=int)
     def requestProfile(self, slot):
         """One zero-based picker contract. Reload uses -1."""
-        native = self.currentNative
+        controller = self.currentGpa6
         profile = self.app.profile
-        count = 4 if native else profile.slots.count
-        current = native.session.slot if native else profile.cfgId if profile.loaded else -1
+        count = 4 if controller else profile.slots.count
+        current = controller.session.slot if controller else profile.cfgId if profile.loaded else -1
         if slot not in range(-1, count) or (slot >= 0 and slot == current):
             return 0
         intent = Intent.RELOAD if slot < 0 else Intent.SLOT
         number = self._prepare(intent, slot)
-        if number and not self.requiresConfirmation and not (native and intent == Intent.SLOT):
+        if number and not self.requiresConfirmation and not (controller and intent == Intent.SLOT):
             self.proceed(number)
             return 0
         return number
@@ -246,10 +247,10 @@ class Navigation(QObject):
     def _eligible(self, review):
         if not review.matches(self._number, self._draft()) or self._blocked(review.intent):
             return False
-        if review.intent == Intent.NATIVE_WRITE:
+        if review.intent == Intent.GPA6_WRITE:
             return self._can_write(review.destination)
-        if review.intent == Intent.NATIVE_RESTORE:
-            return review.destination == review.draft.native_revision
+        if review.intent == Intent.GPA6_RESTORE:
+            return review.destination == review.draft.gpa6_revision
         return review.intent != Intent.RESTORE or self.app.library.validReview(review.destination)
 
     def _valid(self, number):
@@ -298,17 +299,17 @@ class Navigation(QObject):
         if not self._consume(number):
             return
         intent, target = review.intent, review.destination
-        native = review.draft.controller
-        if intent == Intent.NATIVE_WRITE:
-            native.write(lighting=target.lighting, save=target.save, revision=review.draft.native_revision)
+        controller = review.draft.controller
+        if intent == Intent.GPA6_WRITE:
+            controller.write(lighting=target.lighting, save=target.save, revision=review.draft.gpa6_revision)
         elif intent == Intent.RELOAD:
-            if native:
-                native.reload(review.draft.native_revision)
+            if controller:
+                controller.reload(review.draft.gpa6_revision)
             else:
                 self.app.reload()
         elif intent == Intent.SLOT:
-            if native:
-                native.switch(target, review.draft.native_revision)
+            if controller:
+                controller.switch(target, review.draft.gpa6_revision)
             else:
                 self.app.profile.select(target)
         elif intent == Intent.RESET:
@@ -319,8 +320,8 @@ class Navigation(QObject):
             self.app.library.restore(target)
         elif intent == Intent.IMPORT and target:
             self.app.profile.restore(target)
-        elif intent == Intent.NATIVE_RESTORE:
-            native.restore(review.draft.native_revision)
+        elif intent == Intent.GPA6_RESTORE:
+            controller.restore(review.draft.gpa6_revision)
 
     @Slot(int, QUrl, result=int)
     def requestImport(self, number, url):

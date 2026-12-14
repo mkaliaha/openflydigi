@@ -7,7 +7,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 
 from ..codecs.gpa6.wire import ProtocolError, ReloadRequired
-from ..domain.native import Snapshot
+from ..domain.gpa6_profile import Snapshot
 
 
 @dataclass(frozen=True)

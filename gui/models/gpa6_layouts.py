@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Physical button labels, feedback controls and repair guidance for native profiles."""
+"""Physical button labels, feedback controls and repair guidance for GPA6 profiles."""
 from __future__ import annotations
 
 from flydigi.application.gpa6_draft import Repair

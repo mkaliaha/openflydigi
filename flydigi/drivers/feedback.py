@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: MIT
 
-"""Apex 6 native profile feedback, matching web Space Station's controls.
+"""Apex 6 GPA6 profile feedback, matching web Space Station's controls.
 
 Mapping TLVs hold strengths; area-0 motor commands hold trigger modes. The
 editor coordinates them under one claim with fresh state, read-back and guarded
@@ -17,8 +17,8 @@ from ..application.apex_profiles import plan_feedback
 from ..codecs.gpa6.blocks import mapping_header
 from ..codecs.gpa6.feedback import HapticConfig
 from ..codecs.gpa6.motors import SIDES
-from . import apex_profiles, native_live
-from .native import ApexEditor
+from . import apex_profiles, gpa6_live
+from .gpa6_editor import ApexEditor
 from .journal import write_profile_steps
 
 
@@ -206,7 +206,7 @@ class ProfileVibrationTest(VibrationTest):
 
     def __init__(self, ctrl, *, expected_uid, expected_slot, stop):
         super().__init__(ctrl, expected_uid=expected_uid, stop=stop)
-        self._target = native_live.Target(expected_uid, expected_slot)
+        self._target = gpa6_live.Target(expected_uid, expected_slot)
 
     def _read_config(self):
         config = super()._read_config()

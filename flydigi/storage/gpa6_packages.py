@@ -20,7 +20,7 @@ from ..codecs.gpa6.blocks import RAM_BLOCKS
 from ..codecs.gpa6.profiles import ProfileConfig, integer, validate_name
 from ..codecs.gpa6.wire import MAX_RAM_SIZE
 from ..domain.devices import Driver
-from ..domain.native import Package, RestoreScope, Snapshot, validate_provenance
+from ..domain.gpa6_profile import Package, RestoreScope, Snapshot, validate_provenance
 from . import packages
 
 PROFILE_SCHEMA = "openflydigi.gpa6.profile.v2"
@@ -93,7 +93,7 @@ def _legacy_apex(doc: dict[str, Any]) -> Document:
 def _blocks(raw: object, full: bool) -> dict[int, bytes]:
     domains = RAM_BLOCKS if full else _PROFILE
     if not isinstance(raw, dict) or set(raw) != set(domains.values()):
-        raise ValueError("missing or unexpected native configuration blocks")
+        raise ValueError("missing or unexpected GPA6 configuration blocks")
     blocks = {}
     for ram, name in domains.items():
         value = raw[name]
@@ -109,7 +109,7 @@ def decode(raw: bytes | str) -> Document:
     """Read both current schemas and each family's existing v1 documents."""
     doc = packages.decode(raw)
     if not isinstance(doc, dict) or not isinstance(doc.get("schema"), str):
-        raise ValueError("Expected a native profile or controller backup")
+        raise ValueError("Expected a GPA6 profile or controller backup")
     schema = doc["schema"]
     if schema == _APEX_V1:
         return _legacy_apex(doc)
@@ -121,13 +121,13 @@ def decode(raw: bytes | str) -> Document:
     elif schema in (PROFILE_SCHEMA, BACKUP_SCHEMA):
         scope = RestoreScope(doc.get("scope"))
         if scope.full != (schema == BACKUP_SCHEMA):
-            raise ValueError("Native document scope and schema disagree")
+            raise ValueError("GPA6 document scope and schema disagree")
         fields = {"schema", "scope", "source", "name", "blocks"}
     else:
-        raise ValueError("Expected a native profile or controller backup")
+        raise ValueError("Expected a GPA6 profile or controller backup")
     digest = doc.pop("sha256", None)
     if set(doc) != fields or digest != packages.digest(doc):
-        raise ValueError("Invalid native document fields or checksum")
+        raise ValueError("Invalid GPA6 document fields or checksum")
     _check_provenance(scope, doc["source"])
     name = doc.get("name", "Controller backup")
     validate_name(name)
@@ -160,7 +160,7 @@ def publish_recovery(path: Path | str, before: C, *, export: Callable[[Path, C],
     recovered = load(path).freeze()
     if (recovered.source() != original.source() or recovered.name != original.name
             or recovered.blocks().keys() != RAM_BLOCKS.keys() or not recovered.same_baseline(original)):
-        raise ValueError(f"Native recovery backup did not verify at {path}")
+        raise ValueError(f"GPA6 recovery backup did not verify at {path}")
     return path
 
 

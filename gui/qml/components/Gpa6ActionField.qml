@@ -21,7 +21,7 @@ RowLayout {
         wrapMode: Text.WordWrap
     }
     Controls.ComboBox {
-        objectName: "nativeFieldChoice" + root.fieldIndex
+        objectName: "gpa6FieldChoice" + root.fieldIndex
         visible: root.spec.choices.length > 0
         model: root.spec.choices
         displayText: root.spec.storedLabel || currentText
@@ -34,7 +34,7 @@ RowLayout {
         onActivated: (index) => root.editor.setField(root.fieldIndex, index)
     }
     EditorSpinBox {
-        objectName: "nativeFieldValue" + root.fieldIndex
+        objectName: "gpa6FieldValue" + root.fieldIndex
         visible: root.spec.choices.length === 0
         // Keep the exact legacy value visible. The model still validates
         // new input against the destination range, including typed edits.

@@ -22,7 +22,7 @@ sys.path.insert(0, str(ROOT))
 
 from tests.apex6_cli import invoke
 from flydigi import device, gpa6, identity, waveform
-from flydigi.codecs.gpa6 import blocks as native_blocks
+from flydigi.codecs.gpa6 import blocks as gpa6_blocks
 from flydigi.drivers import apex_profiles
 from flydigi.storage import packages
 from flydigi.codecs.gpa6 import migration, profile as gpa6_profile
@@ -46,7 +46,7 @@ class TransferTests(unittest.TestCase):
         return patch.object(self.pad, "_reply", side_effect=reply)
 
     def test_read_all_blocks_and_partial_chunks(self):
-        for ram_id in native_blocks.RAM_BLOCKS:
+        for ram_id in gpa6_blocks.RAM_BLOCKS:
             self.assertEqual(self.protocol.read_ram(ram_id), self.pad.ram(ram_id))
         for size in (0, 1, 15, 16, 17, 255, 4095, 4096):
             self.pad.configs[0][4] = bytes(i % 256 for i in range(size))
@@ -54,7 +54,7 @@ class TransferTests(unittest.TestCase):
 
     def test_slot_switch_during_staging_aborts_before_commit(self):
         original = self.pad.send
-        lighting = native_blocks.encode_lighting({"base": {"mode": 0}})
+        lighting = gpa6_blocks.encode_lighting({"base": {"mode": 0}})
 
         def switch(report, **kwargs):
             if report[3] == 0xa1 and self.pad.transfer:
@@ -226,21 +226,21 @@ class CodecTests(unittest.TestCase):
         for fixture in FIXTURES["lighting"]:
             for field in ("hex", "wrapped_hex"):
                 with self.subTest(mode=fixture["input"]["base"]["mode"], field=field):
-                    self.assertEqual(native_blocks.lighting_config(bytes.fromhex(fixture[field])), fixture["input"])
+                    self.assertEqual(gpa6_blocks.lighting_config(bytes.fromhex(fixture[field])), fixture["input"])
             wrapped = bytes.fromhex(fixture["wrapped_hex"])
             self.assertEqual(zlib.crc32(wrapped), fixture["crc32"])
 
     def test_vendor_mapping_headers(self):
         for fixture in FIXTURES["mapping"]:
             for field in ("hex", "wrapped_hex"):
-                self.assertEqual(native_blocks.mapping_header(bytes.fromhex(fixture[field])), {
+                self.assertEqual(gpa6_blocks.mapping_header(bytes.fromhex(fixture[field])), {
                     "version": fixture["version"], "layer_count": 1,
                     "long_press_ms": 513, "double_press_ms": 257,
                     "decoded_scope": "header only"})
 
     def test_vendor_global_offsets(self):
         fixture = FIXTURES["global"]
-        decoded = native_blocks.global_config(bytes.fromhex(fixture["hex"]), 22)
+        decoded = gpa6_blocks.global_config(bytes.fromhex(fixture["hex"]), 22)
         fields = {"display_name": "displayName", "sleep_time": "sleepTime",
                   "quick_switch": "enableQuickSwitch", "stick_center_auto_adjust": "enableJsCenterAutoAdjust",
                   "local_mapping": "enableLocalMap", "usb_report_rate_hz": "usbReturnRateHz",
@@ -248,7 +248,7 @@ class CodecTests(unittest.TestCase):
                   "xinput_home": "enableXinputHome"}
         self.assertEqual({fields[k]: v for k, v in decoded.items()}, fixture["expected"])
         with self.assertRaises(gpa6.ProtocolError):
-            native_blocks.global_config(bytes.fromhex(fixture["hex"]), 23)
+            gpa6_blocks.global_config(bytes.fromhex(fixture["hex"]), 23)
 
     def test_envelope_length_crc_and_magic(self):
         good = bytes.fromhex(FIXTURES["mapping"][0]["wrapped_hex"])
@@ -256,20 +256,20 @@ class CodecTests(unittest.TestCase):
             bad = bytearray(good)
             bad[offset] ^= 1
             with self.assertRaises(gpa6.ProtocolError):
-                native_blocks.mapping_header(bad)
+                gpa6_blocks.mapping_header(bad)
 
     def test_lighting_rejects_corruption_truncation_and_unknown_version(self):
         good = bytes.fromhex(FIXTURES["lighting"][1]["hex"])
         for length in range(len(good)):
             with self.assertRaises(gpa6.ProtocolError):
-                native_blocks.lighting_config(good[:length])
+                gpa6_blocks.lighting_config(good[:length])
         for offset in range(len(good)):
             bad = bytearray(good)
             bad[offset] ^= 1
             with self.assertRaises(gpa6.ProtocolError):
-                native_blocks.lighting_config(bad)
+                gpa6_blocks.lighting_config(bad)
         with self.assertRaises(gpa6.ProtocolError):
-            native_blocks.lighting_config(good + b"\0")
+            gpa6_blocks.lighting_config(good + b"\0")
 
     def test_lighting_unknown_payload_is_not_silently_dropped(self):
         for payload in (bytes((6, 0)), bytes((0, 2)), bytes((0, 0, 0)),
@@ -277,7 +277,7 @@ class CodecTests(unittest.TestCase):
             header = b"LGHT" + struct.pack("<HI", 2, len(payload))
             data = header + struct.pack("<H", sum(header)) + payload + struct.pack("<H", sum(payload))
             with self.assertRaises(gpa6.ProtocolError):
-                native_blocks.lighting_config(data)
+                gpa6_blocks.lighting_config(data)
 
 
 class SnapshotTests(unittest.TestCase):
@@ -352,7 +352,7 @@ class SnapshotTests(unittest.TestCase):
     def test_a1_state_change_is_rejected_even_with_unchanged_active_ram(self):
         original = self.pad.ram
         def changed(ram_id):
-            self.pad.configs[3][5] = native_blocks.wrap_blob(b"XMUL changed")  # inactive slot
+            self.pad.configs[3][5] = gpa6_blocks.wrap_blob(b"XMUL changed")  # inactive slot
             return original(ram_id)
         with patch.object(self.pad, "ram", side_effect=changed):
             with self.assertRaisesRegex(gpa6.ReloadRequired, "state/versions changed"):

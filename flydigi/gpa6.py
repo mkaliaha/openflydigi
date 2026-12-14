@@ -214,7 +214,7 @@ class Protocol:
         return struct.unpack("<3H", self.ask(7, 6))
 
     def rumble_reporting(self, op):
-        """Send the native reporting switch (1, 3 to start, 2 to stop)."""
+        """Send the GPA6 reporting switch (1, 3 to start, 2 to stop)."""
         if op not in (1, 2, 3):
             raise ValueError("unknown rumble reporting operation")
         # Unlike ordinary GPA6 frames, the checksum immediately follows op.
@@ -254,7 +254,7 @@ class Protocol:
         return status
 
     def set_raw_motion(self, enabled):
-        """Route raw input only, leaving the other native transport fields as they are."""
+        """Route raw input only, leaving the other GPA6 transport fields as they are."""
         payload = bytes((0xff, int(enabled), 0xff, 0xff, 0xff)) + bytes(22)
         self.write(0x11, payload)
 
@@ -357,7 +357,7 @@ class Protocol:
         return slot, bytes(data)
 
     def grip_stream(self, enabled, *, linear_grips=True, triggers=False, grips=True):
-        """Set up or stop the native real-time motor stream."""
+        """Set up or stop the GPA6 real-time motor stream."""
         commands = [(2, 3, b"\x00\x40") if enabled and triggers else (2, 0, b"")]
         if linear_grips:
             commands.append((0x12, 2, b"\x40\x00") if enabled and grips else (0x12, 0, b""))

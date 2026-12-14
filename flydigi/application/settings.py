@@ -9,8 +9,8 @@ from pathlib import Path
 from typing import Generic, Protocol, TypeVar
 
 from ..codecs.gpa6 import blocks
-from ..domain.native import Plan, Snapshot
-from ..domain.native_plan import Triggers, plan_blocks
+from ..domain.gpa6_profile import Plan, Snapshot
+from ..domain.gpa6_plan import Triggers, plan_blocks
 from ..domain.devices import Driver, ResolvedTarget, valid_uid
 from ..domain.settings import GLOBAL_VALUES, validate_global, validate_legacy
 

@@ -13,7 +13,7 @@ from threading import Event
 from typing import TYPE_CHECKING, Protocol
 
 from flydigi.domain.devices import Driver
-from flydigi.domain.native import Snapshot
+from flydigi.domain.gpa6_profile import Snapshot
 
 if TYPE_CHECKING:
     from flydigi.application.restore import Preview
@@ -22,7 +22,7 @@ if TYPE_CHECKING:
     from flydigi.domain.dock import DockRequest, DockLights, SwitchRequest
     from .requests import LegacyProfileWrite, LegacyReset, LegacySwitchCopy
     from .requests import SettingsReply
-    from .requests import NativeJob, VaderRequest
+    from .requests import Gpa6Job, VaderRequest
     from ..worker import DeviceWorker
 
 
@@ -215,22 +215,22 @@ class MacroRecorded:
 
 
 @dataclass(frozen=True)
-class NativeFinished:
-    job: NativeJob
+class Gpa6Finished:
+    job: Gpa6Job
     observed: Snapshot | tuple[int, ...] | None
     message: str
     reload_required: bool
 
     def notify(self, port: DeviceWorker) -> None:
-        port.native_finished.emit(self.job, self.observed, self.message, self.reload_required)
+        port.gpa6_finished.emit(self.job, self.observed, self.message, self.reload_required)
 
 
 @dataclass(frozen=True)
-class NativeStatus:
+class Gpa6Status:
     state: tuple[int, ...]
 
     def notify(self, port: DeviceWorker) -> None:
-        port.native_status.emit(self.state)
+        port.gpa6_status.emit(self.state)
 
 
 @dataclass(frozen=True)

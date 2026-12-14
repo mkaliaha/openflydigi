@@ -16,7 +16,7 @@ FormCard.FormCard {
         description: root.editor.issue
     }
     ModelSwitch {
-        objectName: "nativeFeedbackEnabled_" + root.sideName
+        objectName: "gpa6FeedbackEnabled_" + root.sideName
         text: root.editor.isGrip ? "Grip vibration" : "Trigger-bound feedback"
         description: root.editor.isGrip ? "Controls both grip motors together."
             : "Enabling replaces this trigger's scene. Pull this trigger while a game sends rumble to feel its feedback."
@@ -26,7 +26,7 @@ FormCard.FormCard {
     }
     FormCard.FormDelegateSeparator {}
     SliderRow {
-        objectName: "nativeFeedbackLevel_" + root.sideName
+        objectName: "gpa6FeedbackLevel_" + root.sideName
         label: "Strength"
         description: root.editor.isGrip ? "Choosing a level also enables both grips."
             : root.editor.strengthZero ? "Stored feedback strength is zero. Choose a level to restore it."
@@ -38,7 +38,7 @@ FormCard.FormCard {
         onMoved: (wanted) => root.editor.level = wanted
     }
     FormCard.FormButtonDelegate {
-        objectName: "nativeFeedbackRestore_" + root.sideName
+        objectName: "gpa6FeedbackRestore_" + root.sideName
         visible: !root.editor.isGrip && root.editor.strengthZero && root.editor.editable
         text: "Restore strength to level 1"
         description: "Keeps the current mode. Enable trigger-bound feedback separately when ready."

@@ -27,7 +27,7 @@ class VaderLibraryModel(LibraryModel):
         # a receiver changes identity. Local files work without a device.
         pad = self.parent()
         if (self.busy or not pad.editable or pad.slot - 1 != args["slot"]
-                or "uid:" + pad.nativeConfig.source["uid"] != args["selector"]):
+                or "uid:" + pad.gpa6Config.source["uid"] != args["selector"]):
             return
         if action == "restore" and (pad.dirty or not any(
                 entry["id"] == args["entry"] and entry.get("name") for entry in self.entries)):

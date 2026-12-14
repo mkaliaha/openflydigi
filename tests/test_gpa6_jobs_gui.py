@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Trace native desktop jobs from Qt submission to verified dispatch."""
+"""Trace GPA6 desktop jobs from Qt submission to verified dispatch."""
 from collections import deque
 from dataclasses import replace
 import json
@@ -67,7 +67,7 @@ class SharedJobs(MockBusTests):
             else:
                 editor.select(1)
             idle()
-            self.assertEqual((pad.slot, editor.nativeConfig.cfg_id), (1, 1))
+            self.assertEqual((pad.slot, editor.gpa6Config.cfg_id), (1, 1))
             wanted = not (editor.settings["quick_switch"] if vader else app.settings.quickSwitch)
             if vader:
                 editor.writeSetting("quick_switch", wanted)
@@ -80,12 +80,12 @@ class SharedJobs(MockBusTests):
                 editor.setLight("mode", 2)
             else:
                 app.lighting.effect = 2
-            nav.proceed(nav.requestNativeWrite(editor.native, True, False))
+            nav.proceed(nav.requestGpa6Write(editor.gpa6Controller, True, False))
             idle()
             self.assertNotEqual(pad.ram(4), before[0])
             self.assertEqual(pad.ram(5), before[1])
-            (editor.buttons if vader else editor.nativeButtons).addAction()
-            nav.proceed(nav.requestNativeWrite(editor.native, False, True))
+            (editor.buttons if vader else editor.gpa6Buttons).addAction()
+            nav.proceed(nav.requestGpa6Write(editor.gpa6Controller, False, True))
             idle()
             self.assertNotEqual(pad.ram(5), before[1])
             commands = [cmd for cmd, _ in pad.history]
@@ -94,7 +94,7 @@ class SharedJobs(MockBusTests):
             effects = []
             for thread, request, result in calls:
                 self.assertNotEqual(thread, get_ident())
-                self.assertIsInstance(request, jobs.NativeRequest)
+                self.assertIsInstance(request, jobs.Gpa6Request)
                 self.assertEqual((request.driver, request.uid), (driver, pad.uid))
                 op = request.operation
                 if isinstance(op, jobs.Poll):
@@ -115,10 +115,10 @@ class SharedJobs(MockBusTests):
             # Use the production queue and gate. Stub both final effect
             # adapters so no real input device or rumble effect is opened.
             calls.clear()
-            capture = "flydigi.vader5_live.record" if vader else "flydigi.drivers.native_live.record_apex"
+            capture = "flydigi.vader5_live.record" if vader else "flydigi.drivers.gpa6_live.record_apex"
             rumble = "flydigi.vader5_live.test_vibration" if vader else "flydigi.drivers.feedback.ProfileVibrationTest"
             with patch(capture, return_value=None) as record, patch(rumble) as vibrate, \
-                    patch("flydigi.drivers.native_live.refresh_rumble"):
+                    patch("flydigi.drivers.gpa6_live.refresh_rumble"):
                 for action, run in (("record", record), ("vibration", vibrate)):
                     if vader:
                         editor.startLive(editor.revision, action)
@@ -165,46 +165,46 @@ class SharedJobs(MockBusTests):
                 mismatched = replace(session, pad=other_pad)
                 for op in (jobs.Poll(), jobs.Read(), jobs.Switch(before, 2)):
                     with self.assertRaises(identity.WrongDevice):
-                        jobs.dispatch(jobs.NativeRequest(driver, ctrl.uid, op), mismatched)
+                        jobs.dispatch(jobs.Gpa6Request(driver, ctrl.uid, op), mismatched)
                     with self.assertRaises(identity.WrongDevice):
-                        jobs.dispatch(jobs.NativeRequest(wrong, ctrl.uid, op), session)
+                        jobs.dispatch(jobs.Gpa6Request(wrong, ctrl.uid, op), session)
                 with self.assertRaises(identity.WrongDevice):
-                    jobs.dispatch(jobs.NativeRequest(driver, "aa" * 16, jobs.Poll()), session)
+                    jobs.dispatch(jobs.Gpa6Request(driver, "aa" * 16, jobs.Poll()), session)
                 # Even a matching prefix is not an authority for a poll.
                 prefix = ctrl.uid[:-2]
                 with self.assertRaises(identity.WrongDevice):
-                    jobs.dispatch(jobs.NativeRequest(driver, prefix, jobs.Poll()),
+                    jobs.dispatch(jobs.Gpa6Request(driver, prefix, jobs.Poll()),
                                   replace(session, pad=type(pad)(ctrl, prefix)))
                 change = SettingChange(ctrl.uid, "quick_switch", False)
                 wrong_setting = jobs.Setting(change, None if vader else replace(before, uid="aa" * 16))
                 settings_session = session if vader else replace(
                     session, cancelled=Event(), dispatched=Event(), check_cancelled=None)
                 with self.assertRaises((ValueError, identity.WrongDevice)):
-                    jobs.dispatch(jobs.NativeRequest(driver, ctrl.uid, wrong_setting), settings_session)
+                    jobs.dispatch(jobs.Gpa6Request(driver, ctrl.uid, wrong_setting), settings_session)
                 # A mixed lifetime would silently ignore one of the
                 # retirement checks inside the settings transaction.
                 setting = jobs.Setting(change, before) if vader else jobs.CurrentSetting(change)
                 with self.assertRaises(ValueError):
-                    jobs.dispatch(jobs.NativeRequest(driver, ctrl.uid, setting),
+                    jobs.dispatch(jobs.Gpa6Request(driver, ctrl.uid, setting),
                                   replace(settings_session, check_cancelled=lambda: None))
                 if not vader:
                     with self.assertRaises(ValueError):
-                        jobs.dispatch(jobs.NativeRequest(driver, ctrl.uid, replace(setting, save=True)),
+                        jobs.dispatch(jobs.Gpa6Request(driver, ctrl.uid, replace(setting, save=True)),
                                       settings_session)
                     with self.assertRaises(ValueError):
-                        jobs.dispatch(jobs.NativeRequest(driver, ctrl.uid, setting),
+                        jobs.dispatch(jobs.Gpa6Request(driver, ctrl.uid, setting),
                                       replace(settings_session, dispatched=None))
                 other = replace(before, uid="aa" * 16)
                 with self.assertRaises(identity.WrongDevice):
-                    jobs.dispatch(jobs.NativeRequest(driver, ctrl.uid, jobs.Switch(other, 2)), session)
-                switch = jobs.NativeRequest(driver, ctrl.uid, jobs.Switch(before, 2))
+                    jobs.dispatch(jobs.Gpa6Request(driver, ctrl.uid, jobs.Switch(other, 2)), session)
+                switch = jobs.Gpa6Request(driver, ctrl.uid, jobs.Switch(before, 2))
                 with self.assertRaises(ValueError):
                     jobs.dispatch(switch, replace(session, publish_recovery=None))
                 with self.assertRaises(ValueError):
                     jobs.dispatch(switch, replace(session, check_cancelled=None, cancelled=None))
                 settings_session.cancelled.set()
                 with self.assertRaises(OperationCancelled):
-                    jobs.dispatch(jobs.NativeRequest(driver, ctrl.uid, setting), settings_session)
+                    jobs.dispatch(jobs.Gpa6Request(driver, ctrl.uid, setting), settings_session)
                 self.assertFalse(ctrl.history)
 
 

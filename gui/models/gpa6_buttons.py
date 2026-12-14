@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Native button/Shift editor; each edit replaces only one mapping entry."""
+"""GPA6 button/Shift editor; each edit replaces only one mapping entry."""
 from copy import deepcopy
 
 from PySide6.QtCore import QObject, Property, Signal, Slot
@@ -15,7 +15,7 @@ from .gpa6_target import TargetFields, BUTTON_LABELS, TARGET_LABELS
 QML_IMPORT_NAME = "OpenFlydigi"
 QML_IMPORT_MAJOR_VERSION = 1
 
-# The native button table has no Home or LT/RT sources. C/Z are retained by the
+# The GPA6 button table has no Home or LT/RT sources. C/Z are retained by the
 # codec but are not physical Apex buttons. They remain available as targets in 1.8/1.9.
 SOURCES = [key for key in actions.BUTTONS if key not in ("c", "z")]
 ACTIVATOR_LABELS = ["While held", "Single press", "Long press", "Double press",
@@ -41,7 +41,7 @@ class Gpa6ButtonsModel(QObject):
         self._cache = {}
 
     def _config(self):
-        package = self._profile.nativeConfig
+        package = self._profile.gpa6Config
         return package.mapping if package is not None else None
 
     def _read(self):
@@ -75,7 +75,7 @@ class Gpa6ButtonsModel(QObject):
             self._error = str(exc)
             self.changed.emit()
             return
-        self._profile.setNativeMapping(candidate)
+        self._profile.setGpa6Mapping(candidate)
 
     def refresh(self):
         self._cache_generation = -1

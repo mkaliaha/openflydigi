@@ -25,25 +25,25 @@ class Desktop(unittest.TestCase):
         self.model.modelCode = "k6"
         self.model.setSlotCount(4)
         self.lights = LightingModel()
-        self.lights.controller = self.model.native
+        self.lights.controller = self.model.gpa6Controller
         self.model.gpa6.bind_lights(self.lights)
         self.model.setActive(0)
         self.model.profileLoaded(0, apex_profiles.read_config(pad).freeze(), "Profile 1")
         self.sent = []
-        self.model.native.requested.connect(self.sent.append)
+        self.model.gpa6Controller.requested.connect(self.sent.append)
         self.worker = DeviceWorker()
         self.worker.executor._controller = lambda: pad
         self.replies = []
-        self.worker.native_finished.connect(lambda *args: self.replies.append(args))
+        self.worker.gpa6_finished.connect(lambda *args: self.replies.append(args))
 
     def _commit(self, request, *, failure=None, conflict=False):
-        self.assertIs(request, self.model.native.session.request)
-        self.worker.native_job(request)
+        self.assertIs(request, self.model.gpa6Controller.session.request)
+        self.worker.gpa6_job(request)
         reply, = self.replies
         self.replies.clear()
         completed, observed, message, _ = reply
         self.assertIs(completed, request)
-        accepted = self.model.native.finished(*reply)
+        accepted = self.model.gpa6Controller.finished(*reply)
         if failure is not None:
             self.assertIsNone(observed)
             self.assertRegex(message, failure)
@@ -95,7 +95,7 @@ class FirmwareProfileTests(Desktop):
         self.open_pad(pad_for(110))
 
     def test_press_controls_follow_the_loaded_firmware(self):
-        buttons = self.model.nativeButtons
+        buttons = self.model.gpa6Buttons
         for sku, firmware, fixed in ((150, 0x9086, 300), (149, 0x9086, 0), (150, 0x9068, 0)):
             self.pad.device_type, self.pad.main_firmware = sku, firmware
             config = apex_profiles.read_config(self.pad)
@@ -108,8 +108,8 @@ class FirmwareProfileTests(Desktop):
         self.pad.main_firmware = 0x9086
         config = apex_profiles.read_config(self.pad)
         self.model.profileLoaded(0, config.freeze(), "Profile 1")
-        self.assertTrue(self.model.nativePlaybackLimits)
-        triggers = self.model.nativeTriggers
+        self.assertTrue(self.model.gpa6PlaybackLimits)
+        triggers = self.model.gpa6Triggers
         triggers.addZone()
         triggers.setCoordinate(0, 0, 10)
         triggers.setCoordinate(0, 1, 64)  # Pro releases at physical zero.
@@ -130,7 +130,7 @@ class FirmwareProfileTests(Desktop):
         config = apex_profiles.read_config(self.pad)
         config.mapping.set_response_curve("trigger", "left", points=[(64, 0), (65, 255)])
         self.model.profileLoaded(0, config.freeze(), "Profile 1")
-        triggers = self.model.nativeTriggers
+        triggers = self.model.gpa6Triggers
         triggers.addZone()
         triggers.stop = 180
         self.assertFalse(triggers.error)
@@ -144,27 +144,27 @@ class FirmwareProfileTests(Desktop):
         first = self.sent.pop()
         self.assertEqual(first.candidate.block(5), vector("legacy"))
         self.assertEqual(first.baseline.block(5), vector("legacy"))
-        self.assertFalse(self.model.native.finished(first, None))
-        self.assertEqual(self.model.nativeConfig.mapping.blob, vector("legacy"))
+        self.assertFalse(self.model.gpa6Controller.finished(first, None))
+        self.assertEqual(self.model.gpa6Config.mapping.blob, vector("legacy"))
         self.assertFalse(self.model.dirty)
         self.model.write(True)
         retry = self.sent.pop()
         self.assertEqual(retry.candidate, first.candidate)
         self.assertEqual(retry.baseline, first.baseline)
-        self.assertFalse(self.model.native.finished(first, first.candidate))
+        self.assertFalse(self.model.gpa6Controller.finished(first, first.candidate))
         self.assertTrue(self.model.writing)
         observed = self._commit(retry)
-        self.assertEqual(self.model.nativeConfig.mapping.blob, vector("base"))
-        self.model.nativeMouse.active = True
+        self.assertEqual(self.model.gpa6Config.mapping.blob, vector("base"))
+        self.model.gpa6Mouse.active = True
         self.model.write(False)
         self.assertEqual(self.sent[-1].baseline, observed)
 
     def test_ack_keeps_edits_made_while_saving(self):
         self.model.write(True)
         request = self.sent.pop()
-        self.model.nativeTilt.active = True
+        self.model.gpa6Tilt.active = True
         observed = self._commit(request)
-        self.assertTrue(self.model.nativeTilt.active)
+        self.assertTrue(self.model.gpa6Tilt.active)
         self.assertTrue(self.model.dirty)
         self.model.write(False)
         self.assertEqual(self.sent[-1].baseline, observed)
@@ -185,17 +185,17 @@ class FirmwareProfileTests(Desktop):
             self.assertTrue(self.lights.dirty)
 
     def test_lighting_save_advances_baseline_without_overwriting_local_edits(self):
-        self.model.nativeTriggers.zoneOutput = 2
+        self.model.gpa6Triggers.zoneOutput = 2
         self.save_lighting()
         self.assertTrue(self.model.dirty)
-        self.assertEqual(self.model.nativeTriggers.zoneOutput, 2)
+        self.assertEqual(self.model.gpa6Triggers.zoneOutput, 2)
         self.model.write(False)
         self.assertEqual(self.sent[-1].baseline.block(5), vector("base"))
 
     def observe_remap(self, *, conflict=False):
-        self.model.native.status(gpa6.Protocol(self.pad).config_state())
-        if self.model.native.verifyRequired:
-            self.model.native.check_again()
+        self.model.gpa6Controller.status(gpa6.Protocol(self.pad).config_state())
+        if self.model.gpa6Controller.verifyRequired:
+            self.model.gpa6Controller.check_again()
         self._commit(self.sent.pop(), conflict=conflict)
 
     def test_lighting_save_requires_a_fresh_baseline_and_keeps_the_motor_draft(self):
@@ -203,10 +203,10 @@ class FirmwareProfileTests(Desktop):
         self.pad.configs[0][5] = xmul.remap(vector("legacy"), "m1", "m1")
         config = apex_profiles.read_config(self.pad)
         self.model.profileLoaded(0, config.freeze(), "Profile 1")
-        self.model.nativeHaptics.left.enabled = True
+        self.model.gpa6Haptics.left.enabled = True
         self.model.write(True)
         self.assertEqual(self.sent[-1].candidate.block(5), config.mapping.blob)
-        self.assertFalse(self.model.native.finished(self.sent.pop(), None))
+        self.assertFalse(self.model.gpa6Controller.finished(self.sent.pop(), None))
         remap = xmul.remap(self.pad.ram(5), "m1", "a")
         self.pad.configs[0][5] = remap
         self.save_lighting(failure="changed")
@@ -214,16 +214,16 @@ class FirmwareProfileTests(Desktop):
         # A refused write freezes the reviewed baseline until rechecked.
         # Once the pad returns to it, a subsequent unrelated remap may be
         # merged without discarding the motor and lighting drafts.
-        self.assertTrue(self.model.native.verifyRequired)
+        self.assertTrue(self.model.gpa6Controller.verifyRequired)
         self.pad.configs[0][5] = config.mapping.blob
         self.observe_remap()
-        self.assertTrue(self.model.native.ready)
+        self.assertTrue(self.model.gpa6Controller.ready)
         self.pad.configs[0][5] = remap
         self.observe_remap()
         self.assertTrue(self.lights.dirty)
         self.save_lighting()
-        self.assertEqual(self.model.nativeConfig.mapping.blob, remap)
-        self.assertTrue(self.model.dirty and self.model.nativeHaptics.left.enabled)
+        self.assertEqual(self.model.gpa6Config.mapping.blob, remap)
+        self.assertTrue(self.model.dirty and self.model.gpa6Haptics.left.enabled)
         self.model.write(False)
         self._commit(self.sent.pop())
         self.assertEqual(self.pad.ram(5), remap)
@@ -232,14 +232,14 @@ class FirmwareProfileTests(Desktop):
     def test_lighting_save_conflicting_mapping_keeps_draft_for_review(self):
         self.pad.main_firmware = 0x9068
         self.model.profileLoaded(0, apex_profiles.read_config(self.pad).freeze(), "Profile 1")
-        self.model.nativeTriggers.zoneOutput = 2
+        self.model.gpa6Triggers.zoneOutput = 2
         changed = xmul.remap(self.pad.ram(5), "m1", "a")
         self.pad.configs[0][5] = changed
         self.save_lighting(failure="changed")
         self.assertFalse(any(cmd in (0x53, 0xa4, 0xa7) for cmd, _ in self.pad.history))
         self.observe_remap(conflict=True)
         self.assertTrue(self.model.reloadRequired and self.model.dirty)
-        self.assertEqual(self.model.nativeTriggers.zoneOutput, 2)
+        self.assertEqual(self.model.gpa6Triggers.zoneOutput, 2)
         self.model.write(False)
         self.assertFalse(self.sent)
         self.assertEqual(self.pad.ram(5), changed)

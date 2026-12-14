@@ -494,7 +494,7 @@ def open_identified_pad(selector, *codes, expected_uid, skip_busy=False):
 
 
 def open_apex6(selector):
-    """The native CLI alone requires an unambiguous default Apex 6."""
+    """The Apex 6 CLI alone requires an unambiguous default Apex 6."""
     expected_uid = None
     if selector is None:
         entries = [e for e in list_pads(deep=True)
@@ -508,13 +508,13 @@ def open_apex6(selector):
 
 
 def resolve_vader5(selector):
-    """Only a restricted deep probe with the full native UUID can qualify."""
+    """Only a restricted deep probe with the full GPA6 UUID can qualify."""
     entry = find(selector, KIND_PAD)
     if not entry.get("vader5_gpa6"):
         raise identity.WrongDevice(entry.get("error") or "select a Vader 5 Pro GPA6 on firmware 7.2.2.8")
     target = access.resolve_target(access.observation(entry), Operation.EDIT)
     if target.driver is not Driver.VADER5:
-        raise identity.WrongDevice("Expected a native Vader 5 Pro")
+        raise identity.WrongDevice("Expected a GPA6 Vader 5 Pro")
     return target
 
 

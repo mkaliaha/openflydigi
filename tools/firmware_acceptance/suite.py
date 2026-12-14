@@ -49,7 +49,7 @@ def run(directory):
     except ImportError as exc:
         raise SystemExit("Install Unicorn in the local test environment. See docs/development/testing.md") from exc
     sys.addaudithook(offline)
-    from firmware_acceptance import apex, apex5, apex5_effects, legacy, native_profiles, parity, receiver
+    from firmware_acceptance import apex, apex5, apex5_effects, legacy, gpa6_profiles, parity, receiver
     from firmware_acceptance.vader import Firmware
 
     print(f"Verified all {len(images)} main images. Unicorn {unicorn.__version__}")
@@ -63,7 +63,7 @@ def run(directory):
     passed.append(contract.RECEIVER_CASE)
     apex.run(directory / APEX.name)
     passed.append(contract.APEX_CASE)
-    native_profiles.run(directory / APEX.name, directory / VADER.name)
+    gpa6_profiles.run(directory / APEX.name, directory / VADER.name)
     passed.append(contract.PROFILE_CASE)
     replay = runpy.run_path(str(ROOT / "tools/replay-vader5"))
     replay["run_checks"](Firmware(directory / VADER.name), directory / APEX.name)

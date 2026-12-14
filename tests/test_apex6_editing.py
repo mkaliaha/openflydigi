@@ -25,7 +25,7 @@ from flydigi.cli import apex6
 from flydigi.cli.common import Context, Effect, resolve
 from tests.apex6_cli import invoke
 from flydigi import device, gpa6, identity, registry
-from flydigi.codecs.gpa6 import blocks as native_blocks
+from flydigi.codecs.gpa6 import blocks as gpa6_blocks
 from flydigi.drivers import apex_profiles
 from flydigi.codecs.gpa6 import inspection, profile
 from flydigi.application.settings import SettingChange, set_setting
@@ -53,7 +53,7 @@ class HardwareTests(unittest.TestCase):
         protocol = gpa6.Protocol(pad)
         state = protocol.config_state()
         self.assertEqual((state[1], state[5]), (40740, 13769))
-        pad.configs[0][4] = native_blocks.encode_lighting({"base": {"mode": 0}})
+        pad.configs[0][4] = gpa6_blocks.encode_lighting({"base": {"mode": 0}})
         pad.maps[0][24] ^= 1
         self.assertEqual(protocol.config_state(), state)
         pad.change_profile(2)
@@ -186,7 +186,7 @@ class EditingTests(unittest.TestCase):
 
     def test_supported_global_fields_round_trip(self):
         before = bytes(self.pad.global_data)
-        original = native_blocks.global_config(before, 22)
+        original = gpa6_blocks.global_config(before, 22)
         values = {"sleep_time": 30, "quick_switch": True,
                   "stick_center_auto_adjust": False, "local_mapping": True,
                   "usb_report_rate_hz": 500, "stick_resolution": 10,
@@ -235,14 +235,14 @@ class EditingTests(unittest.TestCase):
 
     def test_lighting_encoder_matches_independent_vendor_bytes(self):
         for case in VENDOR["lighting"]:
-            self.assertEqual(native_blocks.encode_lighting(case["input"]).hex(), case["wrapped_hex"])
+            self.assertEqual(gpa6_blocks.encode_lighting(case["input"]).hex(), case["wrapped_hex"])
 
     def test_remap_preserves_tail_and_other_layers(self):
         before = self.pad.ram(5)
         mapped = profile.remap(before, "m1", "b")
         self.assertEqual(inspection.describe(mapped)["layers"][0]["overrides"], {"m1": "b"})
-        bare = native_blocks.unwrap_blob(before, b"XMUL")
-        result = native_blocks.unwrap_blob(mapped, b"XMUL")
+        bare = gpa6_blocks.unwrap_blob(before, b"XMUL")
+        result = gpa6_blocks.unwrap_blob(mapped, b"XMUL")
         self.assertEqual(result[36:45], bytes([16, 1, 0, 0, 0, 0, 1, 0, 0]))
         self.assertEqual(result[45:], bare[36:])
         self.assertEqual(profile.remap(mapped, "m1", "default"), before)
@@ -251,14 +251,14 @@ class EditingTests(unittest.TestCase):
         two = bytearray(bare[:40] + bytes([1, 0, 1, 0, 0, 0, 0, 0])
                         + bytes([17, 1, 0, 0, 0, 0, 2, 0, 0]) + bytes(4) + bare[40:])
         two[24] = 2
-        edited = profile.remap(native_blocks.wrap_blob(two), "m1", "a")
-        self.assertEqual(native_blocks.unwrap_blob(edited, b"XMUL")[49:], two[40:])
+        edited = profile.remap(gpa6_blocks.wrap_blob(two), "m1", "a")
+        self.assertEqual(gpa6_blocks.unwrap_blob(edited, b"XMUL")[49:], two[40:])
         self.assertEqual(inspection.describe(edited)["layers"][1]["overrides"], {"m2": "x"})
 
     def test_timing_preserves_every_other_byte(self):
         before = self.pad.ram(5)
         after = profile.timing(before, long_ms=600)
-        a, b = native_blocks.unwrap_blob(before, b"XMUL"), native_blocks.unwrap_blob(after, b"XMUL")
+        a, b = gpa6_blocks.unwrap_blob(before, b"XMUL"), gpa6_blocks.unwrap_blob(after, b"XMUL")
         self.assertEqual(b[:12] + b[14:], a[:12] + a[14:])
         self.assertEqual(inspection.describe(after)["long_press_ms"], 600)
 
@@ -271,7 +271,7 @@ class EditingTests(unittest.TestCase):
 
     def test_malformed_mapping_never_reaches_a_write(self):
         for cut in (27, 31, 39, 41, 100):
-            self.pad.configs[0][5] = native_blocks.wrap_blob(native_blocks.unwrap_blob(self.pad.ram(5), b"XMUL")[:cut])
+            self.pad.configs[0][5] = gpa6_blocks.wrap_blob(gpa6_blocks.unwrap_blob(self.pad.ram(5), b"XMUL")[:cut])
             with self.assertRaises(gpa6.ProtocolError):
                 apex_profiles.edit_ram(self.pad, 5, lambda b: profile.remap(b, "m1", "b"))
             self.assertFalse(any(cmd == 0xa4 for cmd, _ in self.pad.history))
@@ -448,7 +448,7 @@ class CommandTests(unittest.TestCase):
         args = ["--experimental", "set-setting", "quick_switch", "off"]
         with redirect_stdout(out):
             self.assertEqual(invoke(pad, *args), 0)
-        self.assertEqual(json.loads(out.getvalue()), native_blocks.global_config(pad.global_data, 22))
+        self.assertEqual(json.loads(out.getvalue()), gpa6_blocks.global_config(pad.global_data, 22))
         self.assertIs(json.loads(out.getvalue())["quick_switch"], False)
         self.assertEqual([cmd for cmd, _ in pad.history if cmd in (0xa0, 0xa7)], [0xa0])
 

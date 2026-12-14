@@ -33,7 +33,7 @@ class ReloadRequired(ProtocolError):
 
 
 def motor_restore(mapping):
-    """Native RAM 6 layout-2 decoder (RVA 22cd00), in replay order."""
+    """GPA6 RAM 6 layout-2 decoder (RVA 22cd00), in replay order."""
     if len(mapping) < 32 or mapping[0] != 2:
         raise ProtocolError("unsupported motor mapping layout")
     result = []

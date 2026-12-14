@@ -79,7 +79,7 @@ ColumnLayout {
                 property int review
                 function reviewPreview(revision: int) {
                     if (visible && root.restoring && root.pad.revision === revision)
-                        review = App.navigation.reviewNativeRestore(root.controller, revision)
+                        review = App.navigation.reviewGpa6Restore(root.controller, revision)
                 }
                 function updateReview() {
                     // Finish notifying the draft coordinator before capturing

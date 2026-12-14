@@ -76,8 +76,8 @@ class Intent(str, Enum):
     RESET_ALL = "reset-all"
     IMPORT = "import"
     RESTORE = "restore"
-    NATIVE_WRITE = "native-write"
-    NATIVE_RESTORE = "native-restore"
+    GPA6_WRITE = "gpa6-write"
+    GPA6_RESTORE = "gpa6-restore"
     CLOSE = "close"
     TRAY = "tray"
 
@@ -111,7 +111,7 @@ class Draft:
     generation: int
     revision: int
     slot: int
-    native_revision: int
+    gpa6_revision: int
     code: str
     profile_dirty: bool
     lighting_dirty: bool
@@ -124,7 +124,7 @@ class Draft:
     controller: object | None = None
 
     def losses(self, intent: Intent) -> Losses:
-        if intent == Intent.NATIVE_WRITE:
+        if intent == Intent.GPA6_WRITE:
             return Losses(False, False, False)
         leaving = intent in (Intent.PAD, Intent.CLOSE, Intent.TRAY)
         lighting = (leaving or intent in (Intent.RELOAD, Intent.SLOT, Intent.RESET_ALL) or
@@ -138,7 +138,7 @@ class Draft:
 
 
 @dataclass(frozen=True)
-class NativeWrite:
+class Gpa6Write:
     """A confirmation can only apply the reviewed editor on its original pad."""
     controller: object
     lighting: bool
@@ -150,7 +150,7 @@ class Review:
     number: int
     draft: Draft
     intent: Intent
-    destination: str | int | NativeWrite
+    destination: str | int | Gpa6Write
     configure: bool = False
 
     def matches(self, number: int, draft: Draft) -> bool:

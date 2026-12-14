@@ -68,7 +68,7 @@ def matches(entry: dict, selector: str | None) -> bool:
         return False
 
     uid = (entry.get("uid") or "").lower()
-    # A full legacy UID cannot select a native UUID with the same prefix.
+    # A full legacy UID cannot select a GPA6 UUID with the same prefix.
     if typed in (None, "uid") and len(selector) in (2 * UID_LEN, 32) and is_hex(selector):
         return uid == selector.lower()
     if typed in (None, "uid") and uid and uid.startswith(selector.lower()):

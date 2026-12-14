@@ -85,12 +85,12 @@ def gyro(job: Invocation) -> int:
 
 def response(job: Invocation) -> int:
     args, parser = job.args, job.parser
-    native = any(getattr(args, key) is not None for key in ("curve_start", "curve_end", "point")) or args.clear_points
+    curve_edit = any(getattr(args, key) is not None for key in ("curve_start", "curve_end", "point")) or args.clear_points
     facade = ("preset", "center", "edge") if args.command == "stick" else ("zero", "end")
     facade_write = any(getattr(args, key) is not None for key in facade)
     if args.point and args.clear_points:
         parser.error("--point and --clear-points cannot be combined")
-    if native and facade_write:
+    if curve_edit and facade_write:
         parser.error("edit either exact curve coordinates or preset/deadzone/travel controls in one command")
     protocol = job.device.protocol
     build = rules.from_info(protocol.info())

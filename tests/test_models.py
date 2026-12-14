@@ -2632,14 +2632,14 @@ def test_the_sidebar_is_told_what_the_selected_pad_can_do():
           model.capabilities.get("trigger_motors") is True,
           str(model.capabilities))
 
-    native = dict(pad_entry(6), code="k6", device_type=149, uid="06" * 16, dialect="gpa6", supported=False)
+    gpa6_pad = dict(pad_entry(6), code="k6", device_type=149, uid="06" * 16, dialect="gpa6", supported=False)
     for features, expected in (({"haptic_grip": True}, True), ({"trigger_haptic": True}, True), ({}, False)):
-        model.devicesReceived([dict(native, features=features)])
+        model.devicesReceived([dict(gpa6_pad, features=features)])
         model.select(0)
-        check("native relay eligibility follows reported haptics",
+        check("GPA6 relay eligibility follows reported haptics",
               model.capabilities["dualsense_relay"] == model.relay_target().available == expected)
-    model.devicesReceived([dict(native, relay_only=True)])
-    check("an exclusive native relay still offers Stop", model.capabilities["dualsense_relay"]
+    model.devicesReceived([dict(gpa6_pad, relay_only=True)])
+    check("an exclusive GPA6 relay still offers Stop", model.capabilities["dualsense_relay"]
           and not model.relay_target().available)
 
     # An empty bus reads as "can nothing", which is what hides those pages
@@ -3328,7 +3328,7 @@ def test_a_picture_is_encoded_as_it_is_loaded():
     check("the interval came from the file", model.interval == 120, model.interval)
 
 
-def test_native_screen_limits_and_stock_resource():
+def test_gpa6_screen_limits_and_stock_resource():
     from pathlib import Path
     from unittest.mock import patch
     from PySide6.QtCore import QUrl
@@ -3336,28 +3336,28 @@ def test_native_screen_limits_and_stock_resource():
     from flydigi.codecs import panel
 
     model, _ = screen_model_with(4)
-    native = {"device_type": 150, "screen": True, "connect_type": "dongle"}
+    gpa6_pad = {"device_type": 150, "screen": True, "connect_type": "dongle"}
     check("legacy panel uses 10 ms increments and idle controls",
           (model.intervalMin, model.intervalMax, model.intervalStep) == (10, 2550, 10)
           and model.idleSettings and not model.acceptsStock)
-    model.infoReceived(native)
+    model.infoReceived(gpa6_pad)
     check("a changed panel updates the existing animation's limits and estimate",
           (model.intervalMin, model.intervalMax, model.intervalStep) == (1, 2500, 1)
           and not model.idleSettings and model.acceptsStock and model.estimate == "about 12 seconds")
-    check("receiver cannot start a native upload", not model.canUpload and "cable" in model.uploadBlocked)
-    model.infoReceived(dict(native, connect_type="wired"))
-    check("wired native panel can upload", model.reportedPanel and model.canUpload)
+    check("receiver cannot start a GPA6 upload", not model.canUpload and "cable" in model.uploadBlocked)
+    model.infoReceived(dict(gpa6_pad, connect_type="wired"))
+    check("wired GPA6 panel can upload", model.reportedPanel and model.canUpload)
     model.upload()
-    check("native screen explains reconnect only on handover timeout",
+    check("GPA6 screen explains reconnect only on handover timeout",
           model.busy and "times out" in model.progressText and "reconnect" in model.progressText)
     model.uploadFinished(False)
     model.interval = 2550
-    check("native interval caps at 2500 ms", model.interval == 2500)
+    check("GPA6 interval caps at 2500 ms", model.interval == 2500)
     model.interval = 15
-    check("native preview matches half-up rounding on the wire", model.previewInterval == 20)
-    model.infoReceived(dict(native, connect_type="wired", screen=False))
+    check("GPA6 preview matches half-up rounding on the wire", model.previewInterval == 20)
+    model.infoReceived(dict(gpa6_pad, connect_type="wired", screen=False))
     check("screen capability is required", not model.canUpload)
-    model.infoReceived(dict(native, connect_type="wired"))
+    model.infoReceived(dict(gpa6_pad, connect_type="wired"))
     with patch.object(imaging.QImageReader, "imageCount", return_value=151):
         check("oversized animation is refused before encoding", not model.open(model.source)
               and not model.canUpload and "150" in model.message)
@@ -5391,7 +5391,7 @@ def main():
                  test_device_reports_a_failure,
                  test_battery_is_clamped,
                  test_a_picture_is_encoded_as_it_is_loaded,
-                 test_native_screen_limits_and_stock_resource,
+                 test_gpa6_screen_limits_and_stock_resource,
                  test_the_frames_handed_over_are_ones_the_pad_would_accept,
                  test_an_upload_in_flight_locks_everything_that_would_disturb_it,
                  test_changing_the_fit_changes_the_pixels,

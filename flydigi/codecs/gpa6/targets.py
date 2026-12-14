@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: MIT
 
-"""Native action declarations shared by wire encoding, authoring and inspection.
+"""GPA6 action declarations shared by wire encoding, authoring and inspection.
 
 A target describes its own fields, supported loaders and individual playback
 diagnostics. Interactions between actions belong to the playback engine.

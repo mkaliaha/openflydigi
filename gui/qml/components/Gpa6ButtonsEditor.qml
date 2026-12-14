@@ -18,12 +18,12 @@ ColumnLayout {
         visible: root.editor.error !== ""
         text: root.editor.error
         type: Kirigami.MessageType.Error
-        objectName: "nativeMappingError"
+        objectName: "gpa6MappingError"
     }
 
     FormCard.FormCard {
         EditorComboBox {
-            objectName: "nativeLayer"
+            objectName: "gpa6Layer"
             text: "Mapping layer"
             description: "Use a Hold Shift or Toggle Shift action on the base layer to activate another layer."
             labels: root.editor.layerNames
@@ -31,14 +31,14 @@ ColumnLayout {
             onActivated: (index) => root.editor.layer = index
         }
         FormCard.FormButtonDelegate {
-            objectName: "nativeCreateLayer"
+            objectName: "gpa6CreateLayer"
             visible: !root.editor.layerExists
             text: "Create this layer"
             icon.name: "list-add"
             onClicked: root.editor.createLayer()
         }
         FormComboBox {
-            objectName: "nativeSource"
+            objectName: "gpa6Source"
             text: "Button"
             enabled: root.editor.layerExists
             model: root.editor.sourceNames
@@ -66,7 +66,7 @@ ColumnLayout {
             description: "The stored actions are preserved. Reset this button to remove its override before creating a replacement."
         }
         EditorComboBox {
-            objectName: "nativeAction"
+            objectName: "gpa6Action"
             visible: root.editor.actionNames.length > 0
             text: "Action"
             labels: root.editor.actionNames
@@ -74,7 +74,7 @@ ColumnLayout {
             onActivated: (index) => root.editor.action = index
         }
         FormComboBox {
-            objectName: "nativeActivator"
+            objectName: "gpa6Activator"
             visible: root.editor.actionNames.length > 0
             enabled: root.editor.editable
             text: "When"
@@ -83,7 +83,7 @@ ColumnLayout {
             onActivated: (index) => root.editor.activator = index
         }
         FormComboBox {
-            objectName: "nativeTarget"
+            objectName: "gpa6Target"
             visible: root.editor.actionNames.length > 0
             enabled: root.editor.editable
             text: "Output"
@@ -99,21 +99,21 @@ ColumnLayout {
             Gpa6ActionField { Layout.fillWidth: true; editor: root.editor.targetFields; fieldIndex: 1 }
         }
         FormCard.FormButtonDelegate {
-            objectName: "nativeAddAction"
+            objectName: "gpa6AddAction"
             text: "Add action"
             icon.name: "list-add"
             enabled: root.editor.editable && root.editor.actionNames.length < 5
             onClicked: root.editor.addAction()
         }
         FormCard.FormButtonDelegate {
-            objectName: "nativeRemoveAction"
+            objectName: "gpa6RemoveAction"
             text: "Remove selected action"
             icon.name: "list-remove"
             enabled: root.editor.editable && root.editor.actionNames.length > 0
             onClicked: root.editor.removeAction()
         }
         FormCard.FormButtonDelegate {
-            objectName: "nativeResetButton"
+            objectName: "gpa6ResetButton"
             text: "Reset this button"
             description: "Remove this button's override from the selected layer."
             icon.name: "edit-undo"
@@ -124,7 +124,7 @@ ColumnLayout {
     FormCard.FormHeader { title: "Press timing · all layers" }
     FormCard.FormCard {
         FormCard.FormTextDelegate {
-            objectName: "nativeFixedLongPress"
+            objectName: "gpa6FixedLongPress"
             visible: root.editor.fixedLongPress > 0
             text: "Long press · " + root.editor.fixedLongPress + " ms"
             description: "This firmware ignores the stored value of " + root.editor.longPress
@@ -137,7 +137,7 @@ ColumnLayout {
                 visible: root.editor.fixedLongPress === 0
                 Controls.Label { text: "Long press (ms)"; Layout.fillWidth: true }
                 EditorSpinBox {
-                    objectName: "nativeLongPress"
+                    objectName: "gpa6LongPress"
                     from: 1
                     to: 65535
                     Binding on value { value: root.editor.longPress; restoreMode: Binding.RestoreNone }
@@ -147,7 +147,7 @@ ColumnLayout {
             RowLayout {
                 Controls.Label { text: "Double press (ms)"; Layout.fillWidth: true }
                 EditorSpinBox {
-                    objectName: "nativeDoublePress"
+                    objectName: "gpa6DoublePress"
                     from: 1
                     to: 65535
                     Binding on value { value: root.editor.doublePress; restoreMode: Binding.RestoreNone }
@@ -157,7 +157,7 @@ ColumnLayout {
         }
         FormCard.FormTextDelegate {
             text: "Output depends on controller mode"
-            description: "Keyboard, mouse and consumer outputs depend on the controller's connection mode. Their IDs and modifier masks use the native mapping values."
+            description: "Keyboard, mouse and consumer outputs depend on the controller's connection mode. Their IDs and modifier masks use the GPA6 mapping values."
         }
     }
 }

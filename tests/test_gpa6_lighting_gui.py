@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Exercise the same lighting controls against every native profile owner."""
+"""Exercise the same lighting controls against every GPA6 profile owner."""
 from collections import deque
 import json
 import struct
@@ -12,7 +12,7 @@ from test_apex6_gui import App, MockBusTests, blocks, mock, until
 from test_gpa6_family import VARIANTS
 
 
-class NativeLightingTests(MockBusTests):
+class Gpa6LightingTests(MockBusTests):
     def test_base(self):
         self.exercise(VARIANTS[0])
 
@@ -47,7 +47,7 @@ class NativeLightingTests(MockBusTests):
         app.selection.info_timer.stop()
         app.selection.devices_timer.stop()
         pad.history = deque()
-        lights = app.vader5.nativeLighting if vader else app.lighting
+        lights = app.vader5.gpa6Lighting if vader else app.lighting
 
         def dirty():
             return app.vader5.lightingDirty if vader else app.lighting.dirty
@@ -78,7 +78,7 @@ class NativeLightingTests(MockBusTests):
         self.assertEqual(pad.ram(4), original)
         self.assertFalse(pad.history)
 
-        review = app.navigation.requestNativeWrite(app.navigation.currentNative, True, False)
+        review = app.navigation.requestGpa6Write(app.navigation.currentGpa6, True, False)
         self.assertTrue(review)
         app.navigation.proceed(review)
         until(lambda: not (app.vader5.busy if vader else app.lighting.writing))
@@ -97,7 +97,7 @@ class NativeLightingTests(MockBusTests):
         # A mode without colours cannot carry an inactive palette across
         # Apply. The next edit starts with the verified block's defaults.
         lights.effect = 4
-        review = app.navigation.requestNativeWrite(app.navigation.currentNative, True, False)
+        review = app.navigation.requestGpa6Write(app.navigation.currentGpa6, True, False)
         self.assertTrue(review)
         app.navigation.proceed(review)
         until(lambda: not (app.vader5.busy if vader else app.lighting.writing))

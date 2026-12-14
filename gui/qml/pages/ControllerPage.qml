@@ -41,7 +41,7 @@ Kirigami.ScrollablePage {
 
     ColumnLayout {
         spacing: 0
-        enabled: !App.switchingPad && !App.navigation.currentNative
+        enabled: !App.switchingPad && !App.navigation.currentGpa6
 
         FormCard.FormHeader {
             title: "Device"

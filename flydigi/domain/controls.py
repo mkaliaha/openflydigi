@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: MIT
 
-"""Vocabulary shared by the legacy and native profile formats."""
+"""Vocabulary shared by the legacy and GPA6 profile formats."""
 from typing import NamedTuple
 
 

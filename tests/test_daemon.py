@@ -320,17 +320,17 @@ def run(game):
     spec["devices"][1]["present"] = True
 
     # -- reconnects are per pad, even if another stays attached ------------
-    # Native Vader discovery is healthy even though Auto cannot bind it.
+    # GPA6 Vader discovery is healthy even though Auto cannot bind it.
     # The next stable-node poll must not repeat the legacy fallback probe.
     spec["devices"].append({"code": "f5", "dialect": "gpa6"})
-    native = mock.instance(registry.nodes()[-1])
+    gpa6_pad = mock.instance(registry.nodes()[-1])
     current = session(game)
     bound, attempted = current.bound, current.attempted
     check("initial refresh records acknowledged pad identities",
           refresh(current), str(bound))
-    check("a shallow native Vader probe caches an ineligible node without opening its editor",
-          bound.get(output.node_key(native.path), False) is None
-          and list(native.history) == [(1, b"")], str(bound))
+    check("a shallow GPA6 Vader probe caches an ineligible node without opening its editor",
+          bound.get(output.node_key(gpa6_pad.path), False) is None
+          and list(gpa6_pad.history) == [(1, b"")], str(bound))
     desk_id = "uid:" + pads["Desk"].uid
     couch_id = "uid:" + pads["Couch"].uid
     check("both pads are recorded by live UID regardless of MAC availability",
@@ -384,8 +384,8 @@ def run(game):
         output.effects.apply_game = real_apply_game
     check("reassert still rewrites every attached compatible pad",
           set(calls) == {pads["Desk"].path, pads["Couch"].path}, str(calls))
-    check("only explicit reassertion repeats the native Vader probe",
-          list(native.history) == [(1, b"")] * 2, str(native.history))
+    check("only explicit reassertion repeats the GPA6 Vader probe",
+          list(gpa6_pad.history) == [(1, b"")] * 2, str(gpa6_pad.history))
 
     # -- a partial or missing ACK stays eligible for the next poll ----------
     current = session(game)

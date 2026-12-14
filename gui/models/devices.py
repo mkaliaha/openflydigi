@@ -25,7 +25,7 @@ kind's selector, and nothing else.
 
 The picker remembers its last explicit controller in desktop settings.
 The Apex 5 game engine uses a separate preference for its single-pad routes.
-xHaptics Auto stores a separate list of enabled games for each native UUID.
+xHaptics Auto stores a separate list of enabled games for each GPA6 UUID.
 
 Nothing here opens a device. Enumerating costs an exchange per device and
 blocks; `gui/worker.py` does it on its thread and hands the result here.

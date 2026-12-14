@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Native feedback GUI: vendor fixtures, shared views and guarded writes."""
+"""GPA6 feedback GUI: vendor fixtures, shared views and guarded writes."""
 from collections import deque
 import json
 from pathlib import Path
@@ -16,13 +16,13 @@ from flydigi import gpa6
 from flydigi.application.gpa6_profiles import EditorWrite
 from flydigi.domain.devices import Driver
 from flydigi.drivers import apex_profiles
-from flydigi.codecs.gpa6 import blocks, feedback, layout as native_layout, profile as xmul
+from flydigi.codecs.gpa6 import blocks, feedback, layout as gpa6_layout, profile as xmul
 from flydigi.codecs.gpa6.profiles import ProfileConfig
 from flydigi.codecs import legacy as legacy_codec
 from flydigi.mock.apex6 import FakeApex6
 from gui.app import App
-from flydigi.runtime.gpa6_jobs import NativeRequest
-from gui.jobs.requests import NativeJob
+from flydigi.runtime.gpa6_jobs import Gpa6Request
+from gui.jobs.requests import Gpa6Job
 from gui.models.lighting import LightingModel
 from gui.models.profile import ProfileModel
 from tests.qml_harness import TestPad
@@ -38,7 +38,7 @@ class FeedbackModelTests(unittest.TestCase):
         self.profile.setActive(0)
         self.package = apex_profiles.read_config(FakeApex6())
         self.load()
-        self.editor = self.profile.nativeHaptics
+        self.editor = self.profile.gpa6Haptics
 
     def load(self):
         self.profile.profileLoaded(0, self.package.freeze(), "Profile 1")
@@ -74,7 +74,7 @@ class FeedbackModelTests(unittest.TestCase):
                 if "enabled" in case:
                     side.enabled = case["enabled"]
                 self.assertFalse(self.editor.error)
-                self.assertEqual(self.profile.nativeConfig.mapping.blob.hex(), case["after"]["wrapped_hex"])
+                self.assertEqual(self.profile.gpa6Config.mapping.blob.hex(), case["after"]["wrapped_hex"])
 
     def test_60_vendor_scene_combinations_on_each_side(self):
         for case in FIXTURES["scenes"]:
@@ -87,14 +87,14 @@ class FeedbackModelTests(unittest.TestCase):
                     if case["frequency"] is not None:
                         side.frequency = case["frequency"]
                     self.assertFalse(self.editor.error)
-                    self.assertEqual(self.profile.nativeConfig.motors.trigger(name)["params"].hex(), case["params_hex"])
+                    self.assertEqual(self.profile.gpa6Config.motors.trigger(name)["params"].hex(), case["params_hex"])
                     self.assertEqual(side.travel, case["travel"])
                     self.assertEqual(side.hasFrequency, case["frequency"] is not None)
                     other = "right" if name == "left" else "left"
-                    self.assertEqual(self.profile.nativeConfig.motors.trigger(other), self.package.motors.trigger(other))
+                    self.assertEqual(self.profile.gpa6Config.motors.trigger(other), self.package.motors.trigger(other))
 
     def test_scene_binding_transitions_refresh_response_and_preserve_shift_zones(self):
-        analog = self.profile.nativeTriggers
+        analog = self.profile.gpa6Triggers
         analog.setCoordinate(0, 0, 20)
         analog.addZone()
         analog.layer = 2
@@ -106,7 +106,7 @@ class FeedbackModelTests(unittest.TestCase):
         self.editor.left.scene = 5  # Pistol
         self.assertFalse(self.editor.left.enabled)
         self.assertTrue(self.editor.left.strengthZero)
-        self.assertEqual(self.profile.nativeConfig.mapping.vibration_curve("trigger", "left")["curve"]["end"], (255, 0))
+        self.assertEqual(self.profile.gpa6Config.mapping.vibration_curve("trigger", "left")["curve"]["end"], (255, 0))
         self.assertEqual(analog.nodes[0]["x"], 20)
         self.editor.left.scene = 0
         self.assertEqual(analog.nodes[0]["x"], 0)
@@ -139,10 +139,10 @@ class FeedbackModelTests(unittest.TestCase):
         self.editor.left.scene, self.editor.left.enabled = 2, True
         self.assertEqual(self.profile._snapshot(), before)
         self.editor.right.scene = 5
-        self.assertEqual(self.profile.nativeConfig.motors.blob[11], 42)
+        self.assertEqual(self.profile.gpa6Config.motors.blob[11], 42)
 
     def test_malformed_grip_does_not_block_trigger_controls_and_custom_scene_survives_reads(self):
-        raw = native_layout.parse(self.package.mapping.blob).data
+        raw = gpa6_layout.parse(self.package.mapping.blob).data
         self.package.mapping = xmul.MappingConfig(blocks.wrap_blob(raw[:-2] + b"\x08\x01x\xff\0"))
         self.package.motors.set_trigger("left", 1, bytes([99]) * 10)
         self.load()
@@ -169,27 +169,27 @@ class FeedbackModelTests(unittest.TestCase):
 
     def test_late_ack_and_lighting_reply_do_not_confirm_new_motor_edits(self):
         lights = LightingModel()
-        lights.controller = self.profile.native
+        lights.controller = self.profile.gpa6Controller
         self.profile.gpa6.bind_lights(lights)
         self.editor.left.scene = 5
         self.profile.write(False)
-        request = self.profile.native.session.request
+        request = self.profile.gpa6Controller.session.request
         self.editor.right.scene = 8
-        self.assertTrue(self.profile.native.finished(request, request.candidate))
+        self.assertTrue(self.profile.gpa6Controller.finished(request, request.candidate))
         self.assertTrue(self.profile.dirty)
         lights.effect = 4
         lights.brightness = 75
         lights.write(False)
-        lighting = self.profile.native.session.request
+        lighting = self.profile.gpa6Controller.session.request
         self.assertTrue(lighting.operation.lighting)
-        self.assertTrue(self.profile.native.finished(lighting, lighting.candidate))
+        self.assertTrue(self.profile.gpa6Controller.finished(lighting, lighting.candidate))
         self.assertFalse(lights.dirty)
         self.assertTrue(self.profile.dirty)
         stored = ProfileConfig.thaw(self.profile.slots.stored(request.baseline.slot))
-        self.assertNotEqual(stored.motors.blob, self.profile.nativeConfig.motors.blob)
+        self.assertNotEqual(stored.motors.blob, self.profile.gpa6Config.motors.blob)
         self.profile.clear()
         self.assertFalse(self.editor.left.editable)
-        self.assertFalse(self.profile.native.finished(request, request.candidate))
+        self.assertFalse(self.profile.gpa6Controller.finished(request, request.candidate))
 
 
 class FeedbackWorkerTests(unittest.TestCase):
@@ -204,7 +204,7 @@ class FeedbackWorkerTests(unittest.TestCase):
         self.app.reload()
         until(lambda: self.app.profile.loaded and self.app.lighting.loaded)
         self.profile = self.app.profile
-        self.editor = self.profile.nativeHaptics
+        self.editor = self.profile.gpa6Haptics
 
     def tearDown(self):
         self.app.shutdown()
@@ -216,12 +216,12 @@ class FeedbackWorkerTests(unittest.TestCase):
 
     def test_combined_mapping_motors_apply_save_and_lighting_isolation(self):
         before = {ram: self.pad.ram(ram) for ram in (1, 4)}
-        self.profile.nativeButtons.addAction()
+        self.profile.gpa6Buttons.addAction()
         self.editor.grips.level = 2
         self.editor.left.scene = 2
         self.editor.left.frequency = 1
         self.editor.right.enabled = True
-        wanted = self.profile.nativeConfig.blocks()
+        wanted = self.profile.gpa6Config.blocks()
         self.apply()
         self.assertFalse(self.errors)
         self.assertFalse(self.profile.dirty)
@@ -237,7 +237,7 @@ class FeedbackWorkerTests(unittest.TestCase):
     def test_motor_only_edit_and_lighting_acknowledgement(self):
         before = self.pad.ram(5)
         self.editor.right.enabled = True
-        wanted_motors = bytes(self.profile.nativeConfig.motors.blob)
+        wanted_motors = bytes(self.profile.gpa6Config.motors.blob)
         self.app.lighting.effect = 2
         self.app.lighting.write(False)
         until(lambda: not self.app.lighting.dirty)
@@ -251,13 +251,13 @@ class FeedbackWorkerTests(unittest.TestCase):
     def assert_stale_feedback_refused(self):
         # A stale baseline retires the editor. Each cause gets a fresh
         # session so a refusal cannot hide a missing guard in the next case.
-        draft = self.profile.nativeConfig.freeze()
+        draft = self.profile.gpa6Config.freeze()
         self.pad.history.clear()
         self.errors.clear()
         self.apply()
         self.assertTrue(self.errors)
         self.assertTrue(self.profile.dirty)
-        self.assertEqual(self.profile.nativeConfig.freeze(), draft)
+        self.assertEqual(self.profile.gpa6Config.freeze(), draft)
         self.assertFalse(self.profile.canApply or self.app.lighting.canWrite)
         self.assertFalse(any(cmd in (0x53, 0xa0, 0xa2, 0xa4, 0xa7) for cmd, _ in self.pad.history))
 
@@ -331,7 +331,7 @@ class FeedbackWorkerTests(unittest.TestCase):
                         EditorWrite(old, config.freeze(), lighting=False, save=False)
                 else:
                     edit = EditorWrite(old, config.freeze(), lighting=False, save=False)
-                    self.worker.native_job(NativeJob(NativeRequest(Driver.APEX6, old.uid, edit)))
+                    self.worker.gpa6_job(Gpa6Job(Gpa6Request(Driver.APEX6, old.uid, edit)))
                     until(lambda: bool(self.errors))
                 self.assertFalse(any(cmd in (0x53, 0xa4, 0xa7) for cmd, _ in self.pad.history))
 

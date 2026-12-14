@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: MIT
 
-"""Claim-bound identification and complete, consistently observed native RAM reads."""
+"""Claim-bound identification and complete, consistently observed GPA6 RAM reads."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -24,7 +24,7 @@ def verified_uid(protocol: gpa6.Protocol, driver: Driver, expected_uid: str | No
     return uid
 
 
-class NativeEditor(gpa6.Protocol):
+class Gpa6Editor(gpa6.Protocol):
     """Claim-local target evidence for persistent configuration commands.
 
     Keep identification outside the sample loop. Only the configuration
@@ -149,7 +149,7 @@ class NativeEditor(gpa6.Protocol):
         return state
 
 
-class ApexEditor(NativeEditor):
+class ApexEditor(Gpa6Editor):
     """Apex also exposes narrow operations without a preceding full snapshot."""
 
     def __init__(self, ctrl, expected_uid, *, check_cancelled=None, dispatched=None):
@@ -180,7 +180,7 @@ def read_snapshot(protocol, uid, info, versions, *, schema, decode, recheck_info
     if protocol.config_state() != state or protocol.versions() != versions:
         raise gpa6.ReloadRequired("configuration state/versions changed during snapshot")
     # Finish with the UUID so a fresh command 1 after the recovery backup
-    # doesn't incur the native transport's 100 ms repeat delay.
+    # doesn't incur the GPA6 transport's 100 ms repeat delay.
     if recheck_info:
         final = protocol.info()
         if any(final[key] != info[key] for key in ("device_type", "firmware", "features_raw")):

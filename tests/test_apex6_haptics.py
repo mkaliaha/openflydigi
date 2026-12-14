@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: MIT
 
-"""Native profile feedback: independent web fixtures and guarded device edits."""
+"""GPA6 profile feedback: independent web fixtures and guarded device edits."""
 from collections import deque
 from contextlib import contextmanager
 import json

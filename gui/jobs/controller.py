@@ -25,7 +25,7 @@ class ReadInfo(Task):
     needs_ready = False
 
     def run(self, io: DeviceExecutor):
-        if io.native(self, lambda pad: pad.refresh_info()):
+        if io.run_gpa6(self, lambda pad: pad.refresh_info()):
             return
         def work(ctrl):
             info = motion.read_info(ctrl)
@@ -50,7 +50,7 @@ class ReadTransport(Task):
     needs_ready = False
 
     def run(self, io: DeviceExecutor):
-        if io.native(self, lambda pad: pad.refresh_transport()):
+        if io.run_gpa6(self, lambda pad: pad.refresh_transport()):
             return
         state = io._attempt(motion.read_transport, "reading the transport state", retry=True)
         if state:
@@ -67,7 +67,7 @@ class ReadStatus(Task):
     needs_ready = False
 
     def run(self, io: DeviceExecutor):
-        if io.native(self, lambda pad: pad.refresh_status()):
+        if io.run_gpa6(self, lambda pad: pad.refresh_status()):
             return
         status = io._attempt(lambda ctrl: profiles.read_status(io.legacy_profiles(ctrl)),
                                "reading controller status", retry=True)
@@ -207,7 +207,7 @@ class ActivateProfile(Task):
 
 @dataclass(frozen=True)
 class ControllerSettings(Task):
-    """Cached settings reads and legacy writes. Native edits use NativeJob."""
+    """Cached settings reads and legacy writes. GPA6 edits use Gpa6Job."""
     request: SettingsRequest
 
     def cancel(self):

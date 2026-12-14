@@ -14,7 +14,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from flydigi import gpa6
-from flydigi.codecs.gpa6 import blocks as native_blocks
+from flydigi.codecs.gpa6 import blocks as gpa6_blocks
 from flydigi.drivers import apex_profiles
 from flydigi.codecs.gpa6 import inspection, layout, profile as gpa6_profile
 from flydigi.codecs.legacy import curves
@@ -25,7 +25,7 @@ VENDOR = json.loads((ROOT / "tests/fixtures/apex6-config.json").read_text())
 
 
 def bare(blob):
-    return native_blocks.unwrap_blob(blob, b"XMUL")
+    return gpa6_blocks.unwrap_blob(blob, b"XMUL")
 
 
 def extensions(blob):
@@ -39,7 +39,7 @@ class ResponseTests(unittest.TestCase):
         self.original = captured_pad().ram(5)
         self.config = gpa6_profile.MappingConfig(self.original, cfg_id=2)
 
-    def test_native_edits_match_independent_vendor_encoder(self):
+    def test_gpa6_edits_match_independent_vendor_encoder(self):
         for case in VENDOR["responseCurves"]:
             with self.subTest(version=case["version"], control=case["control"], side=case["side"], value=case["input"]):
                 config = gpa6_profile.MappingConfig(bytes.fromhex(case["before"]["wrapped_hex"]))
@@ -79,7 +79,7 @@ class ResponseTests(unittest.TestCase):
             # records on both sides of the new response extension.
             data = bare(before)
             prefix = data[:-2] if extensions(before) else data
-            before = native_blocks.wrap_blob(prefix + b"\x70\x03abc\x71\x02xy\xff\0")
+            before = gpa6_blocks.wrap_blob(prefix + b"\x70\x03abc\x71\x02xy\xff\0")
             config = gpa6_profile.MappingConfig(before)
             config.set_stick("left", center=20, circular=False)
             after = extensions(config.blob)
@@ -95,7 +95,7 @@ class ResponseTests(unittest.TestCase):
         altered = bytearray(data)
         altered[start + 2 + 5:start + 2 + 11] = b"\x01\x02\x03\x04\xa5\x5a"
         altered[start + 2 + 11] = 0xf8
-        config = gpa6_profile.MappingConfig(native_blocks.wrap_blob(altered))
+        config = gpa6_profile.MappingConfig(gpa6_blocks.wrap_blob(altered))
         config.set_stick("left", circular=True, invert_x=True)
         after = bare(config.blob)
         self.assertEqual(after[start + 13], 0xfd)
@@ -183,7 +183,7 @@ class ResponseTests(unittest.TestCase):
         bad_count[46] = 3
         cases.append(bad_count)
         for data in cases:
-            blob = native_blocks.wrap_blob(data)
+            blob = gpa6_blocks.wrap_blob(data)
             config = gpa6_profile.MappingConfig(blob)
             with self.assertRaises(gpa6.ProtocolError):
                 config.set_stick("left", circular=True)
@@ -260,7 +260,7 @@ class CommandTests(unittest.TestCase):
                                  ("trigger", ("--end", "200"))):
             self.assertEqual(self.run_command(control, "left", *options).returncode, 2)
 
-    def test_cli_edits_native_and_existing_controls(self):
+    def test_cli_edits_gpa6_and_existing_controls(self):
         cases = [("stick", "--center", "20", "--edge", "10", "--invert-y", "on"),
                  ("trigger", "--zero", "30", "--end", "200", "--save"),
                  ("trigger", "--curve-start", "13", "7", "--curve-end", "231", "247", "--point", "63", "88")]

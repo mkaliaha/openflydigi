@@ -9,8 +9,8 @@ import json
 from typing import Any, Callable
 
 from ..codecs.gpa6 import blocks, inspection, rules
-from ..domain.native import Snapshot
-from ..storage.native import load_changes
+from ..domain.gpa6_profile import Snapshot
+from ..storage.gpa6_packages import load_changes
 from .common import Effect, register
 from .gpa6_options import slot_guard, write_options
 

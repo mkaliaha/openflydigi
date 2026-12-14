@@ -9,7 +9,7 @@ from enum import Enum
 from ..codecs.gpa6 import blocks, feedback
 from ..codecs.gpa6.motors import MotorConfig, SIDES
 from ..codecs.gpa6.wire import ProtocolError
-from .native import Plan, Snapshot, Step
+from .gpa6_profile import Plan, Snapshot, Step
 
 
 class Triggers(Enum):

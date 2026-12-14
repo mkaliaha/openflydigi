@@ -66,9 +66,9 @@ class MappingConfig:
     facade uses its percentages, preset IDs and 0..127 relative control points;
     trigger travel uses 0..255. ``response_curve``/``set_response_curve`` expose
     exact absolute 0..255 coordinates for richer Apex 6 editors. Activators use
-    the shared native action model; their setters touch only the chosen entry.
+    the shared GPA6 action model; their setters touch only the chosen entry.
     Zone setters touch only the selected control, side and layer's zone section.
-    Macro methods share the existing delay/event conventions with native IDs,
+    Macro methods share the existing delay/event conventions with GPA6 IDs,
     layers and playback modes. Response setters touch only the selected TLV.
     All setters are atomic.
     """
@@ -208,9 +208,9 @@ class MappingConfig:
         self.blob[:] = layout.pack(data[:start] + replacement + data[stop:])
 
     def motion(self):
-        """Shared target/enable-type IDs and key names, with native gyro fields.
+        """Shared target/enable-type IDs and key names, with GPA6 gyro fields.
 
-        Four native activation slots are reported; the web exposes the first
+        Four GPA6 activation slots are reported; the web exposes the first
         two. Mixed activation types return enable_type=None. Legacy sensitivity,
         dead_zone and use_mode have no equivalent here and are not fabricated.
         This configuration is profile-wide, not a Shift-layer setting.
@@ -271,13 +271,13 @@ class MappingConfig:
         self._store_motion(result)
 
     def motion_curve(self):
-        """Native absolute 0..255 curve, using the shared response-curve shape."""
+        """GPA6 absolute 0..255 curve, using the shared response-curve shape."""
         raw, _ = self._motion_record()
         curve, _ = gyro.offsets(raw)
         return curves.decode_curve(raw[curve:curve + 11])
 
     def set_motion_curve(self, *, start=None, end=None, points=None):
-        """Edit native curve endpoints/midpoints; points=[] clears midpoints."""
+        """Edit GPA6 curve endpoints/midpoints; points=[] clears midpoints."""
         raw, _ = self._motion_record()
         if start is None and end is None and points is None:
             return
@@ -288,7 +288,7 @@ class MappingConfig:
 
     @property
     def macro_limits(self):
-        """Native limits: slots per layer, steps per macro, millisecond timing."""
+        """GPA6 limits: slots per layer, steps per macro, millisecond timing."""
         return macro_codec.LIMITS
 
     def _macro_layout(self, layer):
@@ -304,7 +304,7 @@ class MappingConfig:
         """Definitions in storage order, using delay/event/key-or-target steps.
 
         Unlike legacy macros, these are identified by macro_id, not a source
-        button. Bind definitions with set_activators or a zone target. Native
+        button. Bind definitions with set_activators or a zone target. GPA6
         playback modes are strings; legacy numeric playback modes do not apply.
         """
         data, _, records, extensions = self._macro_layout(layer)
@@ -333,7 +333,7 @@ class MappingConfig:
         if old is None and len(records) >= self.macro_limits.slots:
             raise ValueError(f"all {self.macro_limits.slots} macro slots in this layer are taken")
         if macro_type is not None and macro_type not in macro_codec.MODES:
-            raise ValueError("unsupported native macro playback mode")
+            raise ValueError("unsupported GPA6 macro playback mode")
         if interval is not None:
             curves.integer(interval, self.macro_limits.interval_max, "macro interval")
         source = old
@@ -498,7 +498,7 @@ class MappingConfig:
     def set_activators(self, source, activators, *, layer=0):
         """Atomically replace up to five actions; None removes the override.
 
-        Target dictionaries use the shared native action model. Layer
+        Target dictionaries use the shared GPA6 action model. Layer
         and macro references must already exist. No other mapping is rewritten.
         """
         if source not in BUTTONS:
@@ -539,7 +539,7 @@ class MappingConfig:
         return parsed, start, stop
 
     def trigger_zones(self, side, *, layer=0):
-        """Explicit travel zones in native 0..255 units; [] when absent."""
+        """Explicit travel zones in raw 0..255 units; [] when absent."""
         parsed, start, stop = self._zone_section("trigger", side, layer)
         data = parsed.data
         raw = data[start:stop]
@@ -690,7 +690,7 @@ class MappingConfig:
         return kind, raw, matches
 
     def vibration_curve(self, control, side):
-        """Native vibration data; trigger enable lives separately in motor RAM.
+        """GPA6 vibration data; trigger enable lives separately in motor RAM.
 
         This is a codec view, not an additional freeform configuration control.
         The public haptics editor offers only the vendor's five strength levels.

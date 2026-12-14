@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Exercise the native live controls in the real shell with offline endpoints."""
+"""Exercise the GPA6 live controls in the real shell with offline endpoints."""
 from threading import Event
 import time
 import unittest
@@ -53,7 +53,7 @@ class LiveControls(unittest.TestCase):
                 self.window.resize(1020, 1500)
                 self.window.show()
                 vader = spec["code"] == "f5"
-                controller = (app.vader5 if vader else app.profile).native
+                controller = (app.vader5 if vader else app.profile).gpa6Controller
                 self.wait(lambda: controller.editable and controller.ready and not controller.busy)
                 self.open("Macros")
                 self.record(controller, vader)
@@ -65,12 +65,12 @@ class LiveControls(unittest.TestCase):
             self.assertEqual(WARNINGS[warnings:], [])
 
     def record(self, controller, vader):
-        endpoint = "flydigi.vader5_live.record" if vader else "flydigi.drivers.native_live.record_apex"
+        endpoint = "flydigi.vader5_live.record" if vader else "flydigi.drivers.gpa6_live.record_apex"
         macros = controller.profile.macros
         live = controller.live
 
         def approve():
-            self.invoke("nativeRecordMacro")
+            self.invoke("gpa6RecordMacro")
             self.wait(lambda: self.item("recordDialog").property("visible"))
             self.invoke("recordStartAction")
 
@@ -109,7 +109,7 @@ class LiveControls(unittest.TestCase):
 
         # The ID can change without changing the enclosing profile revision.
         with patch(endpoint) as record:
-            self.invoke("nativeRecordMacro")
+            self.invoke("gpa6RecordMacro")
             macros.newId = 42
             self.invoke("recordStartAction")
             self.wait(lambda: not self.item("recordDialog").property("visible"))
@@ -129,21 +129,21 @@ class LiveControls(unittest.TestCase):
         # Keep the real queue and stop events. Never open an evdev node.
         with patch("flydigi.vader5_live.test_vibration", side_effect=lambda *a, stop, **kw: hold(stop)), \
                 patch("flydigi.drivers.feedback.ProfileVibrationTest"), \
-                patch("flydigi.drivers.native_live.refresh_rumble", side_effect=lambda tick, stop, seconds: hold(stop)):
-            self.invoke("nativeVibrationTest")
+                patch("flydigi.drivers.gpa6_live.refresh_rumble", side_effect=lambda tick, stop, seconds: hold(stop)):
+            self.invoke("gpa6VibrationTest")
             self.wait(started.is_set)
-            self.assertEqual(self.item("nativeVibrationTest").property("text"), "Stop vibration test")
+            self.assertEqual(self.item("gpa6VibrationTest").property("text"), "Stop vibration test")
             self.assertFalse(controller.canReload or controller.canSwitch or controller.canWriteProfile)
             self.assertFalse(controller.canWriteLighting or controller.ready)
-            self.assertFalse(navigation.requestNativeProfile(controller, 1))
-            self.assertFalse(navigation.requestNativeWrite(controller, False, True))
+            self.assertFalse(navigation.requestGpa6Profile(controller, 1))
+            self.assertFalse(navigation.requestGpa6Write(controller, False, True))
             self.assertFalse(self.item("saveButton").property("enabled"))
             previous = controller.live.operation
-            self.invoke("nativeVibrationTest")
+            self.invoke("gpa6VibrationTest")
             self.wait(lambda: stopped.is_set() and not controller.live.running)
             started.clear()
             stopped.clear()
-            self.invoke("nativeVibrationTest")
+            self.invoke("gpa6VibrationTest")
             self.wait(started.is_set)
             controller.live.stop(previous)
             self.assertFalse(stops[-1].is_set())

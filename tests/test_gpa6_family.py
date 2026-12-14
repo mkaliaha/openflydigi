@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: MIT
 
-"""The same active profile and manual switch contract on every native pad."""
+"""The same active profile and manual switch contract on every GPA6 pad."""
 from collections import deque
 from dataclasses import replace
 from pathlib import Path
@@ -31,7 +31,7 @@ VARIANTS = (
 )
 
 
-class NativeFamilyTests(unittest.TestCase):
+class Gpa6FamilyTests(unittest.TestCase):
     def prepare(self, spec):
         self.pad = build_pad("mock:pad0", 0, spec)
         self.driver = vader5 if spec["code"] == "f5" else apex_profiles

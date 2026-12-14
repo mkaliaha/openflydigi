@@ -127,22 +127,22 @@ class SettingsModel(QObject):
         self._can_edit = lambda: True
         self._cancel_probe = lambda: None
         self._sequence = self._last_observation = 0
-        self._native_settings = Gpa6SettingsModel(
+        self._gpa6_settings = Gpa6SettingsModel(
             self, self._settings_view, self._enqueue, lambda message: self.failed.emit(message, False))
-        self.changed.connect(self._native_settings.sync)
+        self.changed.connect(self._gpa6_settings.sync)
 
     @Property(Gpa6SettingsModel, constant=True)
-    def nativeSettings(self):
-        return self._native_settings
+    def gpa6Settings(self):
+        return self._gpa6_settings
 
-    def bindNative(self, controller):
+    def bindGpa6(self, controller):
         # The independent settings endpoint still serves standalone pages.
         # An open profile must honor the same conflict and recovery gates.
         self._can_edit = lambda: not (controller.reloadRequired or controller.profile_busy)
         self._cancel_probe = controller.cancel_probe
-        controller.stateChanged.connect(self._native_settings.sync)
+        controller.stateChanged.connect(self._gpa6_settings.sync)
 
-    def writing_native(self):
+    def writing_gpa6(self):
         return self.apex6 and any(self._pending)
 
     def _settings_view(self):
@@ -202,7 +202,7 @@ class SettingsModel(QObject):
             return
         if self.apex6:
             if name in SETTING_FIELDS:
-                self.nativeSettings.write(SETTING_FIELDS[name], value)
+                self.gpa6Settings.write(SETTING_FIELDS[name], value)
         elif self._value(name) != value:
             self._enqueue(SettingChange(self._target.uid, name, value))
 
@@ -223,7 +223,7 @@ class SettingsModel(QObject):
             self._cancel_probe()
         self.writeRequested.emit(request)
 
-    def _advance_native(self, reply, wanted, *, reviewed):
+    def _advance_gpa6(self, reply, wanted, *, reviewed):
         """Continue a burst only after verifying and adopting the previous A0."""
         request = reply.request
         if not (reviewed and reply.confirmed and not reply.error
@@ -272,7 +272,7 @@ class SettingsModel(QObject):
         wanted = self._wanted.pop(name, None)
         route = request.target.driver.settings
         if request.change is not None and route is SettingsRoute.INDEPENDENT:
-            self._advance_native(reply, wanted, reviewed=fresh)
+            self._advance_gpa6(reply, wanted, reviewed=fresh)
             if self._target is not request.target:
                 return
         if reply.error:
@@ -312,8 +312,8 @@ class SettingsModel(QObject):
     def thirdParty(self, value):
         self._set_flag("third_party", value)
 
-    def nativeSnapshot(self, snapshot):
-        """Project the same RAM 1 that the native editor reviewed for Save."""
+    def gpa6Snapshot(self, snapshot):
+        """Project the same RAM 1 that the GPA6 editor reviewed for Save."""
         if (not self._target or self._target.driver.settings is not SettingsRoute.INDEPENDENT
                 or self._target.uid != snapshot.uid):
             return
@@ -437,7 +437,7 @@ class SettingsModel(QObject):
 
     @Property(int, notify=changed)
     def sleepMax(self):
-        return self.nativeSettings.sleepMax if self.apex6 else settings.SLEEP_MAX_MINUTES
+        return self.gpa6Settings.sleepMax if self.apex6 else settings.SLEEP_MAX_MINUTES
 
     @Property(str, notify=changed)
     def sleepText(self):
@@ -449,7 +449,7 @@ class SettingsModel(QObject):
 
     @Property("QStringList", notify=changed)
     def precisionNames(self):
-        return self.nativeSettings.resolutionNames if self.apex6 else PRECISION_NAMES
+        return self.gpa6Settings.resolutionNames if self.apex6 else PRECISION_NAMES
 
     def _precision_values(self):
         return RESOLUTIONS if self.apex6 else PRECISION_WIRE
@@ -485,7 +485,7 @@ class SettingsModel(QObject):
 
     @Property("QStringList", constant=True)
     def reportRateNames(self):
-        return self.nativeSettings.rateNames
+        return self.gpa6Settings.rateNames
 
     @Property(int, notify=changed)
     def reportRate(self):
@@ -495,7 +495,7 @@ class SettingsModel(QObject):
     @reportRate.setter
     def reportRate(self, index):
         if self.apex6:
-            self.nativeSettings.choose("usb_report_rate_hz", int(index))
+            self.gpa6Settings.choose("usb_report_rate_hz", int(index))
 
     # -- report rate, which is shown and not offered -----------------------
 

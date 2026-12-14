@@ -39,7 +39,7 @@ class ReadProfile(Task):
 
     def run(self, io: DeviceExecutor):
         cfg_id = self.cfg_id
-        if io.native(self, lambda pad: self.reject(io.publish)):
+        if io.run_gpa6(self, lambda pad: self.reject(io.publish)):
             return
         if io._uid in io._unverified_profiles:
             io.publish(reports.ProfileWriteRefused("Profile state unverified. Use Reload from pad."))
@@ -74,7 +74,7 @@ class ReadCurrentProfile(Task):
 
     def run(self, io: DeviceExecutor):
         request = self.request
-        if io.native(self, lambda pad: self.reject(io.publish)):
+        if io.run_gpa6(self, lambda pad: self.reject(io.publish)):
             return
         editor = io._attempt(lambda ctrl: profiles.read_editor(io.legacy_profiles(ctrl)),
                              "reading the active profile and lighting")
@@ -198,7 +198,7 @@ class ReadLighting(Task):
 
     def run(self, io: DeviceExecutor):
         slot = self.slot
-        if io.native(self, lambda pad: self.reject(io.publish)):
+        if io.run_gpa6(self, lambda pad: self.reject(io.publish)):
             return
 
         def work(ctrl):

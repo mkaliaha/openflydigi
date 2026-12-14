@@ -26,7 +26,7 @@ class Targets(unittest.TestCase):
             return observation(registry.probe_dock(ctrl, registry.blank(ctrl.path, "dock"), deep))
         return observation(registry.probe_pad(ctrl, registry.blank(ctrl.path, "pad"), deep))
 
-    def test_native_discovery_limits_unknown_models_and_invalid_uuids(self):
+    def test_gpa6_discovery_limits_unknown_models_and_invalid_uuids(self):
         for pad in (FakeApex6(device_type=151), FakeVader5()):
             if isinstance(pad, FakeVader5):
                 pad.main_firmware = 0x7230
@@ -102,7 +102,7 @@ class Targets(unittest.TestCase):
                 claim.assert_called_once_with(timeout=0)
                 identify.assert_not_called()
 
-    def test_discovery_does_not_authorize_an_incomplete_native_probe(self):
+    def test_discovery_does_not_authorize_an_incomplete_gpa6_probe(self):
         pad = FakeVader5()
         shallow = self.observe(pad, deep=False)
         self.assertEqual(support(shallow, Operation.SETTING).state, Availability.VERIFY)

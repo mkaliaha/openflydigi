@@ -67,7 +67,7 @@ class NavigationTests(unittest.TestCase):
         self.assertTrue(review.matches(10, self.draft))
         self.assertFalse(review.matches(11, self.draft))
         for change in (dict(selector="uid:next"), dict(generation=3), dict(revision=43),
-                       dict(slot=2), dict(native_revision=1), dict(lighting_staged=True)):
+                       dict(slot=2), dict(gpa6_revision=1), dict(lighting_staged=True)):
             self.assertFalse(review.matches(10, replace(self.draft, **change)))
 
     def test_only_discarded_domains_need_confirmation(self):

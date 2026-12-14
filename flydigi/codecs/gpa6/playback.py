@@ -427,7 +427,7 @@ def trigger_zone_limits(curve, *, rules):
     # releases at a physical zero even with a raised response.
     nodes = [curve["start"], *curve["points"], curve["end"]]
     rest = next((y for x, y in reversed(nodes) if x == 0), nodes[0][1]) if rules.samples is TriggerSamples.SCALED else 0
-    # Release needs strictly more than 20 native units beyond the edge.
+    # Release needs strictly more than 20 input units beyond the edge.
     # A rest coordinate of 255 expands to 1023, just past 250 * 4 + 20.
     return (rest + MIN_TRIGGER_START, max(y for _, y in nodes) - 5,
             MAX_ZONE_START if rest == 255 else rest - MIN_TRIGGER_START)
@@ -437,14 +437,14 @@ def _trigger_samples(curve, rules):
     """Sample a noncollapsed response from physical rest to full travel."""
     # Both engines compare 10-bit values. The Vader's 8-bit samples and
     # both images' curve nodes expand 255 to full travel, not 1020.
-    def native(value):
+    def curve_units(value):
         return 1023 if value == 255 else value * 4
 
-    nodes = [(native(x), native(y)) for x, y in (curve["start"], *curve["points"], curve["end"])]
+    nodes = [(curve_units(x), curve_units(y)) for x, y in (curve["start"], *curve["points"], curve["end"])]
     index = 0
     scaled = rules.samples is TriggerSamples.SCALED
     for sample in range(256 if scaled else 1024):
-        pos = native(sample) if scaled else sample
+        pos = curve_units(sample) if scaled else sample
         # The Pro tests the dead zone before selecting a segment, even
         # when several points share the first input coordinate.
         if not scaled and pos <= nodes[0][0]:

@@ -16,7 +16,7 @@ class Loader(Enum):
 
 
 class TriggerSamples(Enum):
-    NATIVE = "10-bit input with physical zero"
+    PHYSICAL_ZERO = "10-bit input with physical zero"
     SCALED = "8-bit input with curve-defined rest"
 
 
@@ -30,12 +30,12 @@ class BuildRules:
     loader: Loader
     evidence: str
     long_press_ms: int | None = None
-    samples: TriggerSamples = TriggerSamples.NATIVE
+    samples: TriggerSamples = TriggerSamples.PHYSICAL_ZERO
     verify_mapping_crc: bool = False
     retained_mapping: tuple[int, str] | None = None  # advertised protocol, stored XMUL
     verify_global_crc: bool = False
     # Full A3 reads and fingerprint queries preserve an in-progress A4
-    # upload on these builds. See tools/firmware_acceptance/native_profiles.py.
+    # upload on these builds. See tools/firmware_acceptance/gpa6_profiles.py.
     verify_staged: bool = False
 
     @property
@@ -75,4 +75,4 @@ def from_info(info: Mapping[str, Any], *,
         return builds[sku, firmware]
     if sku in (149, 150, 152):
         return APEX
-    raise ValueError("No qualified native mapping rules for this controller firmware.")
+    raise ValueError("No qualified GPA6 mapping rules for this controller firmware.")

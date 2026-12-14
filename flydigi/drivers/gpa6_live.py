@@ -10,7 +10,7 @@ import time
 from typing import Any, Callable
 
 from .. import gpa6, identity, macros
-from .native import ApexEditor
+from .gpa6_editor import ApexEditor
 
 
 @dataclass(frozen=True)

@@ -12,7 +12,7 @@ from test_apex6_firmware import pad_for, run_cli
 from flydigi.application import vader5_edit
 from flydigi.drivers.vader5 import read_config
 from flydigi.storage import vader5 as vader5_backup
-from flydigi.codecs.gpa6 import actions as native_actions, inspection, layout, migration, playback, profile, rules
+from flydigi.codecs.gpa6 import actions as gpa6_actions, inspection, layout, migration, playback, profile, rules
 from flydigi.mock.apex6 import FakeVader5
 
 
@@ -302,7 +302,7 @@ class PlaybackTests(unittest.TestCase):
     def test_refuse_new_stuck_actions_but_preserve_controls_and_allow_repairs(self):
         for target, kinds in ((TURBO, ("pulse_press", "pulse_release", "timing_single")),
                               (SHIFT, ()), (TOGGLE_SHIFT, ("pulse_release",))):
-            for kind in native_actions.ACTIVATORS:
+            for kind in gpa6_actions.ACTIVATORS:
                 action = dict(type=kind, target=target)
                 if kind in kinds:
                     with self.assertRaisesRegex(ValueError, "after release"):
@@ -545,7 +545,7 @@ class PlaybackTests(unittest.TestCase):
                                       points=[(1, 255), (254, 185)])
             self.assertEqual(bool(playback.zone_playback_warnings(config, rules=rules.VADER_7228)), bottom == 5)
 
-    def test_trigger_entry_uses_stored_fixed_point_slopes_and_native_sample_spacing(self):
+    def test_trigger_entry_uses_stored_fixed_point_slopes_and_gpa6_sample_spacing(self):
         for points, start, stop, active in (([(120, 120), (132, 197)], 132, 134, True),
                                             ([(124, 121), (130, 189)], 150, 155, False),
                                             ([(124, 121), (130, 189)], 149, 155, True),

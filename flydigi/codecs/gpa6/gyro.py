@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: MIT
 
-"""Native XMUL gyro record, separate from the legacy motion wire format."""
+"""GPA6 XMUL gyro record, separate from the legacy motion wire format."""
 from .wire import ProtocolError
 from ...domain import controls
 from .actions import BUTTONS
@@ -13,7 +13,7 @@ DEFAULT = bytes([0, 0, 255, 255, 0, 0, 0, 0, 0, 0, 0,
 
 
 def key_id(value):
-    """Names use the shared facade; numeric IDs here are native GPA6 IDs."""
+    """Names use the shared facade; numeric IDs here are GPA6 IDs."""
     if value is None:
         return 255
     if isinstance(value, str):
@@ -36,7 +36,7 @@ def activation_id(value):
         value = controls.MOTION_ENABLE_TYPE_IDS.get(value)
     if type(value) is not int or value not in controls.MOTION_ENABLE_TYPES:
         raise ValueError("gyro enable type must be hold or click")
-    # The legacy facade's hold/click numbers are reversed on the native wire.
+    # The legacy facade's hold/click numbers are reversed on the GPA6 wire.
     return 0 if value == controls.MOTION_PRESS else 1
 
 

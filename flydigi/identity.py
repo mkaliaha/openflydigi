@@ -78,10 +78,10 @@ def identify(ctrl, wait=0.6):
             if info is None and getattr(ctrl, "unnumbered_legacy", False):
                 # A 2401 receiver can keep its name across the GPA6 change.
                 # Keep the handle in its legacy dialect. The dedicated Vader
-                # driver can opt in to further native requests.
+                # driver can opt in to further GPA6 requests.
                 info = ctrl.probe_gpa6_info(wait)
                 if info and code_for(info["device_type"]) != "f5":
-                    raise WrongDevice("Unexpected native device on the Vader receiver")
+                    raise WrongDevice("Unexpected GPA6 device on the Vader receiver")
                 dialect = "gpa6"
     except gpa6.ProtocolError as exc:
         raise WrongDevice(str(exc)) from exc
@@ -130,7 +130,7 @@ def require(ctrl, *codes, wait=0.6):
 
 
 def require_apex6_info(ctrl):
-    """Read the native model and its actuator flags in a single exchange."""
+    """Read the GPA6 model and its actuator flags in a single exchange."""
     from . import gpa6
     try:
         info = gpa6.Protocol(ctrl).info()

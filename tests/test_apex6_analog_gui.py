@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Native analog GUI edits against independent encoders and profile lifecycle."""
+"""GPA6 analog GUI edits against independent encoders and profile lifecycle."""
 import json
 from pathlib import Path
 import sys
@@ -13,7 +13,7 @@ from test_apex6_gui import MockBusTests, QT, until
 from test_apex6_editing import captured_pad
 from flydigi import mock
 from flydigi.drivers import apex_profiles
-from flydigi.codecs.gpa6 import actions, targets, blocks, layout as native_layout, migration, profile as xmul
+from flydigi.codecs.gpa6 import actions, targets, blocks, layout as gpa6_layout, migration, profile as xmul
 from flydigi.codecs import legacy as legacy_codec
 from flydigi.mock.apex6 import FakeApex6
 from gui.app import App
@@ -31,7 +31,7 @@ class AnalogModelTests(unittest.TestCase):
         self.model.setActive(0)
         self.package = apex_profiles.read_config(FakeApex6())
         self.load()
-        self.sticks, self.triggers = self.model.nativeSticks, self.model.nativeTriggers
+        self.sticks, self.triggers = self.model.gpa6Sticks, self.model.gpa6Triggers
 
     def load(self, blob=None):
         if blob is not None:
@@ -76,7 +76,7 @@ class AnalogModelTests(unittest.TestCase):
                 self.triggers.midpointCount = 1
                 self.assertTrue(self.model.dirty)
                 self.triggers.midpointCount = 0
-                self.assertEqual(self.model.nativeConfig.mapping.blob, blob)
+                self.assertEqual(self.model.gpa6Config.mapping.blob, blob)
                 self.assertFalse(self.model.dirty)
 
     def test_response_edits_match_24_complete_vendor_fixtures(self):
@@ -99,7 +99,7 @@ class AnalogModelTests(unittest.TestCase):
                 if editor.isStick:
                     editor.invertX, editor.invertY, editor.circular = True, True, False
                 self.assertFalse(editor.error)
-                self.assertEqual(self.model.nativeConfig.mapping.blob.hex(), case["after"]["wrapped_hex"])
+                self.assertEqual(self.model.gpa6Config.mapping.blob.hex(), case["after"]["wrapped_hex"])
 
     def test_zones_match_88_complete_vendor_fixtures(self):
         cases = json.loads((FIXTURES / "apex6-zones.json").read_text())["cases"]
@@ -126,7 +126,7 @@ class AnalogModelTests(unittest.TestCase):
                             editor.stop = 255
                             editor.start, editor.stop = zone["start"], zone["stop"]
                             if editor.isStick:
-                                editor.direction = native_layout.DIRECTIONS.index(zone["dir"])
+                                editor.direction = gpa6_layout.DIRECTIONS.index(zone["dir"])
                             target = actions.decode_target(actions.encode_target(zone["target"]))
                             editor.target = list(targets.CATALOG).index(target["type"])
                             for field_index, (field, _, _) in enumerate(targets.CATALOG[target["type"]].fields):
@@ -138,21 +138,21 @@ class AnalogModelTests(unittest.TestCase):
                                     value *= 10
                                 editor.setField(field_index, value)
                 if "angle_mode" in args:
-                    editor.angle = native_layout.ANGLE_MODES.index(args["angle_mode"])
+                    editor.angle = gpa6_layout.ANGLE_MODES.index(args["angle_mode"])
                 self.assertFalse(editor.error)
-                actual = blocks.unwrap_blob(self.model.nativeConfig.mapping.blob, b"XMUL").hex()
+                actual = blocks.unwrap_blob(self.model.gpa6Config.mapping.blob, b"XMUL").hex()
                 self.assertEqual(actual, case["after_hex"])
 
     def test_layers_are_shared_and_response_does_not_follow_layer(self):
         seen = []
-        self.model.nativeButtons.changed.connect(lambda: seen.append(True))
+        self.model.gpa6Buttons.changed.connect(lambda: seen.append(True))
         self.sticks.layer = 3
         self.sticks.addZone()
         self.assertFalse(self.model.dirty)
         self.sticks.createLayer()
         self.assertTrue(seen)
-        self.model.nativeButtons.layer = 3
-        self.assertTrue(self.model.nativeButtons.layerExists)
+        self.model.gpa6Buttons.layer = 3
+        self.assertTrue(self.model.gpa6Buttons.layerExists)
         self.sticks.addZone()
         self.sticks.start = 80
         self.sticks.setCoordinate(0, 0, 30)
@@ -203,7 +203,7 @@ class AnalogModelTests(unittest.TestCase):
 
     def test_unsupported_response_is_preserved_while_other_side_and_zones_edit(self):
         self.package.mapping.set_stick("left", invert_x=True)
-        parsed = native_layout.parse(self.package.mapping.blob)
+        parsed = gpa6_layout.parse(self.package.mapping.blob)
         raw, records = parsed.data, parsed.extensions
         raw = bytearray(raw)
         _, start, stop = next(r for r in records if r[0] == 1)
@@ -218,14 +218,14 @@ class AnalogModelTests(unittest.TestCase):
         self.sticks.addZone()
         self.sticks.side = 1
         self.sticks.setCoordinate(0, 0, 40)
-        parsed = native_layout.parse(self.model.nativeConfig.mapping.blob)
+        parsed = gpa6_layout.parse(self.model.gpa6Config.mapping.blob)
         data, updated = parsed.data, parsed.extensions
         _, a, b = next(r for r in updated if r[0] == 1)
         self.assertEqual(data[a:b], raw[start:stop])
 
     def test_unknown_zone_is_read_only_and_angle_only_preserves_it(self):
         self.package.mapping.set_stick_zones("left", [dict(start=64, stop=255, dir="up", target="a")])
-        parsed = native_layout.parse(self.package.mapping.blob)
+        parsed = gpa6_layout.parse(self.package.mapping.blob)
         raw, sections = parsed.data, parsed.zones
         start, stop = sections[(0, "stick", "left")]
         raw = bytearray(raw)
@@ -239,7 +239,7 @@ class AnalogModelTests(unittest.TestCase):
         self.sticks.start = 20
         self.assertEqual(self.model._snapshot(), before)
         self.sticks.angle = 2
-        data = blocks.unwrap_blob(self.model.nativeConfig.mapping.blob, b"XMUL")
+        data = blocks.unwrap_blob(self.model.gpa6Config.mapping.blob, b"XMUL")
         self.assertEqual(data[start + 2:stop], raw[start + 2:stop])
         self.sticks.clearZones()
         self.assertTrue(self.sticks.editable)
@@ -256,19 +256,19 @@ class AnalogModelTests(unittest.TestCase):
         self.triggers.target = list(targets.CATALOG).index("layer_hold")
         self.assertEqual(self.triggers.fields[0]["choices"], ["Base", "Shift 2"])
         self.assertEqual(self.triggers.fields[0]["selected"], 1)
-        config = self.model.nativeConfig.mapping.copy()
+        config = self.model.gpa6Config.mapping.copy()
         config.set_macro(7, steps=[{"delay": 0, "event": 1, "key": "a"},
                                    {"delay": 10, "event": 0, "key": "a"}])
-        self.model.setNativeMapping(config)
+        self.model.setGpa6Mapping(config)
         self.triggers.target = list(targets.CATALOG).index("macro")
-        self.assertEqual(self.model.nativeConfig.mapping.trigger_zones("left")[0]["target"]["macro_id"], 7)
+        self.assertEqual(self.model.gpa6Config.mapping.trigger_zones("left")[0]["target"]["macro_id"], 7)
 
     def test_late_write_keeps_newer_analog_edits_and_clear_resets_selection(self):
         self.sticks.setCoordinate(0, 0, 15)
         self.model.write(False)
-        request = self.model.native.session.request
+        request = self.model.gpa6Controller.session.request
         self.triggers.addZone()
-        self.assertTrue(self.model.native.finished(request, request.candidate))
+        self.assertTrue(self.model.gpa6Controller.finished(request, request.candidate))
         self.assertTrue(self.model.dirty)
         self.assertTrue(self.triggers.zoneNames)
         self.sticks.side, self.sticks.layer = 1, 3
@@ -374,14 +374,14 @@ class AnalogWorkerTests(unittest.TestCase):
     def test_combined_buttons_response_and_zones_apply_save_without_other_domains(self):
         before = {ram: self.pad.ram(ram) for ram in (1, 4, 6)}
         profile = self.app.profile
-        profile.nativeButtons.addAction()
-        profile.nativeSticks.setCoordinate(0, 0, 25)
-        profile.nativeSticks.addZone()
-        profile.nativeSticks.direction = 5
-        profile.nativeTriggers.side = 1
-        profile.nativeTriggers.midpointCount = 1
-        profile.nativeTriggers.setCoordinate(1, 1, 200)
-        profile.nativeTriggers.addZone()
+        profile.gpa6Buttons.addAction()
+        profile.gpa6Sticks.setCoordinate(0, 0, 25)
+        profile.gpa6Sticks.addZone()
+        profile.gpa6Sticks.direction = 5
+        profile.gpa6Triggers.side = 1
+        profile.gpa6Triggers.midpointCount = 1
+        profile.gpa6Triggers.setCoordinate(1, 1, 200)
+        profile.gpa6Triggers.addZone()
         profile.write(False)
         until(lambda: not profile.writing)
         self.assertFalse(self.errors)
@@ -401,8 +401,8 @@ class AnalogWorkerTests(unittest.TestCase):
 
     def test_analog_reconnect_keeps_edits_and_reload_reads_active_slot(self):
         profile = self.app.profile
-        profile.nativeSticks.setCoordinate(0, 0, 25)
-        profile.nativeTriggers.addZone()
+        profile.gpa6Sticks.setCoordinate(0, 0, 25)
+        profile.gpa6Triggers.addZone()
         edited = profile._snapshot()
         self.pad.change_profile(3)
         self.app.editing.read_the_rest(keep_edits=True)
@@ -412,8 +412,8 @@ class AnalogWorkerTests(unittest.TestCase):
         self.app.reload()
         until(lambda: profile.cfgId == 3 and profile.loaded)
         self.assertFalse(profile.dirty)
-        self.assertEqual(profile.nativeSticks.nodes[0]["x"], 0)
-        self.assertEqual(profile.nativeTriggers.zoneNames, [])
+        self.assertEqual(profile.gpa6Sticks.nodes[0]["x"], 0)
+        self.assertEqual(profile.gpa6Triggers.zoneNames, [])
 
 
 if __name__ == "__main__":

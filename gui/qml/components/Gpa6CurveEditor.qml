@@ -14,7 +14,7 @@ ColumnLayout {
     id: root
     required property var nodes
     required property int midpointCount
-    property string namePrefix: "native"
+    property string namePrefix: "gpa6"
     signal countModified(int count)
     signal coordinateModified(int index, int axis, int value)
     Layout.fillWidth: true

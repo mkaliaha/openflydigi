@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Vader operations each open one verified native handle."""
+"""Vader operations each open one verified GPA6 handle."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -17,7 +17,7 @@ from . import reports
 from flydigi.runtime.gpa6_sessions import run_request
 from .base import Task
 from .executor import DeviceExecutor
-from .native import Recovery
+from .gpa6_profile import Recovery
 from .requests import VaderRequest
 
 
@@ -66,9 +66,9 @@ def _vader_config(io, request):
         else:
             operation = _operation(request)
             if request.mutates:
-                io._require_verified_native(request.uid)
+                io._require_verified_gpa6(request.uid)
             ready = partial(io.publish, reports.VaderRecordingReady(request))
-            reply = run_request(jobs.NativeRequest(Driver.VADER5, request.uid, operation),
+            reply = run_request(jobs.Gpa6Request(Driver.VADER5, request.uid, operation),
                                 path=request.path, cancelled=request.cancelled, dispatched=request.dispatched,
                                 track=recovery.track, stop=request.stop, ready=ready)
             if isinstance(reply, jobs.Effect):

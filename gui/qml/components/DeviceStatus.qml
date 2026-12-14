@@ -27,7 +27,7 @@ ColumnLayout {
     id: root
     spacing: Kirigami.Units.smallSpacing
 
-    readonly property Gpa6Controller controller: App.navigation.currentNative
+    readonly property Gpa6Controller controller: App.navigation.currentGpa6
     readonly property bool showingDock: App.devices.currentIsDock
     readonly property bool checkProfile: controller?.verifyRequired ?? false
     DiscardProfileDialog {

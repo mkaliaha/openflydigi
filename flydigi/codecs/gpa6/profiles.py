@@ -1,13 +1,13 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: MIT
 
-"""Lossless native profile drafts and validation, independent of file encoding."""
+"""Lossless GPA6 profile drafts and validation, independent of file encoding."""
 import copy
 from dataclasses import replace
 import hashlib
 import re
 
-from ...domain.native import Snapshot
+from ...domain.gpa6_profile import Snapshot
 from . import blocks, inspection, motors, profile, rules, wire
 
 DOMAINS = {"mapping": 5, "lighting": 4, "motors": 6}

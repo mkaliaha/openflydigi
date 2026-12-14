@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Native feedback controls over the shared, staged profile package."""
+"""GPA6 feedback controls over the shared, staged profile package."""
 from PySide6.QtCore import QObject, Property, Signal
 from PySide6.QtQml import QmlElement
 
@@ -134,7 +134,7 @@ class Apex6HapticsModel(QObject):
                        for target in ("grips", "left", "right")}
 
     def _config(self):
-        package = self._profile.nativeConfig
+        package = self._profile.gpa6Config
         return apex_feedback(package) if package is not None else None
 
     def state(self, target):
@@ -168,7 +168,7 @@ class Apex6HapticsModel(QObject):
             for side in self._sides.values():
                 side.changed.emit()
             return
-        self._profile.setNativeHaptics(config)
+        self._profile.setGpa6Haptics(config)
 
     def refresh(self):
         self._cache_key = None

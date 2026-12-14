@@ -16,7 +16,7 @@ ColumnLayout {
     spacing: Kirigami.Units.largeSpacing
 
     Kirigami.InlineMessage {
-        objectName: "nativeAnalogError"
+        objectName: "gpa6AnalogError"
         Layout.fillWidth: true
         visible: root.editor.error !== ""
         text: root.editor.error
@@ -25,7 +25,7 @@ ColumnLayout {
 
     FormCard.FormCard {
         FormComboBox {
-            objectName: "nativeAnalogSide"
+            objectName: "gpa6AnalogSide"
             text: root.editor.isStick ? "Stick" : "Trigger"
             model: ["Left", "Right"]
             Binding on currentIndex {
@@ -48,7 +48,7 @@ ColumnLayout {
     FormCard.FormCard {
         visible: root.editor.responseEditable
         FormComboBox {
-            objectName: "nativeResponsePreset"
+            objectName: "gpa6ResponsePreset"
             text: "Sensitivity curve"
             description: "Choosing a preset resets the input window and curve points. Edit the points below for a custom curve."
             model: root.editor.presetNames
@@ -70,7 +70,7 @@ ColumnLayout {
                 + (root.editor.playbackLimits ? " With equal Start and End inputs, this firmware bypasses the curve." : "")
         }
         ModelSwitch {
-            objectName: "nativeCircular"
+            objectName: "gpa6Circular"
             visible: root.editor.isStick
             text: "Circular range"
             description: "Limits diagonal travel to the circular boundary."
@@ -78,14 +78,14 @@ ColumnLayout {
             onMoved: (wanted) => root.editor.circular = wanted
         }
         ModelSwitch {
-            objectName: "nativeInvertX"
+            objectName: "gpa6InvertX"
             visible: root.editor.isStick
             text: "Invert horizontal direction"
             value: root.editor.invertX
             onMoved: (wanted) => root.editor.invertX = wanted
         }
         ModelSwitch {
-            objectName: "nativeInvertY"
+            objectName: "gpa6InvertY"
             visible: root.editor.isStick
             text: "Invert vertical direction"
             value: root.editor.invertY
@@ -95,7 +95,7 @@ ColumnLayout {
 
     FormCard.FormHeader { title: "Zone actions" }
     Kirigami.InlineMessage {
-        objectName: "nativeZoneWarning"
+        objectName: "gpa6ZoneWarning"
         Layout.fillWidth: true
         visible: root.editor.zoneWarning !== ""
         text: root.editor.zoneWarning
@@ -103,7 +103,7 @@ ColumnLayout {
     }
     FormCard.FormCard {
         EditorComboBox {
-            objectName: "nativeZoneLayer"
+            objectName: "gpa6ZoneLayer"
             text: "Mapping layer"
             description: "Zones belong to this layer and the selected side. Bind Hold Shift or Toggle Shift on the Buttons page to activate a Shift layer."
             labels: root.editor.layerNames
@@ -111,19 +111,19 @@ ColumnLayout {
             onActivated: (index) => root.editor.layer = index
         }
         FormComboBox {
-            objectName: "nativeZoneOutput"
+            objectName: "gpa6ZoneOutput"
             visible: root.editor.zoneOutputAvailable && root.editor.layerExists
-            text: "Native output for this control"
+            text: "Default output for this control"
             description: !root.editor.playbackLimits ? ""
                 : root.editor.zoneNames.length === 0
                     ? "This setting takes effect when you add a zone."
                     : "Suppression applies across the full travel, including outside these zones."
-            model: ["Firmware default", "Keep native output", "Suppress native output"]
+            model: ["Firmware default", "Keep default output", "Suppress default output"]
             Binding on currentIndex { value: root.editor.zoneOutput; restoreMode: Binding.RestoreNone }
             onActivated: index => root.editor.zoneOutput = index
         }
         FormCard.FormButtonDelegate {
-            objectName: "nativeZoneCreateLayer"
+            objectName: "gpa6ZoneCreateLayer"
             visible: !root.editor.layerExists
             text: "Create this layer"
             icon.name: "list-add"
@@ -147,7 +147,7 @@ ColumnLayout {
             description: "Stored zones are preserved. Clear this side's zones in this layer before creating replacements."
         }
         FormComboBox {
-            objectName: "nativeZoneAngle"
+            objectName: "gpa6ZoneAngle"
             visible: root.editor.isStick && root.editor.angle >= 0
             text: "Direction mode"
             model: root.editor.angleNames
@@ -161,7 +161,7 @@ ColumnLayout {
             }
         }
         EditorComboBox {
-            objectName: "nativeZone"
+            objectName: "gpa6Zone"
             visible: root.editor.zoneNames.length > 0
             text: "Zone"
             labels: root.editor.zoneNames
@@ -169,7 +169,7 @@ ColumnLayout {
             onActivated: (index) => root.editor.zone = index
         }
         FormCard.FormButtonDelegate {
-            objectName: "nativeRepairZoneRange"
+            objectName: "gpa6RepairZoneRange"
             visible: root.editor.repairStart > 0
             enabled: root.editor.editable
             text: "Set range to " + root.editor.repairStart + "–" + root.editor.repairStop
@@ -177,7 +177,7 @@ ColumnLayout {
             onClicked: root.editor.repairRange()
         }
         EditorComboBox {
-            objectName: "nativeZoneDirection"
+            objectName: "gpa6ZoneDirection"
             visible: root.editor.isStick && root.editor.zoneNames.length > 0
             enabled: root.editor.editable
             text: "Direction"
@@ -196,7 +196,7 @@ ColumnLayout {
             RowLayout {
                 Controls.Label { text: "Range start"; Layout.fillWidth: true }
                 EditorSpinBox {
-                    objectName: "nativeZoneStart"
+                    objectName: "gpa6ZoneStart"
                     // Keep out-of-range stored values visible until repaired.
                     from: Math.min(root.editor.minimumStart, root.editor.start)
                     to: root.editor.playbackLimits ? Math.max(root.editor.start, Math.min(root.editor.maximumStart, root.editor.stop - 1)) : root.editor.stop
@@ -213,7 +213,7 @@ ColumnLayout {
             RowLayout {
                 Controls.Label { text: "Range end"; Layout.fillWidth: true }
                 EditorSpinBox {
-                    objectName: "nativeZoneStop"
+                    objectName: "gpa6ZoneStop"
                     from: root.editor.playbackLimits ? Math.min(root.editor.stop, root.editor.start + 1) : root.editor.start
                     to: 255
                     Binding on value {
@@ -228,7 +228,7 @@ ColumnLayout {
             }
         }
         FormComboBox {
-            objectName: "nativeZoneTarget"
+            objectName: "gpa6ZoneTarget"
             visible: root.editor.zoneNames.length > 0
             enabled: root.editor.editable
             text: "Output"
@@ -247,21 +247,21 @@ ColumnLayout {
             Gpa6ActionField { Layout.fillWidth: true; editor: root.editor.targetFields; fieldIndex: 1 }
         }
         FormCard.FormButtonDelegate {
-            objectName: "nativeAddZone"
+            objectName: "gpa6AddZone"
             text: "Add zone"
             icon.name: "list-add"
             enabled: root.editor.editable && root.editor.zoneNames.length < root.editor.maximumZones
             onClicked: root.editor.addZone()
         }
         FormCard.FormButtonDelegate {
-            objectName: "nativeRemoveZone"
+            objectName: "gpa6RemoveZone"
             text: "Remove selected zone"
             icon.name: "list-remove"
             enabled: root.editor.editable && root.editor.zoneNames.length > 0
             onClicked: root.editor.removeZone()
         }
         FormCard.FormButtonDelegate {
-            objectName: "nativeClearZones"
+            objectName: "gpa6ClearZones"
             text: "Clear this side's zones"
             description: "Only removes zones from this side in the selected layer."
             icon.name: "edit-clear"

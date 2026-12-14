@@ -11,7 +11,7 @@ from typing import Callable, Generic, TypeVar
 from .. import gpa6, identity, settings
 from ..application.settings import SettingCancelled, SettingChange, SettingResult
 from ..domain.devices import Driver, Operation
-from ..domain.native import Snapshot
+from ..domain.gpa6_profile import Snapshot
 from ..domain.settings import GlobalRecovery
 from ..codecs.gpa6.blocks import global_config
 from . import apex_profiles

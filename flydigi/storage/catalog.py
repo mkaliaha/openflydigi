@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: MIT
 
-"""Select the native catalog, restore interpretation and recovery destination."""
+"""Select the GPA6 catalog, restore interpretation and recovery destination."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -11,7 +11,7 @@ from typing import Callable, Union
 
 from ..codecs.gpa6.profiles import ProfileConfig
 from ..domain.devices import Driver
-from ..domain.native import Package, RestoreScope, Snapshot
+from ..domain.gpa6_profile import Package, RestoreScope, Snapshot
 from ..domain.vader5 import Config
 from ..domain.vader5_profile import Profile
 from . import apex6, vader5, vader5_library
@@ -29,7 +29,7 @@ def restore_loader(scope: RestoreScope, *, allow_backup: bool = False) -> Loader
         return apex6.load_recovery
     if scope is RestoreScope.VADER_FULL:
         return vader5.load_package
-    raise ValueError("Unsupported native restore scope")
+    raise ValueError("Unsupported GPA6 restore scope")
 
 
 def reviewed_loader(package: Package) -> Loader:
@@ -95,7 +95,7 @@ class Catalog:
 
     def publisher(self, operation: str = "edit", *, path: Path | str | None = None) -> Publisher:
         if operation not in ("edit", "switch", "restore"):
-            raise ValueError("Unknown native recovery operation")
+            raise ValueError("Unknown GPA6 recovery operation")
         return Publisher(self, operation, path)
 
 
