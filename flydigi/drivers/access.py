@@ -9,7 +9,7 @@ from typing import Any, ContextManager, Protocol
 from .. import charger, device, gpa6, identity
 from . import vader5
 from ..domain.devices import (
-    Driver, Observation, Operation, Probe, ResolvedTarget, driver_for, support, valid_uid,
+    APEX_FORMAT_OPERATIONS, Driver, Observation, Operation, Probe, ResolvedTarget, driver_for, support, valid_uid,
 )
 
 
@@ -110,7 +110,7 @@ def verify_handle(ctrl: Any, *, expected_uid: str, driver: Driver,
             raise identity.WrongDevice("Apex 6 requires native framing")
         protocol = gpa6.Protocol(ctrl)
         uid = protocol.uid()
-        if operation in (Operation.SETTING, Operation.EDIT, Operation.SAVE, Operation.RESTORE):
+        if operation in APEX_FORMAT_OPERATIONS:
             versions = protocol.versions()
     else:
         raise identity.WrongDevice("Unknown driver")

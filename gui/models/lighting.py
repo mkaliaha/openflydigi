@@ -246,6 +246,17 @@ class LightingModel(QObject):
         self._session.active = slot
         self.backendChanged.emit()
 
+    def legacyBaseline(self, uid, raw):
+        if (self._apex6 or not self.loaded
+                or (self._session.uid, self._session.raw) != (uid, raw)):
+            return None
+        return self._session.baseline
+
+    def legacyProfileSaved(self, committed):
+        if self.legacyBaseline(committed.uid, committed.raw) == committed.lighting:
+            self._session.verified_bytes(committed.lighting, saved=True)
+            self.dirtyChanged.emit()
+
     def profileSaved(self, slot):
         if self._apex6 and slot == self._session.raw:
             self._session.saved = True
@@ -256,8 +267,12 @@ class LightingModel(QObject):
     def reloadPending(self):
         return self._reload_revision == self._session.revision
 
-    def cancelSelection(self):
+    def cancelReload(self):
+        """A failed reload retires the user's approval to replace this draft."""
         self._reload_revision = None
+
+    def cancelSelection(self):
+        self.cancelReload()
         self._session.select(self._session.uid, retain=True)
         self.backendChanged.emit()
 

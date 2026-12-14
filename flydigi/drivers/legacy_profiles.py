@@ -199,7 +199,7 @@ def reset_config(ctrl, cfg_id, wait=0.5, *, factory, expected_uid=None, check_ca
         if check_cancelled is not None:
             check_cancelled()
         current = select_and_read(ctrl, cfg_id, wait=max(wait, 1.5), guard=guard)
-        if found["code"] == "f5" and current.macro_store is None:
+        if not restored.macros_in_blob and current.macro_store is None:
             # A v3.1 slot can still have onboard recordings in command 172.
             # Restoring the v3.2 factory profile would activate them. Read
             # the store before any writes so we can clear it in its own format.

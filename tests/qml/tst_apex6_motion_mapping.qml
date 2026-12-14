@@ -83,6 +83,7 @@ TestCase {
         choose(sticksPage, "nativeZoneOutput", 2);
         choose(triggerPage, "nativeZoneOutput", 1);
         findChild(gyroPage, "applyButton").clicked();
+        findChild(gyroPage, "nativeWriteDialog").customFooterActions[0].trigger();
         tryCompare(App.profile, "writing", false, 5000);
         verify(!App.profile.dirty);
         let saved = Fixture.nativeMappingFeatures();
@@ -95,6 +96,7 @@ TestCase {
         compare(saved.zone_suspend["0"].stick_left, true);
         choose(triggerPage, "nativeZoneOutput", 0);
         findChild(triggerPage, "saveButton").clicked();
+        findChild(triggerPage, "nativeWriteDialog").customFooterActions[0].trigger();
         tryCompare(App.profile, "writing", false, 5000);
         compare(Fixture.nativeSaveCount(), 1);
         compare(Fixture.nativeMappingFeatures().zone_suspend["0"].trigger_left, undefined);

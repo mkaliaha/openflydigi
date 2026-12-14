@@ -25,6 +25,7 @@ Kirigami.ScrollablePage {
     objectName: "controllerPage"
     title: "Controller"
     readonly property var capabilities: App.devices.capabilities
+    readonly property bool checkProfile: App.padReady && App.profile.verifyRequired
     readonly property bool restoresLighting: (capabilities.factory_lighting_slots || []).indexOf(App.profile.cfgId) >= 0
     readonly property string resetLightingText: restoresLighting
         ? "Factory lighting for this edition and slot will also be restored."
@@ -74,10 +75,29 @@ Kirigami.ScrollablePage {
 
             FormCard.FormButtonDelegate {
                 objectName: "reloadRow"
-                enabled: !discard.busy
-                text: "Reload from pad"
-                description: "Read device info, the profile running on the pad and its lighting."
+                enabled: !discard.busy && !App.profile.refreshing
+                text: page.checkProfile ? "Check again" : "Reload from pad"
+                description: page.checkProfile ? "Check the running profile without discarding edits."
+                                               : "Read device info, the profile running on the pad and its lighting."
                 icon.name: "view-refresh"
+                onClicked: {
+                    if (page.checkProfile) {
+                        App.navigation.finishInput()
+                        App.profile.checkAgain()
+                    } else {
+                        discard.request(-1)
+                    }
+                }
+            }
+
+            FormCard.FormDelegateSeparator { visible: page.checkProfile }
+
+            FormCard.FormButtonDelegate {
+                objectName: "discardConflictingProfile"
+                visible: page.checkProfile
+                enabled: !discard.busy && !App.profile.refreshing
+                text: "Discard and reload…"
+                description: "Replace local edits with the profile running on the pad."
                 onClicked: discard.request(-1)
             }
         }
@@ -91,10 +111,13 @@ Kirigami.ScrollablePage {
             Layout.fillWidth: true
             Layout.leftMargin: Kirigami.Units.largeSpacing
             Layout.rightMargin: Kirigami.Units.largeSpacing
-            visible: App.padReady && App.profile.loaded && App.profile.slots.active >= 0
-                     && App.profile.cfgId !== App.profile.slots.active
+            visible: page.checkProfile || (App.padReady && App.profile.loaded && App.profile.slots.active >= 0
+                     && App.profile.cfgId !== App.profile.slots.active)
             type: Kirigami.MessageType.Warning
-            text: "The pad is running Profile " + (App.profile.slots.active + 1)
+            text: page.checkProfile
+                ? "The active profile couldn’t be verified. Your edits are still here. Check again with Profile "
+                  + (App.profile.cfgId + 1) + " active."
+                : "The pad is running Profile " + (App.profile.slots.active + 1)
                 + ". You’re editing Profile " + (App.profile.cfgId + 1)
                 + ". Choose Reload from pad to open the running profile, or switch back on the pad."
         }

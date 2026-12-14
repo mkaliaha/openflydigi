@@ -47,23 +47,22 @@ class SaveTimeout(gpa6.ReplyTimeout, SaveUnconfirmed):
     """A missing Save reply still counts as a timeout for protocol callers."""
 
 
-def save_slot(protocol, slot, *, verify=None, expected_mapping=None):
+def _save_slot(protocol, slot, *, verify, expected_mapping):
     # This stage is outside the rollback journal. Even a refused Save can
     # follow changes that are already active in RAM.
     try:
-        if verify is not None:
-            verify()
+        verify()
         protocol.save_slot(slot, expected_mapping=expected_mapping)
-    except OperationCancelled:
-        # A standalone Save can be cancelled before A7. No flash command
-        # was sent, so a missing-acknowledgement warning would be misleading.
+    except (OperationCancelled, gpa6.ReloadRequired):
+        # Keep the more specific stale-state or cancellation report.
+        # Neither authorizes retry or rollback.
         raise
     except Exception as exc:
         error = SaveTimeout if isinstance(exc, gpa6.ReplyTimeout) else SaveUnconfirmed
         raise error(f"Save unconfirmed. Reload and verify after reconnect. {exc}") from exc
 
 
-def write_profile_steps(protocol, slot, initial, steps, *, check_identity, read_ram, save,
+def write_profile_steps(protocol, slot, initial, steps, *, check_identity, read_ram, save=False,
                         verify_staged=False, arm_step_guard=None, verify_mapping_crc=False):
     """Apply ordered global, mapping, lighting and trigger writes under the caller's claim.
 
@@ -75,11 +74,14 @@ def write_profile_steps(protocol, slot, initial, steps, *, check_identity, read_
     cannot own a concurrent change even if the bytes match the proposal.
     """
 
+    if save and arm_step_guard is None:
+        raise ValueError("A full-slot dispatch guard is required for Save")
+
     def read_state():
         check_identity()
         state = {ram: read_ram(ram) for ram in initial}
-        # A local remap can finish while RAM 6 is being read. Apex guards
-        # return their existing A1 reply so we can detect that change.
+        # A local remap can finish while RAM 6 is being read. Use the
+        # guard's A1 reply to catch it on builds with a known checksum.
         active = check_identity()
         if verify_mapping_crc:
             gpa6.check_mapping_crc(active, state[5], "during profile verification")
@@ -120,9 +122,9 @@ def write_profile_steps(protocol, slot, initial, steps, *, check_identity, read_
         for ram, old, new, selector in steps:
             if old != expected[ram]:
                 raise gpa6.ProtocolError("inconsistent configuration write sequence")
-            # The guarded Vader transport rechecks all four fingerprints at
-            # dispatch. Reuse the preceding read-back between its steps. Apex
-            # has no equivalent dispatch check, so retain its full preflight.
+            # Full-profile writes recheck every fingerprint at dispatch, so
+            # reuse the preceding read-back between adjacent guarded steps.
+            # Narrow edits without such a guard still need a fresh preflight.
             if arm_step_guard is None or expected is initial:
                 verify(expected)
             prior = expected
@@ -148,7 +150,9 @@ def write_profile_steps(protocol, slot, initial, steps, *, check_identity, read_
         raise
 
     if save:
-        # Save failure leaves verified RAM in place. Firmware may persist edits
-        # even before the explicit save.
-        save_slot(protocol, slot, verify=lambda: verify(expected),
+        # Even a failed A7 can follow already persisted edits. Keep Save
+        # outside rollback, re-read before it, and arm a last check inside
+        # dispatch in case another writer acts after the full read.
+        arm_step_guard(expected, None)
+        _save_slot(protocol, slot, verify=lambda: verify(expected),
                    expected_mapping=expected[5] if verify_mapping_crc else None)

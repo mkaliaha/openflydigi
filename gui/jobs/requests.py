@@ -47,6 +47,7 @@ class SettingsReply:
     confirmed: bool = False
     error: str = ""
     disconnected: bool = False
+    recovery_path: str = ""
 
 
 @dataclass(frozen=True)

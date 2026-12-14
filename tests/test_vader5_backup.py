@@ -675,9 +675,12 @@ class BackupTests(unittest.TestCase):
                     self.assertEqual(len(commits), 2)
                 history = list(self.pad.history)
                 self.assertEqual([a for a, b in zip(history, history[1:]) if a == b], [])
-                for index, (command, _) in enumerate(history):
+                for index, (command, payload) in enumerate(history):
                     if command not in READS:
-                        self.assertEqual(history[index - 2:index], [(1, b""), (4, b"")])
+                        # Chunks and abort only touch staging. Actual changes
+                        # and A4 Begin must also reject late slot/remap drift.
+                        commands = [1, 4] if command == 0xa4 and payload[0] in (1, 3) else [1, 0xa1, 4]
+                        self.assertEqual(history[index - len(commands):index], [(cmd, b"") for cmd in commands])
 
     def test_third_party_edit_during_staging_is_never_overwritten(self):
         send = self.pad.send

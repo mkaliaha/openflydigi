@@ -360,25 +360,30 @@ class GyroWorkerTests(unittest.TestCase):
         self.assertTrue(self.editor.invertY)
         self.assertEqual(self.editor.midpointCount, 2)
 
-    def test_stale_uuid_slot_or_mapping_never_writes(self):
+    def _refuse_stale_edit(self):
+        self.pad.history.clear()
+        self.errors.clear()
+        self.apply()
+        self.assertTrue(self.errors)
+        self.assertTrue(self.profile.dirty)
+        self.assertEqual(self.editor.target, 2)
+        self.assertFalse(self.profile.canApply or self.app.lighting.canWrite)
+        self.assertFalse(any(cmd in (0xa0, 0xa2, 0xa4, 0xa7, 0x53) for cmd, _ in self.pad.history))
+
+    def test_stale_mapping_never_writes(self):
         self.editor.target = 2
-        for change in ("mapping", "slot", "uid"):
-            old_uid, old_mapping = self.pad.uid, self.pad.ram(5)
-            if change == "mapping":
-                self.pad.configs[0][5] = xmul.timing(old_mapping, long_ms=4321)
-            elif change == "slot":
-                self.pad.change_profile(1)
-            else:
-                self.pad.uid = "ff" * 16
-            self.pad.history.clear()
-            self.errors.clear()
-            self.apply()
-            self.assertTrue(self.errors, change)
-            self.assertTrue(self.profile.dirty)
-            self.assertFalse(any(cmd in (0xa4, 0xa7, 0x53) for cmd, _ in self.pad.history))
-            self.pad.uid = old_uid
-            self.pad.change_profile(0)
-            self.pad.configs[0][5] = old_mapping
+        self.pad.configs[0][5] = xmul.timing(self.pad.ram(5), long_ms=4321)
+        self._refuse_stale_edit()
+
+    def test_stale_slot_never_writes(self):
+        self.editor.target = 2
+        self.pad.change_profile(1)
+        self._refuse_stale_edit()
+
+    def test_stale_uid_never_writes(self):
+        self.editor.target = 2
+        self.pad.uid = "ff" * 16
+        self._refuse_stale_edit()
 
     def test_lost_commit_ack_rolls_back_and_retry_retains_edits(self):
         before = self.pad.ram(5)

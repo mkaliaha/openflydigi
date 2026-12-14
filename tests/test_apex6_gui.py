@@ -360,6 +360,7 @@ class DeviceQueueTests(unittest.TestCase):
         read.assert_not_called()
 
     def test_last_identity_read_can_still_cancel_a2_or_standalone_a7(self):
+        from flydigi.drivers.gpa6_pad import _Selection
         from flydigi.drivers.native import ApexEditor
         data = tempfile.TemporaryDirectory()
         self.addCleanup(data.cleanup)
@@ -380,14 +381,15 @@ class DeviceQueueTests(unittest.TestCase):
                     baseline = apex_profiles.read_config(pad, expected_uid=pad.uid).freeze()
                     port.write_apex6_lighting(before, before, True, pad.uid, pad.slot, baseline)
                 job, = self.submissions
-                original = ApexEditor.check_destination
+                editor_type = _Selection if action == "select" else ApexEditor
+                original = editor_type.check_destination
 
                 def retire(editor, *args, **kwargs):
                     state = original(editor, *args, **kwargs)
                     job.target.retired.set()
                     return state
 
-                with patch.object(ApexEditor, "check_destination", retire):
+                with patch.object(editor_type, "check_destination", retire):
                     port._queue.execute(job)
                 self.assertTrue(job.target.retired.is_set())
                 self.assertFalse({0xa2, 0xa4, 0xa7}.intersection(cmd for cmd, _ in pad.history))
@@ -484,9 +486,16 @@ class SettingsParityTests(MockBusTests):
             self.assertEqual(changes, result.changes)
             self.assertEqual(result.observed["quick_switch"], wanted)
             self.assertFalse(result.save_acknowledged)
-            backup = (vader_packages.load_config(result.recovery_path).blocks()
-                      if result.recovery_path else None)
-            self.assertEqual(backup is not None, driver is VaderSettings)
+            backup = None
+            if driver is VaderSettings:
+                backup = vader_packages.load_config(result.recovery_path).blocks()
+            elif driver is ApexSettings and runs:
+                # Desktop-only global recovery adds no hardware commands.
+                record = json.loads(result.recovery_path.read_bytes())
+                self.assertEqual(record["source"]["uid"], result.target.uid)
+                self.assertEqual(record["setting"], "quick_switch")
+            else:
+                self.assertIsNone(result.recovery_path)
             profile = result.profile.blocks() if result.profile else None
             runs.append((result.target, changes, result.observed, profile, backup, packets))
             return result
@@ -1296,7 +1305,7 @@ class VaderGpa6Tests(MockBusTests):
 
         def poll():
             self.app.selection.poll_pad()
-            until(lambda: not editor._checking)
+            until(lambda: not editor._checking and not editor.busy)
 
         revision = editor.revision
         poll()
@@ -1364,11 +1373,14 @@ class VaderGpa6Tests(MockBusTests):
         original = self.vader.ram(4)
         self.vader.configs[2][4] = blocks.encode_lighting({"base": {"mode": 0}})
         editor.revalidate(slot_only=True)
-        self.assertFalse(editor.busy or editor._checking)
-        editor.refreshOnConnect()
-        until(lambda: not editor.busy)
+        until(lambda: not editor._checking and not editor.busy)
         self.assertTrue(editor.verifyRequired and not editor.editable)
+        self.assertIn(0xa3, [cmd for cmd, _ in self.vader.history])
         self.vader.configs[2][4] = original
+        self.vader.history.clear()
+        editor.revalidate(slot_only=True)
+        self.assertFalse(editor.busy or editor._checking)
+        self.assertFalse(editor.editable)
         editor.refreshOnConnect()
         until(lambda: not editor.busy)
         self.assertTrue(editor.editable and editor.macros.draftDirty and editor.lightingDirty)
@@ -1503,10 +1515,19 @@ class VaderGpa6Tests(MockBusTests):
         editor.chooseFile(editor.revision, self.url, True)
         until(lambda: not editor.busy)
         self.assertTrue(editor.restoreInfo)
-        with patch.object(vader5, "read_config", side_effect=gpa6.ReplyTimeout("lost read")):
+        self.vader.history = deque()
+        snapshot = vader5.snapshot
+
+        def lose_final_read(ctrl, **kwargs):
+            if any(cmd == 0xa0 for cmd, _ in self.vader.history):
+                raise gpa6.ReplyTimeout("lost read")
+            return snapshot(ctrl, **kwargs)
+
+        with patch.object(vader5, "snapshot", lose_final_read):
             editor.restore(editor.revision)
             until(lambda: not editor.busy)
         self.assertIn("lost read", editor.message)
+        self.assertEqual(sum(cmd == 0xa0 for cmd, _ in self.vader.history), 1)
         self.assertFalse(editor.restoreInfo)
         self.assertTrue(editor.reloadRequired and editor.canReload)
         self.assertFalse(editor.editable)
@@ -2242,6 +2263,79 @@ class ApexQuickSwitchTests(MockBusTests):
         self.assertFalse(profile.dirty or lights.dirty)
         self.assertEqual(pad.slot, 1)
 
+    def check_replaced_receiver(self, refresh, trigger):
+        pad = self.open_pad(150, "9.0.8.6")
+        self.app.selection.info_timer.stop()
+        self.app.selection.devices_timer.stop()
+        worker = self.app.thread.worker
+        until(lambda: not worker._pending)
+        profile = self.app.profile
+        profile.nativeButtons.addAction()
+        draft = profile.nativeConfig.freeze()
+        received = []
+        worker.info_changed.connect(received.append)
+        worker.native_status.connect(received.append)
+        worker.versions_changed.connect(received.append)
+        send = pad.send
+
+        def replace_on_reply(report, **kwargs):
+            result = send(report, **kwargs)
+            if report[3] == trigger:
+                # A peer can have the same model, slot and RAM on this path.
+                pad.uid = "ab" * 16
+            return result
+
+        pad.history.clear()
+        with patch.object(pad, "send", replace_on_reply):
+            getattr(worker, refresh)()
+            until(lambda: not worker._pending)
+        self.assertFalse(received)
+        self.assertFalse(self.app.selection.ready or profile.canApply or self.app.lighting.canWrite)
+        self.assertTrue(profile.dirty)
+        self.assertEqual(profile.nativeConfig.freeze(), draft)
+        self.assertIn("UUID", self.app.device.error)
+        self.assertEqual(pad.history[-1][0], 4)
+        self.assertFalse(set(cmd for cmd, _ in pad.history) - {1, 0xa1, 4})
+
+    def test_status_poll_rechecks_receiver_before_reporting_an_unchanged_slot(self):
+        self.check_replaced_receiver("refresh_status", 0xa1)
+
+    def test_info_poll_rechecks_receiver_before_publishing_either_report(self):
+        self.check_replaced_receiver("refresh_info", 0xa1)
+
+    def test_transport_poll_rechecks_receiver_before_reporting_firmware(self):
+        self.check_replaced_receiver("refresh_transport", 1)
+
+    def test_failed_reload_status_does_not_transfer_discard_to_a_later_poll(self):
+        pad = self.open_pad(150, "9.0.8.6")
+        self.app.selection.info_timer.stop()
+        self.app.selection.devices_timer.stop()
+        worker = self.app.thread.worker
+        until(lambda: not worker._pending)
+        profile, lights = self.app.profile, self.app.lighting
+        profile.nativeButtons.addAction()
+        draft = profile.nativeConfig.freeze()
+        lights.effect = 2
+        lights.speed = 77
+        pad.faults[0xa1] = deque(["packet_error"] * 3)
+        self.app.reload()
+        until(lambda: not worker._pending)
+        self.assertFalse(self.app.selection.ready)
+        self.assertTrue(profile.dirty and lights.dirty)
+
+        pad.faults.clear()
+        self.app.selection.poll_pad()
+        until(lambda: not worker._pending)
+        self.assertTrue(profile.canApply and lights.canWrite)
+        self.assertTrue(profile.dirty and lights.dirty)
+        self.assertEqual(profile.nativeConfig.freeze(), draft)
+        self.assertEqual(lights.speed, 77)
+        self.assertFalse({0xa2, 0xa4, 0xa7}.intersection(cmd for cmd, _ in pad.history))
+
+        self.app.reload()
+        until(lambda: not worker._pending)
+        self.assertFalse(profile.dirty or lights.dirty)
+
     def test_base_apex6(self):
         self.check_shortcuts(152, "9.0.4.1")
 
@@ -2339,6 +2433,25 @@ class ApexQuickSwitchTests(MockBusTests):
         self.assertEqual(lights.effect, 2)
         self.assertFalse({0xa0, 0xa2, 0xa4, 0xa7}.intersection(cmd for cmd, _ in pad.history))
 
+    def test_failed_discard_does_not_authorize_losing_edits_on_a_later_recheck(self):
+        pad = self.open_pad(150, "9.0.8.6")
+        profile, lights = self.app.profile, self.app.lighting
+        profile.nativeButtons.addAction()
+        lights.effect = 2
+        original = pad.ram(5)
+        pad.configs[0][5] = pad.configs[2][5]
+        self.app.pollProfile()
+        until(lambda: profile.verifyRequired)
+        with patch.object(apex_profiles, "read_config", side_effect=gpa6.ReplyTimeout("lost read")):
+            self.app.reload()
+            until(lambda: not self.app.thread.worker._pending)
+        self.assertTrue(profile.verifyRequired and profile.dirty and lights.dirty)
+        pad.configs[0][5] = original
+        profile.checkAgain()
+        until(lambda: profile.canApply)
+        self.assertTrue(profile.dirty and lights.dirty and lights.canWrite)
+        self.assertEqual(lights.effect, 2)
+
     def check_draft(self, sku, firmware, *, lighting):
         pad = self.open_pad(sku, firmware)
         profile, lights = self.app.profile, self.app.lighting
@@ -2422,7 +2535,7 @@ class QueuedProfileTests(MockBusTests):
             signal, writer = profile.apex6WriteRequested, self.worker.write_apex6_profile
         else:
             profile.title = "Edited"
-            signal, writer = profile.writeRequested, self.worker.write_profile
+            signal, writer = profile.writeRequested, self.app.editing.submit_legacy_profile
         # Keep the exact signal arguments produced by Apply until after the
         # picker and worker have finished switching. Delivery then goes
         # through the ordinary queued Qt connection on the worker thread.
@@ -2448,7 +2561,7 @@ class QueuedProfileTests(MockBusTests):
         refusals = []
         self.worker.profile_write_refused.connect(refusals.append)
         with patch.object(legacy_profiles, "write_config") as legacy_write, \
-                patch("gui.apex6.apex_profiles.write_config") as native_write:
+                patch("gui.apex6.apex_profiles.Apex6.write_editor") as native_write:
             signal.emit(*request)
             until(lambda: refusals)
             legacy_write.assert_not_called()
@@ -2825,7 +2938,9 @@ class LightingWriteTests(MockBusTests):
         worker, light = DeviceWorker(), LightingModel()
         worker.executor._ctrl, worker.executor._code, worker.executor._uid = pad, "f5", pad.uid
         worker.lighting_loaded.connect(light.configLoaded)
-        light.writeRequested.connect(worker.write_lighting)
+        from flydigi.drivers.legacy_sessions import LegacyProfiles
+        before = profiles.read_editor(LegacyProfiles(pad, pad.uid)).baseline
+        light.writeRequested.connect(lambda *args: worker.write_lighting(*args, before))
         worker.lighting_write_failed.connect(light.writeFailed)
         worker.lighting_written.connect(lambda _, save, blob, uid, slot:
                                         light.confirmWritten(blob, save, uid, slot))
@@ -3280,17 +3395,19 @@ class FoundationTests(unittest.TestCase):
         self.assertTrue(model.dirty)
 
     def test_delayed_status_preserves_edits_made_after_refresh_request(self):
-        backend = self.worker.executor._apex6_backend
-        refresh = backend.refresh_status
+        # Both info and standalone status polls verify A1 before publishing.
+        # Hold the first possible reply until the later edit is in the GUI.
+        protocol = self.worker.executor._apex6_backend.protocol
+        refresh = protocol.config_state
         entered, release = threading.Event(), threading.Event()
 
         def paused():
             entered.set()
             release.wait(4)
-            refresh()
+            return refresh()
 
         for automatic in (True, False):
-            with self.subTest(automatic=automatic), patch.object(backend, "refresh_status", paused):
+            with self.subTest(automatic=automatic), patch.object(protocol, "config_state", paused):
                 entered.clear()
                 release.clear()
                 try:
@@ -3306,7 +3423,7 @@ class FoundationTests(unittest.TestCase):
                     self.assertTrue(self.app.profile.dirty and self.app.lighting.dirty)
                 finally:
                     release.set()
-                until(lambda: self.app.editing.native_refresh_pending is None)
+                until(lambda: self.app.editing.native_refresh_pending is None and not self.worker._pending)
                 self.assertEqual(self.app.profile._snapshot(), edited)
                 self.assertTrue(self.app.profile.dirty and self.app.lighting.dirty)
                 self.assertEqual(self.app.lighting.speed, 77 if automatic else 88)
@@ -3631,28 +3748,31 @@ class FoundationTests(unittest.TestCase):
         self.assertFalse(self.app.profile.saveNeeded)
         self.assertEqual(self.pad.stored_configs[0][5], self.pad.ram(5))
 
-    def test_native_apply_refuses_stale_slot_uid_or_mapping(self):
+    def _refuse_stale_native_apply(self):
+        self.pad.history.clear()
+        self.errors.clear()
+        self.app.profile.write(False)
+        until(lambda: not self.app.profile.writing)
+        self.assertTrue(self.errors)
+        self.assertTrue(self.app.profile.dirty)
+        self.assertFalse(any(cmd in (0x53, 0xa0, 0xa2, 0xa4, 0xa7) for cmd, _ in self.pad.history))
+
+    def test_native_apply_refuses_stale_slot(self):
         self.app.profile.nativeButtons.addAction()
-        for change in ("slot", "uid", "mapping"):
-            with self.subTest(change=change):
-                original_uid = self.pad.uid
-                original = self.pad.ram(5)
-                if change == "slot":
-                    self.pad.change_profile(1)
-                elif change == "uid":
-                    self.pad.uid = "ff" * 16
-                else:
-                    self.pad.configs[0][5] = xmul.timing(original, long_ms=4321)
-                self.pad.history.clear()
-                self.errors.clear()
-                self.app.profile.write(False)
-                until(lambda: not self.app.profile.writing)
-                self.assertTrue(self.errors)
-                self.assertTrue(self.app.profile.dirty)
-                self.assertFalse(any(cmd in (0xa4, 0xa7) for cmd, _ in self.pad.history))
-                self.pad.uid = original_uid
-                self.pad.change_profile(0)
-                self.pad.configs[0][5] = original
+        self.pad.change_profile(1)
+        self._refuse_stale_native_apply()
+        self.assertFalse(self.app.profile.canApply or self.app.lighting.canWrite)
+
+    def test_native_apply_refuses_stale_uid(self):
+        self.app.profile.nativeButtons.addAction()
+        self.pad.uid = "ff" * 16
+        self._refuse_stale_native_apply()
+
+    def test_native_apply_refuses_stale_mapping(self):
+        self.app.profile.nativeButtons.addAction()
+        self.pad.configs[0][5] = xmul.timing(self.pad.ram(5), long_ms=4321)
+        self._refuse_stale_native_apply()
+        self.assertFalse(self.app.profile.canApply or self.app.lighting.canWrite)
 
     def test_mapping_write_failure_preserves_edits_and_allows_retry(self):
         self.app.profile.nativeButtons.addAction()

@@ -95,7 +95,7 @@ class ReadCurrentProfile(Task):
     def run(self, io: DeviceExecutor):
         request = self.request
         def read(pad):
-            pad.load_current_profile(request)
+            pad.load_current_profile(request, verify_global=pad.uid in io._unverified_profiles)
             io.check_cancelled()
             io._unverified_profiles.discard(pad.uid)
 
@@ -181,6 +181,7 @@ class CopyToSwitch(Task):
 class WriteLegacyProfile(Task):
     """Apply a legacy draft to the pad and slot it was submitted for."""
     request: LegacyProfileWrite
+    reviewed: profiles.EditorBaseline | None
 
     def reject(self, publish):
         publish(reports.ProfileWriteFinished(self.request, None, False))
@@ -195,13 +196,21 @@ class WriteLegacyProfile(Task):
         dispatched = Event()
 
         def work(ctrl):
-            edit = profiles.ProfileEdit(cfg_id, request.active, request.previous, request.blob,
-                                        request.save, raw=request.raw)
             port = io.legacy_profiles(ctrl, request.uid, dispatched=dispatched)
+            if request.save:
+                before = self.reviewed
+                if (before is None or (before.uid, before.raw) != (request.uid, request.raw)
+                        or before.packed != request.previous or request.active != cfg_id
+                        or cfg_id != legacy.logical_slot(request.raw)):
+                    raise profiles.ProfileWriteRefused("Reload the profile and lighting before saving.")
+                return profiles.save_editor(port, before, profile=request.blob)
+            edit = profiles.ProfileEdit(cfg_id, request.active, request.previous, request.blob,
+                                        False, raw=request.raw)
             return profiles.apply_profile(port, edit)
 
         result = io._attempt(work, f"writing profile {cfg_id + 1}", retry=False)
-        uncertain = dispatched.is_set() if result is None else request.save and not result.saved
+        uncertain = (dispatched.is_set() if result is None else
+                     request.save and (not result.saved or result.committed is None))
         if uncertain:
             io._unverified_profiles.add(request.uid)
         io.publish(reports.ProfileWriteFinished(request, result, uncertain))
@@ -250,6 +259,7 @@ class WriteLegacyLighting(Task):
     save: bool
     uid: str
     slot: int
+    reviewed: profiles.EditorBaseline | None
 
     def reject(self, publish):
         publish(reports.LightingWriteFailed(self.blob, self.uid, self.slot))
@@ -263,12 +273,17 @@ class WriteLegacyLighting(Task):
         dispatched = Event()
 
         def work(ctrl):
-            before = profiles.Lighting(slot, previous)
             port = io.legacy_profiles(ctrl, uid, dispatched=dispatched)
-            return profiles.apply_lighting(port, before, blob, save=save)
+            if save:
+                before = self.reviewed
+                if (before is None or (before.uid, before.raw) != (uid, slot)
+                        or before.lighting != previous):
+                    raise profiles.ProfileWriteRefused("Reload the profile and lighting before saving.")
+                return profiles.save_editor(port, before, lighting=blob)
+            return profiles.apply_lighting(port, profiles.Lighting(slot, previous), blob, save=False)
 
         result = io._attempt(work, "writing lighting")
-        if result is None or (save and not result.saved):
+        if result is None or (save and (not result.saved or result.committed is None)):
             if dispatched.is_set():
                 io._unverified_profiles.add(uid)
                 io.publish(reports.LegacyLightingUncertain(uid))
@@ -276,7 +291,9 @@ class WriteLegacyLighting(Task):
                 io.publish(reports.ProfileWriteRefused("Lighting save unconfirmed. Reload the controller before writing."))
             io.publish(reports.LightingWriteFailed(blob, uid, slot))
             return
-        io.publish(reports.LightingWritten(result.packets, result.saved, result.observed.data, uid, slot))
+        committed = result.committed if save else None
+        data = committed.lighting if committed is not None else result.observed.data
+        io.publish(reports.LightingWritten(result.packets, result.saved, data, uid, slot, committed))
 
 
 @dataclass(frozen=True)

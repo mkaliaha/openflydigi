@@ -27,8 +27,16 @@ Controls.ToolBar {
         // through the click and check what the model actually accepted.
         if (numberInput?.commitEdit() === false || (!save && !App.profile.dirty))
             return
-        if (!App.profile.apex6 || !App.profile.nativeMacros.draftDirty)
+        if (App.profile.apex6)
+            confirm.request(save)
+        else
             App.profile.write(save)
+    }
+
+    Gpa6WriteDialog {
+        id: confirm
+        vader: false
+        lighting: false
     }
 
     contentItem: RowLayout {

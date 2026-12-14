@@ -49,6 +49,7 @@ ColumnLayout {
     }
 
     readonly property bool showingDock: App.devices.currentIsDock
+    readonly property bool checkProfile: App.padReady && App.profile.verifyRequired
     readonly property bool canChoose: App.devices.count > 1
         || (App.devices.count === 1 && App.devices.currentIndex < 0)
 
@@ -129,6 +130,8 @@ ColumnLayout {
                         if (!App.padReady)
                             return App.devices.currentIndex < 0 ? "press a button to wake it"
                                                                 : "waiting for the controller…";
+                        if (App.profile.verifyRequired)
+                            return "GPA6 · Check controller";
                         if (App.device.charging)
                             return "Charging";
                         return App.device.connectionType + " · battery "
@@ -204,14 +207,19 @@ ColumnLayout {
         focusPolicy: Qt.TabFocus
         enabled: root.showingDock || (App.devices.currentVader5Gpa6
             ? App.vader5.canReload
-            : !discard.busy)
+            : !discard.busy && !App.profile.refreshing)
         icon.name: "view-refresh"
         text: root.showingDock ? "Reload from dock"
-            : App.vader5.available && App.vader5.verifyRequired ? "Check again" : "Reload from pad"
+            : root.checkProfile || (App.vader5.available && App.vader5.verifyRequired)
+              ? "Check again" : "Reload from pad"
         onClicked: {
             // Resolve the focused editor before checking dirty state or
             // capturing the revision that the discard prompt will confirm.
             App.navigation.finishInput()
+            if (!root.showingDock && root.checkProfile) {
+                App.profile.checkAgain()
+                return
+            }
             // The bus as well as the device: pressing Reload with a pad that
             // has just been plugged in should find it, and the hotplug poll is
             // ten seconds wide.
@@ -234,6 +242,7 @@ ColumnLayout {
         Controls.ToolTip.visible: hovered
         Controls.ToolTip.text: root.showingDock
             ? "Re-read this dock's switches and lighting"
+            : root.checkProfile ? "Check the running profile without discarding edits."
             : "Read device info, the profile running on the pad and its lighting."
     }
 

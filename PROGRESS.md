@@ -53,13 +53,20 @@ profile. Reading slot 1 lighting can switch the entire controller to slot 1.
 The combined Reload and stale-write guards have mock and firmware coverage.
 Physical confirmation of the updated desktop behavior is pending.
 
-The [offscreen desktop tests](tests/test_shell.py) verified that Apex 6
-9.0.4.1, Apex 6 Pro 9.0.8.6 and Vader 5 Pro 7.2.2.8 mocks all follow a
+The [offscreen desktop tests](tests/test_shell.py) verified that Apex 6 Pro
+Phantom Blade Zero 9.0.4.1, Apex 6 Pro 9.0.8.6 and Vader 5 Pro 7.2.2.8 mocks all follow a
 hardware switch automatically with a clean editor. The Controller page
 used A1 and A3 without sending a switch or Save. [Model tests](tests/test_apex6_gui.py)
 cover retained drafts, refusing stale saves through either editor and
 verifying a recovery copy before a manual switch. The new recording and
 vibration checks used simulated devices. Physical retests remain open.
+
+The [controller family pass](docs/development/controller-families.md)
+also exercises base Apex 6 SKU 149 in [mock session tests](tests/test_gpa6_session_gui.py).
+Dirty GPA6 editors recheck their original bytes after a shortcut back.
+On legacy firmware a Save checks mapping, macros and lighting together.
+These changes have mock and firmware coverage. They do not extend the
+physical validation matrix.
 
 ### Vader 5 boundaries
 

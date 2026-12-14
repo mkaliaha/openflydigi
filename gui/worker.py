@@ -35,7 +35,7 @@ class DeviceWorker(QObject):
     screen_progress = Signal(int, int)
     screen_finished = Signal(bool)
     lighting_loaded = Signal(bytes, str, int)  # legacy lighting, UID, exact bank
-    lighting_written = Signal(int, bool, bytes, str, int)
+    lighting_written = Signal(int, bool, bytes, str, int, object)  # plus verified shared commit
     lighting_write_failed = Signal(bytes, str, int)
     legacy_lighting_uncertain = Signal(str)  # UID of the affected controller
     macro_recording_ready = Signal(object)  # original request, after pairing the input reader
@@ -160,9 +160,9 @@ class DeviceWorker(QObject):
     def copy_to_switch(self, request):
         self._submit(profiles.CopyToSwitch(request), self._pad)
 
-    @Slot(object)
-    def write_profile(self, request):
-        self._submit(profiles.WriteLegacyProfile(request), self._pad)
+    @Slot(object, object)
+    def write_profile(self, request, reviewed):
+        self._submit(profiles.WriteLegacyProfile(request, reviewed), self._pad)
 
     @Slot(object)
     def write_apex6_profile(self, request):
@@ -172,9 +172,9 @@ class DeviceWorker(QObject):
     def load_lighting(self, slot=-1):
         self._submit(profiles.ReadLighting(slot), self._pad)
 
-    @Slot(bytes, bytes, bool, str, int)
-    def write_lighting(self, blob, previous, save, uid, slot):
-        self._submit(profiles.WriteLegacyLighting(blob, previous, save, uid, slot), self._pad)
+    @Slot(bytes, bytes, bool, str, int, object)
+    def write_lighting(self, blob, previous, save, uid, slot, reviewed):
+        self._submit(profiles.WriteLegacyLighting(blob, previous, save, uid, slot, reviewed), self._pad)
 
     @Slot(bytes, bytes, bool, str, int, object)
     def write_apex6_lighting(self, blob, previous, save, uid, slot, reviewed):

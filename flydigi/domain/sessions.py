@@ -12,22 +12,31 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from enum import Enum
-from typing import Union
+from typing import Sequence, Union
 
 from .native import Snapshot
 
 Value = Union[bytes, Snapshot]
 
 
+class Observation(Enum):
+    """What to do with A1 after checking the sender and request ownership."""
+    IGNORE = "ignore"
+    AWAY = "away"
+    READ = "read"
+
+
 class Review(Enum):
     KEEP = "keep"
     REPLACE = "replace"
     MERGE = "merge"
+    AWAY = "away"
     CONFLICT = "conflict"
 
 
 class Recovery(str, Enum):
     NORMAL = ""
+    AWAY = "away"
     VERIFY = "verify"
     CONFLICT = "conflict"
     RELOAD = "reload"
@@ -205,14 +214,46 @@ class EditSession:
             return None
         return job
 
-    def failed(self, *, dispatched: bool = False, conflict: bool = False) -> None:
+    def failed(self, *, dispatched: bool = False, conflict: bool = False,
+               verification: bool = False) -> None:
         """A failed poll or reload must never weaken an existing recovery lock."""
         if dispatched:
             self.recovery = Recovery.RELOAD
-        elif conflict and self.recovery != Recovery.RELOAD:
+        elif self.recovery == Recovery.RELOAD:
+            return
+        elif conflict or (verification and self.recovery in (Recovery.AWAY, Recovery.VERIFY)):
+            # One full verification can follow a transient failure or return
+            # shortcut. Leave further attempts to an explicit recheck.
             self.recovery = Recovery.CONFLICT
         elif self.recovery == Recovery.NORMAL:
             self.recovery = Recovery.VERIFY
+
+    def _away(self, slot: int) -> None:
+        self.active = slot
+        self.recovery = Recovery.AWAY
+        self.invalidate()
+
+    def observe_native(self, state: Sequence[int], *, mapping_crc: bool = True,
+                       independent: frozenset[int] = frozenset()) -> Observation:
+        """A1 is a read hint. It cannot grant write authority.
+
+        A shortcut away from a draft is reversible. Keep watching A1 while
+        away, then require a complete read even if the slot and CRCs match.
+        A known conflict or an unconfirmed write requires user intervention.
+        """
+        prior = self.baseline
+        if not isinstance(prior, Snapshot) or self.recovery in (Recovery.CONFLICT, Recovery.RELOAD):
+            return Observation.IGNORE
+        slot = state[0]
+        if slot != self.slot and (self.dirty or independent):
+            if self.recovery == Recovery.AWAY and self.active == slot:
+                return Observation.IGNORE
+            self._away(slot)
+            return Observation.AWAY
+        if (self.recovery == Recovery.NORMAL and slot == self.active
+                and prior.matches_active_state(state, mapping_crc=mapping_crc)):
+            return Observation.IGNORE
+        return Observation.READ
 
     def review_external(self, observed: Snapshot, *, verification: bool,
                         independent: frozenset[int] = frozenset()) -> Review:
@@ -222,18 +263,26 @@ class EditSession:
         same conflicting read must never turn it into the reviewed baseline.
         """
         prior = self.baseline
+        if self.recovery == Recovery.RELOAD:
+            return Review.CONFLICT
         if self.uid and observed.uid != self.uid:
             self.failed(conflict=True)
             return Review.CONFLICT
         if not isinstance(prior, Snapshot) or not isinstance(self.draft, Snapshot):
             return Review.REPLACE
         if observed.same_baseline(prior):
-            if verification and self.recovery != Recovery.RELOAD:
+            if verification:
                 self.recovery = Recovery.NORMAL
                 self.active = self.slot
             return Review.KEEP
+        if self.recovery == Recovery.CONFLICT:
+            return Review.CONFLICT
         if not self.dirty and not independent:
             return Review.REPLACE
+        if observed.slot is not None and observed.slot != self.slot:
+            # A second shortcut can land between the hint and the full read.
+            self._away(observed.slot)
+            return Review.AWAY
         # A global or build change affects all domains. Reverification after
         # a failure requires the original controller, slot and full baseline.
         if (self.recovery != Recovery.NORMAL

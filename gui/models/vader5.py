@@ -13,8 +13,8 @@ from PySide6.QtQml import QmlElement
 from flydigi.application import vader5_edit
 from flydigi.domain import vader5
 from flydigi.domain.native import RestoreScope, Snapshot
-from flydigi.domain.sessions import EditSession, Recovery, Review
-from flydigi.codecs.gpa6 import actions, migration
+from flydigi.domain.sessions import EditSession, Observation, Recovery, Review
+from flydigi.codecs.gpa6 import actions, migration, rules
 from flydigi.application.settings import SettingChange
 from flydigi.domain.settings import validate_global
 from flydigi.codecs.gpa6.lighting import LightingConfig
@@ -175,7 +175,7 @@ class Vader5Model(QObject):
 
     @Property(bool, notify=changed)
     def verifyRequired(self):
-        return self._session.recovery in (Recovery.VERIFY, Recovery.CONFLICT)
+        return self._session.recovery in (Recovery.AWAY, Recovery.VERIFY, Recovery.CONFLICT)
 
     @Property(bool, notify=changed)
     def canReload(self):
@@ -298,13 +298,13 @@ class Vader5Model(QObject):
 
     def revalidate(self, *, slot_only=False):
         """Check the same receiver without interrupting editing or dialogs."""
-        if not self.available or self.busy or self._session.recovery == Recovery.RELOAD:
+        recovery = self._session.recovery
+        if not self.available or self.busy or recovery == Recovery.RELOAD:
             return
-        if self.verifyRequired:
-            # A known conflict waits for a rescan or a deliberate recheck.
-            # Do not keep reading every block on the periodic A1 poll.
-            if not slot_only or self._session.recovery != Recovery.CONFLICT:
-                self.refreshOnConnect()
+        if slot_only and recovery == Recovery.CONFLICT:
+            return  # A known conflict waits for a rescan or deliberate recheck.
+        if recovery == Recovery.VERIFY or (not slot_only and self.verifyRequired):
+            self.refreshOnConnect()
             return
         if not self.loaded:
             if not slot_only:
@@ -318,6 +318,27 @@ class Vader5Model(QObject):
                                baseline=self._session.baseline)
         self._session.submit(request, background=True)
         self.requested.emit(request)
+
+    def _away(self, message=""):
+        self._message = message or "The active profile changed. Return to the edited profile to recheck your draft."
+        self._restore = None
+        self._restore_info = ""
+        self.changed.emit()
+
+    def _observe_native(self, state):
+        observation = self._session.observe_native(
+            state, mapping_crc=rules.from_info(self._session.baseline.source()).verify_mapping_crc)
+        if observation == Observation.AWAY:
+            self._away()
+        elif observation == Observation.READ:
+            # Retire dialogs based on the old slot before starting a guarded
+            # foreground read. This request rechecks identity on its own handle.
+            self._restore = None
+            self._restore_info = ""
+            # Cancel gestures while the editor still has focus. Starting
+            # the read disables the loader before the new profile arrives.
+            self.profileReplacing.emit()
+            self.refreshOnConnect()
 
     @Slot(int, QUrl, bool)
     def chooseFile(self, revision, url, restore):
@@ -377,6 +398,9 @@ class Vader5Model(QObject):
         job = self._session.finish(request)
         if job is None:
             return
+        if checking and action == "poll" and not reload_required and result is not None:
+            self._observe_native(result)
+            return
         if (checking and not reload_required
                 and (result is None or result.same_baseline(self._session.baseline))):
             return  # Unchanged background reads must not invalidate open dialogs.
@@ -389,13 +413,14 @@ class Vader5Model(QObject):
                 result = vader5.Config.thaw(result)
         if self.loaded and (reload_required or (action == "read" and result is None)):
             # Failed verification never lowers a lock from a previous write.
-            self._session.failed(dispatched=request.dispatched.is_set(), conflict=request.mutates)
+            self._session.failed(dispatched=request.dispatched.is_set(), conflict=request.mutates,
+                                 verification=request.preserve_edits)
             self._session.invalidate()
             self._restore = None
             self._restore_info = ""
         if action == "library-backup":
             self._library.refresh()
-        if result is not None and (request.preserve_edits or action in ("poll", "verify", "backup", "library-backup")):
+        if result is not None and (request.preserve_edits or action in ("verify", "backup", "library-backup")):
             if self._verified_read(result, preserve=request.preserve_edits):
                 return
         elif action == "record" and result is not None:
@@ -447,6 +472,9 @@ class Vader5Model(QObject):
         """A1 never reaches here unless a complete read was also obtained."""
         observed = result.freeze()
         review = self._session.review_external(observed, verification=preserve)
+        if review == Review.AWAY:
+            self._away(self._message)
+            return True
         if review == Review.CONFLICT:
             self._conflict()
         elif review == Review.REPLACE:

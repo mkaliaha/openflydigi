@@ -36,6 +36,10 @@ class NavigationTests(unittest.TestCase):
     def test_frontmost_controller_capabilities_drive_navigation(self):
         legacy = replace(self.vader, vader=False)
         self.assertFalse(legacy.visible(BY_KEY["triggers"]))
+        travel = replace(legacy, capabilities={"trigger_travel": True})
+        self.assertTrue(travel.visible(BY_KEY["triggers"]))
+        self.assertFalse(travel.visible(BY_KEY["games"]))
+        self.assertFalse(replace(legacy, capabilities={"trigger_motors": True}).visible(BY_KEY["triggers"]))
         self.assertTrue(self.vader.visible(BY_KEY["triggers"]))
         self.assertTrue(self.apex.visible(BY_KEY["triggers"]))
         self.assertFalse(self.apex.visible(BY_KEY["screen"]))

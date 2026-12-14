@@ -13,7 +13,8 @@ mypy --follow-imports=silent --check-untyped-defs --disallow-untyped-defs \
     flydigi/runtime/auto.py flydigi/runtime/auto_output.py flydigi/auto_apex5.py flydigi/runtime/relay_workers.py \
     flydigi/runtime/auto_playback.py flydigi/auto_apex6.py flydigi/runtime/legacy_feedback.py \
     flydigi/codecs/cd2.py flydigi/codecs/dock_picture.py flydigi/drivers/screens.py flydigi/drivers/dock.py flydigi/drivers/restore.py \
-    flydigi/drivers/access.py flydigi/drivers/settings.py flydigi/drivers/legacy_sessions.py flydigi/drivers/native_live.py \
+    flydigi/drivers/gpa6_pad.py flydigi/drivers/gpa6_write.py \
+    flydigi/drivers/access.py flydigi/drivers/settings.py flydigi/drivers/legacy_sessions.py flydigi/drivers/legacy_family.py flydigi/profile_write.py flydigi/drivers/native_live.py \
     flydigi/codecs/gpa6/rules.py flydigi/codecs/gpa6/targets.py flydigi/host/commands.py flydigi/host/templates.py \
     flydigi/host/environment.py flydigi/host/readiness.py flydigi/host/probes.py flydigi/host/services.py \
     flydigi/host/install.py flydigi/host/runtime.py flydigi/cli/common.py flydigi/cli/apex6/session.py

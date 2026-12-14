@@ -38,6 +38,19 @@ Kirigami.ScrollablePage {
         function onLoadedChanged() { page.closeColourDialog() }
     }
 
+    Gpa6WriteDialog {
+        id: confirm
+        vader: false
+        lighting: true
+    }
+
+    function requestWrite(save: bool) {
+        if (App.lighting.apex6)
+            confirm.request(save)
+        else
+            App.lighting.write(save)
+    }
+
     footer: Controls.ToolBar {
         position: Controls.ToolBar.Footer
         enabled: App.padReady && !App.profile.writing && !page.waitingForProfile
@@ -79,7 +92,7 @@ Kirigami.ScrollablePage {
                 text: "Apply"
                 icon.name: "dialog-ok-apply"
                 enabled: App.lighting.dirty && App.lighting.canWrite
-                onClicked: App.lighting.write(false)
+                onClicked: page.requestWrite(false)
             }
 
             Controls.Button {
@@ -91,7 +104,7 @@ Kirigami.ScrollablePage {
                 // Also enabled once something has been applied but not yet
                 // committed, or applying would make saving impossible.
                 enabled: (App.lighting.apex6 || App.lighting.dirty || App.lighting.saveNeeded) && App.lighting.canWrite
-                onClicked: App.lighting.write(true)
+                onClicked: page.requestWrite(true)
                 Controls.ToolTip.visible: hovered && App.lighting.apex6
                 Controls.ToolTip.text: "Save this lighting and the mapping and motor settings already on the pad. "
                                        + "Unapplied profile edits stay in the editor."

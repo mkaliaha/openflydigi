@@ -42,6 +42,10 @@ When you select a different profile in the app, confirm the switch.
 The app backs up the outgoing profile and verifies the copy before
 switching. A switch made on the controller bypasses that backup.
 
+- Check the controller and slot in the **Apply** or **Save** prompt.
+  Save queues the entire running profile, including earlier changes you
+  already applied. It can also persist controller settings. Changes still
+  in the other editor stay in the app.
 - **Device** writes each change immediately across all four profiles.
   **Lighting** has its own Apply button. The other editors apply mappings
   and vibration together. An unapplied edit stays in its own editor.
@@ -68,13 +72,10 @@ switching. A switch made on the controller bypasses that backup.
   draft, the app asks before switching controllers. Cancel to keep editing.
   Opening the dock keeps the controller draft. Wait for a Vader write to
   finish before quitting or switching to a different controller.
-- If a Vader status check fails or the pad switches profiles during an
-  edit, return to the original profile on the pad and choose **Check
-  again**. The app can also recheck a draft after an interruption before
-  the first change or profile switch, including during the initial transfer
-  of lighting or mapping data. A full read matching the original controller, settings
-  and profile unlocks the draft. To start over, choose **Discard and
-  reload…** and confirm.
+- If the app cannot verify your draft when the original slot returns,
+  **Check again** repeats the read. The draft stays locked if the original
+  controller or reviewed bytes differ. To start over, reload and confirm
+  discarding the edits.
 - If a profile switch or Save is unconfirmed, use **Reload from pad** before
   editing again. Note any drafts you want to recreate before confirming
   reload. A failed recovery read keeps those drafts. After an uncertain
@@ -122,13 +123,32 @@ prevents tilt from activating until you assign one or restore the default.
 | Disable a button | **Disabled** is available for ordinary gamepad actions on protocol 110. | The firmware rejects Disable. **Reset this button** removes the selected layer's override and restores the native default. |
 | Feedback | Trigger scenes, travel and frequency. The base model uses rotary grips and the Pro uses linear grips. | Rotary grips and independent trigger vibration. The firmware advertises trigger vibration only. |
 | Lighting and display | **Vibration light effect** and wired **Screen** uploads on pads with a display. | Six base effects. The editor preserves the light sync flag. The controller has no display. |
-| Recovery | Switching in the app or restoring changed data creates a verified profile entry in the local library. It contains mapping, lighting and motors. | The app verifies a full recovery file before each write or slot change. It includes global settings and restores to the original controller and slot. |
+| Recovery | Profile copies contain mapping, lighting and motors. Global settings have separate recovery records. | A full recovery copy includes global settings and restores to the original controller and slot. |
 | Virtual DualSense | [USB DualSense mode](gaming.md#apex-6-and-apex-6-pro-virtual-dualsense) is available. | The relay is unavailable. **Allow third-party control** only changes a permission on the pad. |
 
 See the [Apex hardware results](../../PROGRESS.md#apex-6-validation) and
 [Vader firmware replay](../research/vader5.md#guarded-configuration).
 Vader recording and vibration tests used simulated Linux input and output.
 Physical testing is still pending.
+
+### GPA6 recovery files
+
+The desktop verifies a private copy before writing from a profile or
+lighting editor. If the copy fails, the app stops before sending changes.
+Keep these files private because they contain the controller ID. Paths
+below are relative to `$XDG_DATA_HOME/openflydigi`, normally
+`~/.local/share/openflydigi`.
+
+| Controller and action | Where to find the previous values | How to recover |
+|---|---|---|
+| Apex 6 or Pro profile and lighting edits | `apex6/recovery/` | Import the JSON in the Apex profile library and review the destination before restoring. |
+| Apex 6 or Pro switch or restore | Apex profile library | Select the outgoing profile backup and restore it to the original slot. |
+| Apex 6 or Pro device setting | `apex6/settings-recovery/` | Find the changed field under `setting`. Re-enter its old value from `settings` on **Device**. These records are for manual recovery. |
+| GPA6 Vader profile, lighting, setting, switch or restore | `vader5/recovery/` | Select the original controller and slot, then use **Controller → Restore…**. This also restores global settings. |
+
+An unchanged Apex device setting and the Apex settings CLI create no
+automatic recovery file. If the app cannot verify a settings rollback,
+reload the controller before editing again. The lock covers every slot.
 
 ## Vader 5 Pro
 
@@ -148,7 +168,7 @@ profile and keep a full backup. Selecting the pad reads only its active slot.
    Avoid remapping buttons on the pad during the switch. If the app
    reports a concurrent change, choose **Reload** and check the active
    slot. The outgoing profile may include a remap made after the backup.
-   Also reload if you switch on the pad.
+   The editor follows a switch on the pad automatically when clean.
 3. Edit the profile from the sidebar. C, Z and M1–M6 can trigger actions.
    They cannot be gamepad outputs. **Apply** writes and verifies RAM.
    **Apply and save** also requests persistence of the entire active profile
@@ -243,6 +263,8 @@ Physical verification is still pending. Use a spare profile for this check.
    and an unrelated binding. Keep the original backup for recovery.
 
 The Vader 5 Pro has trigger motors instead of force triggers and has no display.
+On legacy firmware, **Triggers** edits the [travel window](../protocol/profiles.md#trigger-travel-at-offset-123-j3)
+in the profile. This uses the vendor layout and still needs a physical Vader test.
 Only the GPA6 editor offers trigger vibration settings. Neither driver offers a DualSense relay.
 [@zetlaska’s receiver measurements](https://github.com/mkaliaha/openflydigi/pull/3)
 used controller firmware 7.1.4.4 and receiver firmware 0.4.6.7. A single-profile
@@ -393,6 +415,12 @@ seconds. The checked row shows the profile open in the editor. If the pad
 is running another profile, use **Reload from pad** to open it along with
 its lighting, or switch back on the pad to keep editing the original.
 Apply and Save are unavailable while the profiles differ.
+
+On Apex 5 and legacy Vader 5 Pro, **Save** from either editor saves the
+running bank's mapping, macros and lighting together. Apply any changes
+you want to include from the other page first. A successful Save clears
+both pending-save indicators. Unapplied drafts stay in the editor. If a
+change on the pad makes the previous read stale, reload before saving.
 
 ~~~bash
 tools/flydigi-settings sleep 30

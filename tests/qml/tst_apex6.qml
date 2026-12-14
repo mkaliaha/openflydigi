@@ -122,6 +122,7 @@ TestCase {
         compare(save.text, "Save profile");
         verify(save.enabled);
         mouseClick(save);
+        findChild(page, "nativeWriteDialog").customFooterActions[0].trigger();
         tryVerify(() => Fixture.nativeSaveCount() === 1, 5000);
     }
 
@@ -138,12 +139,14 @@ TestCase {
         findChild(page, "speed").moved(61);
         verify(App.lighting.dirty);
         mouseClick(findChild(page, "lightingApplyButton"));
+        findChild(page, "nativeWriteDialog").customFooterActions[0].trigger();
         tryCompare(App.lighting, "dirty", false, 5000);
         compare(Fixture.nativeLighting.base.mode, 2);
         compare(Fixture.nativeLighting.base.config.brightness, 37);
         compare(Fixture.nativeLighting.base.config.speed, 61);
         compare(findChild(page, "lightingSaveButton").text, "Save applied changes");
         mouseClick(findChild(page, "lightingSaveButton"));
+        findChild(page, "nativeWriteDialog").customFooterActions[0].trigger();
         tryCompare(App.lighting, "saveNeeded", false, 5000);
         compare(Fixture.nativeSaveCount(), 1);
     }
@@ -201,6 +204,7 @@ TestCase {
         }
         choose(page, "nativeFieldChoice0", 1); // B
         findChild(page, "applyButton").clicked();
+        findChild(page, "nativeWriteDialog").customFooterActions[0].trigger();
         tryCompare(App.profile, "writing", false, 5000);
         compare(App.profile.dirty, false);
         let stored = Fixture.nativeAnalog(data.stick ? "stick" : "trigger", "right", 2);
@@ -220,6 +224,7 @@ TestCase {
             compare(stored.zones.angle_mode, "8way");
         }
         findChild(page, "saveButton").clicked();
+        findChild(page, "nativeWriteDialog").customFooterActions[0].trigger();
         tryVerify(() => Fixture.nativeSaveCount() === 1, 5000);
         choose(page, "nativeAnalogSide", 0);
         compare(editor.nodes[0].x, 0);
@@ -325,12 +330,14 @@ TestCase {
         let apply = findChild(page, "applyButton");
         verify(apply.visible && apply.enabled);
         mouseClick(apply);
+        findChild(page, "nativeWriteDialog").customFooterActions[0].trigger();
         tryCompare(App.profile, "writing", false, 5000);
         compare(App.profile.dirty, false);
         compare(Fixture.nativeActions(0, "m4")[0].target.type, "layer_hold");
         compare(Fixture.nativeActions(0, "m4")[0].target.layer_id, 1);
         compare(Fixture.nativeActions(1, "a")[0].target.id, "y");
         mouseClick(findChild(page, "saveButton"));
+        findChild(page, "nativeWriteDialog").customFooterActions[0].trigger();
         tryVerify(() => Fixture.nativeSaveCount() === 1, 5000);
     }
 
@@ -355,6 +362,7 @@ TestCase {
         verify(findChild(page, "nativeMappingError").visible);
         compare(App.profile.nativeButtons.target, 4);
         findChild(page, "applyButton").clicked();
+        findChild(page, "nativeWriteDialog").customFooterActions[0].trigger();
         tryCompare(App.profile, "writing", false, 5000);
         compare(App.profile.dirty, false);
         let stored = Fixture.nativeActions(0, "a")[0];

@@ -35,6 +35,12 @@ class Operation(Enum):
     STOP = "stop-existing-session"
 
 
+# Selecting a slot can flush the outgoing profile, including global settings.
+APEX_FORMAT_OPERATIONS = frozenset({
+    Operation.SETTING, Operation.EDIT, Operation.SAVE, Operation.SWITCH, Operation.RESTORE,
+})
+
+
 class Probe(Enum):
     OBSERVED = "observed"
     MISSING = "missing"
@@ -168,8 +174,7 @@ def support(obs: Observation, operation: Operation) -> Support:
         build = builds.vader_for(obs.device_type, obs.firmware, obs.features)
         if build is None or obs.versions != build.versions:
             return Support(no, "Unsupported Vader configuration versions")
-    if driver is Driver.APEX6 and operation in (Operation.SETTING, Operation.EDIT,
-                                              Operation.SAVE, Operation.RESTORE):
+    if driver is Driver.APEX6 and operation in APEX_FORMAT_OPERATIONS:
         if obs.versions is None:
             return Support(verify, "Read Apex configuration versions")
         if obs.versions[0] not in (22, 25):

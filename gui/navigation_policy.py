@@ -72,7 +72,7 @@ class Selection:
         if key == "games":
             return self.code != "k6" and bool(cap.get("adaptive_triggers"))
         if key == "triggers":
-            return self.code == "k6" or bool(cap.get("adaptive_triggers"))
+            return self.code == "k6" or bool(cap.get("trigger_travel") or cap.get("adaptive_triggers"))
         return True
 
     def page(self, section: Section) -> str:
@@ -94,6 +94,7 @@ class Intent(str, Enum):
     RESET_ALL = "reset-all"
     IMPORT = "import"
     RESTORE = "restore"
+    NATIVE_WRITE = "native-write"
     VADER_RESTORE = "vader-restore"
     VADER_RELOAD = "vader-reload"
     VADER_SLOT = "vader-slot"
@@ -138,8 +139,12 @@ class Draft:
     profile_staged: bool
     lighting_staged: bool
     factory_lighting: bool
+    profile_generation: int = 0
+    lighting_revision: int = 0
 
     def losses(self, intent: Intent) -> Losses:
+        if intent == Intent.NATIVE_WRITE:
+            return Losses(False, False, False)
         leaving = intent in (Intent.PAD, Intent.CLOSE, Intent.TRAY)
         vader = intent in (Intent.VADER_RELOAD, Intent.VADER_SLOT, Intent.VADER_RESTORE)
         lighting = (leaving or intent in (Intent.RELOAD, Intent.SLOT, Intent.RESET_ALL) or
@@ -153,11 +158,19 @@ class Draft:
 
 
 @dataclass(frozen=True)
+class NativeWrite:
+    """A confirmation can only apply the reviewed editor on its original pad."""
+    vader: bool
+    lighting: bool
+    save: bool
+
+
+@dataclass(frozen=True)
 class Review:
     number: int
     draft: Draft
     intent: Intent
-    destination: str | int
+    destination: str | int | NativeWrite
     configure: bool = False
 
     def matches(self, number: int, draft: Draft) -> bool:

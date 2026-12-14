@@ -65,6 +65,7 @@ TestCase {
         choose(page, "nativeGyroMidpointCount", 2);
         setNumber(page, "nativeGyroCurveY1", 70);
         findChild(page, "applyButton").clicked();
+        findChild(page, "nativeWriteDialog").customFooterActions[0].trigger();
         tryCompare(App.profile, "writing", false, 5000);
         compare(App.profile.dirty, false);
         let stored = Fixture.nativeGyro();
@@ -75,6 +76,7 @@ TestCase {
         compare(stored.curve.points.length, 2);
         compare(stored.curve.points[0][1], 70);
         findChild(page, "saveButton").clicked();
+        findChild(page, "nativeWriteDialog").customFooterActions[0].trigger();
         tryVerify(() => Fixture.nativeSaveCount() === 1, 5000);
         tryCompare(App.profile, "writing", false, 5000);
     }

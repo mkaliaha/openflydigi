@@ -22,7 +22,7 @@ from PySide6.QtCore import Property, QLibrary, QObject, QUrl, Signal, Slot
 from PySide6.QtQml import QQmlComponent, QQmlEngine, qmlTypeId
 
 from flydigi import device as flydigi_device
-from flydigi import motion
+from flydigi import motion, registry
 from flydigi.codecs import legacy
 from flydigi.codecs.legacy import layout
 from tests.fake_pad import blank_blob
@@ -46,6 +46,14 @@ def as_dict(entry):
     if to_variant is not None:
         entry = to_variant()
     return {str(k): v for k, v in dict(entry).items()}
+
+
+def install_pad(app, pad):
+    """Populate capabilities from the same mock controller the worker uses."""
+    entry = registry.probe_pad(pad, registry.blank("mock:pad0", registry.KIND_PAD), deep=True)
+    app.devices.devicesReceived([entry])
+    if app.devices.pad != registry.key(entry):
+        app.devices.select(0)
 
 
 class TestPad(FakePad):
@@ -397,6 +405,7 @@ class Fixture(QObject):
         worker = self._app.thread.worker
         worker.executor._drop()
         worker.executor._controller = lambda: self._native
+        install_pad(self._app, self._native)
         self._app.selection.backend_key = None
         self._app.selection.backend_changed("k6", self._native.uid)
         self._app.reload()
@@ -406,7 +415,9 @@ class Fixture(QObject):
         worker = self._app.thread.worker
         worker.executor._drop()
         worker.executor._controller = self._legacy_controller
-        self._app.selection.backend_changed("k5", self._legacy_controller().uid)
+        legacy = self._legacy_controller()
+        install_pad(self._app, legacy)
+        self._app.selection.backend_changed("k5", legacy.uid)
         self._app.reload()
 
     @Property("QVariantMap", notify=changed)
@@ -648,8 +659,11 @@ class Setup(QObject):
         # The individual test file's engine is destroyed before that hook.
         QQmlEngine.setObjectOwnership(app, QQmlEngine.CppOwnership)
         app.setParent(self)
-        # Start without the polling timer, then put the fake pad behind the
-        # worker before anything asks the real one for something.
+        # Standalone pages skip discovery. Populate the same selected-device
+        # capabilities as the full window, using only the fixture's handle.
+        install_pad(app, pad)
+        # Wire the worker only after the fixture's inventory is installed so
+        # startup cannot enqueue a second selection or open a real controller.
         app.start(False)
         worker = app.thread.worker
         worker.executor._drop()

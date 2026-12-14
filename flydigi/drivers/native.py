@@ -7,7 +7,8 @@ from datetime import datetime, timezone
 
 from .. import identity, gpa6
 from ..codecs.gpa6 import rules
-from ..codecs.gpa6.blocks import RAM_BLOCKS
+from ..codecs.gpa6.blocks import RAM_BLOCKS, global_config
+from .gpa6_write import check_active, check_ram
 
 
 class ApexEditor(gpa6.Protocol):
@@ -28,30 +29,66 @@ class ApexEditor(gpa6.Protocol):
         self.formats = self.versions()
         self.build = self._build(info)
         self.expected_slot = None
-        self.verify_mapping_crc = rules.from_info(info).verify_mapping_crc
+        self.rules = rules.from_info(info)
+        self.arm_step_guard(None)
+
+    def arm_step_guard(self, blocks, record=None):
+        """Guard the start of one operation and record only the mutation.
+
+        In particular, A4 staging is abortable. Apex has no evidence for
+        issuing A3 during staging, so consume the guard at Begin, then use
+        the usual UUID, build, active slot and mapping checks at commit.
+        """
+        self._expected_blocks = blocks
+        self._read_fingerprints = blocks is not None
+        self._state = None
+        self._record = record
 
     def check_dispatch(self, *, staging=False):
+        # Both Begin and Commit have a fresh A1. Chunks need no additional
+        # reads. Abort intentionally skips dispatch guards to discard the
+        # staging buffer even after a local remap or settings change.
+        if self._expected_blocks is not None:
+            if self._state is not None:
+                check_active(self._state, self.expected_slot, self._expected_blocks, self.rules)
+            elif not staging:
+                raise gpa6.ProtocolError("Missing active profile check before mutation")
+            if not staging:
+                self._expected_blocks = None
         if self._check_cancelled is not None:
             self._check_cancelled()
             if not staging:
                 # From now on finish verification and any guarded rollback
                 # as one unit, including subsequent journal steps.
                 self._check_cancelled = None
+        if not staging and self._record is not None:
+            self._record()
+            self._record = None
 
     @staticmethod
     def _build(info):
         return info["device_type"], info["features_raw"], tuple(info["firmware"])
 
+    def matches_capture(self, capture):
+        return (self.selected_uid == capture["uid"] and self.build == self._build(capture["info"])
+                and self.formats == tuple(capture["format_versions"]))
+
     def check_destination(self, when="before dispatch", *, staging=False):
         # Recovery publication, user transforms and staging can all outlive
         # the controller on a wireless receiver. Check the UUID last.
-        if self._build(self.info()) != self.build:
-            raise identity.WrongDevice("Apex model, capabilities or firmware changed before dispatch")
+        # Keep the versions query between write_ram's A3 and this sweep:
+        # exact request repeats are subject to a 100 ms delay.
         if not staging and self.versions() != self.formats:
             raise gpa6.ReloadRequired("Apex configuration formats changed before dispatch")
+        if self._read_fingerprints:
+            self._read_fingerprints = False
+            check_ram(self, self.expected_slot, self._expected_blocks)
+        if self._build(self.info()) != self.build:
+            raise identity.WrongDevice("Apex model, capabilities or firmware changed before dispatch")
         state = self.config_state() if self.expected_slot is not None and not staging else None
         if state is not None and state[0] != self.expected_slot:
             raise gpa6.ReloadRequired(f"active profile changed {when}")
+        self._state = state
         if self.uid() != self.selected_uid:
             raise identity.WrongDevice("selected Apex 6 UUID changed before dispatch")
         return state
@@ -93,3 +130,12 @@ def read_snapshot(protocol, uid, info, versions, *, schema, decode, recheck_info
             "uid": uid, "info": info, "format_versions": list(versions),
             "active_slot": state[0], "slot_crc16": list(state[1:5]),
             "global_crc16": state[5], "blocks": blocks}
+
+
+def checked_global(capture: dict) -> bytes:
+    """A raw diagnostic capture can include undecodable blocks. A switch cannot."""
+    data = bytes.fromhex(capture["blocks"]["global"]["data_hex"])
+    global_config(data, capture["format_versions"][0])
+    if data[:2] != bytes((1, capture["active_slot"])):
+        raise gpa6.ReloadRequired("Global settings do not belong to the active slot")
+    return data[2:]

@@ -116,6 +116,7 @@ class SettingsModel(QObject):
         self._wanted = {}
         self._pending = {}
         self._loaded = False
+        self._recovery_required = False
         self._target = None
         self._sequence = self._last_observation = 0
 
@@ -127,6 +128,7 @@ class SettingsModel(QObject):
         self._pending.clear()
         self._wanted.clear()
         self._loaded = False
+        self._recovery_required = False
         self.changed.emit()
 
     def bind(self, code, uid):
@@ -162,7 +164,7 @@ class SettingsModel(QObject):
             self._write(name, value)
 
     def _write(self, name, value):
-        if not self._loaded or not self._target or self._value(name) == value:
+        if not self.loaded or not self._target or self._value(name) == value:
             return
         if self.apex6 and name not in SETTING_FIELDS:
             return
@@ -209,8 +211,10 @@ class SettingsModel(QObject):
                 self._wanted[name] = wanted
                 self._submit(name, wanted)
             elif fresh:
-                self.status.emit("Controller setting verified" if self.apex6 else
-                                 describe_setting(name, self._state))
+                message = "Controller setting verified" if self.apex6 else describe_setting(name, self._state)
+                if reply.recovery_path:
+                    message += ". Recovery copy saved."
+                self.status.emit(message)
         self.changed.emit()
 
     @Property(bool, notify=changed)
@@ -229,10 +233,19 @@ class SettingsModel(QObject):
     def thirdParty(self, value):
         self._set_flag("third_party", value)
 
+    def setRecoveryRequired(self, required):
+        # A settings-only poll can refresh the display data, but cannot
+        # authorize further writes while the active profile is uncertain.
+        if self._recovery_required != required:
+            self._recovery_required = required
+            if required:
+                self._loaded = False
+            self.changed.emit()
+
     @Property(bool, notify=changed)
     def loaded(self):
-        """False until the first read. The page shows nothing rather than zeroes."""
-        return self._loaded
+        """False until the first verified read or while recovering from an uncertain A0."""
+        return self._loaded and not self._recovery_required
 
     # -- the switches -------------------------------------------------------
 

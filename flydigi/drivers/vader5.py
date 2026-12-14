@@ -11,20 +11,19 @@ from __future__ import annotations
 from functools import partial
 from threading import Event
 from typing import Callable
-import zlib
 
 from .. import device, gpa6, identity
 from ..codecs.gpa6 import inspection, rules
-from ..codecs.gpa6.blocks import inspect_block, RAM_BLOCKS
+from ..codecs.gpa6.blocks import inspect_block
 from ..codecs.gpa6.motors import MotorConfig
 from ..domain import builds
 from ..domain.devices import Driver, valid_uid as valid_device_uid
 from ..domain.vader5 import (
-    Config, MappingRefused, SOURCE_FIELDS, plan, validate,
+    Config, MappingRefused, plan, validate,
 )
-from . import bus
-from .journal import write_profile_steps
+from . import bus, gpa6_write
 from .native import read_snapshot
+from .gpa6_pad import Gpa6Pad
 
 
 def _build(found):
@@ -147,26 +146,7 @@ def _from_snapshot(snapshot):
 
 
 def read_config(ctrl, *, expected_uid):
-    return _from_snapshot(snapshot(ctrl, expected_uid=expected_uid))
-
-
-def _require_identity(reader, source):
-    """Match the full qualified build and end with the selected 16-byte UID."""
-    info = reader.info()
-    if (info["device_type"] != source["device_type"] or info["features_raw"] != source["features_raw"]
-            or list(info["firmware"]) != source["firmware"] or reader.uid() != source["uid"]):
-        raise identity.WrongDevice("Vader identity or firmware changed during write")
-
-
-def _check_ram(reader, slot, blocks):
-    """Recheck the reviewed or intermediate RAM as close to dispatch as possible."""
-    # A1 alone cannot detect lighting or motor edits. Check XMUL last so
-    # a shortcut completed during any of the other queries is visible.
-    for ram in (4, 6, 1, 5):
-        data = blocks[ram]
-        if reader.ram_info(ram) != (slot, len(data), zlib.crc32(data)):
-            name = RAM_BLOCKS[ram]
-            raise gpa6.ReloadRequired(f"Vader {name} data or slot changed. Reload the active profile.")
+    return Gpa6Vader5(ctrl, expected_uid).read()
 
 
 class _SlotTransport(ReadOnly):
@@ -183,66 +163,47 @@ class _SlotTransport(ReadOnly):
         return self._send(report, wait=wait, until=until)
 
 
+class Gpa6Vader5(Gpa6Pad[Config]):
+    """Only a restricted reader may qualify native Vader on a shared receiver."""
+
+    def _status_reader(self):
+        protocol, uid, _ = reader(self.ctrl)
+        if uid != self.uid:
+            raise identity.WrongDevice("Selected Vader 5 Pro UUID changed.")
+        return protocol
+
+    def snapshot(self):
+        return snapshot(self.ctrl, expected_uid=self.uid)
+
+    def from_snapshot(self, capture):
+        return _from_snapshot(capture)
+
+    def _plan_editor(self, edit, capture):
+        return plan(Config.thaw(edit.baseline), Config.thaw(edit.candidate), save=edit.save)
+
+    def _authorize_switch(self, baseline):
+        if baseline is None or baseline.uid != self.uid:
+            raise identity.WrongDevice("selected Vader UUID differs from the reviewed configuration")
+        validate(Config.thaw(baseline))
+
+    def _selection_transport(self, destination):
+        return _SlotTransport(self.ctrl, destination)
+
+    def write_protocol(self, capture, *, check_cancelled, cancelled, dispatched):
+        return _write_protocol(self.ctrl, capture, check_cancelled=check_cancelled,
+                               cancelled=cancelled, dispatched=dispatched)
+
+
 def switch_slot(ctrl, slot: int, *, expected_uid: str, expected_config: Config,
                 publish_recovery: Callable[[Config], object], cancelled: Event | None = None,
                 dispatched: Event | None = None) -> Config:
-    """Back up the outgoing slot before explicitly selecting another.
-
-    A2 may flush pending edits even without A7. Never switch back or repeat
-    the command on failure. Only publish a verified destination profile.
-    """
-    if type(slot) is not int or slot not in range(4):
-        raise ValueError("expected a profile slot in 0..3")
-    validate(expected_config)
-    baseline = expected_config.freeze()
-    if baseline.uid != expected_uid:
-        raise identity.WrongDevice("selected Vader UUID differs from the reviewed configuration")
-
-    def reviewed():
-        current = read_config(ctrl, expected_uid=expected_uid)
-        if not current.freeze().same_baseline(baseline):
-            raise gpa6.ReloadRequired("Vader configuration or slot changed before switch. No switch was sent.")
-        return current
-
-    with ctrl.claim(timeout=0):
-        before = reviewed()
-        if before.cfg_id == slot:
-            return before
-        publish_recovery(before.copy())
-        reviewed()
-        protocol = gpa6.Protocol(_SlotTransport(ctrl, slot))
-        # A2 can flush all four domains even without an explicit Save.
-        _check_ram(protocol, before.cfg_id, before.blocks())
-        _require_identity(protocol, before.source)
+    def check_cancelled():
         if cancelled is not None and cancelled.is_set():
             raise gpa6.ProtocolError("profile selection cancelled")
-        try:
-            if dispatched is not None:
-                dispatched.set()
-            ack = protocol.select_slot(slot, previous=before.cfg_id)
-            # The ACK can expose a remap between the last check and A2.
-            # Once inactive, A1 reports zero for both an empty factory slot
-            # and a stored mapping whose checksum really is zero.
-            crc = int.from_bytes(before.mapping.blob[2:4], "little")
-            if ack[1 + before.cfg_id] != crc:
-                raise gpa6.ProtocolError("Outgoing mapping changed after the recovery backup.")
-            captured = snapshot(ctrl, expected_uid=expected_uid)
-            stored = captured["slot_crc16"][before.cfg_id]
-            if stored and stored != crc:
-                raise gpa6.ProtocolError("Outgoing mapping changed during the switch.")
-            result = _from_snapshot(captured)
-            if result.cfg_id != slot or any(result.source[key] != before.source[key]
-                    for key in SOURCE_FIELDS - {"slot", "captured_at"}):
-                raise gpa6.ProtocolError("controller or profile changed during selection")
-            if result.global_data[2:] != before.global_data[2:]:
-                raise gpa6.ProtocolError("global settings changed during selection")
-            return result
-        except Exception as exc:
-            # Only an explicit refusal of A2 leaves the reviewed slot intact.
-            # A refusal of a later verification read is still ambiguous.
-            if isinstance(exc, gpa6.CommandRejected) and exc.command == 0xa2:
-                raise
-            raise gpa6.ReloadRequired(f"Vader slot switch unconfirmed. Reload the active profile. {exc}") from exc
+
+    return Gpa6Vader5(ctrl, expected_uid).switch(
+        slot, expected_config=expected_config.freeze(), publish_recovery=publish_recovery,
+        check_cancelled=check_cancelled, dispatched=dispatched)
 
 
 class _WriteTransport(ReadOnly):
@@ -269,17 +230,19 @@ class _WriteTransport(ReadOnly):
             raise gpa6.ProtocolError("only persistent Vader trigger vibration is writable")
         # Recheck at begin, commit and abort, even if an A4 transfer lost
         # its ACK. Offset-addressed data chunks only fill the staging buffer.
+        expected = None
         if command == 0xa4 and report[5] == 3:
             # A conflicting remap must not prevent discarding staged bytes.
             self.check()
         elif command != 0xa4 or report[5] != 1:
             if self.expected is None:
                 raise gpa6.ProtocolError("missing pre-write Vader configuration")
-            self.check(self.expected)
+            expected = self.expected
+            self.check(expected)
         # Another receiver peer can expose identical fingerprints. Finish
         # every dispatch check with this handle's build and full UID, even
         # for a chunk retry, a guarded reversal or staging cleanup.
-        self.require_identity()
+        self.require_identity(expected)
         # The desktop selection can change while verifying the recovery file
         # and reading the pad. Once started, finish or roll back on this handle.
         if self.cancelled is not None:
@@ -300,6 +263,52 @@ class _WriteTransport(ReadOnly):
         return self._send(report, wait=wait, until=until)
 
 
+def _write_protocol(ctrl, capture, *, check_cancelled, cancelled, dispatched):
+    """Grant narrowly scoped access after the Vader planner and build checks."""
+    if check_cancelled is not None:
+        raise TypeError("Vader cancellation requires the selection event")
+    source = {**capture["info"], "uid": capture["uid"]}
+    slot = capture["active_slot"]
+    reader = gpa6.Protocol(ReadOnly(ctrl))
+
+    build = rules.from_info(source)
+
+    def check_state():
+        state = reader.config_state()
+        if state[0] != slot or any(state[i + 1] != crc for i, crc in
+                enumerate(capture["slot_crc16"]) if i != slot):
+            raise gpa6.ReloadRequired("Vader active slot or another profile changed during write")
+        return state
+
+    def require_identity(blocks=None):
+        info = reader.info()
+        if (info["device_type"] != source["device_type"] or info["features_raw"] != source["features_raw"]
+                or list(info["firmware"]) != source["firmware"]):
+            raise identity.WrongDevice("Vader identity or firmware changed during write")
+        # A local edit can finish during the last build query. Abort and
+        # chunks do not mutate active RAM or require a matching baseline.
+        if blocks is not None:
+            gpa6_write.check_active(check_state(), slot, blocks, build)
+        if reader.uid() != source["uid"]:
+            raise identity.WrongDevice("Vader identity changed during write")
+
+    def check(blocks=None):
+        require_identity()
+        state = check_state()
+        # Keep the versions check between this A1 and Save's own slot query.
+        if reader.versions() != tuple(capture["format_versions"]):
+            raise gpa6.ReloadRequired("Vader configuration formats changed during write")
+        if blocks is not None:
+            gpa6_write.check_ram(reader, slot, blocks)
+        return state
+
+    transport = _WriteTransport(ctrl, check, require_identity, cancelled, dispatched)
+    return gpa6_write.WriteProtocol(
+        gpa6.Protocol(transport), check, reader.read_ram,
+        build=build,
+        verify_staged=True, recovery_required=True, arm_step_guard=transport.expect)
+
+
 def write_config(ctrl, config: Config, *, expected_uid: str, expected_slot: int, expected_config: Config,
                  publish_recovery: Callable[[Config], object], save: bool = False,
                  cancelled: Event | None = None, dispatched: Event | None = None) -> Config:
@@ -315,56 +324,6 @@ def write_config(ctrl, config: Config, *, expected_uid: str, expected_slot: int,
     if proposal.before.slot != expected_slot or proposal.before.uid != expected_uid:
         raise gpa6.ProtocolError("selected Vader UUID or slot differs from the reviewed configuration")
     with ctrl.claim(timeout=0):
-        captured = snapshot(ctrl, expected_uid=expected_uid)
-        before = _from_snapshot(captured)
-        if not before.freeze().same_baseline(proposal.before):
-            raise gpa6.ReloadRequired("Vader configuration or slot changed before write. No changes were sent.")
-        if not proposal.steps and not proposal.save:
-            return before
-
-        publish_recovery(before.copy())
-
-        reader = gpa6.Protocol(ReadOnly(ctrl))
-
-        def require_identity():
-            _require_identity(reader, before.source)
-
-        def check(blocks=None):
-            require_identity()
-            state = reader.config_state()
-            if state[0] != expected_slot or any(state[i + 1] != crc for i, crc in
-                    enumerate(captured["slot_crc16"]) if i != expected_slot):
-                raise gpa6.ReloadRequired("Vader active slot or another profile changed during write")
-            # Keep the versions check between this A1 and Save's own slot query.
-            if reader.versions() != tuple(captured["format_versions"]):
-                raise gpa6.ReloadRequired("Vader configuration formats changed during write")
-            if blocks is not None:
-                _check_ram(reader, expected_slot, blocks)
-
-        transport = _WriteTransport(ctrl, check, require_identity, cancelled, dispatched)
-        writer = gpa6.Protocol(transport)
-        initial = {ram: proposal.before.block(ram) for ram in proposal.required_reads}
-        write_profile_steps(writer, expected_slot, initial, proposal.steps,
-                            check_identity=check, read_ram=reader.read_ram, save=False,
-                            verify_staged=True, arm_step_guard=transport.expect)
-        if proposal.save:
-            transport.expect(proposal.wanted.blocks())
-            try:
-                writer.save_slot(expected_slot)
-            except gpa6.ReloadRequired:
-                # The guard refused transmission, so Save was never sent.
-                raise
-            except Exception as exc:
-                raise gpa6.ReloadRequired(f"Vader Save unconfirmed. Verify after reconnect. {exc}") from exc
-        # RAM changes have passed the reversible write stage. A failed
-        # verification here does not mean they were rolled back.
-        try:
-            check()
-            result = read_config(ctrl, expected_uid=expected_uid)
-        except Exception as exc:
-            raise gpa6.ReloadRequired(f"Vader write verification failed. Reload before continuing. {exc}") from exc
-        # A receiver can switch to another qualified build with the same
-        # active bytes during this last read. The reviewed metadata matters.
-        if not result.freeze().same_baseline(proposal.wanted):
-            raise gpa6.ReloadRequired("Vader configuration changed after write. Reload before continuing.")
-        return result
+        pad = Gpa6Vader5(ctrl, expected_uid)
+        return pad._execute(pad.snapshot(), proposal, publish_recovery=publish_recovery,
+                            cancelled=cancelled, dispatched=dispatched)

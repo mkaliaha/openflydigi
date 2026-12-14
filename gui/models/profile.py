@@ -27,7 +27,7 @@ from flydigi.codecs.gpa6.profiles import ProfileConfig
 from flydigi.codecs.legacy import keys as legacy_keys
 from flydigi.codecs.legacy import layout
 from flydigi.domain.native import EditResult, Snapshot
-from flydigi.domain.sessions import EditSession, Recovery, Review
+from flydigi.domain.sessions import EditSession, Observation, Recovery, Review
 from .apex6_buttons import Apex6ButtonsModel
 from .apex6_analog import Apex6AnalogModel
 from .apex6_macros import Apex6MacrosModel
@@ -254,17 +254,30 @@ class ProfileModel(QObject):
     def reloadRequired(self):
         return self._session.recovery in (Recovery.RELOAD, Recovery.CONFLICT)
 
+    @Property(bool, notify=cfgIdChanged)
+    def verifyRequired(self):
+        # A failed poll leaves automatic verification available. A known
+        # conflict also allows Check again, but never a timer-driven read.
+        return self.apex6 and self._session.recovery in (Recovery.VERIFY, Recovery.CONFLICT)
+
+    @Slot()
+    def checkAgain(self):
+        """Only a matching active profile can reauthorize a retained draft."""
+        if (self.verifyRequired and self.loaded and not self.writing and not self.refreshing
+                and not self._restoring and self._reading_slot is None):
+            self._request_current(background=True)
+
     def requireReload(self, cfg_id):
         # A second picker click changes cfgId while the first A2 is still
         # outstanding. An uncertain reply must cancel the queued switch too.
         if cfg_id not in (self._session.slot, self._reading_slot):
             return False
-        self.cancelSelection()
         self._session.failed(dispatched=True)
+        self.cancelSelection()
         self.setActive(-1)
         return True
 
-    @property
+    @Property(bool, notify=cfgIdChanged)
     def refreshing(self):
         return self._current_read is not None or self._reload_revision is not None
 
@@ -283,24 +296,17 @@ class ProfileModel(QObject):
 
     def observeNative(self, state, *, lighting_dirty):
         """Follow the running profile without issuing a slot selection."""
-        baseline = self.reviewedSnapshot
-        if baseline is None or self._restoring or self._reading_slot is not None:
+        if self.reviewedSnapshot is None or self._restoring or self._reading_slot is not None:
             return
-        slot = state[0]
-        changed = slot != self._session.active
-        if not changed and baseline.matches_active_state(
-                state, mapping_crc=rules.from_info(self.nativeConfig.source).verify_mapping_crc):
-            return
-        if slot != self.cfgId and (self.dirty or lighting_dirty):
-            # Keep both drafts on the reviewed slot. Recheck all bytes if
-            # the user switches back before accepting another write.
-            if changed:
-                self._session.failed()
-                self.setActive(slot)
-            return
-        self._request_current(background=True)
-        if self.refreshing:
-            self.setActive(slot)
+        observation = self._session.observe_native(
+            state, mapping_crc=rules.from_info(self.reviewedSnapshot.source()).verify_mapping_crc,
+            independent=frozenset({4}) if lighting_dirty else frozenset())
+        if observation == Observation.AWAY:
+            self.setActive(self._session.active)
+        elif observation == Observation.READ:
+            self._request_current(background=True)
+            if self.refreshing:
+                self.setActive(state[0])
 
     def apex6LightingWritten(self, result: EditResult, uid):
         # Lighting has its own draft owner. Here block 4 tracks reviewed
@@ -566,9 +572,11 @@ class ProfileModel(QObject):
         between status reads. Saving then would write the wrong slot to flash
         while reporting success.
         """
+        # A late A1 can report the original slot without verifying the
+        # retained native draft. Only a complete read clears recovery.
         return (self._session.slot >= 0 and self._session.slot == self._session.active
                 and not self._restoring and not self.reloadRequired and not self.refreshing
-                and self.loaded)
+                and (not self.apex6 or self._session.recovery == Recovery.NORMAL) and self.loaded)
 
     @Property(bool, notify=cfgIdChanged)
     def canApply(self):
@@ -620,9 +628,11 @@ class ProfileModel(QObject):
     @Property(str, notify=dirtyChanged)
     def hint(self):
         if self.apex6:
+            if self.verifyRequired:
+                return f"Check again with Profile {self.cfgId + 1} active, or discard and reload."
             return ("Reload from pad to verify the active profile." if self.reloadRequired else
                     "Select a profile to read it." if not self.loaded else
-                    "Profile changed on the pad. Reload before applying edits." if not self.canSaveToFlash else
+                    "Switch back on the pad to recheck your edits, or reload." if not self.canSaveToFlash else
                     "Update or discard the draft on the Macros page before applying." if self._native_macros.draftDirty else
                     "Unapplied edits. Applied changes may persist without saving." if self.dirty else
                     "Applied changes may persist without saving. Save commits the active profile.")
@@ -817,7 +827,14 @@ class ProfileModel(QObject):
         if (newer_lighting or not isinstance(config, expected) or config.uid != self._session.uid
                 or (self._reload_revision is not None and self._reload_revision != self.generation)):
             self._reload_revision = None
-            if self.loaded or newer_lighting or (not self.apex6 and self.cfgId >= 0):
+            if request is self._background_read:
+                self._background_read = None
+                # Do not retry a stale snapshot as though the read timed out.
+                self._session.failed(verification=True, conflict=config is not None)
+            if self.verifyRequired:
+                self.cancelSelection()
+                self.setActive(-1)
+            elif self.loaded or newer_lighting or (not self.apex6 and self.cfgId >= 0):
                 self.requireReload(self._session.slot)
             else:
                 self.cfgIdChanged.emit()
@@ -829,8 +846,12 @@ class ProfileModel(QObject):
             # in the same conflict decision as the native Vader editor.
             review = self._session.review_external(config, verification=True,
                                                    independent=frozenset({4}) if lighting_dirty else frozenset())
+            if review == Review.AWAY:
+                self.setActive(self._session.active)
+                return False
             if review == Review.CONFLICT:
-                self.requireReload(self.cfgId)
+                self.cancelSelection()
+                self.setActive(-1)
                 return False
             if review == Review.KEEP:
                 self.cfgIdChanged.emit()
@@ -936,6 +957,24 @@ class ProfileModel(QObject):
             self.writingChanged.emit()
             self.dirtyChanged.emit()
             self.writeRequested.emit(request)
+
+    def legacyBaseline(self, uid, raw):
+        if (self.apex6 or not self.loaded or self.reloadRequired
+                or (self._session.uid, self._session.raw) != (uid, raw)):
+            return None
+        return self._session.baseline
+
+    def legacyLightingSaved(self, committed):
+        # A lighting Save keeps the mapping tag and can only confirm the
+        # reviewed mapping, never a draft edited while the job was queued.
+        previous = self.legacyBaseline(committed.uid, committed.raw)
+        if previous is None:
+            return
+        baseline = legacy.unpack_config(previous, committed.raw)
+        if legacy.profile_contents(baseline) != legacy.profile_contents(committed.draft()):
+            return
+        self._session.verified_bytes(previous, saved=True)
+        self.dirtyChanged.emit()
 
     def finishWrite(self, request, result, *, reload_required=False):
         """Only the submitted profile was written. Later edits stay in the draft."""

@@ -164,8 +164,10 @@ automatically.
    a mapping or lighting transfer. A mismatch disables writes and offers
    **Reload from pad**. The worker checks the slot again before writing
    even when the most recent poll matched.
-   Both GPA6 editors use A1 to detect changes and a complete active RAM
-   read to follow the controller when clean. Preserve drafts on conflicts.
+   Both GPA6 editors use [Gpa6Pad](../flydigi/drivers/gpa6_pad.py) to
+   check A1 and verify the full UUID. A clean editor follows a shortcut
+   with one complete read. A dirty editor stays locked until a full read
+   on the original slot matches. Preserve drafts on conflicts.
    A1 alone cannot confirm lighting or motors. A lost write acknowledgement
    requires explicit Reload even if no editor has pending changes.
 
@@ -347,6 +349,13 @@ mapping for these edits. See [XMUL firmware requirements](../docs/protocol/gpa6.
 
 ### Write transactions
 
+Both native profile adapters submit [EditorWrite](../flydigi/application/gpa6_profiles.py)
+through the family driver. [Gpa6WriteDialog](qml/components/Gpa6WriteDialog.qml)
+uses a single-use navigation review for Apply and Save. Invalidate the
+review on an editor revision or target change, including a shortcut away
+and back. The worker verifies a local recovery copy before any change.
+See [recovery files](../docs/guides/controllers.md#gpa6-recovery-files).
+
 **Apply can persist on Apex 6.** Back up the active slot before testing
 writes. See [desktop save behavior](../docs/development/desktop.md).
 
@@ -364,7 +373,7 @@ for a different pad. Acknowledgements carry the submitted bytes so later
 edits remain dirty.
 
 `LightingModel` uses shared colour controls with native effect parameters.
-Lighting has a separate write path. **Save** commits the whole active slot.
+Lighting submits only its own changes. **Save** queues the whole active slot.
 On protocol 110 a lighting save can also migrate the stored XMUL 1.9 mapping
 to 1.10. Apex 6 Pro 9.0.8.6 retains the unchanged 1.9 layout.
 `ProfileModel.apex6LightingWritten()` uses the worker's verified profile
@@ -630,6 +639,9 @@ app, running tests or using the static checks above.
 
 ## Legacy operation lifetime
 
+Save from either editor checks both mapping and lighting, including a
+separate macro transfer when present. Both views consume the verified
+result. Preserve newer drafts on either page.
 Only passive worker reads opt into a reconnect attempt. A profile read can
 activate a slot. The desktop does not retry it or a mutation following
 failed readback. A factory reset owns a pending request through readback.

@@ -634,6 +634,14 @@ class DevicesModel(QAbstractListModel):
         caps["factory_lighting_slots"] = [i for i, preset in enumerate(presets) if preset is not None]
         return caps
 
+    @Property(bool, notify=currentChanged)
+    def adaptiveTriggers(self):
+        return bool(self.capabilities.get("adaptive_triggers"))
+
+    @Property(bool, notify=currentChanged)
+    def triggerTravel(self):
+        return bool(self.capabilities.get("trigger_travel"))
+
     @Property(str, notify=currentChanged)
     def currentLabel(self):
         if 0 <= self._current < len(self._rows):

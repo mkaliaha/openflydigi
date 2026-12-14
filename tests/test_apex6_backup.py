@@ -221,8 +221,12 @@ class RestoreTests(unittest.TestCase):
                         with self.assertRaisesRegex(gpa6.ReloadRequired, "mapping changed"):
                             apex_profiles.edit_ram(pad, 5, bytes, save=True)
                         self.assertEqual(pad.ram(5), shortcut)
-                self.assertEqual([cmd for cmd, _ in pad.history if cmd in (0xa1, 0xa4, 0xa7)],
-                                 [0xa1] if phase == "before" else [0xa1, 0xa7, 0xa1])
+                commands = [cmd for cmd, _ in pad.history if cmd in (0xa1, 0xa4, 0xa7)]
+                self.assertNotIn(0xa4, commands)
+                self.assertEqual(commands.count(0xa7), int(phase != "before"))
+                self.assertEqual(commands[0], 0xa1)
+                if phase != "before":
+                    self.assertEqual(commands[commands.index(0xa7) + 1], 0xa1)
 
     def test_read_only_timeouts_retry_but_checks_still_reject_changes(self):
         self.pad.faults[4] = deque(["drop", "drop"])

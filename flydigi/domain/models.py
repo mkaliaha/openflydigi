@@ -113,10 +113,12 @@ def firmware_error(found: dict) -> str | None:
 #                        rather than smoothed over -- but it is also the same
 #                        bytes Space Station would send, which is the standard a
 #                        restore has to meet and not a lower one.
+# Travel at offset 123 is independent of the actuator. Space Station
+# writes that window on non-adaptive models and Apex 5 responds to it too.
 CAPABILITIES = {
-    "k5": {"adaptive_triggers": True, "trigger_motors": False, "screen": True,
+    "k5": {"trigger_travel": True, "adaptive_triggers": True, "trigger_motors": False, "screen": True,
            "factory_profile": True},
-    "f5": {"adaptive_triggers": False, "trigger_motors": True, "screen": False,
+    "f5": {"trigger_travel": True, "adaptive_triggers": False, "trigger_motors": True, "screen": False,
            "factory_profile": True},
 }
 

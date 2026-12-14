@@ -27,6 +27,19 @@ class Status:
 
 
 @dataclass(frozen=True)
+class EditorBaseline:
+    """The full, previously verified contents command 166 would persist."""
+
+    uid: str
+    raw: int
+    packed: bytes
+    lighting: bytes
+
+    def draft(self) -> legacy.MappingConfig:
+        return legacy.unpack_config(self.packed, self.raw)
+
+
+@dataclass(frozen=True)
 class WriteResult:
     packets: int
     saved: bool = False
@@ -34,6 +47,7 @@ class WriteResult:
     engaged_sides: tuple[str, ...] = ()
     data_version: int | None = None
     verified: bytes | None = None
+    committed: EditorBaseline | None = None
 
 
 @dataclass(frozen=True)
@@ -104,6 +118,12 @@ class EditorSnapshot:
     def uid(self) -> str:
         return self.profile.target.uid
 
+    @property
+    def baseline(self) -> EditorBaseline:
+        if self.lighting.slot != self.profile.raw:
+            raise ProfileWriteRefused("Lighting belongs to another profile. Reload before saving.")
+        return EditorBaseline(self.uid, self.profile.raw, self.profile.packed, self.lighting.data)
+
 
 @dataclass(frozen=True)
 class LightingResult:
@@ -120,6 +140,8 @@ class Claim(Protocol):
     def activate(self, slot: int) -> bool: ...
     def write_profile(self, edit: ProfileEdit, old: legacy.MappingConfig,
                       new: legacy.MappingConfig) -> WriteResult: ...
+    def save_editor(self, before: EditorBaseline, *, profile: legacy.MappingConfig | None,
+                    lighting: bytes | None) -> WriteResult: ...
     def reset_slot(self, slot: int, factory: Factory, *, require_active: bool) -> tuple[legacy.MappingConfig, bool]: ...
     def reset_all(self) -> None: ...
     def read_lighting(self, raw: int) -> Lighting: ...
@@ -204,8 +226,8 @@ def browse_slots(
 ) -> tuple[tuple[legacy.MappingConfig | Unreadable, ...], int | None]:
     """Visit the requested slots, returning each result and the restored raw slot.
 
-    Slot selection can discard unsaved changes on Vader. Restoring a selection
-    cannot recover those bytes. Never override an unrelated hardware switch.
+    Slot selection can discard unsaved changes on either model. Restoring a
+    selection cannot recover those bytes. Never override an unrelated switch.
     Return None for the restored slot when no reactivation was necessary.
     """
     if not slots:
@@ -255,6 +277,28 @@ def apply_profile(port: Port, edit: ProfileEdit) -> WriteResult:
         if edit.raw is not None:
             session.require(_slot(edit.raw))
         return session.write_profile(edit, old, new)
+
+
+def save_editor(port: Port, before: EditorBaseline, *, profile: bytes | None = None,
+                lighting: bytes | None = None) -> WriteResult:
+    """Stage only the submitted domain and verify both sides of the shared Save.
+
+    The other editor may have newer local edits. Only its last verified
+    baseline, including an earlier Apply, belongs in this operation.
+    """
+    raw = _slot(before.raw)
+    if (profile is None) == (lighting is None):
+        raise ProfileWriteRefused("Choose one editor to save.")
+    if (not before.lighting or len(before.packed) < legacy.PROFILE_BYTES
+            or (profile is not None and len(profile) != len(before.packed))
+            or (lighting is not None and len(lighting) != len(before.lighting))):
+        raise ProfileWriteRefused("Incomplete profile or lighting. Reload before saving.")
+    candidate = legacy.unpack_config(profile, raw) if profile is not None else None
+    with port.claim(Operation.SAVE) as session:
+        if session.target.uid != before.uid:
+            raise ProfileWriteRefused("Controller changed. Reload before saving.")
+        session.require(raw)
+        return session.save_editor(before, profile=candidate, lighting=lighting)
 
 
 def reset_profile(port: Port, slot: int, factory: Factory, *, require_active: bool = False) -> ResetResult:

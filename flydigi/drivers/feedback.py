@@ -17,7 +17,7 @@ from ..application.apex_profiles import plan_feedback
 from ..codecs.gpa6.blocks import mapping_header
 from ..codecs.gpa6.feedback import HapticConfig
 from ..codecs.gpa6.motors import SIDES
-from . import native_live
+from . import apex_profiles, native_live
 from .native import ApexEditor
 from .journal import write_profile_steps
 
@@ -53,6 +53,8 @@ def edit(ctrl, transform, *, save=False, expected_uid=None):
     never overwritten. Explicit save errors remain outside rollback, like the
     other configuration editors. Applied edits may persist without --save.
     """
+    if save:
+        return apex_profiles.save_feedback(ctrl, transform, expected_uid=expected_uid)
     with ctrl.claim(timeout=0):
         protocol = ApexEditor(ctrl, expected_uid)
         uid = protocol.selected_uid
@@ -72,10 +74,10 @@ def edit(ctrl, transform, *, save=False, expected_uid=None):
                 raise gpa6.ProtocolError("profile changed during haptic edit")
             return state
 
-        if steps or save:
+        if steps:
             write_profile_steps(protocol, config.cfg_id, expected, steps,
-                check_identity=check_identity, read_ram=protocol.read_ram, save=save,
-                verify_mapping_crc=protocol.verify_mapping_crc)
+                check_identity=check_identity, read_ram=protocol.read_ram,
+                verify_mapping_crc=protocol.rules.verify_mapping_crc)
         return config
 
 

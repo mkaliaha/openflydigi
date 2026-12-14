@@ -73,53 +73,37 @@ Kirigami.ScrollablePage {
         onAccepted: root.pad.chooseFile(revision, selectedFile, restore)
     }
 
-    Kirigami.PromptDialog {
+    function requestWrite(save: bool) {
+        // Keep focus until clicked. A rejected edit must never open a
+        // confirmation for the previous value.
+        if (numberInput?.commitEdit() !== false && canWrite && (save || pending))
+            confirm.request(save)
+    }
+
+    Gpa6WriteDialog {
         id: confirm
-        property int revision
-        property string action
+        vader: true
+        lighting: root.isLighting
+    }
+
+    Kirigami.PromptDialog {
+        id: reload
         property int review
-        onClosed: App.navigation.cancel(review)
-        function request(operation: string) {
-            if (operation === "reload") {
-                review = App.navigation.requestVaderReload()
-                if (!review)
-                    return
-            }
-            // Keep focus until clicked, so a rejected edit cannot open a
-            // confirmation for the previous value.
-            if (operation !== "reload" && (root.numberInput?.commitEdit() === false || !root.canWrite
-                                           || (operation === "apply" && !root.pending)))
-                return
-            revision = root.pad.revision
-            action = operation
-            open()
+        function request() {
+            review = App.navigation.requestVaderReload()
+            if (review)
+                open()
         }
-        title: action === "reload" ? "Discard edits and reload?"
-             : action === "save" ? "Queue a save for profile " + root.pad.slot + "?"
-             : root.isLighting ? "Apply lighting to profile " + root.pad.slot + "?"
-             : "Apply to profile " + root.pad.slot + "?"
-        subtitle: action === "reload" ? App.navigation.warning
-            : App.devices.pad + "\nThe app will create a recovery backup first. "
-              + (root.isLighting && root.pad.profileDirty ? "Other edits will stay in the profile editor. "
-                 : !root.isLighting && root.pad.lightingDirty ? "Lighting edits will stay in the lighting editor. " : "")
-              + (action === "save"
-                 ? "Save includes controller settings and the entire active profile, including any earlier unsaved changes."
-                 : "The controller may keep these settings even without Save. Switching profiles can make them permanent.")
+        onClosed: App.navigation.cancel(review)
+        title: "Discard edits and reload?"
+        subtitle: App.navigation.warning
         standardButtons: Kirigami.Dialog.Cancel
         customFooterActions: Kirigami.Action {
-            objectName: "vaderConfirmWrite"
-            enabled: confirm.action === "reload"
-                ? confirm.review > 0 && confirm.review === App.navigation.validReview
-                : root.canWrite && confirm.revision === root.pad.revision
-            text: confirm.action === "reload" ? "Discard and reload" : confirm.action === "save" ? "Queue save" : "Apply"
+            enabled: reload.review > 0 && reload.review === App.navigation.validReview
+            text: "Discard and reload"
             onTriggered: {
-                if (confirm.action === "reload")
-                    App.navigation.proceed(confirm.review)
-                else if (root.isLighting)
-                    root.pad.writeLighting(confirm.revision, confirm.action === "save")
-                else
-                    root.pad.writeProfile(confirm.revision, confirm.action === "save")
-                confirm.close()
+                App.navigation.proceed(reload.review)
+                reload.close()
             }
         }
     }
@@ -163,7 +147,7 @@ Kirigami.ScrollablePage {
                     text: "Apply…"
                     icon.name: "dialog-ok-apply"
                     enabled: root.canWrite && (root.pending || root.typingProfile)
-                    onClicked: confirm.request("apply")
+                    onClicked: root.requestWrite(false)
                 }
                 Controls.Button {
                     objectName: "vaderSave"
@@ -171,7 +155,7 @@ Kirigami.ScrollablePage {
                     text: root.pending ? "Apply and save…" : "Save…"
                     icon.name: "document-save"
                     enabled: root.canWrite
-                    onClicked: confirm.request("save")
+                    onClicked: root.requestWrite(true)
                 }
             }
         }
@@ -233,14 +217,14 @@ Kirigami.ScrollablePage {
                     if (root.pad.verifyRequired)
                         root.pad.refreshOnConnect()
                     else
-                        confirm.request("reload")
+                        reload.request()
                 }
             }
             Controls.Button {
                 objectName: "vaderDiscardAndReload"
-                visible: root.pad.verifyRequired && root.pad.dirty
-                text: "Discard and reload…"
-                onClicked: confirm.request("reload")
+                visible: root.pad.verifyRequired
+                text: root.pad.dirty ? "Discard and reload…" : "Reload"
+                onClicked: reload.request()
             }
             Controls.Button {
                 objectName: "vaderBackup"
