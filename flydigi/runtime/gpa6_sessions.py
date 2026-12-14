@@ -10,9 +10,8 @@ from typing import Callable
 
 from flydigi import identity, registry, vader5_live
 from flydigi.domain.devices import Driver, valid_uid
-from flydigi.domain.gpa6_profile import Snapshot
-from flydigi.drivers import apex_profiles, feedback, gpa6_live, restore, vader5
-from flydigi.storage.catalog import Catalog, reviewed_loader
+from flydigi.drivers import apex_profiles, feedback, gpa6_live, vader5
+from flydigi.storage.catalog import Catalog
 
 from . import gpa6_jobs as jobs
 from .gpa6_jobs import (EditorWrite, Effect, Gpa6Request, Publish, Record, Restore, Result,
@@ -25,10 +24,6 @@ class ApexSession(Session):
     driver = Driver.APEX6
     pad_type = apex_profiles.Apex6
     pad: apex_profiles.Apex6
-
-    def restore(self, op: Restore, publish: Publish) -> Snapshot:
-        return restore.apex(self.pad.ctrl, op.review, load=reviewed_loader(op.review.package),
-                            publish_recovery=publish, check_cancelled=self.check, dispatched=self.dispatched)
 
     def record(self, op: Record, stop: Event, ready: Callable[[], None]) -> Effect:
         if op.seconds is None:
@@ -48,10 +43,6 @@ class VaderSession(Session):
     driver = Driver.VADER5
     pad_type = vader5.Gpa6Vader5
     pad: vader5.Gpa6Vader5
-
-    def restore(self, op: Restore, publish: Publish) -> Snapshot:
-        return restore.vader(self.pad.ctrl, op.review, load=reviewed_loader(op.review.package), publish_recovery=publish,
-                             check_cancelled=self.check, dispatched=self.dispatched)
 
     def record(self, op: Record, stop: Event, ready: Callable[[], None]) -> Effect:
         # Keep the restricted reader and its default capture duration.

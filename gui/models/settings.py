@@ -9,13 +9,13 @@ request can settle an edit, even after selecting the same controller again.
 """
 from __future__ import annotations
 
-from ..jobs.requests import SettingsTarget, SettingsRequest
+from ..jobs.requests import SettingsTarget, SettingsRequest, SettingsReply
 
 from PySide6.QtCore import Property, QObject, Signal, Slot
 from PySide6.QtQml import QmlElement
 
 from flydigi import settings
-from flydigi.application.settings import PendingSettings, SettingChange
+from flydigi.application.settings import PendingSettings, SettingChange, reviewed_settings
 from flydigi.domain.devices import SettingsRoute, selected_driver
 from flydigi.domain.settings import SettingsControls
 from .gpa6_settings import Gpa6SettingsModel, SettingsView
@@ -76,8 +76,6 @@ class SettingsModel(QObject):
     observed = Signal(dict)
     screenObserved = Signal(dict)
     transportObserved = Signal(dict)
-    globalVerified = Signal(object, object)
-    reviewStale = Signal(object)
     failed = Signal(str, bool)
     status = Signal(str)
 
@@ -91,8 +89,8 @@ class SettingsModel(QObject):
         self._recovery_required = False
         self._target = None
         self._review = None
-        self._can_edit = lambda: True
-        self._cancel_probe = lambda: None
+        self._controller = None
+        self._standalone = None
         self._sequence = self._last_observation = 0
         self._gpa6_settings = Gpa6SettingsModel(
             self, self._settings_view, self._enqueue, lambda message: self.failed.emit(message, False))
@@ -103,17 +101,29 @@ class SettingsModel(QObject):
         return self._gpa6_settings
 
     def bindGpa6(self, controller):
-        # The independent settings endpoint still serves standalone pages.
-        # An open profile must honor the same conflict and recovery gates.
-        self._can_edit = lambda: not (controller.reloadRequired or controller.profile_busy)
-        self._cancel_probe = controller.cancel_probe
-        controller.stateChanged.connect(self._gpa6_settings.sync)
+        self._controller = controller
+        controller.changed.connect(self._gpa6_settings.sync)
 
-    def writing_gpa6(self):
-        return self._controls.route is SettingsRoute.INDEPENDENT and any(self._pending)
+    def connect_worker(self, worker):
+        self._standalone = worker.settings_job
+        self.readRequested.connect(self._standalone)
+        self.writeRequested.connect(self._dispatch)
+        worker.settings_finished.connect(self.finished)
+
+    def _dispatch(self, request):
+        if request.baseline is None and request.target.driver.settings is not SettingsRoute.EDITOR:
+            self._standalone(request)
+        elif not self._controller.submit_setting(request):
+            self._settle(SettingsReply(request, error="Settings changed. Reload the controller."), submitted=False)
+
+    def _can_edit(self):
+        return self._controller is None or self._controller.can_edit_settings(self._review)
+
+    def writing_standalone(self):
+        return any(req.change and req.baseline is None for req in self._pending.values())
 
     def _settings_view(self):
-        if not self._target or self._target.driver.settings is not SettingsRoute.INDEPENDENT or not self.loaded:
+        if not self._target or self._target.driver.settings is SettingsRoute.COMMAND or not self.loaded:
             return SettingsView()
         return SettingsView(
             self._target.uid, self._can_edit(),
@@ -132,7 +142,9 @@ class SettingsModel(QObject):
         self.changed.emit()
 
     def bind(self, code, uid):
-        driver = selected_driver(code) if uid else None
+        self.bind_target(uid, selected_driver(code) if uid else None)
+
+    def bind_target(self, uid, driver):
         if self._target and (self._target.uid, self._target.driver) == (uid, driver):
             return
         self.retire()
@@ -153,14 +165,21 @@ class SettingsModel(QObject):
         transport = self._controls.transport(self._state)
         if transport is not None:
             self.transportObserved.emit(transport)
-        else:
+        elif self._controls.route is SettingsRoute.COMMAND:
             self.screenObserved.emit(self._state)
         if self._target is target:
             self.observed.emit(self._state)
 
     @Slot()
     def refresh(self):
-        if self._target:
+        if not self._target:
+            return
+        # A settings-only read cannot advance a complete profile review.
+        # Preserve drafts and revalidate the same snapshot used for writes.
+        if (self._controller is not None and self._controller.loaded
+                and self._controller.connected and not self._recovery_required):
+            self._controller.refresh()
+        elif self._controls.route is not SettingsRoute.EDITOR:
             self._sequence += 1
             request = SettingsRequest(self._target, self._sequence)
             self._pending[""] = request
@@ -175,7 +194,7 @@ class SettingsModel(QObject):
         field = self._controls.field(name)
         if not field or not self.loaded or not self._target:
             return
-        if self._controls.route is SettingsRoute.INDEPENDENT:
+        if self._controls.route is not SettingsRoute.COMMAND:
             self.gpa6Settings.write(field, value)
         elif self._value(name) != value:
             self._enqueue(SettingChange(self._target.uid, field, value))
@@ -189,32 +208,43 @@ class SettingsModel(QObject):
         self._sequence += 1
         request = SettingsRequest(self._target, self._sequence, change.name, change, self._review)
         self._pending[change.name] = request
-        if self._controls.route is SettingsRoute.INDEPENDENT:
-            self._cancel_probe()
+        if self._controller and self._controls.route is not SettingsRoute.COMMAND:
+            self._controller.cancel_probe()
         self.writeRequested.emit(request)
 
     @Slot(object)
     def finished(self, reply):
+        self._settle(reply, submitted=True)
+
+    def _settle(self, reply, *, submitted):
         request = reply.request
         name = request.name
+        reviewed = self._review is request.baseline
+        installed = False
+        if submitted and request.baseline is not None and self._controller is not None:
+            # Even a detached operation owes its controller a final settlement.
+            # Publishing an accepted snapshot also advances our verified state.
+            installed = self._controller.finish_setting(reply, reviewed=reviewed)
+            if installed is None:
+                return
+            reviewed = reviewed and installed and self._review is reply.snapshot
         if self._target is not request.target or self._pending.get(name) is not request:
             return
-        reviewed = self._review is request.baseline
+        if reply.reload_required and reply.job is not None and reply.job.dispatched.is_set():
+            self.setRecoveryRequired(True)
         # Another command can read this same block. It can update the verified
         # baseline, but only the owning request can settle an optimistic edit.
         fresh = request.sequence > self._last_observation and (not request.change or reviewed)
+        if request.change is None and self._controller is not None and self._review is not None:
+            fresh = False
         if fresh and reply.observed is not None:
             self._last_observation = request.sequence
-            self._state = self._controls.observed(reply.observed)
-            self._loaded = True
-            if (request.change is not None and reply.confirmed and not reply.error
-                    and reply.global_data is not None):
-                self.globalVerified.emit(request.change, reply.global_data)
+            if not installed:
+                self._state = self._controls.observed(reply.observed)
+                self._loaded = True
+                self._notify_observation()
                 if self._target is not request.target:
                     return
-            self._notify_observation()
-            if self._target is not request.target:
-                return
         if self._pending.get(name) is not request:
             return
         del self._pending[name]
@@ -230,21 +260,17 @@ class SettingsModel(QObject):
                 if self._target is not request.target:
                     return
         if reply.error:
-            if reply.review_stale and request.baseline is not None:
-                self.reviewStale.emit(request.baseline)
-                if self._target is not request.target:
-                    return
             self.failed.emit(reply.error, reply.disconnected)
         elif request.change:
             if not reply.confirmed:
                 message = (describe_setting(name, self._state) if route is SettingsRoute.COMMAND
                            else "Controller setting")
                 self.failed.emit(message + " (change not confirmed)", False)
-            elif fresh and (not follow or route is SettingsRoute.INDEPENDENT):
+            elif fresh and (not follow or route is not SettingsRoute.COMMAND):
                 message = (describe_setting(name, self._state) if route is SettingsRoute.COMMAND
                            else "Controller setting verified")
                 if reply.recovery_path:
-                    message += ". Recovery copy saved."
+                    message += f". Recovery copy at {reply.recovery_path}"
                 self.status.emit(message)
         self.changed.emit()
 
@@ -266,17 +292,16 @@ class SettingsModel(QObject):
 
     def gpa6Snapshot(self, snapshot):
         """Project the same RAM 1 that the GPA6 editor reviewed for Save."""
-        if (not self._target or self._target.driver.settings is not SettingsRoute.INDEPENDENT
+        if (not self._target or self._target.driver.settings is SettingsRoute.COMMAND
                 or self._target.uid != snapshot.uid):
             return
-        view = SettingsView.from_snapshot(snapshot, editable=True)
         # A complete review supersedes prior passive reads, even when the
         # reviewed values are unchanged. Keep pending writes bound to their own replies.
         self._pending.pop("", None)
         self._review = snapshot
         was_loaded = self.loaded
         self._recovery_required = False
-        state = view.values
+        state = reviewed_settings(snapshot)
         if was_loaded == bool(state) and self._state == state:
             return
         self._state = state

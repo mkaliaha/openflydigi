@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import binascii
+import re
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
@@ -16,19 +17,31 @@ SOURCE_FIELDS = frozenset({"device_type", "features_raw", "firmware", "format_ve
                            "uid", "mock", "slot", "captured_at"})
 
 
+def validate_source_fields(source: dict[str, Any]) -> None:
+    """Check fields common to current captures and older portable profiles."""
+    if not isinstance(source, dict):
+        raise ValueError("Missing profile source metadata")
+    for key in ("device_type", "features_raw"):
+        if type(source.get(key)) is not int or source[key] not in range(256):
+            raise ValueError(f"Invalid profile {key}")
+    if (type(source.get("slot")) is not int or source["slot"] not in range(4)
+            or not isinstance(source.get("uid"), str) or re.fullmatch(r"[0-9a-f]{32}", source["uid"]) is None
+            or not isinstance(source.get("captured_at"), str)
+            or ("mock" in source and type(source["mock"]) is not bool)):
+        raise ValueError("Invalid profile source metadata")
+    for key, size in (("format_versions", 3), ("firmware", 7)):
+        values = source.get(key)
+        if (not isinstance(values, list) or len(values) != size
+                or not all(type(v) is int and 0 <= v <= 65535 for v in values)):
+            raise ValueError(f"Invalid profile {key}")
+
+
 def validate_provenance(source: dict[str, Any], driver: Driver) -> None:
-    """Validate a GPA6 capture's identity separately from build-specific layout rules."""
+    """Current backups additionally require an exact origin and usable controller UID."""
     if not isinstance(source, dict) or set(source) != SOURCE_FIELDS:
         raise ValueError("Missing or unexpected GPA6 backup source fields")
-    firmware = source["firmware"]
-    versions = source["format_versions"]
-    if (not isinstance(firmware, list) or len(firmware) != 7
-            or not isinstance(versions, list) or len(versions) != 3
-            or not all(type(v) is int and 0 <= v <= 65535 for v in firmware + versions)
-            or not valid_uid(source["uid"], driver) or type(source["mock"]) is not bool
-            or type(source["slot"]) is not int or source["slot"] not in range(4)
-            or not isinstance(source["captured_at"], str)
-            or datetime.fromisoformat(source["captured_at"]).tzinfo is None):
+    validate_source_fields(source)
+    if not valid_uid(source["uid"], driver) or datetime.fromisoformat(source["captured_at"]).tzinfo is None:
         raise ValueError("Invalid GPA6 backup identity, firmware, formats or slot")
 
 
@@ -132,6 +145,15 @@ class RestoreScope(Enum):
     APEX_FULL = "apex-backup"
     VADER_PROFILE = "vader-profile"
     VADER_FULL = "vader-backup"
+
+    @property
+    def driver(self) -> Driver:
+        return {
+            RestoreScope.APEX_PROFILE: Driver.APEX6,
+            RestoreScope.APEX_FULL: Driver.APEX6,
+            RestoreScope.VADER_PROFILE: Driver.VADER5,
+            RestoreScope.VADER_FULL: Driver.VADER5,
+        }[self]
 
     @property
     def full(self) -> bool:

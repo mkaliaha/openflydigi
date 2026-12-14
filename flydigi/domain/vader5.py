@@ -9,49 +9,41 @@ recovery. New mapping edits use XMUL 1.10 under the qualified Vader rules.
 from __future__ import annotations
 
 from collections import Counter
-import copy
-from typing import Any, Mapping, Protocol
+from typing import Any, Mapping
 
-from ..codecs.gpa6 import actions, blocks, feedback, inspection, macros, migration, profile, rules, wire
+from ..codecs.gpa6 import actions, blocks, feedback, inspection, macros, profile, rules, wire
 from ..codecs.gpa6.issues import Issue
-from ..codecs.gpa6.motors import MotorConfig, SIDES
+from ..codecs.gpa6.motors import SIDES
+from ..codecs.gpa6.profiles import Gpa6Config, validate_domains
 from . import builds, controls
 from .devices import Driver
 from .gpa6_profile import SOURCE_FIELDS, Plan, Snapshot, validate_provenance
 from .gpa6_plan import Triggers, plan_blocks
-from .settings import validate_global
 
 
-class _Profile(Protocol):
-    """The portable profile omits the global block of a full backup."""
-    source: dict[str, Any]
-    mapping: profile.MappingConfig
-    lighting: bytes
-    motors: MotorConfig
-    _captured_mapping: bytes
-
-
-class Config:
+class Config(Gpa6Config):
     """Keep the original layout for recovery. Only new mapping edits use 1.10."""
 
+    cfg_id: int
+    _captured_mapping: bytes
+
     def __init__(self, blocks: Mapping[int, bytes | bytearray], source: dict[str, Any]) -> None:
-        self.source = copy.deepcopy(source)
-        self.cfg_id = source["slot"]
-        self.global_data = bytearray(blocks[1])
-        self.lighting = bytes(blocks[4])
-        self.mapping = profile.MappingConfig(blocks[5], self.cfg_id)
-        self.motors = MotorConfig(blocks[6])
+        super().__init__(blocks[5], blocks[4], blocks[6], source, cfg_id=source["slot"], global_data=blocks[1])
         self._captured_mapping = bytes(blocks[5])
 
-    def blocks(self) -> dict[int, bytes]:
-        return {1: bytes(self.global_data), 4: bytes(self.lighting),
-                5: bytes(self.mapping.blob), 6: bytes(self.motors.blob)}
+    @property
+    def global_data(self) -> bytearray:
+        return self.require_global()
+
+    @global_data.setter
+    def global_data(self, data: bytes | bytearray) -> None:
+        self._global = bytearray(data)
 
     def freeze(self) -> Snapshot:
         """Capture a draft without requiring a currently activatable mapping."""
         validate_source(self.source)
         _check_slot(self)
-        return Snapshot.capture(self, captured_mapping=self._captured_mapping)
+        return super().freeze()
 
     @classmethod
     def thaw(cls, snapshot: Snapshot) -> Config:
@@ -66,27 +58,8 @@ class Config:
     def describe_mapping(self) -> dict[str, Any]:
         return inspection.describe(self.mapping.blob, rules=rules.from_info(self.source))
 
-    def playback_issues(self) -> tuple[Issue, ...]:
-        return inspection.playback_issues(self.mapping.blob, rules=rules.from_info(self.source))
-
-    def matches_snapshot(self, other: Config) -> bool:
-        """Check the controller, firmware, active slot and all captured RAM blocks."""
-        return self.freeze().same_baseline(other.freeze())
-
-    def copy(self) -> Config:
-        return copy.deepcopy(self)
-
     def settings(self) -> dict[str, Any]:
         return blocks.global_config(self.global_data, self.source["format_versions"][0])
-
-    def set_setting(self, name: str, value: bool | int) -> None:
-        validate_global(name, value)
-        _, region = blocks.global_field(name)
-        self.global_data[region] = int(value).to_bytes(region.stop - region.start, "little")
-
-    def upgrade_mapping(self) -> None:
-        if blocks.mapping_header(self.mapping.blob)["version"] != "1.10":
-            self.mapping.blob[:] = migration.upgrade_to_110(self.mapping.blob)
 
     def vibration(self, target: str) -> dict[str, Any]:
         return feedback.HapticConfig(self.mapping.blob, self.motors.blob,
@@ -162,7 +135,7 @@ class MappingRefused(wire.ProtocolError):
         return f"{self}. Cannot make a restorable backup. Save diagnostics before changing the profile on the pad."
 
 
-def _validate_mapping(config: _Profile) -> None:
+def _validate_mapping(config: Gpa6Config) -> None:
     blob = config.mapping.blob
     build = rules.from_info(config.source)
     report = inspection.inspect_mapping(blob, rules=build)
@@ -188,12 +161,13 @@ def _validate_mapping(config: _Profile) -> None:
             config.mapping.vibration_curve(control, side)
 
 
-def validate_profile(config: _Profile) -> None:
+def validate_profile(config: Gpa6Config) -> None:
     """The library and full backups share profile and source validation."""
     validate_source(config.source)
+    validate_domains(config)
     for ram, magic in ((4, b"LGHT"), (5, b"XMUL")):
         data = config.lighting if ram == 4 else config.mapping.blob
-        if len(data) > wire.MAX_RAM_SIZE or data[4:8] != magic:
+        if data[4:8] != magic:
             raise wire.ProtocolError(f"expected a bounded wrapped {magic.decode()} block")
     blocks.encode_lighting(blocks.lighting_config(config.lighting))
     _validate_mapping(config)

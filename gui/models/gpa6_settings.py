@@ -10,8 +10,7 @@ from dataclasses import dataclass, field
 from PySide6.QtCore import QObject, Property, Signal, Slot
 from PySide6.QtQml import QmlElement, QmlUncreatable
 
-from flydigi.application.settings import SettingChange, reviewed_settings
-from flydigi.domain.gpa6_profile import Snapshot
+from flydigi.application.settings import SettingChange
 from flydigi.domain.settings import GLOBAL_VALUES, validate_global
 
 QML_IMPORT_NAME = "OpenFlydigi"
@@ -28,17 +27,6 @@ class SettingsView:
     editable: bool = False
     values: dict[str, int | bool] = field(default_factory=dict)
     wanted: dict[str, int | bool] = field(default_factory=dict)
-
-    @classmethod
-    def from_snapshot(cls, snapshot: Snapshot | None, *, editable: bool,
-                      change: SettingChange | None = None) -> SettingsView:
-        if snapshot is None:
-            return cls()
-        values = reviewed_settings(snapshot)
-        if not values:
-            return cls()
-        return cls(snapshot.uid, editable, values,
-                   {change.name: change.value} if change else {})
 
 
 @QmlElement
@@ -122,7 +110,7 @@ class Gpa6SettingsModel(QObject):
         except ValueError as exc:
             self._reject(str(exc))
             return
-        # A second edit can supersede an in-flight request on a queue which
-        # permits coalescing. A profile transaction instead locks its editor.
+        # A newer intent can supersede a queued value, including a return
+        # to the verified value while the first write is still in flight.
         if value != view.wanted.get(name, view.values[name]):
             self._submit(SettingChange(view.uid, name, value))

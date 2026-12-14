@@ -153,3 +153,98 @@ configuration handlers and compares covered mock responses with them.
 Board identity, USB and radio delivery, storage and timing are simulated.
 Physical bootloader behavior, actuator feel and retained flash need
 separate hardware checks.
+
+## Shared GPA6 implementation after b5e5254
+
+The previous transaction engine shared the final write sequence. The
+surrounding layers still built different reviews, submitted separate
+commands and updated different slot caches. This pass follows those
+operations from both front ends through recovery and readback.
+
+| Work | Verification |
+|---|---|
+| Mutable configuration and settings queue | Shared draft, copy isolation and reviewed coalescing. 199 focused tests and firmware replay passed. |
+| Capture and eligibility | 24 paired family tests. Same-slot selection uses the same exchanges as a full read, and refused selection stops before the first A3. |
+| Active edits and restore | The common planner checks the original RAM 5 and limits the authorized domains. All four file scopes re-plan against a fresh review under the claim. |
+| Packages and CLI | Common codecs, library and publication path. Preserved historical readers, directories, defaults, command output and consent. Verified both entry points and 34 device guard checks. |
+| Desktop and runtime | 295 integrated checks. Both settings views use a full review and one transaction queue. GPA6 no longer mirrors active slots into the legacy model. |
+| Independent review | Reproduced and fixed duplicate selectors, portable snapshot scope, retained layout validation, stale settings, failed submissions and missing telemetry on explicit Reload. |
+
+### Checks against the firmware images
+
+The [local replay](../../tools/firmware_acceptance/gpa6_profiles.py) now
+exports both scopes, changes lighting and sleep time through each image,
+and restores through the production catalog and pad. On both, a portable
+restore changed only lighting. A full restore also reverted sleep time.
+Both wrote a recovery package matching the outgoing four blocks. The
+receiver case separately verified a Vader edit, Save, reload and restore.
+
+In the original-layout corpus, the 9.0.8.6 handler retained all 483
+tested mappings exactly. The 7.2.2.8 handler retained 473, rejected two
+and rewrote eight. The mocks agreed with those outcomes. The separate
+Vader gyro conversion cases included 232 refusals and 216 rewritten
+results. These results justify retaining loader-specific checks for
+reversible edits. They do not qualify physical actuators, flash or USB
+behavior. Firmware images and receipts stay out of Git and CI.
+
+### Desktop comparison at 03106d3
+
+Used the [same seven actions](gpa6-session.md#follow-up-measurement) on
+both mock controllers. Count distinct executed production Python lines
+shared by both runs divided by the union. Each device produced identical
+line sets and command counts on two runs. Keep the unmodified measurement
+separate from two controlled comparisons. The first disconnects Apex-only
+screen, relay, haptic and playback updates. The second additionally skips
+the battery and transport refresh on the cached handle. All three still
+reload the full profile. These are local measurement changes only.
+
+| Included in the trace | GUI | Backend | Combined | Shared / union |
+|---|---:|---:|---:|---:|
+| Original seven actions at b5e5254 | 72.8% | 67.9% | 69.5% | 1,999 / 2,877 |
+| Original seven actions | 80.6% | 76.7% | 77.9% | 2,197 / 2,820 |
+| Without Apex-only updates | 83.8% | 78.4% | 80.1% | 2,197 / 2,744 |
+| Without those updates and cached telemetry at b5e5254 | 81.5% | 69.9% | 73.4% | 1,999 / 2,722 |
+| Without those updates and cached telemetry | 90.8% | 79.0% | 82.4% | 2,197 / 2,665 |
+
+In the last comparison, 396 backend lines ran on only one model. Of
+those, 114 were in codecs, 92 in drivers, 80 in domain rules, 35 in
+storage, 29 in application logic, 24 in runtime and 22 in other backend
+modules. Another 72 were in Qt. Starting both fixtures with converted
+XMUL 1.10 instead of the original 1.8 and 1.9 layouts gave 82.8% combined.
+Different initial layouts explain only a small part of the gap.
+
+### Command-line comparison
+
+Using the same mock builds with real devices hidden, run `show`, full
+backup, preview a two-setting edit, apply it, Save, full restore and
+switch from slot 1 to 2. Repeat each sequence in isolation after warmup.
+Both repetitions matched. Count the same categories of Python lines as
+above, with import and fixture setup outside the measurement.
+
+| Scope | b5e5254 | 03106d3 | Shared / union now |
+|---|---:|---:|---:|
+| CLI adapters including parser setup | 15.3% | 41.6% | 204 / 490 |
+| CLI adapters with parsers built before tracing | 16.6% | 74.7% | 115 / 154 |
+| Storage during those commands | 65.4% | 81.6% | 155 / 190 |
+| CLI and backend including parser setup | 49.2% | 64.8% | 1,462 / 2,257 |
+| CLI and backend with parsers already built | 55.4% | 71.5% | 1,373 / 1,921 |
+
+The Apex parser alone accounts for 235 lines executed on only one model.
+It registers individual motion, mapping, analog, actuator and playback
+commands even for a profile read. The common profile commands now register
+the same handlers. Existing public options, recovery locations and output
+remain compatibility decisions. Restricted receiver access, claimed handle
+lifetime and conservative rollback checks are hardware safety decisions.
+Neither comparison measures total repository duplication or establishes
+that every remaining branch is mandated by firmware.
+
+### Integrated checks
+
+The archived code at `03106d3` passed the backend, models, shell, QML,
+audio, voice and staging suites. Shell checks reported 544/544 and Qt
+Quick reported 184 passes with no skips. Python 3.9 entry points, strict
+typing of 92 modules, QML lint with generated types, REUSE, actionlint,
+packaging version checks and the test inventory passed. The optional
+monitor checks also passed against the four local game configurations.
+All controller tests in this pass used isolated mocks or local firmware
+with simulated peripherals. No physical hardware was exercised.

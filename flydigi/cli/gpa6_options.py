@@ -8,20 +8,27 @@ import argparse
 from pathlib import Path
 from typing import Any
 
+from ..registry import DEVICE_HELP
 from .common import Effect
 
 
 class _Guard(argparse.Action):
-    """A later flag cannot silently replace a chosen slot or recovery path."""
+    """A later flag cannot silently replace the target, slot or recovery path."""
 
     def __call__(self, parser: argparse.ArgumentParser, namespace: argparse.Namespace,
                  values: Any, option_string: str | None = None) -> None:
-        if self.dest == "recovery":
+        if self.dest in ("device", "recovery"):
             if getattr(namespace, self.dest, None) is not None:
+                if self.dest == "device":
+                    parser.error("Specify --device only once")
                 parser.error("Specify the recovery path only once")
         elif expected_slot(namespace) is not None:
             parser.error("Specify the active slot only once with --from-slot or --slot")
         setattr(namespace, self.dest, values)
+
+
+def device_selector(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--device", metavar="SELECTOR", action=_Guard, help=DEVICE_HELP)
 
 
 def slot_guard(parser: argparse.ArgumentParser, *, required: bool = False, alias: bool = False) -> None:

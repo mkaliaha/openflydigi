@@ -47,10 +47,14 @@ class Gpa6LightingTests(MockBusTests):
         app.selection.info_timer.stop()
         app.selection.devices_timer.stop()
         pad.history = deque()
-        lights = app.vader5.gpa6Lighting if vader else app.lighting
+        owner = app.navigation.currentGpa6
+        lights = owner.featureProperties("lighting")["lights"]
+        self.assertIs(lights, owner.profile.lights)
+        self.assertTrue(lights.canWrite)
 
         def dirty():
-            return app.vader5.lightingDirty if vader else app.lighting.dirty
+            self.assertEqual(lights.dirty, owner.lightingDirty)
+            return lights.dirty
 
         self.assertEqual(lights.effect, 5)
         lights.brightness = 32
@@ -81,7 +85,9 @@ class Gpa6LightingTests(MockBusTests):
         review = app.navigation.requestGpa6Write(app.navigation.currentGpa6, True, False)
         self.assertTrue(review)
         app.navigation.proceed(review)
-        until(lambda: not (app.vader5.busy if vader else app.lighting.writing))
+        self.assertTrue(lights.writing and not lights.canWrite)
+        until(lambda: not lights.writing)
+        self.assertTrue(lights.canWrite)
         self.assertFalse(dirty())
         decoded = blocks.lighting_config(pad.ram(4))
         self.assertEqual(decoded["vibration"], sync if vader else not sync)
@@ -100,7 +106,9 @@ class Gpa6LightingTests(MockBusTests):
         review = app.navigation.requestGpa6Write(app.navigation.currentGpa6, True, False)
         self.assertTrue(review)
         app.navigation.proceed(review)
-        until(lambda: not (app.vader5.busy if vader else app.lighting.writing))
+        self.assertTrue(lights.writing and not lights.canWrite)
+        until(lambda: not lights.writing)
+        self.assertTrue(lights.canWrite)
         self.assertFalse(dirty())
         lights.effect = 3
         self.assertEqual(lights.colours.colours(), [(255, 255, 255)])

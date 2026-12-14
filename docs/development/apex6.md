@@ -519,19 +519,19 @@ short or padded final chunk, trimming to the reported total length. Reads are
 limited to 4096 bytes per block: a 16-byte chunk and one-byte index cannot
 address more without wrapping. No unproven paging extension is used.
 
-`flydigi/drivers/apex_profiles.py` holds an advisory claim throughout capture, checks all
-four fingerprints again after reading them, compares A1 state and format
-versions, and verifies the full UUID. These checks detect observed changes;
-they do not make the firmware reads atomic or exclude third-party writers.
-The emulator's composition of the A1 CRC16s is a test assumption; the firmware's
-exact checksum coverage has not been recovered.
+The [shared GPA6 reader](../../flydigi/drivers/gpa6_capture.py) holds an
+advisory claim throughout capture. It rechecks all four fingerprints, the
+A1 state, format versions and full UUID. A third-party writer can still
+change the controller between checks.
 
-Snapshots preserve each block's raw bytes and CRC32. Read-only inspectors add
-v22/v25 global settings, XMUL v1.8/v1.9/v1.10 **header metadata only**, LGHT v2 settings,
-and the known layout-2 grip entries. The remaining mappings, macros, TLVs and
-trigger entries stay opaque. Unknown layouts and failed inner-format checks
-produce a `decode_error` alongside the unmodified bytes. A verified transfer
-therefore does not imply that its contents are understood or safe to restore.
+Snapshots preserve each block's raw bytes and CRC32. Both GPA6 drivers
+decode v22/v25 global settings, XMUL headers, supported mappings, macros,
+response curves, motion controls, LGHT v2 settings and layout-2 grip and
+trigger records. Loader and playback warnings use the selected build's
+rules. An unsupported layout or failed inner-format check produces a
+`decode_error` alongside the original bytes. A readable header remains
+available even if the remaining mapping cannot be decoded. A successful
+read alone grants no permission to restore or activate those bytes.
 Files are published atomically after capture and never replace an existing path.
 
 `tests/test_apex6_config.py` covers boundaries, numbered/compact replies,

@@ -17,11 +17,36 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from flydigi import gpa6, identity
-from flydigi.application.settings import SettingCancelled, SettingChange, set_setting
+from flydigi.application.settings import PendingSettings, SettingCancelled, SettingChange, set_setting
+from flydigi.domain.devices import SettingsRoute
 from flydigi.drivers import journal
 from flydigi.drivers.settings import ApexSettings
 from flydigi.mock.apex6 import FakeApex6
 from flydigi.storage import apex6, gpa6_settings, packages
+
+
+class PendingSettingsTests(unittest.TestCase):
+    def test_profile_settings_share_one_queue_and_require_each_readback(self):
+        for route in (SettingsRoute.EDITOR, SettingsRoute.INDEPENDENT):
+            for confirmed, reviewed in ((True, True), (False, True), (True, False)):
+                with self.subTest(route=route, confirmed=confirmed, reviewed=reviewed):
+                    queue = PendingSettings(route)
+                    first = SettingChange("pad", "a", True)
+                    last = SettingChange("pad", "b", 2)
+                    self.assertTrue(queue.offer(first, ()))
+                    self.assertFalse(queue.offer(SettingChange("pad", "b", 1), ("a",)))
+                    self.assertFalse(queue.offer(last, ("a",)))
+                    result = queue.complete(first, {"a": True, "b": 1}, confirmed=confirmed,
+                                            reviewed=reviewed, baseline=None, current=None, observed=None)
+                    if confirmed and reviewed:
+                        self.assertEqual(result, last)
+                    else:
+                        self.assertIsNone(result)
+                        self.assertFalse(queue.wanted)
+
+    def test_unknown_route(self):
+        with self.assertRaises(ValueError):
+            PendingSettings(None)
 
 
 class GlobalRecoveryTests(unittest.TestCase):

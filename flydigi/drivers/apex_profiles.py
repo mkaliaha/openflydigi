@@ -9,50 +9,43 @@ from functools import cached_property
 from typing import Callable
 
 from .. import gpa6, identity
-from ..application.apex_profiles import plan_edit, plan_editor, plan_feedback_edit, plan_profile
-from ..application.gpa6_profiles import EditorWrite
-from ..codecs.gpa6.blocks import RAM_BLOCKS, inspect_block, global_config, global_field, restorable_global
+from ..application.apex_profiles import plan_edit, plan_feedback_edit, plan_profile
+from ..application.gpa6_profiles import EditorWrite, plan_active
+from ..codecs.gpa6.blocks import RAM_BLOCKS, global_config, global_field, restorable_global
 from ..codecs.gpa6.feedback import HapticConfig
 from ..domain.settings import GlobalRecovery, validate_global
-from ..codecs.gpa6.profiles import DOMAINS, ProfileConfig, integer, validate
-from ..domain.devices import Driver, Operation
+from ..codecs.gpa6.profiles import ProfileConfig, integer, validate
+from ..domain.devices import Driver
 from ..domain.gpa6_profile import EditResult, Snapshot
-from .access import verify_handle
-from . import bus, gpa6_write
+from . import gpa6_capture, gpa6_write
 from .journal import report_restored, rollback_error
-from .gpa6_editor import ApexEditor, read_snapshot, verified_uid
+from .gpa6_editor import ApexEditor
 from .gpa6_pad import Gpa6Pad
 
 
-def snapshot(ctrl, *, expected_uid=None, recheck_info=False):
-    """Capture the active RAM, checking device and configuration consistency.
+def _qualify(ctrl, expected_uid):
+    found = identity.require(ctrl, "k6")
+    if found["dialect"] != "gpa6":
+        raise identity.WrongDevice("Apex 6 requires GPA6 framing")
+    protocol = gpa6.Protocol(ctrl)
+    uid = gpa6_capture.verified_uid(protocol, Driver.APEX6, expected_uid)
+    info = protocol.info()
+    if any(info[key] != found["info"][key] for key in ("device_type", "firmware", "features_raw")):
+        raise identity.WrongDevice("Controller or firmware changed before snapshot")
+    return gpa6_capture.Reader(protocol, uid, dict(found, info=info), protocol.versions())
 
-    Holds our advisory claim throughout; third-party programs and physical
-    profile buttons can still act. Check all fingerprints again at the end,
-    including A1's slot/global CRC16s and the complete device UUID.
-    """
-    with ctrl.claim(timeout=0):
-        identity.require(ctrl, "k6")
-        protocol = gpa6.Protocol(ctrl)
-        uid = verified_uid(protocol, Driver.APEX6, expected_uid)
-        info = protocol.info()
-        capture = read_snapshot(protocol, uid, info, protocol.versions(),
-                                schema="openflydigi.apex6.snapshot.v1", decode=inspect_block,
-                                recheck_info=recheck_info)
-        capture["mock"] = bus.is_mock(getattr(ctrl, "path", ""))
-        return capture
+
+def snapshot(ctrl, *, expected_uid=None, recheck_info=False, operation=None):
+    """Read the active RAM after identifying the selected Apex on this handle."""
+    return gpa6_capture.read(ctrl, _qualify, expected_uid=expected_uid, driver=Driver.APEX6, operation=operation,
+                             schema="openflydigi.apex6.snapshot.v1", recheck_info=recheck_info)
 
 
 def _from_snapshot(snapshot, name=None):
-    source = {key: snapshot["info"][key] for key in ("device_type", "features_raw", "firmware")}
-    source.update(uid=snapshot["uid"], slot=snapshot["active_slot"],
-                  captured_at=snapshot["captured_at"], format_versions=snapshot["format_versions"])
-    if "mock" in snapshot:
-        source["mock"] = snapshot["mock"]
-    blobs = {name: bytes.fromhex(snapshot["blocks"][name]["data_hex"]) for name in DOMAINS}
-    config = ProfileConfig(blobs["mapping"], blobs["lighting"], blobs["motors"], source,
-                           observed_global=bytes.fromhex(snapshot["blocks"]["global"]["data_hex"]),
-                           name=name or f"Profile {snapshot['active_slot'] + 1}", cfg_id=snapshot["active_slot"])
+    source, data = gpa6_capture.source(snapshot), gpa6_capture.ram(snapshot)
+    slot = source["slot"]
+    config = ProfileConfig(data[5], data[4], data[6], source, observed_global=data[1],
+                           name=name or f"Profile {slot + 1}", cfg_id=slot)
     validate(config)
     return config
 
@@ -115,17 +108,11 @@ class Apex6(Gpa6Pad[ProfileConfig]):
     def _status_reader(self):
         return self.reader
 
-    def snapshot(self):
-        return gpa6_write.read_retry(snapshot, self.ctrl, expected_uid=self.uid, recheck_info=True)
+    def _capture(self, operation):
+        return snapshot(self.ctrl, expected_uid=self.uid, recheck_info=True, operation=operation)
 
     def from_snapshot(self, capture):
         return _from_snapshot(capture)
-
-    def _plan_editor(self, edit, capture):
-        return plan_editor(edit, trigger_haptic=capture["info"]["trigger_haptic"])
-
-    def _authorize_switch(self, baseline):
-        verify_handle(self.ctrl, expected_uid=self.uid, driver=Driver.APEX6, operation=Operation.SWITCH)
 
     def _selection_transport(self, destination):
         return self.ctrl
@@ -188,7 +175,7 @@ def edit_ram(ctrl, ram_id, transform, *, save=False, expected_uid=None, require_
             else:
                 candidate.mapping.blob[:] = wanted
             edit_request = EditorWrite(current.freeze(), candidate.freeze(), lighting=ram_id == 4, save=save)
-            plan = plan_editor(edit_request, trigger_haptic=capture["info"]["trigger_haptic"])
+            plan = plan_active(pad.driver, edit_request)
             result = pad._execute(capture, plan, check_cancelled=check_cancelled, publish_recovery=publish_recovery)
             return EditResult(result.blocks()[ram_id], slot, save, plan.before, result.freeze())
         if wanted == before:

@@ -120,7 +120,7 @@ class Gpa6SessionTests(MockBusTests):
                 accepted = editor.gpa6Controller.finished(request, changed)
                 self.assertEqual(reentered, [True])
                 expected = original if return_to_same else None
-                self.assertEqual(editor.slots.stored(0), expected)
+                self.assertIsNone(editor.slots.stored(0))
                 self.assertEqual(editor.reviewedSnapshot, expected)
                 self.assertFalse(accepted)
 

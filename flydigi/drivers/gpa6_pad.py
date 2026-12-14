@@ -9,21 +9,17 @@ from threading import Event
 from typing import Any, Callable, Generic, TypeVar, final
 
 from .. import gpa6, identity
-from ..application.gpa6_profiles import EditorWrite, plan_switch
+from ..application.gpa6_profiles import BatchWrite, EditorWrite, plan_active, plan_switch
+from ..application.restore import Preview
 from ..application.settings import SettingChange, plan_settings
 from ..codecs.gpa6 import rules
-from ..domain.devices import Driver
-from ..domain.gpa6_profile import Plan, Snapshot
+from ..domain.devices import Driver, Operation
+from ..domain.gpa6_profile import Package, Plan, RestoreScope, Snapshot
 from . import gpa6_write
-from .gpa6_editor import checked_global, verified_uid
+from .gpa6_capture import Capture, active_state, checked_global, ram, verified_uid
 
 C = TypeVar("C", bound=gpa6_write.Configuration)
-Capture = dict[str, Any]
 Check = Callable[[], None]
-
-
-def _state(capture: Capture) -> tuple[int, ...]:
-    return (capture["active_slot"], *capture["slot_crc16"], capture["global_crc16"])
 
 
 def switch_rejected(error: BaseException) -> bool:
@@ -44,9 +40,7 @@ class _Selection(gpa6.Protocol):
 
     def check_destination(self, when: str = "before dispatch", *, staging: bool = False) -> None:
         capture = self.capture
-        expected = {block["ram_id"]: bytes.fromhex(block["data_hex"])
-                    for block in capture["blocks"].values()}
-        gpa6_write.check_ram(self, capture["active_slot"], expected)
+        gpa6_write.check_ram(self, capture["active_slot"], ram(capture))
         if self.versions() != tuple(capture["format_versions"]):
             raise gpa6.ReloadRequired("Profile formats changed after recovery backup")
         # A shortcut can complete during the build query. Keep A1 directly
@@ -55,7 +49,7 @@ class _Selection(gpa6.Protocol):
         if (any(info[key] != capture["info"][key] for key in ("device_type", "features_raw"))
                 or list(info["firmware"]) != capture["info"]["firmware"]):
             raise identity.WrongDevice("Controller or firmware changed before profile switch")
-        if self.config_state() != _state(capture):
+        if self.config_state() != active_state(capture):
             raise gpa6.ReloadRequired("Profile state changed after recovery backup")
         if self.uid() != capture["uid"]:
             raise identity.WrongDevice("Controller changed before profile switch")
@@ -98,16 +92,21 @@ class Gpa6Pad(ABC, Generic[C]):
             return state
 
     @abstractmethod
-    def snapshot(self) -> Capture:
-        """Qualify the handle, then read all four domains without selecting."""
+    def _capture(self, operation: Operation | None) -> Capture:
+        """Qualify the handle before reading all four active domains."""
+
+    @final
+    def snapshot(self, *, operation: Operation | None = None) -> Capture:
+        return gpa6_write.read_retry(self._capture, operation)
 
     @abstractmethod
     def from_snapshot(self, capture: Capture) -> C:
         """Decode a checked live capture with this model's loader rules."""
 
-    @abstractmethod
-    def _authorize_switch(self, baseline: Snapshot | None) -> None:
-        """Check model-specific evidence required before reading the outgoing profile."""
+    def _check_switch_review(self, baseline: Snapshot | None) -> None:
+        """A restricted transport can additionally require a prior full review."""
+        if baseline is not None and baseline.uid != self.uid:
+            raise identity.WrongDevice("Selected controller differs from the reviewed profile")
 
     @abstractmethod
     def _selection_transport(self, destination: int) -> Any:
@@ -127,12 +126,8 @@ class Gpa6Pad(ABC, Generic[C]):
             checked_global(capture)
         return self.from_snapshot(capture)
 
-    @abstractmethod
-    def _plan_editor(self, edit: EditorWrite, capture: Capture) -> Plan:
-        """Validate model-specific layout, migrations and actuator transitions."""
-
     @final
-    def write_editor(self, edit: EditorWrite, *, publish_recovery: Callable[[C], object],
+    def write_editor(self, edit: EditorWrite | BatchWrite, *, publish_recovery: Callable[[C], object],
                      check_cancelled: Check | None = None, cancelled: Event | None = None,
                      dispatched: Event | None = None) -> C:
         if self.uid != edit.baseline.uid:
@@ -141,7 +136,7 @@ class Gpa6Pad(ABC, Generic[C]):
             raise ValueError("A recovery backup is required before writing")
         with self.ctrl.claim(timeout=0):
             capture = self.snapshot()
-            plan = self._plan_editor(edit, capture)
+            plan = plan_active(self.driver, edit)
             return self._execute(capture, plan, publish_recovery=publish_recovery,
                                  check_cancelled=check_cancelled, cancelled=cancelled,
                                  dispatched=dispatched)
@@ -160,10 +155,38 @@ class Gpa6Pad(ABC, Generic[C]):
                     or (expected_slot is not None and current.slot != expected_slot)):
                 raise gpa6.ReloadRequired("Configuration or slot changed before settings edit. Reload the profile.")
             # A7 may require a layout migration. An ordinary A0 never does.
-            save_plan = self._plan_editor(EditorWrite(current, current, False, True), capture) if save else None
+            save_plan = plan_active(self.driver, EditorWrite(current, current, False, True)) if save else None
             plan = plan_settings(current, changes, save_plan=save_plan)
             return self._execute(capture, plan, publish_recovery=publish_recovery,
                                  cancelled=cancelled, dispatched=dispatched)
+
+    @final
+    def restore(self, review: Preview, *, load: Callable[[str], Package], publish_recovery: Callable[[C], object],
+                check_cancelled: Check | None = None, cancelled: Event | None = None,
+                dispatched: Event | None = None) -> Snapshot:
+        """Reopen the reviewed package under the claim and recompute every step."""
+        package = review.package
+        if not isinstance(package.scope, RestoreScope) or package.scope.driver is not self.driver:
+            raise ValueError("Restore scope differs from the selected controller")
+        if review.plan.before.uid != self.uid:
+            raise identity.WrongDevice("Restore review belongs to a different controller")
+        if not callable(publish_recovery):
+            raise ValueError("A recovery backup is required before restoring")
+
+        def publish(before: C) -> None:
+            publish_recovery(before)
+            # Writing the recovery file may block. Do not silently restore a replaced package.
+            if load(package.path) != package:
+                raise ValueError("Profile package changed during recovery. Review it again before restoring.")
+
+        with self.ctrl.claim(timeout=0):
+            capture = self.snapshot()
+            live = self.from_snapshot(capture).freeze()
+            # Even a no-op must verify the exact file and destination.
+            plan = review.verify(load(package.path), live)
+            result = self._execute(capture, plan, publish_recovery=publish, check_cancelled=check_cancelled,
+                                   cancelled=cancelled, dispatched=dispatched)
+            return result.freeze()
 
     @final
     def _execute(self, capture: Capture, plan: Plan, *,
@@ -183,8 +206,8 @@ class Gpa6Pad(ABC, Generic[C]):
                check_cancelled: Check | None = None, dispatched: Event | None = None) -> C:
         """Back up outgoing RAM, select once and verify the full destination."""
         with self.ctrl.claim(timeout=0):
-            self._authorize_switch(expected_config)
-            capture = self.snapshot()
+            self._check_switch_review(expected_config)
+            capture = self.snapshot(operation=Operation.SWITCH)
             before = self.from_snapshot(capture)
             original = checked_global(capture)
             baseline = before.freeze()
@@ -195,14 +218,14 @@ class Gpa6Pad(ABC, Generic[C]):
             verify_crc = rules.from_info(capture["info"]).verify_mapping_crc
             mapping = baseline.block(5)
             if verify_crc:
-                gpa6.check_mapping_crc(_state(capture), mapping, "before switch")
+                gpa6.check_mapping_crc(active_state(capture), mapping, "before switch")
             publish_recovery(before.copy())
 
             # A user prompt or file write can outlive the controller. Check
             # the full bytes again before granting a transport permission.
             fresh = self.snapshot()
             if (not self.from_snapshot(fresh).freeze().same_baseline(baseline)
-                    or original != checked_global(fresh) or _state(capture) != _state(fresh)):
+                    or original != checked_global(fresh) or active_state(capture) != active_state(fresh)):
                 raise gpa6.ReloadRequired("Configuration changed after recovery backup")
 
             protocol = _Selection(self._selection_transport(slot), fresh, check_cancelled, dispatched)
@@ -224,7 +247,7 @@ class Gpa6Pad(ABC, Generic[C]):
                     stored = observed["slot_crc16"][outgoing]
                     if stored and stored != crc:
                         raise gpa6.ProtocolError("Outgoing mapping changed after switch acknowledgment")
-                    gpa6.check_mapping_crc(_state(observed), result.block(5), "after switch")
+                    gpa6.check_mapping_crc(active_state(observed), result.block(5), "after switch")
                 return after
             except Exception as exc:
                 # A refusal of a later read is still an ambiguous selection.

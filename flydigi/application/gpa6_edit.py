@@ -4,12 +4,11 @@
 """Validate and stage one GPA6 edit document before any controller mutation."""
 from __future__ import annotations
 
-from typing import Any, Callable, Collection, Iterator, Protocol
+from typing import Any, Callable, Collection, Iterator
 
 from ..codecs.gpa6 import blocks, edits, migration, profiles, rules, wire
 from ..codecs.gpa6.feedback import HapticConfig
 from ..codecs.gpa6.profile import MappingConfig
-from ..domain.settings import validate_global
 
 _MAPPING = {"add_layer", "macros", "bindings", "timing", "curves", "zones", "gyro", "tilt_stick", "stick_mouse"}
 _CURVE = {"start", "end", "points"}
@@ -142,14 +141,8 @@ def _mapping(profile: MappingConfig, policy: edits.EditPolicy, changes: dict[str
         profile.set_motion_mapping("stick_mouse", changes["stick_mouse"])
 
 
-class _Profile(Protocol):
-    source: dict[str, Any]
-    mapping: MappingConfig
-    lighting: bytes
-
-
-def edit_draft(result: _Profile, baseline: MappingConfig, changes: dict[str, Any], *,
-               set_setting: Callable[[str, bool | int], None], set_vibration: Callable[..., None]) -> None:
+def edit_draft(result: profiles.Gpa6Config, baseline: MappingConfig, changes: dict[str, Any], *,
+               set_vibration: Callable[..., None]) -> None:
     """Stage a complete document on a private copy with its own settings and motor adapters."""
     build = rules.from_info(result.source)
     _fields("edit", changes, _MAPPING | {"settings", "lighting", "vibration"},
@@ -157,7 +150,7 @@ def edit_draft(result: _Profile, baseline: MappingConfig, changes: dict[str, Any
     if "settings" in changes:
         _fields("settings", changes["settings"], blocks.GLOBAL_FIELDS)
         for key, value in changes["settings"].items():
-            set_setting(key, value)
+            result.set_setting(key, value)
     if "lighting" in changes:
         result.lighting = _lighting(result.lighting, changes["lighting"])
     if changes.keys() & _MAPPING:
@@ -189,8 +182,8 @@ def edit_draft(result: _Profile, baseline: MappingConfig, changes: dict[str, Any
                     curves.append(item)
             # The readers validate the source layout. Some qualified loaders
             # also accept 1.8 data with the 1.10 authoring protocol.
-            if upgrade and blocks.mapping_header(result.mapping.blob)["version"] != "1.10":
-                result.mapping.blob[:] = migration.upgrade_to_110(result.mapping.blob)
+            if upgrade:
+                result.upgrade_mapping()
             policy = edits.EditPolicy(build, edits.Mode.BATCH)
             _mapping(result.mapping, policy, changes, zones, curves)
             if zones or "curves" in changes:
@@ -215,15 +208,8 @@ def apex_feedback(config: profiles.ProfileConfig) -> HapticConfig:
 
 def edited_apex(config: profiles.ProfileConfig, changes: dict[str, Any]) -> profiles.ProfileConfig:
     """Keep global settings bound to the selected live slot, never a portable profile."""
-    if config.observed_global is None:
-        raise ValueError("Editing requires a live capture with global settings")
+    config.require_global()
     result = config.copy()
-    global_data = bytearray(config.observed_global)
-
-    def set_setting(name: str, value: bool | int) -> None:
-        validate_global(name, value)
-        _, region = blocks.global_field(name)
-        global_data[region] = int(value).to_bytes(region.stop - region.start, "little")
 
     def set_vibration(target: str, *, enabled: bool | None = None, level: int | None = None) -> None:
         feedback = apex_feedback(result)
@@ -231,7 +217,6 @@ def edited_apex(config: profiles.ProfileConfig, changes: dict[str, Any]) -> prof
         result.mapping.blob[:] = feedback.mapping.blob
         result.motors.blob[:] = feedback.motors.blob
 
-    edit_draft(result, config.mapping, changes, set_setting=set_setting, set_vibration=set_vibration)
-    result.observed_global = bytes(global_data)
+    edit_draft(result, config.mapping, changes, set_vibration=set_vibration)
     profiles.validate(result)
     return result

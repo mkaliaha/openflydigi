@@ -10,9 +10,8 @@ import os
 from pathlib import Path
 import re
 import tempfile
-from typing import Any, Callable, Iterator
+from typing import Any, Iterator
 
-from ..domain.gpa6_profile import Package, RestoreScope, Snapshot
 from . import files
 
 MAX_PACKAGE_SIZE = 64 * 1024
@@ -22,13 +21,6 @@ _ENTRY = re.compile(r"[0-9a-f]{32}")
 def read(path: Path | str, *, maximum: int = MAX_PACKAGE_SIZE,
          label: str = "profile package") -> bytes:
     return files.read(path, maximum=maximum, label=label)
-
-
-def capture(path: Path | str, scope: RestoreScope, unpack: Callable[[bytes], Snapshot]) -> Package:
-    """Decode and fingerprint a single read, including the original metadata."""
-    source = Path(path).absolute()
-    raw = read(source)
-    return Package(str(source), hashlib.sha256(raw).hexdigest(), scope, unpack(raw))
 
 
 def decode(data: bytes | str, *, label: str = "profile package") -> Any:

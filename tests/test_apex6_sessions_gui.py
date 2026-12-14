@@ -337,7 +337,8 @@ class Gpa6Tests(unittest.TestCase):
         job = session.finish(request)
         session.verified_gpa6(request.candidate, submitted=job.candidate, written=(5, 6))
         self.assertEqual(profile._snapshot(), session.draft)
-        self.assertEqual(profile.slots.stored(0), session.baseline)
+        self.assertIsNone(profile.slots.stored(0))
+        self.assertIs(profile.reviewedSnapshot, session.baseline)
         self.assertTrue(profile.dirty and session.dirty)
 
     def test_vader_late_read_keeps_newer_unfinished_macro(self):
@@ -476,15 +477,14 @@ class RestoreTests(MockBusTests):
 
     def test_restore_blocks_save_and_preserves_a_newer_lighting_draft(self):
         entered, release = Event(), Event()
-        dispatch = apex_profiles.write_config
+        dispatch = apex_profiles.Apex6.restore
 
         def delayed(*args, **kwargs):
-            if kwargs.get("restore"):
-                entered.set()
-                release.wait(5)
+            entered.set()
+            release.wait(5)
             return dispatch(*args, **kwargs)
 
-        with patch.object(apex_profiles, "write_config", delayed):
+        with patch.object(apex_profiles.Apex6, "restore", delayed):
             self.nav.proceed(self.number)
             try:
                 self.assertTrue(entered.wait(2))

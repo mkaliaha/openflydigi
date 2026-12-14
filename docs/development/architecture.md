@@ -35,11 +35,13 @@ Ordinary legacy handles retain the legacy command restrictions.
 CLI and Qt submit [setting changes](../../flydigi/application/settings.py)
 in protocol units. The [drivers](../../flydigi/drivers/settings.py)
 verify the same target, dispatch once and report observed state. Legacy
-reads back individual settings. Apex verifies the global block and guards
-rollback. Vader requires the reviewed profile and recovery publication.
-The desktop verifies a [settings recovery record](../../flydigi/storage/gpa6_settings.py)
-before an Apex global edit. An unverifiable rollback blocks all slots of
-that UUID until a full read validates global RAM too.
+reads back individual settings. A GPA6 profile transaction covers all four
+RAM blocks even when changing a single field. Both editors serialize
+settings against the latest verified profile. Only an independent endpoint
+can acquire a fresh review when the page has none. The standalone Apex
+global API retains its [settings recovery record](../../flydigi/storage/gpa6_settings.py).
+An unverifiable rollback blocks all slots of that UUID until a full read
+validates global RAM too.
 Check retirement before dispatch. After dispatch, finish verification and
 any needed recovery even if the request has retired.
 
@@ -79,14 +81,20 @@ never saves the normalized source to flash.
 ## GPA6 profiles
 
 [Gpa6Pad](../../flydigi/drivers/gpa6_pad.py) owns passive status, verified
-reads, selection, editor writes and the execution of validated plans.
-Apex 6 and Pro use the same adapter with capability and build rules.
-GPA6 Vader uses its own restricted reader and command permissions.
-Both use [shared operation plans](../../flydigi/application/gpa6_profiles.py)
-and a [single write transaction](../../flydigi/drivers/gpa6_write.py).
-To add a variant, qualify its transport, decode its snapshots, specify
-accepted transitions and run the [family tests](../../tests/test_gpa6_family.py).
-Do not fork the transaction or make a model name select the protocol.
+reads, selection, editor writes, settings and restore. The [capture
+reader](../../flydigi/drivers/gpa6_capture.py) uses the adapter's qualified
+protocol. It binds the four RAM IDs to their named fields, decodes the
+same diagnostics and checks the final fingerprints and UUID. Slot selection
+and standalone probes use the same [eligibility checks](../../flydigi/drivers/targets.py).
+The restricted receiver still requires the exact Vader build, report
+layout and command permissions.
+
+The [common CLI](../../flydigi/cli/gpa6_profiles.py) owns profile commands,
+including lazy discovery, scope, consent, publication and verification.
+Entry points supply selection, defaults, help, output and additional
+commands. Register a new shared command once. Test it on [both entry
+points](../../tests/test_gpa6_cli.py), including its behavior before the
+first device read and on an unconfirmed reply.
 
 An explicit switch verifies the outgoing backup and rereads all four
 blocks before granting selection. Recheck fingerprints, formats, build,
@@ -117,17 +125,23 @@ Keep interactions between multiple actions in the playback checks.
 For local edits, match surviving records before reusing positions so
 deleting one record cannot transfer its reserved bytes to another.
 
-[Immutable snapshots](../../flydigi/domain/gpa6_profile.py) retain their source
-and working slot separately. A [pure Apex plan](../../flydigi/application/apex_profiles.py)
-declares the required reads and orders changes to RAM and trigger modes.
-A narrow lighting edit on protocol 110 widens for Save so a required mapping
-conversion and the lighting change share one rollback journal. The
-[Vader planner](../../flydigi/domain/vader5.py) also checks global fields
-and the family’s loader restrictions. File publication stays in adapters.
-The caller supplies a recovery publisher wherever a fresh backup is required.
+[Gpa6Config](../../flydigi/codecs/gpa6/profiles.py) is the common mutable
+value. Its portable domains are lighting, mapping and motor records.
+[Immutable snapshots](../../flydigi/domain/gpa6_profile.py) separate the
+working slot from source metadata. A live review retains global RAM.
+A retained factory mapping must match the reviewed bytes before editing.
 
-The [Apex editor](../../flydigi/drivers/gpa6_editor.py) and [guarded Vader transport](../../flydigi/drivers/vader5.py)
-recheck the build and UUID at dispatch, including staged data and recovery.
+[Active edit planning](../../flydigi/application/gpa6_profiles.py) checks
+a single editor or an explicitly scoped batch against that review.
+[Block planning](../../flydigi/domain/gpa6_plan.py) orders the reversible
+changes. A lighting Apply leaves XMUL alone. Save also checks any required
+mapping migration. Keep the [Apex layout conversion](../../flydigi/application/apex_profiles.py)
+and [Vader loader rules](../../flydigi/domain/vader5.py) separate from
+the [shared transaction](../../flydigi/drivers/gpa6_write.py). Extend the
+[family tests](../../tests/test_gpa6_family.py) for every new variant.
+
+The [GPA6 editor](../../flydigi/drivers/gpa6_editor.py) rechecks the build
+and UUID at dispatch, including staged data and recovery.
 The [journal](../../flydigi/drivers/journal.py) records an effect only after
 the last guard and before transmitting the command. Roll back only from
 our exact intermediate bytes. A7 is outside the journal. Never infer flash
@@ -142,9 +156,11 @@ regular files and portable JSON. [Packages](../../flydigi/storage/packages.py)
 add fingerprints and no-overwrite publication. Family codecs validate the
 contents. A [GPA6 restore preview](../../flydigi/application/restore.py) binds one
 package, restore scope, destination, converted plan and issue identities.
-[Restore](../../flydigi/drivers/restore.py) reopens the source under the
-claim, checks the verified live baseline, publishes recovery when needed
-and rechecks the file before dispatch. [Legacy backup review](../../flydigi/application/legacy_import.py)
+[Gpa6Pad.restore](../../flydigi/drivers/gpa6_pad.py) reopens the source
+under the claim and recomputes the plan against live RAM. Only that fresh
+plan can run. When recovery is needed, the caller publishes the outgoing
+state and the driver rechecks the file before dispatch. The [catalog](../../flydigi/storage/catalog.py)
+selects the decoder, scope and recovery location for both front ends. [Legacy backup review](../../flydigi/application/legacy_import.py)
 also records the destination store layout. The desktop asks for a decision
 when the raw file lacks the separate macro recordings.
 

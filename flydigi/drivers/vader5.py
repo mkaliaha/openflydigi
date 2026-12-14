@@ -8,21 +8,17 @@ Command 7 advertises mapping protocol 110 even with factory XMUL 1.8 in RAM.
 """
 from __future__ import annotations
 
-from functools import partial
 from threading import Event
 from typing import Callable
 
 from .. import device, gpa6, identity
-from ..codecs.gpa6 import inspection, rules
-from ..codecs.gpa6.blocks import inspect_block
-from ..codecs.gpa6.motors import MotorConfig
 from ..domain import builds
 from ..domain.devices import Driver
 from ..domain.vader5 import (
     Config, MappingRefused, plan, validate,
 )
-from . import bus, gpa6_write
-from .gpa6_editor import Gpa6Editor, read_snapshot, verified_uid
+from . import bus, gpa6_capture, gpa6_write
+from .gpa6_editor import Gpa6Editor
 from .gpa6_pad import Gpa6Pad
 
 
@@ -78,25 +74,11 @@ def reader(ctrl, found=None):
     protocol = gpa6.Protocol(transport)
     # Keep the entire wire UUID for selection, including the three padding
     # bytes. A legacy selector for the same physical controller is shorter.
-    uid = verified_uid(protocol, Driver.VADER5)
+    uid = gpa6_capture.verified_uid(protocol, Driver.VADER5)
     versions = protocol.versions()
     if versions != build.versions:
         raise gpa6.ReloadRequired(f"unsupported Vader 5 Pro GPA6 formats {versions}")
     return protocol, uid, versions
-
-
-def _decode(ram_id, data, versions, *, build):
-    if ram_id == 5:
-        return inspection.describe(data, rules=build)
-    result = inspect_block(ram_id, data, versions)
-    if ram_id == 6:
-        motors = MotorConfig(data)
-        result["decoded_scope"] = "persistent grip and trigger motors"
-        result["triggers"] = {}
-        for side in ("left", "right"):
-            trigger = motors.trigger(side)
-            result["triggers"][side] = {"mode": trigger["mode"], "params_hex": trigger["params"].hex()}
-    return result
 
 
 def snapshot_at(path: str, *, expected_uid: str) -> dict:
@@ -107,29 +89,25 @@ def snapshot_at(path: str, *, expected_uid: str) -> dict:
         return snapshot(ctrl, expected_uid=expected_uid)
 
 
-def snapshot(ctrl, *, expected_uid):
+def _qualify(ctrl, expected_uid):
+    # On a shared 2401 receiver, repeat command 1 in GPA6 framing without legacy retries.
+    found, protocol, uid, versions = identify_reader(ctrl)
+    if uid != expected_uid:
+        raise identity.WrongDevice("selected Vader 5 Pro UUID changed before snapshot")
+    return gpa6_capture.Reader(protocol, uid, found, versions)
+
+
+def snapshot(ctrl, *, expected_uid, operation=None):
     """Capture only active RAM. Never change slots, apply, save or restore."""
-    with ctrl.claim(timeout=0):
-        # Discovery already selected the GPA6 driver. On a shared 2401
-        # receiver, repeat command 1 in GPA6 framing without legacy retries.
-        found = identity.identify(ReadOnly(ctrl))
-        protocol, uid, versions = reader(ctrl, found)
-        if uid != expected_uid:
-            raise identity.WrongDevice("selected Vader 5 Pro UUID changed before snapshot")
-        decode = partial(_decode, build=rules.from_info(found["info"]))
-        data = read_snapshot(protocol, uid, found["info"], versions,
-                             schema="openflydigi.vader5.snapshot.v1", decode=decode, recheck_info=True)
-        if any(not block["length"] for block in data["blocks"].values()):
-            raise gpa6.ProtocolError("empty Vader 5 Pro configuration block")
-        data["mock"] = bus.is_mock(getattr(ctrl, "path", ""))
-        return data
+    data = gpa6_capture.read(ctrl, _qualify, expected_uid=expected_uid, driver=Driver.VADER5, operation=operation,
+                             schema="openflydigi.vader5.snapshot.v1")
+    if any(not block["length"] for block in data["blocks"].values()):
+        raise gpa6.ProtocolError("empty Vader 5 Pro configuration block")
+    return data
 
 
 def _from_snapshot(snapshot):
-    source = {key: snapshot["info"][key] for key in ("device_type", "firmware", "features_raw")}
-    source.update({key: snapshot[key] for key in ("uid", "mock", "captured_at", "format_versions")})
-    source["slot"] = snapshot["active_slot"]
-    config = Config({b["ram_id"]: bytes.fromhex(b["data_hex"]) for b in snapshot["blocks"].values()}, source)
+    config = Config(gpa6_capture.ram(snapshot), gpa6_capture.source(snapshot))
     try:
         validate(config)
     except MappingRefused as exc:
@@ -168,16 +146,13 @@ class Gpa6Vader5(Gpa6Pad[Config]):
             raise identity.WrongDevice("Selected Vader 5 Pro UUID changed.")
         return protocol
 
-    def snapshot(self):
-        return gpa6_write.read_retry(snapshot, self.ctrl, expected_uid=self.uid)
+    def _capture(self, operation):
+        return snapshot(self.ctrl, expected_uid=self.uid, operation=operation)
 
     def from_snapshot(self, capture):
         return _from_snapshot(capture)
 
-    def _plan_editor(self, edit, capture):
-        return plan(Config.thaw(edit.baseline), Config.thaw(edit.candidate), save=edit.save)
-
-    def _authorize_switch(self, baseline):
+    def _check_switch_review(self, baseline):
         if baseline is None or baseline.uid != self.uid:
             raise identity.WrongDevice("selected Vader UUID differs from the reviewed configuration")
         validate(Config.thaw(baseline))

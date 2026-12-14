@@ -661,7 +661,7 @@ class MacroWorkerTests(unittest.TestCase):
         self.assertTrue(profile.dirty)
         self.pad.change_profile(3)
         self.app.editing.read_the_rest(keep_edits=True)
-        until(lambda: profile.slots.active == 3)
+        until(lambda: profile.gpa6Controller.active_slot == 3)
         self.assertEqual(editor.delay, 123)
         self.assertTrue(editor.draftDirty)
         self.assertFalse(profile.canSaveToFlash)

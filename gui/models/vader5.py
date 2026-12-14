@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 from ..coordinators.gpa6 import Gpa6Controller
-from ..jobs.requests import Gpa6Job, VaderRequest
+from ..jobs.requests import VaderRequest
 
 from PySide6.QtCore import QObject, Property, QUrl, Signal, Slot
 from PySide6.QtQml import QmlElement
@@ -13,7 +13,7 @@ from PySide6.QtQml import QmlElement
 from flydigi.application import vader5_edit
 from flydigi.domain.devices import Driver
 from flydigi.domain.gpa6_profile import RestoreScope, Snapshot
-from flydigi.domain.sessions import Recovery, Review
+from flydigi.domain.sessions import Review
 from .gpa6_analog import Gpa6AnalogModel
 from .gpa6_buttons import Gpa6ButtonsModel
 from .gpa6_gyro import Gpa6GyroModel
@@ -21,8 +21,9 @@ from .gpa6_macros import Gpa6MacrosModel
 from .gpa6_motion_mapping import Gpa6MotionMappingModel
 from .gpa6_layouts import VaderLayout
 from .gpa6_profile import Gpa6Profile
-from .gpa6_settings import Gpa6SettingsModel, SettingsView
-from .lighting import LightingEditor, to_hex
+from .gpa6_settings import Gpa6SettingsModel
+from .settings import SettingsModel
+from .lighting import LightingEditor, LightingModel, to_hex
 from .vader5_library import VaderLibraryModel
 
 QML_IMPORT_NAME = "OpenFlydigi"
@@ -37,6 +38,7 @@ class Vader5Model(QObject):
     requested = Signal(object)
     openRequested = Signal()
     targetChanged = Signal()
+    liveChanged = Signal()
     profileReplacing = Signal()
 
     def __init__(self, devices):
@@ -58,14 +60,15 @@ class Vader5Model(QObject):
         self._recording = False
         self._restore = None
         # Vibration sync is not verified on the restricted Vader receiver.
-        self._lights = LightingEditor(self, allow_sync=False, editable=lambda: self.canEditDraft)
-        self.gpa6.bind_lights(self._lights)
+        self._lights = LightingModel(self, allow_sync=False)
+        self._lights.clearProfile()
+        self._settings = SettingsModel(self)
+        self.gpa6Controller.bind_editors(self._settings, self._lights)
         self._lights.editRejected.connect(self._lighting_error)
         self.changed.connect(self._lights.invalidatePicker)
         self._message = self._restore_info = ""
-        self._gpa6_settings = Gpa6SettingsModel(
-            self, self._settings_view, self.gpa6Controller.submit_setting, self._reject_setting)
-        self.changed.connect(self._gpa6_settings.sync)
+        self._settings.failed.connect(self._setting_message)
+        self._settings.status.connect(self._setting_message)
         self._library = VaderLibraryModel(self)
         self._library.deviceRequested.connect(self._library_request)
         devices.relayTargetChanged.connect(self._selection)
@@ -130,6 +133,9 @@ class Vader5Model(QObject):
         # A missing device can return at another node. Keep local edits only
         # for the same selected UUID. All writes still compare the live bytes.
         if not same:
+            self._settings.retire()
+            if target:
+                self._settings.bind_target(target.uid, self.gpa6Controller.driver)
             if switched or not self.loaded:
                 self._session.select(target.uid if target else "")
             else:
@@ -157,6 +163,8 @@ class Vader5Model(QObject):
             request.cancelled.set()
             request.stop.set()
             self._session.finish(request)
+            if request.action in ("record", "vibration"):
+                self.liveChanged.emit()
 
     def shutdown(self):
         # aboutToQuit may bypass both UI guards. The worker signals done
@@ -188,7 +196,7 @@ class Vader5Model(QObject):
 
     @Property(bool, notify=changed)
     def loaded(self):
-        return self._session.baseline is not None
+        return self.gpa6Controller.loaded
 
     @Property(int, notify=changed)
     def slot(self):
@@ -196,11 +204,11 @@ class Vader5Model(QObject):
 
     @Property(bool, notify=changed)
     def reloadRequired(self):
-        return bool(self._session.recovery)
+        return self.gpa6Controller.reloadRequired
 
     @Property(bool, notify=changed)
     def verifyRequired(self):
-        return self._session.recovery in (Recovery.AWAY, Recovery.VERIFY, Recovery.CONFLICT)
+        return self.gpa6Controller.verifyRequired
 
     @Property(bool, notify=changed)
     def canReload(self):
@@ -222,15 +230,15 @@ class Vader5Model(QObject):
 
     @Property(bool, notify=changed)
     def profileDirty(self):
-        return self.gpa6.profile_dirty
+        return self.gpa6Controller.profileDirty
 
     @Property(bool, notify=changed)
     def lightingDirty(self):
-        return self.gpa6.lightingDirty
+        return self.gpa6Controller.lightingDirty
 
     @Property(bool, notify=changed)
     def dirty(self):
-        return self.profileDirty or self.lightingDirty
+        return self.gpa6Controller.dirty
 
     @Property(bool, notify=changed)
     def editable(self):
@@ -266,6 +274,7 @@ class Vader5Model(QObject):
     def recordingReady(self, request):
         if request is self._pending and self.liveAction == "record" and not request.stop.is_set():
             self._recording = True
+            self.liveChanged.emit()
             self.changed.emit()
 
     @Slot(int, str)
@@ -302,6 +311,8 @@ class Vader5Model(QObject):
         if request.mutates:
             self._writing = request
         self.requested.emit(request)
+        if action in ("record", "vibration"):
+            self.liveChanged.emit()
         self.changed.emit()
 
     @Slot(int, int)
@@ -405,6 +416,8 @@ class Vader5Model(QObject):
         elif result is not None and action == "restore":
             self.gpa6Controller.read(result, revision=job.revision, destination=self._session.slot)
             return
+        if action in ("record", "vibration"):
+            self.liveChanged.emit()
         self.changed.emit()
 
     def gpa6Read(self, observed, decision):
@@ -452,13 +465,9 @@ class Vader5Model(QObject):
 
     @Property(Gpa6SettingsModel, constant=True)
     def gpa6Settings(self):
-        return self._gpa6_settings
+        return self._settings.gpa6Settings
 
-    def _settings_view(self):
-        change = self._pending.setting if isinstance(self._pending, Gpa6Job) else None
-        return SettingsView.from_snapshot(self._session.baseline, editable=self.editable, change=change)
-
-    def _reject_setting(self, message):
+    def _setting_message(self, message):
         self._message = message
         self.changed.emit()
 

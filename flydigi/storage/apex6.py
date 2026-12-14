@@ -8,18 +8,12 @@ from pathlib import Path
 import uuid
 
 from ..codecs.gpa6.blocks import global_config
-from ..codecs.gpa6.profiles import DOMAINS, ProfileConfig, validate, validate_source
-from ..domain.gpa6_profile import Package, RestoreScope
-from . import gpa6_packages, packages
+from ..codecs.gpa6.profiles import DOMAINS, Gpa6Config, ProfileConfig, validate, validate_source
+from ..domain.gpa6_profile import RestoreScope
+from . import gpa6_packages
 from .packages import MAX_PACKAGE_SIZE
 
 SCHEMA = gpa6_packages.PROFILE_SCHEMA
-
-
-def pack_config(config: ProfileConfig) -> bytes:
-    """A portable profile always omits global settings, even from a full read."""
-    validate(config)
-    return gpa6_packages.pack(RestoreScope.APEX_PROFILE, config.freeze(), name=config.name)
 
 
 def _validate_backup(config: ProfileConfig) -> None:
@@ -31,71 +25,42 @@ def _validate_backup(config: ProfileConfig) -> None:
     global_config(data, config.source["format_versions"][0])
 
 
-def pack_backup(config: ProfileConfig) -> bytes:
-    _validate_backup(config)
-    return gpa6_packages.pack(RestoreScope.APEX_FULL, config.freeze(), name=config.name)
-
-
-def _config(document: gpa6_packages.Document, *, full: bool, cfg_id: int | None = None) -> ProfileConfig:
-    expected = RestoreScope.APEX_FULL if full else RestoreScope.APEX_PROFILE
-    if document.scope is not expected:
-        raise ValueError("Expected an Apex controller backup" if full else "Expected an Apex profile package")
+def _config(document: gpa6_packages.Document) -> ProfileConfig:
     validate_source(document.source)
     values = document.blocks
-    result = ProfileConfig(values[5], values[4], values[6], document.source, name=document.name,
-                           cfg_id=document.source["slot"] if full else cfg_id,
-                           observed_global=values.get(1))
-    if full:
-        _validate_backup(result)
-    else:
-        validate(result)
+    return ProfileConfig(values[5], values[4], values[6], document.source, name=document.name,
+                         cfg_id=document.source["slot"] if document.scope.full else None,
+                         observed_global=values.get(1))
+
+
+def _extract(document: gpa6_packages.Document) -> ProfileConfig:
+    result = BACKUP.from_document(document)
+    result.observed_global = None
+    result.cfg_id = result.mapping.cfg_id = None
     return result
 
 
-def _portable(document: gpa6_packages.Document, cfg_id: int | None = None) -> ProfileConfig:
-    """Validate all four blocks before extracting the portable part of a backup."""
-    if document.scope.full:
-        result = _config(document, full=True)
-        result.observed_global = None
-        result.cfg_id = result.mapping.cfg_id = cfg_id
-        return result
-    return _config(document, full=False, cfg_id=cfg_id)
+BACKUP = gpa6_packages.Format(RestoreScope.APEX_FULL, ProfileConfig, "an Apex controller backup",
+                              _config, lambda config: config.name, validate=_validate_backup)
+PROFILE = gpa6_packages.Format(RestoreScope.APEX_PROFILE, ProfileConfig, "an Apex profile package",
+                               _config, lambda config: config.name, validate=validate, extract=_extract)
+
+pack_config = PROFILE.pack
+load_config = PROFILE.load
+load_package = PROFILE.load_package
+export_config = PROFILE.export
+pack_backup = BACKUP.pack
+unpack_backup = BACKUP.unpack
+load_backup = BACKUP.load
+load_recovery = BACKUP.load_package
+export_backup = BACKUP.export
 
 
 def unpack_config(data: bytes | str, cfg_id: int | None = None, *, allow_backup: bool = False) -> ProfileConfig:
-    document = gpa6_packages.decode(data)
-    if allow_backup:
-        return _portable(document, cfg_id)
-    return _config(document, full=False, cfg_id=cfg_id)
-
-
-def load_config(path: Path | str, *, allow_backup: bool = False) -> ProfileConfig:
-    return unpack_config(packages.read(path), allow_backup=allow_backup)
-
-
-def load_package(path: Path | str, *, allow_backup: bool = False) -> Package:
-    return packages.capture(path, RestoreScope.APEX_PROFILE,
-                            lambda raw: unpack_config(raw, allow_backup=allow_backup).freeze())
-
-
-def unpack_backup(data: bytes | str) -> ProfileConfig:
-    return _config(gpa6_packages.decode(data), full=True)
-
-
-def load_backup(path: Path | str) -> ProfileConfig:
-    return unpack_backup(packages.read(path))
-
-
-def load_recovery(path: Path | str) -> Package:
-    return packages.capture(path, RestoreScope.APEX_FULL, lambda raw: unpack_backup(raw).freeze())
-
-
-def export_config(path: Path | str, config: ProfileConfig) -> None:
-    packages.publish_bytes(path, pack_config(config))
-
-
-def export_backup(path: Path | str, config: ProfileConfig) -> None:
-    packages.publish_bytes(path, pack_backup(config))
+    """The working slot can differ from the original capture recorded by the file."""
+    result = PROFILE.unpack(data, allow_backup=allow_backup)
+    result.cfg_id = result.mapping.cfg_id = cfg_id
+    return result
 
 
 def recovery_path() -> Path:
@@ -108,13 +73,19 @@ def publish_recovery(before: ProfileConfig, *, path: Path | str | None = None) -
     return gpa6_packages.publish_recovery(destination, before, export=export_backup, load=load_backup)
 
 
-class Library(gpa6_packages.Library[ProfileConfig]):
-    def __init__(self, directory: Path | str | None = None) -> None:
-        super().__init__(gpa6_packages.folder("apex6", "profiles") if directory is None else directory,
-                         RestoreScope.APEX_PROFILE, project=_portable, pack_profile=pack_config)
+class Library(gpa6_packages.Library[ProfileConfig, ProfileConfig]):
+    profile = PROFILE
+    backup = BACKUP
 
-    def add(self, config: ProfileConfig, *, name: str | None = None) -> str:
-        return self._add(config, name)
+    def __init__(self, directory: Path | str | None = None) -> None:
+        super().__init__(directory, family="apex6", thaw=ProfileConfig.thaw, portable=lambda config: config)
+
+    def recover(self, before: Gpa6Config, operation: str, destination: Path | str | None) -> tuple[Path, str | None]:
+        current = self.backup.require(before)
+        if destination is None and operation in ("switch", "restore"):
+            entry = self.publish_recovery(current, operation=operation)
+            return self.path(entry), entry
+        return publish_recovery(current, path=destination), None
 
     def publish_recovery(self, current: ProfileConfig, *, operation: str = "restore") -> str:
         """Store a full recovery file. Library previews and exports stay profile-only."""
@@ -122,6 +93,6 @@ class Library(gpa6_packages.Library[ProfileConfig]):
             raise ValueError("Unknown Apex recovery operation")
         entry = uuid.uuid4().hex
         before = current.copy()
-        before.name = f"Before {operation} — profile {current.cfg_id + 1}"
+        before.name = f"Before {operation} — profile {current.active_slot() + 1}"
         publish_recovery(before, path=self.path(entry))
         return entry

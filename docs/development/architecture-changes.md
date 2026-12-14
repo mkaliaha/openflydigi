@@ -24,6 +24,14 @@ Existing backup locations, command names and slot numbering remain in use.
   Interrupting a configuration write now returns 130, even after the
   device may have received Save. Check the active state before retrying.
   Stopping live playback still returns success after normal cleanup.
+- Both GPA6 commands reject repeated `--device` selectors before discovery.
+  The original CLI spellings, one-based slot numbers and file defaults
+  remain available. Apex diagnostics now include supported XMUL fields and
+  persistent trigger records alongside the original bytes.
+- Both GPA6 settings pages refresh the complete active review while an
+  editor is open. An external change after that refresh requires another
+  review before a write. Selecting Reload also refreshes battery and
+  transport information on handles that provide it.
 - On legacy Vader 5 Pro receivers, a missing reply no longer causes the
   transport to resend settings, restart, activation, Save, Switch copy or
   reset commands. The controller may already have acted on the first

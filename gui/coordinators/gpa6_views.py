@@ -26,12 +26,12 @@ class Gpa6View:
         return dict(self.components[key][1]) if key in self.components else {}
 
 
-def features(controller, settings, lights, guidance):
+def features(controller, guidance):
     profile = controller.profile
     return {
         "controller": ("Gpa6Slots", dict(controller=controller)),
-        "device": ("Gpa6Settings", dict(editor=settings, mappingGuidance=guidance)),
-        "lighting": ("LightingEditorCard", dict(lights=lights)),
+        "device": ("Gpa6Settings", dict(editor=controller.settings.gpa6Settings, mappingGuidance=guidance)),
+        "lighting": ("LightingEditorCard", dict(lights=profile.lights)),
         "buttons": ("Gpa6ButtonsEditor", dict(editor=profile.buttons)),
         "macros": ("Gpa6MacrosEditor", dict(editor=profile.macros)),
         "sticks": ("Gpa6Sticks", dict(editor=profile.sticks, motion=profile.mouse)),
@@ -45,7 +45,7 @@ def features(controller, settings, lights, guidance):
 def bind_gpa6_views(app):
     """Only these bindings know the concrete library and actuator editors."""
     profile, lights, pad = app.profile, app.lighting, app.vader5
-    apex = features(profile.gpa6Controller, app.settings.gpa6Settings, lights,
+    apex = features(profile.gpa6Controller,
                     "Press Turbo with a button to toggle rapid fire. "
                     "On Apex 6 Pro, hold M1, add Turbo and the desired button, "
                     "then hold all three for 1.5 seconds to remap M1. "
@@ -66,7 +66,7 @@ def bind_gpa6_views(app):
     app.padSelectionChanged.connect(profile.gpa6Controller.changed)
     profile.keysChanged.connect(profile.gpa6Controller.changed)
 
-    rotary = features(pad.gpa6Controller, pad.gpa6Settings, pad.gpa6Lighting,
+    rotary = features(pad.gpa6Controller,
                       "For a local remap, hold Turbo, the extra button and the target together. "
                       "Omitting the target can prevent the profile from loading.")
     rotary["vibration"] = ("VaderVibration", dict(pad=pad))

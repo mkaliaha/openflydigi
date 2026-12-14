@@ -62,30 +62,35 @@ class SharedJobs(MockBusTests):
             self.assertEqual([type(r.operation) for _, r, _ in calls], [jobs.Poll])
             self.assertNotIn(0xa3, [cmd for cmd, _ in pad.history])
 
-            if vader:
-                editor.switchSlot(editor.revision, 2)
-            else:
-                editor.select(1)
+            owner = nav.currentGpa6
+            self.assertIs(owner, editor.gpa6Controller)
+            telemetry = []
+            app.requestInfo.connect(lambda: telemetry.append("info"))
+            app.requestTransport.connect(lambda: telemetry.append("transport"))
+            nav.requestProfile(-1)
             idle()
-            self.assertEqual((pad.slot, editor.gpa6Config.cfg_id), (1, 1))
-            wanted = not (editor.settings["quick_switch"] if vader else app.settings.quickSwitch)
-            if vader:
-                editor.writeSetting("quick_switch", wanted)
-            else:
-                app.settings.quickSwitch = wanted
+            self.assertEqual(telemetry, [] if vader else ["info", "transport"])
+            self.assertIsInstance(calls[-1][1].operation, jobs.Read)
+            telemetry.clear()
+            owner.switch(1, owner.revision)
             idle()
-            self.assertEqual(editor.settings["quick_switch"] if vader else app.settings.quickSwitch, wanted)
+            self.assertEqual((pad.slot, owner.active_slot, editor.gpa6Config.cfg_id), (1, 1, 1))
+            self.assertIsNone(app.profile.slots.stored(1))
+            settings = owner.featureProperties("device")["editor"]
+            wanted = not settings.values["quick_switch"]
+            before_settings = owner.session.baseline
+            settings.write("quick_switch", wanted)
+            idle()
+            self.assertEqual(settings.values["quick_switch"], wanted)
+            self.assertEqual(owner.session.baseline.global_data, pad.ram(1))
             before = pad.ram(4), pad.ram(5)
-            if vader:
-                editor.setLight("mode", 2)
-            else:
-                app.lighting.effect = 2
-            nav.proceed(nav.requestGpa6Write(editor.gpa6Controller, True, False))
+            owner.featureProperties("lighting")["lights"].effect = 2
+            nav.proceed(nav.requestGpa6Write(owner, True, False))
             idle()
             self.assertNotEqual(pad.ram(4), before[0])
             self.assertEqual(pad.ram(5), before[1])
-            (editor.buttons if vader else editor.gpa6Buttons).addAction()
-            nav.proceed(nav.requestGpa6Write(editor.gpa6Controller, False, True))
+            owner.featureProperties("buttons")["editor"].addAction()
+            nav.proceed(nav.requestGpa6Write(owner, False, True))
             idle()
             self.assertNotEqual(pad.ram(5), before[1])
             commands = [cmd for cmd, _ in pad.history]
@@ -100,6 +105,8 @@ class SharedJobs(MockBusTests):
                 if isinstance(op, jobs.Poll):
                     self.assertIsInstance(result, jobs.Status)
                 elif isinstance(op, jobs.Setting):
+                    self.assertIs(type(op), jobs.Setting)
+                    self.assertIs(op.baseline, before_settings)
                     self.assertIsInstance(result, jobs.Observation)
                     self.assertTrue(result.confirmed)
                     effects.append("setting")
@@ -111,6 +118,7 @@ class SharedJobs(MockBusTests):
                     elif isinstance(op, jobs.Switch):
                         effects.append("switch")
             self.assertEqual(effects, ["switch", "setting", (True, False), (False, True)])
+            self.assertFalse(telemetry)
 
             # Use the production queue and gate. Stub both final effect
             # adapters so no real input device or rumble effect is opened.

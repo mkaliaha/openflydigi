@@ -15,12 +15,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from flydigi import gpa6, identity
 from flydigi.application.gpa6_draft import ProfileSession
-from flydigi.application.gpa6_profiles import EditorWrite
+from flydigi.application.gpa6_profiles import BatchWrite, EditorWrite, plan_active
 from flydigi.application.settings import SettingChange, rebase_setting, reviewed_settings
 from flydigi.codecs.gpa6.blocks import global_field
 from flydigi.codecs.gpa6.lighting import LightingConfig
-from flydigi.domain.devices import Availability, Observation, Operation, support
-from flydigi.drivers import apex_profiles, vader5
+from flydigi.codecs.gpa6.profiles import Gpa6Config, ProfileConfig
+from flydigi.domain.devices import Availability, Observation, Operation, Support, support
+from flydigi.drivers import apex_profiles, gpa6_capture, targets, vader5
 from flydigi.mock.apex6 import build_pad
 
 
@@ -41,6 +42,54 @@ class Gpa6FamilyTests(unittest.TestCase):
         self.copies = []
         self.before = self.driver.read_config(self.pad, expected_uid=self.uid)
 
+    def test_draft_copy_and_freeze_preserve_review_and_package_scope(self):
+        for spec in VARIANTS:
+            with self.subTest(spec=spec):
+                self.prepare(spec)
+                original = self.before
+                self.assertIsInstance(original, Gpa6Config)
+                review = original.freeze()
+                self.assertEqual(original.active_slot(), review.slot)
+                self.assertEqual(set(review.blocks()), {1, 4, 5, 6})
+                self.assertEqual(set(original.profile_blocks()), {4, 5, 6})
+                self.assertEqual(1 in original.blocks(), not isinstance(original, ProfileConfig))
+                copy = original.copy()
+                self.assertIs(type(copy), type(original))
+                self.assertTrue(copy.matches_snapshot(original))
+                copy.require_global()[-1] ^= 1
+                copy.source["firmware"][1] ^= 1
+                copy.mapping.blob[-1] ^= 1
+                copy.motors.blob[-1] ^= 1
+                self.assertEqual(original.freeze(), review)
+                self.assertEqual(type(original).thaw(review).freeze(), review)
+                self.assertEqual(copy.freeze().captured_mapping, review.captured_mapping)
+                self.assertNotEqual(copy.freeze().global_data, review.global_data)
+                copy.cfg_id = None
+                with self.assertRaises(ValueError):
+                    copy.active_slot()
+
+    def test_live_capture_rejects_mislabeled_or_partial_blocks(self):
+        for spec in VARIANTS:
+            with self.subTest(spec=spec):
+                self.prepare(spec)
+                raw = self.driver.snapshot(self.pad, expected_uid=self.uid)
+                self.assertEqual(gpa6_capture.ram(raw), self.before.freeze().blocks())
+                self.assertIn("layers", raw["blocks"]["mapping"]["decoded"])
+                motors = raw["blocks"]["motors"]["decoded"]
+                for side in ("left", "right"):
+                    trigger = self.before.motors.trigger(side)
+                    self.assertEqual(motors["triggers"][side],
+                                     {"mode": trigger["mode"], "params_hex": trigger["params"].hex()})
+                self.assertFalse(self.mutations())
+                self.assertEqual(gpa6_capture.source(raw)["uid"], self.uid)
+                record = raw["blocks"]["lighting"]
+                for key, invalid in (("ram_id", 5), ("length", record["length"] - 1)):
+                    with patch.dict(record, {key: invalid}), self.assertRaises(gpa6.ProtocolError):
+                        gpa6_capture.ram(raw)
+                del raw["blocks"]["global"]
+                with self.assertRaises(gpa6.ProtocolError):
+                    gpa6_capture.ram(raw)
+
     def switch(self, slot=1, publish=None):
         expected = self.before if self.driver is vader5 else self.before.freeze()
         return self.driver.switch_slot(self.pad, slot, expected_uid=self.uid, expected_config=expected,
@@ -48,6 +97,28 @@ class Gpa6FamilyTests(unittest.TestCase):
 
     def mutations(self):
         return [cmd for cmd, _ in self.pad.history if cmd not in (1, 4, 7, 0xa1, 0xa3)]
+
+    def test_switch_qualifies_the_same_reader_before_ram_without_an_extra_probe(self):
+        for spec in VARIANTS:
+            with self.subTest(spec=spec):
+                self.prepare(spec)
+                original = list(self.pad.history)
+                self.pad.history.clear()
+                with patch.object(targets, "support", wraps=support) as check:
+                    self.switch(self.before.cfg_id)
+                    check.assert_called_once()
+                    observation, operation = check.call_args.args
+                    self.assertIs(operation, Operation.SWITCH)
+                    self.assertEqual(observation.uid, self.uid)
+                    self.assertEqual(observation.versions, tuple(self.before.source["format_versions"]))
+                self.assertEqual(list(self.pad.history), original)
+                self.pad.history.clear()
+                refused = Support(Availability.UNAVAILABLE, "unsupported switch")
+                with patch.object(targets, "support", return_value=refused), self.assertRaisesRegex(
+                        identity.WrongDevice, "unsupported switch"):
+                    self.switch()
+                self.assertNotIn(0xa3, [cmd for cmd, _ in self.pad.history])
+                self.assertFalse(self.copies or self.mutations())
 
     def test_profile_session_rejects_foreign_or_misaddressed_replies(self):
         for spec in VARIANTS:
@@ -282,6 +353,29 @@ class Gpa6FamilyTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     pad_type(self.pad, self.uid).write_editor(save, publish_recovery=None)
                 self.assertFalse(self.copies or self.pad.history)
+
+    def test_batch_and_editor_bind_the_same_controller_and_retained_mapping(self):
+        for spec in VARIANTS:
+            with self.subTest(spec=spec):
+                self.prepare(spec)
+                base = self.before.freeze()
+                family = vader5.Gpa6Vader5 if self.driver is vader5 else apex_profiles.Apex6
+                batch = BatchWrite(base, base, save=True, edit_globals=False)
+                editor = EditorWrite(base, base, lighting=False, save=True)
+                self.assertEqual(plan_active(family.driver, batch), plan_active(family.driver, editor))
+                for other in (replace(base, captured_mapping=b"foreign"), replace(base, slot=2),
+                              replace(base, uid="ff" * 16)):
+                    with self.assertRaises(gpa6.ProtocolError):
+                        BatchWrite(base, other, save=True, edit_globals=True)
+                    with self.assertRaises(gpa6.ProtocolError):
+                        EditorWrite(base, other, lighting=False, save=True)
+                updated = self.before.copy()
+                updated.set_setting("sleep_time", 21)
+                with self.assertRaises(gpa6.ProtocolError):
+                    BatchWrite(base, updated.freeze(), save=True, edit_globals=False)
+                changed = BatchWrite(base, updated.freeze(), save=False, edit_globals=True)
+                self.assertEqual(plan_active(family.driver, changed).touched, (1,))
+                self.assertFalse(self.mutations())
 
     def test_setting_rebase_only_accepts_the_requested_field_and_bank(self):
         for spec in VARIANTS:

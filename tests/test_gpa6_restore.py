@@ -127,6 +127,13 @@ else:
                     with self.assertRaises(ValueError):
                         load(path)
 
+    def test_portable_vader_snapshot_never_includes_controller_settings(self):
+        pad = FakeVader5()
+        live = vader5.read_config(pad, expected_uid=pad.uid)
+        profile = vader5_library.Profile.from_config(live)
+        profile.observed_global = live.global_data
+        self.assertEqual(profile.freeze().blocks(), live.profile_blocks())
+
     def test_legacy_profile_and_backup_documents_remain_readable_in_their_original_scopes(self):
         apex = apex_profiles.read_config(FakeApex6())
         source = dict(apex.source)
@@ -275,6 +282,85 @@ else:
                     catalog.require_entry(entry, replace(full, path=package.path))
                 self.path.unlink()
 
+    def test_wrong_controller_and_incomplete_live_captures_cannot_be_published(self):
+        # A valid Apex UID can have the same suffix as a Vader UID.
+        apex = apex_profiles.read_config(FakeApex6(uid="12" * 13 + "000000"))
+        pad = FakeVader5()
+        vader = vader5.read_config(pad, expected_uid=pad.uid)
+        portable = vader5_library.Profile.from_config(vader)
+        for driver, current, other, export in (
+                (Driver.VADER5, vader, apex, vader5_library.export_config),
+                (Driver.APEX6, apex, portable, apex6.export_config)):
+            catalog = Catalog(driver, self.root / driver.value)
+            with self.subTest(driver=driver, wrong_family=True):
+                with self.assertRaises(ValueError):
+                    export(self.path, other)
+                self.assertFalse(self.path.exists())
+            captured = current.freeze()
+            for domains in (captured.values[1:], captured.values[:-1],
+                            captured.values + ((42, b"extra"),), captured.values + captured.values[:1]):
+                invalid = replace(captured, values=domains)
+                with self.subTest(driver=driver, domains=[ram for ram, _ in domains]):
+                    with self.assertRaises(ValueError):
+                        catalog.add(invalid)
+                    for full in (False, True):
+                        with self.assertRaises(ValueError):
+                            catalog.export(self.path, invalid, full=full)
+                    self.assertFalse(self.path.exists())
+                    self.assertFalse(catalog.library.directory.exists())
+
+    def test_invalid_full_backup_cannot_be_laundered_into_a_portable_profile(self):
+        for driver, pad, reader in ((Driver.APEX6, FakeApex6(), apex_profiles),
+                                    (Driver.VADER5, FakeVader5(), vader5)):
+            with self.subTest(driver=driver):
+                captured = reader.read_config(pad, expected_uid=pad.uid).freeze()
+                catalog = Catalog(driver, self.root / driver.value)
+                catalog.export(self.path, captured, full=True)
+                data = json.loads(self.path.read_bytes())
+                data.pop("sha256")
+                data["blocks"]["global"] = "ff" + data["blocks"]["global"][2:]
+                data["sha256"] = packages.digest(data)
+                self.path.write_text(json.dumps(data))
+                with self.assertRaises(ValueError):
+                    catalog.load_profile(self.path, extract=True)
+                with self.assertRaises(ValueError):
+                    catalog.library.import_file(self.path)
+                self.assertFalse(catalog.library.directory.exists())
+                self.path.unlink()
+
+    def test_automatic_recovery_keeps_public_format_and_location_without_granting_restore_consent(self):
+        apex = apex_profiles.read_config(FakeApex6())
+        pad = FakeVader5()
+        vader = vader5.read_config(pad, expected_uid=pad.uid)
+        for driver, current, folder in ((Driver.APEX6, apex, "apex6"), (Driver.VADER5, vader, "vader5")):
+            for operation in ("edit", "switch", "restore"):
+                with self.subTest(driver=driver, operation=operation), patch.dict(
+                        os.environ, XDG_DATA_HOME=str(self.root)):
+                    catalog = Catalog(driver)
+                    publish = catalog.publisher(operation)
+                    path = publish(current)
+                    in_library = driver is Driver.APEX6 and operation in ("switch", "restore")
+                    directory = self.root / "openflydigi" / folder / ("profiles" if in_library else "recovery")
+                    self.assertEqual(path.parent, directory)
+                    self.assertEqual(path.stat().st_mode & 0o077, 0)
+                    self.assertEqual(publish.entry, path.stem if in_library else None)
+                    with self.assertRaises(ValueError):
+                        publish(current)
+                    baseline = current.freeze()
+                    name = baseline.name or f"Profile {baseline.slot + 1}"
+                    if in_library:
+                        name = f"Before {operation} — profile {baseline.slot + 1}"
+                        self.assertNotIn(1, catalog.load_entry(publish.entry).contents.blocks())
+                    else:
+                        with self.assertRaises(ValueError):
+                            catalog.load_profile(path)
+                    body = {"schema": "openflydigi.gpa6.backup.v2", "scope": catalog.backup_scope.value,
+                            "source": baseline.source(), "name": name,
+                            "blocks": {blocks.RAM_BLOCKS[ram]: value.hex() for ram, value in baseline.values}}
+                    self.assertEqual(path.read_bytes(), packages.encode(
+                        {**body, "sha256": packages.digest(body)}, sort_keys=True))
+                    self.assertTrue(catalog.load_backup(path).contents.same_baseline(baseline))
+
 
 class RestoreTests(unittest.TestCase):
     def setUp(self):
@@ -343,6 +429,28 @@ class RestoreTests(unittest.TestCase):
             preview(self.load(self.path), self.original.freeze())
             self.assertIs(inspect.call_args.kwargs["rules"], build)
         self.assert_no_changes()
+
+    def test_restore_refuses_unreviewed_steps_even_with_the_original_file(self):
+        for scope in RestoreScope:
+            with self.subTest(scope=scope):
+                self.prepare(scope)
+                self.review = replace(self.review, plan=replace(self.review.plan, steps=(), wanted=self.review.plan.before))
+                with self.assertRaisesRegex(ValueError, "conversion changed"):
+                    self.execute()
+                self.assert_no_changes()
+                self.assertFalse(self.copies)
+                self.path.unlink()
+
+    def test_restore_rejects_another_drivers_scope_before_opening_the_file(self):
+        for scope in RestoreScope:
+            with self.subTest(scope=scope):
+                self.prepare(scope)
+                other = restore.vader if self.restore is restore.apex else restore.apex
+                with self.assertRaisesRegex(ValueError, "scope differs"):
+                    other(self.pad, self.review, load=lambda path: self.fail(path), publish_recovery=self.copies.append)
+                self.assertFalse(self.pad.history)
+                self.assertFalse(self.copies)
+                self.path.unlink()
 
     def test_scopes_and_verified_recovery(self):
         for scope in RestoreScope:

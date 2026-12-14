@@ -192,13 +192,38 @@ def test_everything_that_opens_a_pad_to_write_takes_the_guard():
                         and "return snapshot(ctrl, expected_uid=expected_uid)" in body
                         and "identity.identify(ReadOnly(ctrl))" in body):
                     continue
-                # GPA6 Vader must refuse the legacy identity.require gate.
-                # Both the initial read and a write re-identify the open
-                # handle, including firmware, capabilities, formats and UUID.
+                # The offline receiver adapter alone exercises the raw node
+                # against a synthetic bus and the same reviewed UUID.
+                if (rel == "tools/firmware_acceptance/receiver.py"
+                        and sum(body.count(marker) for marker in OPENS_A_PAD) == 1
+                        and "patch.multiple(bus, find_nodes=" in body
+                        and "with receiver.attached()" in body
+                        and "bus.open_pad(target.observation.path)" in body
+                        and "vader5.read_config(ctrl, expected_uid=uid)" in body
+                        and "vader5.write_config(" in body
+                        and "expected_uid=uid, expected_slot=original.cfg_id, expected_config=original" in body):
+                    continue
+                # The GPA6 CLI binds the restricted handle to the UUID
+                # discovered under its model and firmware gate. Only its
+                # checked driver may read the profile or authorize writes.
+                if (rel == "flydigi/cli/vader5.py"
+                        and sum(body.count(marker) for marker in OPENS_A_PAD) == 1):
+                    with open(os.path.join(root, "flydigi/cli/gpa6_profiles.py")) as source:
+                        dispatch = source.read()
+                    bound = ("driver = Driver.VADER5", "require_origin = True",
+                             "target = registry.resolve_vader5(self.args.device)",
+                             "registry.open_pad(target.observation.path)",
+                             "return vader5.Gpa6Vader5(ctrl, target.uid)")
+                    checks = ("pad.driver is not self.driver", "current = self.pad.read(",
+                              "BatchWrite(current.freeze(), wanted.freeze(), save=self.save",
+                              "self.pad.write_editor(request, publish_recovery=self.publish_recovery)",
+                              "ProfileSettings(job.pad, baseline=before",
+                              "job.pad.switch(destination, expected_config=review",
+                              "job.pad.restore(review, load=reviewed_loader(package)")
+                    if all(marker in body for marker in bound) and all(marker in dispatch for marker in checks):
+                        continue
                 # The desktop binds both the passive poll and the editor
                 # write to the original requested UUID through Gpa6Pad.
-                if "vader5.read_config(" in body and "vader5.write_config(" in body:
-                    continue
                 if (rel == "flydigi/runtime/gpa6_sessions.py" and body.count("registry.open_pad(") == 1
                         and "registry.open_pad(path)" in body
                         and "session = VaderSession(" in body

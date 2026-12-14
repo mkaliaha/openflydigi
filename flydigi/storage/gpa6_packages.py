@@ -9,17 +9,17 @@ covers both, the original identity, the name and all block bytes.
 """
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
 from dataclasses import dataclass
 import hashlib
 import os
 from pathlib import Path
-from typing import Any, Callable, Generic, Protocol, TypeVar
+from typing import Any, Callable, Generic, TypeVar
 import uuid
 
 from ..codecs.gpa6.blocks import RAM_BLOCKS
-from ..codecs.gpa6.profiles import ProfileConfig, integer, validate_name
+from ..codecs.gpa6.profiles import Gpa6Config, ProfileConfig, integer, validate_name
 from ..codecs.gpa6.wire import MAX_RAM_SIZE
-from ..domain.devices import Driver
 from ..domain.gpa6_profile import Package, RestoreScope, Snapshot, validate_provenance
 from . import packages
 
@@ -39,12 +39,7 @@ class Document:
     blocks: dict[int, bytes]
 
 
-def _check_provenance(scope: RestoreScope, source: dict[str, Any]) -> None:
-    driver = Driver.APEX6 if scope in (RestoreScope.APEX_PROFILE, RestoreScope.APEX_FULL) else Driver.VADER5
-    validate_provenance(source, driver)
-
-
-def pack(scope: RestoreScope, value: Snapshot, *, name: str) -> bytes:
+def _pack(scope: RestoreScope, value: Snapshot, *, name: str) -> bytes:
     """Callers validate their hardware fields before passing an immutable capture."""
     source = value.source()
     validate_name(name)
@@ -53,7 +48,7 @@ def pack(scope: RestoreScope, value: Snapshot, *, name: str) -> bytes:
         if 1 in value.blocks():
             raise ValueError("A live capture requires explicit mock provenance")
         return _pack_legacy_apex(value, name)
-    _check_provenance(scope, source)
+    validate_provenance(source, scope.driver)
     domains = RAM_BLOCKS if scope.full else _PROFILE
     body = {"schema": BACKUP_SCHEMA if scope.full else PROFILE_SCHEMA,
             "scope": scope.value, "source": source, "name": name,
@@ -128,7 +123,7 @@ def decode(raw: bytes | str) -> Document:
     digest = doc.pop("sha256", None)
     if set(doc) != fields or digest != packages.digest(doc):
         raise ValueError("Invalid GPA6 document fields or checksum")
-    _check_provenance(scope, doc["source"])
+    validate_provenance(doc["source"], scope.driver)
     name = doc.get("name", "Controller backup")
     validate_name(name)
     return Document(scope, doc["source"], name, _blocks(doc["blocks"], scope.full))
@@ -143,11 +138,64 @@ def recovery_path(family: str) -> Path:
     return folder(family, "recovery") / (uuid.uuid4().hex + ".json")
 
 
-class Capture(Protocol):
-    def freeze(self) -> Snapshot: ...
+C = TypeVar("C", bound=Gpa6Config)
 
 
-C = TypeVar("C", bound=Capture)
+@dataclass(frozen=True)
+class Format(Generic[C]):
+    """A trusted interpretation of a document, chosen before opening a file.
+
+    Only portable formats supply extract. It must open the corresponding
+    full format first, so an invalid fourth block cannot be silently dropped.
+    """
+    scope: RestoreScope
+    model: type[C]
+    label: str
+    construct: Callable[[Document], C]
+    title: Callable[[C], str]
+    validate: Callable[[C], None] | None = None
+    extract: Callable[[Document], C] | None = None
+
+    def require(self, value: object) -> C:
+        # A portable type can inherit another model's editing operations.
+        # Sharing a base class does not make its files interchangeable.
+        if type(value) is not self.model:
+            raise ValueError(f"Expected {self.label}")
+        return value
+
+    def pack(self, config: C) -> bytes:
+        self.require(config)
+        if self.validate:
+            self.validate(config)
+        return _pack(self.scope, config.freeze(), name=self.title(config))
+
+    def export(self, path: Path | str, config: C) -> None:
+        packages.publish_bytes(path, self.pack(config))
+
+    def from_document(self, document: Document, *, allow_backup: bool = False) -> C:
+        if document.scope is self.scope:
+            config = self.construct(document)
+            if self.validate:
+                self.validate(config)
+            return config
+        if allow_backup is True and document.scope.full and self.extract:
+            return self.extract(document)
+        raise ValueError(f"Expected {self.label}")
+
+    def unpack(self, data: bytes | str, *, allow_backup: bool = False) -> C:
+        return self.from_document(decode(data), allow_backup=allow_backup)
+
+    def load(self, path: Path | str, *, allow_backup: bool = False) -> C:
+        return self.unpack(packages.read(path), allow_backup=allow_backup)
+
+    def package(self, path: Path, raw: bytes, config: C) -> Package:
+        """Bind the authorized projection to the exact reviewed file, including its metadata."""
+        return Package(str(path.absolute()), hashlib.sha256(raw).hexdigest(), self.scope, config.freeze())
+
+    def load_package(self, path: Path | str, *, allow_backup: bool = False) -> Package:
+        source = Path(path).absolute()
+        raw = packages.read(source)
+        return self.package(source, raw, self.unpack(raw, allow_backup=allow_backup))
 
 
 def publish_recovery(path: Path | str, before: C, *, export: Callable[[Path, C], None],
@@ -167,27 +215,59 @@ def publish_recovery(path: Path | str, before: C, *, export: Callable[[Path, C],
 P = TypeVar("P", bound=ProfileConfig)
 
 
-class Library(packages.Library, Generic[P]):
+class Library(packages.Library, ABC, Generic[P, C]):
     """One immutable catalog contract. All public library actions are profile-only."""
-    def __init__(self, directory: Path | str, scope: RestoreScope, *,
-                 project: Callable[[Document], P], pack_profile: Callable[[P], bytes]) -> None:
-        super().__init__(directory)
-        self._scope = scope
-        self._project = project
-        self._pack = pack_profile
+    profile: Format[P]
+    backup: Format[C]
 
-    def _add(self, profile: P, name: str | None) -> str:
+    def __init__(self, directory: Path | str | None, *, family: str,
+                 thaw: Callable[[Snapshot], C], portable: Callable[[C], P]) -> None:
+        super().__init__(folder(family, "profiles") if directory is None else directory)
+        self._thaw = thaw
+        self._portable = portable
+
+    def _capture(self, snapshot: Snapshot, expected_slot: int | None) -> C:
+        """A live catalog operation always starts from the complete selected slot."""
+        source = snapshot.source()
+        if (type(snapshot.slot) is not int or snapshot.slot not in range(4)
+                or snapshot.uid != source.get("uid") or snapshot.slot != source.get("slot")
+                or (expected_slot is not None and (type(expected_slot) is not int or snapshot.slot != expected_slot))):
+            raise ValueError("The active profile changed. No backup was created.")
+        if (len(snapshot.values) != len(RAM_BLOCKS) or snapshot.blocks().keys() != RAM_BLOCKS.keys()
+                or any(type(ram) is not int for ram, _ in snapshot.values)):
+            raise ValueError("A live capture requires all four GPA6 configuration blocks")
+        return self._thaw(snapshot)
+
+    def add_capture(self, snapshot: Snapshot, *, name: str | None, expected_slot: int | None) -> str:
+        return self.add(self._capture(snapshot, expected_slot), name=name)
+
+    def export_capture(self, path: Path | str, snapshot: Snapshot, *, full: bool,
+                       expected_slot: int | None) -> None:
+        if type(full) is not bool:
+            raise ValueError("Choose a portable profile or a full backup")
+        config = self._capture(snapshot, expected_slot)
+        if full:
+            self.backup.export(path, config)
+        else:
+            self.profile.export(path, self._portable(config))
+
+    @abstractmethod
+    def recover(self, before: Gpa6Config, operation: str, destination: Path | str | None) -> tuple[Path, str | None]:
+        """Publish a verified recovery at this model's existing location and return its optional ID."""
+
+    def add(self, config: P | C, *, name: str | None = None) -> str:
+        profile = config if type(config) is self.profile.model else self._portable(self.backup.require(config))
         if name is not None:
             profile = profile.copy()
             profile.name = name
-        content = self._pack(profile)
+        content = self.profile.pack(profile)
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         entry = uuid.uuid4().hex
         packages.publish_bytes(self.path(entry), content)
         return entry
 
     def get(self, entry_id: str) -> P:
-        return self._project(decode(packages.read(self.path(entry_id))))
+        return self.profile.load(self.path(entry_id), allow_backup=True)
 
     def list(self, *, include_playback: bool = False, include_packages: bool = False) -> list[dict[str, Any]]:
         result = []
@@ -195,13 +275,12 @@ class Library(packages.Library, Generic[P]):
             try:
                 data = packages.read(path)
                 document = decode(data)
-                config = self._project(document)
+                config = self.profile.from_document(document, allow_backup=True)
                 entry = {"id": entry_id, **config.describe()}
                 if document.scope.full:
                     entry["full_backup"] = True
                 if include_packages:
-                    entry["package"] = Package(str(path.absolute()), hashlib.sha256(data).hexdigest(),
-                                               self._scope, config.freeze())
+                    entry["package"] = self.profile.package(path, data, config)
                 if include_playback:
                     entry["playback_warnings"] = config.playback_warnings()
                 result.append(entry)
@@ -210,11 +289,11 @@ class Library(packages.Library, Generic[P]):
         return result
 
     def import_file(self, path: Path | str, *, name: str | None = None) -> str:
-        return self._add(self._project(decode(packages.read(path))), name)
+        return self.add(self.profile.load(path, allow_backup=True), name=name)
 
     def portable_bytes(self, entry_id: str) -> bytes:
         """Exports and offline inspection never include controller settings."""
-        return self._pack(self.get(entry_id))
+        return self.profile.pack(self.get(entry_id))
 
     def export(self, entry_id: str, path: Path | str) -> None:
         packages.publish_bytes(path, self.portable_bytes(entry_id))

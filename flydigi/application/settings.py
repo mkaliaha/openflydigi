@@ -36,8 +36,8 @@ class PendingSettings:
     """
 
     def __init__(self, route: SettingsRoute) -> None:
-        if route is SettingsRoute.EDITOR:
-            raise ValueError("Profile-owned settings use the profile transaction")
+        if not isinstance(route, SettingsRoute):
+            raise ValueError("Unknown settings route")
         self.route = route
         self.wanted: dict[str, SettingChange] = {}
 

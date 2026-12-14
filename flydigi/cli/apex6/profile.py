@@ -19,18 +19,14 @@ def report_write(job: Invocation) -> None:
 
 def save_current(job: Invocation, *, require_v110=False):
     args = job.args
-    ctrl, uid = job.device.handle, job.device.uid
     # A save-only query must check its selector against the live layout
     # before any conversion, then follow the same policy as plain save.
-    current = apex_profiles.read_config(ctrl, expected_uid=uid)
-    if job.expected_slot is not None and current.cfg_id != job.expected_slot:
-        raise ValueError("active profile changed before save")
+    current = job.active()
     if require_v110:
         blocks.require_mapping_features(current.source["format_versions"][1])
     if hasattr(args, "layer") and args.layer not in current.mapping.layer_ids():
         raise ValueError("selected mapping layer does not exist")
-    return apex_profiles.write_config(ctrl, current, expected_uid=uid, expected_slot=current.cfg_id,
-                                    expected_config=current, save=True, publish_recovery=job.publish_recovery)
+    return job.write_config(current, current, edit_globals=False)
 
 
 def mapping_config(job: Invocation, transform, **options):
@@ -49,12 +45,6 @@ def mapping_config(job: Invocation, transform, **options):
         if require_v110:
             blocks.mapping_header(data, protocol_version=version)
     return profile.MappingConfig(data)
-
-
-def save(job: Invocation) -> int:
-    config = save_current(job)
-    print(f"Profile {config.cfg_id + 1} save acknowledged")
-    return 0
 
 
 def _show(job: Invocation, transform=None, *, build: rules.BuildRules) -> int:

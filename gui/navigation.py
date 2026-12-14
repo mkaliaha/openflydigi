@@ -304,7 +304,7 @@ class Navigation(QObject):
             controller.write(lighting=target.lighting, save=target.save, revision=review.draft.gpa6_revision)
         elif intent == Intent.RELOAD:
             if controller:
-                controller.reload(review.draft.gpa6_revision)
+                self.app.editing.reload_profile(controller, review.draft.gpa6_revision)
             else:
                 self.app.reload()
         elif intent == Intent.SLOT:

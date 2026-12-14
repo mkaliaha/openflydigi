@@ -9,6 +9,7 @@ from contextlib import nullcontext
 import json
 from pathlib import Path
 import struct
+from tempfile import TemporaryDirectory
 from threading import Event
 from unittest.mock import patch
 import zlib
@@ -18,6 +19,7 @@ from unicorn import arm_const as arm
 
 from flydigi import gpa6
 from flydigi.application.gpa6_profiles import EditorWrite
+from flydigi.application.restore import preview
 from flydigi.application.settings import SettingChange, set_setting
 from flydigi.codecs.gpa6 import blocks, feedback, profile
 from flydigi.codecs.gpa6.motors import MotorConfig
@@ -26,6 +28,7 @@ from flydigi.drivers.gpa6_write import check_ram
 from flydigi.drivers.settings import ProfileSettings
 from flydigi.drivers.vader5 import Gpa6Vader5
 from flydigi.mock.apex6 import build_pad
+from flydigi.storage.catalog import Catalog, reviewed_loader
 
 from .apex import ApexLoader
 from .machine import FLASH, RX, SRAM, TX
@@ -174,6 +177,35 @@ class _Storage(dict):
     def __setitem__(self, key, value):
         self.writes.append(key)
         super().__setitem__(key, value)
+
+
+def _restore_scopes(chip):
+    """Drive the same file, recovery and readback path through both firmwares."""
+    for full in (False, True):
+        p = chip.boot()
+        pad = (Apex6 if isinstance(chip, ApexProfiles) else Gpa6Vader5)(chip, p.uid())
+        original = pad.read().freeze()
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            catalog = Catalog(pad.driver, root / "library")
+            source, recovery = root / "original.json", root / "recovery.json"
+            catalog.export(source, original, full=full)
+            package = catalog.load_backup(source) if full else catalog.load_profile(source)
+            lighting = blocks.encode_lighting({"base": {"mode": 5, "config": {"brightness": 30, "speed": 42}}})
+            _stage_and_verify(p, 4, lighting)
+            p.set_global(32, bytes([21]))
+            outgoing = pad.read().freeze()
+            assert outgoing.lighting != original.lighting and outgoing.global_data != original.global_data
+            review = preview(package, outgoing)
+            assert review.plan.touched == ((1, 4) if full else (4,))
+            result = pad.restore(review, load=reviewed_loader(package),
+                                 publish_recovery=catalog.publisher("restore", path=recovery))
+            expected = original.blocks()
+            if not full:
+                expected[1] = outgoing.block(1)
+            assert result.blocks() == _read(p) == expected
+            assert catalog.load_backup(recovery).contents.same_baseline(outgoing)
+    print(type(chip).__name__, "portable restore preserved settings, full restore reverted them, both recovered outgoing RAM")
 
 
 def _reviewed_setting(chip, *, save_task):
@@ -496,6 +528,7 @@ def run(apex, vader):
               index_key=b"fdg_cfg_index", global_key=b"sys.gcfg", mapping_key=lambda n: f"dev_map_{n}".encode(),
               lighting_key=lambda n: f"dev_lit_{n}".encode(), motor_key=lambda n: f"dev_aud_{n}".encode())
     for chip in (ApexProfiles(apex), Firmware(vader)):
+        _restore_scopes(chip)
         _abort(chip)
         settings(chip)
     _motor_records(ApexProfiles(apex), linear=True)

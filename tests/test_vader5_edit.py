@@ -584,14 +584,14 @@ class ApexCliTests(unittest.TestCase):
         self.assertEqual(self.mutations(), [])
 
     def test_external_change_between_draft_and_write_retires_entire_document(self):
-        from flydigi.drivers import apex_profiles
-        write = apex_profiles.write_config
+        from flydigi.drivers.gpa6_pad import Gpa6Pad
+        write = Gpa6Pad.write_editor
 
         def stale(*args, **kwargs):
             self.pad.global_data[5] = 45
             return write(*args, **kwargs)
 
-        with patch.object(apex_profiles, "write_config", stale):
+        with patch.object(Gpa6Pad, "write_editor", stale):
             self.assertIn("changed", self.cli("--recovery", self.recovery, "--save", "--yes", write=True, error=True))
         self.assertEqual(self.mutations(), [])
         self.assertFalse(self.recovery.exists())
