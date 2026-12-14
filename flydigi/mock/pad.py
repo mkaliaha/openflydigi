@@ -296,6 +296,10 @@ class FakePad:
         # supported 251 (everything but motion debounce), enabled 123 (the
         # status bar off, the rest on), sleep 15 min, report rate 0, precision
         # 2 = 10-bit, sensitivity 17 = Middle.
+        # A screenless fixture must not advertise display controls. The other
+        # bits remain synthetic for Vader, not a measured command 3 response.
+        if not identity.can(model, "screen"):
+            self.UNSUPPORTED = (*self.UNSUPPORTED, *settings.SCREEN_FEATURES)
         self.settings = {
             "quick_switch": True,
             "xbox_home": True,

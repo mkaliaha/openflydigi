@@ -46,10 +46,9 @@ Controls.ToolBar {
                 enabled: App.profile.dirty && !App.profile.writing && App.profile.canApply
                 onClicked: if (App.profile.dirty) App.profile.write(false)
                 Controls.ToolTip.visible: hovered
-                Controls.ToolTip.text: App.profile.macros.experimental
+                Controls.ToolTip.text: App.profile.canApply
                     ? "Stages changes in memory. Use Apply and save for macro playback."
-                    : !App.profile.canApply ? "Switch to the edited profile so it can be verified."
-                    : "Takes effect at once. Save before switching profiles or letting the pad sleep."
+                    : "Switch to the edited profile so it can be verified."
             }
 
             Controls.Button {

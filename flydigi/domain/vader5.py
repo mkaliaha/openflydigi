@@ -10,20 +10,16 @@ from __future__ import annotations
 
 from collections import Counter
 import copy
-from datetime import datetime
 from typing import Any, Mapping, Protocol
 
 from ..codecs.gpa6 import actions, blocks, feedback, inspection, macros, migration, profile, rules, wire
 from ..codecs.gpa6.issues import Issue
 from ..codecs.gpa6.motors import MotorConfig, SIDES
 from . import builds, controls
-from .devices import Driver, valid_uid
-from .native import Plan, Snapshot, Step
+from .devices import Driver
+from .native import SOURCE_FIELDS, Plan, Snapshot, validate_provenance
+from .native_plan import Triggers, plan_blocks
 from .settings import validate_global
-
-
-SOURCE_FIELDS = frozenset({"device_type", "features_raw", "firmware", "format_versions",
-                           "uid", "mock", "slot", "captured_at"})
 
 
 class _Profile(Protocol):
@@ -125,19 +121,9 @@ class Config:
 
 
 def validate_source(source: dict[str, Any]) -> None:
-    if not isinstance(source, dict) or set(source) != SOURCE_FIELDS:
-        raise ValueError("missing or unexpected Vader backup source fields")
-    firmware = source["firmware"]
-    versions = source["format_versions"]
-    if (not isinstance(firmware, list) or len(firmware) != 7
-            or not isinstance(versions, list) or len(versions) != 3
-            or not all(type(v) is int and 0 <= v <= 65535 for v in firmware + versions)
-            or (build := builds.vader_for(source["device_type"], firmware[0], source["features_raw"])) is None
-            or tuple(versions) != build.versions
-            or not valid_uid(source["uid"], Driver.VADER5) or type(source["mock"]) is not bool
-            or type(source["slot"]) is not int or source["slot"] not in range(4)
-            or not isinstance(source["captured_at"], str)
-            or datetime.fromisoformat(source["captured_at"]).tzinfo is None):
+    validate_provenance(source, Driver.VADER5)
+    build = builds.vader_for(source["device_type"], source["firmware"][0], source["features_raw"])
+    if build is None or tuple(source["format_versions"]) != build.versions:
         raise ValueError("invalid Vader backup identity, firmware, formats or slot")
 
 
@@ -248,35 +234,8 @@ def plan(before: Config, wanted: Config, *, save: bool = False) -> Plan:
         if before.source[key] != wanted.source[key]:
             raise wire.ProtocolError(f"Vader backup {key} differs from the active controller or slot")
 
-    old, new = before.blocks(), wanted.blocks()
-    steps = []
-    current = old[1]
-    for name in blocks.GLOBAL_FIELDS:
-        _, region = blocks.global_field(name)
-        if current[region] != new[1][region]:
-            after = current[:region.start] + new[1][region] + current[region.stop:]
-            steps.append(Step(1, current, after, name))
-            current = after
-    if current != new[1]:
-        raise wire.ProtocolError("Vader backup differs in non-writable global bytes")
-
-    motors = MotorConfig(old[6])
-    for ram in (4, 5):
-        if old[ram] != new[ram]:
-            steps.append(Step(ram, old[ram], new[ram], None))
-    for side in SIDES:
-        src, dst = motors.trigger(side), wanted.motors.trigger(side)
-        if src["record"] == dst["record"]:
-            continue
-        for trigger in (src, dst):
-            if trigger["mode"] == 2 and trigger["params"] not in (b"\x00\x40\x01", feedback.BIND_PARAMS):
-                raise wire.ProtocolError(f"unsupported Vader {side} trigger binding")
-        previous = bytes(motors.blob)
-        motors.set_trigger(side, dst["mode"], dst["params"])
-        steps.append(Step(6, previous, bytes(motors.blob), side))
-    if motors.blob != new[6]:
-        raise wire.ProtocolError("Vader backup differs in non-writable motor bytes")
-    return Plan(before.freeze(), wanted.freeze(), tuple(steps), save, (1, 4, 5, 6))
+    return plan_blocks(before.freeze(), wanted.freeze(), save=save,
+                       triggers=Triggers.VIBRATION, allow_globals=True)
 
 
 def check_compatible(current: Config, wanted: Config) -> None:

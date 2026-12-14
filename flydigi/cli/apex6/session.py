@@ -9,10 +9,16 @@ import argparse
 from contextlib import ExitStack
 from dataclasses import dataclass
 from functools import cached_property
+from pathlib import Path
+import sys
 from typing import Any
 
 from ... import gpa6, registry
+from ...codecs.gpa6.profiles import ProfileConfig
+from ...domain.devices import Driver
+from ...storage.catalog import Catalog
 from ..common import Context, Effect
+from ..gpa6_options import expected_slot
 
 
 @dataclass(frozen=True)
@@ -62,6 +68,19 @@ class Invocation:
         ctrl, target = registry.open_apex6(self.args.device)
         self.cleanup.callback(ctrl.close)
         return Controller(ctrl, target.uid, gpa6.Protocol(ctrl))
+
+    @property
+    def expected_slot(self) -> int | None:
+        return expected_slot(self.args)
+
+    @cached_property
+    def catalog(self) -> Catalog:
+        return Catalog(Driver.APEX6, getattr(self.args, "directory", None))
+
+    def publish_recovery(self, before: ProfileConfig) -> Path:
+        path = self.catalog.publisher(path=self.args.recovery)(before)
+        print(f"Recovery copy: {path}", file=sys.stderr, flush=True)
+        return path
 
     @property
     def edited(self) -> bool:

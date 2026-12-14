@@ -6,15 +6,17 @@ from __future__ import annotations
 
 from pathlib import Path
 from threading import Event
-from typing import Callable
+from typing import Callable, Generic, TypeVar
 
 from .. import settings
 from ..application.settings import SettingCancelled, SettingChange, SettingResult
 from ..domain.devices import Driver, Operation
 from ..domain.native import Snapshot
 from ..domain.settings import GlobalRecovery
-from ..domain.vader5 import Config
-from . import apex_profiles, vader5
+from ..codecs.gpa6.blocks import global_config
+from . import apex_profiles
+from .gpa6_pad import Gpa6Pad
+from .gpa6_write import Configuration
 from .access import Handle, verify_handle
 
 
@@ -36,6 +38,7 @@ class LegacySettings:
         with self.ctrl.claim():
             target = verify_handle(self.ctrl, expected_uid=change.uid,
                                    driver=self.driver, operation=Operation.SETTING)
+            settings.require_model_support(target.observation.code or "", change.name)
             _check_selection(self.cancelled)
             state = settings.apply(self.ctrl, change.name, change.value, self.wait)
         return SettingResult(target, changes, tuple(state.items()), None)
@@ -76,34 +79,42 @@ class ApexSettings:
         return SettingResult(target, changes, tuple(state.items()), None, published, global_data=observed)
 
 
-class VaderSettings:
-    driver = Driver.VADER5
+C = TypeVar("C", bound=Configuration)
 
-    def __init__(self, ctrl: Handle, baseline: Config, *,
-                 publish_recovery: Callable[[Config], Path], save: bool = False,
-                 cancelled: Event | None = None, dispatched: Event | None = None) -> None:
-        self.ctrl = ctrl
-        self.baseline = baseline.copy()
+
+class ProfileSettings(Generic[C]):
+    """The same full recovery and A0 transaction for every GPA6 controller."""
+
+    supports_batch = True
+
+    def __init__(self, pad: Gpa6Pad[C], *, baseline: Snapshot | None = None,
+                 publish_recovery: Callable[[C], Path], save: bool = False,
+                 expected_slot: int | None = None, cancelled: Event | None = None,
+                 dispatched: Event | None = None) -> None:
+        self.pad = pad
+        self.driver = pad.driver
+        self.baseline = baseline
         self.publish_recovery = publish_recovery
+        self.expected_slot = expected_slot
         self.save = save
         self.cancelled = cancelled
         self.dispatched = dispatched
 
-    def execute(self, changes: tuple[SettingChange, ...]) -> SettingResult[Config]:
-        wanted = self.baseline.copy()
-        for change in changes:
-            wanted.set_setting(change.name, change.value)
+    def execute(self, changes: tuple[SettingChange, ...]) -> SettingResult[C]:
         published: Path | None = None
 
-        def publish(before: Config) -> None:
+        def publish(before: C) -> None:
             nonlocal published
             published = self.publish_recovery(before)
 
-        with self.ctrl.claim(timeout=0):
-            target = verify_handle(self.ctrl, expected_uid=changes[0].uid,
+        with self.pad.ctrl.claim(timeout=0):
+            target = verify_handle(self.pad.ctrl, expected_uid=changes[0].uid,
                                    driver=self.driver, operation=Operation.SETTING)
-            result = vader5.write_config(
-                self.ctrl, wanted, expected_uid=target.uid, expected_slot=self.baseline.cfg_id,
-                expected_config=self.baseline, publish_recovery=publish,
-                save=self.save, cancelled=self.cancelled, dispatched=self.dispatched)
-        return SettingResult(target, changes, tuple(result.settings().items()), result, published, self.save)
+            _check_selection(self.cancelled)
+            result = self.pad.write_settings(changes, baseline=self.baseline, expected_slot=self.expected_slot,
+                                             publish_recovery=publish, save=self.save,
+                                             cancelled=self.cancelled, dispatched=self.dispatched)
+        verified = result.freeze()
+        data = verified.block(1)
+        fields = global_config(data, verified.source()["format_versions"][0])
+        return SettingResult(target, changes, tuple(fields.items()), result, published, self.save, data)

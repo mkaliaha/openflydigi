@@ -218,17 +218,36 @@ receiver, wired USB, physical playback and reconnect testing.
 **On 7.1.x.x**, select the receiver in **Devices**. A profile read can
 change the active slot. Lighting follows the open profile in the desktop
 app. Save any changes you want to keep before switching profiles.
-Use the desktop app for both backup and restore to include the v3.2 macro
-store. Its [packed backup](../protocol/profiles.md#reading-editing-and-backups)
+Use the desktop app or `backup --packed` to include the v3.2 macro
+store. This [packed backup](../protocol/profiles.md#reading-editing-and-backups)
 contains the 840-byte profile and, on firmware 7.1.5.4, a 1,660-byte
-macro transfer. The app also accepts older 2,460-byte packed backups.
+macro transfer. Both interfaces also accept older 2,460-byte packed backups.
 Apex 5 and Vader 5 Pro backups use different profile formats, even when
 both files are 840 bytes long. Restore a backup to a matching profile format.
 
-**A raw CLI backup has no separate macro store.** The CLI still saves just
-the 840-byte profile and keeps the slot’s live macros on restore. When you
-open that file with **Restore from a file** in the desktop app, you now
-choose how to prepare the draft.
+Choose a fresh filename and the [same controller](setup.md#select-a-device)
+for both commands. The first command activates slot 0 and saves a backup.
+Run the second only to restore it, replacing the slot’s recordings and
+saving the active profile to flash.
+
+~~~bash
+tools/flydigi-mapping --device uid:YOUR_UID backup 0 profile0.bin --packed
+tools/flydigi-mapping --device uid:YOUR_UID restore 0 profile0.bin --save
+~~~
+
+Review the controller, slot and current and incoming macros. Type `replace`
+to continue. Even an empty incoming store replaces all recordings. For
+scripts, `--replace-macros` skips the prompt. Without `--save`, restore
+only stages the changes in memory.
+
+**A raw CLI backup has no separate macro store.** Without `--packed` the
+CLI saves the 840-byte profile and keeps the slot’s live macros on restore.
+If a Vader reports v3.1, the CLI warns that a profile-only backup may omit
+[onboard recordings](../protocol/profiles.md#checking-an-empty-macros-page)
+and refuses to label it a packed backup.
+
+When you open a bare v3.2 file with **Restore from a file** in the
+desktop app, choose how to prepare the draft.
 
 - **Keep current macros** uses the recordings last read from the selected
   slot or verified after Apply. Any local macro edits you agreed to discard

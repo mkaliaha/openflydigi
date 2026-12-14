@@ -36,6 +36,10 @@ def pcm(left=12000, right=-6000, frames=384):
     return struct.pack("<hhhh", 30000, -30000, left, right) * frames
 
 
+def discovered(pad, path=None):
+    return bridge.registry.probe_pad(pad, {"path": path or pad.path, "kind": "pad"}, deep=True)
+
+
 def rumble(left, right, flags=3):
     report = bytearray(48)
     report[0:5] = bytes((ds5.DS_OUTPUT_REPORT_USB, flags, 0, right, left))
@@ -1218,7 +1222,7 @@ class WiringTests(unittest.TestCase):
     def test_input_pins_uuid_and_usb_root_and_checks_axes(self):
         pad = FakeApex6()
         link = bridge.InputLink(pad.path)
-        entry = {"path": pad.path, "uid": pad.uid}
+        entry = discovered(pad)
         reader = Mock(abs={axis: None for axis in (
             evdev.ABS_X, evdev.ABS_Y, evdev.ABS_RX, evdev.ABS_RY,
             evdev.ABS_Z, evdev.ABS_RZ, evdev.ABS_HAT0X, evdev.ABS_HAT0Y)})
@@ -1242,7 +1246,7 @@ class WiringTests(unittest.TestCase):
 
     def test_input_requires_usb_topology_and_reported_haptic_hardware(self):
         pad = FakeApex6()
-        with patch.object(bridge.registry, "find", return_value={"path": pad.path, "uid": pad.uid}), \
+        with patch.object(bridge.registry, "find", return_value=discovered(pad)), \
                 patch.object(bridge.registry, "open_pad", return_value=pad), \
                 patch.object(evdev, "usb_device_of_hidraw", return_value=None):
             self.assertIn("no USB", bridge.InputLink(pad.path)._resolve())
@@ -1283,8 +1287,8 @@ class WiringTests(unittest.TestCase):
                         raise OSError("input node disappeared")
                     return {r.path: r for r in (first, incomplete, recovered)}[path]
 
-                with patch.object(bridge.registry, "find", side_effect=lambda *_a, **_k: {
-                        "path": current["path"], "uid": ctrl.uid}) as find, \
+                with patch.object(bridge.registry, "find",
+                                  side_effect=lambda *_a, **_k: discovered(ctrl, current["path"])) as find, \
                         patch.object(bridge.registry, "open_pad", return_value=ctrl), \
                         patch.object(evdev, "usb_device_of_hidraw", side_effect=lambda _: current["root"]), \
                         patch.object(evdev, "find_device", side_effect=find_input), \

@@ -10,6 +10,7 @@ import time
 from typing import Callable, Iterable
 
 from . import ds5_session, games, xhaptics_desktop as desktop, xhaptics_games
+from .domain.devices import Driver
 from .runtime.auto_playback import Owners, Poll, Process, Routes, Sessions, Sources
 from .runtime.processes import Game, Matches, Scanner, executable
 from .runtime.supervisor import report, stop_on_signal
@@ -148,7 +149,7 @@ class Engine:
         grants = desktop.automatic()
         modes = desktop.racing_modes()
         enabled = {s: {k: modes.get(s, {}).get(k, "audio") for k in keys}
-                   for s, keys in grants.items()}
+                   for s, keys in grants.items() if ds5_session.full_selector(s, driver=Driver.APEX6)}
         candidates = self.candidates(enabled)
         self.sessions.tick(Poll(time.monotonic(), enabled, frozenset(self.running), candidates))
 

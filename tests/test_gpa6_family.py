@@ -7,6 +7,7 @@ from collections import deque
 from dataclasses import replace
 from pathlib import Path
 import sys
+from threading import Event
 import unittest
 from unittest.mock import patch
 
@@ -56,6 +57,48 @@ class NativeFamilyTests(unittest.TestCase):
         self.assertEqual(self.pad.ram(1), expected)
         self.assertEqual((self.pad.uid, self.pad.slot), (self.uid, self.before.cfg_id))
         self.pad.history.clear()  # Count only commands sent by the reviewed operation.
+
+    def test_guard_lifetime_and_inactive_slot_checks_match_across_the_family(self):
+        for spec in VARIANTS:
+            for reason in ("inactive", "event", "callback"):
+                with self.subTest(spec=spec, reason=reason):
+                    self.prepare(spec)
+                    retired, dispatched = Event(), Event()
+                    state = self.pad.config_state
+
+                    def publish(before):
+                        self.copies.append(before)
+                        if reason == "event":
+                            retired.set()
+                        elif reason == "inactive":
+                            changed = bytearray(state())
+                            changed[3] ^= 1  # slot 2, outside this transaction
+                            self.pad.config_state = lambda: bytes(changed)
+
+                    def check():
+                        if reason == "callback" and self.copies:
+                            raise gpa6.ProtocolError("selection cancelled")
+
+                    with self.assertRaisesRegex(gpa6.ProtocolError, "changed|cancelled"):
+                        self.driver.write_config(self.pad, self.before, expected_uid=self.uid,
+                                                 expected_slot=0, expected_config=self.before,
+                                                 publish_recovery=publish, save=True,
+                                                 cancelled=retired, check_cancelled=check, dispatched=dispatched)
+                    self.assertEqual(len(self.copies), 1)
+                    self.assertFalse(dispatched.is_set())
+                    self.assertEqual(self.mutations(), [])
+
+    def test_snapshot_retries_only_missing_read_replies(self):
+        for spec in VARIANTS:
+            with self.subTest(spec=spec):
+                self.prepare(spec)
+                self.pad.faults[0xa1] = deque(["drop", "drop"])
+                result = self.driver.read_config(self.pad, expected_uid=self.uid)
+                self.assertTrue(result.freeze().same_baseline(self.before.freeze()))
+                self.pad.faults[0xa1] = deque(["drop"] * 3)
+                with self.assertRaises(gpa6.ReplyTimeout):
+                    self.driver.read_config(self.pad, expected_uid=self.uid)
+                self.assertEqual(self.mutations(), [])
 
     def test_live_review_retains_immutable_global_bytes(self):
         for spec in VARIANTS:

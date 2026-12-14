@@ -78,6 +78,7 @@ def validate_source(source):
         raise ValueError("missing profile source metadata")
     if (not integer(source.get("device_type"), 0, 255) or source["device_type"] not in wire.SKUS
             or not integer(source.get("features_raw"), 0, 255)
+            or ("mock" in source and type(source["mock"]) is not bool)
             or not isinstance(source.get("uid"), str)
             or re.fullmatch(r"[0-9a-f]{32}", source["uid"]) is None
             or not integer(source.get("slot"), 0, 3)
@@ -89,11 +90,16 @@ def validate_source(source):
             raise ValueError(f"invalid profile {key}")
 
 
+def validate_name(name):
+    if (not isinstance(name, str) or not name.strip() or len(name) > 120
+            or any(ord(c) < 32 for c in name)):
+        raise ValueError("profile name must be 1..120 characters without control characters")
+    name.encode("utf-8")
+
+
 def validate(config):
     validate_source(config.source)
-    if (not isinstance(config.name, str) or not config.name.strip() or len(config.name) > 120
-            or any(ord(c) < 32 for c in config.name)):
-        raise ValueError("profile name must be 1..120 characters without control characters")
+    validate_name(config.name)
     data_by_ram = config.blocks()
     for ram, data in data_by_ram.items():
         if not 1 <= len(data) <= wire.MAX_RAM_SIZE:

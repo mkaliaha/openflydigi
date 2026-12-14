@@ -10,10 +10,9 @@ from functools import partial
 
 from flydigi import gpa6, identity, registry
 from flydigi.application.restore import preview
-from flydigi.domain import vader5 as vader_config
 from flydigi.domain.devices import Driver
 from flydigi.drivers import vader5
-from flydigi.storage import vader5 as vader_packages, vader5_library
+from flydigi.storage.catalog import Catalog
 
 from . import gpa6 as jobs, reports
 from .gpa6_sessions import VaderSession
@@ -39,15 +38,13 @@ def _operation(request):
     raise ValueError("Unknown Vader 5 Pro operation.")
 
 
-def _backup(request, snapshot):
-    current = vader_config.Config.thaw(snapshot)
-    if request.baseline is not None and current.cfg_id != request.baseline.slot:
-        return "The active profile changed. No backup was created."
+def _backup(catalog, request, snapshot):
+    slot = request.baseline.slot if request.baseline is not None else None
     if request.action == "library-backup":
-        vader5_library.Library().add(current, name=request.filename or None)
-        return f"Added profile {current.cfg_id + 1} to the Vader library."
-    vader_packages.export_config(request.filename, current)
-    return f"Backed up profile {current.cfg_id + 1} and controller settings to {request.filename}."
+        catalog.add(snapshot, expected_slot=slot, name=request.filename or None)
+        return f"Added profile {snapshot.slot + 1} to the Vader library."
+    catalog.export(request.filename, snapshot, full=True, expected_slot=slot)
+    return f"Backed up profile {snapshot.slot + 1} and controller settings to {request.filename}."
 
 
 @contextmanager
@@ -66,14 +63,16 @@ def handle_session(request, *, publish=None, ready=None, verify_global=False):
 def editor_session(io, request, recovery):
     publish = None
     if request.mutates:
-        publish = recovery.track(partial(vader_packages.publish_recovery, vader_packages.recovery_path()))
+        action = "switch" if isinstance(request.operation, jobs.Switch) else "edit"
+        publish = recovery.track(Catalog(request.driver).publisher(action))
     return handle_session(request, publish=publish, verify_global=request.uid in io._unverified_profiles)
 
 
 def _vader_config(io, request):
     if request.cancelled.is_set() or io.stopping.is_set():
         return
-    recovery = None
+    catalog = Catalog(Driver.VADER5)
+    publish = None
     action = request.action
     result = None
     message = ""
@@ -81,17 +80,15 @@ def _vader_config(io, request):
     try:
         if action in ("preview", "library-preview"):
             if action == "preview":
-                package = vader_packages.load_package(request.filename)
+                package = catalog.load_backup(request.filename)
             else:
-                package = vader5_library.load_package(vader5_library.Library().path(request.filename))
+                package = catalog.load_entry(request.filename)
             result = preview(package, request.baseline)
         else:
             operation = _operation(request)
-            publish = None
             if request.mutates:
                 io._require_verified_native(request.uid)
-                recovery = vader_packages.recovery_path()
-                publish = partial(vader_packages.publish_recovery, recovery)
+                publish = catalog.publisher(action)
             ready = partial(io.publish, reports.VaderRecordingReady(request))
             with handle_session(request, publish=publish, ready=ready) as session:
                 if request.cancelled.is_set():
@@ -108,7 +105,7 @@ def _vader_config(io, request):
                 if isinstance(operation, jobs.Read):
                     if request.cancelled.is_set():
                         return
-                    message = _backup(request, result)
+                    message = _backup(catalog, request, result)
                 else:
                     message = "Restored to RAM. Read-back matched. Check playback on the controller."
     except FileExistsError:
@@ -118,8 +115,8 @@ def _vader_config(io, request):
             result = None
         reload_required = isinstance(exc, (gpa6.ReloadRequired, identity.WrongDevice))
         message = f"Vader 5 Pro {action} failed. {exc}"
-    if recovery is not None and recovery.is_file():
-        message += f" Recovery copy at {recovery}"
+    if publish is not None and publish.path is not None:
+        message += f" Recovery copy at {publish.path}"
     return result, message, reload_required
 
 

@@ -293,9 +293,9 @@ def test_the_screen_bits_are_the_same_block_narrowed():
 
 
 def test_cli_validates_values_and_reports_actual_state():
-    def command(*args):
+    def command(*args, model=128):
         tool = os.path.join(os.path.dirname(os.path.dirname(__file__)), "tools", "flydigi-settings")
-        pad = FakePad()
+        pad = FakePad(device_type=model)
         out, err = io.StringIO(), io.StringIO()
         with patch.object(sys, "argv", [tool, "--device", pad.path, *args]), \
                 patch("flydigi.registry.open_pad", return_value=pad), \
@@ -317,6 +317,33 @@ def test_cli_validates_values_and_reports_actual_state():
     check("one write reads back the observed setting",
           result == 0 and not err and trace.count(19) == 1 and trace[-1] == 3
           and "off" in out.split("quick-switch")[1].splitlines()[0], str(trace))
+    for flag in ("status-bar", "always-on"):
+        result, trace, _, err = command(flag, "on", model=130)
+        check(f"screenless {flag} is refused before command 19",
+              result == 1 and "screen" in err and set(trace) <= {1, 4}, str(trace))
+        result, trace, _, err = command(flag, "on")
+        check(f"screen-equipped {flag} reaches the controller",
+              result == 0 and not err and trace.count(19) == 1, str(trace))
+
+
+def test_screen_only_features_follow_verified_model():
+    pad = FakePad(device_type=130)
+    state = settings.read_status(pad)
+    for name in ("always_on", "status_bar_always_on"):
+        check(f"screenless fixture does not advertise {name}", not state[name + "_usable"])
+        # Even a misleading support mask cannot authorize a screen write.
+        with patch.object(pad, "UNSUPPORTED", ()), patch.object(pad, "send", wraps=pad.send) as send:
+            try:
+                set_setting(SettingChange(pad.uid, name, True), LegacySettings(pad))
+            except settings.SettingsError:
+                check(f"verified model gates {name}", all(c.args[0][3] in (1, 4) for c in send.call_args_list))
+            else:
+                check(f"refuse {name} without a screen", False)
+    shared = set_setting(SettingChange(pad.uid, "quick_switch", False), LegacySettings(pad))
+    check("shared settings stay available", shared.confirmed)
+    receiver = FakePad(device_type=128, wired=False)
+    result = set_setting(SettingChange(receiver.uid, "always_on", True), LegacySettings(receiver))
+    check("screen toggle does not require the wired upload path", result.confirmed)
 
 
 def test_setting_operation_checks_intent_and_identity_before_writing():
@@ -432,6 +459,7 @@ def test_retiring_after_a_lost_reply_never_cancels_rollback():
 
 def main():
     for test in (test_cli_validates_values_and_reports_actual_state,
+                 test_screen_only_features_follow_verified_model,
                  test_setting_operation_checks_intent_and_identity_before_writing,
                  test_a_failed_readback_never_redispatches_the_setting,
                  test_native_setting_requires_a_restorable_original_field,

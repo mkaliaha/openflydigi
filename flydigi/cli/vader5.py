@@ -5,28 +5,34 @@
 import argparse
 from functools import partial
 import json
-from pathlib import Path
 import sys
 
 from .common import Effect, register, resolve, run
+from .library import register_offline
+from .gpa6_options import expected_slot, write_options
 from flydigi import device, identity, registry
 from flydigi.application import vader5_edit
 from flydigi.application.restore import preview
 from flydigi.application.settings import SettingChange, set_settings
 from flydigi.codecs.gpa6.blocks import lighting_config
+from flydigi.domain.devices import Driver
 from flydigi.domain.vader5 import Config
 from flydigi.domain.vader5_profile import Profile
 from flydigi.drivers import restore as restores, vader5
-from flydigi.drivers.settings import VaderSettings
+from flydigi.drivers.settings import ProfileSettings
 from flydigi.storage import vader5 as recovery, vader5_library
+from flydigi.storage.native import load_changes
 
 
 def build_parser():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
         epilog="Tested in firmware emulation only. Apply can persist without Save. "
                "See docs/reference/vader5-cli.md for the edit format.")
-    parser.add_argument("--device", metavar="SELECTOR", required=True, help=registry.DEVICE_HELP)
+    parser.add_argument("--device", metavar="SELECTOR", help=registry.DEVICE_HELP)
     sub = parser.add_subparsers(dest="command", required=True)
+    packages = sub.add_parser("library", help="offline portable profiles", allow_abbrev=False)
+    packages.add_argument("--directory", help="override the local profile directory")
+    register_offline(packages.add_subparsers(dest="library_command", required=True), Driver.VADER5)
     show = sub.add_parser("show", help="inspect current settings, mapping, lighting and vibration",
                           allow_abbrev=False)
     register(show, inspect, Effect.INSPECT)
@@ -35,7 +41,9 @@ def build_parser():
                              allow_abbrev=False)
     register(capture, backup, Effect.FILE)
     capture.add_argument("file", metavar="NEW_FILE")
-    capture.add_argument("--profile-only", action="store_true", help="export a portable profile without global settings")
+    backup_scope = capture.add_mutually_exclusive_group()
+    backup_scope.add_argument("--profile-only", action="store_true", help="export a portable profile without global settings")
+    backup_scope.add_argument("--full", action="store_true", help="include global settings (default)")
     for command, help_text in (("apply", "apply a JSON edit file to active RAM"),
                                ("restore", "restore a backup to its original controller and slot"),
                                ("save", "request persistence of the current RAM including global settings"),
@@ -51,14 +59,11 @@ def build_parser():
             write.add_argument("file", metavar="EDITS" if command == "apply" else "BACKUP")
             write.add_argument("--save", action="store_true", help="also request persistence after verification")
         if command == "restore":
-            write.add_argument("--profile-only", action="store_true",
+            restore_scope = write.add_mutually_exclusive_group()
+            restore_scope.add_argument("--full", action="store_true", help="restore including global settings (default)")
+            restore_scope.add_argument("--profile-only", action="store_true",
                                help="copy a compatible profile or backup into the current slot, preserving globals")
-        write.add_argument("--from-slot" if command == "slot" else "--slot", dest="slot",
-                           type=int, choices=range(1, 5), required=True, help="expected current slot")
-        write.add_argument("--recovery", type=Path, metavar="NEW_FILE",
-                           help="choose the automatic pre-write backup path")
-        write.add_argument("--yes", action="store_true", required=True,
-                           help="allow experimental writes that may persist immediately")
+        write_options(write, require_slot=True, require_consent=True, slot_alias=command != "slot")
     return parser
 
 
@@ -76,7 +81,9 @@ def command(argv, context):
     parser = build_parser()
     args = parser.parse_args(argv)
     effect = resolve(parser, args)
-    args.device = args.device.strip()
+    if args.command == "library":
+        return args.handler(args)
+    args.device = (args.device or "").strip()
     if not args.device:
         parser.error("--device needs a selector")
     # Decode external inputs before claiming a device.
@@ -84,16 +91,16 @@ def command(argv, context):
     if args.command == "restore":
         prepared = package_loader(args)(args.file)
     elif args.command == "apply":
-        prepared = recovery.load_changes(args.file)
+        prepared = load_changes(args.file)
     elif args.command == "show" and args.preview is not None:
-        prepared = recovery.load_changes(args.preview)
+        prepared = load_changes(args.preview)
 
     target = registry.resolve_vader5(args.device)
     with registry.open_pad(target.observation.path) as ctrl:
         current = vader5.read_config(ctrl, expected_uid=target.uid)
         if effect in (Effect.SELECT, Effect.WRITE, Effect.SAVE):
-            if current.cfg_id != args.slot - 1:
-                raise ValueError(f"expected slot {args.slot}, found slot {current.cfg_id + 1}. No slot switch sent.")
+            if current.cfg_id != expected_slot(args):
+                raise ValueError(f"expected slot {args.from_slot}, found slot {current.cfg_id + 1}. No slot switch sent.")
         return args.handler(args, ctrl, current, prepared)
 
 
@@ -123,12 +130,12 @@ def backup(args, ctrl, current, prepared):
 
 
 def switch(args, ctrl, current, prepared):
-    if args.slot == args.destination:
-        print(f"Profile {args.slot} is already active. No changes sent.")
+    if args.from_slot == args.destination:
+        print(f"Profile {args.from_slot} is already active. No changes sent.")
         return
     uid = current.source["uid"]
     path = args.recovery or recovery.recovery_path()
-    print(f"Backing up {uid} slot {args.slot} to {path} before switching. "
+    print(f"Backing up {uid} slot {args.from_slot} to {path} before switching. "
           "Switching can persist pending edits.", file=sys.stderr)
     selected = vader5.switch_slot(ctrl, args.destination - 1, expected_uid=uid,
                                   expected_config=current,
@@ -162,13 +169,14 @@ def write(args, ctrl, current, wanted, *, changes=None, review=None):
     issues = review.issues if review is not None else wanted.playback_issues()
     for issue in issues:
         print(issue.message, file=sys.stderr)
-    print(f"Backing up {uid} slot {args.slot} to {path} before writing.", file=sys.stderr)
+    print(f"Backing up {uid} slot {args.from_slot} to {path} before writing.", file=sys.stderr)
     if review is not None:
         restores.vader(ctrl, review, load=package_loader(args), publish_recovery=publish)
     elif changes is not None and set(changes) == {"settings"} and changes["settings"]:
         requests = tuple(SettingChange(uid, name, value)
                          for name, value in changes["settings"].items())
-        port = VaderSettings(ctrl, current, publish_recovery=publish, save=args.save)
+        port = ProfileSettings(vader5.Gpa6Vader5(ctrl, uid), baseline=current.freeze(),
+                               publish_recovery=publish, save=args.save)
         result = set_settings(requests, port)
         if not result.confirmed:
             raise ValueError("unconfirmed setting readback")

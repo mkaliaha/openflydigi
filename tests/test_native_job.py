@@ -19,7 +19,7 @@ from flydigi.application.gpa6_profiles import EditorWrite
 from flydigi.application.settings import SettingChange
 from flydigi.codecs.gpa6.lighting import LightingConfig
 from flydigi.domain.devices import Driver
-from flydigi.storage import native_settings, vader5
+from flydigi.storage import apex6, vader5
 from gui.jobs import gpa6
 from gui.jobs.requests import NativeJob, SettingsRequest, SettingsTarget
 from gui.worker import DeviceWorker
@@ -114,8 +114,9 @@ class NativeQueueTests(MockBusTests):
             if driver is Driver.APEX6:
                 self.assertEqual(message, "")
                 self.assertEqual(result["quick_switch"], job.setting.value)
-                record = json.loads(Path(recovery).read_text())
-                self.assertEqual(record["global_hex"], original.hex())
+                restored = apex6.load_backup(recovery).freeze()
+                self.assertTrue(restored.same_baseline(before))
+                self.assertEqual(restored.block(1), original)
             else:
                 self.assertIs(job.baseline, before)
                 self.assertEqual(result.block(1), self.pad.ram(1))
@@ -126,11 +127,11 @@ class NativeQueueTests(MockBusTests):
             before = self.read()
             original = self.pad.ram(1)
             request = self.setting(before)
-            publication = native_settings if driver is Driver.APEX6 else vader5
+            publication = apex6 if driver is Driver.APEX6 else vader5
             publish = publication.publish_recovery
 
-            def retire(*args):
-                path = publish(*args)
+            def retire(*args, **kwargs):
+                path = publish(*args, **kwargs)
                 if isinstance(request, SettingsRequest):
                     request.target.retired.set()
                 else:

@@ -27,9 +27,10 @@ class DesktopEdits(MockBusTests):
         app.selection.info_timer.stop()
         app.selection.devices_timer.stop()
         pad.history = deque()
-        before = {ram: pad.ram(ram) for ram in (4, 5, 6)}
+        before = {ram: pad.ram(ram) for ram in (1, 4, 5, 6)}
         directory = self.bus.parent / "data/openflydigi" / ("vader5" if vader else "apex6") / "recovery"
         storage = vader_packages if vader else apex_library
+        load_recovery = vader_packages.load_config if vader else apex_library.load_backup
 
         controller = nav.currentNative
         self.assertIs(controller, (v if vader else p).native)
@@ -96,11 +97,11 @@ class DesktopEdits(MockBusTests):
         self.assertTrue(v.profileDirty if vader else p.dirty)
         self.assertNotIn(0xa7, changes())
         first, = directory.glob("*.json")
-        backup = storage.load_config(first)
-        self.assertEqual({key: backup.blocks()[key] for key in before}, before)
+        backup = load_recovery(first)
+        self.assertEqual(backup.freeze().blocks(), before)
         self.assertEqual(backup.source["uid"], pad.uid)
 
-        before = {ram: pad.ram(ram) for ram in (4, 5, 6)}
+        before = {ram: pad.ram(ram) for ram in (1, 4, 5, 6)}
         consent = review(False, True)
         nav.proceed(consent)
         until(lambda: not (v.busy if vader else p.writing))
@@ -108,8 +109,8 @@ class DesktopEdits(MockBusTests):
         self.assertNotEqual(pad.ram(5), before[5])
         self.assertFalse(v.dirty if vader else p.dirty or lights.dirty)
         second, = set(directory.glob("*.json")) - {first}
-        backup = storage.load_config(second)
-        self.assertEqual({key: backup.blocks()[key] for key in before}, before)
+        backup = load_recovery(second)
+        self.assertEqual(backup.freeze().blocks(), before)
 
         pad.history.clear()
         with patch.object(storage, "publish_recovery", side_effect=OSError("read-only storage")):

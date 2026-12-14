@@ -4,10 +4,13 @@
 """One verified settings operation for command-line and desktop callers."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Generic, Protocol, TypeVar
 
+from ..codecs.gpa6 import blocks
+from ..domain.native import Plan, Snapshot
+from ..domain.native_plan import Triggers, plan_blocks
 from ..domain.devices import Driver, ResolvedTarget, valid_uid
 from ..domain.settings import validate_global, validate_legacy
 
@@ -67,12 +70,11 @@ def set_settings(changes: tuple[SettingChange, ...],
                  port: SettingsPort[Profile]) -> SettingResult[Profile]:
     """Validate the complete request before doing any I/O.
 
-    Only the guarded Vader profile transaction can combine multiple settings
-    under one baseline, recovery file and optional Save. Never emulate this
-    with a series of independent operations.
+    Only a full profile transaction can combine multiple settings under
+    one baseline, recovery file and optional Save.
     """
-    if not changes or (len(changes) != 1 and port.driver is not Driver.VADER5):
-        raise ValueError("expected one setting or a native Vader settings batch")
+    if not changes or (len(changes) != 1 and not getattr(port, "supports_batch", False)):
+        raise ValueError("expected one setting or a reviewed GPA6 settings batch")
     uid = changes[0].uid
     if not valid_uid(uid, port.driver):
         raise ValueError("expected the selected controller's complete identity")
@@ -89,3 +91,19 @@ def set_settings(changes: tuple[SettingChange, ...],
         validate(change.name, change.value)
         names.add(change.name)
     return port.execute(changes)
+
+
+def plan_settings(before: Snapshot, changes: tuple[SettingChange, ...], *,
+                  save_plan: Plan | None = None) -> Plan:
+    """Apply A0 fields without admitting any other draft or implicit migration."""
+    target = before if save_plan is None else save_plan.wanted
+    data = bytearray(before.block(1))
+    for edit in changes:
+        if edit.uid != before.uid:
+            raise ValueError("Settings review belongs to a different controller")
+        validate_global(edit.name, edit.value)
+        _, region = blocks.global_field(edit.name)
+        data[region] = int(edit.value).to_bytes(region.stop - region.start, "little")
+    values = tuple((ram, bytes(data) if ram == 1 else blob) for ram, blob in target.values)
+    return plan_blocks(before, replace(target, values=values), triggers=Triggers.UNAVAILABLE,
+                       save=save_plan is not None, allow_globals=True)

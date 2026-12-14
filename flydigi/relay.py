@@ -18,6 +18,8 @@ import time
 
 from . import ds5, ds5_session, effects, evdev, gpa6, identity, motion, registry
 from .device import DeviceBusy, DeviceNotFound
+from .domain.devices import LEGACY_FEEDBACK_CAPABILITY, Driver, Operation
+from .drivers.access import verified_legacy_target
 
 FLYDIGI_VID, FLYDIGI_PID = 0x37D7, 0x2501
 
@@ -276,7 +278,7 @@ class PadLink:
     # scanning /dev/input every time is cheap and reconnects fast enough that
     # the wake feels immediate.
     RETRY_INTERVAL = 1.0
-    MODEL_CODES = ds5_session.LEGACY_MODELS
+    DRIVER = Driver.LEGACY
 
     # A dead node normally announces itself by failing a read. This is the
     # backstop for the case where nothing reads it -- an idle pad with motion
@@ -415,25 +417,34 @@ class PadLink:
             return (f"no controller matching {self.pad!r} is attached -- it "
                     f"leaves the USB bus entirely when it sleeps, so a button "
                     f"press may be all it needs")
-        if entry.get("code") == "f5":
-            return "DualSense emulation is unavailable for Vader 5 Pro"
-        expected = entry.get("uid")
-        if not expected or (ds5_session.full_selector(self.pad)
-                            and self.pad[4:].lower() != expected):
+        try:
+            selector = ds5_session.require_relay(entry, self.DRIVER)
+        except DeviceNotFound as exc:
+            return str(exc)
+        if ds5_session.full_selector(self.pad) and self.pad.lower() != selector:
             return "Selected controller UUID changed or is unavailable"
         root = evdev.usb_device_of_hidraw(entry["path"])
         if root is None:
             return (f"{entry['path']} has no USB device behind it, so its "
                     f"input node cannot be told from another pad's")
         self.entry = entry
-        self.uid = expected
-        self.pad = "uid:" + expected
+        self.uid = entry["uid"]
+        self.pad = selector
         self.path, self.usb_root = entry["path"], root
         return None
 
+    def _legacy_handle(self):
+        ctrl, found = registry.open_verified_legacy(
+            self.path, capability=LEGACY_FEEDBACK_CAPABILITY, expected_uid=self.uid)
+        try:
+            verified_legacy_target(ctrl, found, Operation.RELAY)
+            return ctrl
+        except BaseException:
+            ctrl.close()
+            raise
+
     def _verify_input_peer(self):
-        ctrl, _ = registry.open_verified_pad(self.path, *self.MODEL_CODES, expected_uid=self.uid)
-        ctrl.close()
+        self._legacy_handle().close()
 
     def _open_reader(self):
         """(reader, name, problem). Resolved by id every time, never cached."""
@@ -464,10 +475,10 @@ class PadLink:
 
     def _open_ctrl(self):
         try:
-            ctrl, code = registry.open_verified_pad(self.path, *self.MODEL_CODES, expected_uid=self.uid)
+            ctrl = self._legacy_handle()
         except (OSError, DeviceNotFound, DeviceBusy, identity.WrongDevice) as exc:
             return None, f"Vendor feedback unavailable: {exc}"
-        self.has_triggers = identity.can(code, "adaptive_triggers")
+        self.has_triggers = True  # _legacy_handle requires force triggers.
         return ctrl, None
 
     # -- reading ------------------------------------------------------------

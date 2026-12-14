@@ -45,7 +45,7 @@ from flydigi.codecs import legacy as legacy_codec
 from flydigi.codecs.legacy import keys
 from flydigi.codecs.legacy import layout
 from flydigi.drivers import legacy_profiles
-from flydigi.drivers.settings import ApexSettings, LegacySettings, VaderSettings
+from flydigi.drivers.settings import LegacySettings, ProfileSettings
 from flydigi.mock.apex6 import FakeApex6, FakeVader5
 from gui.app import App
 from gui.models.lighting import LightingModel
@@ -482,11 +482,13 @@ class SettingsParityTests(MockBusTests):
     def compare_adapters(self, spec, driver, command, *args, wanted=False):
         self.bus.write_text(json.dumps({"hide_real": True, "devices": [spec]}))
         recovery = self.bus.with_name("recovery.json")
+        vader = spec["code"] == "f5"
         execute = driver.execute
         runs = []
 
         def trace(port, changes):
-            with patch.object(port.ctrl, "send", wraps=port.ctrl.send) as send:
+            ctrl = port.ctrl if driver is LegacySettings else port.pad.ctrl
+            with patch.object(ctrl, "send", wraps=ctrl.send) as send:
                 result = execute(port, changes)
             packets = [bytes(call.args[0]) for call in send.call_args_list]
             self.assertTrue(packets)
@@ -495,13 +497,10 @@ class SettingsParityTests(MockBusTests):
             self.assertEqual(result.observed["quick_switch"], wanted)
             self.assertFalse(result.save_acknowledged)
             backup = None
-            if driver is VaderSettings:
+            if vader:
                 backup = vader_packages.load_config(result.recovery_path).blocks()
-            elif driver is ApexSettings and runs:
-                # Desktop-only global recovery adds no hardware commands.
-                record = json.loads(result.recovery_path.read_bytes())
-                self.assertEqual(record["source"]["uid"], result.target.uid)
-                self.assertEqual(record["setting"], "quick_switch")
+            elif driver is ProfileSettings:
+                backup = apex_library.load_backup(result.recovery_path).freeze().blocks()
             else:
                 self.assertIsNone(result.recovery_path)
             profile = result.profile.blocks() if result.profile else None
@@ -516,7 +515,7 @@ class SettingsParityTests(MockBusTests):
         with patch.object(driver, "execute", trace):
             cli = mock.instance("mock:pad0")
             argv = ["--device", "uid:" + cli.uid, *args]
-            if driver is VaderSettings:
+            if vader:
                 edits = self.bus.with_name("changes.json")
                 edits.write_text(json.dumps({"settings": {"quick_switch": wanted}}))
                 argv.extend([str(edits), "--slot", "1", "--yes", "--recovery", str(recovery)])
@@ -527,7 +526,7 @@ class SettingsParityTests(MockBusTests):
             qt = mock.instance("mock:pad0")
             self.assertIsNot(qt, cli)
             self.assertEqual(qt.uid, cli.uid)
-            if driver is VaderSettings:
+            if vader:
                 app = App()
                 self.addCleanup(app.shutdown)
                 app.start()
@@ -583,12 +582,12 @@ class SettingsParityTests(MockBusTests):
         self.compare_adapters({"code": "k5"}, LegacySettings, settings_cli.main, "quick-switch", "off")
 
     def test_quick_switch_apex(self):
-        self.compare_adapters({"code": "k6"}, ApexSettings, apex_cli.main,
+        self.compare_adapters({"code": "k6"}, ProfileSettings, apex_cli.main,
                               "--experimental", "set-setting", "quick_switch", "off")
 
     def test_quick_switch_vader(self):
         # The Vader firmware fixture starts with the switch disabled.
-        self.compare_adapters({"code": "f5", "dialect": "gpa6"}, VaderSettings, vader_cli.main,
+        self.compare_adapters({"code": "f5", "dialect": "gpa6"}, ProfileSettings, vader_cli.main,
                               "apply", wanted=True)
 
 
@@ -2142,7 +2141,7 @@ class DesktopBacklogTests(MockBusTests):
         result = self.completed()
         self.assertIn("emulated HID write failure", result)
         recovery = Path(result.split("Recovery copy: ")[1])
-        self.assertEqual(apex_library.load_config(recovery).blocks(), modified)
+        self.assertEqual(apex_library.load_backup(recovery).blocks(), modified)
         self.restore(entry)
         self.assertIn("Restored Desk", self.completed())
         until(lambda: self.app.profile.loaded and self.app.profile.nativeConfig.blocks() == original)
@@ -3715,6 +3714,9 @@ class FoundationTests(unittest.TestCase):
         self.assertFalse(profile.canApply or lights.canWrite)
         until(lambda: profile.cfgId == 2 and profile.canApply and lights.canWrite)
         entry, = library.list()
+        self.assertTrue(entry["full_backup"])
+        full = apex_library.load_recovery(library.path(entry["id"]))
+        self.assertTrue(full.contents.same_baseline(before))
         backup = library.get(entry["id"]).freeze()
         self.assertIsNone(backup.slot)  # Portable packages have provenance but no live destination.
         self.assertEqual(backup.source()["slot"], before.slot)

@@ -21,10 +21,9 @@ from flydigi.application.gpa6_profiles import EditorWrite
 from flydigi.application.settings import SettingChange, set_setting
 from flydigi.codecs.gpa6 import blocks, feedback, profile
 from flydigi.codecs.gpa6.motors import MotorConfig
-from flydigi.domain.vader5 import Config
 from flydigi.drivers.apex_profiles import Apex6
 from flydigi.drivers.gpa6_write import check_ram
-from flydigi.drivers.settings import ApexSettings, VaderSettings
+from flydigi.drivers.settings import ProfileSettings
 from flydigi.drivers.vader5 import Gpa6Vader5
 from flydigi.mock.apex6 import build_pad
 
@@ -198,8 +197,7 @@ def _reviewed_setting(chip, *, save_task):
 
     def submit(review):
         options = dict(dispatched=sent, publish_recovery=copies.append)
-        port = (ApexSettings(chip, baseline=review, **options) if apex else
-                VaderSettings(chip, Config.thaw(review), **options))
+        port = ProfileSettings(pad, baseline=review, **options)
         return set_setting(change, port)
 
     # External A0. A post-write comparison with 21 alone would miss 28.
@@ -221,12 +219,9 @@ def _reviewed_setting(chip, *, save_task):
         result = submit(fresh)
         assert result.confirmed and sent.is_set() and commands == [0xa0]
         recovery, = copies
-        if apex:
-            assert recovery.data == expected[1]
-        else:
-            assert recovery.freeze().same_baseline(fresh)
+        assert recovery.freeze().same_baseline(fresh)
         expected[1] = expected[1][:5] + bytes([21]) + expected[1][6:]
-        assert (result.global_data if apex else result.profile.freeze().block(1)) == expected[1]
+        assert result.global_data == result.profile.freeze().block(1) == expected[1]
         chip.call(save_task)
         assert _read(p) == expected and not chip.store.writes
     print(type(pad).__name__, "stale sleep edit refused. Only a fresh review sent A0, without Save.")
@@ -322,6 +317,38 @@ def _reviewed_edits(chip, *, switch_task, save_task, global_key):
           "Only fresh reviews reached storage.")
 
 
+def _compare_orders(chip, *, switch_task, save_task, mapping_key, lighting_key):
+    """The application stages lighting first. Check both orders through storage and reload."""
+    fixtures = Path(__file__).resolve().parents[2] / "tests" / "fixtures"
+    lights = [bytes.fromhex(case["wrapped_hex"]) for case in
+              json.loads((fixtures / "apex6-config.json").read_text())["lighting"]]
+    for double_ms in (278, 345, 367):
+        for light in lights:
+            results = []
+            for order in ((5, 4), (4, 5)):
+                p = chip.boot()
+                initial = _read(p)
+                if light == initial[4]:
+                    _stage_and_verify(p, 4, next(other for other in lights if other != light))
+                    initial = _read(p)
+                wanted = {**initial, 4: light, 5: profile.timing(initial[5], double_ms=double_ms)}
+                assert p.slot() == 0 and all(wanted[ram] != initial[ram] for ram in order)
+                for ram in order:
+                    _stage_and_verify(p, ram, wanted[ram])
+                assert _read(p) == wanted
+                p.save_slot(0)
+                chip.call(save_task)
+                assert chip.store[mapping_key(0)] == wanted[5]
+                assert chip.store[lighting_key(0)] == wanted[4]
+                for slot in (1, 0):
+                    p.ask(0xa2, 11, bytes([slot]))
+                    chip.call(switch_task)
+                    assert p.slot() == slot
+                assert _read(p) == wanted
+                results.append((p.config_state(), dict(chip.store)))
+            assert results[0] == results[1], (double_ms, light)
+
+
 def _exercise(chip, *, switch_task, save_task, index_key, global_key, mapping_key, lighting_key, motor_key):
     """Distinguish the wire response, active RAM and later storage callbacks."""
     def check_stored(slot, ram):
@@ -329,6 +356,8 @@ def _exercise(chip, *, switch_task, save_task, index_key, global_key, mapping_ke
         assert chip.store[mapping_key(slot)] == ram[5]
         assert chip.store[motor_key(slot)] == ram[6][:32]  # The other half contains live overrides.
 
+    _compare_orders(chip, switch_task=switch_task, save_task=save_task,
+                    mapping_key=mapping_key, lighting_key=lighting_key)
     p = chip.boot()
     initial = _read(p)
     # Distinct destination records expose a wrong-slot or factory reset.

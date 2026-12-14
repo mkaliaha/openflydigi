@@ -15,11 +15,75 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from flydigi import ds5, ds5_apex6, dsmode, relay, uhid, usbip
+from flydigi import ds5, ds5_apex6, ds5_session, dsmode, identity, registry, relay, uhid, usbip
+from flydigi.domain.devices import Operation, support
+from flydigi.drivers.access import observation
+from flydigi.mock.apex6 import FakeApex6, FakeVader5
+from flydigi.mock.pad import FakePad
 from flydigi.runtime import uhid_relay, usbip_relay
 from flydigi.runtime.legacy_relay import LegacyInput
 from flydigi.runtime.legacy_feedback import Inbox, LegacyFeedback, MAX_EDGES, MAX_LATENCY
 from flydigi.runtime.relay_workers import RelayWorker, Wakeup
+
+
+class EligibilityTests(unittest.TestCase):
+    @staticmethod
+    def discover(pad):
+        return registry.probe_pad(pad, {"path": pad.path, "kind": "pad"}, deep=True)
+
+    def test_discovery_legacy_and_native_relays_share_live_output_policy(self):
+        for pad, route in ((FakePad(), "legacy"), (FakePad(device_type=130), None),
+                           (FakeVader5(), None), (FakeApex6(features=0x27), None),
+                           (FakeApex6(features=0x10), "native"), (FakeApex6(features=0x80), "native")):
+            row = self.discover(pad)
+            for operation in (Operation.LIVE, Operation.RELAY):
+                with self.subTest(operation=operation, row=row["model"], route=route):
+                    self.assertEqual(support(observation(row), operation).available, bool(route))
+            for name, link in (("legacy", relay.PadLink(pad="Desk")),
+                               ("native", ds5_apex6.InputLink("Desk"))):
+                with self.subTest(name=name, route=route), patch.object(
+                        registry, "find", return_value=row), patch.object(
+                        relay.evdev, "usb_device_of_hidraw", return_value="usb") as usb:
+                    if name == route:
+                        self.assertEqual(ds5_session.target("Desk", native=name == "native"),
+                                         registry.key(row))
+                        self.assertIsNone(link._resolve())
+                        usb.assert_called_once()
+                    else:
+                        with self.assertRaises(registry.DeviceNotFound):
+                            ds5_session.target("Desk", native=name == "native")
+                        self.assertTrue(link._resolve())
+                        usb.assert_not_called()
+
+    def test_full_selector_cannot_switch_driver_or_authorize_a_changed_peer(self):
+        good = self.discover(FakeApex6())
+        selector = registry.key(good)
+        with patch.object(registry, "find") as find:
+            self.assertEqual(ds5_session.target(selector, native=True), selector)
+            for selected, native in ((selector, False), ("uid:" + "11" * 13, True),
+                                     ("uid:" + "00" * 16, True), (None, True), ("", False)):
+                with self.subTest(selected=selected, native=native), self.assertRaises(registry.DeviceNotFound):
+                    ds5_session.target(selected, native=native)
+            find.assert_not_called()
+        for change in (dict(uid="01" * 16), dict(uid="00" * 16), dict(relay_only=True),
+                       dict(dialect="legacy"), dict(error="Busy"), dict(device_type=130)):
+            link = ds5_apex6.InputLink(selector)
+            with self.subTest(change=change), patch.object(registry, "find", return_value=dict(good, **change)), \
+                    patch.object(relay.evdev, "usb_device_of_hidraw") as usb:
+                self.assertTrue(link._resolve())
+                usb.assert_not_called()
+
+    def test_no_feedback_if_live_uuid_is_all_zeros(self):
+        pad = FakeApex6(uid="00" * 16)
+        link = ds5_apex6.InputLink(pad.path)
+        link.path, link.uid = pad.path, pad.uid
+        with patch.object(registry, "open_pad", return_value=pad):
+            with self.assertRaises(identity.WrongDevice):
+                link._verify_input_peer()
+        with self.assertRaises(identity.WrongDevice):
+            with ds5_apex6.waveform.GripSession(pad, expected_uid=pad.uid, experimental=True):
+                self.fail("zero UUID opened a live output")
+        self.assertEqual([cmd for cmd, _ in pad.history], [1, 4, 1, 4])
 
 
 class HandleTests(unittest.TestCase):

@@ -11,8 +11,8 @@ from ...application.settings import SettingChange, set_setting as change_setting
 from ...codecs.gpa6.blocks import global_config
 from ...domain.settings import GLOBAL_VALUES, validate_global
 from ...drivers import apex_profiles, bus
-from ...storage import apex6, packages
-from ...drivers.settings import ApexSettings
+from ...storage import packages
+from ...drivers.settings import ProfileSettings
 from .session import Invocation
 
 
@@ -41,7 +41,9 @@ def set_setting(job: Invocation) -> int:
         value = int(args.value)
     validate_global(args.name, value)
     ctrl, uid = job.device.handle, job.device.uid
-    result = change_setting(SettingChange(uid, args.name, value), ApexSettings(ctrl))
+    port = ProfileSettings(apex_profiles.Apex6(ctrl, uid), expected_slot=job.expected_slot,
+                           publish_recovery=job.publish_recovery)
+    result = change_setting(SettingChange(uid, args.name, value), port)
     print(json.dumps(result.observed, indent=2))
     if not result.confirmed:
         print("Setting unconfirmed by controller readback", file=sys.stderr)
@@ -51,15 +53,14 @@ def set_setting(job: Invocation) -> int:
 
 def slot(job: Invocation) -> int:
     args = job.args
-    library = apex6.Library(args.directory)
+    publisher = job.catalog.publisher("switch", path=args.recovery)
 
     def publish(before):
-        recovery = library.publish_recovery(before, operation="switch")
-        print(f"Recovery copy: {library.path(recovery)}", file=sys.stderr)
+        print(f"Recovery copy: {publisher(before)}", file=sys.stderr, flush=True)
 
     selected = apex_profiles.switch_slot(
         job.device.handle, args.number - 1, expected_uid=job.device.uid,
-        expected_slot=args.from_slot - 1 if args.from_slot is not None else None,
+        expected_slot=job.expected_slot,
         expected_config=None, publish_recovery=publish)
     print(f"Selected profile {selected.cfg_id + 1}")
     return 0

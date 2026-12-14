@@ -5,12 +5,12 @@
 """Apex native profile operations on one claimed controller."""
 from __future__ import annotations
 
-import time
 from functools import cached_property
 from typing import Callable
 
 from .. import gpa6, identity
-from ..application.apex_profiles import plan_edit, plan_editor, plan_feedback_save, plan_profile
+from ..application.apex_profiles import plan_edit, plan_editor, plan_feedback_edit, plan_profile
+from ..application.gpa6_profiles import EditorWrite
 from ..codecs.gpa6.blocks import RAM_BLOCKS, inspect_block, global_config, global_field, restorable_global
 from ..codecs.gpa6.feedback import HapticConfig
 from ..domain.settings import GlobalRecovery, validate_global
@@ -18,7 +18,7 @@ from ..codecs.gpa6.profiles import DOMAINS, ProfileConfig, integer, validate
 from ..domain.devices import Driver, Operation
 from ..domain.native import EditResult, Snapshot
 from .access import verify_handle
-from . import gpa6_write
+from . import bus, gpa6_write
 from .journal import report_restored, rollback_error
 from .native import ApexEditor, read_snapshot
 from .gpa6_pad import Gpa6Pad
@@ -38,32 +38,25 @@ def snapshot(ctrl, *, expected_uid=None, recheck_info=False):
         if expected_uid is not None and uid != expected_uid:
             raise identity.WrongDevice("selected Apex 6 UUID changed before snapshot")
         info = protocol.info()
-        return read_snapshot(protocol, uid, info, protocol.versions(),
-                              schema="openflydigi.apex6.snapshot.v1", decode=inspect_block,
-                              recheck_info=recheck_info)
+        capture = read_snapshot(protocol, uid, info, protocol.versions(),
+                                schema="openflydigi.apex6.snapshot.v1", decode=inspect_block,
+                                recheck_info=recheck_info)
+        capture["mock"] = bus.is_mock(getattr(ctrl, "path", ""))
+        return capture
 
 
 def _from_snapshot(snapshot, name=None):
     source = {key: snapshot["info"][key] for key in ("device_type", "features_raw", "firmware")}
     source.update(uid=snapshot["uid"], slot=snapshot["active_slot"],
                   captured_at=snapshot["captured_at"], format_versions=snapshot["format_versions"])
+    if "mock" in snapshot:
+        source["mock"] = snapshot["mock"]
     blobs = {name: bytes.fromhex(snapshot["blocks"][name]["data_hex"]) for name in DOMAINS}
     config = ProfileConfig(blobs["mapping"], blobs["lighting"], blobs["motors"], source,
                            observed_global=bytes.fromhex(snapshot["blocks"]["global"]["data_hex"]),
                            name=name or f"Profile {snapshot['active_slot'] + 1}", cfg_id=snapshot["active_slot"])
     validate(config)
     return config
-
-
-def _read_retry(operation, *args, **kwargs):
-    """Retry only unanswered read-only operations; never replay a mutation."""
-    for attempt in range(3):
-        try:
-            return operation(*args, **kwargs)
-        except gpa6.ReplyTimeout:
-            if attempt == 2:
-                raise
-            time.sleep(.05)
 
 
 def read_config(ctrl, *, name=None, expected_uid=None, verify_global=False):
@@ -75,36 +68,12 @@ def read_config(ctrl, *, name=None, expected_uid=None, verify_global=False):
         return config
     if verify_global:
         raise ValueError("A recovery read requires the original controller UID")
-    return _from_snapshot(_read_retry(snapshot, ctrl, expected_uid=expected_uid), name)
-
-
-def _write_protocol(ctrl, capture, *, check_cancelled, cancelled, dispatched):
-    if cancelled is not None:
-        raise TypeError("Apex cancellation requires the selection callback")
-    uid, slot = capture["uid"], capture["active_slot"]
-    protocol = _read_retry(ApexEditor, ctrl, uid, check_cancelled=check_cancelled, dispatched=dispatched)
-    protocol.expected_slot = slot
-    if not protocol.matches_capture(capture):
-        raise gpa6.ReloadRequired("Apex controller or configuration formats changed before write")
-
-    def check_identity():
-        state = _read_retry(protocol.config_state)
-        if state[0] != slot or _read_retry(protocol.versions) != protocol.formats:
-            raise gpa6.ReloadRequired("slot/format changed during profile restore")
-        if _read_retry(protocol.uid) != uid:
-            raise identity.WrongDevice("UUID changed during profile restore")
-        return state
-
-    def read_ram(ram):
-        return _read_retry(protocol.read_ram, ram)
-
-    return gpa6_write.WriteProtocol(protocol, check_identity, read_ram,
-                                    build=protocol.rules,
-                                    arm_step_guard=protocol.arm_step_guard)
+    return _from_snapshot(gpa6_write.read_retry(snapshot, ctrl, expected_uid=expected_uid), name)
 
 
 def write_config(ctrl, config, *, save=False, expected_uid=None, expected_slot=None,
-                 expected_config=None, publish_recovery=None, restore=False, check_cancelled=None):
+                 expected_config=None, publish_recovery=None, restore=False, full=False, edit_globals=False,
+                 check_cancelled=None, cancelled=None, dispatched=None):
     """Restore to the active slot with full preflight and exact-state rollback.
 
     publish_recovery receives a fresh recovery ProfileConfig before any mutation;
@@ -114,12 +83,14 @@ def write_config(ctrl, config, *, save=False, expected_uid=None, expected_slot=N
     An explicit save failure reports uncertainty without rolling RAM back.
     The device does not offer an atomic transaction across these domains.
     """
+    if (full or edit_globals) and (expected_config is None or not callable(publish_recovery)):
+        raise ValueError("Global changes require a reviewed configuration and recovery backup")
     wanted = config.copy()
     validate(wanted)
     if expected_slot is not None and not integer(expected_slot, 0, 3):
         raise ValueError("expected slot must be an integer in 0..3")
     with ctrl.claim(timeout=0):
-        capture = _read_retry(snapshot, ctrl, expected_uid=expected_uid, recheck_info=True)
+        capture = gpa6_write.read_retry(snapshot, ctrl, expected_uid=expected_uid, recheck_info=True)
         pad = Apex6(ctrl, capture["uid"])
         before = pad.from_snapshot(capture)
         slot = before.cfg_id
@@ -129,12 +100,15 @@ def write_config(ctrl, config, *, save=False, expected_uid=None, expected_slot=N
         if expected_config is not None and not baseline.same_baseline(expected_config.freeze()):
             raise gpa6.ProtocolError("profile changed before restore")
         plan = plan_profile(baseline, wanted.freeze(), trigger_haptic=capture["info"]["trigger_haptic"],
-                            restore=restore, save=save)
-        return pad._execute(capture, plan, publish_recovery=publish_recovery, check_cancelled=check_cancelled)
+                            restore=restore, save=save, full=full, edit_globals=edit_globals)
+        return pad._execute(capture, plan, publish_recovery=publish_recovery, check_cancelled=check_cancelled,
+                            cancelled=cancelled, dispatched=dispatched)
 
 
 class Apex6(Gpa6Pad[ProfileConfig]):
     """Base and Pro share a native transport. Board flags qualify actuators."""
+
+    driver = Driver.APEX6
 
     @cached_property
     def reader(self):
@@ -144,7 +118,7 @@ class Apex6(Gpa6Pad[ProfileConfig]):
         return self.reader
 
     def snapshot(self):
-        return _read_retry(snapshot, self.ctrl, expected_uid=self.uid, recheck_info=True)
+        return gpa6_write.read_retry(snapshot, self.ctrl, expected_uid=self.uid, recheck_info=True)
 
     def from_snapshot(self, capture):
         return _from_snapshot(capture)
@@ -158,9 +132,10 @@ class Apex6(Gpa6Pad[ProfileConfig]):
     def _selection_transport(self, destination):
         return self.ctrl
 
-    def write_protocol(self, capture, *, check_cancelled, cancelled, dispatched):
-        return _write_protocol(self.ctrl, capture, check_cancelled=check_cancelled,
-                               cancelled=cancelled, dispatched=dispatched)
+    def write_protocol(self, capture, *, check_cancelled, dispatched):
+        editor = gpa6_write.read_retry(ApexEditor, self.ctrl, self.uid, check_cancelled=check_cancelled,
+                                       dispatched=dispatched)
+        return editor.bind(capture, recovery_required=False)
 
 
 def switch_slot(ctrl, number: int, *, expected_uid: str, expected_config: Snapshot | None,
@@ -172,7 +147,8 @@ def switch_slot(ctrl, number: int, *, expected_uid: str, expected_config: Snapsh
 
 
 def edit_ram(ctrl, ram_id, transform, *, save=False, expected_uid=None, require_v110=False,
-             prepare_analog=False, expected_slot: int | None = None, check_cancelled=None) -> EditResult:
+             prepare_analog=False, expected_slot: int | None = None, check_cancelled=None,
+             publish_recovery=None) -> EditResult:
     """Edit one domain with optimistic checks and rollback of our own write.
 
     Unknown blocks are refused. On an ambiguous failure, rollback only if the
@@ -193,7 +169,8 @@ def edit_ram(ctrl, ram_id, transform, *, save=False, expected_uid=None, require_
             raise gpa6.ReloadRequired("profile changed before edit")
         before = protocol.read_ram(ram_id, expected=fingerprint)
         slot = protocol.expected_slot = fingerprint[0]
-        if save:
+        reviewed = save or publish_recovery is not None
+        if reviewed:
             # A7 covers the entire slot. Bind all domains before invoking
             # the edit, including on builds without an A1 mapping checksum.
             pad = Apex6(ctrl, uid)
@@ -206,16 +183,16 @@ def edit_ram(ctrl, ram_id, transform, *, save=False, expected_uid=None, require_
         edit = plan_edit(ram_id, before, versions[1], transform, save=save,
                          require_v110=require_v110, prepare_analog=prepare_analog)
         wanted = edit.data
-        if save:
+        if reviewed:
             candidate = current.copy()
             if ram_id == 4:
                 candidate.lighting = wanted
             else:
                 candidate.mapping.blob[:] = wanted
-            plan = plan_profile(current.freeze(), candidate.freeze(), trigger_haptic=capture["info"]["trigger_haptic"],
-                                restore=False, save=True)
-            result = pad._execute(capture, plan, check_cancelled=check_cancelled)
-            return EditResult(result.blocks()[ram_id], slot, True, plan.before, result.freeze())
+            edit_request = EditorWrite(current.freeze(), candidate.freeze(), lighting=ram_id == 4, save=save)
+            plan = plan_editor(edit_request, trigger_haptic=capture["info"]["trigger_haptic"])
+            result = pad._execute(capture, plan, check_cancelled=check_cancelled, publish_recovery=publish_recovery)
+            return EditResult(result.blocks()[ram_id], slot, save, plan.before, result.freeze())
         if wanted == before:
             return EditResult(wanted, slot, False)
         commit_attempted = False
@@ -253,12 +230,14 @@ def edit_ram(ctrl, ram_id, transform, *, save=False, expected_uid=None, require_
         return EditResult(wanted, slot, False)
 
 
-def save_feedback(ctrl, transform, *, expected_uid):
+def edit_feedback(ctrl, transform, *, expected_uid, expected_slot, save, publish_recovery):
     """Preserve scene step order while guarding all four blocks for A7."""
     with ctrl.claim(timeout=0):
-        capture = _read_retry(snapshot, ctrl, expected_uid=expected_uid, recheck_info=True)
+        capture = gpa6_write.read_retry(snapshot, ctrl, expected_uid=expected_uid, recheck_info=True)
         pad = Apex6(ctrl, capture["uid"])
         before = pad.from_snapshot(capture)
+        if expected_slot is not None and before.cfg_id != expected_slot:
+            raise gpa6.ReloadRequired("profile changed before feedback edit")
         info = capture["info"]
 
         def haptics(profile):
@@ -267,8 +246,8 @@ def save_feedback(ctrl, transform, *, expected_uid):
 
         config = haptics(before)
         transform(config)
-        plan = plan_feedback_save(before.freeze(), config, info)
-        return haptics(pad._execute(capture, plan))
+        plan = plan_feedback_edit(before.freeze(), config, info, save=save)
+        return haptics(pad._execute(capture, plan, publish_recovery=publish_recovery))
 
 
 def set_setting(ctrl, name, value, **options):

@@ -5,6 +5,7 @@
 """Share one session listing while keeping each selected relay independent."""
 from PySide6.QtCore import QObject, Signal, Slot
 
+from flydigi.domain.devices import Driver, feedback_driver
 from ..models.dsmode import DsModeModel
 
 
@@ -74,13 +75,15 @@ class Relays(QObject):
 
     def select(self):
         selector, code, supported = self._devices.relay_target()
-        model = self._relay_model(selector, code == "k6")
+        driver = feedback_driver(code)
+        native = driver is Driver.APEX6
+        model = self._relay_model(selector, native)
         if model is not self.current:
             self.current.polling = False
             self.current.set_can_start(False)
             self.current = model
             self._refresh_sessions()
             self.changed.emit()
-        ready = bool(supported and selector and self._selected_pad() == selector)
-        self._xhaptics.target(selector if code == "k6" else "", self._devices.capabilities, ready)
+        ready = bool(driver and supported and selector and self._selected_pad() == selector)
+        self._xhaptics.target(selector if native else "", self._devices.capabilities, ready and native)
         model.set_can_start(ready and not self._xhaptics.running)

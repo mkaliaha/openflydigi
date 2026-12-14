@@ -126,7 +126,7 @@ def attached(server, args, log, *, native=False):
         with pad_mask.mask_session(hide, log) as mask:
             if not args.stay_root:
                 drop_privileges()
-            selector = ds5_session.target(args.device)
+            selector = ds5_session.target(args.device, native=native)
             with ds5_session.claim(selector, native=native, motors=args.motors,
                                    logged=args.desktop_log, hide_physical=hide,
                                    fusion_triggers=getattr(args, "fusion_triggers", False)) as publish:

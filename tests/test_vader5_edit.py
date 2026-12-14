@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: MIT
 
-"""Vader 5 Pro GPA6 edit files and command-line recovery on an isolated bus."""
+"""GPA6 edit files and command-line recovery on an isolated bus."""
 from collections import deque
 from functools import partial
 from io import StringIO
@@ -24,7 +24,7 @@ from flydigi.domain import vader5 as drafts
 from flydigi.drivers import vader5
 from flydigi.storage import vader5 as backup
 from flydigi.application.settings import SettingChange, set_setting, set_settings
-from flydigi.drivers.settings import VaderSettings
+from flydigi.drivers.settings import ProfileSettings
 from flydigi.mock.apex6 import FakeVader5
 
 
@@ -403,6 +403,145 @@ class EditTests(unittest.TestCase):
                 vader5_edit.edited(self.current, changes)
 
 
+class ApexCliTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        bus = root / "bus.json"
+        bus.write_text(json.dumps({"hide_real": True, "devices": [
+            {"code": "k6", "device_type": 150, "firmware": "9.0.8.6"},
+            {"code": "k6"}, {"code": "f5", "dialect": "gpa6"}]}))
+        env = patch.dict(os.environ, {"FLYDIGI_MOCK_BUS": str(bus), "XDG_DATA_HOME": directory.name})
+        env.start()
+        self.addCleanup(env.stop)
+        mock.reset()
+        self.addCleanup(mock.reset)
+        self.pad = registry.open_pad("mock:pad0")
+        self.addCleanup(self.pad.close)
+        self.pad.history = deque()
+        self.file = root / "edits.json"
+        self.recovery = root / "recovery.json"
+        self.file.write_text(json.dumps({
+            "settings": {"sleep_time": 19, "quick_switch": False},
+            "lighting": {"mode": 5, "config": {"brightness": 30, "speed": 42}},
+            "vibration": {"left": {"enabled": False}, "grips": {"level": 2}},
+            "macros": [macro("x")], "bindings": [binding("m2", {"type": "macro", "macro_id": 1})],
+        }))
+
+    def cli(self, *args, device="mock:pad0", write=False, error=False):
+        from flydigi.cli.apex6 import main
+        from flydigi.cli.common import Context
+        out, err = StringIO(), StringIO()
+        options = ["--experimental"] if write else []
+        status = main(["--device", device, *options, "apply", str(self.file), *map(str, args)], Context(out, err))
+        self.assertEqual(bool(status), error, err.getvalue())
+        return err.getvalue() if error else out.getvalue()
+
+    def mutations(self):
+        return [cmd for cmd, _ in self.pad.history if cmd in (0xa0, 0xa2, 0xa4, 0xa7, 0x53)]
+
+    def test_preview_and_write_share_all_four_domains_and_one_verified_recovery(self):
+        from flydigi.storage import apex6
+        before = {ram: self.pad.ram(ram) for ram in (1, 4, 5, 6)}
+        preview = json.loads(self.cli("--from-slot", 1, "--preview"))
+        self.assertTrue(preview["preview"])
+        self.assertEqual((preview["uid"], preview["slot"]), (self.pad.uid, 1))
+        self.assertEqual(preview["settings"]["sleep_time"], 19)
+        self.assertFalse(preview["settings"]["quick_switch"])
+        self.assertEqual(preview["lighting"]["base"]["mode"], 5)
+        self.assertFalse(preview["vibration"]["left"]["enabled"])
+        self.assertEqual(preview["vibration"]["grips"]["level"], 2)
+        self.assertEqual(preview["mapping"]["version"], "1.10")
+        self.assertEqual(self.mutations(), [])
+        self.cli("--from-slot", 1, "--save", "--recovery", self.recovery, "--yes", write=True)
+        self.assertEqual(apex6.load_backup(self.recovery).freeze().blocks(), before)
+        for ram, original in before.items():
+            self.assertNotEqual(self.pad.ram(ram), original)
+        self.assertEqual(self.mutations().count(0xa0), 2)
+        self.assertEqual(self.mutations().count(0xa7), 1)
+        self.assertNotIn(0xa2, self.mutations())
+        self.pad.history.clear()
+        self.cli("--recovery", self.recovery, "--yes", write=True)
+        self.assertEqual(self.mutations(), [])
+
+    def test_document_guards_before_discovery_or_mutation(self):
+        with patch.object(registry, "open_apex6", side_effect=AssertionError("unexpected probe")):
+            self.cli(error=True)
+            self.cli("--preview", "--save", error=True, write=True)
+            self.cli("--preview", "--from-slot", 0, error=True)
+            self.file.write_text('{"settings":{"sleep_time":8,"sleep_time":3}}')
+            self.assertIn("duplicate", self.cli("--preview", error=True))
+            self.assertIn("duplicate", self.cli("--yes", write=True, error=True))
+        self.file.write_text('{"settings":{"sleep_time":19}}')
+        self.cli("--from-slot", 2, "--yes", write=True, error=True)
+        self.cli("--from-slot", 2, "--preview", error=True)
+        self.cli("--preview", device="mock:pad2", error=True)
+        self.recovery.write_text("untouched")
+        self.cli("--recovery", self.recovery, "--yes", write=True, error=True)
+        self.assertEqual(self.recovery.read_text(), "untouched")
+        self.assertEqual(self.mutations(), [])
+
+    def test_external_change_between_draft_and_write_retires_entire_document(self):
+        from flydigi.drivers import apex_profiles
+        write = apex_profiles.write_config
+
+        def stale(*args, **kwargs):
+            self.pad.global_data[5] = 45
+            return write(*args, **kwargs)
+
+        with patch.object(apex_profiles, "write_config", stale):
+            self.assertIn("changed", self.cli("--recovery", self.recovery, "--save", "--yes", write=True, error=True))
+        self.assertEqual(self.mutations(), [])
+        self.assertFalse(self.recovery.exists())
+        self.assertEqual(self.pad.global_data[5], 45)
+
+    def test_same_document_has_matching_intent_on_independent_builds(self):
+        from flydigi.application.gpa6_edit import apex_feedback, edited_apex
+        from flydigi.drivers.apex_profiles import Apex6
+        from flydigi.storage.native import load_changes
+        other = registry.open_pad("mock:pad2")
+        self.addCleanup(other.close)
+        first = Apex6(self.pad, self.pad.uid).read(verify_global=True)
+        second = vader5.read_config(other, expected_uid=other.uid)
+        before = first.freeze(), second.freeze()
+        changes = load_changes(self.file)
+        apex = edited_apex(first, changes)
+        vader = vader5_edit.edited(second, changes)
+        self.assertEqual(before, (first.freeze(), second.freeze()))
+        self.assertEqual(apex.mapping.activators("m2"), vader.mapping.activators("m2"))
+        self.assertEqual(apex.mapping.macro(1), vader.mapping.macro(1))
+        self.assertEqual(apex.lighting, vader.lighting)
+        self.assertEqual(blocks.global_config(apex.observed_global, 25)["sleep_time"], vader.settings()["sleep_time"])
+        self.assertEqual(apex_feedback(apex).vibration("grips")["level"], vader.vibration("grips")["level"])
+        self.assertNotEqual(apex.mapping.vibration_curve("grip", "left"), vader.mapping.vibration_curve("grip", "left"))
+        self.assertEqual(self.mutations(), [])
+
+    def test_reject_entire_document_on_last_invalid_field_or_fixed_firmware_timing(self):
+        for fields, reason in (({"timing": {"long_ms": 400}}, "300 ms"),
+                               ({"vibration": {"right": {"enabled": 1}}}, "boolean"),
+                               ({"settings": {"quick_switch": 0}}, "quick_switch"),
+                               ({"bindings": [binding("m2", "x"), binding("m2", "b")]}, "duplicate")):
+            with self.subTest(fields=fields):
+                self.file.write_text(json.dumps({"lighting": {"mode": 0}, **fields}))
+                self.assertIn(reason, self.cli("--preview", error=True))
+                self.assertIn(reason, self.cli("--yes", "--save", "--recovery", self.recovery,
+                                               write=True, error=True))
+                self.assertEqual(self.mutations(), [])
+                self.assertFalse(self.recovery.exists())
+
+    def test_mapping_features_follow_connected_protocol_and_retain_older_profile(self):
+        self.file.write_text('{"stick_mouse":null}')
+        self.assertIn("110", self.cli("--preview", device="mock:pad1", error=True))
+        self.file.write_text('{"timing":{"long_ms":400}}')
+        older = json.loads(self.cli("--preview", device="mock:pad1"))
+        self.assertEqual(older["mapping"]["version"], "1.9")
+        self.file.write_text('{"settings":{"sleep_time":19}}')
+        self.cli("--recovery", self.recovery, "--yes", write=True)
+        self.assertEqual(self.mutations(), [0xa0])
+        self.assertEqual(blocks.mapping_header(self.pad.ram(5))["version"], "1.9")
+
+
 class CliTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -472,7 +611,8 @@ class CliTests(unittest.TestCase):
 
     def test_setting_operation_rejects_bad_batch_and_stale_review(self):
         before = vader5.read_config(self.pad, expected_uid=self.pad.uid)
-        port = VaderSettings(self.pad, before, publish_recovery=partial(backup.publish_recovery, self.recovery), save=True)
+        port = ProfileSettings(vader5.Gpa6Vader5(self.pad, self.pad.uid), baseline=before.freeze(),
+                               publish_recovery=partial(backup.publish_recovery, self.recovery), save=True)
         request = SettingChange(self.pad.uid, "sleep_time", 19)
         self.pad.history = deque()
         for invalid in (request, SettingChange(self.pad.uid, "quick_switch", 0),

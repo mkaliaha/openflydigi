@@ -10,51 +10,14 @@ from typing import Any, Callable
 
 from ..codecs.gpa6 import blocks, inspection, migration, profile
 from ..codecs.gpa6.feedback import HapticConfig
-from ..codecs.gpa6.motors import MotorConfig, SIDES
 from ..codecs.gpa6.profiles import ProfileConfig, validate
 from ..codecs.gpa6.wire import ProtocolError
 from ..domain.native import Plan, Snapshot, Step
+from ..domain.native_plan import Triggers, plan_blocks
 from .gpa6_profiles import EditorWrite
 
 # IMU, lighting, trigger haptics/vibration and grip technology affect profiles.
 PROFILE_FEATURES = 0xb3
-
-
-def _steps(before: ProfileConfig, wanted: ProfileConfig, trigger_haptic: bool) -> tuple[Step, ...]:
-    """Preflight every transition and quiesce changed trigger modes first."""
-    old, new = before.blocks(), wanted.blocks()
-    if old[6][:1] != new[6][:1] or old[6][23:] != new[6][23:]:
-        raise ProtocolError("backup differs in motor bytes without a supported persistent write path")
-    motors = MotorConfig(old[6])
-    destination = MotorConfig(new[6])
-    steps: list[Step] = []
-
-    def motor(side: str, mode: int, params: bytes = b"") -> None:
-        previous = bytes(motors.blob)
-        motors.set_trigger(side, mode, params)
-        after = bytes(motors.blob)
-        if previous != after:
-            if not trigger_haptic:
-                raise ProtocolError("controller does not report trigger haptics")
-            steps.append(Step(6, previous, after, side))
-
-    # An unchanged mode is already correct on both sides of the mapping
-    # commit. Turning it off can strand it there if an on-pad remap then
-    # interrupts staging and makes automatic rollback unsafe.
-    for side in SIDES:
-        if motors.trigger(side)["record"] != destination.trigger(side)["record"]:
-            motor(side, 0)
-    for ram in (5, 4):
-        if old[ram] != new[ram]:
-            steps.append(Step(ram, old[ram], new[ram], None))
-    for side in SIDES:
-        entry = destination.trigger(side)
-        if motors.trigger(side)["record"] != entry["record"]:
-            # Reject a destination whose unused bytes the command would clear.
-            motor(side, entry["mode"], entry["params"])
-    if bytes(motors.blob) != new[6]:
-        raise ProtocolError("backup has a non-restorable trigger record")
-    return tuple(steps)
 
 
 def mapping_for_profile(wanted: ProfileConfig, current: ProfileConfig, *, restore: bool = False) -> bytes:
@@ -67,13 +30,39 @@ def mapping_for_profile(wanted: ProfileConfig, current: ProfileConfig, *, restor
     return migration.mapping_for_write(blob, version, retain_for=current.source if retain else None)
 
 
+def _check_full_source(baseline: Snapshot, candidate: Snapshot) -> None:
+    sources = []
+    for value in (baseline, candidate):
+        source = value.source()
+        source.pop("captured_at", None)
+        if (type(source.get("mock")) is not bool or type(value.slot) is not int
+                or (source["uid"], source["slot"]) != (value.uid, value.slot)):
+            raise ProtocolError("Full recovery requires the original controller, provenance and slot")
+        data = value.blocks().get(1)
+        if data is None or data[:2] != bytes([1, source["slot"]]):
+            raise ProtocolError("Missing or mismatched global settings for this slot")
+        blocks.global_config(data, source["format_versions"][0])
+        sources.append(source)
+    if sources[0] != sources[1]:
+        raise ProtocolError("Full backup differs from the active controller, firmware or slot")
+
+
 def plan_profile(baseline: Snapshot, candidate: Snapshot, *, trigger_haptic: bool,
-                 restore: bool, save: bool) -> Plan:
+                 restore: bool, save: bool, full: bool = False, edit_globals: bool = False) -> Plan:
     """Bind the final mapping and motor order to the live destination slot."""
     before = ProfileConfig.thaw(baseline)
     wanted = ProfileConfig.thaw(candidate)
     validate(before)
     validate(wanted)
+    if type(full) is not bool or (full and not restore):
+        raise ValueError("Full recovery requires explicit restore intent")
+    if type(edit_globals) is not bool or edit_globals and restore:
+        raise ValueError("A local settings edit cannot be combined with restore")
+    include_globals = full or edit_globals
+    if "mock" in wanted.source and wanted.source["mock"] != before.source.get("mock"):
+        raise ProtocolError("Cannot transfer profiles between mock and physical controllers")
+    if include_globals:
+        _check_full_source(baseline, candidate)
     if wanted.source["device_type"] != before.source["device_type"]:
         raise ProtocolError("backup device_type is incompatible with the selected controller")
     source_formats = wanted.source["format_versions"]
@@ -85,14 +74,18 @@ def plan_profile(baseline: Snapshot, candidate: Snapshot, *, trigger_haptic: boo
         raise ProtocolError("backup format_versions is incompatible with the selected controller")
     if (wanted.source["features_raw"] ^ before.source["features_raw"]) & PROFILE_FEATURES:
         raise ProtocolError("backup capabilities are incompatible with the selected controller")
-    wanted.mapping.blob[:] = mapping_for_profile(wanted, before, restore=restore)
-    # Neither a portable restore nor a local edit can supply RAM 1.
-    wanted.observed_global = before.observed_global
+    if not include_globals or save or before.mapping.blob != wanted.mapping.blob:
+        mapped = mapping_for_profile(wanted, before, restore=restore)
+        if full and mapped != wanted.mapping.blob:
+            raise ProtocolError("Full recovery cannot migrate XMUL. Review a portable profile instead.")
+        wanted.mapping.blob[:] = mapped
+    if not include_globals:
+        wanted.observed_global = before.observed_global
     wanted.source = before.source
     wanted.cfg_id = wanted.mapping.cfg_id = baseline.slot
     validate(wanted)
-    return Plan(baseline, wanted.freeze(), _steps(before, wanted, trigger_haptic),
-                save, (1, 4, 5, 6))
+    return plan_blocks(baseline, wanted.freeze(), save=save, allow_globals=include_globals,
+                       triggers=Triggers.HAPTIC if trigger_haptic else Triggers.UNAVAILABLE)
 
 
 def plan_editor(edit: EditorWrite, *, trigger_haptic: bool) -> Plan:
@@ -105,8 +98,8 @@ def plan_editor(edit: EditorWrite, *, trigger_haptic: bool) -> Plan:
     before, wanted = ProfileConfig.thaw(edit.baseline), ProfileConfig.thaw(edit.candidate)
     validate(before)
     validate(wanted)
-    return Plan(edit.baseline, edit.candidate, _steps(before, wanted, trigger_haptic),
-                False, (1, 4, 5, 6))
+    return plan_blocks(edit.baseline, edit.candidate, save=False,
+                       triggers=Triggers.HAPTIC if trigger_haptic else Triggers.UNAVAILABLE)
 
 
 @dataclass(frozen=True)
@@ -152,11 +145,11 @@ def plan_feedback(config: HapticConfig, original: bytes, info: dict[str, Any],
     return tuple(steps), mapping
 
 
-def plan_feedback_save(baseline: Snapshot, config: HapticConfig, info: dict[str, Any]) -> Plan:
+def plan_feedback_edit(baseline: Snapshot, config: HapticConfig, info: dict[str, Any], *, save: bool) -> Plan:
     """Bind the haptic editor's ordered effects to the entire reviewed slot."""
     wanted = ProfileConfig.thaw(baseline)
-    steps, mapping = plan_feedback(config, baseline.block(5), info, wanted.source["format_versions"][1], True)
+    steps, mapping = plan_feedback(config, baseline.block(5), info, wanted.source["format_versions"][1], save)
     wanted.mapping.blob[:] = mapping
     wanted.motors.blob[:] = config.motors.blob
     validate(wanted)
-    return Plan(baseline, wanted.freeze(), steps, True, (1, 4, 5, 6))
+    return Plan(baseline, wanted.freeze(), steps, save, (1, 4, 5, 6))

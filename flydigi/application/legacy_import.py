@@ -16,6 +16,14 @@ class MacroChoice(Enum):
     CLEAR = "clear"
 
 
+def separate_recording_warning(code: str, config: legacy.MappingConfig) -> str:
+    """A mixed-layout Vader slot can play recordings outside its v3.1 page."""
+    if code == "f5" and config.macros_in_blob:
+        return ("This Vader profile uses v3.1. Onboard recordings may live in a separate store "
+                "that this profile cannot display, back up or restore.")
+    return ""
+
+
 @dataclass(frozen=True)
 class Review:
     """A raw separate-store profile cannot become a draft by omission."""
@@ -57,6 +65,10 @@ class Backup:
         if config.macros_in_blob and config.macro_store is not None:
             raise ValueError("An inline profile cannot have a separate macro store.")
         config.validate_macros()
+
+    @property
+    def includes_store(self) -> bool:
+        return len(self.data) > legacy.PROFILE_BYTES
 
     def review(self, destination: bytes, bank: int) -> Review:
         destination = bytes(destination)

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from threading import Event
+import time
 from typing import Any, Callable, Protocol, Sequence, TypeVar
 import zlib
 
@@ -20,6 +21,29 @@ C = TypeVar("C", bound="Configuration")
 C_co = TypeVar("C_co", bound="Configuration", covariant=True)
 Blocks = dict[int, bytes]
 Check = Callable[[], None]
+
+
+R = TypeVar("R")
+
+
+def read_retry(operation: Callable[..., R], *args: Any, **kwargs: Any) -> R:
+    """Retry unanswered read-only operations. Never replay a mutation or a stale review."""
+    for _ in range(2):
+        try:
+            return operation(*args, **kwargs)
+        except gpa6.ReplyTimeout:
+            time.sleep(.05)
+    return operation(*args, **kwargs)
+
+
+def cancellation(check: Check | None, retired: Event | None) -> Check:
+    """Honor both the owner's selection and a per-request retirement signal."""
+    def verify() -> None:
+        if check is not None:
+            check()
+        if retired is not None and retired.is_set():
+            raise gpa6.ProtocolError("Profile operation cancelled before transmission")
+    return verify
 
 
 class MutationGate:
@@ -75,7 +99,7 @@ class WritePad(Protocol[C_co]):
     def snapshot(self) -> dict[str, Any]: ...
     def from_snapshot(self, capture: dict[str, Any]) -> C_co: ...
     def write_protocol(self, capture: dict[str, Any], *, check_cancelled: Check | None,
-                       cancelled: Event | None, dispatched: Event | None) -> WriteProtocol: ...
+                       dispatched: Event | None) -> WriteProtocol: ...
 
 
 def check_active(state: Sequence[int], slot: int, expected: Blocks, build: BuildRules) -> None:
@@ -121,8 +145,8 @@ def execute(pad: WritePad[C], capture: dict[str, Any], plan: Plan, *,
     if initial.keys() != RAM_BLOCKS.keys() or set(plan.required_reads) != initial.keys():
         raise ValueError("A full profile write requires all four active RAM blocks")
     expected = {**initial, **plan.wanted.blocks()}
-    port = pad.write_protocol(capture, check_cancelled=check_cancelled,
-                              cancelled=cancelled, dispatched=dispatched)
+    port = pad.write_protocol(capture, check_cancelled=cancellation(check_cancelled, cancelled),
+                              dispatched=dispatched)
     if plan.steps or plan.save:
         if port.recovery_required and publish_recovery is None:
             raise ValueError("A recovery backup is required before writing")

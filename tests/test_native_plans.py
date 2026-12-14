@@ -21,11 +21,12 @@ from flydigi.codecs.gpa6 import blocks, profile, wire
 from flydigi.drivers import apex_profiles, journal
 from flydigi.drivers.native import ApexEditor
 from flydigi.domain.devices import OperationCancelled
-from flydigi.storage.apex6 import Library
+from flydigi.storage.apex6 import Library, load_backup
 from tests.apex6_cli import invoke
 from test_apex6_backup import candidate, captured_pad
 from test_apex6_firmware import pad_for
 from flydigi.domain.native import Plan, Snapshot, Step
+from flydigi.domain.native_plan import Triggers, plan_blocks
 
 
 class Draft:
@@ -75,6 +76,99 @@ class NativePlans(unittest.TestCase):
         for changed in (replace(wanted, slot=2), replace(wanted, uid="ff" * 16)):
             with self.assertRaises(ValueError):
                 replace(valid, wanted=changed)
+
+    def test_common_plan_is_reversible_and_only_quiesces_changed_haptics(self):
+        current = apex_profiles.read_config(captured_pad())
+        target = candidate(current)
+        current.motors.set_trigger("left", 2, bytes.fromhex("004001"))
+        current.motors.set_trigger("right", 1, target.motors.trigger("right")["params"])
+        before, wanted = current.freeze(), target.freeze()
+        for policy in (Triggers.UNAVAILABLE, Triggers.VIBRATION):
+            with self.assertRaises(wire.ProtocolError):
+                plan_blocks(before, wanted, save=False, triggers=policy)
+        plan = plan_blocks(before, wanted, save=True, triggers=Triggers.HAPTIC)
+        self.assertEqual([(s.ram, s.selector) for s in plan.steps],
+                         [(6, "left"), (4, None), (5, None), (6, "left")])
+        restored = wanted.blocks()
+        for step in reversed(plan.steps):
+            self.assertEqual(restored[step.ram], step.after)
+            restored[step.ram] = step.previous
+        self.assertEqual(restored, before.blocks())
+        target.motors = current.motors
+        for policy in Triggers:
+            self.assertEqual(plan_blocks(before, target.freeze(), save=True, triggers=policy).touched, (4, 5))
+
+    def test_full_recovery_can_only_change_reversible_globals_on_the_original_slot(self):
+        current = apex_profiles.read_config(captured_pad())
+        before = current.freeze()
+        _, region = blocks.global_field("quick_switch")
+
+        def change(offset, byte):
+            other = current.copy()
+            data = bytearray(other.observed_global)
+            data[offset] = byte
+            other.observed_global = bytes(data)
+            return other
+
+        def recovery(other, full=True):
+            return plan_profile(before, other.freeze(), trigger_haptic=True,
+                                restore=True, save=False, full=full)
+
+        wanted = change(region.start, 1 - current.observed_global[region.start])
+        self.assertEqual(recovery(wanted).steps, (Step(1, current.observed_global,
+                                                        wanted.observed_global, "quick_switch"),))
+        self.assertEqual(recovery(wanted, full=False).steps, ())
+        for invalid in (change(1, 2), change(20, current.observed_global[20] ^ 1), change(region.start, 2)):
+            with self.assertRaises(wire.ProtocolError):
+                recovery(invalid)
+        for key, value in (("slot", 1), ("uid", "ff" * 16), ("mock", not current.source["mock"])):
+            invalid = wanted.copy()
+            invalid.source[key] = value
+            with self.assertRaises(wire.ProtocolError):
+                recovery(invalid)
+        with self.assertRaisesRegex(ValueError, "reviewed"):
+            apex_profiles.write_config(captured_pad(), wanted, full=True, restore=True)
+
+    def test_cli_guards_and_recovers_each_persistent_operation(self):
+        for command in (("save",), ("set-setting", "sleep_time", "42"),
+                        ("light", "--mode", "solid", "--color", "030507"),
+                        ("map", "m4", "b"), ("vibration", "grips", "--level", "2"),
+                        ("slot", "2")):
+            with self.subTest(command=command), tempfile.TemporaryDirectory() as directory, \
+                    redirect_stderr(StringIO()), redirect_stdout(StringIO()):
+                pad = captured_pad()
+                before = apex_profiles.read_config(pad).freeze()
+                path = Path(directory) / "before.json"
+                args = (*command, "--yes", "--recovery", str(path))
+                with self.assertRaises((ValueError, wire.ProtocolError)):
+                    invoke(pad, *args, "--from-slot", "2")
+                self.assertFalse(path.exists())
+                path.write_bytes(b"occupied")
+                with self.assertRaises((ValueError, OSError)):
+                    invoke(pad, *args)
+                self.assertEqual(path.read_bytes(), b"occupied")
+                self.assertFalse(any(c in (0x53, 0xa0, 0xa2, 0xa4, 0xa7) for c, _ in pad.history))
+                # Use a new destination. The failed publication never overwrites the first one.
+                path = Path(directory) / "second.json"
+                invoke(pad, *command, "--yes", "--recovery", str(path), "--from-slot", "1")
+                self.assertTrue(load_backup(path).freeze().same_baseline(before))
+
+    def test_cli_restoring_globals_requires_explicit_full_scope(self):
+        with tempfile.TemporaryDirectory() as directory, redirect_stderr(StringIO()), redirect_stdout(StringIO()):
+            pad = captured_pad()
+            backup = str(Path(directory) / "backup.json")
+            recovery = str(Path(directory) / "before-restore.json")
+            original = pad.ram(1)
+            invoke(pad, "backup", backup, "--full")
+            pad.global_data[6] ^= 1
+            changed = pad.ram(1)
+            with self.assertRaises(ValueError):
+                invoke(pad, "restore", backup, "--yes")
+            invoke(pad, "restore", backup, "--yes", "--profile-only")
+            self.assertEqual(pad.ram(1), changed)
+            invoke(pad, "restore", backup, "--full", "--yes", "--from-slot", "1", "--recovery", recovery)
+            self.assertEqual(pad.ram(1), original)
+            self.assertEqual(load_backup(recovery).observed_global, changed)
 
     def test_every_save_needs_the_entire_slot_and_apply_stays_narrow(self):
         for version in (18, 19, 110):

@@ -6,8 +6,30 @@ from __future__ import annotations
 
 import binascii
 from dataclasses import dataclass
+from datetime import datetime
 from enum import Enum
 from typing import Any, Mapping, NamedTuple, Protocol, Sequence
+
+from .devices import Driver, valid_uid
+
+SOURCE_FIELDS = frozenset({"device_type", "features_raw", "firmware", "format_versions",
+                           "uid", "mock", "slot", "captured_at"})
+
+
+def validate_provenance(source: dict[str, Any], driver: Driver) -> None:
+    """Validate a native capture's identity separately from build-specific layout rules."""
+    if not isinstance(source, dict) or set(source) != SOURCE_FIELDS:
+        raise ValueError("Missing or unexpected native backup source fields")
+    firmware = source["firmware"]
+    versions = source["format_versions"]
+    if (not isinstance(firmware, list) or len(firmware) != 7
+            or not isinstance(versions, list) or len(versions) != 3
+            or not all(type(v) is int and 0 <= v <= 65535 for v in firmware + versions)
+            or not valid_uid(source["uid"], driver) or type(source["mock"]) is not bool
+            or type(source["slot"]) is not int or source["slot"] not in range(4)
+            or not isinstance(source["captured_at"], str)
+            or datetime.fromisoformat(source["captured_at"]).tzinfo is None):
+        raise ValueError("Invalid native backup identity, firmware, formats or slot")
 
 
 class Profile(Protocol):
@@ -99,8 +121,14 @@ class Snapshot:
 
 class RestoreScope(Enum):
     APEX_PROFILE = "apex-profile"
+    APEX_FULL = "apex-backup"
     VADER_PROFILE = "vader-profile"
     VADER_FULL = "vader-backup"
+
+    @property
+    def full(self) -> bool:
+        """Only explicit same-controller backups can restore RAM 1."""
+        return self in (RestoreScope.APEX_FULL, RestoreScope.VADER_FULL)
 
 
 @dataclass(frozen=True)

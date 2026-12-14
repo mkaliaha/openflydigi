@@ -10,7 +10,9 @@ from typing import Any, Callable, Generic, TypeVar, final
 
 from .. import gpa6, identity
 from ..application.gpa6_profiles import EditorWrite, plan_switch
+from ..application.settings import SettingChange, plan_settings
 from ..codecs.gpa6 import rules
+from ..domain.devices import Driver
 from ..domain.native import Plan, Snapshot
 from . import gpa6_write
 from .native import checked_global
@@ -69,6 +71,8 @@ class Gpa6Pad(ABC, Generic[C]):
     always includes globals even for a portable profile that excludes them.
     """
 
+    driver: Driver
+
     def __init__(self, ctrl: Any, uid: str) -> None:
         self.ctrl = ctrl
         self.uid = uid
@@ -106,7 +110,7 @@ class Gpa6Pad(ABC, Generic[C]):
 
     @abstractmethod
     def write_protocol(self, capture: Capture, *, check_cancelled: Check | None,
-                       cancelled: Event | None, dispatched: Event | None) -> gpa6_write.WriteProtocol:
+                       dispatched: Event | None) -> gpa6_write.WriteProtocol:
         """Provide command permissions and the model's dispatch guards."""
 
     @final
@@ -136,6 +140,25 @@ class Gpa6Pad(ABC, Generic[C]):
             return self._execute(capture, plan, publish_recovery=publish_recovery,
                                  check_cancelled=check_cancelled, cancelled=cancelled,
                                  dispatched=dispatched)
+
+    @final
+    def write_settings(self, changes: tuple[SettingChange, ...], *, baseline: Snapshot | None,
+                       expected_slot: int | None, publish_recovery: Callable[[C], object],
+                       save: bool, cancelled: Event | None, dispatched: Event | None) -> C:
+        if type(save) is not bool or not callable(publish_recovery):
+            raise ValueError("A settings transaction requires explicit Save intent and recovery")
+        with self.ctrl.claim(timeout=0):
+            capture = self.snapshot()
+            checked_global(capture)
+            current = self.from_snapshot(capture).freeze()
+            if ((baseline is not None and not current.same_baseline(baseline))
+                    or (expected_slot is not None and current.slot != expected_slot)):
+                raise gpa6.ReloadRequired("Configuration or slot changed before settings edit. Reload the profile.")
+            # A7 may require a layout migration. An ordinary A0 never does.
+            save_plan = self._plan_editor(EditorWrite(current, current, False, True), capture) if save else None
+            plan = plan_settings(current, changes, save_plan=save_plan)
+            return self._execute(capture, plan, publish_recovery=publish_recovery,
+                                 cancelled=cancelled, dispatched=dispatched)
 
     @final
     def _execute(self, capture: Capture, plan: Plan, *,

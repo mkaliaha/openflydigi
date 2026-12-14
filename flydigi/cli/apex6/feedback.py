@@ -19,7 +19,8 @@ def scene(job: Invocation) -> int:
     ctrl, uid = job.device.handle, job.device.uid
     if job.edited or job.save:
         config = feedback.edit(ctrl, lambda c: c.set_trigger_scene(args.side, args.scene,
-            travel=args.travel, frequency=args.frequency), save=args.save, expected_uid=uid)
+            travel=args.travel, frequency=args.frequency), save=args.save, expected_uid=uid,
+            expected_slot=job.expected_slot, publish_recovery=job.publish_recovery)
     else:
         config = feedback.read(ctrl, expected_uid=uid)
     print(json.dumps({s: config.trigger_scene(s) for s in (motors.SIDES if args.side == "both" else (args.side,))}, indent=2))
@@ -48,7 +49,8 @@ def vibration(job: Invocation) -> int:
     if job.edited or job.save:
         config = feedback.edit(ctrl, lambda c: c.set_vibration(args.target,
             enabled=None if args.enabled is None else args.enabled == "on", level=args.level),
-            save=args.save, expected_uid=uid)
+            save=args.save, expected_uid=uid,
+            expected_slot=job.expected_slot, publish_recovery=job.publish_recovery)
     else:
         config = feedback.read(ctrl, expected_uid=uid)
     print(json.dumps(config.vibration(args.target) if args.target else config.describe(), indent=2))
@@ -92,7 +94,8 @@ def light(job: Invocation) -> int:
         # Save-only keeps the original bytes and the slot fingerprint
         # that edit_ram verified when reading them.
         transform = edit_light if job.edited else bytes
-        data = apex_profiles.edit_ram(ctrl, 4, transform, save=args.save, expected_uid=uid).data
+        data = apex_profiles.edit_ram(ctrl, 4, transform, save=args.save, expected_uid=uid,
+            expected_slot=job.expected_slot, publish_recovery=job.publish_recovery).data
     else:
         data = protocol.read_ram(4)
     report_write(job)

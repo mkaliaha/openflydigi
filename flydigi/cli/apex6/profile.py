@@ -23,19 +23,22 @@ def save_current(job: Invocation, *, require_v110=False):
     # A save-only query must check its selector against the live layout
     # before any conversion, then follow the same policy as plain save.
     current = apex_profiles.read_config(ctrl, expected_uid=uid)
+    if job.expected_slot is not None and current.cfg_id != job.expected_slot:
+        raise ValueError("active profile changed before save")
     if require_v110:
         blocks.require_mapping_features(current.source["format_versions"][1])
     if hasattr(args, "layer") and args.layer not in current.mapping.layer_ids():
         raise ValueError("selected mapping layer does not exist")
     return apex_profiles.write_config(ctrl, current, expected_uid=uid, expected_slot=current.cfg_id,
-                                    expected_config=current, save=True)
+                                    expected_config=current, save=True, publish_recovery=job.publish_recovery)
 
 
 def mapping_config(job: Invocation, transform, **options):
     ctrl, uid, protocol = job.device.handle, job.device.uid, job.device.protocol
     require_v110 = options.get("require_v110", False)
     if job.edited:
-        data = apex_profiles.edit_ram(ctrl, 5, transform, save=job.save, expected_uid=uid, **options).data
+        data = apex_profiles.edit_ram(ctrl, 5, transform, save=job.save, expected_uid=uid, expected_slot=job.expected_slot,
+                                      publish_recovery=job.publish_recovery, **options).data
     elif job.save:
         return save_current(job, require_v110=require_v110).mapping
     else:
@@ -59,7 +62,8 @@ def _show(job: Invocation, transform=None, *, build: rules.BuildRules) -> int:
         data = job.device.protocol.read_ram(5)
     else:
         data = apex_profiles.edit_ram(job.device.handle, 5, transform, save=job.save,
-                                    expected_uid=job.device.uid).data
+                                    expected_uid=job.device.uid, expected_slot=job.expected_slot,
+                                      publish_recovery=job.publish_recovery).data
         report_write(job)
     print(json.dumps(inspection.describe(data, rules=build), indent=2))
     return 0

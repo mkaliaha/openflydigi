@@ -35,11 +35,13 @@ upload has a documented repair rather than only a power cycle.
 That is the argument for this one operation. It does not extend to flashing
 anything else, and `enter_upgrade_mode` deliberately takes no chip argument.
 """
+from dataclasses import dataclass
 import glob
 import os
 import select
 import struct
 import time
+from typing import Callable
 
 from . import blobs
 from .application.screens import OtaError
@@ -381,48 +383,94 @@ def frame_rate(interval_ms):
     return max(1, min(255, int(round(interval_ms / 10.0))))
 
 
-def _exchange_checked(link, opcode, payload, *, retries=3):
-    """5.0.1.4 acknowledgement checks and bounded identical-command retries."""
-    length = 3 + len(payload) if opcode == OP_WRITE else LENGTH_FIELD[opcode]
-    packet = bytes([opcode]) + struct.pack("<H", length) + payload
-    reply_sizes = {OP_PIC_GET_BASE: 8, OP_PIC_GET_VERSION: 8,
-                   OP_ERASE: 8, OP_WRITE: 10, OP_PIC_RESET: 2}
-    read = getattr(link, "read_chunk", link.read_reply)
-    for attempt in range(retries + 1):
-        link.write(packet)
-        deadline = time.monotonic() + 3.0
-        buffered = b""
-        # Wrong/stale replies never advance the transfer or extend its deadline.
-        for _ in range(32):
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
+# Success replies have fixed bodies. A rejected command and the final
+# reset acknowledgement can be just the result and opcode.
+_REPLY_SIZES = {OP_PIC_GET_BASE: 8, OP_PIC_GET_VERSION: 8,
+                OP_ERASE: 8, OP_WRITE: 10, OP_PIC_RESET: 2}
+
+
+@dataclass(frozen=True)
+class _PictureTransfer:
+    """Serial updater behavior independent of the HID protocol used to enter it."""
+    variable_tail: bool
+    read_chunks: int
+    timeout: float
+    attempts: int
+    base_delay: float
+    frame_rate: Callable[[int], int]
+
+
+_APEX5 = _PictureTransfer(variable_tail=False, read_chunks=1, timeout=REPLY_TIMEOUT, attempts=1, base_delay=0,
+                          frame_rate=frame_rate)
+_APEX6 = _PictureTransfer(variable_tail=True, read_chunks=32, timeout=3.0, attempts=4, base_delay=0.2,
+                          frame_rate=lambda ms: max(1, int((ms + 5) // 10)))
+
+
+def _read_ack(link, opcode, payload, transfer):
+    """Match one command without letting stale replies extend the deadline."""
+    # Keep the Apex 5 quiet period. Apex 6 can finish an ACK immediately.
+    read = getattr(link, "read_chunk", link.read_reply) if transfer.read_chunks > 1 else link.read_reply
+    deadline = time.monotonic() + transfer.timeout
+    buffered = b""
+    for _ in range(transfer.read_chunks):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        chunk = read(timeout=remaining)
+        if not chunk:
+            break
+        buffered += chunk
+        while len(buffered) >= 2:
+            result, got = buffered[:2]
+            if got not in _REPLY_SIZES:
+                # The frame boundary is unknown. Never scan its contents
+                # byte by byte for something resembling a successful ACK.
+                return None
+            if got != opcode and transfer.read_chunks == 1:
+                raise OtaError(f"expected a reply for screen opcode {opcode}, got {got}")
+            size = 2 if result else _REPLY_SIZES[got]
+            if len(buffered) < size:
                 break
-            reply = read(timeout=remaining)
-            if not reply:
-                break
-            buffered += reply
-            while len(buffered) >= 2:
-                result, got = buffered[:2]
-                if got not in reply_sizes:
-                    buffered = buffered[1:]
-                    continue
-                if got == opcode and result != 0:
-                    raise OtaError(f"screen opcode {opcode}: device result {result}")
-                size = 2 if result else reply_sizes[got]
-                if len(buffered) < size:
-                    break
-                reply, buffered = buffered[:size], buffered[size:]
-                if got != opcode:
-                    continue
-                body = reply[4:] if size >= 4 else b""
-                if opcode == OP_ERASE and body[:4] != payload[:4]:
-                    continue
-                if opcode == OP_WRITE and body[:6] != payload[:6]:
-                    continue
+            reply, buffered = buffered[:size], buffered[size:]
+            if got != opcode:
+                continue
+            result, _, body = parse(reply)
+            if result:
                 return result, body
-    if opcode == OP_PIC_RESET:
+            # Both writers declare the length they expect the chip to echo.
+            # For a short Apex 5 tail this is still WRITE_CHUNK.
+            if opcode in (OP_ERASE, OP_WRITE) and body != payload[:len(body)]:
+                continue
+            return result, body
+    return None
+
+
+def _exchange_checked(link, opcode, payload, transfer):
+    """Check every ACK. Only the newer updater retries identical packets."""
+    if transfer.variable_tail and opcode == OP_WRITE:
+        packet = struct.pack("<BH", opcode, 3 + len(payload)) + payload
+    else:
+        packet = build(opcode, payload)
+    reset = opcode == OP_PIC_RESET
+    attempts = 1 if reset else transfer.attempts
+    for _ in range(attempts):
+        try:
+            link.write(packet)
+            ack = _read_ack(link, opcode, payload, transfer)
+        except (OSError, OtaError) as exc:
+            if reset:
+                raise OtaError(f"screen reset completion is uncertain: {exc}") from exc
+            raise
+        if ack is not None:
+            result, body = ack
+            if result:
+                raise OtaError(f"screen opcode {opcode}: device result {result}")
+            return body
+    if reset:
         raise OtaError("screen reset acknowledgement missing; completion is uncertain")
-    raise OtaError(f"no matching screen acknowledgement for opcode {opcode} after {retries + 1} attempts")
+    if transfer.attempts == 1:
+        raise OtaError(f"no reply matching screen opcode {opcode}")
+    raise OtaError(f"no matching screen acknowledgement for opcode {opcode} after {attempts} attempts")
 
 
 def transfer(link, picture, progress=None):
@@ -432,22 +480,14 @@ def transfer(link, picture, progress=None):
     straight line code -- every step here waits for the reply that step's state
     transition waited for.
     """
-    strict = picture.driver is Driver.APEX6
+    rules = _APEX6 if picture.driver is Driver.APEX6 else _APEX5
     frames = picture.frames
     interval_ms = picture.interval_ms
     restore_default = picture.restore_default
     data = panel.join_frames(frames)
 
-    def exchange(opcode, payload=b"", expect=None):
-        if strict:
-            return _exchange_checked(link, opcode, payload)
-        link.write(build(opcode, payload))
-        result, got, body = parse(link.read_reply())
-        if got is None:
-            raise OtaError(f"no reply to opcode {opcode}")
-        if expect is not None and got != expect:
-            raise OtaError(f"opcode {opcode}: expected a reply for {expect}, got {got}")
-        return result, body
+    def exchange(opcode, payload=b""):
+        return _exchange_checked(link, opcode, payload, rules)
 
     erases = (len(data) + ERASE_BLOCK - 1) // ERASE_BLOCK
     writes = (len(data) + WRITE_CHUNK - 1) // WRITE_CHUNK
@@ -457,26 +497,22 @@ def transfer(link, picture, progress=None):
     if progress:
         progress(done, total)
 
-    _result, body = exchange(OP_PIC_GET_BASE, bytes([
+    body = exchange(OP_PIC_GET_BASE, bytes([
         picture_type(len(frames)),
         len(frames) & 0xFF,
-        max(1, int((interval_ms + 5) // 10)) if strict else frame_rate(interval_ms),
+        rules.frame_rate(interval_ms),
         1 if restore_default else 0,
-    ]), expect=OP_PIC_GET_BASE)
-    if len(body) < 4:
-        raise OtaError("the pad did not return a picture base address")
-    base = struct.unpack("<I", body[:4])[0]
-    if strict:
-        erase_size = erases * ERASE_BLOCK
-        if base % ERASE_BLOCK or base + erase_size > 0x100000000:
-            raise OtaError("screen returned an unaligned or overflowing picture address")
-        time.sleep(0.2)  # The native updater settles after the base-address reply.
+    ]))
+    base, = struct.unpack("<I", body)
+    if base % ERASE_BLOCK or base + erases * ERASE_BLOCK > 0x100000000:
+        raise OtaError("screen returned an unaligned or overflowing picture address")
+    if rules.base_delay:
+        time.sleep(rules.base_delay)
 
-    exchange(OP_PIC_GET_VERSION, expect=OP_PIC_GET_VERSION)
+    exchange(OP_PIC_GET_VERSION)
 
     for index in range(erases):
-        exchange(OP_ERASE, struct.pack("<I", base + index * ERASE_BLOCK),
-                 expect=OP_ERASE)
+        exchange(OP_ERASE, struct.pack("<I", base + index * ERASE_BLOCK))
         done += 1
         if progress:
             progress(done, total)
@@ -486,19 +522,11 @@ def transfer(link, picture, progress=None):
         chunk = data[offset:offset + WRITE_CHUNK]
         # Preserve the old Apex 5 writer's 55-byte declaration; the newer
         # engine declares the actual tail length in both length fields.
-        exchange(OP_WRITE,
-                 struct.pack("<I", base + offset) + struct.pack("<H", len(chunk) if strict else WRITE_CHUNK) + chunk,
-                 expect=OP_WRITE)
+        declared = len(chunk) if rules.variable_tail else WRITE_CHUNK
+        exchange(OP_WRITE, struct.pack("<IH", base + offset, declared) + chunk)
         done += 1
         if progress:
             progress(done, total)
 
-    reset = struct.pack("<II", len(data), checksum(data))
-    if strict:
-        _exchange_checked(link, OP_PIC_RESET, reset, retries=0)
-        return base
-    link.write(build(OP_PIC_RESET, reset))
-    _result, got, _body = parse(link.read_reply())
-    if got != OP_PIC_RESET:
-        raise OtaError(f"the pad did not confirm the reset (got {got})")
+    exchange(OP_PIC_RESET, struct.pack("<II", len(data), checksum(data)))
     return base
