@@ -69,6 +69,9 @@ Routine tests use mock devices and a private D-Bus session.
   tests and vet in `xhaptics/`. Reference comparisons also need local
   research files, which are excluded from Git.
 - Run `git diff --check` and inspect the final status.
+- Before pushing a release tag, run [local firmware acceptance](docs/development/testing.md#local-firmware-acceptance)
+  on the exact tag. Keep the emulator suite out of CI. Never upload firmware,
+  local test inputs or receipts.
 
 ### Mock desktop
 

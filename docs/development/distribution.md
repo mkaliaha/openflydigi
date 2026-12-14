@@ -137,7 +137,11 @@ A commit without a matching tag gets a `0~git…` snapshot version with its
 commit count and hash.
 
 To test a commit before tagging it, use the local Podman build and test commands
-in this guide.
+in this guide. Run [local firmware acceptance](testing.md#local-firmware-acceptance)
+on the candidate, then on the local tag with `tools/accept-firmware --tag TAG`
+using the prepared Python environment. Check the reported commit before
+pushing. Keep firmware and receipts local. The package workflows do not run
+this check.
 
 After pushing the tag, open the **Fedora and openSUSE RPMs**, **Debian and Ubuntu
 packages** and **AppImage** runs in GitHub Actions. Download and unpack each

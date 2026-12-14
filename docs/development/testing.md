@@ -103,6 +103,70 @@ separate A2 or A7 acknowledgement from execution. The desktop mock
 advances the tasks automatically. Mock profiles use synthetic data.
 Use `tools/replay-vader5` for actual loader and button output checks.
 
+## Local firmware acceptance
+
+Run [the acceptance tool](../../tools/accept-firmware) on the candidate
+commit and again on the exact local release tag before pushing it. This is
+a maintainer check outside CI. No controller, desktop session, web modules
+or downloads are needed during the run. Only test revisions you trust.
+
+Use an isolated Python environment with Unicorn 2.1.4. Keep these four
+main-chip images in ignored `work/firmware/` or supply a directory with
+`--images PATH`. Symlinks to an existing local collection work. The
+[image inventory](../../tools/firmware_acceptance/images.py) pins each
+length and SHA-256. Do not add images or local reports to Git, packages,
+workflow inputs or release assets.
+
+| Local filename | Firmware | What runs on the emulated CPU |
+|---|---|---|
+| `f5-7154.bin` | [Vader 5 Pro 7.1.5.4](../protocol/profiles.md#vader-5-pro-firmware-replay) | Legacy profile and macro handlers, onboard recording and playback. Check stale Save refusal, Apply, Save, fresh RAM reload and packed restore. |
+| `f5-7228.bin` | [Vader 5 Pro 7.2.2.8](../research/vader5.md#reproduce) | GPA6 dispatcher, configuration tasks and mapping engine. Exercise discovery through a synthetic 2401 receiver, four-block edit, Save, C to X playback, reload and reviewed restore. |
+| `k5-7045.bin` | [Apex 5 7.0.4.5](../protocol/profiles.md#apex-5-firmware-replay) | Legacy profile, inline macro, button mapper and adaptive trigger handlers. Check stale Save refusal, B to X, timed M1 playback after Save and reload, backup restore, grip binding and live reset. |
+| `k6-9086.bin` | [Apex 6 family 9.0.8.6](../research/vader5.md#reproduce) | Mapping loader and playback, A1 configuration state, motor and waveform handlers. Exercise the Fusion session and M1 to X edit with synthetic base and Pro boards. |
+
+Set up the environment once. The install step can use a locally available
+wheel. The launcher runs Python in isolated mode, so use the environment's
+interpreter directly.
+
+~~~bash
+python3 -m venv work/firmware/venv
+work/firmware/venv/bin/python -m pip install unicorn==2.1.4
+~~~
+
+~~~bash
+work/firmware/venv/bin/python tools/accept-firmware
+work/firmware/venv/bin/python tools/accept-firmware --tag v1.2.3-beta.1
+~~~
+
+The first command tests committed `HEAD`. Use `--ref REV` to test another
+commit. Replace the example tag with the local tag name. The launcher
+archives its peeled commit into a temporary directory, including that
+revision's checks, application and fixtures. It uses a private home and
+an empty mock bus with physical discovery disabled. A missing suite,
+invalid input, incomplete result, changed tag or failed check exits
+nonzero. A revision must report all four pinned images and every required
+check, including Apex 5, to pass the current launcher. No tags are created,
+modified or pushed.
+
+On success, compare the printed commit with the intended release commit.
+The JSON receipt under `work/firmware-acceptance/` records the revision,
+commit, tag object, interpreter and emulator versions, image hashes and
+completed checks. Keep this receipt local. A later run does not reuse it.
+
+The K6 catalog responses for SKUs 149 and 150 identified the same main
+image. The test supplies different board flags, identities and RAM. It
+expects trigger-only output with neutral grip columns on the base board
+and checks the Pro's linear grip samples. The Apex mapping transfer uses
+mock RAM before the firmware loads and plays the edited bytes. The test
+also checks known refusals of runtime motor replay. It cannot establish
+physical restoration. The [full GPA6 replay](../research/vader5.md)
+runs as part of this check, without the optional web comparison.
+
+Board services, USB and radio delivery, button samples, storage and timing
+are simulated. Check physical feel, reconnects and retained settings
+separately on available controllers. A pass never enables a new model,
+firmware build or write operation.
+
 ## Downloaded game data
 
 The required tests use a small synthetic catalog and Forza rules in
