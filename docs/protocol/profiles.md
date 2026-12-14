@@ -737,6 +737,44 @@ the Macros page does not hard-code the v3.1 values. The desktop app carries a pr
 through `legacy.pack_config`, including in app-created backup files. The CLI's `backup` command is
 the documented exception: it still writes only the bare profile blob.
 
+### Apex 5 firmware replay
+
+The Flydigi PC firmware catalog returned the [Apex 5 main image
+7.0.4.5](https://tencent-android.cdn.flydigi.com/firmware/K5/K5_MH2113_V7045_0409_DFU.bin)
+for `device_code=k5`, `device_id=128`, `app_version=4.2.3.1` and
+`main_chip=7.0.4.0`. It is 127,284 bytes, SHA-256
+`30043f6ccf2cc2c5796dde2a958bbcb9b5ffb3774b8d8e45720b5654b29f2446`.
+Keep it locally as `k5-7045.bin` for [firmware acceptance](../development/testing.md#local-firmware-acceptance).
+
+The [profile exercise](../../tools/firmware_acceptance/apex5.py) loads
+the image at `0x08005000` and calls the handlers for commands 161–166.
+It supplies a synthetic identity, profile, button samples and storage.
+Command 163 returns 42 packets for one 840-byte v3.1 profile. Applying
+B → X and an inline M1 macro changes five packets. The application rejects
+a Save based on the old bytes even though the version has not changed.
+Saving the current edit sends 166 without retransmitting it.
+
+The firmware mapper at `0x08008f8a` and timer at `0x08008870` produce
+X for B and, for one M1 tap, 40 ms of A, a 60 ms gap and 40 ms of B.
+The test checks these outputs after Save and again after clearing SRAM
+and loading the saved profile with 162. Selecting an already active slot
+with 162 can skip rebuilding the macro table. The test verifies the
+applied bytes before Save and leaves immediate playback of a newly added
+macro unconfirmed. Restoring the original backup returns B to its original
+output and removes the M1 macro.
+
+The [trigger exercise](../../tools/firmware_acceptance/apex5_effects.py)
+checks two six-byte live records at `0x200008cc`. Command 81
+(`0x0800bfa2`) sets Race and Lock independently without editing the
+profile. Command 82 (`0x0800bfc8`) updates the addressed side's
+[binding in profile RAM](#stored-trigger-effects-at-offset-185-j4) and
+reloads **both** live records. Binding the right trigger therefore
+replaces a live-only left Race effect with the left profile setting.
+Normal on both sides clears both live records. The bind remains in RAM
+and selecting the profile replays it. The simulated storage stays
+unchanged. This does not establish motor feel, rumble routing after
+Normal or persistence across a physical reconnect.
+
 ### Vader 5 Pro firmware boundary
 
 The legacy driver accepts only 7.1.x.x **main** firmware on Vader 5 Pro

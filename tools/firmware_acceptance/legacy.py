@@ -1,0 +1,113 @@
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+
+"""Vader 5 Pro 7.1.5.4 configuration, onboard recording and macro playback."""
+from __future__ import annotations
+
+from pathlib import Path
+import struct
+
+from flydigi.application import legacy_profiles as profiles
+from flydigi.application.legacy_import import Backup
+from flydigi.codecs import legacy
+from flydigi.codecs.legacy.macros import MACRO_WHILE_HELD
+from flydigi.domain.controls import MACRO_PRESS, MACRO_RELEASE
+from flydigi.mock.pad import blank_blob
+
+from .images import LEGACY
+from .legacy_pad import LegacyPad, SLOT
+from .machine import SRAM
+
+BUTTONS = SRAM + 0x618
+ACTIVE = SRAM + 0x6fa
+PROFILE = SRAM + 0x6fa0
+RECORDER = SRAM + 0x7a10
+PLAYBACK = SRAM + 0x83ac
+
+
+class FirmwarePad(LegacyPad):
+    path = "offline:vader-7154"
+    handlers = {
+        161: 0xbd2c, 162: 0xbe06, 163: 0xbe38, 164: 0xbe9c, 165: 0xbee6,
+        166: 0xbf58, 172: 0xc164, 173: 0xc1c8, 174: 0xc212,
+    }
+    # Independent packet counts also catch an SDK-sized short transfer.
+    read_packets = {163: 42, 172: 83}
+    stored_bytes = 2496
+    store_write, store_read = 0x1656e, 0x15a20
+    notifications = (0xa1a0, 0xc7bc)
+
+    def __init__(self, image: Path):
+        super().__init__(image, LEGACY, device_type=130, firmware="7.1.5.4")
+        self.cpu.mem_write(PROFILE, bytes(blank_blob("Acceptance", legacy.PROTO_V32)))
+        self.cpu.mem_write(ACTIVE, bytes([SLOT]))
+        self.call(0x1141c)  # Initialize the separate playback table.
+
+    def record(self, key: int, samples: tuple[tuple[int, int], ...]) -> None:
+        """Feed timestamped button masks into the onboard recorder callback."""
+        state = bytearray(0x318)
+        state[0], state[1], state[0x304] = 6, key, len(samples)
+        for index, (when, buttons) in enumerate(samples):
+            struct.pack_into("<IIHH", state, 4 + 12 * index, 0, buttons, 0, when)
+        self.cpu.mem_write(RECORDER, bytes(state))
+        self.call(0x107a2)
+
+    def playback(self, key: int, index: int, duration: int) -> list[int]:
+        """Hold one key and sample the firmware's output mask every millisecond."""
+        self.cpu.mem_write(BUTTONS, (1 << key).to_bytes(4, "little"))
+        self.call(0x10f0c, key)
+        output = []
+        for tick in range(duration):
+            if tick:
+                self.call(0x113a0, 1)
+            self.call(0x10d7c)
+            output.append(int.from_bytes(self.cpu.mem_read(PLAYBACK + index * 16, 4), "little"))
+        self.cpu.mem_write(BUTTONS, bytes(4))
+        self.call(0x10d7c)
+        return output
+
+
+def run(image: Path) -> None:
+    pad = FirmwarePad(image)
+    pad.record(18, ((0, 16), (79, 0), (121, 32), (173, 0)))  # M1 → A then B
+    first = profiles.select_and_read(pad.port, SLOT)
+    pad.record(16, ((1, 128), (45, 0), (55, 256), (112, 0)))  # C → X then Y
+    original = profiles.select_and_read(pad.port, SLOT)
+    pad.check(len(original.packed) == 2500 and original.packed[:840] == first.packed[:840],
+              "recording changed the profile or its change tag")
+    draft = original.draft()
+    pad.check([m["key"] for m in draft.macros()] == ["m1", "c"], "lost onboard recordings")
+    pad.commands.clear()
+    try:
+        pad.apply(first.packed, first.packed, save=True)
+    except profiles.ProfileWriteRefused:
+        pad.check(set(pad.commands) == {161, 163, 172}, "stale Save did not stop at verification")
+    else:
+        raise AssertionError("A stale Save overwrote an onboard recording")
+
+    draft.set_macro("m2", [dict(key="x", event=MACRO_PRESS, delay=0),
+                           dict(key="x", event=MACRO_RELEASE, delay=7)],
+                    macro_type=MACRO_WHILE_HELD, interval=13)
+    candidate = legacy.pack_config(draft)
+    pad.commands.clear()
+    staged = pad.apply(original.packed, candidate, save=False)
+    pad.check(staged.verified == candidate and not staged.saved and staged.packets == 4,
+              "Apply did not verify both edited domains")
+    pad.check(pad.mutations() == [164, 165, 173, 174, 173, 174, 174], "unexpected Apply order")
+    pad.check(not any(pad.playback(19, 2, 28)), "M2 activated before Save")
+
+    pad.commands.clear()
+    saved = pad.apply(candidate, candidate, save=True)
+    pad.check(saved.packets == 0 and pad.mutations() == [166], "expected one Save without restaging")
+    # The first hold includes tick 0. The repeat starts one tick after the gap.
+    repeat = [128] * 7 + [0] * 14 + [128] * 6 + [0]
+    pad.check(pad.playback(19, 2, 28) == repeat, "M2 playback after Save")
+    live = pad.reload_saved(saved, candidate)
+    pad.check(pad.playback(19, 2, 28) == repeat, "M2 playback after reload")
+
+    restored = Backup(original.packed).review(live, SLOT).resolve()
+    pad.reload_saved(pad.apply(live, restored, save=True), original.packed)
+    pad.check(not any(pad.playback(19, 2, 28)), "M2 survived restore")
+    pad.check(pad.playback(18, 0, 122) == [16] * 79 + [0] * 42 + [32], "M1 playback after restore")
+    print("Vader 7.1.5.4: two onboard recordings, stale Save refusal, 4-packet Apply, "
+          "Save-only, reload, M2 repeat and packed restore with original M1 playback passed")

@@ -13,8 +13,19 @@ mods/
 configs/
 gamelist.json
 
-# Scratch: extracted mods, cloned reference repos
+# Scratch, local firmware inputs, virtual environments and acceptance reports
 work/
+
+# Pinned main-chip images, including catalog names outside the scratch tree
+f5-7154.bin
+f5-7228.bin
+k5-7045.bin
+k6-9086.bin
+main9086.bin
+F5_Gamepad_MH2113_*.bin
+K5_MH2113_*.bin
+OTA_F5_MH2113_*.bin
+OTA_K6_MH2213_*.bin
 
 # Optional upstream Silero model and temporary downloads
 /xhaptics/models/silero_vad.onnx*

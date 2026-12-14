@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+
+"""Run local firmware acceptance against a trusted Git commit or exact local tag."""
+
+import argparse
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import zipfile
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SUITE = Path("tools/firmware_acceptance/suite.py")
+sys.path.insert(0, str(ROOT / "tools"))
+from firmware_acceptance import contract
+
+
+def git(*args):
+    # Even from a Git hook, resolve refs in the checkout containing this tool.
+    env = {"HOME": str(Path.home()), "PATH": os.environ.get("PATH", os.defpath),
+           "GIT_CEILING_DIRECTORIES": str(ROOT.parent),
+           "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
+    return subprocess.check_output(["git", "--no-replace-objects", *args],
+                                   cwd=ROOT, env=env, text=True).strip()
+
+
+def resolve(revision, tag):
+    if tag is not None:
+        revision = f"refs/tags/{tag}"
+        git("check-ref-format", revision)
+        # A branch with a similar name cannot stand in for a missing tag.
+        target = git("show-ref", "--hash", "--verify", revision)
+    else:
+        target = revision
+    commit = git("rev-parse", "--verify", "--end-of-options", target + "^{commit}")
+    return revision, commit, target if tag is not None else None
+
+
+def check(commit, images, scratch):
+    """Run the suite, code and fixtures from the same commit, never from a dirty tree."""
+    archive = scratch / "source.zip"
+    tree = scratch / "source"
+    git("archive", "--format=zip", "-o", str(archive), commit)
+    with zipfile.ZipFile(archive) as source:
+        if str(SUITE) not in source.namelist():
+            raise ValueError(f"{commit} predates or omits the firmware suite. No acceptance result.")
+        source.extractall(tree)
+    home = scratch / "home"
+    home.mkdir(mode=0o700)
+    bus = home / "bus.json"
+    bus.write_text('{"hide_real":true,"devices":[]}')
+    result = scratch / "result.json"
+    env = {"HOME": str(home), "XDG_RUNTIME_DIR": str(home), "TMPDIR": str(scratch),
+           "FLYDIGI_MOCK_BUS": str(bus), "PATH": os.defpath, "LC_ALL": "C.UTF-8"}
+    subprocess.run([sys.executable, "-I", "-B", "-u", tree / SUITE, images, result],
+                   cwd=tree, env=env, check=True, timeout=600)
+    # A missing completion record is a failure even after a zero exit status.
+    record = json.loads(result.read_text())
+    contract.validate(record)
+    return record
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--ref", default="HEAD", help="committed revision (default: HEAD)")
+    source.add_argument("--tag", help="exact local tag name without refs/tags/")
+    parser.add_argument("--images", type=Path, default=ROOT / "work/firmware",
+                        help="local image directory (default: work/firmware in the checkout)")
+    args = parser.parse_args()
+    if os.environ.get("CI") or os.environ.get("GITHUB_ACTIONS"):
+        parser.error("firmware acceptance runs locally only")
+    if not __debug__:
+        parser.error("firmware checks require Python assertions")
+    try:
+        revision, commit, tag_object = resolve(args.ref, args.tag)
+        print(f"Testing {revision} at {commit} from a Git archive", flush=True)
+        with tempfile.TemporaryDirectory(prefix="openflydigi-accept-") as directory:
+            result = check(commit, args.images.resolve(), Path(directory))
+        if resolve(args.ref, args.tag) != (revision, commit, tag_object):
+            raise ValueError(f"{revision} changed during acceptance. Rerun on the intended commit.")
+        result.update(revision=revision, commit=commit, tag_object=tag_object,
+                      completed=datetime.now(timezone.utc).isoformat())
+        reports = ROOT / "work/firmware-acceptance"
+        reports.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode="w", dir=reports, prefix=commit[:12] + "-",
+                                         suffix=".json", delete=False) as report:
+            json.dump(result, report, indent=2)
+            report.write("\n")
+    except (OSError, ValueError, subprocess.SubprocessError, zipfile.BadZipFile) as exc:
+        sys.exit(f"Firmware acceptance failed: {exc}")
+    print(f"PASS {revision} at {commit}\nLocal report: {report.name}")
+
+
+if __name__ == "__main__":
+    main()

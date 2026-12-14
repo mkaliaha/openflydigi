@@ -10,9 +10,7 @@ Node.js. See docs/research/vader5.md for inputs and emulation boundaries.
 import argparse
 import binascii
 from collections import Counter
-import contextlib
 from functools import partial
-import hashlib
 import json
 from pathlib import Path
 import struct
@@ -21,11 +19,11 @@ import sys
 import tempfile
 from unittest.mock import patch
 
-from unicorn import Uc, UC_ARCH_ARM, UC_HOOK_CODE, UC_MODE_MCLASS, UC_MODE_THUMB
-from unicorn import arm_const as arm
-
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+sys.path[:0] = [str(ROOT), str(ROOT / "tools")]
+from firmware_acceptance.apex import ApexLoader
+from firmware_acceptance.machine import FLASH, INPUT
+from firmware_acceptance.vader import Firmware
 from flydigi import gpa6
 from flydigi.application import vader5_edit
 from flydigi.codecs.gpa6 import blocks as ram_blocks, inspection, migration, profile as xmul, rules
@@ -39,180 +37,6 @@ from flydigi.drivers import vader5
 from flydigi.storage import vader5 as backup, vader5_library
 
 describe_vader = partial(inspection.describe, rules=rules.VADER_7228)
-
-DIGEST = "16f5c6e953fa14758bc337e9f61c5ecad75dd7a01918b7a72a66763d82a542db"
-FLASH, SRAM = 0x08000000, 0x20000000
-TX, RX, INPUT = SRAM + 0x10000, SRAM + 0x10100, SRAM + 0x11000
-
-
-class Machine:
-    def __init__(self, path, digest, offset, length):
-        image = path.read_bytes()
-        if hashlib.sha256(image).hexdigest() != digest:
-            raise SystemExit(f"Unexpected image at {path}, expected SHA-256 {digest}")
-        self.data = image[offset:offset + length]
-        self.cpu = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
-        self.cpu.mem_map(FLASH, 0x40000)
-        self.cpu.mem_write(FLASH + 0x5000, image)
-        self.cpu.mem_map(SRAM, 0x20000)
-
-    def reset(self):
-        self.cpu.mem_write(SRAM, bytes(0x20000))
-        self.cpu.mem_write(SRAM, self.data)
-        self.cpu.reg_write(arm.UC_ARM_REG_C1_C0_2, 0xf00000)
-
-    def call(self, pc, a=0, b=0, c=0, d=0):
-        cpu = self.cpu
-        cpu.reg_write(arm.UC_ARM_REG_SP, SRAM + 0x1f000)
-        cpu.reg_write(arm.UC_ARM_REG_LR, FLASH + 0x401)
-        for i, value in enumerate((a, b, c, d)):
-            cpu.reg_write(arm.UC_ARM_REG_R0 + i, value)
-        cpu.emu_start(FLASH + pc + 1, FLASH + 0x400, count=500000)
-        if cpu.reg_read(arm.UC_ARM_REG_PC) != FLASH + 0x400:
-            raise RuntimeError(f"firmware routine {pc:#x} did not return")
-        return cpu.reg_read(arm.UC_ARM_REG_R0)
-
-
-class ApexLoader(Machine):
-    """Pro 9.0.8.6 mapping engine and selected command handlers."""
-
-    def __init__(self, path):
-        super().__init__(path, "df4bd2c0f9968f6368ee043b67dd974449d1b76a2be04ec108bb9b73e07d050c",
-                         0x2f1c8, 0x4738)
-
-    def load(self, blob):
-        self.reset()
-        body = ram_blocks.unwrap_blob(bytes(blob), b"XMUL")
-        assert self.call(0x24720) == 0
-        self.cpu.mem_write(TX, body)
-        return self.call(0x248d0, TX, len(body))
-
-    def step(self, buttons):
-        self.cpu.mem_write(INPUT, struct.pack("<IB", buttons, 1).ljust(84, b"\0"))
-        assert self.call(0x24904, INPUT, 1) == 0
-        return int.from_bytes(self.cpu.mem_read(INPUT + 0x26, 2), "little")
-
-    def compare_mock(self):
-        """Compare complete replies from the Pro handlers, with synthetic slot data."""
-        from flydigi.mock.apex6 import FakeApex6
-
-        pad = FakeApex6(features=0x9f, versions=(25, 110, 10))
-        pad.main_firmware = 0x9086
-
-        def service(cpu, pc, size, user):
-            # Board type, clock, motor hardware and inactive storage only.
-            value = {0x8950: 1, 0x70dc: 100}.get(pc - FLASH, 0)
-            if pc == FLASH + 0x1e00c:
-                slot = cpu.reg_read(arm.UC_ARM_REG_R0) - 3
-                assert slot in range(4) and slot != pad.slot and cpu.reg_read(arm.UC_ARM_REG_R2) == 4
-                cpu.mem_write(cpu.reg_read(arm.UC_ARM_REG_R1), pad.configs[slot][5][:4])
-                value = 4
-            cpu.reg_write(arm.UC_ARM_REG_R0, value)
-            cpu.reg_write(arm.UC_ARM_REG_PC, cpu.reg_read(arm.UC_ARM_REG_LR))
-
-        def compare(command, handler, payload=b""):
-            self.cpu.mem_write(TX, payload)
-            self.cpu.mem_write(RX, bytes(32))
-            assert self.call(handler, 0, TX, len(payload), RX) == 32
-            request = pad.report_layout.wrap(gpa6.frame(command, payload))
-            assert pad.send(request) == [bytes(self.cpu.mem_read(RX, 32))], (command, payload.hex())
-
-        self.reset()
-        for pc in (0x8950, 0x70dc, 0x15604, 0x1e00c):
-            self.cpu.hook_add(UC_HOOK_CODE, service, begin=FLASH + pc, end=FLASH + pc)
-        for slot in range(4):
-            pad.change_profile(slot)
-            pad.global_data[5] = 20 + slot
-            blob = xmul.timing(pad.ram(5), double_ms=140 + slot)
-            pad.configs[slot][5] = blob
-            self.cpu.mem_write(SRAM + 0xa960, pad.ram(1))
-            self.cpu.mem_write(SRAM + 0x254, struct.pack("<HH", slot, len(blob)))
-            self.cpu.mem_write(SRAM + 0x264, bytes(blob))
-            compare(0xa1, 0x184b8)
-        self.cpu.mem_write(SRAM + 0x24, b"\1\0\0")
-        self.cpu.mem_write(SRAM + 0x5b43, b"\1")  # linear grip hardware present
-        for request in ("0102030040", "0112024000", "010200", "011200",
-                        "010002004006", "010102004006", "01100140", "01110140",
-                        "01020400205520", "01120140", "010202004006"):
-            compare(0x53, 0x18fb8, bytes.fromhex(request))
-        print("Pro 9.0.8.6 mock matched all four A1 replies and 11 motor replies byte for byte")
-
-
-class Firmware(Machine):
-    """A synthetic report interface to the actual Thumb command dispatcher."""
-
-    dialect = "gpa6"
-    path = "mock:vader5-7228"
-    report_layout = gpa6.ReportLayout(0, 32)
-
-    def __init__(self, path):
-        super().__init__(path, DIGEST, 0x311e0, 0x43a8)
-        self.store = {}
-        self.loads = []
-        # Diagnostics, board services, serial number and key/value storage.
-        for pc in (0x2ee14, 0x2eee4, 0x20b40, 0x12434, 0x124c4, 0x122bc,
-                   0x212bc, 0x20b74, 0x124a8, 0x159bc, 0x15a5c):
-            self.cpu.hook_add(UC_HOOK_CODE, self.service, begin=FLASH + pc, end=FLASH + pc)
-        # Observe the real return code after the queued mapping load. The
-        # "ready" bit alone can be left set by the previous successful load.
-        self.cpu.hook_add(UC_HOOK_CODE, self.loaded, begin=FLASH + 0x1866e, end=FLASH + 0x1866e)
-
-    def loaded(self, cpu, pc, size, user):
-        self.loads.append(cpu.reg_read(arm.UC_ARM_REG_R0))
-
-    def service(self, cpu, pc, size, user):
-        arg = cpu.reg_read(arm.UC_ARM_REG_R0)
-        result = 0
-        if pc == FLASH + 0x124a8:
-            cpu.mem_write(arg, bytes(range(1, 13)))
-        elif pc in (FLASH + 0x159bc, FLASH + 0x15a5c):
-            key = bytes(cpu.mem_read(arg, 40)).split(b"\0")[0]
-            buf = cpu.reg_read(arm.UC_ARM_REG_R1)
-            length = cpu.reg_read(arm.UC_ARM_REG_R2)
-            if pc == FLASH + 0x159bc:
-                value = self.store.get(key, b"")
-                out_size = cpu.reg_read(arm.UC_ARM_REG_R3)
-                if out_size:
-                    cpu.mem_write(out_size, struct.pack("<I", len(value)))
-                result = min(len(value), length)
-                if result and buf:
-                    cpu.mem_write(buf, value[:result])
-            else:
-                self.store[key] = bytes(cpu.mem_read(buf, length))
-        cpu.reg_write(arm.UC_ARM_REG_R0, result)
-        cpu.reg_write(arm.UC_ARM_REG_PC, cpu.reg_read(arm.UC_ARM_REG_LR))
-
-    def boot(self, *, reload=False):
-        if not reload:
-            self.store.clear()
-        self.reset()
-        self.loads.clear()
-        # Registration, mapping, shortcuts, identity, configuration, event pump.
-        for pc in (0x1dd64, 0x18614, 0x18d5c, 0x21b48, 0x21854, 0x22108):
-            self.call(pc)
-        assert self.activate() == [0]
-        return gpa6.Protocol(self)
-
-    def activate(self):
-        self.call(0x18748)
-        loads, self.loads = self.loads, []
-        return loads
-
-    def claim(self, timeout=None):
-        return contextlib.nullcontext()
-
-    def send(self, buf, wait=0, until=None):
-        assert len(buf) == 33 and buf[0] == 0
-        self.cpu.mem_write(TX, bytes(buf[1:]))
-        self.cpu.mem_write(RX, bytes(32))
-        size = self.call(0x1de70, TX, RX)
-        assert size in (0, 32)
-        return [bytes(self.cpu.mem_read(RX, size))] if size else []
-
-    def step(self, buttons):
-        self.cpu.mem_write(INPUT, struct.pack("<IB", buttons, 1).ljust(70, b"\0"))
-        assert self.call(0x187f0, INPUT, 1) == 0
-        return int.from_bytes(self.cpu.mem_read(INPUT + 0x24, 2), "little")
 
 
 def fixture(name):
@@ -1650,10 +1474,15 @@ def main():
         parser.error("replay requires Python assertions")
     fw = Firmware(args.image)
     apex = ApexLoader(args.apex_pro) if args.apex_pro else None
+    run_checks(fw, apex, args.web)
+
+
+def run_checks(fw, apex=None, web=None):
+    """Run the same dispatcher and playback checks for standalone and tag acceptance."""
     factory = snapshot(fw.boot())[5]
     assert ram_blocks.mapping_header(factory)["version"] == "1.8"
     base = migration.upgrade_to_110(factory)
-    inventory(fw, factory, args.web, apex)
+    inventory(fw, factory, web, apex)
     settings(fw)
     output_ids(fw, base, apex)
     playback(fw, base)

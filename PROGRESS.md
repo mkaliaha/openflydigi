@@ -33,6 +33,14 @@ for an individual operation. A successful read does not validate writes.
 | Flydigi CD2 dock | Hardware-validated with one noted gap | Device identity, four settings, generated lighting, and picture/GIF sampling are hardware-validated. Nickname read/write is implemented, but nickname writing is not hardware-verified. |
 | Other Flydigi hardware | Unsupported | It may be discovered by the shared transport. Normal configuration commands refuse unsupported models; explicitly ungated developer bench tools are outside that guarantee. |
 
+The [local firmware acceptance suite](docs/development/testing.md#local-firmware-acceptance)
+passed with [Apex 5 7.0.4.5](docs/protocol/profiles.md#apex-5-firmware-replay),
+Vader 5 Pro 7.1.5.4 and 7.2.2.8, and the shared Apex 6 family 9.0.8.6
+image. It exercises application operations against the emulated handlers,
+including Apex 5 inline macros and adaptive triggers, a simulated 2401
+receiver and separate base and Pro motor capabilities. These results count
+as simulated coverage.
+
 ### Vader 5 boundaries
 
 The legacy driver requires 7.1.x.x. On [GPA6 7.2.2.8](docs/research/vader5.md),
