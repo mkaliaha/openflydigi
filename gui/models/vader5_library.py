@@ -2,18 +2,23 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 """Local library management and active-slot requests for the Vader editor."""
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Signal, Slot
 from PySide6.QtQml import QmlElement
 
-from .library import ProfileLibraryModel
+from .library import LibraryModel
 
 QML_IMPORT_NAME = "Apex5"
 QML_IMPORT_MAJOR_VERSION = 1
 
 
 @QmlElement
-class VaderLibraryModel(ProfileLibraryModel):
+class VaderLibraryModel(LibraryModel):
     deviceRequested = Signal(str, str)
+
+    @Slot(str, int, str)
+    def restore(self, selector, slot, entry):
+        # Vader presents a separate preview before confirmation.
+        self._submit("restore", selector=selector, slot=slot, entry=entry)
 
     def _submit(self, action, **args):
         if action not in ("backup", "restore"):

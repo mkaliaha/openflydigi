@@ -17,8 +17,8 @@ before closing each phase.
 | 0 | Verified | Register omitted cases, check minimum Python and test inventory. Reproduce and fix selection, input validation, job lifetime, storage, session projection, Auto and feedback failures. Run all seven suites. |
 | 1 | Verified | Separate framing, bus and observation from authorization. Verify targets on the claimed handle. Compare legacy, Apex and native Vader settings across CLI and Qt including lost readback. |
 | 2 | Verified | Importable command handlers, explicit effects and exit status, pure legacy edits and shared reads, reset, Apply, Save and guarded Switch copy. Check subprocess output and failure traces. |
-| 3 | In progress | Separate native codecs, issues, planning, execution and package storage. Compare byte-exact proposals, recovery, conflict and rollback paths. |
-| 4 | Pending | Plain edit sessions, scoped jobs, Qt coordinators, editor projections and discard behavior. Run pure, Qt, Kirigami and static checks. |
+| 3 | Verified | Separate native codecs, issues, planning, execution and package storage. Compare byte-exact proposals, recovery, conflict and rollback paths. |
+| 4 | In progress | Plain edit sessions, scoped jobs, Qt coordinators, editor projections and discard behavior. Run pure, Qt, Kirigami and static checks. |
 | 5 | Pending | Verify locked preferences, reviewed packages, raw macro choice, screen handover and dock catalog and updates. |
 | 6 | Pending | Exercise Auto, relay and renderer ownership, control events, failure and timing contracts. Compare synthetic streams and run Go checks. |
 | 7 | Pending | Consolidate host setup and packaging, smoke-test installed trees, remove retired paths, enforce imports and types, prove all three extension exercises. |
@@ -115,3 +115,46 @@ QML types and lint, Python 3.9, mypy (17 files), REUSE, actionlint, version
 selection, staged installation, focused operation checks and whitespace.
 Captured a local pre-migration comparison of 72 native CLI traces on the
 existing simulated profiles, including Save timeouts and rejected edits.
+
+### Phase 3
+
+- Separated lossless Apex and Vader codecs, immutable profile snapshots,
+  qualified editing rules, package storage, operation planning and claimed
+  execution. Replaced the two deferred native imports. Removed the combined
+  modules after moving desktop, CLI, test and maintained replay callers.
+- Checked all 72 recorded Apex CLI cases, 39 lighting scenarios and 19
+  Vader operations before adding dispatch reads. Compared six lighting
+  scenarios across the CLI and desktop. The 395 package fixture round
+  trips and the per-step restore failure matrix passed.
+- Review reproduced an identity change during recovery publication and
+  after a RAM fingerprint, plus rollback of a matching external edit
+  after the last guard failed. Moved journal ownership to actual dispatch.
+  Check build and UUID before sending staged chunks, commit, abort and
+  reversal. Additional device reads affect latency and need hardware
+  qualification. The streaming interfaces use separate lifetimes.
+- Review also reproduced a second queued A7 after a lost lighting Save.
+  The desktop now retains uncertainty by UUID across handle replacement
+  and blocks conflicting jobs until a verified active-profile read.
+- A synthetic long-press rule exposed a fixed 300 ms assumption in the
+  overlapping macro calculation. Both previews and authoring warnings
+  now use the selected build. Partial zone repairs compare causes and
+  parameters independently of the rendered message.
+- A final safety review caught an external trigger or global change that
+  matched the planned bytes during a guard timeout. Dispatch callbacks
+  now record only attempted mutations. A missing reply retains timeout
+  semantics and distinguishes verified rollback from uncertain state.
+- The minimum interpreter caught an evaluated union annotation. Deferred
+  evaluation restored Python 3.9 command imports. Feedback shutdown also
+  reports a previously unseen worker failure after joining the worker.
+- The final 72-case Apex replay contained each original packet in order
+  and identical effects, output, statuses and final bytes. It added 354
+  build reads, 354 UUID reads, 170 format reads and 56 slot checks.
+  The 19 Vader operations added a build and UID check at each dispatch.
+  Timing on real controllers and the firmware emulator remain unverified.
+
+Phase 3 passed through `cb7b996`. The integrated suite ran 56 backend
+scripts, ten model scripts including 904 custom checks, 481 shell checks
+and 181 QML passes. Repeated backend and models after the last playback,
+edit-document and worker changes. Generated QML types and zero-warning
+lint, Python 3.9, mypy (26 files), REUSE, actionlint, version selection,
+staged installation, test inventory and whitespace passed.

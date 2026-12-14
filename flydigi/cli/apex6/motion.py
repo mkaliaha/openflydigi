@@ -6,7 +6,7 @@
 import json
 import sys
 
-from ... import gpa6_profile
+from ...codecs.gpa6 import edits, playback, profile, rules
 from .profile import mapping_config, report_write
 from .session import Invocation
 
@@ -37,7 +37,7 @@ def mapping(job: Invocation) -> int:
     feature = args.command.replace("-", "_")
 
     def edit_feature(data):
-        config = gpa6_profile.MappingConfig(data)
+        config = profile.MappingConfig(data)
         if motion_module and (args.state is not None or changes):
             config.set_motion_mapping(feature, None if args.state == "off" else changes)
         elif not motion_module and args.state is not None:
@@ -62,7 +62,7 @@ def gyro(job: Invocation) -> int:
     args = job.args
 
     def edit_gyro(data):
-        config = gpa6_profile.MappingConfig(data)
+        config = profile.MappingConfig(data)
         keys = None
         if args.key is not None or args.key2 is not None:
             first, second = config.motion()["keys"]
@@ -93,10 +93,10 @@ def response(job: Invocation) -> int:
     if native and facade_write:
         parser.error("edit either exact curve coordinates or preset/deadzone/travel controls in one command")
     protocol = job.device.protocol
-    limits = gpa6_profile.has_press_limits(protocol.info())
+    build = rules.from_info(protocol.info())
+    policy = edits.EditPolicy(build, edits.Mode.COMMAND)
 
-    def edit_response(data):
-        config = gpa6_profile.MappingConfig(data)
+    def change_response(config):
         if args.command == "stick":
             flags = {key: None if getattr(args, key) is None else getattr(args, key) == "on"
                      for key in ("circular", "invert_x", "invert_y")}
@@ -106,16 +106,16 @@ def response(job: Invocation) -> int:
             config.set_trigger_curve(args.side, zero=args.zero, end=args.end)
         config.set_response_curve(args.command, args.side, start=args.curve_start,
             end=args.curve_end, points=[] if args.clear_points else args.point)
-        if limits:
-            warnings = gpa6_profile.zone_playback_warnings(config, previous=gpa6_profile.MappingConfig(data))
-            if warnings:
-                raise ValueError(warnings[0])
+
+    def edit_response(data):
+        config = profile.MappingConfig(data)
+        policy.apply_analog(config, change_response, previous=config)
         return config.blob
 
     config = mapping_config(job, edit_response, prepare_analog=True)
     result = config.stick(args.side) if args.command == "stick" else config.trigger_curve(args.side)
-    if limits:
-        for warning in gpa6_profile.zone_playback_warnings(config):
+    if build.measured:
+        for warning in playback.zone_playback_warnings(config, rules=build):
             print(warning, file=sys.stderr)
     report_write(job)
     print(json.dumps(result, indent=2))

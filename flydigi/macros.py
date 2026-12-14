@@ -26,7 +26,8 @@ how far -- `MacroActionEvent` is press, release or hold.
 import select
 import time
 
-from . import evdev, gpa6_macros
+from . import evdev
+from .codecs.gpa6 import macros as gpa6_macros
 from .domain import controls
 
 # evdev code -> ControllerKey name, for everything a step may carry.

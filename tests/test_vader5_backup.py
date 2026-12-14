@@ -4,6 +4,8 @@
 
 """Lossless Vader GPA6 backups and failures on either side of an ACK."""
 from collections import deque
+from functools import partial
+from dataclasses import replace
 import json
 from pathlib import Path
 import sys
@@ -14,10 +16,99 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from flydigi import gpa6, gpa6_backup, gpa6_config, gpa6_profile, identity, vader5, vader5_backup as backup
+from flydigi import gpa6, identity
+from flydigi.codecs.gpa6 import blocks, inspection, migration, profile as xmul, rules
+from flydigi.domain import vader5 as drafts
+from flydigi.drivers import apex_profiles, vader5
+from flydigi.storage import apex6, packages, vader5 as backup
 from flydigi.mock.apex6 import FakeApex6, FakeVader5
 
 READS = {1, 4, 7, 0xa1, 0xa3}
+
+
+class PlanTests(unittest.TestCase):
+    def setUp(self):
+        self.pad = FakeVader5()
+        self.pad.history = deque()
+        self.current = vader5.read_config(self.pad, expected_uid=self.pad.uid)
+        self.pad.history.clear()
+
+    def tearDown(self):
+        self.assertEqual(list(self.pad.history), [])
+
+    def test_plans_cover_all_active_ram_even_for_standalone_save(self):
+        for save in (False, True):
+            with self.subTest(save=save):
+                proposal = drafts.plan(self.current, self.current, save=save)
+                self.assertEqual(proposal.required_reads, (1, 4, 5, 6))
+                self.assertEqual(proposal.steps, ())
+                self.assertEqual(proposal.save, save)
+                self.assertEqual(proposal.before, proposal.wanted)
+        lighting = self.current.copy()
+        lighting.lighting = blocks.encode_lighting(
+            {"base": {"mode": 5, "config": {"brightness": 30, "speed": 42}}})
+        for save in (False, True):
+            proposal = drafts.plan(self.current, lighting, save=save)
+            self.assertEqual(proposal.touched, (4,))
+            self.assertEqual(proposal.steps[0].previous, self.current.lighting)
+            self.assertEqual(proposal.steps[0].after, lighting.lighting)
+            self.assertEqual(proposal.save, save)
+
+    def test_multidomain_steps_are_reversible_and_do_not_alias_either_draft(self):
+        wanted = self.current.copy()
+        wanted.set_setting("usb_report_rate_hz", 500)
+        wanted.set_setting("sleep_time", 23)
+        wanted.lighting = blocks.encode_lighting(
+            {"base": {"mode": 5, "config": {"brightness": 30, "speed": 50}}})
+        wanted.upgrade_mapping()
+        wanted.mapping.set_activators("m6", [{"type": "simple", "target": "a"}])
+        wanted.set_vibration("left", enabled=False)
+        proposal = drafts.plan(self.current, wanted)
+        self.assertEqual(proposal.touched, (1, 4, 5, 6))
+        self.assertEqual([step.ram for step in proposal.steps], [1, 1, 4, 5, 6])
+        self.assertEqual(proposal.steps[-1].selector, "left")
+        self.assertEqual(proposal.wanted.blocks(), wanted.blocks())
+        state = proposal.wanted.blocks()
+        for step in reversed(proposal.steps):
+            self.assertEqual(state[step.ram], step.after)
+            state[step.ram] = step.previous
+        self.assertEqual(state, self.current.blocks())
+        wanted.mapping.blob[10] ^= 1
+        self.current.source["firmware"][0] += 1
+        self.assertNotEqual(proposal.wanted.block(5), wanted.blocks()[5])
+        self.assertNotEqual(proposal.before.source(), self.current.source)
+
+    def test_freezing_a_partial_draft_does_not_authorize_mutating_old_xmul(self):
+        draft = self.current.copy()
+        draft.mapping.set_activators("m1", [{"type": "simple", "target": "a"}])
+        frozen = draft.freeze()
+        self.assertNotEqual(frozen.block(5), frozen.captured_mapping)
+        restored = drafts.Config.thaw(frozen)
+        self.assertEqual(restored.freeze(), frozen)
+        with self.assertRaisesRegex(ValueError, "require XMUL"):
+            drafts.plan(self.current, restored)
+        restored.cfg_id = 1
+        with self.assertRaisesRegex(ValueError, "active slot mismatch"):
+            restored.freeze()
+
+    def test_partial_repairs_compare_issues_independently_of_display_text(self):
+        broken = self.current.copy()
+        broken.upgrade_mapping()
+        for key in ("m1", "m2"):
+            broken.mapping.set_activators(key, [{"type": "simple", "target": key}])
+        partial = broken.copy()
+        partial.mapping.set_activators("m2", [{"type": "simple", "target": "a"}])
+        with self.assertRaises(drafts.MappingRefused) as failure:
+            drafts.validate(partial)
+        issue, = failure.exception.issues
+        previous = inspection.activation_issues(broken.mapping.blob, rules=rules.VADER_7228)
+        altered = tuple(replace(item, message="translated") for item in previous)
+        with patch.object(inspection, "activation_issues", return_value=altered):
+            self.assertTrue(failure.exception.is_partial_repair(broken.mapping))
+        # Equal labels do not turn a different remaining error into a repair.
+        other = next(item for item in previous if item.identity != issue.identity)
+        with patch.object(inspection, "activation_issues", return_value=(replace(other, message=issue.message),)):
+            self.assertFalse(failure.exception.is_partial_repair(broken.mapping))
 
 
 class BackupTests(unittest.TestCase):
@@ -35,12 +126,12 @@ class BackupTests(unittest.TestCase):
         self.pad.maps[2][-4:] = b"tail"
         # An unknown TLV and a profile title retained through migration.
         body = self.pad.ram(5)[4:-2] + b"\x71\x03xyz\x20\x06\x04Name\0\xff\0"
-        self.pad.configs[2][5] = gpa6_config.wrap_blob(body)
-        self.current = backup.read_config(self.pad, expected_uid=self.pad.uid)
+        self.pad.configs[2][5] = blocks.wrap_blob(body)
+        self.current = vader5.read_config(self.pad, expected_uid=self.pad.uid)
         self.wanted = self.current.copy()
         self.wanted.set_setting("usb_report_rate_hz", 500)
         self.wanted.set_setting("sleep_time", 23)
-        self.wanted.lighting = gpa6_config.encode_lighting(
+        self.wanted.lighting = blocks.encode_lighting(
             {"base": {"mode": 5, "config": {"brightness": 30, "speed": 50}}})
         self.wanted.upgrade_mapping()
         self.wanted.mapping.set_activators("m6", [{"type": "simple", "target": "a"}])
@@ -48,25 +139,25 @@ class BackupTests(unittest.TestCase):
         self.pad.history.clear()
 
     def write(self, wanted=None, *, save=False, before=None, path=None):
-        return backup.write_config(self.pad, wanted or self.wanted, expected_uid=self.current.source["uid"],
+        return vader5.write_config(self.pad, wanted or self.wanted, expected_uid=self.current.source["uid"],
                                    expected_slot=2, expected_config=before or self.current, save=save,
-                                   recovery_path=path or self.recovery)
+                                   publish_recovery=partial(backup.publish_recovery, path or self.recovery))
 
     def mutations(self):
         return [(cmd, payload) for cmd, payload in self.pad.history if cmd not in READS]
 
     def live(self):
-        return {ram: self.pad.ram(ram) for ram in gpa6_config.RAM_BLOCKS}
+        return {ram: self.pad.ram(ram) for ram in blocks.RAM_BLOCKS}
 
     def switch(self, slot=1, **kwargs):
-        return backup.switch_slot(self.pad, slot, expected_uid=self.current.source["uid"],
-                                  expected_config=self.current, recovery_path=self.recovery, **kwargs)
+        return vader5.switch_slot(self.pad, slot, expected_uid=self.current.source["uid"],
+                                  expected_config=self.current, publish_recovery=partial(backup.publish_recovery, self.recovery), **kwargs)
 
     def test_only_live_local_self_bindings_suggest_a_shortcut(self):
         self.wanted.set_setting("local_mapping", True)
         for key in ("m1", "z"):
             self.wanted.mapping.set_activators(key, [{"type": "simple", "target": key}])
-        with self.assertRaises(backup.MappingRefused) as refused:
+        with self.assertRaises(drafts.MappingRefused) as refused:
             self.write()
         self.assertNotIn("Turbo", str(refused.exception))
         self.pad.configs[2][5] = bytes(self.wanted.mapping.blob)
@@ -100,15 +191,15 @@ class BackupTests(unittest.TestCase):
     def test_switch_round_trip_with_factory_and_stored_zero_crc(self):
         factory = self.pad.stored_configs[2][5]
         # A normal trigger curve and double-press window yield CRC16 zero.
-        edited = gpa6_profile.MappingConfig(gpa6_profile.upgrade_to_110(factory))
+        edited = xmul.MappingConfig(migration.upgrade_to_110(factory))
         edited.set_response_curve("trigger", "left", points=[(138, 189)])
-        zero = gpa6_profile.timing(edited.blob, double_ms=329)
+        zero = xmul.timing(edited.blob, double_ms=329)
         self.assertEqual(zero[2:4], b"\0\0")
         for case, blob in (("factory", factory), ("zero", zero)):
             with self.subTest(case=case):
                 self.prepare_pad()
                 self.pad.configs[2][5] = blob
-                self.current = backup.read_config(self.pad, expected_uid=self.pad.uid)
+                self.current = vader5.read_config(self.pad, expected_uid=self.pad.uid)
                 self.recovery = self.recovery.with_name(case + ".json")
                 selected = self.switch()
                 self.assertEqual(gpa6.Protocol(self.pad).config_state()[3], 0)
@@ -149,8 +240,8 @@ class BackupTests(unittest.TestCase):
             export(path, config)
             stop.set()
         with patch.object(backup, "export_config", change), self.assertRaisesRegex(gpa6.ProtocolError, "cancelled"):
-            backup.write_config(self.pad, self.wanted, expected_uid=self.pad.uid,
-                                expected_config=self.current, expected_slot=2, recovery_path=self.recovery,
+            vader5.write_config(self.pad, self.wanted, expected_uid=self.pad.uid,
+                                expected_config=self.current, expected_slot=2, publish_recovery=partial(backup.publish_recovery, self.recovery),
                                 save=True, cancelled=stop)
         self.assertEqual(self.mutations(), [])
         self.assertEqual(backup.load_config(self.recovery).blocks(), self.live())
@@ -216,7 +307,7 @@ class BackupTests(unittest.TestCase):
         self.assertEqual(backup.pack_config(backup.unpack_config(packed)), packed)
         self.assertEqual([], self.mutations())
         with self.assertRaises(ValueError):
-            gpa6_backup.unpack_config(packed)
+            apex6.unpack_config(packed)
         result = self.write()
         self.assertNotIn(0xa7, [command for command, _ in self.mutations()])
         self.assertEqual(self.live(), result.blocks())
@@ -242,36 +333,36 @@ class BackupTests(unittest.TestCase):
         for x in (127, -40):
             with self.subTest(x=x):
                 body[offset + 2] = x & 255
-                blob = gpa6_config.wrap_blob(body)
+                blob = blocks.wrap_blob(body)
                 self.pad.configs[2][5] = blob
-                config = backup.read_config(self.pad, expected_uid=self.pad.uid)
+                config = vader5.read_config(self.pad, expected_uid=self.pad.uid)
                 copy = backup.unpack_config(backup.pack_config(config))
                 self.assertEqual(copy.blocks()[5], blob)
                 steps = copy.mapping.macro(1)["steps"]
                 self.assertEqual(steps, [press, dict(release, target=dict(moved, axis_x=x))])
-                copy.mapping.set_macro(1, steps, press_limits=True)
+                copy.mapping.set_macro(1, steps, rules=rules.VADER_7228)
                 self.assertEqual(bytes(copy.mapping.blob), blob)
                 with self.assertRaisesRegex(ValueError, "Release centres"):
                     changed = dict(release, target=dict(moved, axis_x=42))
-                    copy.mapping.set_macro(1, [press, changed], press_limits=True)
+                    copy.mapping.set_macro(1, [press, changed], rules=rules.VADER_7228)
                 self.pad.configs[2][5] = self.current.blocks()[5]
                 restored = self.write(copy, path=self.recovery.with_name(f"stick-{x}.json"))
                 self.assertEqual(restored.blocks()[5], blob)
         # Pairing is enforced on authored timelines, including edits to a stored one.
         body[offset] = 0
-        self.pad.configs[2][5] = gpa6_config.wrap_blob(body)
-        saved = backup.read_config(self.pad, expected_uid=self.pad.uid)
+        self.pad.configs[2][5] = blocks.wrap_blob(body)
+        saved = vader5.read_config(self.pad, expected_uid=self.pad.uid)
         steps = saved.mapping.macro(1)["steps"]
         steps[0]["delay"] = 1
         with self.assertRaisesRegex(ValueError, "missing a release"):
-            saved.mapping.set_macro(1, steps, press_limits=True)
+            saved.mapping.set_macro(1, steps, rules=rules.VADER_7228)
         self.assertEqual(saved.blocks()[5], self.pad.ram(5))
 
     def test_schema_metadata_integrity_and_block_validation(self):
         packed = backup.pack_config(self.current)
         for bad in (packed[:50], b" " * 65537, b'{"a":1,"a":2}', b'[]', bytes(2500),
                     json.dumps(vader5.snapshot(self.pad, expected_uid=self.pad.uid)),
-                    gpa6_backup.pack_config(gpa6_backup.read_config(FakeApex6()))):
+                    apex6.pack_config(apex_profiles.read_config(FakeApex6()))):
             with self.assertRaises(ValueError):
                 backup.unpack_config(bad)
         doc = json.loads(packed)
@@ -291,7 +382,7 @@ class BackupTests(unittest.TestCase):
                 doc = json.loads(packed)
                 doc.pop("sha256")
                 doc[section][key] = value
-                doc["sha256"] = backup._digest(doc)
+                doc["sha256"] = packages.digest(doc)
                 backup.unpack_config(json.dumps(doc))
 
     def test_preflight_guards_the_entire_change(self):
@@ -324,28 +415,28 @@ class BackupTests(unittest.TestCase):
         self.current.mapping.set_motion("left stick")
         self.pad.configs[2][5] = bytes(self.current.mapping.blob)
         with self.assertRaisesRegex(ValueError, "restored exactly"):
-            backup.read_config(self.pad, expected_uid=self.pad.uid)
+            vader5.read_config(self.pad, expected_uid=self.pad.uid)
         self.assertEqual([], self.mutations())
 
     def test_legacy_110_extensions_refused_before_global_or_lighting_writes(self):
-        for kind, value in ((33, gpa6_profile._DEFAULT_TILT), (34, gpa6_profile._DEFAULT_MOUSE),
+        for kind, value in ((33, xmul._DEFAULT_TILT), (34, xmul._DEFAULT_MOUSE),
                             (35, bytes((0, 1, 1)))):
             for version in (8, 9, 10):
                 with self.subTest(version=version, kind=kind):
                     body = bytearray(self.current.blocks()[5][4:-2])
                     body[4] = version
                     body += bytes((kind, len(value))) + value + b"\xff\0"
-                    blob = gpa6_config.wrap_blob(body)
-                    candidate = backup.Config({**self.wanted.blocks(), 5: blob}, self.current.source)
-                    decoded = vader5.inspect_mapping(blob)
+                    blob = blocks.wrap_blob(body)
+                    candidate = drafts.Config({**self.wanted.blocks(), 5: blob}, self.current.source)
+                    decoded = drafts.inspect_mapping(blob)
                     if version == 10:
                         self.assertNotIn("activation_warnings", decoded)
-                        backup.check_compatible(self.current, backup.unpack_config(backup.pack_config(candidate)))
+                        drafts.check_compatible(self.current, backup.unpack_config(backup.pack_config(candidate)))
                         continue
                     self.assertIn("extensions", decoded["activation_warnings"][0])
-                    with self.assertRaisesRegex(backup.MappingRefused, "extensions"):
+                    with self.assertRaisesRegex(drafts.MappingRefused, "extensions"):
                         backup.pack_config(candidate)
-                    with self.assertRaisesRegex(backup.MappingRefused, "extensions"):
+                    with self.assertRaisesRegex(drafts.MappingRefused, "extensions"):
                         self.write(candidate, save=True)
         self.assertEqual(self.mutations(), [])
         self.assertFalse(self.recovery.exists())
@@ -408,7 +499,7 @@ class BackupTests(unittest.TestCase):
         # Each block's first data chunk occurs once. The second A0 still
         # checks every fingerprint at dispatch, with the local remap last.
         self.assertCountEqual([data[1] for data in queries if data[0] == 0 and data[2] == 0],
-                              gpa6_config.RAM_BLOCKS)
+                              blocks.RAM_BLOCKS)
         self.assertEqual([data[:2] for data in queries[-4:]], [bytes([1, i]) for i in (4, 6, 1, 5)])
 
     def test_global_edit_after_ram1_read_stops_apply_and_rollback(self):
@@ -457,7 +548,7 @@ class BackupTests(unittest.TestCase):
 
     def test_late_changes_before_trigger_write_save_or_switch(self):
         for action in ("trigger", "save", "switch"):
-            for ram in ((6,) if action == "trigger" else gpa6_config.RAM_BLOCKS):
+            for ram in ((6,) if action == "trigger" else blocks.RAM_BLOCKS):
                 with self.subTest(action=action, ram=ram):
                     self.prepare_pad()
                     self.recovery = self.recovery.with_name(f"{action}-{ram}.json")
@@ -495,6 +586,79 @@ class BackupTests(unittest.TestCase):
                     self.assertEqual(self.pad.ram(ram), other)
                     self.assertEqual(backup.load_config(self.recovery).blocks(), self.current.blocks())
 
+    def test_replacement_during_final_ram_checks_blocks_effects_and_rollback(self):
+        for action in ("global", "trigger", "save", "switch", "begin", "commit", "rollback"):
+            for field, value in (("uid", "aa" * 13 + "000000"), ("main_firmware", 0x7229),
+                                 ("features", 0x20)):
+                with self.subTest(action=action, field=field):
+                    self.prepare_pad()
+                    self.recovery = self.recovery.with_name(f"{action}-{field}.json")
+                    send = self.pad.send
+                    if action == "rollback":
+                        self.pad.faults[0xa0] = deque(["drop"])
+                    before_swap = None
+
+                    def replace_during_check(report, **kwargs):
+                        nonlocal before_swap
+                        result = send(report, **kwargs)
+                        # Only the last fingerprint pass reads RAM 6 immediately
+                        # after RAM 4. A replacement can expose identical data.
+                        history = self.pad.history
+                        if (before_swap is None and len(history) > 1
+                                and history[-2] == (0xa3, b"\x01\x04")
+                                and history[-1] == (0xa3, b"\x01\x06")
+                                and bool(self.mutations()) == (action in ("commit", "rollback"))):
+                            before_swap = self.mutations()
+                            setattr(self.pad, field, value)
+                        return result
+
+                    with patch.object(self.pad, "send", replace_during_check), self.assertRaises(
+                            (gpa6.ProtocolError, identity.WrongDevice)):
+                        if action == "switch":
+                            self.switch()
+                        elif action == "save":
+                            self.write(self.current, save=True)
+                        elif action == "trigger":
+                            wanted = self.current.copy()
+                            wanted.set_vibration("left", enabled=False)
+                            self.write(wanted)
+                        elif action in ("begin", "commit"):
+                            wanted = self.current.copy()
+                            wanted.lighting = self.wanted.lighting
+                            self.write(wanted)
+                        else:
+                            self.write()
+                    self.assertIsNotNone(before_swap)
+                    self.assertEqual(self.mutations(), before_swap)
+
+    def test_replacement_during_staging_blocks_later_chunks_and_abort(self):
+        for when in ("chunk", "abort"):
+            with self.subTest(when=when):
+                self.prepare_pad()
+                self.recovery = self.recovery.with_name(f"{when}.json")
+                send = self.pad.send
+                if when == "abort":
+                    self.pad.faults[0xa4] = deque(["drop"])
+                before_swap = None
+
+                def replace_during_transfer(report, **kwargs):
+                    nonlocal before_swap
+                    result = send(report, **kwargs)
+                    if before_swap is None and (
+                            (when == "chunk" and report[3] == 0xa4 and report[5] == 1)
+                            or (when == "abort" and report[3] == 7 and self.mutations())):
+                        before_swap = self.mutations()
+                        self.pad.uid = "aa" * 13 + "000000"
+                    return result
+
+                wanted = self.current.copy()
+                wanted.lighting = self.wanted.lighting
+                with patch.object(self.pad, "send", replace_during_transfer), self.assertRaises(
+                        (gpa6.ProtocolError, identity.WrongDevice)):
+                    self.write(wanted)
+                self.assertIsNotNone(before_swap)
+                self.assertEqual(self.mutations(), before_swap)
+
     def test_writes_avoid_consecutive_identical_control_queries(self):
         # Native handles wait 100 ms before repeating an identical request.
         for action in ("apply", "save", "switch"):
@@ -511,10 +675,13 @@ class BackupTests(unittest.TestCase):
                     self.assertEqual(len(commits), 2)
                 history = list(self.pad.history)
                 self.assertEqual([a for a, b in zip(history, history[1:]) if a == b], [])
+                for index, (command, _) in enumerate(history):
+                    if command not in READS:
+                        self.assertEqual(history[index - 2:index], [(1, b""), (4, b"")])
 
     def test_third_party_edit_during_staging_is_never_overwritten(self):
         send = self.pad.send
-        other = gpa6_config.encode_lighting({"base": {"mode": 4, "config": {"brightness": 70, "speed": 5}}})
+        other = blocks.encode_lighting({"base": {"mode": 4, "config": {"brightness": 70, "speed": 5}}})
         def change(report, **kwargs):
             result = send(report, **kwargs)
             if report[3] == 0xa4 and report[5] == 1:

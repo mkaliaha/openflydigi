@@ -8,7 +8,8 @@ The shared evdev paths verify the physical USB parent of the open descriptors.
 """
 import time
 
-from . import gpa6, gpa6_haptics, identity, macros, vader5, vader5_backup
+from . import gpa6, identity, macros
+from .drivers import feedback, vader5
 
 
 def _check_slot(current, expected):
@@ -59,7 +60,7 @@ def record(ctrl, *, expected_uid, expected_slot, stop, seconds=30, ready=None):
         return steps
 
 
-class _VibrationTest(gpa6_haptics.VibrationTest):
+class _VibrationTest(feedback.VibrationTest):
     """Use the Vader identity and format checks, including factory XMUL 1.8."""
 
     def __init__(self, ctrl, *, expected_uid, expected_slot, stop):
@@ -67,14 +68,14 @@ class _VibrationTest(gpa6_haptics.VibrationTest):
         self._expected_slot = expected_slot
 
     def _read_config(self):
-        config = vader5_backup.read_config(self.ctrl, expected_uid=self.expected_uid)
+        config = vader5.read_config(self.ctrl, expected_uid=self.expected_uid)
         _check_slot(config.cfg_id, self._expected_slot)
         return config
 
     def _start_output(self, stack):
         # The device worker owns the HID claim. Keep checks and effect
         # refreshes on that thread so no effect can race a failed check.
-        self._protocol = gpa6.Protocol(vader5._ReadOnly(self.ctrl))
+        self._protocol = gpa6.Protocol(vader5.ReadOnly(self.ctrl))
         stack.callback(self.output.stop)
 
     def tick(self):

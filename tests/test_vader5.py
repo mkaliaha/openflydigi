@@ -4,6 +4,7 @@
 
 """Vader 5 Pro legacy profiles, receiver framing and GPA6 diagnostics."""
 from collections import deque
+from functools import partial
 from contextlib import ExitStack
 from io import BytesIO
 import json
@@ -18,9 +19,12 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from flydigi import (blobs, device, factory_config, gpa6, gpa6_backup, gpa6_config,
-                     gpa6_profile, identity, profile_write, registry, settings, vader5, vader5_backup,
-                     vader5_edit)
+from flydigi import blobs, device, factory_config, gpa6, identity, profile_write, registry, settings
+from flydigi.application import vader5_edit
+from flydigi.codecs.gpa6 import blocks, inspection, migration, profile as xmul
+from flydigi.domain import vader5 as drafts
+from flydigi.drivers import apex_profiles, vader5
+from flydigi.storage import apex6, vader5 as backup
 from flydigi.codecs import legacy
 from flydigi.codecs.legacy import layout
 from flydigi.drivers import legacy_profiles as transfers
@@ -92,10 +96,10 @@ class SnapshotTests(unittest.TestCase):
         original = p.config_state()
         self.assertEqual(original[1], int.from_bytes(self.pad.ram(5)[2:4], "little"))
         self.assertEqual(original[2:5], (0, 0, 0))
-        self.pad.configs[0][4] = gpa6_config.encode_lighting({"base": {"mode": 0}})
+        self.pad.configs[0][4] = blocks.encode_lighting({"base": {"mode": 0}})
         p.configure_trigger(1, 0)
         self.assertEqual(p.config_state(), original)
-        mapping = gpa6_profile.timing(self.pad.ram(5), double_ms=480)
+        mapping = xmul.timing(self.pad.ram(5), double_ms=480)
         p.write_ram(5, mapping, expected=p.ram_info(5))
         changed = p.config_state()
         self.assertNotEqual(changed[1], original[1])
@@ -116,7 +120,7 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(registry.key(entry), f"uid:{self.pad.uid}")
         self.assertEqual([cmd for cmd, _ in self.pad.history], [1, 4, 7])
         for operation in (lambda: identity.require(self.pad, "f5"),
-                          lambda: gpa6_config.snapshot(self.pad),
+                          lambda: apex_profiles.snapshot(self.pad),
                           lambda: identity.require_apex6_info(self.pad)):
             with self.assertRaises(identity.WrongDevice):
                 operation()
@@ -144,7 +148,7 @@ class SnapshotTests(unittest.TestCase):
 
     def test_active_slot_mapping_macros_and_motor_bytes_are_read_only(self):
         self.pad.change_profile(2)
-        profile = gpa6_profile.MappingConfig(self.pad.ram(5))
+        profile = xmul.MappingConfig(self.pad.ram(5))
         steps = [{"key": "x", "event": 1, "delay": 0}, {"key": "x", "event": 0, "delay": 17}]
         profile.set_macro(1, steps)
         profile.set_activators("c", [{"type": "simple", "target": {"type": "macro", "macro_id": 1}}])
@@ -167,9 +171,9 @@ class SnapshotTests(unittest.TestCase):
                          {"mode": 2, "params_hex": "004001"})
         self.assertTrue(all(cmd in (1, 4, 7, 0xa1, 0xa3) for cmd, _ in self.pad.history))
         with self.assertRaises(ValueError):
-            gpa6_backup.unpack_config(json.dumps(data))
+            apex6.unpack_config(json.dumps(data))
         with self.assertRaises(gpa6.ProtocolError):
-            gpa6_config.mapping_header(profile.blob, protocol_version=110)
+            blocks.mapping_header(profile.blob, protocol_version=110)
 
     def test_changed_device_or_configuration_discards_snapshot(self):
         with self.assertRaises(identity.WrongDevice):
@@ -200,23 +204,23 @@ class SnapshotTests(unittest.TestCase):
             vader5.snapshot(self.pad, expected_uid=self.pad.uid)
 
     def test_offline_migration_keeps_shift_ids_without_relaxing_apex_gate(self):
-        config = gpa6_profile.MappingConfig(self.pad.ram(5))
+        config = xmul.MappingConfig(self.pad.ram(5))
         config.ensure_layer(3)
         config.set_activators("c", [{"type": "simple", "target": "x"}], layer=3)
         before = bytes(config.blob)
         with self.assertRaises(gpa6.ProtocolError):
-            gpa6_profile.mapping_for_write(before, 110)
-        upgraded = gpa6_profile.MappingConfig(gpa6_profile.upgrade_to_110(config.blob))
+            migration.mapping_for_write(before, 110)
+        upgraded = xmul.MappingConfig(migration.upgrade_to_110(config.blob))
         self.assertEqual(bytes(config.blob), before)
         self.assertEqual(upgraded.layer_ids(), [0, 1, 2, 3])
         self.assertEqual(upgraded.activators("c", layer=3), config.activators("c", layer=3))
-        self.assertNotIn("activation_warnings", vader5.inspect_mapping(upgraded.blob))
+        self.assertNotIn("activation_warnings", drafts.inspect_mapping(upgraded.blob))
 
     def test_110_diagnostics_distinguish_sources_from_unloadable_outputs(self):
-        config = gpa6_profile.MappingConfig(self.pad.ram(5))
+        config = xmul.MappingConfig(self.pad.ram(5))
         config.set_activators("m1", [{"type": "simple", "target": "none"}])
-        self.assertNotIn("activation_warnings", vader5.inspect_mapping(config.blob))
-        config = gpa6_profile.MappingConfig(gpa6_profile.upgrade_to_110(config.blob))
+        self.assertNotIn("activation_warnings", drafts.inspect_mapping(config.blob))
+        config = xmul.MappingConfig(migration.upgrade_to_110(config.blob))
         config.set_activators("c", [])
         config.set_activators("z", [{"type": "simple", "target": "m2"}])
         config.set_macro(1, [{"key": "z", "event": 1, "delay": 0},
@@ -235,7 +239,7 @@ class SnapshotTests(unittest.TestCase):
         ])
 
     def test_repeated_toggles_and_timed_actions_remain_readable_and_repairable(self):
-        config = gpa6_profile.MappingConfig(gpa6_profile.upgrade_to_110(self.pad.ram(5)))
+        config = xmul.MappingConfig(migration.upgrade_to_110(self.pad.ram(5)))
         config.ensure_layer(1)
         for kind in ("toggle", "timing_single", "timing_double", "timing_long"):
             actions = [{"type": kind, "target": key} for key in "ab"]
@@ -244,34 +248,34 @@ class SnapshotTests(unittest.TestCase):
             decoded = vader5.snapshot(self.pad, expected_uid=self.pad.uid)["blocks"]["mapping"]["decoded"]
             self.assertNotIn("activation_warnings", decoded)
             self.assertIn("Layer 1 C", decoded["playback_warnings"][0])
-            self.assertNotIn("playback_warnings", gpa6_profile.describe(config.blob))
-            stored = vader5_backup.read_config(self.pad, expected_uid=self.pad.uid)
-            copy = vader5_backup.unpack_config(vader5_backup.pack_config(stored))
+            self.assertNotIn("playback_warnings", inspection.describe(config.blob))
+            stored = vader5.read_config(self.pad, expected_uid=self.pad.uid)
+            copy = backup.unpack_config(backup.pack_config(stored))
             self.assertEqual(copy.blocks(), stored.blocks())
             edit = {"source": "c", "layer": 1, "activators": actions[:1]}
             repaired = vader5_edit.edited(copy, {"bindings": [edit, dict(edit, layer=0)]})
-            self.assertNotIn("playback_warnings", vader5.inspect_mapping(repaired.mapping.blob))
+            self.assertNotIn("playback_warnings", drafts.inspect_mapping(repaired.mapping.blob))
             with self.assertRaisesRegex(ValueError, "only one"):
                 vader5_edit.edited(repaired, {"bindings": [dict(edit, activators=actions)]})
             cleared = vader5_edit.edited(copy, {"bindings": [dict(edit, activators=None)]})
             self.assertIsNone(cleared.mapping.activators("c", layer=1))
 
     def test_held_and_pulse_chords_and_distinct_timed_actions_are_permitted(self):
-        current = vader5_backup.read_config(self.pad, expected_uid=self.pad.uid)
+        current = vader5.read_config(self.pad, expected_uid=self.pad.uid)
         for kinds in (("simple",) * 2, ("pulse_press",) * 2, ("pulse_release",) * 2,
                       ("toggle", "timing_single", "timing_double", "timing_long")):
             actions = [{"type": kind, "target": key} for kind, key in zip(kinds, "abxy")]
             edited = vader5_edit.edited(current, {"bindings": [{"source": "c", "activators": actions}]})
             self.assertEqual([a["type"] for a in edited.mapping.activators("c")], list(kinds))
-            self.assertNotIn("playback_warnings", vader5.inspect_mapping(edited.mapping.blob))
+            self.assertNotIn("playback_warnings", drafts.inspect_mapping(edited.mapping.blob))
 
     def test_fixed_long_press_preserves_the_stored_header_while_double_press_is_editable(self):
-        self.pad.configs[0][5] = gpa6_profile.timing(self.pad.ram(5), long_ms=725)
-        current = vader5_backup.read_config(self.pad, expected_uid=self.pad.uid)
+        self.pad.configs[0][5] = xmul.timing(self.pad.ram(5), long_ms=725)
+        current = vader5.read_config(self.pad, expected_uid=self.pad.uid)
         with self.assertRaisesRegex(ValueError, "300 ms"):
             vader5_edit.edited(current, {"timing": {"long_ms": 120, "double_ms": 89}})
         edited = vader5_edit.edited(current, {"timing": {"double_ms": 89}})
-        decoded = vader5.inspect_mapping(edited.mapping.blob)
+        decoded = drafts.inspect_mapping(edited.mapping.blob)
         self.assertEqual(decoded["long_press_ms"], 725)
         self.assertEqual(decoded["effective_long_press_ms"], 300)
         self.assertEqual(decoded["double_press_ms"], 89)
@@ -671,14 +675,14 @@ class ReceiverTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory, device.Controller(self.path) as ctrl, \
                 patch.object(device.os, "write", side_effect=native_only):
-            before = vader5_backup.read_config(ctrl, expected_uid=pad.uid)
+            before = vader5.read_config(ctrl, expected_uid=pad.uid)
             wanted = before.copy()
             wanted.set_vibration("grips", level=3)
             wanted.set_vibration("left", enabled=False)
-            result = vader5_backup.write_config(ctrl, wanted, expected_uid=pad.uid, expected_slot=0,
-                expected_config=before, recovery_path=Path(directory) / "backup.json", save=True)
-            selected = vader5_backup.switch_slot(ctrl, 1, expected_uid=pad.uid,
-                expected_config=result, recovery_path=Path(directory) / "switch.json")
+            result = vader5.write_config(ctrl, wanted, expected_uid=pad.uid, expected_slot=0,
+                expected_config=before, publish_recovery=partial(backup.publish_recovery, Path(directory) / "backup.json"), save=True)
+            selected = vader5.switch_slot(ctrl, 1, expected_uid=pad.uid,
+                expected_config=result, publish_recovery=partial(backup.publish_recovery, Path(directory) / "switch.json"))
             self.assertEqual(selected.cfg_id, 1)
             self.assertEqual(ctrl.dialect, "legacy")
             self.assertEqual(result.blocks(), wanted.blocks())

@@ -2,7 +2,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 """Apex 6 desktop adapter. No legacy commands or Qt dependencies live here."""
-from flydigi import gpa6, gpa6_backup, gpa6_config
+from dataclasses import dataclass
+
+from flydigi import gpa6
+from flydigi.codecs.gpa6 import blocks
+from flydigi.codecs.gpa6.profiles import ProfileConfig
+from flydigi.domain.native import Snapshot
+from flydigi.drivers import apex_profiles
 
 
 SETTING_FIELDS = {
@@ -17,7 +23,6 @@ SETTING_FIELDS = {
 }
 BOOL_SETTINGS = {"quick_switch", "auto_calibration", "mapping_switch",
                  "xbox_home", "third_party"}
-LIGHT_EFFECTS = ["Off", "Solid", "Breathing", "Gradient", "Streaming", "Default"]
 
 
 def settings_state(raw):
@@ -27,36 +32,12 @@ def settings_state(raw):
     return state
 
 
-class LightingConfig:
-    """Native effect parameters behind the shared lighting model.
-
-    Keep the original bytes until an edit, including an absent optional flag.
-    Mode changes remember the colour/speed controls without inventing frames.
-    """
-    def __init__(self, blob):
-        self.blob = bytes(blob)
-        config = gpa6_config.lighting_config(self.blob)
-        self.mode = config["base"]["mode"]
-        values = config["base"]["config"] or {}
-        self.brightness = values.get("brightness", 50)
-        self.speed = values.get("speed", 50)
-        self.grip_sync = config["vibration"]
-        colours = values.get("colors", [values.get("color", dict(r=255, g=255, b=255))])
-        self.colours = [tuple(c[key] for key in ("r", "g", "b")) for c in colours]
-
-    def base(self):
-        colours = [dict(zip(("r", "g", "b"), c)) for c in self.colours]
-        values = (None if self.mode == 0 else
-                  dict(color=colours[0], brightness=self.brightness) if self.mode == 1 else
-                  dict(colors=colours, brightness=self.brightness, speed=self.speed)
-                  if self.mode in (2, 3) else
-                  dict(brightness=self.brightness, speed=self.speed))
-        return {"mode": self.mode, "config": values}
-
-    def encode(self):
-        self.blob = gpa6_config.encode_lighting({
-            "base": self.base(),
-            "vibration": bool(self.grip_sync)})
+@dataclass(frozen=True, eq=False)
+class ProfileWrite:
+    """One exact submission. Conversion belongs to the writer's plan."""
+    baseline: Snapshot
+    candidate: Snapshot
+    save: bool
 
 
 class Backend:
@@ -96,59 +77,54 @@ class Backend:
             previous = self.protocol.slot()
             try:
                 if previous != slot:
-                    self.protocol.select_slot(slot, previous=previous)
-                config = gpa6_backup.read_config(self.ctrl, expected_uid=self.uid)
+                    apex_profiles.select_slot(self.ctrl, slot, expected_uid=self.uid, expected_slot=previous)
+                config = apex_profiles.read_config(self.ctrl, expected_uid=self.uid)
                 if config.cfg_id != slot:
                     raise gpa6.ReloadRequired("Active profile changed during read")
             except Exception as exc:
                 if previous == slot or (isinstance(exc, gpa6.CommandRejected) and exc.command == 0xa2):
                     raise
                 raise gpa6.ReloadRequired(f"Profile switch unconfirmed. Reload the active profile. {exc}") from exc
-        self.worker.profile_loaded.emit(slot, gpa6_backup.pack_config(config), config.name)
+        self.worker.profile_loaded.emit(slot, config.freeze(), config.name)
         self.worker.active_changed.emit(slot)
         self.worker.apex6_lighting_loaded.emit(config.lighting, self.uid, slot)
         self.worker.status.emit(f"Profile {slot + 1} read")
 
     def load_current_profile(self, request):
-        config = gpa6_backup.read_config(self.ctrl, expected_uid=self.uid)
-        self.worker.apex6_current_profile_loaded.emit(request, config)
+        config = apex_profiles.read_config(self.ctrl, expected_uid=self.uid)
+        self.worker.apex6_current_profile_loaded.emit(request, config.freeze())
 
-    def write_profile(self, slot, blob, previous, save, uid):
-        old = gpa6_backup.unpack_config(previous, slot)
-        config = gpa6_backup.unpack_config(blob, slot)
-        self._check(uid, slot)
-        if (old.source["uid"], old.source["slot"]) != (uid, slot):
+    def write_profile(self, request: ProfileWrite):
+        old = ProfileConfig.thaw(request.baseline)
+        config = ProfileConfig.thaw(request.candidate)
+        uid, slot = request.baseline.uid, request.baseline.slot
+        if slot is None or (old.source["uid"], old.source["slot"]) != (uid, slot):
             raise gpa6.ProtocolError("Profile source changed. Reload before writing.")
-        if config.source != old.source or config.lighting != old.lighting:
+        if config.cfg_id != slot or config.source != old.source or config.lighting != old.lighting:
             raise gpa6.ProtocolError("This editor only changes the current profile's mappings and feedback")
-        gpa6_backup.write_config(self.ctrl, config, save=save, expected_uid=self.uid,
-                                expected_slot=slot, expected_config=old)
-        self.worker.apex6_profile_written.emit(slot, blob, save)
+        self._check(uid, slot)
+        verified = apex_profiles.write_config(self.ctrl, config, save=request.save, expected_uid=self.uid,
+                                            expected_slot=slot, expected_config=old)
+        self.worker.apex6_profile_written.emit(request, verified.freeze())
 
     def load_lighting(self):
         with self.ctrl.claim(timeout=0):
             self._check()
             fingerprint = self.protocol.ram_info(4)
             data = self.protocol.read_ram(4, expected=fingerprint)
-            gpa6_config.lighting_config(data)
+            blocks.lighting_config(data)
             self._check(slot=fingerprint[0])
         self.worker.apex6_lighting_loaded.emit(data, self.uid, fingerprint[0])
 
     def write_lighting(self, blob, previous, save, uid, slot):
-        profile = None
+        def edit(current):
+            if current != previous:
+                raise gpa6.ProtocolError("Lighting changed on the pad. Reload before writing.")
+            return blob
 
-        def saved(before, after):
-            nonlocal profile
-            profile = (before.blocks(), after.blocks())
-
-        with self.ctrl.claim(timeout=0):
-            self._check(uid, slot)
-            def edit(current):
-                self._check(uid, slot)
-                if current != previous:
-                    raise gpa6.ProtocolError("Lighting changed on the pad; reload before writing")
-                return blob
-            result = gpa6_config.edit_ram(self.ctrl, 4, edit, save=save, expected_uid=uid, profile_saved=saved)
-        self.worker.apex6_lighting_written.emit(result, save, uid, slot, profile)
-        self.worker.status.emit("Lighting verified" + (" and profile save acknowledged" if save else
+        if uid != self.uid:
+            raise gpa6.ProtocolError("Controller changed. Reload before writing.")
+        result = apex_profiles.edit_ram(self.ctrl, 4, edit, save=save, expected_uid=uid, expected_slot=slot)
+        self.worker.apex6_lighting_written.emit(result, uid)
+        self.worker.status.emit("Lighting verified" + (" and profile save acknowledged" if result.save_acknowledged else
                                 "; the controller may retain applied changes without saving"))

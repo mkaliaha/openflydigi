@@ -1,0 +1,62 @@
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+
+"""Qualified XMUL loader and playback behavior, independent of write permission."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from enum import Enum
+from types import MappingProxyType
+from typing import Any, Mapping
+
+
+class Loader(Enum):
+    APEX = "Apex 6"
+    VADER = "Vader 5 Pro"
+
+
+class TriggerSamples(Enum):
+    NATIVE = "10-bit input with physical zero"
+    SCALED = "8-bit input with curve-defined rest"
+
+
+@dataclass(frozen=True)
+class BuildRules:
+    """Only firmware with measured playback behavior gets playback restrictions.
+
+    The stored XMUL version and the protocol advertised by a live controller
+    are checked separately. No codec rule confers hardware access.
+    """
+    loader: Loader
+    evidence: str
+    long_press_ms: int | None = None
+    samples: TriggerSamples = TriggerSamples.NATIVE
+
+    @property
+    def measured(self) -> bool:
+        return self.long_press_ms is not None
+
+    @property
+    def accepts_disabled_button(self) -> bool:
+        return self.loader is Loader.APEX
+
+    @property
+    def requires_original_grip_layout(self) -> bool:
+        return self.loader is Loader.VADER
+
+
+APEX = BuildRules(Loader.APEX, "docs/protocol/gpa6.md")
+APEX_PRO_9086 = BuildRules(Loader.APEX, "tests/test_apex6_playback.py", 300)
+VADER_7228 = BuildRules(Loader.VADER, "docs/research/vader5.md", 300, TriggerSamples.SCALED)
+QUALIFIED_BUILDS = MappingProxyType({(150, 0x9086): APEX_PRO_9086, (130, 0x7228): VADER_7228})
+
+
+def from_info(info: Mapping[str, Any], *,
+              builds: Mapping[tuple[int, int], BuildRules] = QUALIFIED_BUILDS) -> BuildRules:
+    """Match the exact SKU and main firmware. Other Apex builds stay inspectable."""
+    sku, firmware = info["device_type"], info["firmware"][0]
+    if (sku, firmware) in builds:
+        return builds[sku, firmware]
+    if sku in (149, 150, 152):
+        return APEX
+    raise ValueError("No qualified native mapping rules for this controller firmware.")

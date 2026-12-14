@@ -14,7 +14,8 @@ from unittest.mock import Mock, call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from flydigi import evdev, evdev_rumble, gpa6, gpa6_haptics, identity, macros, vader5_live
+from flydigi import evdev, evdev_rumble, gpa6, identity, macros, vader5_live
+from flydigi.drivers import feedback
 from flydigi.mock.apex6 import FakeApex6, FakeVader5
 
 
@@ -174,7 +175,7 @@ class LiveTests(unittest.TestCase):
         stack.enter_context(patch.object(evdev, "Reader", return_value=self.reader))
         stack.enter_context(patch.object(evdev_rumble, "RumbleOutput", return_value=self.output))
         self.belongs = stack.enter_context(patch.object(evdev, "input_belongs_to", return_value=True))
-        stack.enter_context(patch.object(gpa6_haptics.select, "select", return_value=([], [], [])))
+        stack.enter_context(patch.object(feedback.select, "select", return_value=([], [], [])))
 
     def test_rumble_matches_both_open_gamepad_fds_and_stops_without_hid_writes(self):
         self.prepare_rumble()

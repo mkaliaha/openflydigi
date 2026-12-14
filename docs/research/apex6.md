@@ -215,7 +215,7 @@ upper-right rear paddle. Solid lighting edits and restoration also read back
 correctly. The timing edit was restored, saved and the slot reselected; all original
 RAM blocks matched the starting snapshot afterward.
 
-`gpa6_profile.py` edits XMUL v1.8/v1.9 mappings without rebuilding unrelated
+`flydigi/codecs/gpa6/profile.py` edits XMUL v1.8/v1.9 mappings without rebuilding unrelated
 sections: other layers, macros, trigger/stick zones, curves, metadata and
 reserved bytes are preserved. `map` replaces one source's activators with one
 simple gamepad target, or removes the override with `default`. Timing changes

@@ -16,32 +16,10 @@ import struct
 import time
 import zlib
 
-PRODUCT_IDS = (0x2502, 0x2401)
-SKUS = {149: "Apex 6", 150: "Apex 6 Pro", 152: "Apex 6 Pro Phantom Blade Zero"}
-FEATURES = ("imu", "led", "switch", "screen", "trigger_haptic",
-            "trigger_vibrate", "audio", "haptic_grip")
-RAM_CHUNK_SIZE = 16
-MAX_RAM_SIZE = 256 * RAM_CHUNK_SIZE  # A3's chunk index occupies one byte
-
-
-class ProtocolError(ValueError):
-    pass
-
-
-class ReplyTimeout(ProtocolError):
-    """No reply arrived; a wireless pad may be absent behind an open receiver."""
-
-
-class CommandRejected(ProtocolError):
-    """A checksummed error packet explicitly rejected this command."""
-
-    def __init__(self, command, status):
-        super().__init__(f"GPA6 command 0x{command:02x}: error {status}")
-        self.command = command
-
-
-class ReloadRequired(ProtocolError):
-    """The reviewed configuration can no longer be assumed to match active RAM."""
+from .codecs.gpa6.wire import (
+    PRODUCT_IDS, SKUS, FEATURES, RAM_CHUNK_SIZE, MAX_RAM_SIZE, ProtocolError, ReplyTimeout,
+    CommandRejected, ReloadRequired, motor_restore, grip_restore,
+)
 
 
 @dataclass(frozen=True)
@@ -399,9 +377,20 @@ class Protocol:
             if target < 0x10 or linear_grips:
                 self.mode(target, mode, params, wait_for_ack=False)
 
-    def set_global(self, field, data):
+    def check_destination(self, when="before dispatch", *, staging=False):
+        """Configuration editors can pin an open handle to a specific build and slot.
+
+        Return any fresh configuration state for the caller’s CRC check.
+        The raw protocol supplies framing only. Restricted transports such as
+        the Vader writer enforce their own dispatch guards in send().
+        """
+
+    def set_global(self, field, data, *, on_dispatch=None):
         if not 0 <= field <= 255 or not 1 <= len(data) <= 26:
             raise ValueError("invalid global field or data length")
+        self.check_destination()
+        if on_dispatch is not None:
+            on_dispatch()
         ack = self.ask(0xa0, 2, bytes([field]) + bytes(data))
         if ack != bytes([0, field]):
             raise ProtocolError(f"global field {field} refused or mismatched: {ack.hex()}")
@@ -415,6 +404,7 @@ class Protocol:
         if type(slot) is not int or not 0 <= slot <= 3:
             raise ValueError("profile slot must be 0..3")
         with self.ctrl.claim():
+            self.check_destination()
             ack = self.ask(0xa2, 11, bytes([slot]))
             if ack[0] != slot:
                 raise ProtocolError("profile selection acknowledgment mismatch")
@@ -439,7 +429,7 @@ class Protocol:
             raise ValueError("profile slot must be 0..3")
 
         def verify(when):
-            state = self.config_state()
+            state = self.check_destination(when) or self.config_state()
             if state[0] != slot:
                 raise ProtocolError(f"active profile changed {when}")
             check_mapping_crc(state, expected_mapping, when)
@@ -476,6 +466,8 @@ class Protocol:
                 # Repeating an offset-addressed chunk is idempotent on the
                 # tested firmware. Do not replay commit after a lost ACK.
                 for attempt in range(3 if payload[0] == 1 else 1):
+                    if payload[0] == 1:
+                        self.check_destination(staging=True)
                     try:
                         ack = self.ask(0xa4, 10, payload, v21=True)
                         break
@@ -486,6 +478,8 @@ class Protocol:
                     raise ProtocolError(f"A4 status, RAM or slot mismatch: {ack.hex()}")
                 return struct.unpack_from("<HI", ack, 4)
 
+            # A preflight refusal cannot own a staging buffer to abort.
+            self.check_destination()
             try:
                 if exchange(bytes([0, ram_id]) + struct.pack("<HI", len(data), crc)) != (len(data), crc):
                     raise ProtocolError("A4 begin length/CRC mismatch")
@@ -496,8 +490,9 @@ class Protocol:
                         raise ProtocolError("A4 chunk offset mismatch")
                 if before_commit is not None:
                     before_commit()
+                    self.check_destination()
                 else:
-                    state = self.config_state()
+                    state = self.check_destination("before commit") or self.config_state()
                     if state[0] != slot:
                         raise ReloadRequired("active profile changed before commit")
                     check_mapping_crc(state, previous_mapping, "before commit")
@@ -514,6 +509,7 @@ class Protocol:
                 if not getattr(self.ctrl, "a4_begin_sent", True):
                     raise
                 try:
+                    self.check_destination()
                     ack = self.ask(0xa4, 10, b"\x03", v21=True)
                     if ack[:2] != b"\x03\x00":
                         raise ProtocolError("A4 abort refused")
@@ -535,46 +531,22 @@ class Protocol:
         if status != 0:
             raise ProtocolError(f"motor configuration refused: status {status}")
 
-    def configure_trigger(self, target, mode, params=b""):
+    def configure_trigger(self, target, mode, params=b"", *, on_dispatch=None):
         """Persistent area-0 trigger settings, distinct from runtime replay.
 
-        Read-back and identity/slot checks belong to gpa6_haptics.edit.
+        Read-back and identity/slot checks belong to drivers.feedback.edit.
         RAM 6 is not an A4 write domain. Never use this for stream cleanup.
         """
         if (type(target) is not int or target not in (0, 1, 2)
                 or type(mode) is not int or mode not in (0, 1, 2)
                 or len(params) != (0, 10, 3)[mode]):
             raise ValueError("invalid persistent trigger configuration")
+        self.check_destination()
+        if on_dispatch is not None:
+            on_dispatch()
         status = self.ask(0x53, 1, bytes((0, target, mode)) + bytes(params))[0]
         if status:
             raise ProtocolError(f"persistent trigger configuration refused: status {status}")
-
-
-def motor_restore(mapping):
-    """Native RAM 6 layout-2 decoder (RVA 22cd00), in replay order."""
-    if len(mapping) < 32 or mapping[0] != 2:
-        raise ProtocolError("unsupported motor mapping layout")
-    result = []
-    for target, offset, widths in ((0, 1, (0, 10, 3)), (1, 12, (0, 10, 3)),
-                                   (0x10, 23, (0, 1)), (0x11, 25, (0, 1))):
-        mode = mapping[offset]
-        if mode >= len(widths):
-            raise ProtocolError("unsupported persistent motor mode")
-        result.append((target, mode, bytes(mapping[offset + 1:offset + 1 + widths[mode]])))
-    return result
-
-
-def grip_restore(mapping):
-    """Describe the grip entries for configuration snapshots."""
-    if len(mapping) != 64 or mapping[0] != 2:
-        raise ProtocolError("unsupported motor mapping layout")
-    result = []
-    for target, offset in ((0x10, 23), (0x11, 25)):
-        mode = mapping[offset]
-        if mode not in (0, 1):
-            raise ProtocolError("unsupported persistent grip mode")
-        result.append((target, mode, bytes(mapping[offset + 1:offset + 2]) if mode else b""))
-    return result
 
 
 def quantize(sample):

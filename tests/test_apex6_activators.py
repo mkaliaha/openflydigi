@@ -13,14 +13,17 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from flydigi import gpa6, gpa6_actions as actions, gpa6_config, gpa6_profile as profile
+from flydigi import gpa6
+from flydigi.codecs.gpa6 import blocks as native_blocks
+from flydigi.drivers import apex_profiles
+from flydigi.codecs.gpa6 import actions, layout, profile
 from test_apex6_editing import captured_pad
 
 FIXTURE = json.loads((ROOT / "tests/fixtures/apex6-activators.json").read_text())
 
 
 def bare(blob):
-    return gpa6_config.unwrap_blob(blob, b"XMUL")
+    return native_blocks.unwrap_blob(blob, b"XMUL")
 
 
 def binding(kind="simple", target="b"):
@@ -29,7 +32,7 @@ def binding(kind="simple", target="b"):
 
 class ActivatorTests(unittest.TestCase):
     def setUp(self):
-        self.original = gpa6_config.wrap_blob(bytes.fromhex(FIXTURE["cases"][0]["before_hex"]))
+        self.original = native_blocks.wrap_blob(bytes.fromhex(FIXTURE["cases"][0]["before_hex"]))
         self.config = profile.MappingConfig(self.original, cfg_id=2)
 
     def test_complete_edits_match_independent_vendor_encoder(self):
@@ -48,7 +51,7 @@ class ActivatorTests(unittest.TestCase):
             copied = config.copy()
             for layer in copied.layer_ids():
                 copied.ensure_layer(layer)
-                for source in profile.BUTTONS:
+                for source in actions.BUTTONS:
                     copied.set_activators(source, copied.activators(source, layer=layer), layer=layer)
             self.assertEqual(copied.blob, blob)
             self.assertEqual(copied.cfg_id, 2)
@@ -56,12 +59,13 @@ class ActivatorTests(unittest.TestCase):
             self.assertEqual(config.blob, blob)
 
     def test_reserved_entry_and_target_bytes_survive(self):
-        data, layers = profile._layers(self.original)
+        parsed = layout.parse(self.original)
+        data, layers = parsed.data, parsed.layers
         _, start, stop, _ = layers[0][3][0]
         raw = bytearray(data)
         raw[start + 2:start + 4] = b"\xa5\x5a"
         raw[stop - 2:stop] = b"\xab\xcd"
-        config = profile.MappingConfig(gpa6_config.wrap_blob(raw))
+        config = profile.MappingConfig(native_blocks.wrap_blob(raw))
         config.set_activators("m1", [binding("timing_long", "x")])
         expected = bytearray(raw)
         expected[start + 4] = 2
@@ -69,7 +73,8 @@ class ActivatorTests(unittest.TestCase):
         self.assertEqual(bare(config.blob), expected)
 
     def test_unrelated_unknown_actions_layers_zones_macros_and_tail_survive(self):
-        data, layers, extensions = profile._layout(self.original)
+        parsed = layout.parse(self.original)
+        data, layers, extensions = parsed.data, parsed.layers, parsed.extensions
         # Deliberately unknown activator and target on M2 must remain untouched.
         raw = bytearray(data)
         entry = layers[0][3][1]
@@ -78,16 +83,17 @@ class ActivatorTests(unittest.TestCase):
             raw[-2:-2] = b"\x70\x03xyz"
         else:
             raw.extend(b"\x70\x03xyz\xff\0")
-        config = profile.MappingConfig(gpa6_config.wrap_blob(raw))
+        config = profile.MappingConfig(native_blocks.wrap_blob(raw))
         self.assertEqual(config.activators("m2")[0]["type"], 0x81)
         self.assertEqual(config.activators("m2")[0]["target"]["hex"], "82838485")
         config.set_activators("m1", [binding("timing_single", "a"), binding("timing_long", "b"), binding("timing_double", "x")])
-        after, new_layers, _ = profile._layout(config.blob)
+        parsed = layout.parse(config.blob)
+        after, new_layers = parsed.data, parsed.layers
         self.assertEqual(after[new_layers[0][2]:], bytes(raw)[layers[0][2]:])
         self.assertEqual(config.activators("m2")[0]["target"]["hex"], "82838485")
         # Appending a layer shifts only the tail and layer count.
         before = bare(config.blob)
-        _, _, exts = profile._layout(before)
+        exts = layout.parse(before).extensions
         boundary = exts[0][1]
         config.ensure_layer(3)
         after = bare(config.blob)
@@ -142,7 +148,8 @@ class ActivatorTests(unittest.TestCase):
                 actions.encode_target(target)
 
     def test_truncated_and_duplicate_sources_are_refused(self):
-        raw, layers = profile._layers(self.original)
+        parsed = layout.parse(self.original)
+        raw, layers = parsed.data, parsed.layers
         duplicate = bytearray(raw)
         duplicate[layers[0][3][1][1]] = duplicate[layers[0][3][0][1]]
         for candidate in (duplicate, raw[:layers[0][2] - 1]):
@@ -170,13 +177,13 @@ class TransactionTests(unittest.TestCase):
     def test_guarded_write_save_and_full_restoration(self):
         pad = captured_pad()
         before = {ram: pad.ram(ram) for ram in (1, 4, 5, 6)}
-        after = gpa6_config.edit_ram(pad, 5, self.edit, save=True, expected_uid=pad.uid)
+        after = apex_profiles.edit_ram(pad, 5, self.edit, save=True, expected_uid=pad.uid).data
         self.assertEqual(after, pad.stored_configs[0][5])
         self.assertEqual(profile.MappingConfig(after).layer_ids(), [0, 1])
         self.assertEqual(len(profile.MappingConfig(after).activators("a", layer=1)), 3)
         for ram in (1, 4, 6):
             self.assertEqual(pad.ram(ram), before[ram])
-        gpa6_config.edit_ram(pad, 5, lambda _: before[5], save=True)
+        apex_profiles.edit_ram(pad, 5, lambda _: before[5], save=True)
         pad.power_cycle()
         self.assertEqual({ram: pad.ram(ram) for ram in before}, before)
 
@@ -186,7 +193,7 @@ class TransactionTests(unittest.TestCase):
         chunks = (len(self.edit(before)) + 15) // 16
         pad.faults[0xa4] = deque([None] * (1 + chunks) + ["drop"])
         with self.assertRaises(gpa6.ReplyTimeout):
-            gpa6_config.edit_ram(pad, 5, self.edit)
+            apex_profiles.edit_ram(pad, 5, self.edit)
         self.assertEqual(pad.ram(5), before)
         self.assertIsNone(pad.transfer)
 
@@ -197,9 +204,9 @@ class TransactionTests(unittest.TestCase):
             config.set_activators("m1", [binding(target={"type": "layer_hold", "layer_id": 3})])
             return config.blob
         with self.assertRaises(ValueError):
-            gpa6_config.edit_ram(pad, 5, invalid)
+            apex_profiles.edit_ram(pad, 5, invalid)
         self.assertFalse(any(command == 0xa4 for command, _ in pad.history))
-        gpa6_config.edit_ram(pad, 5, self.edit)
+        apex_profiles.edit_ram(pad, 5, self.edit)
 
 
 class CommandTests(unittest.TestCase):

@@ -17,7 +17,11 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from tests.apex6_cli import invoke
-from flydigi import gpa6, gpa6_config, gpa6_gyro, gpa6_profile as profile, identity
+from flydigi import gpa6, identity
+from flydigi.codecs.gpa6 import blocks as native_blocks
+from flydigi.drivers import apex_profiles
+from flydigi.codecs.gpa6 import inspection, layout, profile
+from flydigi.codecs.gpa6 import gyro as gpa6_gyro
 from flydigi.domain import controls
 from test_apex6_editing import captured_pad
 
@@ -35,18 +39,19 @@ def roll_record():
 
 
 def bare(blob):
-    return gpa6_config.unwrap_blob(blob, b'XMUL')
+    return native_blocks.unwrap_blob(blob, b'XMUL')
 
 
 def replace_record(config, raw):
-    data, _, extensions = profile._layout(config.blob)
+    parsed = layout.parse(config.blob)
+    data, extensions = parsed.data, parsed.extensions
     _, a, b = next(item for item in extensions if item[0] == 5)
-    return profile.MappingConfig(gpa6_config.wrap_blob(data[:a] + bytes([5, len(raw)]) + raw + data[b:]))
+    return profile.MappingConfig(native_blocks.wrap_blob(data[:a] + bytes([5, len(raw)]) + raw + data[b:]))
 
 
 class GyroTests(unittest.TestCase):
     def setUp(self):
-        self.original = gpa6_config.wrap_blob(bytes.fromhex(next(c['before_hex'] for c in FIXTURE['cases'] if c['name'] == '1.9-mode-0-0')))
+        self.original = native_blocks.wrap_blob(bytes.fromhex(next(c['before_hex'] for c in FIXTURE['cases'] if c['name'] == '1.9-mode-0-0')))
         self.config = profile.MappingConfig(self.original, cfg_id=2)
 
     def test_complete_profiles_match_independent_vendor_encoder(self):
@@ -80,7 +85,8 @@ class GyroTests(unittest.TestCase):
             self.assertEqual(copy.cfg_id, 2)
             copy.set_motion(invert_y=True)
             self.assertEqual(c.blob, blob)
-        data, _, extensions = profile._layout(self.original)
+        parsed = layout.parse(self.original)
+        data, extensions = parsed.data, parsed.extensions
         c = profile.MappingConfig(data[:extensions[0][1]])
         self.assertFalse(c.motion()['present'])
         c.set_motion(target='right stick', keys='m4')
@@ -112,10 +118,11 @@ class GyroTests(unittest.TestCase):
         c = self.config
         c.set_macro(5, [{'delay':0,'event':1,'key':'x'}], macro_type='press_hold', name='Keep', layer=1)
         c.set_stick_zones('left', [{'start':80,'stop':200,'dir':'up','target':'y'}], layer=1)
-        data, _, extensions = profile._layout(c.blob)
+        parsed = layout.parse(c.blob)
+        data, extensions = parsed.data, parsed.extensions
         data = data[:-2] + b'\x71\x03xyz' + data[-2:]
         c = profile.MappingConfig(data)
-        _, a, b = next(item for item in profile._layout(data)[2] if item[0] == 5)
+        _, a, b = next(item for item in layout.parse(data).extensions if item[0] == 5)
         c.set_motion(target='left stick', keys='m4')
         after = bare(c.blob)
         self.assertEqual(after[:a], data[:a])
@@ -194,8 +201,9 @@ class GyroTests(unittest.TestCase):
                 c.set_motion(target='off')
             self.assertEqual(c.blob, before)
             c.set_activators('m1', [{'type':'simple','target':'x'}])
-            self.assertIn('decode_error', profile.describe(c.blob)['motion'])
-        data, _, extensions = profile._layout(self.original)
+            self.assertIn('decode_error', inspection.describe(c.blob)['motion'])
+        parsed = layout.parse(self.original)
+        data, extensions = parsed.data, parsed.extensions
         _, a, b = next(item for item in extensions if item[0] == 5)
         c = profile.MappingConfig(data[:b] + data[a:b] + data[b:])
         with self.assertRaisesRegex(gpa6.ProtocolError, 'duplicate'):
@@ -213,10 +221,10 @@ class TransactionTests(unittest.TestCase):
     def test_write_save_and_exact_restoration(self):
         pad = captured_pad()
         before = {ram: pad.ram(ram) for ram in (1, 4, 5, 6)}
-        after = gpa6_config.edit_ram(pad, 5, self.edit, save=True, expected_uid=pad.uid)
+        after = apex_profiles.edit_ram(pad, 5, self.edit, save=True, expected_uid=pad.uid).data
         self.assertEqual(after, pad.stored_configs[0][5])
         self.assertTrue(all(pad.ram(ram) == before[ram] for ram in (1, 4, 6)))
-        gpa6_config.edit_ram(pad, 5, lambda _: before[5], save=True)
+        apex_profiles.edit_ram(pad, 5, lambda _: before[5], save=True)
         pad.power_cycle()
         self.assertEqual({ram: pad.ram(ram) for ram in before}, before)
 
@@ -225,7 +233,7 @@ class TransactionTests(unittest.TestCase):
         chunks = (len(self.edit(before)) + 15) // 16
         pad.faults[0xa4] = deque([None] * (1 + chunks) + ['drop'])
         with self.assertRaises(gpa6.ReplyTimeout):
-            gpa6_config.edit_ram(pad, 5, self.edit)
+            apex_profiles.edit_ram(pad, 5, self.edit)
         self.assertEqual(pad.ram(5), before)
         self.assertIsNone(pad.transfer)
 
@@ -237,9 +245,9 @@ class TransactionTests(unittest.TestCase):
             c.set_motion_curve(end=(999, 0))
             return c.blob
         with self.assertRaises(ValueError):
-            gpa6_config.edit_ram(pad, 5, invalid)
+            apex_profiles.edit_ram(pad, 5, invalid)
         with self.assertRaises(identity.WrongDevice):
-            gpa6_config.edit_ram(pad, 5, self.edit, expected_uid='f' * 32)
+            apex_profiles.edit_ram(pad, 5, self.edit, expected_uid='f' * 32)
         self.assertFalse(any(command == 0xa4 for command, _ in pad.history))
 
 

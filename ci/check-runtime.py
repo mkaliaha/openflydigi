@@ -19,7 +19,9 @@ def main() -> None:
         bus.write_text('{"hide_real":true,"devices":[]}')
         os.environ.update(HOME=home, XDG_CONFIG_HOME=home, XDG_DATA_HOME=home,
                           XDG_RUNTIME_DIR=home, FLYDIGI_MOCK_BUS=str(bus))
-        from flydigi import profile_write, registry, gpa6_backup, vader5_backup  # noqa: F401
+        from flydigi import profile_write, registry  # noqa: F401
+        from flydigi.drivers import apex_profiles, vader5  # noqa: F401
+        from flydigi.storage import apex6, vader5_library  # noqa: F401
 
         from flydigi.host.commands import SCRIPTS
 

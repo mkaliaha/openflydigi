@@ -5,11 +5,11 @@
 from PySide6.QtCore import QObject, Property, Signal
 from PySide6.QtQml import QmlElement
 
-from flydigi import gpa6, gpa6_haptics
+from flydigi.codecs.gpa6 import feedback, wire
 
 QML_IMPORT_NAME = "Apex5"
 QML_IMPORT_MAJOR_VERSION = 1
-SCENES = list(gpa6_haptics.SCENES)
+SCENES = list(feedback.SCENES)
 SCENE_NAMES = ["Normal (no scene)"] + [name.replace("-", " ").capitalize() for name in SCENES]
 
 
@@ -90,7 +90,7 @@ class Apex6FeedbackModel(QObject):
     @Property(bool, notify=changed)
     def hasFrequency(self):
         name = self._read().get("scene", {}).get("scene")
-        return name in SCENES and bool(gpa6_haptics.SCENES[name][3])
+        return name in SCENES and bool(feedback.SCENES[name][3])
 
     @Property(bool, notify=changed)
     def adjustable(self):
@@ -136,10 +136,10 @@ class Apex6HapticsModel(QObject):
         if package is None:
             return None
         features = package.source["features_raw"]
-        return gpa6_haptics.HapticConfig(
+        return feedback.HapticConfig(
             package.mapping.blob, package.motors.blob, cfg_id=package.cfg_id,
-            haptic_grip=bool(features & (1 << gpa6.FEATURES.index("haptic_grip"))),
-            trigger_haptic=bool(features & (1 << gpa6.FEATURES.index("trigger_haptic"))))
+            haptic_grip=bool(features & (1 << wire.FEATURES.index("haptic_grip"))),
+            trigger_haptic=bool(features & (1 << wire.FEATURES.index("trigger_haptic"))))
 
     def state(self, target):
         key = self._profile.generation
@@ -155,11 +155,11 @@ class Apex6HapticsModel(QObject):
                             state["scene"] = config.trigger_scene(name)
                             entry = config.motors.trigger(name)
                             if not config.trigger_haptic:
-                                raise gpa6.ProtocolError("This controller does not report trigger haptics.")
+                                raise wire.ProtocolError("This controller does not report trigger haptics.")
                             if (entry["mode"] not in (0, 1, 2) or entry["record"] !=
                                     bytes([entry["mode"]]) + entry["params"].ljust(10, b"\0")):
-                                raise gpa6.ProtocolError("The stored motor settings cannot be edited or restored exactly. They are kept unchanged.")
-                    except (ValueError, gpa6.ProtocolError) as exc:
+                                raise wire.ProtocolError("The stored motor settings cannot be edited or restored exactly. They are kept unchanged.")
+                    except (ValueError, wire.ProtocolError) as exc:
                         state["issue"] = str(exc)
             self._cache_key = key
         return self._cache.get(target, {})
@@ -170,7 +170,7 @@ class Apex6HapticsModel(QObject):
             return
         try:
             operation(config)
-        except (ValueError, gpa6.ProtocolError) as exc:
+        except (ValueError, wire.ProtocolError) as exc:
             self._error = str(exc)
             self.changed.emit()
             # Rejected edits must restore the controls' model bindings too.

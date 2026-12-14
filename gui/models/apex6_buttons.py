@@ -7,7 +7,7 @@ from copy import deepcopy
 from PySide6.QtCore import QObject, Property, Signal, Slot
 from PySide6.QtQml import QmlElement
 
-from flydigi import gpa6, gpa6_actions as actions, gpa6_config, gpa6_profile
+from flydigi.codecs.gpa6 import actions, blocks, playback, wire
 
 from .apex6_target import TargetFields, BUTTON_LABELS, TARGET_LABELS
 
@@ -30,7 +30,7 @@ class Apex6ButtonsModel(QObject):
         self._profile = profile
         self._sources = list(sources) if sources is not None else SOURCES
         self._labels = sources if sources is not None else BUTTON_LABELS
-        self._targets = TargetFields(self)
+        self._targets = TargetFields(self, profile)
         self._layer = 0
         self._source = 0
         self._action = 0
@@ -51,14 +51,14 @@ class Apex6ButtonsModel(QObject):
             layers = config.layer_ids()
             try:
                 macros = config.macros(layer=self._layer) if self._layer in layers else []
-            except gpa6.ProtocolError:
+            except wire.ProtocolError:
                 macros = []  # Opaque macro bodies do not block button editing.
             self._cache = dict(
                 layers=layers,
                 activators=config.activators(self._sources[self._source], layer=self._layer)
                     if self._layer in layers else None,
                 macros=macros,
-                timing=gpa6_config.mapping_header(config.blob))
+                timing=blocks.mapping_header(config.blob))
             self._cache_generation = key
         return self._cache
 
@@ -69,7 +69,7 @@ class Apex6ButtonsModel(QObject):
         try:
             candidate = config.copy()
             operation(candidate)
-        except (ValueError, KeyError, gpa6.ProtocolError) as exc:
+        except (ValueError, KeyError, wire.ProtocolError) as exc:
             self._error = str(exc)
             self.changed.emit()
             return
@@ -142,8 +142,8 @@ class Apex6ButtonsModel(QObject):
         if not self._targets.playbackLimits:
             return ""
         current = self._read()
-        return "\n".join(gpa6_profile.button_playback_warnings(current["activators"], layer=self._layer,
-                                                              macros=current["macros"]))
+        return "\n".join(playback.button_playback_warnings(current["activators"], layer=self._layer,
+                                                              macros=current["macros"], rules=self._targets.policy.rules))
 
     def _editable(self, entry):
         if entry["type"] not in actions.ACTIVATORS:
@@ -169,7 +169,7 @@ class Apex6ButtonsModel(QObject):
             if name == "btn_gamepad":
                 name = self._targets.buttonLabel(target["id"])
             elif name in actions.TARGETS:
-                name = TARGET_LABELS[list(actions.TARGETS).index(name)]
+                name = TARGET_LABELS.get(name, name)
             else:
                 name = "Unknown target " + target.get("hex", "")
             result.append(f"{i + 1}. {label} → {name}")
@@ -190,13 +190,8 @@ class Apex6ButtonsModel(QObject):
         return entries[self._action] if self._action in range(len(entries)) else None
 
     def _set_entries(self, entries):
-        if self._targets.playbackLimits:
-            warning = gpa6_profile.button_edit_error(entries, previous=self._read()["activators"], layer=self._layer)
-            if warning:
-                self._error = warning
-                self.changed.emit()
-                return
-        self._edit(lambda c: c.set_activators(self._sources[self._source], entries, layer=self._layer))
+        self._edit(lambda c: self._targets.policy.set_activators(
+            c, self._sources[self._source], entries, layer=self._layer))
 
     @Slot()
     def addAction(self):
@@ -277,7 +272,7 @@ class Apex6ButtonsModel(QObject):
 
     @Property(int, notify=changed)
     def fixedLongPress(self):
-        return gpa6_profile.FIXED_LONG_PRESS_MS if self._targets.playbackLimits else 0
+        return self._targets.policy.rules.long_press_ms or 0
 
     @Property(int, notify=changed)
     def doublePress(self):
@@ -289,5 +284,5 @@ class Apex6ButtonsModel(QObject):
 
     def _set_timing(self, **values):
         def update(config):
-            config.blob[:] = gpa6_profile.timing(config.blob, **values)
+            self._targets.policy.set_timing(config, **values)
         self._edit(update)

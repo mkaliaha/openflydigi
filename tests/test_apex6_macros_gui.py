@@ -16,7 +16,9 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test_apex6_gui import MockBusTests, QT, until
-from flydigi import evdev, gpa6_actions as actions, gpa6_backup, gpa6_config, gpa6_macros, gpa6_profile, macros, mock
+from flydigi import evdev, macros, mock
+from flydigi.drivers import apex_profiles
+from flydigi.codecs.gpa6 import actions, blocks, macros as native_macros, profile as xmul
 from flydigi.codecs import legacy as legacy_codec
 from flydigi.mock.apex6 import FakeApex6
 from gui.app import App
@@ -32,16 +34,16 @@ class MacroModelTests(unittest.TestCase):
         self.model.modelCode = "k6"
         self.model.setSlotCount(4)
         self.model.setActive(0)
-        self.package = gpa6_backup.read_config(FakeApex6())
+        self.package = apex_profiles.read_config(FakeApex6())
         self.load()
         self.editor = self.model.nativeMacros
 
     def load(self, blob=None):
         if blob is not None:
-            self.package.mapping = gpa6_profile.MappingConfig(blob)
-            version = gpa6_config.mapping_header(blob)["version"]
+            self.package.mapping = xmul.MappingConfig(blob)
+            version = blocks.mapping_header(blob)["version"]
             self.package.source["format_versions"][1] = int(version.replace(".", ""))
-        self.model.profileLoaded(0, gpa6_backup.pack_config(self.package), "Profile 1")
+        self.model.profileLoaded(0, self.package.freeze(), "Profile 1")
 
     def macro(self, macro_id=None, layer=None):
         return self.model.nativeConfig.mapping.macro(
@@ -55,8 +57,8 @@ class MacroModelTests(unittest.TestCase):
         for step in steps:
             editor.addStep()
             editor.delay, editor.event = step["delay"], 1 - step["event"]
-            target = actions.decode_target(actions.encode_target(gpa6_macros.step_target(step)))
-            editor.target = gpa6_macros.TARGET_TYPES.index(target["type"])
+            target = actions.decode_target(actions.encode_target(native_macros.step_target(step)))
+            editor.target = native_macros.TARGET_TYPES.index(target["type"])
             for i, (field, _, _) in enumerate(actions.TARGETS[target["type"]][1]):
                 choices = editor._targets._choices(field)
                 value = [v for v, _ in choices].index(target[field]) if choices else target[field]
@@ -77,7 +79,7 @@ class MacroModelTests(unittest.TestCase):
                     editor.remove()
                 else:
                     if "macro_type" in args:
-                        editor.mode = gpa6_macros.MODES.index(args["macro_type"])
+                        editor.mode = native_macros.MODES.index(args["macro_type"])
                     if "steps" in args:
                         self.set_steps(args["steps"])
                     if "interval" in args:
@@ -88,33 +90,33 @@ class MacroModelTests(unittest.TestCase):
                     editor.commit()
                 self.assertFalse(editor.error)
                 self.assertFalse(editor.draftDirty)
-                actual = gpa6_config.unwrap_blob(self.model.nativeConfig.mapping.blob, b"XMUL")
+                actual = blocks.unwrap_blob(self.model.nativeConfig.mapping.blob, b"XMUL")
                 self.assertEqual(actual.hex(), case["after_hex"])
 
     def test_open_selection_and_legacy_calls_do_not_modify_profiles(self):
         self.load(bytes.fromhex(CASES[0]["before_hex"]))
-        before = self.model._pack()
+        before = self.model._snapshot()
         for layer in range(4):
             self.editor.layer = layer
             self.editor.macroNames, self.editor.fields, self.editor.stepNames
-        self.assertEqual(self.model._pack(), before)
+        self.assertEqual(self.model._snapshot(), before)
         self.assertFalse(self.model.dirty)
         self.model.clear()
         self.model.modelCode = "k5"
         self.model.setActive(0)
         self.model.profileLoaded(0, legacy_codec.pack_config(legacy_codec.MappingConfig(TestPad().blobs[0])), "Legacy")
-        before = self.model._pack()
+        before = self.model._snapshot()
         self.editor.create(3)
         self.editor.addStep()
         self.editor.createLayer()
         self.editor.remove()
-        self.assertEqual(self.model._pack(), before)
+        self.assertEqual(self.model._snapshot(), before)
         self.assertFalse(self.editor.editable)
 
     def test_balanced_draft_is_atomic_and_blocks_all_profile_writes(self):
         editor = self.editor
         editor.create(7)
-        before = self.model._pack()
+        before = self.model._snapshot()
         sent, refused = [], []
         self.model.apex6WriteRequested.connect(lambda *a: sent.append(a))
         self.model.saveRefused.connect(refused.append)
@@ -122,7 +124,7 @@ class MacroModelTests(unittest.TestCase):
         self.assertTrue(editor.draftDirty)
         self.assertTrue(editor.validation)
         editor.commit()
-        self.assertEqual(self.model._pack(), before)
+        self.assertEqual(self.model._snapshot(), before)
         self.model.write(False)
         self.model.write(True)
         self.assertEqual(len(refused), 2)
@@ -140,26 +142,26 @@ class MacroModelTests(unittest.TestCase):
         editor.duplicate(9)
         editor.step = 1
         editor.delay = 123
-        before = self.model._pack()
+        before = self.model._snapshot()
         editor.current = 0
         editor.layer = 3
         editor.remove()
         editor.create(12)
         editor.duplicate(13)
         self.assertEqual((editor.macroId, editor.layer), (9, 0))
-        self.assertEqual(self.model._pack(), before)
+        self.assertEqual(self.model._snapshot(), before)
         self.assertEqual(editor.delay, 123)
         editor.discard()
         self.assertEqual(editor.delay, 50)
         editor.current = 0
         editor.create(7)
         self.assertIn("already used", editor.error)
-        self.assertEqual(self.model._pack(), before)
+        self.assertEqual(self.model._snapshot(), before)
 
     def test_recorded_draft_can_be_discarded_and_bad_captures_preserve_profile(self):
         editor = self.editor
         editor.create(0)
-        before = self.model._pack()
+        before = self.model._snapshot()
         steps = [dict(key="rt", delay=0, event=1), dict(key="rt", delay=93, event=0)]
         for invalid in ([], steps * 17, [dict(key="home", delay=0, event=1)]):
             editor.recorded(0, 1, invalid)
@@ -171,12 +173,12 @@ class MacroModelTests(unittest.TestCase):
         self.assertTrue(editor.editable)
         self.assertEqual(editor.duration, 93)
         self.assertIn("Trigger", editor.stepNames[0])
-        self.assertEqual(self.model._pack(), before)
+        self.assertEqual(self.model._snapshot(), before)
         editor.discard()
         self.assertEqual(editor.macroId, 0)
         self.assertEqual(len(editor.macroNames), 1)
         self.assertFalse(editor.draftDirty)
-        self.assertEqual(self.model._pack(), before)
+        self.assertEqual(self.model._snapshot(), before)
 
     def test_new_id_follows_recording_and_preserves_a_free_manual_choice(self):
         editor = self.editor
@@ -204,9 +206,9 @@ class MacroModelTests(unittest.TestCase):
             editor.create(i + 30)
         self.assertFalse(editor.canAdd)
         self.assertEqual(len(editor.macroNames), 10)
-        before = self.model._pack()
+        before = self.model._snapshot()
         editor.create(99)
-        self.assertEqual(self.model._pack(), before)
+        self.assertEqual(self.model._snapshot(), before)
         editor.layer = 3
         editor.createLayer()
         self.assertTrue(editor.canAdd)
@@ -224,18 +226,18 @@ class MacroModelTests(unittest.TestCase):
         editor.name = ""
         editor.commit()
         self.assertIsNone(self.macro()["name"])
-        before = self.model._pack()
+        before = self.model._snapshot()
         editor.name = "🐾" * 64
         self.assertTrue(editor.validation)
         editor.commit()
-        self.assertEqual(self.model._pack(), before)
+        self.assertEqual(self.model._snapshot(), before)
         editor.discard()
         self.load(bytes.fromhex(CASES[0]["before_hex"]))
-        before = self.model._pack()
+        before = self.model._snapshot()
         self.assertFalse(editor.namesSupported)
         editor.name = "Not supported"
         self.assertFalse(editor.draftDirty)
-        self.assertEqual(self.model._pack(), before)
+        self.assertEqual(self.model._snapshot(), before)
 
     def test_unsupported_body_metadata_edits_preserve_exact_record(self):
         self.editor.create(7)
@@ -246,27 +248,27 @@ class MacroModelTests(unittest.TestCase):
         raw[start + 1], raw[start + 5] = 99, 0xa5
         raw[start + 2:start + 4] = b"\xff\xff"
         raw[start + 6:start + 11] = b"\x80\x81\x82\x83\x84"
-        self.load(gpa6_config.wrap_blob(raw))
+        self.load(blocks.wrap_blob(raw))
         editor = self.editor
         self.assertFalse(editor.editable)
         self.assertEqual(editor.interval, 65535)
         self.assertIn("unknown:128", editor.stepNames[0])
         editor.fields
-        before = self.model._pack()
+        before = self.model._snapshot()
         editor.mode = 0
         editor.delay = 4
         editor.target = 1
         editor.setField(0, 4)
         editor.addStep()
         editor.removeStep()
-        self.assertEqual(self.model._pack(), before)
+        self.assertEqual(self.model._snapshot(), before)
         editor.name = "Only name"
         editor.commit()
-        changed = gpa6_config.unwrap_blob(self.model.nativeConfig.mapping.blob, b"XMUL")
+        changed = blocks.unwrap_blob(self.model.nativeConfig.mapping.blob, b"XMUL")
         self.assertEqual(changed[:end], raw[:end])
         editor.interval = 77
         editor.commit()
-        changed = gpa6_config.unwrap_blob(self.model.nativeConfig.mapping.blob, b"XMUL")
+        changed = blocks.unwrap_blob(self.model.nativeConfig.mapping.blob, b"XMUL")
         self.assertEqual(changed[start + 4:end], raw[start + 4:end])
         self.assertEqual(self.macro()["interval"], 77)
 
@@ -281,16 +283,16 @@ class MacroModelTests(unittest.TestCase):
         raw[first + 5] = 0xa5
         raw[first + 9:first + 11] = b"\xc3\x7f"
         raw[second + 7:second + 11] = bytes([30, 7, 0xa6, 0xb7])
-        self.load(gpa6_config.wrap_blob(raw))
+        self.load(blocks.wrap_blob(raw))
         self.assertEqual(editor.macroId, 7)
-        before = self.model._pack()
+        before = self.model._snapshot()
         editor.remove()
         self.assertIn("referenced by another macro", editor.error)
-        self.assertEqual(self.model._pack(), before)
+        self.assertEqual(self.model._snapshot(), before)
         editor.step = 1
         editor.delay = 73
         editor.commit()
-        changed = gpa6_config.unwrap_blob(self.model.nativeConfig.mapping.blob, b"XMUL")
+        changed = blocks.unwrap_blob(self.model.nativeConfig.mapping.blob, b"XMUL")
         self.assertEqual(changed[first + 5], 0xa5)
         self.assertEqual(changed[first + 9:first + 11], b"\xc3\x7f")
         self.assertEqual(changed[second:], raw[second:])
@@ -301,13 +303,13 @@ class MacroModelTests(unittest.TestCase):
         data, _, records, _ = self.model.nativeConfig.mapping._macro_layout(0)
         raw = bytearray(data)
         raw[records[1][1]] = 7
-        self.load(gpa6_config.wrap_blob(raw))
+        self.load(blocks.wrap_blob(raw))
         self.assertIn("duplicate", self.editor.readIssue)
-        before = self.model._pack()
+        before = self.model._snapshot()
         self.editor.create(9)
         self.editor.remove()
         self.editor.fields
-        self.assertEqual(self.model._pack(), before)
+        self.assertEqual(self.model._snapshot(), before)
         self.model.nativeButtons.addAction()
         self.assertEqual(self.editor.readIssue, "duplicate macro IDs in selected layer")
 
@@ -372,13 +374,13 @@ class MacroModelTests(unittest.TestCase):
         editor = self.editor
         editor.create(7)
         self.model.write(False)
-        slot, submitted = self.model._native_pending
+        request = self.model._native_pending
         editor.step = 1
         editor.delay = 87
         self.model.nativeButtons.addAction()
         self.assertEqual(editor.delay, 87)
         self.assertTrue(editor.draftDirty)
-        self.assertTrue(self.model.apex6Written(slot, submitted, False))
+        self.assertTrue(self.model.apex6Written(request, request.candidate))
         self.assertTrue(self.model.dirty)
         editor.commit()
         self.assertTrue(self.model.dirty)
@@ -432,20 +434,20 @@ class SelectedRecordingTests(MockBusTests):
             editor = profile.nativeMacros
             editor.layer = 2
             editor.createLayer()
-            before = profile._pack()
+            before = profile._snapshot()
             self.app.recordNativeMacro()
             until(lambda: entered.is_set() and self.app.macroRecordingReady)
             self.app.stopMacroRecording()
             until(lambda: not self.app.macroRecording)
             self.assertIs(recorder.call_args.args[0], self.native)
-            self.assertEqual(profile._pack(), before)
+            self.assertEqual(profile._snapshot(), before)
             self.assertTrue(editor.canCommit)
             editor.step = 1
             editor.delay = 123
             editor.commit()
             profile.write(False)
             until(lambda: not profile.writing)
-            config = gpa6_profile.MappingConfig(self.native.ram(5))
+            config = xmul.MappingConfig(self.native.ram(5))
             self.assertEqual(config.macro(0, layer=2)["steps"], [
                 dict(key="x", event=1, delay=0), dict(key="x", event=0, delay=123)])
             self.assertFalse(config.macros(layer=0))
@@ -551,7 +553,7 @@ class MacroWorkerTests(unittest.TestCase):
         until(lambda: not profile.writing)
         self.assertFalse(self.errors)
         self.assertFalse(profile.dirty)
-        config = gpa6_profile.MappingConfig(self.pad.ram(5))
+        config = xmul.MappingConfig(self.pad.ram(5))
         self.assertEqual(config.macro(7)["name"], "Combo")
         self.assertEqual(config.macro(7)["interval"], 123)
         self.assertEqual(config.activators("a")[0]["target"]["macro_id"], 7)
@@ -564,7 +566,7 @@ class MacroWorkerTests(unittest.TestCase):
         editor.remove()
         profile.write(True)
         until(lambda: not profile.writing)
-        config = gpa6_profile.MappingConfig(self.pad.ram(5))
+        config = xmul.MappingConfig(self.pad.ram(5))
         self.assertIsNone(config.macro(7))
         self.assertIsNone(config.activators("a"))
         self.assertFalse(config.trigger_zones("left"))

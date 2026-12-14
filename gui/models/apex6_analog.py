@@ -7,7 +7,7 @@ from copy import deepcopy
 from PySide6.QtCore import QObject, Property, Signal, Slot
 from PySide6.QtQml import QmlElement
 
-from flydigi import gpa6, gpa6_actions as actions, gpa6_profile
+from flydigi.codecs.gpa6 import actions, layout, migration, playback, wire
 from flydigi.domain import controls
 from .apex6_target import TargetFields, TARGET_LABELS
 from .profile_common import curve_nodes, move_coordinate, resize_midpoints
@@ -25,7 +25,7 @@ class Apex6AnalogModel(QObject):
     def __init__(self, profile, control):
         super().__init__(profile)
         self._profile = profile
-        self._targets = TargetFields(self, zone=True)
+        self._targets = TargetFields(self, profile, zone=True)
         self._error = ""
         self._control = control
         self._side = self._layer = self._zone = 0
@@ -50,9 +50,9 @@ class Apex6AnalogModel(QObject):
                 curve = response["curve"]
                 nodes = [curve["start"], *curve["points"], curve["end"]]
                 if any(a[0] > b[0] for a, b in zip(nodes, nodes[1:])):
-                    raise gpa6.ProtocolError("Stored curve inputs are out of order")
+                    raise wire.ProtocolError("Stored curve inputs are out of order")
                 result["response"] = response
-            except gpa6.ProtocolError as exc:
+            except wire.ProtocolError as exc:
                 result["issue"] = str(exc)
             if self._layer in layers:
                 options = config.mapping_features().get("zone_suspend", {}).get(self._layer, {}) if self.zoneOutputAvailable else {}
@@ -65,7 +65,7 @@ class Apex6AnalogModel(QObject):
                     result["zones"] = config.trigger_zones(side, layer=self._layer)
                 try:
                     result["macros"] = config.macros(layer=self._layer)
-                except gpa6.ProtocolError:
+                except wire.ProtocolError:
                     pass  # Opaque macros do not block response or zone reads.
             self._cache, self._cache_key = result, key
         return self._cache
@@ -77,20 +77,16 @@ class Apex6AnalogModel(QObject):
         try:
             # On protocol 110, author new zones and curves in the writable
             # layout. Keep the old layout only to repair existing conflicts.
-            if self.zoneOutputAvailable and not gpa6_profile.zone_migration_conflicts(config):
+            if self.zoneOutputAvailable and not migration.zone_migration_conflicts(config):
                 candidate = self._profile.mappingFeatureConfig()
             else:
                 candidate = config.copy()
             before = bytes(candidate.blob)
-            operation(candidate)
+            self._targets.policy.apply_analog(candidate, operation, previous=config)
             if candidate.blob == before:
                 self.refresh()
                 return
-            if self.playbackLimits:
-                warnings = gpa6_profile.zone_playback_warnings(candidate, previous=config, vader=self._vader())
-                if warnings:
-                    raise ValueError(warnings[0])
-        except (ValueError, KeyError, gpa6.ProtocolError) as exc:
+        except (ValueError, KeyError, wire.ProtocolError) as exc:
             self._error = str(exc)
             self.changed.emit()
             return
@@ -114,9 +110,6 @@ class Apex6AnalogModel(QObject):
     def playbackLimits(self):
         return self._targets.playbackLimits
 
-    def _vader(self):
-        return self._profile.nativeConfig.source["device_type"] == 130
-
     def _curve(self):
         response = self._read()["response"]
         return response["curve"] if response else None
@@ -125,28 +118,28 @@ class Apex6AnalogModel(QObject):
     def minimumStart(self):
         if self.isStick or not self.playbackLimits:
             return 0
-        _, _, highest_stop = gpa6_profile.trigger_zone_limits(self._curve(), vader=self._vader())
+        _, _, highest_stop = playback.trigger_zone_limits(self._curve(), rules=self._targets.policy.rules)
         return 0 if self.stop <= highest_stop else 6
 
     @Property(str, notify=changed)
     def zoneWarning(self):
         zone = self._entry()
         if zone and self.playbackLimits:
-            return (gpa6_profile.zone_playback_warning(self._control, zone, self._read()["angle"],
-                                                        curve=self._curve(), vader=self._vader())
-                    or gpa6_profile.target_playback_warning(zone["target"]))
+            return (playback.zone_playback_warning(self._control, zone, self._read()["angle"],
+                                                        curve=self._curve(), rules=self._targets.policy.rules)
+                    or playback.target_playback_warning(zone["target"]))
         return ""
 
     def _trigger_range(self, repair=None):
         """Find a reachable range above or below rest, preserving the output."""
-        curve, vader = self._curve(), self._vader()
-        minimum, maximum, stop = gpa6_profile.trigger_zone_limits(curve, vader=vader)
+        curve, build = self._curve(), self._targets.policy.rules
+        minimum, maximum, stop = playback.trigger_zone_limits(curve, rules=build)
 
         def reachable(start, end, *, recommend=False):
             # Prefer repeatable full pulls for a suggested range. A partial
             # pull can still be intentional when the user sets the endpoints.
-            return start < end and not gpa6_profile.zone_playback_warning(
-                "trigger", dict(start=start, stop=end), curve=curve, vader=vader, advice=recommend)
+            return start < end and not playback.zone_playback_warning(
+                "trigger", dict(start=start, stop=end), curve=curve, rules=build, advice=recommend)
 
         above = minimum, maximum, 255
         below = 6, stop - 1, stop
@@ -344,11 +337,11 @@ class Apex6AnalogModel(QObject):
             target = zone["target"]
             kind = target["type"]
             label = (self._targets.buttonLabel(target["id"]) if kind == "btn_gamepad" else
-                     TARGET_LABELS[list(actions.TARGETS).index(kind)] if kind in actions.TARGETS else
+                     TARGET_LABELS.get(kind, kind) if kind in actions.TARGETS else
                      "Unknown target " + target.get("hex", ""))
             direction = zone.get("dir")
-            prefix = (DIRECTION_LABELS[gpa6_profile.DIRECTIONS.index(direction)]
-                      if direction in gpa6_profile.DIRECTIONS else f"Unknown direction {direction}") if self.isStick else "Travel"
+            prefix = (DIRECTION_LABELS[layout.DIRECTIONS.index(direction)]
+                      if direction in layout.DIRECTIONS else f"Unknown direction {direction}") if self.isStick else "Travel"
             result.append(f"{i + 1}. {prefix} {zone['start']}–{zone['stop']} → {label}")
         return result
 
@@ -368,7 +361,7 @@ class Apex6AnalogModel(QObject):
         if not self.layerExists:
             return False
         for zone in self._read()["zones"]:
-            if zone["start"] > zone["stop"] or (self.isStick and zone["dir"] not in gpa6_profile.DIRECTIONS):
+            if zone["start"] > zone["stop"] or (self.isStick and zone["dir"] not in layout.DIRECTIONS):
                 return False
             try:
                 actions.encode_target(zone["target"])
@@ -443,12 +436,12 @@ class Apex6AnalogModel(QObject):
     @Property(int, notify=changed)
     def direction(self):
         value = (self._entry() or {}).get("dir")
-        return gpa6_profile.DIRECTIONS.index(value) if value in gpa6_profile.DIRECTIONS else -1
+        return layout.DIRECTIONS.index(value) if value in layout.DIRECTIONS else -1
 
     @direction.setter
     def direction(self, value):
-        if self.isStick and value in range(len(gpa6_profile.DIRECTIONS)):
-            self._change_entry(dir=gpa6_profile.DIRECTIONS[value])
+        if self.isStick and value in range(len(layout.DIRECTIONS)):
+            self._change_entry(dir=layout.DIRECTIONS[value])
 
     @Property("QStringList", constant=True)
     def angleNames(self):
@@ -457,13 +450,13 @@ class Apex6AnalogModel(QObject):
     @Property(int, notify=changed)
     def angle(self):
         value = self._read()["angle"]
-        return gpa6_profile.ANGLE_MODES.index(value) if value is not None else -1
+        return layout.ANGLE_MODES.index(value) if value is not None else -1
 
     @angle.setter
     def angle(self, value):
         if self.isStick and self.angle >= 0 and value in range(3):
             self._edit(lambda c: c.set_stick_zones(controls.SIDES[self._side], layer=self._layer,
-                       angle_mode=gpa6_profile.ANGLE_MODES[value]))
+                       angle_mode=layout.ANGLE_MODES[value]))
 
     @Property("QStringList", notify=changed)
     def targetNames(self):

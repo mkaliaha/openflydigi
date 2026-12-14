@@ -21,7 +21,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from tests.apex6_cli import invoke
-from flydigi import device, gpa6, gpa6_config as config, gpa6_profile, identity, waveform
+from flydigi import device, gpa6, identity, waveform
+from flydigi.codecs.gpa6 import blocks as native_blocks
+from flydigi.drivers import apex_profiles
+from flydigi.storage import packages
+from flydigi.codecs.gpa6 import migration, profile as gpa6_profile
 from flydigi.mock.apex6 import FakeApex6, FakeVader5
 
 FIXTURES = json.loads((ROOT / "tests/fixtures/apex6-config.json").read_text())
@@ -42,7 +46,7 @@ class TransferTests(unittest.TestCase):
         return patch.object(self.pad, "_reply", side_effect=reply)
 
     def test_read_all_blocks_and_partial_chunks(self):
-        for ram_id in config.RAM_BLOCKS:
+        for ram_id in native_blocks.RAM_BLOCKS:
             self.assertEqual(self.protocol.read_ram(ram_id), self.pad.ram(ram_id))
         for size in (0, 1, 15, 16, 17, 255, 4095, 4096):
             self.pad.configs[0][4] = bytes(i % 256 for i in range(size))
@@ -50,7 +54,7 @@ class TransferTests(unittest.TestCase):
 
     def test_slot_switch_during_staging_aborts_before_commit(self):
         original = self.pad.send
-        lighting = config.encode_lighting({"base": {"mode": 0}})
+        lighting = native_blocks.encode_lighting({"base": {"mode": 0}})
 
         def switch(report, **kwargs):
             if report[3] == 0xa1 and self.pad.transfer:
@@ -171,7 +175,7 @@ class TransferTests(unittest.TestCase):
         apex = FakeApex6()
         apex.main_firmware = 0x9086
         for pad in (apex, FakeVader5()):
-            profile = gpa6_profile.MappingConfig(gpa6_profile.upgrade_to_110(pad.ram(5)))
+            profile = gpa6_profile.MappingConfig(migration.upgrade_to_110(pad.ram(5)))
             profile.ensure_layer(2)
             pad.configs[0][5] = bytes(profile.blob)
             last = (len(profile.blob) - 1) // 16
@@ -222,21 +226,21 @@ class CodecTests(unittest.TestCase):
         for fixture in FIXTURES["lighting"]:
             for field in ("hex", "wrapped_hex"):
                 with self.subTest(mode=fixture["input"]["base"]["mode"], field=field):
-                    self.assertEqual(config.lighting_config(bytes.fromhex(fixture[field])), fixture["input"])
+                    self.assertEqual(native_blocks.lighting_config(bytes.fromhex(fixture[field])), fixture["input"])
             wrapped = bytes.fromhex(fixture["wrapped_hex"])
             self.assertEqual(zlib.crc32(wrapped), fixture["crc32"])
 
     def test_vendor_mapping_headers(self):
         for fixture in FIXTURES["mapping"]:
             for field in ("hex", "wrapped_hex"):
-                self.assertEqual(config.mapping_header(bytes.fromhex(fixture[field])), {
+                self.assertEqual(native_blocks.mapping_header(bytes.fromhex(fixture[field])), {
                     "version": fixture["version"], "layer_count": 1,
                     "long_press_ms": 513, "double_press_ms": 257,
                     "decoded_scope": "header only"})
 
     def test_vendor_global_offsets(self):
         fixture = FIXTURES["global"]
-        decoded = config.global_config(bytes.fromhex(fixture["hex"]), 22)
+        decoded = native_blocks.global_config(bytes.fromhex(fixture["hex"]), 22)
         fields = {"display_name": "displayName", "sleep_time": "sleepTime",
                   "quick_switch": "enableQuickSwitch", "stick_center_auto_adjust": "enableJsCenterAutoAdjust",
                   "local_mapping": "enableLocalMap", "usb_report_rate_hz": "usbReturnRateHz",
@@ -244,7 +248,7 @@ class CodecTests(unittest.TestCase):
                   "xinput_home": "enableXinputHome"}
         self.assertEqual({fields[k]: v for k, v in decoded.items()}, fixture["expected"])
         with self.assertRaises(gpa6.ProtocolError):
-            config.global_config(bytes.fromhex(fixture["hex"]), 23)
+            native_blocks.global_config(bytes.fromhex(fixture["hex"]), 23)
 
     def test_envelope_length_crc_and_magic(self):
         good = bytes.fromhex(FIXTURES["mapping"][0]["wrapped_hex"])
@@ -252,20 +256,20 @@ class CodecTests(unittest.TestCase):
             bad = bytearray(good)
             bad[offset] ^= 1
             with self.assertRaises(gpa6.ProtocolError):
-                config.mapping_header(bad)
+                native_blocks.mapping_header(bad)
 
     def test_lighting_rejects_corruption_truncation_and_unknown_version(self):
         good = bytes.fromhex(FIXTURES["lighting"][1]["hex"])
         for length in range(len(good)):
             with self.assertRaises(gpa6.ProtocolError):
-                config.lighting_config(good[:length])
+                native_blocks.lighting_config(good[:length])
         for offset in range(len(good)):
             bad = bytearray(good)
             bad[offset] ^= 1
             with self.assertRaises(gpa6.ProtocolError):
-                config.lighting_config(bad)
+                native_blocks.lighting_config(bad)
         with self.assertRaises(gpa6.ProtocolError):
-            config.lighting_config(good + b"\0")
+            native_blocks.lighting_config(good + b"\0")
 
     def test_lighting_unknown_payload_is_not_silently_dropped(self):
         for payload in (bytes((6, 0)), bytes((0, 2)), bytes((0, 0, 0)),
@@ -273,7 +277,7 @@ class CodecTests(unittest.TestCase):
             header = b"LGHT" + struct.pack("<HI", 2, len(payload))
             data = header + struct.pack("<H", sum(header)) + payload + struct.pack("<H", sum(payload))
             with self.assertRaises(gpa6.ProtocolError):
-                config.lighting_config(data)
+                native_blocks.lighting_config(data)
 
 
 class SnapshotTests(unittest.TestCase):
@@ -284,7 +288,7 @@ class SnapshotTests(unittest.TestCase):
         for sku in (149, 150, 152):
             self.pad.device_type, self.pad.features = sku, 0
             before = self.pad.runtime.copy()
-            snapshot = config.snapshot(self.pad, expected_uid=self.pad.uid)
+            snapshot = apex_profiles.snapshot(self.pad, expected_uid=self.pad.uid)
             self.assertEqual(snapshot["uid"], self.pad.uid)
             self.assertEqual(snapshot["active_slot"], 0)
             self.assertEqual(snapshot["info"]["device_type"], sku)
@@ -299,14 +303,14 @@ class SnapshotTests(unittest.TestCase):
         self.pad.configs[0][5] = b"future mapping format"
         self.pad.configs[0][4] = b"future lighting format"
         self.pad.maps[0][0] = 3
-        snapshot = config.snapshot(self.pad)
+        snapshot = apex_profiles.snapshot(self.pad)
         for block in snapshot["blocks"].values():
             self.assertIn("decode_error", block)
             self.assertEqual(bytes.fromhex(block["data_hex"]), self.pad.ram(block["ram_id"]))
 
     def test_uuid_mismatch_before_and_after_read(self):
         with self.assertRaises(identity.WrongDevice):
-            config.snapshot(self.pad, expected_uid="f" * 32)
+            apex_profiles.snapshot(self.pad, expected_uid="f" * 32)
         self.assertFalse(any(cmd == 0xa3 for cmd, _ in self.pad.history))
         original = self.pad.ram
         def replaced(ram_id):
@@ -315,7 +319,7 @@ class SnapshotTests(unittest.TestCase):
             return data
         with patch.object(self.pad, "ram", side_effect=replaced):
             with self.assertRaises(identity.WrongDevice):
-                config.snapshot(self.pad)
+                apex_profiles.snapshot(self.pad)
 
     def test_profile_changes_are_rejected(self):
         original = self.pad.ram
@@ -324,7 +328,7 @@ class SnapshotTests(unittest.TestCase):
             return original(ram_id)
         with patch.object(self.pad, "ram", side_effect=changed):
             with self.assertRaisesRegex(gpa6.ReloadRequired, "slot changed"):
-                config.snapshot(self.pad)
+                apex_profiles.snapshot(self.pad)
 
     def test_recheck_blocks_read_earlier(self):
         original = self.pad._reply
@@ -334,7 +338,7 @@ class SnapshotTests(unittest.TestCase):
             return original(command, payload, v21)
         with patch.object(self.pad, "_reply", side_effect=changed):
             with self.assertRaisesRegex(gpa6.ReloadRequired, "changed during snapshot"):
-                config.snapshot(self.pad)
+                apex_profiles.snapshot(self.pad)
 
     def test_configuration_version_change_is_rejected(self):
         original = self.pad.ram
@@ -343,22 +347,22 @@ class SnapshotTests(unittest.TestCase):
             return original(ram_id)
         with patch.object(self.pad, "ram", side_effect=changed):
             with self.assertRaisesRegex(gpa6.ReloadRequired, "versions changed"):
-                config.snapshot(self.pad)
+                apex_profiles.snapshot(self.pad)
 
     def test_a1_state_change_is_rejected_even_with_unchanged_active_ram(self):
         original = self.pad.ram
         def changed(ram_id):
-            self.pad.configs[3][5] = config.wrap_blob(b"XMUL changed")  # inactive slot
+            self.pad.configs[3][5] = native_blocks.wrap_blob(b"XMUL changed")  # inactive slot
             return original(ram_id)
         with patch.object(self.pad, "ram", side_effect=changed):
             with self.assertRaisesRegex(gpa6.ReloadRequired, "state/versions changed"):
-                config.snapshot(self.pad)
+                apex_profiles.snapshot(self.pad)
 
     def test_active_output_worker_excludes_snapshot(self):
         errors = []
         def contender():
             try:
-                config.snapshot(self.pad)
+                apex_profiles.snapshot(self.pad)
             except device.DeviceBusy:
                 errors.append(True)
         with waveform.GripSession(self.pad, experimental=True):
@@ -371,20 +375,20 @@ class SnapshotTests(unittest.TestCase):
     def test_snapshot_publication_never_replaces_existing_file(self):
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / "snapshot.json"
-            data = config.snapshot(self.pad)
-            config.write_snapshot(target, data)
+            data = apex_profiles.snapshot(self.pad)
+            packages.publish(target, data)
             self.assertEqual(json.loads(target.read_text()), data)
             with self.assertRaises(FileExistsError):
-                config.write_snapshot(target, {"changed": True})
+                packages.publish(target, {"changed": True})
             self.assertEqual(json.loads(target.read_text()), data)
             self.assertEqual(list(Path(directory).iterdir()), [target])
             link = Path(directory) / "link.json"
             link.symlink_to(target)
             with self.assertRaises(FileExistsError):
-                config.write_snapshot(link, {})
-            with patch.object(config.os, "fsync", side_effect=OSError("disk failure")):
+                packages.publish(link, {})
+            with patch.object(os, "fsync", side_effect=OSError("disk failure")):
                 with self.assertRaises(OSError):
-                    config.write_snapshot(Path(directory) / "failed.json", data)
+                    packages.publish(Path(directory) / "failed.json", data)
             self.assertEqual(set(Path(directory).iterdir()), {target, link})
 
     def test_cli_mock_snapshot_without_output_opt_in(self):

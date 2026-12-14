@@ -7,7 +7,10 @@ from __future__ import annotations
 
 import argparse
 
-from ... import gpa6_gyro, gpa6_haptics, gpa6_macros, gpa6_profile, registry, xhaptics_games
+from ... import registry, xhaptics_games
+from ...codecs.gpa6 import actions as native_actions, gyro as gyro_codec, layout, macros as macro_codec
+from ...codecs.gpa6.feedback import SCENES
+from ...codecs.gpa6.lighting import MODES
 from ...domain.settings import GLOBAL_VALUES
 from ..common import Effect, register
 from . import bindings, controller, feedback, library, motion, playback, profile
@@ -22,9 +25,9 @@ SOURCE_NOTE = "C and Z are stored IDs with no physical Apex buttons."
 def motion_mapping_options(parser, *, tilt):
     parser.add_argument("state", nargs="?", choices=("on", "off"), help="enable or remove the mapping")
     if tilt:
-        parser.add_argument("--axis-x", choices=gpa6_profile.TILT_AXES)
-        parser.add_argument("--axis-y", choices=gpa6_profile.TILT_AXES)
-        parser.add_argument("--output", choices=gpa6_profile.TILT_OUTPUTS)
+        parser.add_argument("--axis-x", choices=layout.TILT_AXES)
+        parser.add_argument("--axis-y", choices=layout.TILT_AXES)
+        parser.add_argument("--output", choices=layout.TILT_OUTPUTS)
         parser.add_argument("--invert-x", choices=("on", "off"))
         parser.add_argument("--invert-y", choices=("on", "off"))
         keys = parser.add_mutually_exclusive_group()
@@ -34,7 +37,7 @@ def motion_mapping_options(parser, *, tilt):
         keys.add_argument("--clear-activation", action="store_true", help="store an empty activation list")
         keys.add_argument("--default-activation", action="store_true", help="use firmware activation defaults")
     else:
-        parser.add_argument("--source", choices=gpa6_profile.MOUSE_SOURCES)
+        parser.add_argument("--source", choices=layout.MOUSE_SOURCES)
         parser.add_argument("--suspend-native-output", choices=("on", "off"))
     parser.add_argument("--curve-start", type=int, nargs=2, metavar=("X", "Y"))
     parser.add_argument("--curve-end", type=int, nargs=2, metavar=("X", "Y"))
@@ -92,8 +95,8 @@ def _motion(leaf):
     gyro.add_argument("target", nargs="?", choices=("off", "left", "right", "mouse"),
                       help="target changes select the web's default curve for that target")
     gyro.add_argument("--enable", choices=("hold", "click", "toggle"), help="click/toggle toggles activation")
-    gyro.add_argument("--key", choices=tuple(gpa6_gyro.KEYS), help="primary activation button")
-    gyro.add_argument("--key2", choices=(*gpa6_gyro.KEYS, "none"),
+    gyro.add_argument("--key", choices=tuple(gyro_codec.KEYS), help="primary activation button")
+    gyro.add_argument("--key2", choices=(*gyro_codec.KEYS, "none"),
                       help="secondary activation button; none removes it")
     for flag in ("invert-x", "invert-y"):
         gyro.add_argument("--" + flag, choices=("on", "off"))
@@ -127,10 +130,10 @@ def _macros(leaf):
                       help="copy a definition in this layer to a new ID")
     body.add_argument("--clear", action="store_true",
                       help="delete the macro and its same-layer button/zone bindings")
-    macro.add_argument("--mode", choices=gpa6_macros.MODES)
+    macro.add_argument("--mode", choices=macro_codec.MODES)
     macro.add_argument("--interval", type=int, help="repeat interval in milliseconds, 0..10000")
     macro.add_argument("--name", help="v1.9 macro name; an empty string clears it")
-    macro.add_argument("--bind", choices=tuple(gpa6_profile.BUTTONS),
+    macro.add_argument("--bind", choices=tuple(native_actions.BUTTONS),
                        help="replace this button's activators with the macro binding. " + SOURCE_NOTE)
     macro.add_argument("--save", action="store_true", help="also explicitly save; edits may already persist")
 
@@ -149,7 +152,7 @@ def _feedback(leaf):
     scene = leaf("trigger-scene", feedback.scene, ProfileOptions(("scene", "travel", "frequency")),
                  help="read/select native trigger haptic scenes")
     scene.add_argument("side", choices=("left", "right", "both"), nargs="?", default="both")
-    scene.add_argument("--scene", choices=("normal", *gpa6_haptics.SCENES),
+    scene.add_argument("--scene", choices=("normal", *SCENES),
                        help="normal resets selected base trigger curves/zones when leaving haptics, like web Pro mode")
     scene.add_argument("--travel", type=int, choices=range(1, 4))
     scene.add_argument("--frequency", type=int, choices=range(1, 4), help="looping scenes only")
@@ -165,18 +168,18 @@ def _edits(leaf):
     leaf("save", profile.save, Effect.SAVE, help="save the active profile's current settings")
     remap = leaf("map", profile.remap, ProfileOptions(),
                  help="replace one button's activators with a simple button mapping", epilog=SOURCE_NOTE)
-    remap.add_argument("source", choices=tuple(gpa6_profile.BUTTONS))
-    remap.add_argument("target", choices=(*gpa6_profile.BUTTONS, "default"))
+    remap.add_argument("source", choices=tuple(native_actions.BUTTONS))
+    remap.add_argument("target", choices=(*native_actions.BUTTONS, "default"))
     remap.add_argument("--layer", type=int, choices=range(4), default=0)
     remap.add_argument("--save", action="store_true",
                        help="also send explicit profile save; applied edits may already persist")
     bind = leaf("bind", bindings.bind, ProfileOptions(("action", "clear")),
                 help="read or replace one button's full activator list", epilog=SOURCE_NOTE)
-    bind.add_argument("source", choices=tuple(gpa6_profile.BUTTONS))
+    bind.add_argument("source", choices=tuple(native_actions.BUTTONS))
     bind.add_argument("--layer", type=int, choices=range(4), default=0)
     actions = bind.add_mutually_exclusive_group()
     actions.add_argument("--action", nargs=2, action="append", metavar=("TYPE", "TARGET"),
-                         help="repeat up to five times; TYPE: " + ", ".join(gpa6_profile.ACTIVATORS)
+                         help="repeat up to five times; TYPE: " + ", ".join(native_actions.ACTIVATORS)
                          + "; TARGET: button/none, layer-hold:N, layer-toggle:N, or native target JSON")
     actions.add_argument("--clear", action="store_true",
                          help="remove the override, restoring inherited/default behavior")
@@ -205,7 +208,7 @@ def _analog(leaf):
         changes.add_argument("--clear", action="store_true", help="remove this side/layer's zone section")
         zones.add_argument("--save", action="store_true")
         if command == "stick-zones":
-            zones.add_argument("--mode", choices=gpa6_profile.ANGLE_MODES,
+            zones.add_argument("--mode", choices=layout.ANGLE_MODES,
                                help="preserve existing angle mode by default; new sections use 4way")
     for command in ("stick", "trigger"):
         controls = (("preset", "center", "edge", "circular", *AXES) if command == "stick"
@@ -233,7 +236,7 @@ def _analog(leaf):
             response.add_argument("--end", type=int, help="end of linear travel window, 0..255")
     light_options = ProfileOptions(("mode", "color", "brightness", "speed", "vibration"))
     light = leaf("light", feedback.light, light_options, help="read or edit the active profile's lighting")
-    light.add_argument("--mode", choices=("off", "solid", "breathing", "gradient", "streaming", "default"))
+    light.add_argument("--mode", choices=MODES)
     light.add_argument("--color", nargs="+",
                        help="one RRGGBB color for solid, up to eight for breathing or gradient")
     light.add_argument("--brightness", type=int, help="brightness for any mode except off")

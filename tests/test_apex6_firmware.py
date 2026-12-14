@@ -16,7 +16,11 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from tests.apex6_cli import invoke
-from flydigi import gpa6, gpa6_backup, gpa6_config as wire, gpa6_haptics, gpa6_profile as profile
+from flydigi import gpa6
+from flydigi.codecs.gpa6 import blocks as native_blocks
+from flydigi.drivers import apex_profiles, feedback as feedback_driver
+from flydigi.storage import apex6 as packages
+from flydigi.codecs.gpa6 import inspection, layout, migration, profile
 from flydigi.domain import controls
 from flydigi.mock.apex6 import FakeApex6
 
@@ -26,15 +30,15 @@ SLOTS = [dict(button="lt", activation="hold"), dict(button="rt", activation="tog
 
 
 def vector(name):
-    return wire.wrap_blob(bytes.fromhex(VECTORS[name]))
+    return native_blocks.wrap_blob(bytes.fromhex(VECTORS[name]))
 
 
 def pad_for(protocol):
     pad = FakeApex6(versions=(25 if protocol == 110 else 22, protocol, 10))
     if protocol == 18:
-        data = bytearray(wire.unwrap_blob(pad.ram(5), b"XMUL"))
+        data = bytearray(native_blocks.unwrap_blob(pad.ram(5), b"XMUL"))
         data[4] = 8
-        blob = wire.wrap_blob(data)
+        blob = native_blocks.wrap_blob(data)
     else:
         blob = vector("legacy")
     pad.configs[0][5] = pad.stored_configs[0][5] = blob
@@ -52,7 +56,7 @@ def run_cli(pad, *args):
 
 class CodecTests(unittest.TestCase):
     def test_edit_matches_complete_independent_vendor_profiles(self):
-        c = profile.mapping_feature_config(vector("legacy"), 110)
+        c = migration.mapping_feature_config(vector("legacy"), 110)
         self.assertEqual(bytes(c.blob), vector("base"))
         c.set_zone_suspend("trigger", "left", True)
         c.set_motion_mapping("stick_mouse", dict(source="left_stick", suspend_native_output=True))
@@ -63,7 +67,7 @@ class CodecTests(unittest.TestCase):
                              invert_x=True, invert_y=True, activation_slots=SLOTS, curve=CURVE))
         c.set_motion_mapping("stick_mouse", dict(source="right_stick", suspend_native_output=False, curve=CURVE))
         self.assertEqual(bytes(c.blob), vector("rich"))
-        decoded = profile.describe(c.blob)
+        decoded = inspection.describe(c.blob)
         self.assertEqual(decoded["tilt_stick"]["activation_slots"], SLOTS)
         self.assertEqual(decoded["stick_mouse"]["curve"], CURVE)
         c.set_motion_mapping("tilt_stick", None)
@@ -75,7 +79,7 @@ class CodecTests(unittest.TestCase):
         c = profile.MappingConfig(vector("base"))
         c.ensure_layer(3)
         self.assertEqual(c.layer_ids(), [0, 1, 2, 3])
-        for i, key in enumerate(profile.ZONE_CONTROLS):
+        for i, key in enumerate(layout.ZONE_CONTROLS):
             c.set_zone_suspend(*key.split("_"), bool(i % 2), layer=3)
         c.set_zone_suspend("stick", "right", True, layer=0)
         self.assertIn(bytes([35, 3, 0, 8, 8, 35, 3, 3, 15, 10]), c.blob)
@@ -87,14 +91,14 @@ class CodecTests(unittest.TestCase):
     def test_new_tail_metadata_and_unknown_legacy_extensions(self):
         body = bytes.fromhex(VECTORS["legacy"]).removesuffix(b"\x20\x07\x05Codec\0\xff\0")
         for tail in (b"", b"\xff\0", b"\xe8\x03xyz\xff\0"):
-            old = wire.wrap_blob(body + tail)
-            self.assertEqual(profile.mapping_for_write(old, 19), old)
-            new = wire.unwrap_blob(profile.mapping_for_write(old, 110), b"XMUL")
+            old = native_blocks.wrap_blob(body + tail)
+            self.assertEqual(migration.mapping_for_write(old, 19), old)
+            new = native_blocks.unwrap_blob(migration.mapping_for_write(old, 110), b"XMUL")
             self.assertEqual(new, body[:4] + b"\x0a" + body[5:] + tail[:-2] + b"\x20\x02\0\0\xff\0")
         for kind in (33, 34, 35):
-            old = wire.wrap_blob(body + bytes([kind, 1, 0, 255, 0]))
+            old = native_blocks.wrap_blob(body + bytes([kind, 1, 0, 255, 0]))
             with self.assertRaisesRegex(ValueError, "newly assigned"):
-                profile.mapping_for_write(old, 110)
+                migration.mapping_for_write(old, 110)
 
     def test_tilt_preset_and_conflicting_gyro_selections(self):
         c = profile.MappingConfig(vector("base"))
@@ -121,14 +125,14 @@ class CodecTests(unittest.TestCase):
         data = bytearray(data[:tilt] + b"\xe8\x03xyz" + data[tilt:])
         pos = tilt + 5 + 2
         data[pos + 9:pos + 13] = bytes([9, 8, 7, 6])  # inactive curve slots
-        c = profile.MappingConfig(wire.wrap_blob(data))
+        c = profile.MappingConfig(native_blocks.wrap_blob(data))
         c.set_motion_mapping("tilt_stick", {"activation_slots": None})
         self.assertNotIn("activation_slots", c.mapping_features()["tilt_stick"])
         c.set_motion_mapping("tilt_stick", {"activation_slots": []})
-        self.assertEqual(bytes(c.blob), wire.wrap_blob(data))
+        self.assertEqual(bytes(c.blob), native_blocks.wrap_blob(data))
         c.set_motion_mapping("tilt_stick", {"invert_x": True})
         data[pos + 3] |= 1
-        self.assertEqual(bytes(c.blob), wire.wrap_blob(data))
+        self.assertEqual(bytes(c.blob), native_blocks.wrap_blob(data))
 
     def test_invalid_module_edits_and_malformed_records(self):
         c = profile.MappingConfig(vector("rich"))
@@ -148,7 +152,7 @@ class CodecTests(unittest.TestCase):
         c.set_macro(2, [{"key": "a", "event": event, "delay": 12}
                         for event in (controls.MACRO_PRESS, controls.MACRO_RELEASE)], name="Burst")
         before = c.macros()
-        current = profile.mapping_feature_config(c.blob, 110)
+        current = migration.mapping_feature_config(c.blob, 110)
         self.assertEqual(current.macros(), before)
         current.set_macro(2, name="Tap")
         self.assertEqual(current.macros()[0]["name"], "Tap")
@@ -167,21 +171,21 @@ class CodecTests(unittest.TestCase):
                     else:
                         c.set_stick_zones("left", [dict(dir="up", start=1, stop=2, target=target)])
                     if target in ("none", "right", modifier):
-                        self.assertEqual(profile.mapping_for_write(c.blob, 110), c.blob)
+                        self.assertEqual(migration.mapping_for_write(c.blob, 110), c.blob)
                     else:
                         with self.assertRaisesRegex(ValueError, "without a modifier|unsupported onboard output"):
-                            profile.mapping_for_write(c.blob, 110)
+                            migration.mapping_for_write(c.blob, 110)
         c = profile.MappingConfig(vector("legacy"))
         c.ensure_layer(1)
         for key, interval in (("x", 6553), ("x", 6554), ("none", 5), ("m3", 5)):
             turbo = dict(type="turbo_gamepad", button_id=key, turbo_interval_10ms=interval)
             c.set_activators("m3", [dict(type="simple", target=turbo)], layer=1)
-            self.assertEqual(profile.mapping_for_write(c.blob, 19), c.blob)
+            self.assertEqual(migration.mapping_for_write(c.blob, 19), c.blob)
             if (key, interval) == ("x", 6553):
-                self.assertEqual(profile.mapping_for_write(c.blob, 110), profile.upgrade_to_110(c.blob))
+                self.assertEqual(migration.mapping_for_write(c.blob, 110), migration.upgrade_to_110(c.blob))
             else:
                 with self.assertRaisesRegex(ValueError, "Layer 1 m3"):
-                    profile.mapping_for_write(c.blob, 110)
+                    migration.mapping_for_write(c.blob, 110)
 
     def test_v110_rejects_bad_macro_counts_timestamps_and_zone_targets(self):
         base = bytes.fromhex(VECTORS["base"])
@@ -205,13 +209,13 @@ class CodecTests(unittest.TestCase):
         c = profile.MappingConfig(vector("legacy"))
         c.ensure_layer(3)
         c.set_activators("m1", [dict(type="simple", target="b")], layer=3)
-        current = profile.mapping_feature_config(c.blob, 110)
+        current = migration.mapping_feature_config(c.blob, 110)
         self.assertEqual(current.layer_ids(), [0, 1, 2, 3])
         self.assertEqual(current.activators("m1", layer=3), c.activators("m1", layer=3))
         self.assertIsNone(current.activators("m1", layer=1))
         c.set_response_curve("trigger", "left", end=(220, 255))
         with self.assertRaisesRegex(ValueError, "custom response"):
-            profile.mapping_for_write(c.blob, 110)
+            migration.mapping_for_write(c.blob, 110)
 
 
 class FirmwareTransactionTests(unittest.TestCase):
@@ -224,7 +228,7 @@ class FirmwareTransactionTests(unittest.TestCase):
                     pad.global_data[42] = 1
                     pad.configs[0][5] = vector("base")
                     pad.maps[0][1:5] = pad.maps[0][12:16] = b"\x02\x00\x40\x06"
-                    current = gpa6_backup.read_config(pad)
+                    current = apex_profiles.read_config(pad)
                     shortcut = profile.remap(pad.ram(5), "m1", "a")
                     wanted = current.copy()
                     wanted.mapping.blob[:] = shortcut if same else profile.remap(pad.ram(5), "m2", "x")
@@ -238,9 +242,9 @@ class FirmwareTransactionTests(unittest.TestCase):
 
                     with patch.object(pad, "send", remap), self.assertRaisesRegex(gpa6.ReloadRequired, "mapping changed"):
                         if package:
-                            gpa6_backup.write_config(pad, wanted, expected_config=current, save=True)
+                            apex_profiles.write_config(pad, wanted, expected_config=current, save=True)
                         else:
-                            wire.edit_ram(pad, 5, lambda _: wanted.mapping.blob, save=True)
+                            apex_profiles.edit_ram(pad, 5, lambda _: wanted.mapping.blob, save=True)
                     self.assertEqual(pad.ram(5), shortcut)
                     self.assertEqual(pad.ram(6), current.motors.blob)
                     self.assertFalse(any(c in (0x53, 0xa7) or c == 0xa4 and d[0] == 2 for c, d in pad.history))
@@ -266,7 +270,7 @@ class FirmwareTransactionTests(unittest.TestCase):
             run_cli(pad, "bind", "m1", "--save")
         # A real mapping edit must still migrate the repaired profile.
         run_cli(pad, "--experimental", "bind", "m1", "--clear", "--save")
-        self.assertEqual(wire.mapping_header(pad.stored_configs[0][5])["version"], "1.10")
+        self.assertEqual(native_blocks.mapping_header(pad.stored_configs[0][5])["version"], "1.10")
 
     def test_missing_layer_never_commits_or_saves(self):
         for original in (vector("legacy"), vector("base")):
@@ -296,7 +300,7 @@ class FirmwareTransactionTests(unittest.TestCase):
         solid = run_cli(pad, "--experimental", "light", "--mode", "solid")
         self.assertEqual(solid["base"]["config"], dict(color=dict(r=0, g=0, b=255), brightness=25))
         self.assertTrue(solid["vibration"])
-        self.assertEqual(wire.lighting_config(pad.ram(4)), solid)
+        self.assertEqual(native_blocks.lighting_config(pad.ram(4)), solid)
 
     def test_pro_save_and_recovery_keep_local_clear_on_its_working_layout(self):
         pad = pad_for(110)
@@ -305,36 +309,36 @@ class FirmwareTransactionTests(unittest.TestCase):
         original = profile.remap(pad.ram(5), "m1", "m1")
         pad.configs[0][5] = original
         self.assertIn("save acknowledged", run_cli(pad, "--experimental", "save"))
-        light = wire.encode_lighting({"base": {"mode": 4, "config": {"brightness": 42, "speed": 50}}})
-        wire.edit_ram(pad, 4, lambda _: light, save=True)
-        gpa6_haptics.edit(pad, lambda cfg: cfg.set_vibration("left", enabled=True), save=True)
+        light = native_blocks.encode_lighting({"base": {"mode": 4, "config": {"brightness": 42, "speed": 50}}})
+        apex_profiles.edit_ram(pad, 4, lambda _: light, save=True)
+        feedback_driver.edit(pad, lambda cfg: cfg.set_vibration("left", enabled=True), save=True)
         self.assertEqual(pad.stored_configs[0][5], original)
         self.assertEqual(pad.ram(4), light)
         self.assertEqual(pad.ram(6)[1], 2)
 
-        before = gpa6_backup.read_config(pad)
+        before = apex_profiles.read_config(pad)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "other.json"
             target = before.copy()
             target.mapping.blob[:] = vector("base")
-            gpa6_backup.export_config(path, target)
+            packages.export_config(path, target)
             args = ("--slot", "0", "--directory", directory, "--save")
             result = run_cli(pad, "--experimental", "restore", str(path), *args)
             self.assertEqual(pad.ram(5), vector("base"))
             recovery = Path(directory) / (result["recovery_ids"][0] + ".json")
             run_cli(pad, "--experimental", "restore", str(recovery), *args)
-        self.assertEqual(gpa6_backup.read_config(pad).blocks(), before.blocks())
+        self.assertEqual(apex_profiles.read_config(pad).blocks(), before.blocks())
         self.assertEqual(pad.stored_configs[0][5], original)
         # New mapping edits and 1.10 imports still require valid activation.
         with self.assertRaisesRegex(ValueError, "unsupported onboard output"):
-            wire.edit_ram(pad, 5, lambda b: profile.remap(b, "m2", "x"))
+            apex_profiles.edit_ram(pad, 5, lambda b: profile.remap(b, "m2", "x"))
         other_slot = before.copy()
         other_slot.source["slot"] = 1
         with self.assertRaisesRegex(ValueError, "unsupported onboard output"):
-            gpa6_backup.write_config(pad, other_slot, restore=True)
-        target.mapping.blob[:] = profile.upgrade_to_110(original)
+            apex_profiles.write_config(pad, other_slot, restore=True)
+        target.mapping.blob[:] = migration.upgrade_to_110(original)
         with self.assertRaisesRegex(ValueError, "unsupported onboard output"):
-            gpa6_backup.write_config(pad, target, restore=True)
+            apex_profiles.write_config(pad, target, restore=True)
 
     def test_edit_curve_after_migrating_compatible_pro_zones(self):
         pad = pad_for(110)
@@ -347,7 +351,7 @@ class FirmwareTransactionTests(unittest.TestCase):
         self.assertFalse(any(command in (0xa4, 0xa7) for command, _ in pad.history))
         result = run_cli(pad, *cmd, "--curve-start", "10", "0")
         self.assertEqual(result["curve"]["start"], [10, 0])
-        self.assertEqual(wire.mapping_header(pad.ram(5))["version"], "1.10")
+        self.assertEqual(native_blocks.mapping_header(pad.ram(5))["version"], "1.10")
         self.assertEqual(profile.MappingConfig(pad.ram(5)).trigger_zones("left"), original)
 
     def test_pro_zone_limits_are_checked_before_writing_and_follow_firmware(self):
@@ -394,15 +398,15 @@ class FirmwareTransactionTests(unittest.TestCase):
             with self.subTest(version=version):
                 pad = pad_for(version)
                 before = pad.ram(5)
-                package = gpa6_backup.read_config(pad)
-                self.assertEqual(bytes(gpa6_backup.unpack_config(gpa6_backup.pack_config(package)).mapping.blob), before)
+                package = apex_profiles.read_config(pad)
+                self.assertEqual(bytes(packages.unpack_config(packages.pack_config(package)).mapping.blob), before)
                 self.assertEqual(pad.ram(5), before)
                 run_cli(pad, "--experimental", "save")
-                self.assertEqual(wire.mapping_header(pad.stored_configs[0][5])["version"], stored)
+                self.assertEqual(native_blocks.mapping_header(pad.stored_configs[0][5])["version"], stored)
                 self.assertEqual(pad.stored_configs[0][5], vector("base") if version == 110 else before)
-                updated = wire.edit_ram(pad, 5, lambda b: profile.timing(b, long_ms=724), save=True)
-                self.assertEqual(wire.mapping_header(updated)["version"], stored)
-                self.assertEqual(wire.mapping_header(pad.stored_configs[0][5])["long_press_ms"], 724)
+                updated = apex_profiles.edit_ram(pad, 5, lambda b: profile.timing(b, long_ms=724), save=True).data
+                self.assertEqual(native_blocks.mapping_header(updated)["version"], stored)
+                self.assertEqual(native_blocks.mapping_header(pad.stored_configs[0][5])["long_press_ms"], 724)
 
     def test_protocol_110_blocks_failed_activation_before_transfer_on_both_apex_models(self):
         for device_type in (149, 150):
@@ -415,8 +419,8 @@ class FirmwareTransactionTests(unittest.TestCase):
                 current.set_activators("m2", [])
                 pad.configs[0][5] = bytes(current.blob)
                 for save in (lambda: run_cli(pad, "--experimental", "save"),
-                             lambda: wire.edit_ram(pad, 4, bytes, save=True),
-                             lambda: gpa6_haptics.edit(pad, lambda config: None, save=True)):
+                             lambda: apex_profiles.edit_ram(pad, 4, bytes, save=True),
+                             lambda: feedback_driver.edit(pad, lambda config: None, save=True)):
                     with self.assertRaisesRegex(ValueError, "empty override"):
                         save()
                 self.assertFalse(any(cmd in (0xa4, 0xa7) for cmd, _ in pad.history))
@@ -459,33 +463,33 @@ class FirmwareTransactionTests(unittest.TestCase):
 
     def test_forward_restore_and_refuse_downgrade(self):
         old, new = pad_for(19), pad_for(110)
-        previous = gpa6_backup.read_config(old)
-        restored = gpa6_backup.write_config(new, previous, save=True)
+        previous = apex_profiles.read_config(old)
+        restored = apex_profiles.write_config(new, previous, save=True)
         self.assertEqual(restored.source["format_versions"], [25, 110, 10])
         self.assertEqual(previous.mapping.blob, vector("legacy"))
         self.assertEqual(new.stored_configs[0][5], vector("base"))
         with self.assertRaisesRegex(ValueError, "incompatible"):
-            gpa6_backup.write_config(old, restored, save=True)
+            apex_profiles.write_config(old, restored, save=True)
         self.assertEqual(old.ram(5), vector("legacy"))
 
     def test_whole_slot_lighting_and_haptics_save_migrate_mapping(self):
         for command in ("lighting", "haptics"):
             pad = pad_for(110)
             if command == "lighting":
-                wire.edit_ram(pad, 4, bytes, save=True)
+                apex_profiles.edit_ram(pad, 4, bytes, save=True)
             else:
-                gpa6_haptics.edit(pad, lambda config: None, save=True)
+                feedback_driver.edit(pad, lambda config: None, save=True)
             self.assertEqual(pad.stored_configs[0][5], vector("base"))
 
     def test_global_v25_field_write_and_length_guard(self):
         pad = pad_for(110)
         before = pad.ram(1)
-        self.assertEqual(wire.set_setting(pad, "sleep_time", 16)["sleep_time"], 16)
-        wire.set_setting(pad, "sleep_time", before[5])
+        self.assertEqual(apex_profiles.set_setting(pad, "sleep_time", 16)["sleep_time"], 16)
+        apex_profiles.set_setting(pad, "sleep_time", before[5])
         self.assertEqual(pad.ram(1), before)
         for version, data in ((25, before[:-1]), (23, before)):
             with self.assertRaises(ValueError):
-                wire.global_config(data, version)
+                native_blocks.global_config(data, version)
 
     def test_mismatched_unknown_and_legacy_headers_fail_before_writing(self):
         for version, header in ((19, "base"), (18, "rich"), (110, None), (120, "legacy")):
@@ -493,7 +497,7 @@ class FirmwareTransactionTests(unittest.TestCase):
             old = vector(header) if header else pad_for(18).ram(5)
             pad.configs[0][5] = old
             with self.assertRaises(ValueError):
-                wire.edit_ram(pad, 5, bytes, save=True)
+                apex_profiles.edit_ram(pad, 5, bytes, save=True)
             self.assertEqual(pad.ram(5), old)
             self.assertFalse(any(cmd in (0xa4, 0xa7) for cmd, _ in pad.history))
 

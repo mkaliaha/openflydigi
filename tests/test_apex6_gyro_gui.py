@@ -13,7 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test_apex6_gui import QT, until
 from test_apex6_firmware import vector
 from test_apex6_gyro import replace_record, roll_record
-from flydigi import gpa6_backup, gpa6_config, gpa6_profile
+from flydigi.drivers import apex_profiles
+from flydigi.codecs.gpa6 import blocks, layout as native_layout, migration, profile as xmul
 from flydigi.codecs import legacy as legacy_codec
 from flydigi.domain import controls
 from flydigi.mock.apex6 import FakeApex6
@@ -32,35 +33,35 @@ class GyroModelTests(unittest.TestCase):
         self.profile.modelCode = "k6"
         self.profile.setSlotCount(4)
         self.profile.setActive(0)
-        self.package = gpa6_backup.read_config(FakeApex6())
+        self.package = apex_profiles.read_config(FakeApex6())
         self.load()
         self.editor = self.profile.nativeGyro
 
     def load(self):
-        self.profile.profileLoaded(0, gpa6_backup.pack_config(self.package), "Profile 1")
+        self.profile.profileLoaded(0, self.package.freeze(), "Profile 1")
 
     def test_open_is_lossless_and_legacy_controls_are_inert(self):
-        before = self.profile._pack()
+        before = self.profile._snapshot()
         for name in ("target", "key", "secondKey", "enableType", "nodes", "invertX", "invertY",
                      "mouseRadius", "additionalKeys", "axes", "curveIssue", "hasKey"):
             getattr(self.editor, name)
         self.assertTrue(self.editor.editable)
-        self.assertEqual(self.profile._pack(), before)
+        self.assertEqual(self.profile._snapshot(), before)
         self.assertFalse(self.profile.dirty)
         self.profile.clear()
         self.profile.modelCode = "k5"
         self.profile.setActive(0)
         self.profile.profileLoaded(0, legacy_codec.pack_config(legacy_codec.MappingConfig(TestPad().blobs[0])), "Legacy")
-        before = self.profile._pack()
+        before = self.profile._snapshot()
         self.assertFalse(self.editor.editable)
         self.editor.target, self.editor.key, self.editor.invertX = 2, 3, True
         self.editor.setCoordinate(0, 0, 20)
-        self.assertEqual(self.profile._pack(), before)
+        self.assertEqual(self.profile._snapshot(), before)
 
     def test_all_104_complete_vendor_fixtures_through_gui_controls(self):
         for case in FIXTURE["cases"]:
             with self.subTest(case=case["name"]):
-                self.package.mapping = gpa6_profile.MappingConfig(bytes.fromhex(case["before_hex"]))
+                self.package.mapping = xmul.MappingConfig(bytes.fromhex(case["before_hex"]))
                 self.package.source["format_versions"][1] = 18 if case["name"].startswith("1.8") else 19
                 self.load()
                 args = case["args"]
@@ -94,13 +95,13 @@ class GyroModelTests(unittest.TestCase):
                         for axis, value in enumerate(point):
                             self.editor.setCoordinate(index, axis, value)
                 self.assertFalse(self.editor.error)
-                actual = gpa6_config.unwrap_blob(self.profile.nativeConfig.mapping.blob, b"XMUL")
+                actual = blocks.unwrap_blob(self.profile.nativeConfig.mapping.blob, b"XMUL")
                 self.assertEqual(actual.hex(), case["after_hex"])
 
     def test_apex_import_preserves_unavailable_keys_until_replaced(self):
-        self.package = gpa6_backup.read_config(FakeApex6(versions=(25, 110, 10)))
+        self.package = apex_profiles.read_config(FakeApex6(versions=(25, 110, 10)))
         self.package.mapping.set_motion(target="right stick", keys=("c", "z"))
-        self.package.mapping.blob[:] = gpa6_profile.upgrade_to_110(self.package.mapping.blob)
+        self.package.mapping.blob[:] = migration.upgrade_to_110(self.package.mapping.blob)
         self.load()
         tilt = self.profile.nativeTilt
         for editor in (self.editor, tilt):
@@ -122,10 +123,10 @@ class GyroModelTests(unittest.TestCase):
         self.assertEqual(tilt.settings["activation_slots"][0]["button"], "rt")
 
     def test_motion_switches_restore_exact_records_and_keep_other_edits(self):
-        self.package = gpa6_backup.read_config(FakeApex6(versions=(25, 110, 10)))
+        self.package = apex_profiles.read_config(FakeApex6(versions=(25, 110, 10)))
         tilt, mouse = self.profile.nativeTilt, self.profile.nativeMouse
         for name in ("simple", "rich"):
-            self.package.mapping = gpa6_profile.MappingConfig(vector(name))
+            self.package.mapping = xmul.MappingConfig(vector(name))
             self.load()
             tilt.active = mouse.active = False
             self.assertEqual(self.profile.nativeConfig.mapping.mapping_features(), {
@@ -144,8 +145,8 @@ class GyroModelTests(unittest.TestCase):
         self.assertEqual(self.profile.nativeConfig.mapping.blob, expected.blob)
 
     def test_motion_draft_survives_gyro_conflict_but_not_profile_replacement(self):
-        self.package = gpa6_backup.read_config(FakeApex6(versions=(25, 110, 10)))
-        self.package.mapping = gpa6_profile.MappingConfig(vector("rich"))
+        self.package = apex_profiles.read_config(FakeApex6(versions=(25, 110, 10)))
+        self.package.mapping = xmul.MappingConfig(vector("rich"))
         self.load()
         tilt = self.profile.nativeTilt
         before = tilt.settings
@@ -158,7 +159,7 @@ class GyroModelTests(unittest.TestCase):
         tilt.active = True
         self.assertEqual(tilt.settings, before)
         tilt.active = False
-        self.package.mapping = gpa6_profile.MappingConfig(vector("base"))
+        self.package.mapping = xmul.MappingConfig(vector("base"))
         self.load()
         tilt.active = True
         self.assertNotIn("activation_slots", tilt.settings)
@@ -214,13 +215,13 @@ class GyroModelTests(unittest.TestCase):
         self.assertEqual(self.profile.nativeConfig.mapping.motion()["layout"], "prefix_first")
         self.assertEqual(self.profile.nativeConfig.mapping.motion()["keys"], ("m4", "rt"))
         missing = next(c for c in FIXTURE["cases"] if c["name"] == "1.8-missing")
-        self.package.mapping = gpa6_profile.MappingConfig(bytes.fromhex(missing["before_hex"]))
+        self.package.mapping = xmul.MappingConfig(bytes.fromhex(missing["before_hex"]))
         self.package.source["format_versions"][1] = 18
         self.load()
-        before = self.profile._pack()
+        before = self.profile._snapshot()
         self.assertFalse(self.profile.nativeConfig.mapping.motion()["present"])
         self.assertTrue(self.editor.editable)
-        self.assertEqual(self.profile._pack(), before)
+        self.assertEqual(self.profile._snapshot(), before)
         self.editor.target = 2
         self.assertTrue(self.profile.nativeConfig.mapping.motion()["present"])
 
@@ -232,10 +233,10 @@ class GyroModelTests(unittest.TestCase):
         for edit in (lambda: setattr(self.editor, "key", 0),
                      lambda: setattr(self.editor, "mouseRadius", 256),
                      lambda: self.editor.setCoordinate(0, 0, 255)):
-            before = self.profile._pack()
+            before = self.profile._snapshot()
             edit()
             self.assertTrue(self.editor.error)
-            self.assertEqual(self.profile._pack(), before)
+            self.assertEqual(self.profile._snapshot(), before)
         self.editor.invertY = True
         self.assertFalse(self.editor.error)
         raw = bytearray(self.package.mapping._motion_record()[0])
@@ -264,19 +265,20 @@ class GyroModelTests(unittest.TestCase):
     def test_unknown_duplicate_and_no_imu_records_are_read_only(self):
         self.package.mapping.set_motion(target=2)
         good = self.package.mapping.copy()
-        data, _, extensions = gpa6_profile._layout(good.blob)
+        parsed = native_layout.parse(good.blob)
+        data, extensions = parsed.data, parsed.extensions
         _, a, b = next(item for item in extensions if item[0] == 5)
         invalid = (replace_record(good, bytes([255] * 24)),
                    replace_record(good, bytes(23)),
-                   gpa6_profile.MappingConfig(data[:b] + data[a:b] + data[b:]))
+                   xmul.MappingConfig(data[:b] + data[a:b] + data[b:]))
         for config in invalid:
             self.package.mapping = config
             self.load()
             self.assertFalse(self.editor.editable)
             self.assertTrue(self.editor.issue)
-            before = self.profile._pack()
+            before = self.profile._snapshot()
             self.editor.target, self.editor.invertX, self.editor.key = 0, True, 2
-            self.assertEqual(self.profile._pack(), before)
+            self.assertEqual(self.profile._snapshot(), before)
             self.profile.nativeButtons.addAction()
             self.assertTrue(self.profile.dirty)
             self.assertTrue(self.editor.issue)
@@ -301,16 +303,16 @@ class GyroModelTests(unittest.TestCase):
     def test_late_ack_keeps_new_edits_and_unrelated_mapping_edit_refreshes(self):
         self.editor.target = 2
         self.profile.write(False)
-        slot, submitted = self.profile._native_pending
+        request = self.profile._native_pending
         self.editor.invertX = True
-        self.assertTrue(self.profile.apex6Written(slot, submitted, False))
+        self.assertTrue(self.profile.apex6Written(request, request.candidate))
         self.assertTrue(self.profile.dirty)
         self.profile.nativeButtons.addAction()
         self.assertTrue(self.editor.invertX)
         self.assertEqual(self.editor.target, 2)
         self.profile.clear()
         self.assertFalse(self.editor.editable)
-        self.assertFalse(self.profile.apex6Written(slot, submitted, True))
+        self.assertFalse(self.profile.apex6Written(request, request.candidate))
 
 
 class GyroWorkerTests(unittest.TestCase):
@@ -363,7 +365,7 @@ class GyroWorkerTests(unittest.TestCase):
         for change in ("mapping", "slot", "uid"):
             old_uid, old_mapping = self.pad.uid, self.pad.ram(5)
             if change == "mapping":
-                self.pad.configs[0][5] = gpa6_profile.timing(old_mapping, long_ms=4321)
+                self.pad.configs[0][5] = xmul.timing(old_mapping, long_ms=4321)
             elif change == "slot":
                 self.pad.change_profile(1)
             else:
@@ -396,11 +398,11 @@ class GyroWorkerTests(unittest.TestCase):
 
     def test_reconnect_keeps_gyro_edits_and_reload_follows_active_slot(self):
         self.editor.target = 2
-        before = self.profile._pack()
+        before = self.profile._snapshot()
         self.pad.change_profile(3)
         self.app._read_the_rest(keep_edits=True)
         until(lambda: self.profile.slots.active == 3)
-        self.assertEqual(self.profile._pack(), before)
+        self.assertEqual(self.profile._snapshot(), before)
         self.assertFalse(self.profile.canSaveToFlash)
         self.profile.write(False)
         self.assertFalse(self.profile.writing)

@@ -123,7 +123,7 @@ def probe_pad(ctrl, entry, deep=False):
                      dialect="gpa6", experimental=device_type in gpa6.SKUS,
                      features={k: info[k] for k in gpa6.FEATURES})
     if native and code == "f5":
-        from . import vader5
+        from .drivers import vader5
         if vader5.matches(found):
             # Auto can cache this healthy node as ineligible. Only a deep
             # probe verifies the UUID and formats for the native editor.

@@ -413,9 +413,9 @@ def test_retiring_after_a_lost_reply_never_cancels_rollback():
     pad.faults[0xa0] = deque(["drop"])
     write = gpa6.Protocol.set_global
 
-    def retire_on_write(protocol, field, data):
+    def retire_on_write(protocol, field, data, **kwargs):
         try:
-            return write(protocol, field, data)
+            return write(protocol, field, data, **kwargs)
         finally:
             retired.set()
 

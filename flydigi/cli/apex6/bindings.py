@@ -6,7 +6,7 @@
 import json
 import sys
 
-from ... import gpa6, gpa6_profile
+from ...codecs.gpa6 import actions as native_actions, edits, layout, playback, profile, rules, wire
 from ...domain import controls
 from .profile import mapping_config, report_write
 from .session import Invocation
@@ -21,7 +21,7 @@ def action_target(text):
         target = {"type": kind.replace("-", "_"), "layer_id": int(value)}
     else:
         target = text
-    gpa6_profile.encode_target(target)
+    native_actions.encode_target(target)
     return target
 
 
@@ -33,33 +33,30 @@ def bind(job: Invocation) -> int:
                 raise ValueError("a button supports at most five activators")
             bindings = []
             for kind, target in args.action or ():
-                if kind not in gpa6_profile.ACTIVATORS:
+                if kind not in native_actions.ACTIVATORS:
                     raise ValueError("unknown activator type: " + kind)
                 bindings.append({"type": kind, "target": action_target(target)})
         except ValueError as exc:
             parser.error(str(exc))
     protocol = job.device.protocol
-    limits = args.command == "bind" and gpa6_profile.has_press_limits(protocol.info())
+    build = rules.from_info(protocol.info()) if args.command == "bind" else rules.APEX
+    policy = edits.EditPolicy(build, edits.Mode.COMMAND)
 
     def binding_warnings(config, actions):
         try:
             macros = config.macros(layer=args.layer)
-        except gpa6.ProtocolError:
+        except wire.ProtocolError:
             macros = []  # Opaque definitions should not block unrelated binding repairs.
-        return gpa6_profile.button_playback_warnings(actions, layer=args.layer, macros=macros)
+        return playback.button_playback_warnings(actions, layer=args.layer, macros=macros, rules=build)
 
     def edit_bindings(data):
-        config = gpa6_profile.MappingConfig(data)
+        config = profile.MappingConfig(data)
         if args.command == "layer-add":
             config.ensure_layer(args.number)
         elif args.action is not None or args.clear:
-            previous = config.activators(args.source, layer=args.layer)
-            config.set_activators(args.source, None if args.clear else bindings, layer=args.layer)
-            if limits:
+            policy.set_activators(config, args.source, None if args.clear else bindings, layer=args.layer)
+            if build.measured:
                 actions = config.activators(args.source, layer=args.layer)
-                error = gpa6_profile.button_edit_error(actions, previous=previous, layer=args.layer)
-                if error:
-                    raise ValueError(error)
                 for warning in binding_warnings(config, actions):
                     print(warning, file=sys.stderr)
         return config.blob
@@ -68,7 +65,7 @@ def bind(job: Invocation) -> int:
     result = ({"source": args.source, "layer": args.layer,
                "activators": config.activators(args.source, layer=args.layer)}
               if args.command == "bind" else {"layers": config.layer_ids()})
-    if limits:
+    if build.measured:
         warnings = binding_warnings(config, result["activators"])
         if warnings:
             result["playback_warnings"] = warnings
@@ -96,17 +93,17 @@ def zones(job: Invocation) -> int:
                     raise ValueError("zone ranges require 0 <= START <= STOP <= 255")
                 zone = {"start": low, "stop": high, "target": action_target(target)}
                 if args.command == "stick-zones":
-                    if parts[0] not in gpa6_profile.DIRECTIONS:
+                    if parts[0] not in layout.DIRECTIONS:
                         raise ValueError("unknown stick direction: " + parts[0])
                     zone["dir"] = parts[0]
                 zone_values.append(zone)
         except ValueError as exc:
             parser.error(str(exc))
     protocol = job.device.protocol
-    limits = gpa6_profile.has_press_limits(protocol.info())
+    build = rules.from_info(protocol.info())
+    policy = edits.EditPolicy(build, edits.Mode.COMMAND)
 
-    def edit_zones(data):
-        config = gpa6_profile.MappingConfig(data)
+    def change_zones(config):
         values = [] if args.clear else zone_values
         if args.command == "trigger-zones":
             config.trigger_zones(args.side, layer=args.layer)
@@ -114,18 +111,18 @@ def zones(job: Invocation) -> int:
                 config.set_trigger_zones(args.side, values, layer=args.layer)
         else:
             config.set_stick_zones(args.side, values, angle_mode=zone_mode, layer=args.layer)
-        if limits:
-            warnings = gpa6_profile.zone_playback_warnings(config, previous=gpa6_profile.MappingConfig(data))
-            if warnings:
-                raise ValueError(warnings[0])
+
+    def edit_zones(data):
+        config = profile.MappingConfig(data)
+        policy.apply_analog(config, change_zones, previous=config)
         return config.blob
 
     config = mapping_config(job, edit_zones, prepare_analog=True)
     result = (config.trigger_zones(args.side, layer=args.layer) if args.command == "trigger-zones"
               else config.stick_zones(args.side, layer=args.layer))
     report_write(job)
-    if limits:
-        for warning in gpa6_profile.zone_playback_warnings(config):
+    if build.measured:
+        for warning in playback.zone_playback_warnings(config, rules=build):
             print(warning, file=sys.stderr)
     print(json.dumps(result, indent=2))
     return 0
@@ -153,25 +150,28 @@ def macro(job: Invocation) -> int:
                 step["target" if target.startswith("{") else "key"] = json.loads(target) if target.startswith("{") else target
                 macro_steps.append(step)
     protocol = job.device.protocol
-    limits = gpa6_profile.has_press_limits(protocol.info())
+    build = rules.from_info(protocol.info())
+    policy = edits.EditPolicy(build, edits.Mode.COMMAND)
 
     def warn_macro(config, macro):
-        if limits and macro is not None:
-            warnings = gpa6_profile.macro_playback_warnings(macro["steps"], mode=macro["type"])
-            warnings.extend(gpa6_profile.macro_binding_warnings(config, macro, layer=args.layer))
+        if build.measured and macro is not None:
+            warnings = playback.macro_playback_warnings(macro["steps"], mode=macro["type"])
+            warnings.extend(playback.macro_binding_warnings(config, macro, layer=args.layer, rules=build))
             for warning in warnings:
                 print(f"Layer {args.layer} macro {macro['macro_id']}. {warning}", file=sys.stderr)
 
     def edit_macro(data):
-        config = gpa6_profile.MappingConfig(data)
+        config = profile.MappingConfig(data)
         if args.clear:
             config.clear_macro(args.id, layer=args.layer)
         else:
             if any(v is not None for v in (macro_steps, args.mode, args.interval, args.name, args.copy_from)):
-                config.set_macro(args.id, macro_steps, args.mode, args.interval, args.name, layer=args.layer,
-                                 press_limits=limits, copy_of=args.copy_from)
+                policy.set_macro(config, args.id, steps=macro_steps, macro_type=args.mode,
+                                 interval=args.interval, name=args.name, layer=args.layer,
+                                 copy_of=args.copy_from)
             if args.bind is not None:
-                config.set_activators(args.bind, [{"type": "simple", "target": {"type": "macro", "macro_id": args.id}}], layer=args.layer)
+                binding = {"type": "simple", "target": {"type": "macro", "macro_id": args.id}}
+                policy.set_activators(config, args.bind, [binding], layer=args.layer)
             warn_macro(config, config.macro(args.id, layer=args.layer))
         return config.blob
 

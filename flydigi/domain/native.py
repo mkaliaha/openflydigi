@@ -1,0 +1,120 @@
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+
+"""Immutable values shared by native editors, planners, drivers and package adapters."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, NamedTuple, Protocol
+
+
+class Profile(Protocol):
+    source: dict[str, Any]
+    cfg_id: int | None
+
+    def blocks(self) -> dict[int, bytes]: ...
+
+
+@dataclass(frozen=True)
+class _Object:
+    fields: tuple[tuple[str, object], ...]
+
+
+def _freeze(value: object) -> object:
+    if isinstance(value, dict):
+        return _Object(tuple((key, _freeze(item)) for key, item in sorted(value.items())))
+    if isinstance(value, (list, tuple)):
+        return tuple(_freeze(item) for item in value)
+    if value is None or isinstance(value, (str, bool, int, float)):
+        return value
+    raise TypeError("Unsupported profile metadata")
+
+
+def _thaw(value: object) -> Any:
+    if isinstance(value, _Object):
+        return {key: _thaw(item) for key, item in value.fields}
+    if isinstance(value, tuple):
+        return [_thaw(item) for item in value]
+    return value
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    """A working slot is independent of the source recorded by a package."""
+    uid: str
+    slot: int | None
+    name: str
+    metadata: _Object
+    values: tuple[tuple[int, bytes], ...]
+    captured_mapping: bytes | None = None
+
+    @classmethod
+    def capture(cls, config: Profile, *, captured_mapping: bytes | None = None) -> Snapshot:
+        source = _freeze(config.source)
+        if not isinstance(source, _Object):
+            raise ValueError("Missing profile source")
+        return cls(config.source["uid"], config.cfg_id, getattr(config, "name", ""), source,
+                   tuple(sorted((ram, bytes(blob)) for ram, blob in config.blocks().items())),
+                   None if captured_mapping is None else bytes(captured_mapping))
+
+    def source(self) -> dict[str, Any]:
+        return _thaw(self.metadata)
+
+    def blocks(self) -> dict[int, bytes]:
+        return dict(self.values)
+
+    def block(self, ram: int) -> bytes:
+        return self.blocks()[ram]
+
+    def same_baseline(self, other: Snapshot) -> bool:
+        """Capture timestamps and a library label carry no write authority."""
+        current, previous = self.source(), other.source()
+        for source in (current, previous):
+            source.pop("captured_at", None)
+        return (self.uid == other.uid and self.slot == other.slot
+                and self.values == other.values and current == previous)
+
+
+class Step(NamedTuple):
+    """One reversible mutation. Only a global field or motor side has a selector."""
+    ram: int
+    previous: bytes
+    after: bytes
+    selector: str | None = None
+
+
+@dataclass(frozen=True)
+class Plan:
+    before: Snapshot
+    wanted: Snapshot
+    steps: tuple[Step, ...]
+    save: bool
+    required_reads: tuple[int, ...]
+
+    def __post_init__(self) -> None:
+        if (type(self.save) is not bool or not self.before.uid
+                or type(self.before.slot) is not int or self.before.slot not in range(4)):
+            raise ValueError("Expected an active slot, identity and explicit persistence intent")
+        if self.before.uid != self.wanted.uid or self.before.slot != self.wanted.slot:
+            raise ValueError("A profile plan cannot switch controller or slot")
+        current = self.before.blocks()
+        for step in self.steps:
+            if step.ram not in self.required_reads or current.get(step.ram) != step.previous:
+                raise ValueError("Inconsistent configuration write sequence")
+            current[step.ram] = step.after
+        if current != self.wanted.blocks():
+            raise ValueError("Planned mutations do not produce the reviewed bytes")
+
+    @property
+    def touched(self) -> tuple[int, ...]:
+        return tuple(dict.fromkeys(step.ram for step in self.steps))
+
+
+@dataclass(frozen=True)
+class EditResult:
+    """Observed bytes from a narrow edit, optionally widened for a whole-slot Save."""
+    data: bytes
+    slot: int
+    save_acknowledged: bool
+    before: Snapshot | None = None
+    after: Snapshot | None = None

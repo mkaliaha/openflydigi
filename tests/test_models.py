@@ -1279,7 +1279,7 @@ def test_a_stick_edit_moves_the_curve_to_custom():
 
 
 def test_apex6_response_facade_reuses_stick_and_trigger_travel_models():
-    from flydigi.gpa6_profile import MappingConfig
+    from flydigi.codecs.gpa6.profile import MappingConfig
     from flydigi.mock.apex6 import FakeApex6
 
     class Profile(QObject):

@@ -25,6 +25,7 @@ Kirigami.Dialog {
     property string chosenId
     property string chosenName
     property string chosenWarnings
+    property int reviewId
     property string destination
     property string destinationLabel
     property int slot
@@ -105,12 +106,16 @@ Kirigami.Dialog {
             onClicked: {
                 library.chosenId = library.entry.id
                 library.chosenName = library.entry.name
-                library.chosenWarnings = App.profile.nativePlaybackLimits
-                    ? (library.entry.playback_warnings || []).join("\n") : ""
                 library.destination = App.devices.pad
                 library.destinationLabel = App.devices.currentLabel
                 library.slot = App.profile.cfgId
-                restorePrompt.open()
+                const review = App.library.reviewRestore(library.destination, library.slot,
+                                                         library.chosenId, App.profile.nativePlaybackLimits)
+                if (review) {
+                    library.reviewId = review
+                    library.chosenWarnings = App.library.reviewWarnings(review)
+                    restorePrompt.open()
+                }
             }
         }
         Controls.Label {
@@ -156,7 +161,7 @@ Kirigami.Dialog {
             enabled: library.onPad && library.clean && !App.library.busy
                      && App.devices.pad === library.destination && App.profile.cfgId === library.slot
             onTriggered: {
-                App.library.restore(library.destination, library.slot, library.chosenId, library.chosenWarnings)
+                App.library.restore(library.reviewId)
                 restorePrompt.close()
             }
         }

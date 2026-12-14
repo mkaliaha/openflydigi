@@ -46,10 +46,10 @@ and blocks writes. A rescan or **Check again** unlocks it only on a full
 match. The user can also discard and reload. Replacing the profile cancels open pickers
 and slider gestures so they cannot edit the newly loaded slot.
 
-The [writer](../../flydigi/vader5_backup.py) requires a verified recovery
+The [writer](../../flydigi/drivers/vader5.py) requires a verified recovery
 file and unchanged baseline before mutation. Only an explicit profile
 selection can send A2. A full restore replaces global settings and requires
-the original controller and slot. The [profile library](../../flydigi/vader5_library.py)
+the original controller and slot. The [profile library](../../flydigi/storage/vader5_library.py)
 can copy a compatible profile into the selected slot while preserving global
 settings. The Devices page also offers read-only diagnostics when backup fails.
 

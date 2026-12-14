@@ -4,6 +4,7 @@
 
 """Native profile feedback: independent web fixtures and guarded device edits."""
 from collections import deque
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -12,15 +13,31 @@ import sys
 import tempfile
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from flydigi import evdev, evdev_rumble, gpa6, gpa6_config, gpa6_profile, gpa6_haptics as haptics
+from flydigi import evdev, evdev_rumble, gpa6
+from flydigi.codecs.gpa6 import blocks, feedback, layout, profile
+from flydigi.drivers import feedback as haptics
 from test_apex6_editing import captured_pad
 from test_apex6_response import extensions, bare
 
 FIXTURES = json.loads((ROOT / 'tests/fixtures/apex6-haptics.json').read_text())
+
+
+@contextmanager
+def vibration_handles():
+    reader = SimpleNamespace(fileno=lambda: 17, abs={evdev.ABS_Z: 1, evdev.ABS_RZ: 1},
+                             axis=lambda code: .3, close=Mock())
+    output = Mock()
+    with patch.object(evdev, 'usb_device_of_hidraw', return_value='/selected/usb'), \
+         patch.object(evdev, 'find_device', return_value=('/selected/event', 'gamepad')), \
+         patch.object(evdev, 'Reader', return_value=reader), \
+         patch.object(evdev, 'input_belongs_to', return_value=True), \
+         patch.object(evdev_rumble, 'RumbleOutput', return_value=output), \
+         patch.object(haptics.select, 'select', return_value=([], [], [])):
+        yield reader, output
 
 
 class HapticTests(unittest.TestCase):
@@ -34,12 +51,12 @@ class HapticTests(unittest.TestCase):
 
     def config(self):
         pad = captured_pad()
-        return haptics.HapticConfig(pad.ram(5), pad.ram(6), haptic_grip=True)
+        return feedback.HapticConfig(pad.ram(5), pad.ram(6), haptic_grip=True)
 
     def test_five_levels_match_independent_vendor_full_profile_encoder(self):
         for case in FIXTURES['cases']:
             with self.subTest(target=case['target'], version=case['version'], level=case['level']):
-                config = haptics.HapticConfig(bytes.fromhex(case['before']['wrapped_hex']),
+                config = feedback.HapticConfig(bytes.fromhex(case['before']['wrapped_hex']),
                     captured_pad().ram(6), haptic_grip=case.get('haptic', False))
                 config.set_vibration(case['target'], enabled=case.get('enabled'), level=case['level'])
                 self.assertEqual(config.mapping.blob.hex(), case['after']['wrapped_hex'])
@@ -64,12 +81,13 @@ class HapticTests(unittest.TestCase):
     def test_unrelated_tlvs_flags_reserved_and_inactive_points_preserved(self):
         config = self.config()
         config.mapping._set_vibration_curve('grip','left',points=[(80,30),(170,190)])
-        data, _, records = gpa6_profile._layout(config.mapping.blob)
+        parsed = layout.parse(config.mapping.blob)
+        data, records = parsed.data, parsed.extensions
         start = next(start for key,start,_ in records if key == 8)
         raw = bytearray(data)
         raw[start+2] |= 0xe0
         raw[start+12:start+14] = b'xy'
-        config.mapping = gpa6_profile.MappingConfig(gpa6_config.wrap_blob(raw))
+        config.mapping = profile.MappingConfig(blocks.wrap_blob(raw))
         before = extensions(config.mapping.blob)
         config.set_vibration('grips', level=2)
         after = extensions(config.mapping.blob)
@@ -82,9 +100,10 @@ class HapticTests(unittest.TestCase):
     def test_duplicate_or_malformed_selected_tlv_refused(self):
         config=self.config()
         for tail in (b'\x08\x01x', b'\x08\x0c'+bytes(12)+b'\x08\x0c'+bytes(12)):
-            raw,_,records=gpa6_profile._layout(config.mapping.blob)
+            parsed = layout.parse(config.mapping.blob)
+            raw, records = parsed.data, parsed.extensions
             base=raw[:records[0][1]]
-            broken=haptics.HapticConfig(gpa6_config.wrap_blob(base+tail+b'\xff\0'),config.motors.blob)
+            broken=feedback.HapticConfig(blocks.wrap_blob(base+tail+b'\xff\0'),config.motors.blob)
             with self.assertRaises(gpa6.ProtocolError): broken.set_vibration('grips',level=1)
 
     def test_motor_switches_independent_and_preserve_other_bytes(self):
@@ -149,8 +168,8 @@ class HapticTests(unittest.TestCase):
         self.assertNotEqual(other_mapping, pad.ram(5))
         configure = gpa6.Protocol.configure_trigger
 
-        def lose_ack(protocol, side, mode, params):
-            configure(protocol, side, mode, params)
+        def lose_ack(protocol, side, mode, params, **kwargs):
+            configure(protocol, side, mode, params, **kwargs)
             if mode == 0:
                 pad.configs[0][5] = other_mapping
                 raise gpa6.ReplyTimeout("motor ACK lost after external mapping edit")
@@ -196,7 +215,7 @@ class HapticTests(unittest.TestCase):
         self.assertEqual(json.loads(result.stdout)['level'],2)
 
     def test_all_vendor_scene_parameters_and_decode(self):
-        names=list(haptics.SCENES)
+        names=list(feedback.SCENES)
         for case in FIXTURES['scenes']:
             with self.subTest(case=case):
                 config=self.config()
@@ -275,7 +294,6 @@ class HapticTests(unittest.TestCase):
     def test_vibration_test_routes_same_device_and_stops_without_writes(self):
         pad=captured_pad();values={evdev.ABS_Z:0,evdev.ABS_RZ:.3}
         reader=SimpleNamespace(fileno=lambda: 17,abs={evdev.ABS_Z:1,evdev.ABS_RZ:1},axis=values.__getitem__)
-        from unittest.mock import Mock
         reader.close=Mock();output=Mock()
         with patch.object(evdev,'usb_device_of_hidraw',return_value='/selected/usb'), \
              patch.object(evdev,'find_device',return_value=('/selected/event','gamepad')) as find, \
@@ -309,7 +327,6 @@ class HapticTests(unittest.TestCase):
         self.assertFalse(any(cmd in (0xa4,0x53,0x57) for cmd,_ in pad.history))
 
     def test_vibration_uses_no_status_queries_and_stops_on_disconnect(self):
-        from unittest.mock import Mock
         import threading
         pad=captured_pad()
         state={'held':True}
@@ -346,25 +363,51 @@ class HapticTests(unittest.TestCase):
             output.close.assert_called_once()
 
     def test_background_output_error_reaches_owner_and_closes_resources(self):
-        from unittest.mock import Mock
         import threading
         pad=captured_pad();failed=threading.Event()
-        reader=SimpleNamespace(fileno=lambda: 17,abs={evdev.ABS_Z:1,evdev.ABS_RZ:1},axis=lambda code:.3,close=Mock())
-        output=Mock()
         def fail(*args):failed.set();raise OSError('output disconnected')
-        output.play.side_effect=fail
-        with patch.object(evdev,'usb_device_of_hidraw',return_value='/selected/usb'), \
-             patch.object(evdev,'find_device',return_value=('/selected/event','gamepad')), \
-             patch.object(evdev,'Reader',return_value=reader), \
-             patch.object(evdev,'input_belongs_to',return_value=True), \
-             patch.object(evdev_rumble,'RumbleOutput',return_value=output), \
-             patch.object(haptics.select,'select',return_value=([],[],[])):
+        with vibration_handles() as (reader, output):
+            output.play.side_effect=fail
             with self.assertRaisesRegex(OSError,'output disconnected'):
                 with haptics.VibrationTest(pad) as test:
                     self.assertTrue(failed.wait(2))
                     test._worker.join(2)
                     test.tick()
             output.close.assert_called_once();reader.close.assert_called_once()
+
+    def test_vibration_reports_failure_after_last_tick_on_context_exit(self):
+        import threading
+        for failing in ('play', 'stop'):
+            with self.subTest(failing=failing), vibration_handles() as (reader, output):
+                playing, release = threading.Event(), threading.Event()
+
+                def play(*args):
+                    playing.set()
+                    if not release.wait(2):
+                        raise TimeoutError('owner did not release play')
+                    if failing == 'play':
+                        raise OSError('late play failure')
+
+                output.play.side_effect = play
+                if failing == 'stop':
+                    output.stop.side_effect = OSError('late stop failure')
+                with self.assertRaisesRegex(OSError, f'late {failing} failure'):
+                    with haptics.VibrationTest(captured_pad()) as test:
+                        self.assertTrue(playing.wait(2))
+                        test.tick()
+                        release.set()
+                self.assertFalse(test._worker.is_alive())
+                output.close.assert_called_once()
+                reader.close.assert_called_once()
+
+    def test_vibration_shutdown_preserves_owner_error(self):
+        with vibration_handles() as (reader, output):
+            output.stop.side_effect = OSError('late stop failure')
+            with self.assertRaisesRegex(ValueError, 'owner failure'):
+                with haptics.VibrationTest(captured_pad()):
+                    raise ValueError('owner failure')
+            output.close.assert_called_once()
+            reader.close.assert_called_once()
 
     def test_rumble_output_uses_finite_effect_and_stops_before_erasing(self):
         import ctypes

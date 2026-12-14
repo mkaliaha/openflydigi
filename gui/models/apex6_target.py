@@ -4,7 +4,7 @@
 """Shared native output fields for button actions, analog zones and macro steps."""
 from copy import deepcopy
 
-from flydigi import gpa6_actions as actions, gpa6_profile
+from flydigi.codecs.gpa6 import actions, edits, playback, rules
 from flydigi.domain import controls
 
 BUTTON_LABELS = {
@@ -15,10 +15,16 @@ BUTTON_LABELS = {
     "m1": "M1", "m2": "M2", "m3": "M3", "m4": "M4", "m5": "LM", "m6": "RM",
     "none": "Disabled",
 }
-TARGET_LABELS = ["Gamepad button", "Keyboard key", "Mouse button", "Consumer key",
-                 "Turbo button", "Hold Shift layer", "Toggle Shift layer", "Macro",
-                 "Move mouse", "Mouse wheel", "Left stick", "Right stick",
-                 "Left trigger", "Right trigger", "Vibration"]
+TARGET_LABELS = {
+    "btn_gamepad": "Gamepad button", "btn_keyboard": "Keyboard key",
+    "btn_mouse": "Mouse button", "btn_consumer": "Consumer key",
+    "turbo_gamepad": "Turbo button", "layer_hold": "Hold Shift layer",
+    "layer_toggle": "Toggle Shift layer", "macro": "Macro",
+    "simulate_mouse_move": "Move mouse", "simulate_mouse_wheel": "Mouse wheel",
+    "simulate_joystick_left": "Left stick", "simulate_joystick_right": "Right stick",
+    "simulate_linear_left": "Left trigger", "simulate_linear_right": "Right trigger",
+    "simulate_moto": "Vibration",
+}
 FIELD_LABELS = {
     "id": "Button", "button_id": "Button", "key_id": "Keyboard usage ID",
     "modifier": "Modifier mask", "mouse_id": "Mouse button ID",
@@ -37,22 +43,27 @@ class TargetFields:
     Keep Qt signals/properties on the owning model: inherited notify signals
     in PySide's generated metaobjects are not safe on the supported Qt builds.
     """
-    def __init__(self, editor, *, zone=False):
+    def __init__(self, editor, profile, *, zone=False):
+        self._profile = profile
         self._editor = editor
         self._zone = zone
 
     @property
     def _v110(self):
-        return self._editor._profile.mappingFeaturesAvailable
+        return self._profile.mappingFeaturesAvailable
+
+    @property
+    def policy(self):
+        package = self._profile.nativeConfig
+        build = rules.from_info(package.source) if package is not None else rules.APEX
+        return edits.EditPolicy(build, edits.Mode.DRAFT)
 
     @property
     def playbackLimits(self):
-        package = self._editor._profile.nativeConfig
-        return package is not None and gpa6_profile.has_press_limits(package.source)
+        return self.policy.rules.measured
 
     def buttonLabel(self, value):
-        package = self._editor._profile.nativeConfig
-        if value in ("m5", "m6") and package is not None and package.source["device_type"] == 130:
+        if value in ("m5", "m6") and self.policy.rules.loader is rules.Loader.VADER:
             return value.upper()
         return BUTTON_LABELS.get(value, str(value))
 
@@ -93,7 +104,7 @@ class TargetFields:
 
     @property
     def targetNames(self):
-        return [TARGET_LABELS[list(actions.TARGETS).index(t)] for t in self._types]
+        return [TARGET_LABELS.get(t, t) for t in self._types]
 
     @property
     def target(self):
@@ -151,7 +162,7 @@ class TargetFields:
         values = [v for v, _ in choices]
         scale = 10 if name == "turbo_interval_10ms" else 1
         if name == "turbo_interval_10ms" and self._v110:
-            high = gpa6_profile.MAX_TURBO_110
+            high = actions.MAX_TURBO_110
         elif name == "key_id" and not entry["target"]["modifier"]:
             if self._v110:
                 high = 254
@@ -181,12 +192,12 @@ class TargetFields:
 
     def _choices(self, field):
         if field in ("id", "button_id"):
-            outputs = gpa6_profile.ONBOARD_OUTPUTS if self._v110 else tuple(actions.BUTTONS)
-            if self._editor._profile.allowNativeDisable and (not self._v110 or field == "id"):
+            outputs = actions.ONBOARD_OUTPUTS if self._v110 else tuple(actions.BUTTONS)
+            if self.policy.rules.accepts_disabled_button and (not self._v110 or field == "id"):
                 outputs = (*outputs, "none")
             return [(key, self.buttonLabel(key)) for key in outputs]
         if field == "consumer_id" and self.playbackLimits:
-            return [(key, str(key)) for key in gpa6_profile.CONSUMER_IDS]
+            return [(key, str(key)) for key in playback.CONSUMER_IDS]
         if field == "layer_id":
             return [(i, "Base" if i == 0 else f"Shift {i}") for i in self._read()["layers"]
                     if i or not self.playbackLimits]

@@ -175,7 +175,7 @@ selection. A failed verification must never replay the edit.
 On Vader 5 Pro 7.2.2.8, the [Vader editor](models/vader5.py) shares the
 native XMUL controls and protocol 110 checks with Apex 6. It supplies
 Vader input labels and omits the unsupported Disable action. The worker
-opens a fresh handle for each device operation. The [backend](../flydigi/vader5_backup.py)
+opens a fresh handle for each device operation. The [backend](../flydigi/drivers/vader5.py)
 checks the firmware, UUID, active slot and reviewed bytes before writing.
 `VaderRequest` carries copies of the baseline and proposed configuration.
 Global settings write immediately. Lighting and profile writes preserve
@@ -227,8 +227,11 @@ native operations through `apex6.py` and rejects GPA6 handles in the legacy
 Do not retry native writes automatically or redirect an edit to a different
 pad or slot after reconnecting.
 
-`ProfileModel` holds a `gpa6_backup.ProfileConfig` package. Native editors
-work on copies through backend methods. The legacy submodels receive no
+`ProfileModel` compares immutable `domain.native.Snapshot` values. Native
+editors work on copies of `codecs.gpa6.profiles.ProfileConfig`. Only the
+matching worker reply can advance the baseline with verified bytes.
+After an unconfirmed Save the worker rejects queued mutations for the
+same UUID until it reads the full active profile. The legacy submodels receive no
 native config. Mapping changes refresh the native editors together so layer
 and macro choices stay current. `TargetFields` supplies typed outputs and
 each Qt model provides its own notifications.
@@ -312,7 +315,7 @@ and nonlinear curves. Physical behavior still needs verification.
 
 `Apex6MotionMappingModel` adds **Tilt to stick** on Gyro and **Stick to
 mouse** on Sticks. The gate is the device's reported mapping protocol
-(`gpa6_config.supports_mapping_features`), which allows protocol 110 even
+(`codecs.gpa6.blocks.supports_mapping_features`), which allows protocol 110 even
 when the loaded profile still uses XMUL 1.9. The backend prepares a 1.10
 mapping for these edits. See [XMUL firmware requirements](../docs/protocol/gpa6.md#xmul-110-on-pro-firmware-9086).
 
@@ -355,9 +358,9 @@ Gyro, Vibration, Triggers, Lighting, xHaptics on supported pads and DualSense. S
 `App.screen.nativePanel`.
 
 Native Triggers exposes scenes and response/zones without depending on the legacy
-force-effect capability flag. Profile library actions reuse `gpa6_backup.Library`.
+force-effect capability flag. Profile library actions reuse `storage.apex6.Library`.
 Native screen uploads reuse `gpa6_screen.upload_picture` with the submitting UUID.
-The Vibration page shares the CLI’s `gpa6_haptics.VibrationTest` backend.
+The Vibration page shares the CLI’s `drivers.feedback.VibrationTest` backend.
 The worker ends the test after ten seconds or when the user presses Stop.
 
 ## The QML shell
