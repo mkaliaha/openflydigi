@@ -26,6 +26,9 @@ Kirigami.ScrollablePage {
     objectName: "dockPage"
     title: "Dock"
 
+    readonly property bool dockLightingEnabled: App.dock.present
+        && (App.dock.ledSync || App.dock.showAnimationWhenCharging)
+
     // Which swatch the colour dialog is editing.
     property int editingColour: -1
 
@@ -142,29 +145,25 @@ Kirigami.ScrollablePage {
                 + "acknowledge a change, the switch returns to its last confirmed position."
         }
 
-        // Not a rule this enforces -- both switches are set as asked, because a
-        // page that silently turned one off would be lying about the device's
-        // state. What it does is say which one wins, at the moment the two are
-        // on together, rather than leaving a switch that visibly does nothing.
-        Kirigami.InlineMessage {
+        FirmwareNotice {
             objectName: "dockSleepConflict"
-            Layout.fillWidth: true
-            Layout.leftMargin: Kirigami.Units.largeSpacing
-            Layout.rightMargin: Kirigami.Units.largeSpacing
-            visible: App.dock.present && App.dock.sleepWhenCharging
-                     && (App.dock.ledSync || App.dock.showAnimationWhenCharging)
-            type: Kirigami.MessageType.Information
-            text: {
-                const shadowed = [];
-                if (App.dock.ledSync)
-                    shadowed.push("Lighting sync");
+            applies: page.dockLightingEnabled && App.dock.sleepWhenCharging
+            symptom: "“Sleep while docked” turns off both the pad and dock lights."
+            workaround: "Turn it off to use " + (App.dock.ledSync && App.dock.showAnimationWhenCharging
+                ? "Lighting sync and Power display." : App.dock.ledSync ? "Lighting sync." : "Power display.")
+        }
+
+        // CD2 reports occupancy and charge, but cannot identify the seated pad.
+        FirmwareNotice {
+            objectName: "dockWakeLighting"
+            applies: page.dockLightingEnabled && !App.dock.sleepWhenCharging
+            symptom: "After you turn off “Sleep while docked”, an Apex 6 Pro may return to its own lighting effect."
+            workaround: {
+                if (App.dock.showAnimationWhenCharging && App.dock.ledSync)
+                    return "Toggle Power display off and back on for the charging animation, or Lighting sync for other effects.";
                 if (App.dock.showAnimationWhenCharging)
-                    shadowed.push("Power display");
-                return "“Sleep while docked” wins over "
-                     + shadowed.join(" and ")
-                     + " for as long as a pad is in the dock, since both "
-                     + "devices' lighting is off then. Space Station forces "
-                     + "these apart in its own window for the same reason.";
+                    return "Toggle Power display off and back on to restore the charging animation.";
+                return "Toggle Lighting sync off and back on to restore the effect.";
             }
         }
 
@@ -189,9 +188,7 @@ Kirigami.ScrollablePage {
             ModelSwitch {
                 objectName: "dockLedSync"
                 text: "Lighting sync"
-                description: "keep the dock's lighting in step with the pad's — "
-                           + "the two arrange it between themselves, with nothing "
-                           + "host-side in the loop"
+                description: "Sync the pad’s light strip with ordinary dock effects."
                 value: App.dock.ledSync
                 onMoved: (wanted) => App.dock.ledSync = wanted
             }
@@ -213,7 +210,7 @@ Kirigami.ScrollablePage {
                 text: "Power display"
                 // Space Station forces this and Intelligent start apart in its
                 // own UI. Nothing in the firmware does, so nothing here does.
-                description: "play the charge animation while a pad is docked"
+                description: "Show the charging animation even when Lighting sync is off."
                 value: App.dock.showAnimationWhenCharging
                 onMoved: (wanted) => App.dock.showAnimationWhenCharging = wanted
             }

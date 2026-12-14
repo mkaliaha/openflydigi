@@ -437,6 +437,15 @@ during stop and retirement.
 `App.device.error` feeds a single `Kirigami.InlineMessage` on `pageStack`.
 Transient updates use `showPassiveNotification`.
 
+Use [FirmwareNotice](qml/components/FirmwareNotice.qml) beside the relevant
+controls for a device quirk with a known workaround. Bind `applies` to the
+page’s current model state, describe what the user sees in `symptom` and
+give the recovery steps in `workaround`. The notice only displays text.
+Keep command dispatch and safety checks in the existing operation paths.
+For example, the [Dock page](qml/pages/DockPage.qml) names the affected
+pad in its message because the CD2 cannot identify the seated controller.
+The selected pad in the desktop may be a different device.
+
 The legacy Buttons page groups rows by the `cluster` role. The six
 `KEY_CLUSTERS` groups in `models/profile.py` cover face buttons, D-pad,
 shoulders and triggers, sticks, system buttons and paddles. Apex 5 has 23

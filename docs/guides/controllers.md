@@ -430,5 +430,11 @@ If a transfer stops partway through, select the dock again and upload the
 whole effect to replace any partial animation.
 
 Switch changes apply immediately. Turning on **Sleep while docked** makes
-both devices go dark while charging. Lighting sync and the power display
-keep their settings and become visible again when sleep is off.
+both devices go dark while charging. **Power display** controls the pad’s
+light strip during the charging animation even with **Lighting sync** off.
+Other dock effects need **Lighting sync** to appear on the pad.
+
+After you turn off **Sleep while docked**, an **Apex 6 Pro** may return
+to its own lighting effect. Toggle **Power display** off and back on for
+the charging animation, or **Lighting sync** for other effects. The Apex 5
+resumed syncing on its own in the same test.
