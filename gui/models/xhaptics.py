@@ -84,7 +84,6 @@ class XHapticsModel(QObject):
         self._diagnostics_since = 0
         self._data = {}
         self._busy = self._listing = self._stopping = False
-        self._launching = False
         self._playback = PlaybackStatus()
         self._streams = []
         self._serial = ""
@@ -352,7 +351,7 @@ class XHapticsModel(QObject):
 
     @Slot(str, bool, bool)
     def start(self, serial, grips, triggers):
-        if self._closed or self._launching or self.running or not self._ready or self._busy or self._fetching:
+        if self._closed or self.running or not self._ready or self._busy or self._fetching:
             return
         if self._mode() != "audio":
             if not self._data.get("racingReady"):
@@ -367,26 +366,15 @@ class XHapticsModel(QObject):
             source = self._serial = serial
         argv = desktop.command(self._selector, self._data["game"], source, grips, triggers)
         self._output = dict(serial=serial, grips=grips, triggers=triggers)
-        # Signals are synchronous. A slot can stop, replace the pad or
-        # shut down before QProcess has a Starting state to terminate.
-        self._launching = True
-        try:
-            self.streamsChanged.emit()
-            if self._output:
-                self._diagnostics_since = time.time()
-                self.diagnosticsChanged.emit()
-        finally:
-            self._launching = False
-        if not self._output or self._closed or not self._ready:
-            self._diagnostics_since = 0
-            self._output = {}
-            return
+        self._diagnostics_since = time.time()
         self._playback = PlaybackStatus(serial if self._mode() == "audio" else "")
         self._status = self._playback.message
         environment = QProcessEnvironment.systemEnvironment()
         environment.insert(renderer.EVENTS, "1")
         self._process.setProcessEnvironment(environment)
         self._process.start(argv[0], argv[1:])
+        self.streamsChanged.emit()
+        self.diagnosticsChanged.emit()
         self.playbackChanged.emit()
 
     def _started(self):
@@ -430,9 +418,6 @@ class XHapticsModel(QObject):
 
     @Slot()
     def stop(self):
-        if self._launching:
-            self._output = {}
-            return
         if self.running and not self._stopping:
             self._stopping = True
             self._status = "Stopping playback…"

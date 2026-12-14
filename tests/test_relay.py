@@ -55,8 +55,6 @@ def open_ctrl_tests(results):
         ctrl, error = link._open_ctrl()
         results.append(check("an Apex 5 opens for the relay",
                              ctrl is not None and error is None, str(error)))
-        results.append(check("and its force triggers are driven",
-                             link.has_triggers))
         if ctrl is not None:
             ctrl.close()
 
@@ -166,10 +164,6 @@ class FakeLink(relay.PadLink):
     def _open_ctrl(self):
         if not (self.bus.present and self.bus.ctrl_present):
             return None, "no vendor node"
-        # The real one sets this from the identify read. Modelled as an Apex 5,
-        # since that is what every test below is about; leaving it False would
-        # quietly exercise the Vader path in tests that are not about it.
-        self.has_triggers = True
         return FakeNode(self.bus, "/dev/hidraw7", 31), None
 
     def _node_present(self):

@@ -21,7 +21,7 @@ from flydigi.drivers.access import observation
 from flydigi.mock.apex6 import FakeApex6, FakeVader5
 from flydigi.mock.pad import FakePad
 from flydigi.runtime import uhid_relay, usbip_relay
-from flydigi.runtime.legacy_relay import LegacyInput
+from flydigi.runtime.legacy_relay import LegacyInput, connected_input
 from flydigi.runtime.legacy_feedback import Inbox, LegacyFeedback, MAX_EDGES, MAX_LATENCY
 from flydigi.runtime.relay_workers import RelayWorker, Wakeup
 
@@ -95,6 +95,35 @@ class EligibilityTests(unittest.TestCase):
                         self.assertTrue(link._resolve())
                         usb.assert_not_called()
 
+    def test_dump_keeps_input_without_opening_a_feedback_handle(self):
+        for dump in (True, False):
+            ctrl = FakePad()
+            row = self.discover(ctrl)
+            reader = Mock(path="input", axes={})
+            reader.belongs_to.return_value = True
+            reader.axis.return_value = 0
+            reader.pressed.return_value = False
+            args = SimpleNamespace(dump=dump, no_motion=True)
+            with self.subTest(dump=dump), patch.object(registry, "find", return_value=row), \
+                    patch.object(registry, "open_pad", return_value=ctrl), \
+                    patch.object(relay.evdev, "usb_device_of_hidraw", return_value="usb"), \
+                    patch.object(relay.PadLink, "_open_reader", return_value=(reader, "mock", None)), \
+                    patch.object(relay.effects, "rumble") as rumble:
+                with connected_input(args, registry.key(row), None, None, lambda _: None) as source:
+                    self.assertTrue(source.pad.connected)
+                    self.assertIs(source.pad.ctrl, None if dump else ctrl)
+                    inbox = Inbox()
+                    inbox.on_output(output(motors=(44, 2), left=(1, 22, 44)))
+                    LegacyFeedback(source.pad, inbox).step()
+                    self.assertEqual(bool(ctrl.live_effects), not dump)
+                    self.assertEqual(rumble.called, not dump)
+                if dump:
+                    self.assertFalse(ctrl.live_effects)
+                    rumble.assert_not_called()
+                else:
+                    self.assertEqual({side: effect[0] for side, effect in ctrl.live_effects.items()}, {1: 0, 2: 0})
+                    rumble.assert_called_with(ctrl, 0, 0, wait=0.0)
+
     def test_full_selector_cannot_switch_driver_or_authorize_a_changed_peer(self):
         good = self.discover(FakeApex6())
         selector = registry.key(good)
@@ -143,7 +172,7 @@ class HandleTests(unittest.TestCase):
 
     def test_closed_log_cannot_skip_cleanup_of_other_outputs(self):
         link = relay.PadLink(log=Mock(side_effect=BrokenPipeError))
-        link._motion_requested = link.has_triggers = True
+        link._motion_requested = True
         ctrl = link.ctrl = Mock()
         with patch.object(relay.motion, "disable", return_value=False), \
                 patch.object(relay.effects, "rumble") as rumble, \
@@ -161,7 +190,8 @@ class HandleTests(unittest.TestCase):
                     patch.object(link, "_open_ctrl", return_value=(ctrl, None)), \
                     patch.object(relay.motion, "enable", side_effect=failure, return_value=False), \
                     patch.object(relay.motion, "disable") as disable, \
-                    patch.object(relay.effects, "rumble"):
+                    patch.object(relay.effects, "rumble"), \
+                    patch.object(relay.effects, "reset_triggers") as reset:
                 if failure:
                     with self.assertRaises(KeyboardInterrupt):
                         link.open()
@@ -170,6 +200,7 @@ class HandleTests(unittest.TestCase):
                 self.assertFalse(link.motion_on)
                 link.close()
                 disable.assert_called_once_with(ctrl)
+                reset.assert_called_once_with(ctrl)
                 reader.close.assert_called_once()
                 ctrl.close.assert_called_once()
 
@@ -434,7 +465,6 @@ class LegacyFeedbackTests(unittest.TestCase):
         self.now = 1.0
         self.inbox = Inbox(meter=True, clock=lambda: self.now)
         self.pad = relay.PadLink()
-        self.pad.has_triggers = True
         self.pad.ctrl = Mock()
         self.audio = Mock()
         self.audio.update.return_value = (64, 80)
@@ -541,13 +571,6 @@ class LegacyFeedbackTests(unittest.TestCase):
                 self.feedback.step()
                 self.pad.ctrl.send.assert_called_once()
                 self.rumble.assert_not_called()
-
-    def test_unavailable_force_triggers_never_disable_rumble(self):
-        self.pad.has_triggers = False
-        self.inbox.on_output(output(motors=(44, 2), left=(2,), right=(5,)))
-        self.feedback.step()
-        self.pad.ctrl.send.assert_not_called()
-        self.rumble.assert_called_once_with(self.pad.ctrl, 44, 2, wait=0.0)
 
 
 if __name__ == "__main__":

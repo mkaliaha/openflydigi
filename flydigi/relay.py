@@ -312,7 +312,6 @@ class PadLink:
         self.name = None
         self.motion_on = False
         self._motion_requested = False
-        self.has_triggers = False
         # Bumped every time a node is newly opened, so a caller can tell "the
         # same pad I had last iteration" from "a pad that has just arrived and
         # remembers nothing" -- the pad drops live trigger effects when it
@@ -478,7 +477,6 @@ class PadLink:
             ctrl = self._legacy_handle()
         except (OSError, DeviceNotFound, DeviceBusy, identity.WrongDevice) as exc:
             return None, f"Vendor feedback unavailable: {exc}"
-        self.has_triggers = True  # _legacy_handle requires force triggers.
         return ctrl, None
 
     # -- reading ------------------------------------------------------------
@@ -632,9 +630,8 @@ class PadLink:
                         effects.rumble(self.ctrl, 0, 0, wait=0.0)
                     except (OSError, DeviceBusy) as exc:
                         self._log(f"rumble cleanup failed: {exc}")
-                    if self.has_triggers:
-                        result = effects.reset_triggers(self.ctrl)
-                        if not result.confirmed:
-                            self._log(f"trigger reset incomplete: {result.summary()}")
+                    result = effects.reset_triggers(self.ctrl)
+                    if not result.confirmed:
+                        self._log(f"trigger reset incomplete: {result.summary()}")
             finally:
                 self._close_nodes()

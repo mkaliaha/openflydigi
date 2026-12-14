@@ -31,8 +31,11 @@ def fusion_options(args, parser, root):
     if args.stream == "silence":
         if not args.duration:
             parser.error("--stream silence requires --duration TIME")
-    elif not args.stream.isascii() or not args.stream.isdecimal() or not args.stream.strip("0"):
-        parser.error("--stream needs a positive PipeWire serial or silence")
+    else:
+        # The renderer reports the selected serial as a decimal number.
+        args.stream = args.stream.lstrip("0")
+        if not args.stream.isascii() or not args.stream.isdecimal():
+            parser.error("--stream needs a positive PipeWire serial or silence")
 
     from flydigi import xhaptics_presets, xhaptics_profiles
     try:

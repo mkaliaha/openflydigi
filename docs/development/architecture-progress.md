@@ -312,8 +312,10 @@ Review reproduced and fixed additional failures in the integrated tree.
 A malformed second trigger can no longer leave the first one bound.
 A lost logging destination cannot interrupt Auto or relay cleanup. A slow
 DSP call cannot revive an expired level or deliver a GPA6 tick after
-disconnect. A synchronous stop, target change or shutdown cancels desktop
-startup. Conflicting capture records cannot reclassify a failed exit.
+disconnect. The pre-launch cancellation test installed signal handlers
+absent from the desktop. Stop, target change and shutdown can cancel
+playback once QProcess starts. Conflicting capture records cannot
+reclassify a failed exit.
 A closed Horizon acknowledgment pipe still requires a complete last record.
 Apex 6 reads the Auto grant before its preset and treats selector aliases
 as one pad. Duplicate grants are rejected without changing the file.
