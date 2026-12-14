@@ -48,7 +48,7 @@ Kirigami.ScrollablePage {
 
     DiscardProfileDialog {
         id: reload
-        objectName: "nativeReloadDialog"
+        objectName: "gpa6ReloadDialog"
         controller: root.controller
     }
 
@@ -59,7 +59,7 @@ Kirigami.ScrollablePage {
         contentItem: ColumnLayout {
             spacing: Kirigami.Units.smallSpacing
             Controls.Label {
-                objectName: "nativeFooterMessage"
+                objectName: "gpa6FooterMessage"
                 Layout.fillWidth: true
                 Layout.preferredWidth: 0
                 wrapMode: Text.Wrap
@@ -134,7 +134,7 @@ Kirigami.ScrollablePage {
             visible: !root.controller.restoring && (root.overview || !root.controller.loaded || root.recovery)
             enabled: root.controller.canReload
             Controls.Button {
-                objectName: "nativeRead"
+                objectName: "gpa6Read"
                 text: root.controller.verifyRequired ? "Check again"
                       : root.controller.loaded ? "Reload" : "Read active profile"
                 icon.name: "view-refresh"
@@ -146,7 +146,7 @@ Kirigami.ScrollablePage {
                 }
             }
             Controls.Button {
-                objectName: "nativeDiscardAndReload"
+                objectName: "gpa6DiscardAndReload"
                 visible: root.controller.verifyRequired
                 text: root.controller.dirty ? "Discard and reload…" : "Reload"
                 onClicked: reload.request(-1)
@@ -167,7 +167,7 @@ Kirigami.ScrollablePage {
                     && (root.sectionId === "macros" || root.sectionId === "vibration")
             visible: active
             enabled: root.controller.busy || !writeActions.numberInput?.invalid
-            sourceComponent: NativeFeature {
+            sourceComponent: Gpa6Feature {
                 controller: root.controller
                 sectionId: root.sectionId === "macros" ? "record" : "vibrationTest"
             }
@@ -184,7 +184,7 @@ Kirigami.ScrollablePage {
             // A profile write can leave editing open for the next draft.
             enabled: root.overview || root.settings || (root.controller.editable
                      && (!root.lighting || !root.controller.refreshing))
-            sourceComponent: NativeFeature {
+            sourceComponent: Gpa6Feature {
                 controller: root.controller
                 sectionId: root.sectionId
             }
@@ -193,7 +193,7 @@ Kirigami.ScrollablePage {
             Layout.fillWidth: true
             active: root.overview && root.controller.featureName("backups") !== ""
             visible: active
-            sourceComponent: NativeFeature {
+            sourceComponent: Gpa6Feature {
                 controller: root.controller
                 sectionId: "backups"
             }

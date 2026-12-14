@@ -387,16 +387,16 @@ class Fixture(QObject):
         self._screen_reads = 0
         self._settings_reads = 0
         self._legacy_controller = app.thread.worker.executor._controller
-        self._native = None
+        self._gpa6_pad = None
         # Connected after each model's own handler, so by the time a counter
         # moves the model already holds the new config.
         app.thread.worker.profile_loaded.connect(self._count_profile_read)
         app.thread.worker.current_profile_loaded.connect(self._count_current_read)
         app.thread.worker.lighting_loaded.connect(self._count_lighting_read)
         app.settings.observed.connect(self._count_settings_read)
-        app.profile.native.snapshotChanged.connect(self._count_native_snapshot)
+        app.profile.gpa6Controller.snapshotChanged.connect(self._count_gpa6_snapshot)
 
-    def _count_native_snapshot(self, snapshot, decision):
+    def _count_gpa6_snapshot(self, snapshot, decision):
         self._count_profile_read()
         self._count_lighting_read()
 
@@ -404,13 +404,13 @@ class Fixture(QObject):
     @Slot(bool)
     def useApex6(self, updated=False):
         from flydigi.mock.apex6 import FakeApex6
-        self._native = FakeApex6(versions=(25, 110, 10)) if updated else FakeApex6()
+        self._gpa6_pad = FakeApex6(versions=(25, 110, 10)) if updated else FakeApex6()
         worker = self._app.thread.worker
         worker.executor._drop()
-        worker.executor._controller = lambda: self._native
-        install_pad(self._app, self._native)
+        worker.executor._controller = lambda: self._gpa6_pad
+        install_pad(self._app, self._gpa6_pad)
         self._app.selection.backend_key = None
-        self._app.selection.backend_changed("k6", self._native.uid)
+        self._app.selection.backend_changed("k6", self._gpa6_pad.uid)
         self._app.reload()
 
     @Slot()
@@ -424,58 +424,58 @@ class Fixture(QObject):
         self._app.reload()
 
     @Property("QVariantMap", notify=changed)
-    def nativeSettings(self):
+    def gpa6Settings(self):
         from flydigi.codecs.gpa6 import blocks
-        return blocks.global_config(self._native.ram(1), 22) if self._native else {}
+        return blocks.global_config(self._gpa6_pad.ram(1), 22) if self._gpa6_pad else {}
 
     @Property("QVariantMap", notify=changed)
-    def nativeLighting(self):
+    def gpa6Lighting(self):
         from flydigi.codecs.gpa6 import blocks
-        return blocks.lighting_config(self._native.ram(4)) if self._native else {}
+        return blocks.lighting_config(self._gpa6_pad.ram(4)) if self._gpa6_pad else {}
 
     @Property(int, notify=changed)
-    def nativeSlot(self):
-        return self._native.slot if self._native else -1
+    def gpa6Slot(self):
+        return self._gpa6_pad.slot if self._gpa6_pad else -1
 
     @Slot(result=int)
-    def nativeSaveCount(self):
-        return sum(cmd == 0xa7 for cmd, _ in self._native.history)
+    def gpa6SaveCount(self):
+        return sum(cmd == 0xa7 for cmd, _ in self._gpa6_pad.history)
 
     @Slot(int, str, result="QVariantList")
-    def nativeActions(self, layer, source):
+    def gpa6Actions(self, layer, source):
         from flydigi.codecs.gpa6.profile import MappingConfig
-        return MappingConfig(self._native.ram(5)).activators(source, layer=layer) or []
+        return MappingConfig(self._gpa6_pad.ram(5)).activators(source, layer=layer) or []
 
     @Slot(int, result="QVariantList")
-    def nativeMacros(self, layer):
+    def gpa6Macros(self, layer):
         from flydigi.codecs.gpa6.profile import MappingConfig
-        return MappingConfig(self._native.ram(5)).macros(layer=layer)
+        return MappingConfig(self._gpa6_pad.ram(5)).macros(layer=layer)
 
     @Slot(str, result="QVariantMap")
-    def nativeFeedback(self, target):
+    def gpa6Feedback(self, target):
         from flydigi.codecs.gpa6.feedback import HapticConfig
-        config = HapticConfig(self._native.ram(5), self._native.ram(6),
-                              haptic_grip=bool(self._native.features & 128))
+        config = HapticConfig(self._gpa6_pad.ram(5), self._gpa6_pad.ram(6),
+                              haptic_grip=bool(self._gpa6_pad.features & 128))
         result = {"vibration": config.vibration(target)}
         if target != "grips":
             result["scene"] = config.trigger_scene(target)
         return json.loads(json.dumps(result))
 
     @Slot(result="QVariantMap")
-    def nativeMappingFeatures(self):
+    def gpa6MappingFeatures(self):
         from flydigi.codecs.gpa6.profile import MappingConfig
-        return json.loads(json.dumps(MappingConfig(self._native.ram(5)).mapping_features()))
+        return json.loads(json.dumps(MappingConfig(self._gpa6_pad.ram(5)).mapping_features()))
 
     @Slot(result="QVariantMap")
-    def nativeGyro(self):
+    def gpa6Gyro(self):
         from flydigi.codecs.gpa6.profile import MappingConfig
-        config = MappingConfig(self._native.ram(5))
+        config = MappingConfig(self._gpa6_pad.ram(5))
         return json.loads(json.dumps({**config.motion(), "curve": config.motion_curve()}))
 
     @Slot(str, str, int, result="QVariantMap")
-    def nativeAnalog(self, control, side, layer):
+    def gpa6Analog(self, control, side, layer):
         from flydigi.codecs.gpa6.profile import MappingConfig
-        config = MappingConfig(self._native.ram(5))
+        config = MappingConfig(self._gpa6_pad.ram(5))
         response = config.stick(side) if control == "stick" else config.trigger_curve(side)
         zones = getattr(config, control + "_zones")(side, layer=layer)
         # Tuples must become QVariantList values for nested QML indexing.

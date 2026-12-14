@@ -146,7 +146,7 @@ def test_a_key_still_held_is_released_at_the_end():
           str(events))
 
 
-def test_native_limit_preserves_presses_and_only_adds_releases_that_fit():
+def test_gpa6_limit_preserves_presses_and_only_adds_releases_that_fit():
     frames = [{evdev.BTN_X: 1}, {evdev.BTN_X: 0}] * 14 + [
         {evdev.BTN_SOUTH: 1, evdev.BTN_EAST: 1, evdev.BTN_TL: 1}]
     unlimited = record(frames)
@@ -186,7 +186,7 @@ def main():
                  test_the_dpad_records_as_four_keys,
                  test_a_trigger_is_a_button_at_half_travel,
                  test_a_key_still_held_is_released_at_the_end,
-                 test_native_limit_preserves_presses_and_only_adds_releases_that_fit,
+                 test_gpa6_limit_preserves_presses_and_only_adds_releases_that_fit,
                  test_a_recording_goes_straight_into_a_profile,
                  test_describe_and_duration):
         test()

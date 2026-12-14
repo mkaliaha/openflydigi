@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Replay the same editor, navigation and worker transactions on native pads."""
+"""Replay the same editor, navigation and worker transactions on GPA6 pads."""
 from collections import deque
 import json
 import unittest
@@ -13,10 +13,10 @@ from test_gpa6_family import VARIANTS
 
 from flydigi.application.gpa6_profiles import EditorWrite
 from flydigi.domain.devices import Driver
-from flydigi.domain.native import Snapshot
+from flydigi.domain.gpa6_profile import Snapshot
 from flydigi.domain.sessions import Recovery
 from flydigi.runtime import gpa6_jobs as gpa6
-from gui.jobs.requests import NativeJob
+from gui.jobs.requests import Gpa6Job
 
 
 class SessionCases:
@@ -32,10 +32,10 @@ class SessionCases:
         self.nav.activate()
         self.app.start()
         self.worker = self.app.thread.worker
-        until(lambda: self.nav.currentNative and self.nav.currentNative.ready and not self.worker._pending)
+        until(lambda: self.nav.currentGpa6 and self.nav.currentGpa6.ready and not self.worker._pending)
         self.app.selection.info_timer.stop()
         self.app.selection.devices_timer.stop()
-        self.owner = self.nav.currentNative
+        self.owner = self.nav.currentGpa6
         self.buttons = self.owner.featureProperties("buttons")["editor"]
         self.lights = self.owner.featureProperties("lighting")["lights"]
         self.assert_running()
@@ -44,7 +44,7 @@ class SessionCases:
         self.pad.history = deque()
         self.submitted, self.replies = [], []
         self.owner.requested.connect(self.submitted.append)
-        self.worker.native_finished.connect(lambda *reply: self.replies.append(reply))
+        self.worker.gpa6_finished.connect(lambda *reply: self.replies.append(reply))
         spy = patch.object(gpa6, "dispatch", wraps=gpa6.dispatch)
         self.dispatch = spy.start()
         self.addCleanup(spy.stop)
@@ -62,8 +62,8 @@ class SessionCases:
         self.assertEqual([type(job.request.operation) for job in self.submitted], list(operations))
         self.assertEqual(len(self.replies), len(self.submitted))
         for job, (completed, *_) in zip(self.submitted, self.replies):
-            self.assertIsInstance(job, NativeJob)
-            self.assertIsInstance(job.request, gpa6.NativeRequest)
+            self.assertIsInstance(job, Gpa6Job)
+            self.assertIsInstance(job.request, gpa6.Gpa6Request)
             self.assertEqual((job.request.driver, job.request.uid), (self.driver, self.pad.uid))
             self.assertIs(completed, job)
             self.assertEqual(sum(call.args[0] is job.request for call in self.dispatch.call_args_list), 1)
@@ -75,7 +75,7 @@ class SessionCases:
 
     def write(self, *, lighting, save):
         before = self.owner.session.baseline
-        review = self.nav.requestNativeWrite(self.owner, lighting, save)
+        review = self.nav.requestGpa6Write(self.owner, lighting, save)
         self.assertTrue(review)
         self.assertFalse(self.submitted)
         self.nav.proceed(review)
@@ -87,7 +87,7 @@ class SessionCases:
         self.assertTrue(self.owner.busy)
         self.assertTrue(self.owner.editable)
         self.assertFalse(self.owner.canSwitch or self.owner.canWriteProfile or self.owner.canWriteLighting)
-        self.assertFalse(self.nav.requestNativeWrite(self.owner, not lighting, True))
+        self.assertFalse(self.nav.requestGpa6Write(self.owner, not lighting, True))
         return edit
 
     def assert_write(self, edit, ram):
@@ -176,8 +176,8 @@ class SessionCases:
         self.assertEqual(self.pad.ram(1)[5], 28)
         self.assertIs(self.owner.session.baseline, reviewed)
         self.assertEqual(self.owner.session.recovery, Recovery.CONFLICT)
-        self.assertFalse(self.nav.requestNativeWrite(self.owner, False, True))
-        self.assertFalse(self.nav.requestNativeProfile(self.owner, 2))
+        self.assertFalse(self.nav.requestGpa6Write(self.owner, False, True))
+        self.assertFalse(self.nav.requestGpa6Profile(self.owner, 2))
         self.assertFalse(editor.editable)
         editor.write("sleep_time", 20)
         self.assertFalse(editor.pending or self.worker._pending)
@@ -221,7 +221,7 @@ class SessionCases:
     def test_verified_setting_rebases_globals_only_then_allows_a_reviewed_save(self):
         self.buttons.addAction()
         self.lights.effect = 2
-        draft = self.owner.profile.nativeConfig.freeze()
+        draft = self.owner.profile.gpa6Config.freeze()
         original = self.owner.session.baseline
         editor = self.owner.featureProperties("device")["editor"]
         editor.write("quick_switch", not editor.values["quick_switch"])
@@ -230,7 +230,7 @@ class SessionCases:
         self.assertNotEqual(original.block(1), self.pad.ram(1))
         self.assertTrue(self.owner.profileDirty and self.owner.lightingDirty)
         for ram in (4, 5, 6):
-            self.assertEqual(self.owner.profile.nativeConfig.freeze().block(ram), draft.block(ram))
+            self.assertEqual(self.owner.profile.gpa6Config.freeze().block(ram), draft.block(ram))
             self.assertEqual(self.pad.ram(ram), original.block(ram))
         self.assertEqual([cmd for cmd, _ in self.pad.history if cmd in (0xa0, 0xa2, 0xa4, 0xa7)], [0xa0])
         self.submitted.clear()
@@ -259,13 +259,13 @@ class SessionCases:
         # must neither ride along nor disappear when the reply is installed.
         applied = self.pad.ram(5)
         self.buttons.removeAction()
-        draft = self.owner.profile.nativeConfig.freeze().block(5)
+        draft = self.owner.profile.gpa6Config.freeze().block(5)
         self.assertNotEqual(draft, applied)
         self.assert_write(self.write(lighting=True, save=True), 4)
         self.assertEqual(self.pad.ram(5), applied)
         self.assertTrue(self.owner.profileDirty)
         self.assertFalse(self.owner.lightingDirty)
-        self.assertEqual(self.owner.profile.nativeConfig.freeze().block(5), draft)
+        self.assertEqual(self.owner.profile.gpa6Config.freeze().block(5), draft)
         self.assert_write(self.write(lighting=False, save=True), 5)
         self.assertFalse(self.owner.dirty)
 
@@ -275,9 +275,9 @@ class SessionCases:
         job, = self.submitted
         # Same immutable request, different queue lifetime. Run on the GUI
         # thread before processing Qt's queued result, without timing sleeps.
-        stale = NativeJob(job.request, path=job.path)
-        self.worker.native_finished.emit(stale, edit.candidate, "", False)
-        self.worker.native_finished.emit(stale, None, "lost previous reply", True)
+        stale = Gpa6Job(job.request, path=job.path)
+        self.worker.gpa6_finished.emit(stale, edit.candidate, "", False)
+        self.worker.gpa6_finished.emit(stale, None, "lost previous reply", True)
         self.replies.clear()
         self.assertIs(self.owner.session.request, job)
         self.assertIs(self.owner.session.baseline, edit.baseline)
@@ -298,11 +298,11 @@ class SessionCases:
         self.buttons.addAction()
         edit = self.write(lighting=False, save=True)
         self.buttons.removeAction()
-        later = self.owner.profile.nativeConfig.freeze().block(5)
+        later = self.owner.profile.gpa6Config.freeze().block(5)
         self.assertNotEqual(later, edit.candidate.block(5))
         self.assert_write(edit, 5)
         self.assertNotEqual(later, self.pad.ram(5))
-        self.assertEqual(later, self.owner.profile.nativeConfig.freeze().block(5))
+        self.assertEqual(later, self.owner.profile.gpa6Config.freeze().block(5))
         self.assertTrue(self.owner.profileDirty and self.owner.canWriteProfile)
 
     def retire_during_lighting_update(self, operation):
@@ -330,7 +330,7 @@ class SessionCases:
     def test_retired_external_merge_does_not_publish_its_snapshot(self):
         original = self.lights.effect
         self.lights.effect = 2
-        self.pad.configs[self.pad.slot][4] = self.owner.profile.nativeConfig.freeze().block(4)
+        self.pad.configs[self.pad.slot][4] = self.owner.profile.gpa6Config.freeze().block(4)
         self.lights.effect = original
         self.assertFalse(self.owner.lightingDirty)
         self.buttons.addAction()
@@ -374,7 +374,7 @@ class SessionCases:
         self.buttons.addAction()
         self.lights.effect = 2
         before = self.owner.session.baseline
-        review = self.nav.requestNativeProfile(self.owner, 1)
+        review = self.nav.requestGpa6Profile(self.owner, 1)
         self.assertTrue(review and self.nav.requiresConfirmation)
         self.assertFalse(self.submitted)
         self.assertEqual(self.pad.slot, 2)
@@ -391,10 +391,10 @@ class SessionCases:
 
     def test_switch_does_not_discard_edits_after_confirmation(self):
         self.buttons.addAction()
-        self.nav.proceed(self.nav.requestNativeProfile(self.owner, 2))
+        self.nav.proceed(self.nav.requestGpa6Profile(self.owner, 2))
         self.assertTrue(self.owner.busy and self.owner.editable)
         self.lights.effect = 3
-        draft = self.owner.profile.nativeConfig.freeze()
+        draft = self.owner.profile.gpa6Config.freeze()
         self.finish(gpa6.Switch)
         self.assertEqual(self.pad.slot, 2)
         self.assertEqual(self.owner.session.slot, 0)
@@ -402,18 +402,18 @@ class SessionCases:
         self.assertFalse(self.owner.canWriteProfile or self.owner.canWriteLighting)
         self.assertTrue(self.owner.profileDirty and self.owner.lightingDirty)
         self.assertEqual(self.lights.effect, 3)
-        self.assertEqual(self.owner.profile.nativeConfig.freeze(), draft)
+        self.assertEqual(self.owner.profile.gpa6Config.freeze(), draft)
         self.assertEqual([cmd for cmd, _ in self.pad.history if cmd in (0xa0, 0xa2, 0xa4, 0xa7)], [0xa2])
 
     def test_reload_does_not_discard_edits_after_confirmation(self):
         self.lights.effect = 2
-        self.nav.proceed(self.nav.requestNativeProfile(self.owner, -1))
+        self.nav.proceed(self.nav.requestGpa6Profile(self.owner, -1))
         self.assertTrue(self.owner.busy and self.owner.editable)
         self.buttons.addAction()
-        draft = self.owner.profile.nativeConfig.freeze()
+        draft = self.owner.profile.gpa6Config.freeze()
         self.finish(gpa6.Read)
         self.assertTrue(self.owner.profileDirty and self.owner.lightingDirty)
-        self.assertEqual(self.owner.profile.nativeConfig.freeze(), draft)
+        self.assertEqual(self.owner.profile.gpa6Config.freeze(), draft)
         self.assertFalse(any(cmd in (0xa0, 0xa2, 0xa4, 0xa7) for cmd, _ in self.pad.history))
 
     def test_failed_return_verification_keeps_drafts_until_full_recheck(self):
@@ -425,19 +425,19 @@ class SessionCases:
         self.assertTrue(self.owner.editable)
         self.assertFalse(self.owner.canWriteProfile or self.owner.canWriteLighting)
         self.lights.effect = 2
-        draft = self.owner.profile.nativeConfig.freeze()
+        draft = self.owner.profile.gpa6Config.freeze()
         self.pad.change_profile(0)
         self.pad.faults[0xa3] = deque(["packet_error"])
         self.app.pollProfile()
         _, result, _, _ = self.finish(gpa6.Poll, gpa6.Read)
         self.assertIsNone(result)
         self.assertEqual(self.owner.session.recovery, Recovery.CONFLICT)
-        self.assertFalse(self.nav.requestNativeWrite(self.owner, True, True))
-        self.assertFalse(self.nav.requestNativeProfile(self.owner, 2))
+        self.assertFalse(self.nav.requestGpa6Write(self.owner, True, True))
+        self.assertFalse(self.nav.requestGpa6Profile(self.owner, 2))
         self.owner.checkAgain()
         self.finish(gpa6.Read)
         self.assert_running()
-        self.assertEqual(self.owner.profile.nativeConfig.freeze(), draft)
+        self.assertEqual(self.owner.profile.gpa6Config.freeze(), draft)
         self.assertTrue(self.owner.profileDirty and self.owner.lightingDirty)
         self.assertEqual(self.lights.effect, 2)
         self.assertFalse(any(cmd in (0x53, 0xa0, 0xa2, 0xa4, 0xa7) for cmd, _ in self.pad.history))
@@ -446,14 +446,14 @@ class SessionCases:
         self.buttons.addAction()
         self.lights.effect = 2
         self.pad.faults[0xa2] = deque(["drop"])
-        self.nav.proceed(self.nav.requestNativeProfile(self.owner, 2))
+        self.nav.proceed(self.nav.requestGpa6Profile(self.owner, 2))
         _, result, _, uncertain = self.finish(gpa6.Switch)
         self.assertIsNone(result)
         self.assertTrue(uncertain)
         self.assertEqual(self.owner.session.recovery, Recovery.RELOAD)
         self.assertTrue(self.owner.profileDirty and self.owner.lightingDirty)
         self.assertFalse(self.owner.ready)
-        review = self.nav.requestNativeProfile(self.owner, -1)
+        review = self.nav.requestGpa6Profile(self.owner, -1)
         self.assertTrue(review and self.nav.requiresConfirmation)
         self.assertFalse(self.submitted)
         self.nav.proceed(review)

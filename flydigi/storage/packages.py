@@ -12,7 +12,7 @@ import re
 import tempfile
 from typing import Any, Callable, Iterator
 
-from ..domain.native import Package, RestoreScope, Snapshot
+from ..domain.gpa6_profile import Package, RestoreScope, Snapshot
 from . import files
 
 MAX_PACKAGE_SIZE = 64 * 1024

@@ -57,7 +57,7 @@ class FirmwareTests(unittest.TestCase):
                             transfers.reset_config(pad, 0, factory=factory_config, expected_uid=pad.uid)
                         self.assertEqual([call.args[0][3] for call in send.call_args_list], [1, 1, 1])
 
-    def test_native_vader_is_inventory_only_even_with_a_legacy_version(self):
+    def test_gpa6_vader_is_inventory_only_even_with_a_legacy_version(self):
         pad = FakeApex6(device_type=130)
         info = gpa6.Protocol(pad).info()
         info["firmware"] = (0x7154,) + info["firmware"][1:]
@@ -111,7 +111,7 @@ class SnapshotTests(unittest.TestCase):
     def probe(self):
         return registry.probe_pad(self.pad, registry.blank(self.pad.path, registry.KIND_PAD), deep=True)
 
-    def test_native_discovery_does_not_authorize_legacy_or_apex_editors(self):
+    def test_gpa6_discovery_does_not_authorize_legacy_or_apex_editors(self):
         entry = self.probe()
         self.assertTrue(entry["vader5_gpa6"])
         self.assertFalse(entry["supported"] or entry["experimental"] or entry["error"])
@@ -139,7 +139,7 @@ class SnapshotTests(unittest.TestCase):
                     vader5.snapshot(self.pad, expected_uid=self.pad.uid)
         self.assertTrue(all(cmd in (1, 4, 7) for cmd, _ in self.pad.history))
 
-    def test_native_reader_refuses_a_legacy_only_layout_before_any_commands(self):
+    def test_gpa6_reader_refuses_a_legacy_only_layout_before_any_commands(self):
         pad = FakePad(device_type=130, firmware="7.1.5.4")
         with patch.object(pad, "send", wraps=pad.send) as send, self.assertRaises(identity.WrongDevice):
             vader5.reader(pad)
@@ -622,18 +622,18 @@ class ReceiverTests(unittest.TestCase):
         self.assertEqual((entry["nickname"], entry["uid"]), ("Desk", UID.hex()))
         self.assertEqual([frame[3] for frame in self.frames[:4]], [1, 1, 16, 1])
 
-    def test_native_only_receiver_reports_firmware_without_opening_a_profile(self):
+    def test_gpa6_only_receiver_reports_firmware_without_opening_a_profile(self):
         reply = bytearray(INFO)
         reply[15:17] = bytes.fromhex("72 28")
         reply[31] = sum(reply[2:31]) & 255
 
-        def native_only(fd, frame):
+        def gpa6_only(fd, frame):
             self.frames.append(frame)
             if frame == b"\0" + gpa6.frame(1):
                 self.pending.append(bytes(reply))
             return len(frame)
 
-        with patch.object(device.os, "write", side_effect=native_only):
+        with patch.object(device.os, "write", side_effect=gpa6_only):
             entry = registry.probe(self.path, registry.KIND_PAD, deep=True)
             self.assertEqual((entry["code"], entry["firmware"]), ("f5", "7.2.2.8"))
             self.assertIn("GPA6", entry["error"])
@@ -646,16 +646,16 @@ class ReceiverTests(unittest.TestCase):
                          [b"\0" + gpa6.frame(1)] * 2)
         self.assertTrue(all(frame[3] in (1, 16) for frame in self.frames))
 
-    def test_native_reads_use_full_unnumbered_frames_without_changing_legacy_dialect(self):
+    def test_gpa6_reads_use_full_unnumbered_frames_without_changing_legacy_dialect(self):
         pad = FakeVader5()
 
-        def native_only(fd, frame):
+        def gpa6_only(fd, frame):
             self.frames.append(frame)
             if len(frame) == 33:
                 self.pending.extend(pad.send(frame))
             return len(frame)
 
-        with patch.object(device.os, "write", side_effect=native_only), device.Controller(self.path) as ctrl:
+        with patch.object(device.os, "write", side_effect=gpa6_only), device.Controller(self.path) as ctrl:
             _, uid, versions = vader5.reader(ctrl)
             self.assertEqual((uid, versions), (pad.uid, pad.versions))
             self.assertEqual([frame[3] for frame in self.frames], [1, 4, 7])
@@ -668,15 +668,15 @@ class ReceiverTests(unittest.TestCase):
         self.assertEqual({cmd for cmd, _ in pad.history}, {1, 4, 7, 0xa1, 0xa3})
         self.assertTrue(all(len(frame) == 33 for frame in self.frames))
 
-    def test_native_write_uses_full_frames_and_leaves_receiver_dialect_alone(self):
+    def test_gpa6_write_uses_full_frames_and_leaves_receiver_dialect_alone(self):
         pad = FakeVader5()
-        def native_only(fd, frame):
+        def gpa6_only(fd, frame):
             self.frames.append(frame)
             self.pending.extend(pad.send(frame))
             return len(frame)
 
         with tempfile.TemporaryDirectory() as directory, device.Controller(self.path) as ctrl, \
-                patch.object(device.os, "write", side_effect=native_only):
+                patch.object(device.os, "write", side_effect=gpa6_only):
             before = vader5.read_config(ctrl, expected_uid=pad.uid)
             wanted = before.copy()
             wanted.set_vibration("grips", level=3)

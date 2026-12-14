@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from tests.apex6_cli import invoke
 from flydigi import gpa6, macros
-from flydigi.codecs.gpa6 import blocks as native_blocks
+from flydigi.codecs.gpa6 import blocks as gpa6_blocks
 from flydigi.drivers import apex_profiles
 from flydigi.codecs.gpa6 import inspection, layout, profile, rules
 from flydigi.codecs.gpa6 import macros as gpa6_macros
@@ -31,7 +31,7 @@ FIXTURE = json.loads((ROOT / "tests/fixtures/apex6-macros.json").read_text())
 
 
 def bare(blob):
-    return native_blocks.unwrap_blob(blob, b"XMUL")
+    return gpa6_blocks.unwrap_blob(blob, b"XMUL")
 
 
 def pair(key="a", delay=73):
@@ -46,7 +46,7 @@ def reference(macro_id):
 class MacroTests(unittest.TestCase):
     def setUp(self):
         case = next(c for c in FIXTURE["cases"] if c["name"] == "1.9-0-press_once")
-        self.original = native_blocks.wrap_blob(bytes.fromhex(case["before_hex"]))
+        self.original = gpa6_blocks.wrap_blob(bytes.fromhex(case["before_hex"]))
         self.config = profile.MappingConfig(self.original, cfg_id=2)
 
     def test_complete_profiles_match_independent_vendor_encoder(self):
@@ -59,7 +59,7 @@ class MacroTests(unittest.TestCase):
         self.assertEqual(self.config.macro_limits.steps, FIXTURE["limits"]["steps"])
         self.assertEqual(self.config.macro_limits.interval_max, FIXTURE["limits"]["interval_max"])
 
-    def test_native_sequence_validation_matches_web(self):
+    def test_gpa6_sequence_validation_matches_web(self):
         for case in FIXTURE["validation"]:
             mode = "press_hold" if case["hold"] else "press_once"
             with self.subTest(case=case["name"], mode=mode):
@@ -85,7 +85,7 @@ class MacroTests(unittest.TestCase):
             self.config.set_macro(5, pair(key))
         self.assertEqual(self.config.macro(5)["steps"][1]["target"],
                          {"type": "simulate_linear_right", "linear_value": 0})
-        # Home has no native gamepad target ID; never silently map it to A.
+        # Home has no GPA6 gamepad target ID; never silently map it to A.
         with self.assertRaises(ValueError):
             self.config.set_macro(5, pair("home"))
 
@@ -109,7 +109,7 @@ class MacroTests(unittest.TestCase):
         changed[start + 5] = 0xa5
         changed[start + 9:start + 11] = b"\xc3\x7f"
         changed[-2:-2] = b"\x70\x03xyz"
-        self.config = profile.MappingConfig(native_blocks.wrap_blob(changed))
+        self.config = profile.MappingConfig(gpa6_blocks.wrap_blob(changed))
         self.config.set_macro(7, pair("x", 81))
         result = bare(self.config.blob)
         self.assertEqual(result[:start], changed[:start])
@@ -134,7 +134,7 @@ class MacroTests(unittest.TestCase):
         raw = bytearray(data)
         raw[start + 1] = 99
         raw[start + 6:start + 11] = b"\x80\x81\x82\x83\x84"
-        self.config = profile.MappingConfig(native_blocks.wrap_blob(raw))
+        self.config = profile.MappingConfig(gpa6_blocks.wrap_blob(raw))
         self.assertEqual(self.config.macro(7)["type"], 99)
         self.assertEqual(self.config.macro(7)["steps"][0]["event"], "unknown:128")
         self.config.set_macro(7, name="Only name")
@@ -187,7 +187,7 @@ class MacroTests(unittest.TestCase):
         raw[start + 6:end:7] = b"\x01\x00" * 16
         raw[start + 5], raw[start + 9] = 0xa5, 0x7f
         for build in (rules.APEX, rules.APEX_PRO_9086):
-            cfg = profile.MappingConfig(native_blocks.wrap_blob(raw))
+            cfg = profile.MappingConfig(gpa6_blocks.wrap_blob(raw))
             cfg.set_macro(8, copy_of=7, rules=build)
             cfg.set_macro(9, copy_of=7, macro_type="press_once", interval=125,
                           name="Copy", rules=build)
@@ -433,7 +433,7 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(json.loads(result.stdout)["steps"], pair())
         self.assertIn("save acknowledged", result.stderr)
 
-    def test_steps_file_and_native_targets(self):
+    def test_steps_file_and_gpa6_targets(self):
         steps = [{"delay": 0, "event": 1, "target": {"type": "btn_keyboard", "key_id": 4, "modifier": 2}}]
         with tempfile.TemporaryDirectory() as folder:
             file = Path(folder) / "macro.json"

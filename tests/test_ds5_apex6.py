@@ -556,7 +556,7 @@ class FeedbackTests(FeedbackFixture):
         self.assertEqual(self.pad.frames[-1][4], 0x9c)
         self.assertNotEqual(trigger_samples(self.pad), NEUTRAL)
 
-    def test_native_replay_refusal_does_not_fail_disconnect_or_reconnect(self):
+    def test_gpa6_replay_refusal_does_not_fail_disconnect_or_reconnect(self):
         self.pad.faults[0x53] = deque([None] * 2 + ["packet_error"] * 4)
         self.feedback.set_connected(False)
         self.feedback.step()

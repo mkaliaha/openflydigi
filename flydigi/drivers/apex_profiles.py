@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: MIT
 
-"""Apex native profile operations on one claimed controller."""
+"""Apex GPA6 profile operations on one claimed controller."""
 from __future__ import annotations
 
 from functools import cached_property
@@ -16,11 +16,11 @@ from ..codecs.gpa6.feedback import HapticConfig
 from ..domain.settings import GlobalRecovery, validate_global
 from ..codecs.gpa6.profiles import DOMAINS, ProfileConfig, integer, validate
 from ..domain.devices import Driver, Operation
-from ..domain.native import EditResult, Snapshot
+from ..domain.gpa6_profile import EditResult, Snapshot
 from .access import verify_handle
 from . import bus, gpa6_write
 from .journal import report_restored, rollback_error
-from .native import ApexEditor, read_snapshot, verified_uid
+from .gpa6_editor import ApexEditor, read_snapshot, verified_uid
 from .gpa6_pad import Gpa6Pad
 
 
@@ -104,7 +104,7 @@ def write_config(ctrl, config, *, save=False, expected_uid=None, expected_slot=N
 
 
 class Apex6(Gpa6Pad[ProfileConfig]):
-    """Base and Pro share a native transport. Board flags qualify actuators."""
+    """Base and Pro share a GPA6 transport. Board flags qualify actuators."""
 
     driver = Driver.APEX6
 

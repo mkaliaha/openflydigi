@@ -7,7 +7,7 @@ Only identification and configuration reads go over the vendor interface.
 The shared evdev paths verify the physical USB parent of the open descriptors.
 """
 from . import gpa6, identity
-from .drivers import feedback, native_live, vader5
+from .drivers import feedback, gpa6_live, vader5
 
 
 def record(ctrl, *, expected_uid, expected_slot, stop, seconds=30, ready=None):
@@ -18,8 +18,8 @@ def record(ctrl, *, expected_uid, expected_slot, stop, seconds=30, ready=None):
         protocol, uid, _ = vader5.reader(ctrl)
         if uid != expected_uid:
             raise identity.WrongDevice("selected Vader UUID changed before recording")
-        target = native_live.Target(uid, expected_slot)
-        return native_live.capture(ctrl, protocol, target, stop=stop, seconds=seconds, ready=ready)
+        target = gpa6_live.Target(uid, expected_slot)
+        return gpa6_live.capture(ctrl, protocol, target, stop=stop, seconds=seconds, ready=ready)
 
 
 class _VibrationTest(feedback.VibrationTest):
@@ -27,7 +27,7 @@ class _VibrationTest(feedback.VibrationTest):
 
     def __init__(self, ctrl, *, expected_uid, expected_slot, stop):
         super().__init__(ctrl, expected_uid=expected_uid, stop=stop)
-        self._target = native_live.Target(expected_uid, expected_slot)
+        self._target = gpa6_live.Target(expected_uid, expected_slot)
 
     def _read_config(self):
         config = vader5.read_config(self.ctrl, expected_uid=self.expected_uid)
@@ -53,4 +53,4 @@ def test_vibration(ctrl, *, expected_uid, expected_slot, stop, seconds=10):
     if stop.is_set():
         return
     with _VibrationTest(ctrl, expected_uid=expected_uid, expected_slot=expected_slot, stop=stop) as test:
-        native_live.refresh_rumble(test.tick, stop, seconds)
+        gpa6_live.refresh_rumble(test.tick, stop, seconds)

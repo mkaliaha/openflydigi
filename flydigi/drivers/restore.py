@@ -9,7 +9,7 @@ from typing import Callable, TypeVar
 
 from ..application.restore import Preview
 from ..codecs.gpa6.profiles import ProfileConfig
-from ..domain.native import Package, RestoreScope, Snapshot
+from ..domain.gpa6_profile import Package, RestoreScope, Snapshot
 from ..domain.vader5 import Config
 from . import apex_profiles, vader5
 from .access import Handle

@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: MIT
 
-"""Immutable values shared by native editors, planners, drivers and package adapters."""
+"""Immutable values shared by GPA6 editors, planners, drivers and package adapters."""
 from __future__ import annotations
 
 import binascii
@@ -17,9 +17,9 @@ SOURCE_FIELDS = frozenset({"device_type", "features_raw", "firmware", "format_ve
 
 
 def validate_provenance(source: dict[str, Any], driver: Driver) -> None:
-    """Validate a native capture's identity separately from build-specific layout rules."""
+    """Validate a GPA6 capture's identity separately from build-specific layout rules."""
     if not isinstance(source, dict) or set(source) != SOURCE_FIELDS:
-        raise ValueError("Missing or unexpected native backup source fields")
+        raise ValueError("Missing or unexpected GPA6 backup source fields")
     firmware = source["firmware"]
     versions = source["format_versions"]
     if (not isinstance(firmware, list) or len(firmware) != 7
@@ -29,7 +29,7 @@ def validate_provenance(source: dict[str, Any], driver: Driver) -> None:
             or type(source["slot"]) is not int or source["slot"] not in range(4)
             or not isinstance(source["captured_at"], str)
             or datetime.fromisoformat(source["captured_at"]).tzinfo is None):
-        raise ValueError("Invalid native backup identity, firmware, formats or slot")
+        raise ValueError("Invalid GPA6 backup identity, firmware, formats or slot")
 
 
 class Profile(Protocol):

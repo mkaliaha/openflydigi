@@ -272,7 +272,7 @@ class DecodedImage:
 def decode_image(path: str, crop: CropFrame, maximum: int, *, overflow: str = "") -> DecodedImage:
     """Scale to the reachable crop and cap frame count before retaining images.
 
-    Legacy panels and docks allow taking the first frames. Native panels
+    Legacy panels and docks allow taking the first frames. Apex 6 panels
     reject overflow, including animations whose count was unknown on open.
     """
     reader = QImageReader(path)

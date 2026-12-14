@@ -138,15 +138,15 @@ def test_bus_selection():
             check("an isolated bus skips physical enumeration",
                   list(bus.find_nodes()) == ["mock:pad0", "mock:pad2"] and not scan.called)
             check("docks enumerate independently", list(bus.find_nodes(device.FAMILY_DOCK)) == ["mock:dock1"])
-            with bus.open_pad("mock:pad2") as native:
-                native.check_connected()
-                mock.entry_for(native.path)["present"] = False
+            with bus.open_pad("mock:pad2") as gpa6_pad:
+                gpa6_pad.check_connected()
+                mock.entry_for(gpa6_pad.path)["present"] = False
                 try:
-                    native.check_connected()
+                    gpa6_pad.check_connected()
                 except OSError:
-                    check("a live native handle observes disconnection", True)
+                    check("a live GPA6 handle observes disconnection", True)
                 else:
-                    check("a live native handle observes disconnection", False)
+                    check("a live GPA6 handle observes disconnection", False)
             with patch.object(device, "Controller") as transport:
                 for path in (physical.name, "mock:dock1", "mock:pad2", "mock:pad3"):
                     try:

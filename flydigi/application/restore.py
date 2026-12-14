@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: MIT
 
-"""Bind native restore consent to one package, destination and conversion."""
+"""Bind GPA6 restore consent to one package, destination and conversion."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -11,7 +11,7 @@ from ..codecs.gpa6.issues import Issue
 from ..codecs.gpa6.profiles import ProfileConfig
 from ..codecs.gpa6.wire import FEATURES
 from ..domain import vader5
-from ..domain.native import Package, Plan, RestoreScope, Snapshot
+from ..domain.gpa6_profile import Package, Plan, RestoreScope, Snapshot
 from ..domain.vader5_profile import Profile
 from .apex_profiles import plan_profile
 
@@ -59,7 +59,7 @@ def preview(package: Package, destination: Snapshot, *, save: bool = False) -> P
         elif package.scope is RestoreScope.VADER_FULL:
             candidate = vader5.Config.thaw(package.contents)
         else:
-            raise ValueError("Unknown native restore scope")
+            raise ValueError("Unknown GPA6 restore scope")
         plan = vader5.plan(current, candidate, save=save)
         issues = candidate.playback_issues()
     return Preview(package, plan, tuple(issues))

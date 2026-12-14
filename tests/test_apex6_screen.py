@@ -335,14 +335,14 @@ class SelectionTests(unittest.TestCase):
         self.assertNotIn(31,[cmd for cmd,_ in self.pad.history])
         self.link.assert_not_called()
 
-    def test_wired_uuid_bound_upload_and_native_entry(self):
+    def test_wired_uuid_bound_upload_and_gpa6_entry(self):
         recorded=[]; original=self.pad.send
         def send(packet,**kwargs):
             if packet[3]==31: recorded.append(bytes(packet))
             return original(packet,**kwargs)
         with patch.object(self.pad,"send",side_effect=send): self.upload()
-        native=bytes.fromhex("5aa51f0304000000000000000000000000000000000000000000000000000026")
-        self.assertEqual(recorded,[b"\0"+native])
+        gpa6_frame = bytes.fromhex("5aa51f0304000000000000000000000000000000000000000000000000000026")
+        self.assertEqual(recorded,[b"\0"+gpa6_frame])
         self.assertEqual(self.chip.memory,self.data[0])
         self.wait.assert_called_once_with("/sys/usb/3-3", legacy=False)
         self.link.assert_called_once_with("/dev/ttyACM8",usb_root="/sys/usb/3-3")
@@ -632,7 +632,7 @@ class SerialLinkTests(unittest.TestCase):
             with self.assertRaisesRegex(screen_ota.OtaError, "No image data.*reconnect.*same port.*--port"):
                 screen_ota.wait_for_port("/sys/usb/3-3", legacy=True, timeout=0)
 
-    def test_native_timeout_recovery_keeps_experimental_route(self):
+    def test_gpa6_timeout_recovery_keeps_experimental_route(self):
         with patch.object(screen_ota, "find_ports", return_value=[]):
             with self.assertRaisesRegex(screen_ota.OtaError, "reconnect.*same port.*--experimental-apex6 --port"):
                 screen_ota.wait_for_port("/sys/usb/3-3", timeout=0)

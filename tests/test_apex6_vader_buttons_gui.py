@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test_apex6_gui import MockBusTests, QUrl, until
 from flydigi import mock
 from flydigi.storage import vader5 as backup, vader5_library
-from flydigi.codecs.gpa6 import blocks, macros as native_macros, migration, profile as xmul
+from flydigi.codecs.gpa6 import blocks, macros as gpa6_macros, migration, profile as xmul
 
 
 class VaderButtonTests(MockBusTests):
@@ -30,7 +30,7 @@ class VaderButtonTests(MockBusTests):
         self.pad = mock.instance("mock:pad1")
         self.pad.configs[0][5] = xmul.timing(self.pad.ram(5), long_ms=725)
         self.launch()
-        self.assertEqual(self.app.profile.nativeButtons.fixedLongPress, 0)
+        self.assertEqual(self.app.profile.gpa6Buttons.fixedLongPress, 0)
         self.editor = self.app.vader5
         self.app.devices.select(1)
         self.editor.reload(self.editor.revision)
@@ -56,17 +56,17 @@ class VaderButtonTests(MockBusTests):
                 with self.subTest(output=output, when=when):
                     b.addAction()
                     b.activator = b.activatorNames.index(when)
-                    before = self.editor.nativeConfig.blocks()
+                    before = self.editor.gpa6Config.blocks()
                     b.target = b.targetNames.index(output)
                     self.assertIn("after release", b.error)
-                    self.assertEqual(self.editor.nativeConfig.blocks(), before)
+                    self.assertEqual(self.editor.gpa6Config.blocks(), before)
                     self.assertEqual(b.target, 0)
                     b.activator = 0
                     b.target = b.targetNames.index(output)
-                    before = self.editor.nativeConfig.blocks()
+                    before = self.editor.gpa6Config.blocks()
                     b.activator = b.activatorNames.index(when)
                     self.assertIn("after release", b.error)
-                    self.assertEqual(self.editor.nativeConfig.blocks(), before)
+                    self.assertEqual(self.editor.gpa6Config.blocks(), before)
                     self.assertEqual(b.activator, 0)
                     b.resetButton()
 
@@ -87,7 +87,7 @@ class VaderButtonTests(MockBusTests):
         b.target = b.targetNames.index("Toggle Shift layer")
         self.assertEqual(b.field(0)["choices"], ["Shift 1", "Shift 2"])
         b.setField(0, 1)
-        self.assertEqual(self.editor.nativeConfig.mapping.activators("c")[0]["target"]["layer_id"], 2)
+        self.assertEqual(self.editor.gpa6Config.mapping.activators("c")[0]["target"]["layer_id"], 2)
 
     def test_timed_toggle_shift_advises_without_refusing_the_gesture(self):
         b = self.buttons
@@ -167,7 +167,7 @@ class VaderButtonTests(MockBusTests):
         self.assertFalse(m.playbackWarning)
 
     def test_retime_and_copy_preserve_stored_stick_releases(self):
-        original = self.editor.nativeConfig.mapping.copy()
+        original = self.editor.gpa6Config.mapping.copy()
         stick = dict(type="simulate_joystick_left", axis_x=127, axis_y=0)
         press = dict(event=1, delay=0, target=stick)
         release = dict(event=0, delay=20, target=dict(stick, axis_x=-40))
@@ -178,7 +178,7 @@ class VaderButtonTests(MockBusTests):
             with self.subTest(web=web):
                 # The older web convention needs one more centred step.
                 steps = [press, release] + ([centre] if web else [])
-                record = bytearray(native_macros.encode_record(1, steps, "press_once", 0, web_balance=web))
+                record = bytearray(gpa6_macros.encode_record(1, steps, "press_once", 0, web_balance=web))
                 record[5], record[17] = 0x79, 0x52  # reserved header and release bytes
                 original.blob[:] = blocks.wrap_blob(data[:start] + record + data[end:])
                 self.load_mapping(original)
@@ -193,7 +193,7 @@ class VaderButtonTests(MockBusTests):
                 record[18] = 45  # cumulative times
                 if web:
                     record[25] = 65
-                body, _, records, _ = self.editor.nativeConfig.mapping._macro_layout(0)
+                body, _, records, _ = self.editor.gpa6Config.mapping._macro_layout(0)
                 self.assertEqual([body[a:b] for _, a, b in records], [record, b"\x02" + record[1:]])
                 m.step = 1
                 m.setField(0, 42)
@@ -205,7 +205,7 @@ class VaderButtonTests(MockBusTests):
                 self.assertIn("Release centres", m.validation)
 
     def test_removing_an_earlier_tap_keeps_the_stored_stick_release(self):
-        cfg = self.editor.nativeConfig.mapping.copy()
+        cfg = self.editor.gpa6Config.mapping.copy()
         tap = [dict(key="a", event=e, delay=20) for e in (1, 0)]
         stick = [dict(event=e, delay=20, target=dict(type="simulate_joystick_right", axis_x=0, axis_y=y))
                  for e, y in ((1, -127), (0, -127), (1, 0))]
@@ -221,7 +221,7 @@ class VaderButtonTests(MockBusTests):
         self.assertTrue(m.canCommit, m.validation)
         m.commit()
         self.assertIn("Release centres", m.playbackWarning)
-        result = self.editor.nativeConfig.mapping
+        result = self.editor.gpa6Config.mapping
         self.assertEqual(result.macro(1)["steps"], stick)
         data, _, [(_, start, end)], _ = result._macro_layout(0)
         self.assertEqual(data[start + 10:end:7], b"\x71\x72\x73")
@@ -246,7 +246,7 @@ class VaderButtonTests(MockBusTests):
                 until(lambda: not self.editor.busy)
                 self.assertEqual(self.editor.slot, slot, self.editor.message)
                 self.assertTrue(self.editor.editable)
-                saved = backup.unpack_config(backup.pack_config(self.editor.nativeConfig))
+                saved = backup.unpack_config(backup.pack_config(self.editor.gpa6Config))
                 self.assertEqual(saved.blocks()[5], blob)
                 self.assertIn(reason, m.playbackWarning)
                 self.buttons.doublePress = 350
@@ -256,7 +256,7 @@ class VaderButtonTests(MockBusTests):
                 m.duplicate(1)
                 self.assertEqual(m.macroId, 1, m.error)
                 self.assertIn(reason, m.playbackWarning)
-                body, _, records, _ = self.editor.nativeConfig.mapping._macro_layout(0)
+                body, _, records, _ = self.editor.gpa6Config.mapping._macro_layout(0)
                 self.assertEqual([body[a:b] for _, a, b in records], [record, b"\x01" + record[1:]])
                 m.step = 31
                 m.delay += 1
@@ -276,10 +276,10 @@ class VaderButtonTests(MockBusTests):
         m.removeStep()
         self.assertTrue(m.canCommit, m.validation)
         m.commit()
-        self.assertEqual(len(self.editor.nativeConfig.mapping.macro(0)["steps"]), 30)
+        self.assertEqual(len(self.editor.gpa6Config.mapping.macro(0)["steps"]), 30)
 
     def test_multiple_legacy_macros_can_be_repaired_before_writing(self):
-        mapping = self.editor.nativeConfig.mapping.copy()
+        mapping = self.editor.gpa6Config.mapping.copy()
         for i, key in enumerate(("m1", "m2")):
             mapping.set_macro(i, [dict(key=key, event=e, delay=20) for e in (1, 0)])
             mapping.set_activators(key, [dict(type="simple", target=dict(type="macro", macro_id=i))])
@@ -307,7 +307,7 @@ class VaderButtonTests(MockBusTests):
             self.assertEqual([s["key"] for s in saved.macro(i)["steps"]], ["x", "x"])
 
     def test_refused_additions_leave_the_current_selections_intact(self):
-        mapping = self.editor.nativeConfig.mapping.copy()
+        mapping = self.editor.gpa6Config.mapping.copy()
         for i, key in enumerate(("x", "y")):
             mapping.set_macro(i, [dict(key=key, event=e, delay=20) for e in (1, 0)])
         mapping.set_activators("m1", [dict(type="simple", target="m1")])
@@ -328,7 +328,7 @@ class VaderButtonTests(MockBusTests):
         t.addZone()
         self.assertEqual(t.zone, 0)
         self.assertFalse(self.editor.dirty)
-        self.assertEqual(self.editor.nativeConfig.mapping.blob, mapping.blob)
+        self.assertEqual(self.editor.gpa6Config.mapping.blob, mapping.blob)
         b.source = b.sourceNames.index("M1")
         b.resetButton()
         b.source = b.sourceNames.index("C")
@@ -338,7 +338,7 @@ class VaderButtonTests(MockBusTests):
         self.assertEqual((b.action, t.zone, m.current, m.step), (3, 3, 2, 0))
 
     def test_exact_legacy_fields_labels_and_repair(self):
-        mapping = self.editor.nativeConfig.mapping.copy()
+        mapping = self.editor.gpa6Config.mapping.copy()
         keyboard = dict(type="btn_keyboard", key_id=255, modifier=0)
         turbo = dict(type="turbo_gamepad", button_id="x", turbo_interval_10ms=6554)
         mapping.set_activators("c", [dict(type="simple", target=t) for t in (keyboard, turbo, "m5", "m6")])
@@ -361,13 +361,13 @@ class VaderButtonTests(MockBusTests):
             self.assertNotIn(name, b.field(0)["choices"])
             self.assertIn(name, b.field(0)["warning"])
         self.assertFalse(self.editor.dirty)
-        self.assertEqual(mapping.blob, self.editor.nativeConfig.mapping.blob)
+        self.assertEqual(mapping.blob, self.editor.gpa6Config.mapping.blob)
         for index, field, value in ((0, 1, 2), (1, 1, 65530), (2, 0, 0), (3, 0, 1)):
             b.action = index
             b.setField(field, value)
             self.assertFalse(b.field(field)["warning"])
         self.assertFalse(self.editor.mappingIssue)
-        self.assertEqual([a["target"] for a in self.editor.nativeConfig.mapping.activators("c")], [
+        self.assertEqual([a["target"] for a in self.editor.gpa6Config.mapping.activators("c")], [
             dict(keyboard, modifier=2), dict(turbo, turbo_interval_10ms=6553),
             dict(type="btn_gamepad", id="a"), dict(type="btn_gamepad", id="b")])
 
@@ -455,7 +455,7 @@ class VaderButtonTests(MockBusTests):
         saved = self.pad.stored_configs[0][5]
         tilt.active = mouse.active = False
         tilt.active = mouse.active = True
-        self.assertEqual(self.editor.nativeConfig.mapping.blob, saved)
+        self.assertEqual(self.editor.gpa6Config.mapping.blob, saved)
         self.assertFalse(self.editor.dirty)
         tilt.active = mouse.active = False
         self.editor.writeProfile(self.editor.revision, True)
@@ -483,7 +483,7 @@ class VaderButtonTests(MockBusTests):
         macros.delay = 1
         self.assertFalse(macros.playbackWarning)
         macros.commit()
-        self.assertEqual(self.editor.nativeConfig.mapping.macro(0)["steps"][2]["delay"], 1)
+        self.assertEqual(self.editor.gpa6Config.mapping.macro(0)["steps"][2]["delay"], 1)
 
     def test_long_press_is_fixed_and_double_press_preserves_the_stored_value(self):
         self.assertEqual(self.buttons.fixedLongPress, 300)
@@ -503,16 +503,16 @@ class VaderButtonTests(MockBusTests):
             buttons.activator = buttons.activatorNames.index(kind)
             buttons.addAction()
             buttons.setField(0, 1)
-            before = self.editor.nativeConfig.blocks()
+            before = self.editor.gpa6Config.blocks()
             buttons.activator = buttons.activatorNames.index(kind)
             self.assertIn("only one", buttons.error)
             self.assertEqual(buttons.activator, 0)
-            self.assertEqual(self.editor.nativeConfig.blocks(), before)
+            self.assertEqual(self.editor.gpa6Config.blocks(), before)
             buttons.resetButton()
             self.assertEqual(buttons.error, "")
 
     def test_full_and_library_restore_warn_and_allow_incremental_repair(self):
-        saved = self.editor.nativeConfig.copy()
+        saved = self.editor.gpa6Config.copy()
         saved.upgrade_mapping()
         saved.mapping.set_macro(0, [dict(delay=0, event=1, key="a")] * 32, "press_hold")
         saved.mapping.set_activators("c", [{"type": "toggle", "target": key} for key in "abx"])
@@ -532,13 +532,13 @@ class VaderButtonTests(MockBusTests):
         self.assertIn("repeated presses", self.editor.restoreInfo)
         self.editor.restore(self.editor.revision)
         until(lambda: not self.editor.busy)
-        self.assertEqual(self.editor.nativeConfig.mapping.macro(0), saved.mapping.macro(0))
+        self.assertEqual(self.editor.gpa6Config.mapping.macro(0), saved.mapping.macro(0))
         self.buttons.source = self.buttons.sourceNames.index("C")
         self.assertEqual(len(self.buttons.actionNames), 3)
-        before = self.editor.nativeConfig.blocks()
+        before = self.editor.gpa6Config.blocks()
         self.buttons.target = self.buttons.targetNames.index("Keyboard key")
         self.assertIn("only one", self.buttons.error)
-        self.assertEqual(self.editor.nativeConfig.blocks(), before)
+        self.assertEqual(self.editor.gpa6Config.blocks(), before)
         self.buttons.removeAction()
         self.assertEqual(len(self.buttons.actionNames), 2)
         self.assertIn("leave an output held", self.buttons.playbackWarning)

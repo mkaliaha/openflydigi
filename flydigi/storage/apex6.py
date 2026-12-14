@@ -9,17 +9,17 @@ import uuid
 
 from ..codecs.gpa6.blocks import global_config
 from ..codecs.gpa6.profiles import DOMAINS, ProfileConfig, validate, validate_source
-from ..domain.native import Package, RestoreScope
-from . import native, packages
+from ..domain.gpa6_profile import Package, RestoreScope
+from . import gpa6_packages, packages
 from .packages import MAX_PACKAGE_SIZE
 
-SCHEMA = native.PROFILE_SCHEMA
+SCHEMA = gpa6_packages.PROFILE_SCHEMA
 
 
 def pack_config(config: ProfileConfig) -> bytes:
     """A portable profile always omits global settings, even from a full read."""
     validate(config)
-    return native.pack(RestoreScope.APEX_PROFILE, config.freeze(), name=config.name)
+    return gpa6_packages.pack(RestoreScope.APEX_PROFILE, config.freeze(), name=config.name)
 
 
 def _validate_backup(config: ProfileConfig) -> None:
@@ -33,10 +33,10 @@ def _validate_backup(config: ProfileConfig) -> None:
 
 def pack_backup(config: ProfileConfig) -> bytes:
     _validate_backup(config)
-    return native.pack(RestoreScope.APEX_FULL, config.freeze(), name=config.name)
+    return gpa6_packages.pack(RestoreScope.APEX_FULL, config.freeze(), name=config.name)
 
 
-def _config(document: native.Document, *, full: bool, cfg_id: int | None = None) -> ProfileConfig:
+def _config(document: gpa6_packages.Document, *, full: bool, cfg_id: int | None = None) -> ProfileConfig:
     expected = RestoreScope.APEX_FULL if full else RestoreScope.APEX_PROFILE
     if document.scope is not expected:
         raise ValueError("Expected an Apex controller backup" if full else "Expected an Apex profile package")
@@ -52,7 +52,7 @@ def _config(document: native.Document, *, full: bool, cfg_id: int | None = None)
     return result
 
 
-def _portable(document: native.Document, cfg_id: int | None = None) -> ProfileConfig:
+def _portable(document: gpa6_packages.Document, cfg_id: int | None = None) -> ProfileConfig:
     """Validate all four blocks before extracting the portable part of a backup."""
     if document.scope.full:
         result = _config(document, full=True)
@@ -63,7 +63,7 @@ def _portable(document: native.Document, cfg_id: int | None = None) -> ProfileCo
 
 
 def unpack_config(data: bytes | str, cfg_id: int | None = None, *, allow_backup: bool = False) -> ProfileConfig:
-    document = native.decode(data)
+    document = gpa6_packages.decode(data)
     if allow_backup:
         return _portable(document, cfg_id)
     return _config(document, full=False, cfg_id=cfg_id)
@@ -79,7 +79,7 @@ def load_package(path: Path | str, *, allow_backup: bool = False) -> Package:
 
 
 def unpack_backup(data: bytes | str) -> ProfileConfig:
-    return _config(native.decode(data), full=True)
+    return _config(gpa6_packages.decode(data), full=True)
 
 
 def load_backup(path: Path | str) -> ProfileConfig:
@@ -99,18 +99,18 @@ def export_backup(path: Path | str, config: ProfileConfig) -> None:
 
 
 def recovery_path() -> Path:
-    return native.recovery_path("apex6")
+    return gpa6_packages.recovery_path("apex6")
 
 
 def publish_recovery(before: ProfileConfig, *, path: Path | str | None = None) -> Path:
     """Keep automatic editor copies separate from the user's named library."""
     destination = recovery_path() if path is None else path
-    return native.publish_recovery(destination, before, export=export_backup, load=load_backup)
+    return gpa6_packages.publish_recovery(destination, before, export=export_backup, load=load_backup)
 
 
-class Library(native.Library[ProfileConfig]):
+class Library(gpa6_packages.Library[ProfileConfig]):
     def __init__(self, directory: Path | str | None = None) -> None:
-        super().__init__(native.folder("apex6", "profiles") if directory is None else directory,
+        super().__init__(gpa6_packages.folder("apex6", "profiles") if directory is None else directory,
                          RestoreScope.APEX_PROFILE, project=_portable, pack_profile=pack_config)
 
     def add(self, config: ProfileConfig, *, name: str | None = None) -> str:

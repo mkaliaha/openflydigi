@@ -301,7 +301,7 @@ class Devices(QObject):
         return self.target
 
 
-class NativeTests(unittest.TestCase):
+class Gpa6Tests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QCoreApplication.instance() or QCoreApplication([])
@@ -313,7 +313,7 @@ class NativeTests(unittest.TestCase):
         self.devices.relayTargetChanged.emit()
         self.editor.reload(self.editor.revision)
         self.original = vader5.read_config(self.pad, expected_uid=self.pad.uid)
-        self.editor.native.finished(self.editor._pending, self.original.freeze(), "")
+        self.editor.gpa6Controller.finished(self.editor._pending, self.original.freeze(), "")
 
     def test_apex_revert_during_write_matches_qt_free_transition(self):
         profile = ProfileModel()
@@ -323,18 +323,18 @@ class NativeTests(unittest.TestCase):
         profile.setActive(0)
         before = apex_profiles.read_config(FakeApex6())
         profile.profileLoaded(0, before.freeze(), "Profile 1")
-        profile.nativeButtons.addAction()
+        profile.gpa6Buttons.addAction()
         profile.write(False)
-        request = profile.native.session.request
-        profile.setNativeMapping(before.mapping.copy())
-        profile.native.finished(request, request.candidate)
+        request = profile.gpa6Controller.session.request
+        profile.setGpa6Mapping(before.mapping.copy())
+        profile.gpa6Controller.finished(request, request.candidate)
         session = EditSession()
         session.opened(before.freeze(), 0, 0)
         session.edited(request.candidate)
         session.submit(request)
         session.edited(before.freeze())
         job = session.finish(request)
-        session.verified_native(request.candidate, submitted=job.candidate, written=(5, 6))
+        session.verified_gpa6(request.candidate, submitted=job.candidate, written=(5, 6))
         self.assertEqual(profile._snapshot(), session.draft)
         self.assertEqual(profile.slots.stored(0), session.baseline)
         self.assertTrue(profile.dirty and session.dirty)
@@ -345,32 +345,32 @@ class NativeTests(unittest.TestCase):
         self.editor.reload(self.editor.revision)
         request = self.editor._pending
         self.editor.macros.name = "Later"
-        self.editor.native.finished(request, self.original.freeze(), "")
+        self.editor.gpa6Controller.finished(request, self.original.freeze(), "")
         self.assertEqual(self.editor.macros.name, "Later")
         self.assertTrue(self.editor.reloadRequired and self.editor.dirty)
 
     def test_vader_conflicting_probe_cannot_be_its_own_new_baseline(self):
         self.editor.buttons.addAction()
         self.editor.revalidate()
-        draft = self.editor.nativeConfig.blocks()
+        draft = self.editor.gpa6Config.blocks()
         external = self.original.copy()
         external.mapping.set_activators("m1", [dict(type="simple", target="a")])
-        self.editor.native.finished(self.editor._checking, external.freeze(), "")
+        self.editor.gpa6Controller.finished(self.editor._checking, external.freeze(), "")
         self.editor.refreshOnConnect()
-        self.editor.native.finished(self.editor._pending, external.freeze(), "")
+        self.editor.gpa6Controller.finished(self.editor._pending, external.freeze(), "")
         self.assertTrue(self.editor.verifyRequired and self.editor.dirty)
         self.assertFalse(self.editor.editable)
-        self.assertEqual(self.editor.nativeConfig.blocks(), draft)
+        self.assertEqual(self.editor.gpa6Config.blocks(), draft)
 
     def test_vader_full_read_adopts_clean_domain_independently(self):
         self.editor.setLight("mode", 1)
         self.editor.revalidate()
         external = self.original.copy()
         external.mapping.set_activators("m1", [dict(type="simple", target="a")])
-        self.editor.native.finished(self.editor._checking, external.freeze(), "")
+        self.editor.gpa6Controller.finished(self.editor._checking, external.freeze(), "")
         self.assertTrue(self.editor.editable and self.editor.lightingDirty)
         self.assertFalse(self.editor.profileDirty)
-        self.assertEqual(self.editor.nativeConfig.mapping.blob, external.mapping.blob)
+        self.assertEqual(self.editor.gpa6Config.mapping.blob, external.mapping.blob)
 
 
 class ReloadTests(MockBusTests):
@@ -380,12 +380,12 @@ class ReloadTests(MockBusTests):
         self.launch()
         self.profile, self.lights = self.app.profile, self.app.lighting
 
-    def test_native_recovery_cannot_drop_later_lighting_edits(self):
+    def test_gpa6_recovery_cannot_drop_later_lighting_edits(self):
         self.lights.effect = 2
         self.profile.requireReload(0)
-        self.profile.native.reload(self.profile.generation)
+        self.profile.gpa6Controller.reload(self.profile.generation)
         self.lights.effect = 3
-        until(lambda: not self.profile.native.refreshing)
+        until(lambda: not self.profile.gpa6Controller.refreshing)
         self.assertTrue(self.profile.reloadRequired and self.lights.dirty)
         self.assertFalse(self.profile.canApply or self.lights.canWrite)
         self.assertEqual(self.lights.effect, 3)
@@ -397,22 +397,22 @@ class ReloadTests(MockBusTests):
         original = self.lights.effect
         self.lights.effect = 2
         self.profile.requireReload(0)
-        self.profile.native.reload(self.profile.generation)
+        self.profile.gpa6Controller.reload(self.profile.generation)
         self.lights.effect = original
         self.assertFalse(self.lights.dirty)
-        until(lambda: not self.profile.native.refreshing)
+        until(lambda: not self.profile.gpa6Controller.refreshing)
         self.assertTrue(self.profile.reloadRequired)
         self.assertEqual(self.lights.effect, original)
         self.assertFalse(self.profile.canApply or self.lights.canWrite)
 
     def test_reload_does_not_clear_dirty_lights_on_intermediate_slot_status(self):
         self.lights.effect = 3
-        self.profile.native.reload(self.profile.generation)
+        self.profile.gpa6Controller.reload(self.profile.generation)
         self.app.editing.active_changed(1)
         self.assertTrue(self.lights.loaded and self.lights.dirty)
         self.assertFalse(self.lights.canWrite)
-        request = self.profile.native.session.request
-        self.profile.native.finished(request, None, "Read failed")
+        request = self.profile.gpa6Controller.session.request
+        self.profile.gpa6Controller.finished(request, None, "Read failed")
         self.assertTrue(self.profile.reloadRequired and self.lights.dirty)
         self.assertEqual(self.lights.effect, 3)
 
@@ -431,7 +431,7 @@ class RestoreTests(MockBusTests):
         self.original = self.pad.ram(5)
         self.library.backup(self.library.epoch, "Desk")
         until(lambda: not self.library.busy)
-        self.profile.nativeButtons.addAction()
+        self.profile.gpa6Buttons.addAction()
         self.profile.write(False)
         until(lambda: not self.profile.writing)
         self.updated = self.pad.ram(5)

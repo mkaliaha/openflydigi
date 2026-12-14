@@ -248,7 +248,8 @@ class PageTests(ProfileFixture):
         (root / "racing/samples.bin").write_bytes(bytes(800))
         self.pad.features &= ~(1 << gpa6.FEATURES.index("haptic_grip"))
         self.app.devices.refresh()
-        self.until(lambda: not self.control("xhGrips").property("visible"))
+        # A changed actuator set retires the handle even if the UUID is unchanged.
+        self.until(lambda: self.app.padReady and not self.control("xhGrips").property("visible"))
         self.change("select", "3230")
         picker = self.control("xhHorizonMode")
         self.assertTrue(picker.property("visible"))
@@ -279,7 +280,8 @@ class PageTests(ProfileFixture):
         self.assertTrue(self.control("xhGrips").property("visible"))
         self.pad.features &= ~(1 << gpa6.FEATURES.index("haptic_grip"))
         self.app.devices.refresh()
-        self.until(lambda: not self.control("xhGrips").property("visible"))
+        # A changed actuator set retires the handle even if the UUID is unchanged.
+        self.until(lambda: self.app.padReady and not self.control("xhGrips").property("visible"))
         self.assertTrue(self.control("xhTriggers").property("visible"))
         with patch.object(desktop, "command", return_value=[sys.executable, "-c", "import time; time.sleep(20)"]) as cmd:
             self.model.start("34", True, True)

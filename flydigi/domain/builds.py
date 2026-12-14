@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: MIT
 
-"""Exact build evidence for native configuration, independent of stored bytes."""
+"""Exact build evidence for GPA6 configuration, independent of stored bytes."""
 from __future__ import annotations
 
 from dataclasses import dataclass

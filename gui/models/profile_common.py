@@ -27,7 +27,7 @@ def key_label(key):
 
 
 def curve_nodes(curve):
-    """Coordinates and neighbour bounds for the native response-curve editor."""
+    """Coordinates and neighbour bounds for the GPA6 response-curve editor."""
     if curve is None:
         return []
     points = [curve["start"], *curve["points"], curve["end"]]

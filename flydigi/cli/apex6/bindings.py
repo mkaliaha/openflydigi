@@ -2,18 +2,18 @@
 #
 # SPDX-License-Identifier: MIT
 
-"""Native activator, layer, macro and zone edits and their playback diagnostics."""
+"""GPA6 activator, layer, macro and zone edits and their playback diagnostics."""
 import json
 import sys
 
-from ...codecs.gpa6 import actions as native_actions, edits, layout, playback, profile, rules, wire
+from ...codecs.gpa6 import actions as gpa6_actions, edits, layout, playback, profile, rules, wire
 from ...domain import controls
 from .profile import mapping_config, report_write
 from .session import Invocation
 
 
 def action_target(text):
-    """Gamepad shorthand, layer shortcuts, or a native target JSON object."""
+    """Gamepad shorthand, layer shortcuts, or a GPA6 target JSON object."""
     if text.startswith("{"):
         target = json.loads(text)
     elif text.startswith(("layer-hold:", "layer-toggle:")):
@@ -21,7 +21,7 @@ def action_target(text):
         target = {"type": kind.replace("-", "_"), "layer_id": int(value)}
     else:
         target = text
-    native_actions.encode_target(target)
+    gpa6_actions.encode_target(target)
     return target
 
 
@@ -33,7 +33,7 @@ def bind(job: Invocation) -> int:
                 raise ValueError("a button supports at most five activators")
             bindings = []
             for kind, target in args.action or ():
-                if kind not in native_actions.ACTIVATORS:
+                if kind not in gpa6_actions.ACTIVATORS:
                     raise ValueError("unknown activator type: " + kind)
                 bindings.append({"type": kind, "target": action_target(target)})
         except ValueError as exc:

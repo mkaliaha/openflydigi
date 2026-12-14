@@ -70,7 +70,7 @@ class LocalLibraryTests(MockBusTests):
                 self.assertFalse(store.path("3" * 32).exists())
         self.assertEqual(len({type(job.task) for job in self.submissions}), 1)
 
-    def test_unsupported_format_never_defaults_to_a_native_store(self):
+    def test_unsupported_format_never_defaults_to_a_gpa6_store(self):
         with self.assertRaises(ValueError):
             LocalLibrary(Driver.LEGACY, LibraryRequest("list"))
 
@@ -244,7 +244,7 @@ class VaderLibraryTests(MockBusTests):
         self.editor.reload(self.editor.revision)
         self.wait()
         self.assertEqual(self.editor.slot, 3)
-        destination = self.editor.nativeConfig.blocks()
+        destination = self.editor.gpa6Config.blocks()
         self.pad.history = deque()
         self.library.restore(self.selector, 1, entry["id"])
         self.library.restore("uid:" + "f" * 32, 2, entry["id"])
@@ -259,7 +259,7 @@ class VaderLibraryTests(MockBusTests):
         self.wait()
         self.assertIn("Game", self.editor.restoreInfo)
         self.assertTrue(self.editor.restoreProfileOnly)
-        self.assertEqual(self.editor.nativeConfig.blocks(), destination)
+        self.assertEqual(self.editor.gpa6Config.blocks(), destination)
         self.assertFalse(any(cmd in (0xa0, 0xa2, 0xa4, 0xa7, 0x53) for cmd, _ in self.pad.history))
         self.editor.restore(self.editor.revision)
         self.wait()

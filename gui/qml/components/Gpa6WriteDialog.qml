@@ -11,7 +11,7 @@ import OpenFlydigi
 // operation. A late click cannot accept changes made while this was open.
 Kirigami.PromptDialog {
     id: root
-    objectName: "nativeWriteDialog"
+    objectName: "gpa6WriteDialog"
     required property Gpa6Controller controller
     required property bool lighting
     property int review: 0
@@ -21,7 +21,7 @@ Kirigami.PromptDialog {
     property bool otherDirty
 
     function request(save: bool) {
-        const number = App.navigation.requestNativeWrite(controller, lighting, save)
+        const number = App.navigation.requestGpa6Write(controller, lighting, save)
         if (!number)
             return
         review = number
@@ -46,7 +46,7 @@ Kirigami.PromptDialog {
         review = 0
     }
     customFooterActions: Kirigami.Action {
-        objectName: "nativeConfirmWrite"
+        objectName: "gpa6ConfirmWrite"
         enabled: root.review > 0 && root.review === App.navigation.validReview
         text: root.saving ? "Queue save" : "Apply"
         onTriggered: {

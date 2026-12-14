@@ -1,18 +1,18 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""GUI-thread commands and read completion for one native target."""
+"""GUI-thread commands and read completion for one GPA6 target."""
 from __future__ import annotations
 
 from PySide6.QtCore import QObject, Property, Signal, Slot
 from PySide6.QtQml import QmlElement, QmlUncreatable
 
 from .gpa6_live import Gpa6Live
-from flydigi.runtime.gpa6_jobs import NativeRequest, Poll, Read, Setting, Switch
-from ..jobs.requests import NativeJob
+from flydigi.runtime.gpa6_jobs import Gpa6Request, Poll, Read, Setting, Switch
+from ..jobs.requests import Gpa6Job
 from flydigi.application.gpa6_profiles import EditorWrite
 from flydigi.application.settings import SETTINGS_BLOCKS, rebase_setting
-from flydigi.domain.native import Snapshot
+from flydigi.domain.gpa6_profile import Snapshot
 from flydigi.domain.sessions import Observation, Recovery, Review
 
 
@@ -272,9 +272,9 @@ class Gpa6Controller(QObject):
             return
         before = self.session.baseline
         if lighting:
-            edit = EditorWrite.for_lighting(before, self.profile.nativeConfig.lighting, save=save)
+            edit = EditorWrite.for_lighting(before, self.profile.gpa6Config.lighting, save=save)
         else:
-            edit = EditorWrite.for_profile(before, self.profile.nativeConfig.freeze(), save=save)
+            edit = EditorWrite.for_profile(before, self.profile.gpa6Config.freeze(), save=save)
         self._submit(edit)
 
     @property
@@ -297,7 +297,7 @@ class Gpa6Controller(QObject):
     @Property(bool, notify=changed)
     def refreshing(self):
         job = self.session.request
-        return isinstance(job, NativeJob) and isinstance(job.operation, (Read, Switch))
+        return isinstance(job, Gpa6Job) and isinstance(job.operation, (Read, Switch))
 
     def switch(self, slot, revision):
         if revision != self.revision or type(slot) is not int or slot not in range(4):
@@ -318,7 +318,7 @@ class Gpa6Controller(QObject):
         self.cancel_probe()
         self._queued_slot = None
         job = self.session.request
-        if isinstance(job, NativeJob):
+        if isinstance(job, Gpa6Job):
             job.cancelled.set()
             if job.mutates:
                 self.session.failed(dispatched=job.dispatched.is_set())
@@ -339,8 +339,8 @@ class Gpa6Controller(QObject):
         if self.occupied or not self.session.uid or not self._selected():
             return
         self.cancel_probe()
-        request = NativeRequest(self._driver, self.session.uid, operation)
-        job = NativeJob(request, path=self._path(), preserve_edits=preserve, background=background)
+        request = Gpa6Request(self._driver, self.session.uid, operation)
+        job = Gpa6Job(request, path=self._path(), preserve_edits=preserve, background=background)
         if not background:
             self.session.invalidate()
         self.session.submit(job, job.candidate, background=background)
@@ -414,7 +414,7 @@ class Gpa6Controller(QObject):
     @Slot(object, object, str, bool)
     def finished(self, job, result, message="", reload_required=False):
         """Only the exact submission may install data or revoke authority."""
-        if not isinstance(job, NativeJob):
+        if not isinstance(job, Gpa6Job):
             return False
         if job is self._writing and job is not self.session.request:
             self._writing = None

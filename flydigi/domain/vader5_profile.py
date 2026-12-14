@@ -11,7 +11,7 @@ from ..codecs.gpa6 import rules
 from ..codecs.gpa6.issues import Issue
 from ..codecs.gpa6.motors import MotorConfig, SIDES
 from ..codecs.gpa6.profiles import ProfileConfig, validate_name
-from .native import Snapshot
+from .gpa6_profile import Snapshot
 from .vader5 import Config, check_compatible, validate, validate_profile, validate_source
 
 

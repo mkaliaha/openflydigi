@@ -15,7 +15,7 @@ from flydigi.runtime.gpa6_sessions import run_request
 from . import reports
 from .base import Task
 from .executor import DeviceExecutor
-from .requests import NativeJob, SettingsReply
+from .requests import Gpa6Job, SettingsReply
 
 
 @dataclass
@@ -50,12 +50,12 @@ def _verified(job, result):
     return message
 
 
-def _success(job: NativeJob, reply: jobs.Result, recovery: Recovery) -> reports.SettingsFinished | reports.NativeFinished:
+def _success(job: Gpa6Job, reply: jobs.Result, recovery: Recovery) -> reports.SettingsFinished | reports.Gpa6Finished:
     """Project independent global read-back to its original settings endpoint."""
     if isinstance(job.operation, jobs.Poll):
         if not isinstance(reply, jobs.Status):
             raise ValueError("Missing controller status.")
-        return reports.NativeFinished(job, reply.state, "", False)
+        return reports.Gpa6Finished(job, reply.state, "", False)
     if isinstance(job.operation, jobs.Setting):
         if not isinstance(reply, jobs.Observation):
             raise ValueError("Missing controller settings read-back.")
@@ -70,7 +70,7 @@ def _success(job: NativeJob, reply: jobs.Result, recovery: Recovery) -> reports.
     if reply.snapshot is None or reply.snapshot.uid != job.uid:
         raise identity.WrongDevice("Controller changed during read-back.")
     message = recovery.describe(_verified(job, reply.snapshot))
-    return reports.NativeFinished(job, reply.snapshot, message, False)
+    return reports.Gpa6Finished(job, reply.snapshot, message, False)
 
 
 def _failure(io, job, exc, recovery):
@@ -83,7 +83,7 @@ def _failure(io, job, exc, recovery):
     if job.settings_request is not None:
         if uncertain:
             # A0 edits global RAM. Every slot can persist the change.
-            io._native_uncertain(job.uid, -1)
+            io._gpa6_uncertain(job.uid, -1)
         _, disconnected = io.settings_failure(exc)
         message = f"Changing controller settings: {exc}"
         if uncertain:
@@ -95,18 +95,18 @@ def _failure(io, job, exc, recovery):
     if uncertain:
         io._unverified_profiles.add(job.uid)
     if isinstance(exc, OperationCancelled) and not job.dispatched.is_set():
-        return reports.NativeFinished(job, None, "", False)
+        return reports.Gpa6Finished(job, None, "", False)
     message = f"Profile {job.action} failed. {exc}"
     if job.request.connection is Connection.SELECTION:
-        io.native_failure(exc)
+        io.gpa6_failure(exc)
         io.publish(reports.Failed(message))
-    return reports.NativeFinished(job, None, recovery.describe(message), requires_reload)
+    return reports.Gpa6Finished(job, None, recovery.describe(message), requires_reload)
 
 
 @dataclass(frozen=True)
-class NativeProfile(Task):
+class Gpa6ProfileTask(Task):
     """Run a single editor operation. A retired mutation must finish settling."""
-    job: NativeJob
+    job: Gpa6Job
     drain_on_retirement = True
 
     @property
@@ -123,7 +123,7 @@ class NativeProfile(Task):
         if self.job.settings_request is not None:
             publish(reports.SettingsFinished(SettingsReply(self.job.settings_request, error="Controller not ready.")))
         else:
-            publish(reports.NativeFinished(self.job, None, "", self.job.dispatched.is_set()))
+            publish(reports.Gpa6Finished(self.job, None, "", self.job.dispatched.is_set()))
 
     def run(self, io: DeviceExecutor):
         job = self.job
@@ -142,7 +142,7 @@ class NativeProfile(Task):
                         raise identity.WrongDevice("The selected controller changed.")
                 elif job.request.connection is Connection.SELECTION and not io._profile_target_matches(job.uid):
                     raise gpa6.ReloadRequired("Controller changed or state unverified. Reload before writing.")
-                io._require_verified_native(job.uid)
+                io._require_verified_gpa6(job.uid)
             reply = run_request(job.request, path=job.path, cancelled=job.cancelled,
                                 dispatched=job.dispatched, track=recovery.track,
                                 verify_global=job.uid in io._unverified_profiles,

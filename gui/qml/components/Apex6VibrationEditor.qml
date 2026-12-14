@@ -12,7 +12,7 @@ ColumnLayout {
     required property Apex6HapticsModel editor
     spacing: Kirigami.Units.largeSpacing
     Kirigami.InlineMessage {
-        objectName: "nativeVibrationError"
+        objectName: "gpa6VibrationError"
         Layout.fillWidth: true
         visible: root.editor.error !== ""
         text: root.editor.error

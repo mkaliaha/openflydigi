@@ -11,9 +11,9 @@ from flydigi.application.gpa6_profiles import EditorWrite
 from flydigi.application.restore import Preview
 from flydigi.application.settings import SettingChange
 from flydigi.domain.devices import Driver, SettingsRoute
-from flydigi.domain.native import Snapshot
+from flydigi.domain.gpa6_profile import Snapshot
 
-from flydigi.runtime.gpa6_jobs import NativeRequest, Poll, Read, Setting, Switch
+from flydigi.runtime.gpa6_jobs import Gpa6Request, Poll, Read, Setting, Switch
 
 
 @dataclass(frozen=True)
@@ -85,9 +85,9 @@ class LegacyReset:
 
 
 @dataclass(frozen=True, eq=False, init=False)
-class NativeJob:
+class Gpa6Job:
     """One immutable editor request and its queue-owned lifetime signals."""
-    request: NativeRequest
+    request: Gpa6Request
     settings_request: SettingsRequest | None
     path: str
     preserve_edits: bool
@@ -97,11 +97,11 @@ class NativeJob:
     dispatched: Event
     done: Event
 
-    def __init__(self, request: NativeRequest, *, path: str = "", preserve_edits: bool = False,
+    def __init__(self, request: Gpa6Request, *, path: str = "", preserve_edits: bool = False,
                  background: bool = False, settings_request: SettingsRequest | None = None) -> None:
         op = request.operation
         if not isinstance(op, (Poll, Read, EditorWrite, Switch, Setting)):
-            raise ValueError("Expected a native profile operation")
+            raise ValueError("Expected a GPA6 profile operation")
         if background and not isinstance(op, (Poll, Read)):
             raise ValueError("A write cannot run as a background check")
         if isinstance(op, Setting) and op.save:

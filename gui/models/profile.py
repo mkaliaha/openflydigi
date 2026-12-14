@@ -27,7 +27,7 @@ from flydigi.codecs.gpa6 import rules
 from flydigi.codecs.legacy import keys as legacy_keys
 from flydigi.codecs.legacy import layout
 from flydigi.domain.devices import Driver
-from flydigi.domain.native import Snapshot
+from flydigi.domain.gpa6_profile import Snapshot
 from flydigi.domain.sessions import EditSession, Recovery, Review
 from .gpa6_buttons import Gpa6ButtonsModel
 from .gpa6_analog import Gpa6AnalogModel
@@ -111,29 +111,29 @@ class ProfileModel(QObject):
         self._triggers = TriggerModel(self)
         self._sticks = StickModel(self)
         self._motion = MotionModel(self)
-        self.gpa6 = Gpa6Profile(self, ApexLayout, editable=lambda: self.native.editable)
+        self.gpa6 = Gpa6Profile(self, ApexLayout, editable=lambda: self.gpa6Controller.editable)
         self.gpa6.edited.connect(self._publish_dirty)
-        self._native = Gpa6Controller(self.gpa6, driver=Driver.APEX6)
-        self._native.bind(lambda: self.apex6, self.dirtyChanged, self.cfgIdChanged, self.writingChanged,
-                          available=self.nativeAvailable)
-        self._native.profileReplacing.connect(self.profileReplacing)
-        self._native.snapshotChanged.connect(self._native_read)
-        self._native.stateChanged.connect(self._native_state)
+        self._gpa6_controller = Gpa6Controller(self.gpa6, driver=Driver.APEX6)
+        self._gpa6_controller.bind(lambda: self.apex6, self.dirtyChanged, self.cfgIdChanged, self.writingChanged,
+                          available=self.gpa6Available)
+        self._gpa6_controller.profileReplacing.connect(self.profileReplacing)
+        self._gpa6_controller.snapshotChanged.connect(self._gpa6_read)
+        self._gpa6_controller.stateChanged.connect(self._gpa6_state)
 
     @Property(Gpa6Controller, constant=True)
-    def native(self):
-        return self._native
+    def gpa6Controller(self):
+        return self._gpa6_controller
 
-    def nativeAvailable(self):
+    def gpa6Available(self):
         return not (self._restoring or self.fileBusy or self.macroReviewId)
 
-    def _native_state(self):
+    def _gpa6_state(self):
         self._slots.setActive(self._session.active if not self.reloadRequired else -1)
         self.cfgIdChanged.emit()
         self.writingChanged.emit()
         self.dirtyChanged.emit()
 
-    def _native_read(self, observed, decision):
+    def _gpa6_read(self, observed, decision):
         if decision == Review.REPLACE:
             self._slots.forget()
             self._slots.setCurrent(observed.slot)
@@ -151,7 +151,7 @@ class ProfileModel(QObject):
 
     @property
     def _edited(self):
-        return self.gpa6.nativeConfig if self.apex6 else self._legacy_config
+        return self.gpa6.gpa6Config if self.apex6 else self._legacy_config
 
     # -- which pad's buttons ------------------------------------------------
     #
@@ -210,7 +210,7 @@ class ProfileModel(QObject):
         # clear() runs before the picker publishes the new family.
         self._legacy_session.select(uid)
         self._legacy_config = None
-        self.native.retire(drained=True)
+        self.gpa6Controller.retire(drained=True)
         self.gpa6.session.select(uid)
         self.gpa6.replace(None, reset=True)
         self.writingChanged.emit()
@@ -255,7 +255,7 @@ class ProfileModel(QObject):
         self._reload_revision = None
         writing = self.writing
         if self.apex6:
-            self.native.retire()
+            self.gpa6Controller.retire()
         self._session.select(self._session.uid, retain=True)
         self._slots.setActive(-1)
         if writing and not self.apex6:
@@ -284,7 +284,7 @@ class ProfileModel(QObject):
     def checkAgain(self):
         """Only a matching active profile can reauthorize a retained draft."""
         if self.apex6:
-            self.native.check_again()
+            self.gpa6Controller.check_again()
 
     def requireReload(self, cfg_id):
         # A second picker click changes cfgId while the first A2 is still
@@ -298,57 +298,57 @@ class ProfileModel(QObject):
 
     @Property(bool, notify=cfgIdChanged)
     def refreshing(self):
-        return self.native.refreshing if self.apex6 else self._current_read is not None
+        return self.gpa6Controller.refreshing if self.apex6 else self._current_read is not None
 
     @property
-    def nativeConfig(self):
+    def gpa6Config(self):
         return self._edited if self.apex6 else None
 
     @Property(bool, notify=loadedChanged)
-    def nativePlaybackLimits(self):
-        return self.nativeConfig is not None and rules.from_info(self.nativeConfig.source).measured
+    def gpa6PlaybackLimits(self):
+        return self.gpa6Config is not None and rules.from_info(self.gpa6Config.source).measured
 
     def mappingFeatureConfig(self):
         return self.gpa6.mappingFeatureConfig()
 
-    def setNativeMapping(self, config):
-        self.gpa6.setNativeMapping(config)
+    def setGpa6Mapping(self, config):
+        self.gpa6.setGpa6Mapping(config)
 
     @Property(Gpa6ButtonsModel, constant=True)
-    def nativeButtons(self):
+    def gpa6Buttons(self):
         return self.gpa6.buttons
 
     @Property(Gpa6AnalogModel, constant=True)
-    def nativeSticks(self):
+    def gpa6Sticks(self):
         return self.gpa6.sticks
 
     @Property(Gpa6AnalogModel, constant=True)
-    def nativeTriggers(self):
+    def gpa6Triggers(self):
         return self.gpa6.triggers
 
     @Property(Gpa6MacrosModel, constant=True)
-    def nativeMacros(self):
+    def gpa6Macros(self):
         return self.gpa6.macros
 
     @Property(Apex6HapticsModel, constant=True)
-    def nativeHaptics(self):
+    def gpa6Haptics(self):
         return self.gpa6.haptics
 
     @Property(Gpa6GyroModel, constant=True)
-    def nativeGyro(self):
+    def gpa6Gyro(self):
         return self.gpa6.gyro
 
     @Property(Gpa6MotionMappingModel, constant=True)
-    def nativeTilt(self):
+    def gpa6Tilt(self):
         return self.gpa6.tilt
 
     @Property(Gpa6MotionMappingModel, constant=True)
-    def nativeMouse(self):
+    def gpa6Mouse(self):
         return self.gpa6.mouse
 
     @Property(bool, notify=writingChanged)
     def writing(self):
-        return self.native.writing if self.apex6 else self._session.pending is not None
+        return self.gpa6Controller.writing if self.apex6 else self._session.pending is not None
 
     @Property("QStringList", notify=keysChanged)
     def keyLabels(self):
@@ -362,7 +362,7 @@ class ProfileModel(QObject):
     def config(self):
         """The open config, to read from. See `edited` for writing to it."""
         # Legacy sub-models are deliberately inert until each editor has a
-        # native adapter. The complete package still lives in this model.
+        # GPA6 adapter. The complete package still lives in this model.
         return None if self.apex6 else self._edited
 
     @property
@@ -441,7 +441,7 @@ class ProfileModel(QObject):
 
     @Property(bool, notify=dirtyChanged)
     def dirty(self):
-        """Whether the open profile or a native macro draft has unapplied edits.
+        """Whether the open profile or a GPA6 macro draft has unapplied edits.
 
         Drafts count toward reconnect preservation. Only Update macro
         validates and installs the new recording in the profile.
@@ -482,7 +482,7 @@ class ProfileModel(QObject):
         while reporting success.
         """
         # A late A1 can report the original slot without verifying the
-        # retained native draft. Only a complete read clears recovery.
+        # retained GPA6 draft. Only a complete read clears recovery.
         return (self._session.slot >= 0 and self._session.slot == self._session.active
                 and not self._restoring and not self.reloadRequired and not self.refreshing
                 and (not self.apex6 or self._session.recovery == Recovery.NORMAL) and self.loaded)
@@ -579,7 +579,7 @@ class ProfileModel(QObject):
     @Slot(int)
     def select(self, cfg_id):
         if self.apex6:
-            self.native.switch(cfg_id, self.generation)
+            self.gpa6Controller.switch(cfg_id, self.generation)
             return
         if self._restoring or self.reloadRequired or self.writing:
             return
@@ -610,7 +610,7 @@ class ProfileModel(QObject):
         self._slots.setCurrent(cfg_id)
         self.cfgIdChanged.emit()
         # A picker click must reach the pad to activate the chosen profile.
-        # During a native refresh, the snapshot supplies the running slot,
+        # During a GPA6 refresh, the snapshot supplies the running slot,
         # which can change on the pad after the last status reply.
         self._replace(None)
         self._recompute_dirty()
@@ -648,7 +648,7 @@ class ProfileModel(QObject):
     def forget(self, *, retain=False):
         """Refresh from the running slot. Never dispatch a cached selection."""
         if self.apex6:
-            self.native.reload(self.generation)
+            self.gpa6Controller.reload(self.generation)
             return
         if (self._restoring or self._maintenance_pending is not None
                 or self._current_read is not None or self._reading_slot is not None):
@@ -786,7 +786,7 @@ class ProfileModel(QObject):
             return
         previous = self._session.baseline or b""
         if self.apex6:
-            self.native.write(lighting=False, save=bool(save), revision=self.generation)
+            self.gpa6Controller.write(lighting=False, save=bool(save), revision=self.generation)
             return
         request = LegacyProfileWrite(self._session.slot, self._snapshot(), previous, bool(save),
                                      self._session.uid, self._session.active, self.config.cfg_id)

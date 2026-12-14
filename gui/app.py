@@ -22,7 +22,7 @@ from .coordinators.selection import Selection
 from .coordinators.editing import Editing
 from .navigation import Navigation
 from .coordinators.catalog import Catalog
-from .coordinators.gpa6_views import bind_native_views
+from .coordinators.gpa6_views import bind_gpa6_views
 from .coordinators.recording import Recording
 from .coordinators.relays import Relays
 
@@ -97,13 +97,13 @@ class App(QObject):
         self.relays.changed.connect(self.dsModeChanged)
         self.padReadyChanged.connect(self.relays.select)
         self.recording = Recording(self._profile, self._device, self.selection.selected_pad)
-        self._profile.native.live.bind_recording(self.recording)
-        self._vader5.native.live.bind_editor(self._vader5)
-        controllers = bind_native_views(self)
+        self._profile.gpa6Controller.live.bind_recording(self.recording)
+        self._vader5.gpa6Controller.live.bind_editor(self._vader5)
+        controllers = bind_gpa6_views(self)
         self.selection.controllers = controllers
         self._library = ProfileCatalog(self._devices, (
-            Collection("Apex 6", self._profile.native, self.apexLibrary),
-            Collection("Vader 5 Pro", self._vader5.native, self._vader5.library,
+            Collection("Apex 6", self._profile.gpa6Controller, self.apexLibrary),
+            Collection("Vader 5 Pro", self._vader5.gpa6Controller, self._vader5.library,
                        "Importing a full GPA6 backup keeps only the profile. "
                        "Controller settings stay on the original pad."),
         ), self)
@@ -357,8 +357,8 @@ class App(QObject):
         return self.recording.macroRecordingReady
 
     @Slot()
-    def recordNativeMacro(self):
-        self.recording.recordNativeMacro()
+    def recordGpa6Macro(self):
+        self.recording.recordGpa6Macro()
 
     @Slot()
     def stopMacroRecording(self):

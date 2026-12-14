@@ -34,7 +34,7 @@ ColumnLayout {
             required property bool charging
             Layout.fillWidth: true
             Layout.margins: Kirigami.Units.largeSpacing
-            visible: index === App.devices.currentIndex && root.controller === App.navigation.currentNative
+            visible: index === App.devices.currentIndex && root.controller === App.navigation.currentGpa6
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
             text: (mock ? "Simulated · " : "") + selector
@@ -71,7 +71,7 @@ ColumnLayout {
                 // but no slot is known to be running.
                 checked: root.controller.loaded && !root.controller.reloadRequired
                     && !root.controller.verifyRequired && root.controller.slot === index + 1
-                enabled: root.controller.canSwitch && root.controller === App.navigation.currentNative
+                enabled: root.controller.canSwitch && root.controller === App.navigation.currentGpa6
                 text: "Profile " + (index + 1)
                     + (checked ? " · Active" : "")
                     + (checked && root.controller.dirty ? " · Unsaved changes" : "")

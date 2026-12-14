@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: MIT
 
-"""Independent native activator fixtures, lossless edits and guarded writes."""
+"""Independent GPA6 activator fixtures, lossless edits and guarded writes."""
 from collections import deque
 import json
 import os
@@ -14,7 +14,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from flydigi import gpa6
-from flydigi.codecs.gpa6 import blocks as native_blocks
+from flydigi.codecs.gpa6 import blocks as gpa6_blocks
 from flydigi.drivers import apex_profiles
 from flydigi.codecs.gpa6 import actions, layout, profile
 from test_apex6_editing import captured_pad
@@ -23,7 +23,7 @@ FIXTURE = json.loads((ROOT / "tests/fixtures/apex6-activators.json").read_text()
 
 
 def bare(blob):
-    return native_blocks.unwrap_blob(blob, b"XMUL")
+    return gpa6_blocks.unwrap_blob(blob, b"XMUL")
 
 
 def binding(kind="simple", target="b"):
@@ -32,7 +32,7 @@ def binding(kind="simple", target="b"):
 
 class ActivatorTests(unittest.TestCase):
     def setUp(self):
-        self.original = native_blocks.wrap_blob(bytes.fromhex(FIXTURE["cases"][0]["before_hex"]))
+        self.original = gpa6_blocks.wrap_blob(bytes.fromhex(FIXTURE["cases"][0]["before_hex"]))
         self.config = profile.MappingConfig(self.original, cfg_id=2)
 
     def test_complete_edits_match_independent_vendor_encoder(self):
@@ -65,7 +65,7 @@ class ActivatorTests(unittest.TestCase):
         raw = bytearray(data)
         raw[start + 2:start + 4] = b"\xa5\x5a"
         raw[stop - 2:stop] = b"\xab\xcd"
-        config = profile.MappingConfig(native_blocks.wrap_blob(raw))
+        config = profile.MappingConfig(gpa6_blocks.wrap_blob(raw))
         config.set_activators("m1", [binding("timing_long", "x")])
         expected = bytearray(raw)
         expected[start + 4] = 2
@@ -104,7 +104,7 @@ class ActivatorTests(unittest.TestCase):
             raw[-2:-2] = b"\x70\x03xyz"
         else:
             raw.extend(b"\x70\x03xyz\xff\0")
-        config = profile.MappingConfig(native_blocks.wrap_blob(raw))
+        config = profile.MappingConfig(gpa6_blocks.wrap_blob(raw))
         self.assertEqual(config.activators("m2")[0]["type"], 0x81)
         self.assertEqual(config.activators("m2")[0]["target"]["hex"], "82838485")
         config.set_activators("m1", [binding("timing_single", "a"), binding("timing_long", "b"), binding("timing_double", "x")])
@@ -252,7 +252,7 @@ class CommandTests(unittest.TestCase):
                          ["timing_single", "timing_long", "timing_double"])
         self.assertIn("save acknowledged", result.stderr)
 
-    def test_native_target_json_clear_and_layer_creation(self):
+    def test_gpa6_target_json_clear_and_layer_creation(self):
         result = self.run_command("--experimental", "bind", "m1", "--action", "pulse_press",
                                   '{"type":"btn_keyboard","key_id":4,"modifier":2}')
         self.assertEqual(result.returncode, 0, result.stderr)

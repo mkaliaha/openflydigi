@@ -11,7 +11,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from flydigi.domain.dock import DockLights, DockSelection, DockSession
-from flydigi.domain.native import Snapshot
+from flydigi.domain.gpa6_profile import Snapshot
 from flydigi.domain.sessions import EditSession, Observation, Recovery, Review
 
 
@@ -23,7 +23,7 @@ class Profile:
         return {4: b"led", 5: b"map", 6: b"motors"}
 
 
-def native(mapping=b"map", motors=b"motors", light=b"led"):
+def gpa6_snapshot(mapping=b"map", motors=b"motors", light=b"led"):
     return replace(Snapshot.capture(Profile()), values=((4, light), (5, mapping), (6, motors)))
 
 
@@ -31,14 +31,14 @@ class SessionTests(unittest.TestCase):
     def setUp(self):
         self.editor = EditSession()
         self.editor.select("A")
-        self.editor.opened(native(), 0, 0)
+        self.editor.opened(gpa6_snapshot(), 0, 0)
 
     def test_round_trip_supersedes_equal_request(self):
         editor = self.editor
         old = editor.submit([1])
         editor.select("B")
         editor.select("A")
-        editor.opened(native(), 0, 0)
+        editor.opened(gpa6_snapshot(), 0, 0)
         new = editor.submit([1])
         self.assertNotEqual(old.serial, new.serial)
         self.assertIsNone(editor.finish(old.token))
@@ -47,10 +47,10 @@ class SessionTests(unittest.TestCase):
 
     def test_reconnect_keeps_draft_but_revokes_authority(self):
         editor = self.editor
-        editor.edited(native(b"mine"))
+        editor.edited(gpa6_snapshot(b"mine"))
         editor.submit(object())
         editor.select("A", retain=True)
-        self.assertEqual(editor.draft, native(b"mine"))
+        self.assertEqual(editor.draft, gpa6_snapshot(b"mine"))
         self.assertTrue(editor.dirty)
         self.assertIsNone(editor.pending)
         self.assertEqual(editor.recovery, Recovery.VERIFY)
@@ -61,126 +61,126 @@ class SessionTests(unittest.TestCase):
         self.editor.failed(conflict=True)
         self.editor.failed()
         self.assertEqual(self.editor.recovery, Recovery.RELOAD)
-        self.editor.opened(native(), 0, 0)
+        self.editor.opened(gpa6_snapshot(), 0, 0)
         self.assertEqual(self.editor.recovery, Recovery.NORMAL)
 
     def test_late_write_after_revert_keeps_newer_draft(self):
         editor = self.editor
-        submitted = native(b"submitted", b"vibration")
+        submitted = gpa6_snapshot(b"submitted", b"vibration")
         editor.edited(submitted)
         job = editor.submit(object())
-        editor.edited(native(b"map", b"vibration"))
+        editor.edited(gpa6_snapshot(b"map", b"vibration"))
         editor.finish(job.token)
-        editor.verified_native(native(b"normalized", b"actual"), submitted=job.candidate, written=(5, 6))
-        self.assertEqual(editor.draft, native(b"map", b"actual"))
-        self.assertEqual(editor.baseline, native(b"normalized", b"actual"))
+        editor.verified_gpa6(gpa6_snapshot(b"normalized", b"actual"), submitted=job.candidate, written=(5, 6))
+        self.assertEqual(editor.draft, gpa6_snapshot(b"map", b"actual"))
+        self.assertEqual(editor.baseline, gpa6_snapshot(b"normalized", b"actual"))
         self.assertEqual(editor.dirty_domains, {5})
 
     def test_incidental_change_adopts_clean_and_locks_conflicting_domain(self):
         editor = self.editor
-        editor.edited(native(b"mine"))
-        observed = native(b"external", b"new", b"applied")
-        merge = editor.verified_native(observed, submitted=editor.draft, written=(4,))
+        editor.edited(gpa6_snapshot(b"mine"))
+        observed = gpa6_snapshot(b"external", b"new", b"applied")
+        merge = editor.verified_gpa6(observed, submitted=editor.draft, written=(4,))
         self.assertEqual(merge.conflicting, {5})
-        self.assertEqual(editor.draft, native(b"mine", b"new", b"applied"))
+        self.assertEqual(editor.draft, gpa6_snapshot(b"mine", b"new", b"applied"))
         self.assertEqual(editor.baseline, observed)
         self.assertEqual(editor.recovery, Recovery.CONFLICT)
 
     def test_uncommitted_macro_is_a_real_edit(self):
-        self.editor.edited(native(), child_dirty=True)
+        self.editor.edited(gpa6_snapshot(), child_dirty=True)
         self.assertTrue(self.editor.dirty)
-        self.editor.verified_native(native(b"external"))
+        self.editor.verified_gpa6(gpa6_snapshot(b"external"))
         self.assertEqual(self.editor.recovery, Recovery.CONFLICT)
-        self.assertEqual(self.editor.draft, native())
+        self.assertEqual(self.editor.draft, gpa6_snapshot())
 
     def test_incidental_normalization_keeps_local_domain_without_conflict(self):
-        self.editor.edited(native(b"draft"))
-        self.editor.verified_native(native(b"normalized"), before=native())
+        self.editor.edited(gpa6_snapshot(b"draft"))
+        self.editor.verified_gpa6(gpa6_snapshot(b"normalized"), before=gpa6_snapshot())
         self.assertEqual(self.editor.recovery, Recovery.NORMAL)
         self.assertEqual(self.editor.dirty_domains, {5})
 
     def test_other_slot_write_is_never_accepted(self):
         with self.assertRaises(ValueError):
-            self.editor.verified_native(replace(native(), slot=1))
-        self.assertEqual(self.editor.baseline, native())
+            self.editor.verified_gpa6(replace(gpa6_snapshot(), slot=1))
+        self.assertEqual(self.editor.baseline, gpa6_snapshot())
 
     def test_repeated_conflicting_probe_cannot_unlock_a_draft(self):
         editor = self.editor
-        editor.edited(native(b"draft"))
+        editor.edited(gpa6_snapshot(b"draft"))
         probe = editor.submit(object(), background=True)
         self.assertIsNone(editor.request)
         self.assertIs(editor.finish(probe.token), probe)
-        self.assertEqual(editor.review_external(native(b"changed"), verification=False), Review.CONFLICT)
-        self.assertEqual(editor.review_external(native(b"changed"), verification=True), Review.CONFLICT)
-        self.assertEqual(editor.baseline, native())
+        self.assertEqual(editor.review_external(gpa6_snapshot(b"changed"), verification=False), Review.CONFLICT)
+        self.assertEqual(editor.review_external(gpa6_snapshot(b"changed"), verification=True), Review.CONFLICT)
+        self.assertEqual(editor.baseline, gpa6_snapshot())
         self.assertEqual(editor.recovery, Recovery.CONFLICT)
-        self.assertEqual(editor.review_external(native(), verification=True), Review.KEEP)
+        self.assertEqual(editor.review_external(gpa6_snapshot(), verification=True), Review.KEEP)
         self.assertEqual(editor.recovery, Recovery.NORMAL)
 
     def test_clean_domain_can_be_adopted_on_full_read(self):
         editor = self.editor
-        editor.edited(native(b"draft"))
-        self.assertEqual(editor.review_external(native(light=b"changed"), verification=False), Review.MERGE)
+        editor.edited(gpa6_snapshot(b"draft"))
+        self.assertEqual(editor.review_external(gpa6_snapshot(light=b"changed"), verification=False), Review.MERGE)
 
-    def test_native_poll_compares_only_qualified_fingerprints(self):
+    def test_gpa6_poll_compares_only_qualified_fingerprints(self):
         editor = self.editor
         editor.active = editor.slot
         status = (0, 0, 0, 0, 0, 0)
-        self.assertEqual(editor.observe_native(status, mapping_crc=False), Observation.IGNORE)
-        self.assertEqual(editor.observe_native(status), Observation.READ)
-        self.assertEqual(editor.observe_native((1, *status[1:]), mapping_crc=False), Observation.READ)
-        self.assertEqual(editor.baseline, native())
+        self.assertEqual(editor.observe_gpa6(status, mapping_crc=False), Observation.IGNORE)
+        self.assertEqual(editor.observe_gpa6(status), Observation.READ)
+        self.assertEqual(editor.observe_gpa6((1, *status[1:]), mapping_crc=False), Observation.READ)
+        self.assertEqual(editor.baseline, gpa6_snapshot())
 
-        live = replace(native(), values=((1, b"\x01\0global"), *native().values))
+        live = replace(gpa6_snapshot(), values=((1, b"\x01\0global"), *gpa6_snapshot().values))
         editor.opened(live, 0, 0)
-        self.assertEqual(editor.observe_native(status, mapping_crc=False, global_crc=False), Observation.IGNORE)
-        self.assertEqual(editor.observe_native(status, mapping_crc=False), Observation.READ)
+        self.assertEqual(editor.observe_gpa6(status, mapping_crc=False, global_crc=False), Observation.IGNORE)
+        self.assertEqual(editor.observe_gpa6(status, mapping_crc=False), Observation.READ)
 
     def test_draft_switch_back_verifies_all_blocks_even_when_a1_matches(self):
         for owner in ("profile", "child", "independent"):
             with self.subTest(owner=owner):
                 editor = EditSession()
-                editor.opened(native(), 0, 0)
+                editor.opened(gpa6_snapshot(), 0, 0)
                 editor.active = editor.slot
-                editor.edited(native(b"edit") if owner == "profile" else native(),
+                editor.edited(gpa6_snapshot(b"edit") if owner == "profile" else gpa6_snapshot(),
                               child_dirty=owner == "child")
                 extra = frozenset({4}) if owner == "independent" else frozenset()
                 prior = editor.draft
-                checksums = (int.from_bytes(native().block(5)[2:4], "little"), 0, 0, 0, 0)
+                checksums = (int.from_bytes(gpa6_snapshot().block(5)[2:4], "little"), 0, 0, 0, 0)
                 away = (1, *checksums)
                 back = (0, *checksums)
-                self.assertEqual(editor.observe_native(away, independent=extra), Observation.AWAY)
-                self.assertEqual(editor.observe_native(away, independent=extra), Observation.IGNORE)
-                self.assertEqual(editor.observe_native(back, independent=extra), Observation.READ)
+                self.assertEqual(editor.observe_gpa6(away, independent=extra), Observation.AWAY)
+                self.assertEqual(editor.observe_gpa6(away, independent=extra), Observation.IGNORE)
+                self.assertEqual(editor.observe_gpa6(back, independent=extra), Observation.READ)
                 self.assertEqual(editor.recovery, Recovery.AWAY)
-                self.assertEqual(editor.review_external(native(motors=b"changed"), verification=True,
+                self.assertEqual(editor.review_external(gpa6_snapshot(motors=b"changed"), verification=True,
                                                         independent=extra), Review.CONFLICT)
                 self.assertEqual(editor.draft, prior)
-                self.assertEqual(editor.observe_native(back, independent=extra), Observation.IGNORE)
-                self.assertEqual(editor.observe_native(away, independent=extra), Observation.IGNORE)
+                self.assertEqual(editor.observe_gpa6(back, independent=extra), Observation.IGNORE)
+                self.assertEqual(editor.observe_gpa6(away, independent=extra), Observation.IGNORE)
                 self.assertEqual(editor.recovery, Recovery.CONFLICT)
 
     def test_a_status_or_full_verification_cannot_authorize_an_uncertain_write(self):
         editor = self.editor
         editor.failed(dispatched=True)
-        self.assertEqual(editor.observe_native((1, 0, 0, 0, 0, 0)), Observation.IGNORE)
-        for observed in (native(), native(b"external"), replace(native(), slot=1)):
+        self.assertEqual(editor.observe_gpa6((1, 0, 0, 0, 0, 0)), Observation.IGNORE)
+        for observed in (gpa6_snapshot(), gpa6_snapshot(b"external"), replace(gpa6_snapshot(), slot=1)):
             self.assertEqual(editor.review_external(observed, verification=True), Review.CONFLICT)
             self.assertEqual(editor.recovery, Recovery.RELOAD)
-            self.assertEqual(editor.baseline, native())
+            self.assertEqual(editor.baseline, gpa6_snapshot())
 
     def test_a_failed_background_read_allows_one_automatic_verification(self):
         editor = self.editor
         editor.active = editor.slot
-        editor.edited(native(b"mine"))
+        editor.edited(gpa6_snapshot(b"mine"))
         status = (editor.slot, 0, 0, 0, 0, 0)
         editor.failed(verification=True)
         self.assertEqual(editor.recovery, Recovery.VERIFY)
-        self.assertEqual(editor.observe_native(status, mapping_crc=False), Observation.READ)
+        self.assertEqual(editor.observe_gpa6(status, mapping_crc=False), Observation.READ)
         editor.failed(verification=True)
         self.assertEqual(editor.recovery, Recovery.CONFLICT)
-        self.assertEqual(editor.observe_native(status), Observation.IGNORE)
-        self.assertEqual(editor.draft, native(b"mine"))
+        self.assertEqual(editor.observe_gpa6(status), Observation.IGNORE)
+        self.assertEqual(editor.draft, gpa6_snapshot(b"mine"))
 
     def test_stage_ledger_uses_raw_bank_and_content(self):
         editor = self.editor

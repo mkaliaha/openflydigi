@@ -14,7 +14,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from flydigi import gpa6
-from flydigi.codecs.gpa6 import blocks as native_blocks
+from flydigi.codecs.gpa6 import blocks as gpa6_blocks
 from flydigi.drivers import apex_profiles
 from flydigi.codecs.gpa6 import layout, profile
 from test_apex6_editing import captured_pad
@@ -23,7 +23,7 @@ FIXTURE = json.loads((ROOT / "tests/fixtures/apex6-zones.json").read_text())
 
 
 def bare(blob):
-    return native_blocks.unwrap_blob(blob, b"XMUL")
+    return gpa6_blocks.unwrap_blob(blob, b"XMUL")
 
 
 def zone(target="b", *, start=64, stop=255, direction=None):
@@ -39,7 +39,7 @@ def sections(blob):
 
 class ZoneTests(unittest.TestCase):
     def setUp(self):
-        self.original = native_blocks.wrap_blob(bytes.fromhex(FIXTURE["cases"][0]["before_hex"]))
+        self.original = gpa6_blocks.wrap_blob(bytes.fromhex(FIXTURE["cases"][0]["before_hex"]))
         self.config = profile.MappingConfig(self.original, cfg_id=2)
 
     def test_complete_edits_match_independent_vendor_encoder(self):
@@ -68,7 +68,7 @@ class ZoneTests(unittest.TestCase):
             for layer in (0, 1):
                 for side in ("left", "right"):
                     before = bare(self.original) + b"\x70\x03xyz\xff\0"  # v1.8 fixture has no TLVs
-                    current = profile.MappingConfig(native_blocks.wrap_blob(before))
+                    current = profile.MappingConfig(gpa6_blocks.wrap_blob(before))
                     start, stop = sections(current.blob)[(layer, control, side)]
                     values = [zone(), zone("x", start=128)] if control == "trigger" else [zone(direction="down"), zone("x", direction="up_left")]
                     getattr(current, "set_" + control + "_zones")(side, values, layer=layer)
@@ -93,14 +93,14 @@ class ZoneTests(unittest.TestCase):
         start, stop = sections(before)[(0, "stick", "right")]
         before[start + 8:start + 10] = b"\xa5\x5a"
         before[start + 10:stop] = bytes(range(49))
-        current = profile.MappingConfig(native_blocks.wrap_blob(before))
+        current = profile.MappingConfig(gpa6_blocks.wrap_blob(before))
         current.set_stick_zones("right", [zone("x", direction="left")])
         after = bare(current.blob)
         self.assertEqual(after[start + 8:stop], before[start + 8:stop])
         t_start, t_stop = sections(after)[(0, "trigger", "left")]
         altered = bytearray(after)
         altered[t_start + 6:t_stop] = b"\x96\x69"
-        current = profile.MappingConfig(native_blocks.wrap_blob(altered))
+        current = profile.MappingConfig(gpa6_blocks.wrap_blob(altered))
         current.set_trigger_zones("left", [zone("x")])
         self.assertEqual(bare(current.blob)[t_start + 6:t_stop], b"\x96\x69")
 
@@ -124,7 +124,7 @@ class ZoneTests(unittest.TestCase):
         before = bytearray(bare(self.original))
         start, stop = sections(before)[(0, "stick", "left")]
         before[start + 5:start + 10] = b"\xfe\xf0\x01\x02\x03"
-        current = profile.MappingConfig(native_blocks.wrap_blob(before))
+        current = profile.MappingConfig(gpa6_blocks.wrap_blob(before))
         decoded = current.stick_zones("left")
         self.assertEqual(decoded["zones"][0]["dir"], 254)
         self.assertEqual(decoded["zones"][0]["target"]["hex"], "f0010203")
@@ -153,12 +153,12 @@ class ZoneTests(unittest.TestCase):
         for control in ("trigger", "stick"):
             start, stop = sections(raw)[(0, control, "left")]
             empty = b"\x01\0" if control == "trigger" else b"\x01\x02\0" + bytes(range(56))
-            current = profile.MappingConfig(native_blocks.wrap_blob(raw[:start] + empty + raw[stop:]))
+            current = profile.MappingConfig(gpa6_blocks.wrap_blob(raw[:start] + empty + raw[stop:]))
             self.assertEqual(current.trigger_zones("left") if control == "trigger" else current.stick_zones("left")["zones"], [])
             getattr(current, "set_" + control + "_zones")("left", [])
             self.assertEqual(bare(current.blob), raw[:start] + b"\0" + raw[stop:])
 
-    def test_native_order_overlaps_repeated_directions_and_boundary_ranges(self):
+    def test_gpa6_order_overlaps_repeated_directions_and_boundary_ranges(self):
         values = [zone(start=200, stop=255), zone("x", start=0, stop=0), zone("y", start=128)]
         self.config.set_trigger_zones("left", values)
         self.assertEqual([z["start"] for z in self.config.trigger_zones("left")], [200, 0, 128])

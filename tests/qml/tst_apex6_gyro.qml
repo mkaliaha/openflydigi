@@ -14,7 +14,7 @@ TestCase {
     height: 600
     visible: true
 
-    Component { id: gyro; Gpa6Page { anchors.fill: parent; controller: App.profile.native; sectionId: "gyro"; label: "Gyro" } }
+    Component { id: gyro; Gpa6Page { anchors.fill: parent; controller: App.profile.gpa6Controller; sectionId: "gyro"; label: "Gyro" } }
 
     function init() {
         failOnWarning(/.*/);
@@ -46,29 +46,29 @@ TestCase {
     }
 
     function keyIndex(label) {
-        return App.profile.nativeGyro.keyNames.indexOf(label);
+        return App.profile.gpa6Gyro.keyNames.indexOf(label);
     }
 
-    function test_controls_apply_and_save_native_profile() {
+    function test_controls_apply_and_save_gpa6_profile() {
         let page = createTemporaryObject(gyro, suite);
         verify(page);
         waitForRendering(page);
         verify(!App.profile.dirty);
         verify(!findChild(page, "gyroTarget"));
-        choose(page, "nativeGyroTarget", 2);
-        choose(page, "nativeGyroKey", keyIndex("M4"));
-        choose(page, "nativeGyroSecondKey", keyIndex("Left trigger"));
-        choose(page, "nativeGyroEnableType", 1);
-        let invert = findChild(page, "nativeGyroInvertY");
+        choose(page, "gpa6GyroTarget", 2);
+        choose(page, "gpa6GyroKey", keyIndex("M4"));
+        choose(page, "gpa6GyroSecondKey", keyIndex("Left trigger"));
+        choose(page, "gpa6GyroEnableType", 1);
+        let invert = findChild(page, "gpa6GyroInvertY");
         invert.checked = true;
         invert.toggled();
-        choose(page, "nativeGyroMidpointCount", 2);
-        setNumber(page, "nativeGyroCurveY1", 70);
+        choose(page, "gpa6GyroMidpointCount", 2);
+        setNumber(page, "gpa6GyroCurveY1", 70);
         findChild(page, "applyButton").clicked();
-        findChild(page, "nativeWriteDialog").customFooterActions[0].trigger();
+        findChild(page, "gpa6WriteDialog").customFooterActions[0].trigger();
         tryCompare(App.profile, "writing", false, 5000);
         compare(App.profile.dirty, false);
-        let stored = Fixture.nativeGyro();
+        let stored = Fixture.gpa6Gyro();
         compare(stored.target, 2);
         compare(stored.keys, ["m4", "lt"]);
         compare(stored.enable_type, 0); // Shared facade's toggle ID.
@@ -76,8 +76,8 @@ TestCase {
         compare(stored.curve.points.length, 2);
         compare(stored.curve.points[0][1], 70);
         findChild(page, "saveButton").clicked();
-        findChild(page, "nativeWriteDialog").customFooterActions[0].trigger();
-        tryVerify(() => Fixture.nativeSaveCount() === 1, 5000);
+        findChild(page, "gpa6WriteDialog").customFooterActions[0].trigger();
+        tryVerify(() => Fixture.gpa6SaveCount() === 1, 5000);
         tryCompare(App.profile, "writing", false, 5000);
     }
 
@@ -85,44 +85,44 @@ TestCase {
         let page = createTemporaryObject(gyro, suite);
         verify(page);
         waitForRendering(page);
-        choose(page, "nativeGyroTarget", 2);
-        choose(page, "nativeGyroMidpointCount", 2);
-        choose(page, "nativeGyroTarget", 3);
-        compare(findChild(page, "nativeGyroMidpointCount").currentIndex, 0);
-        compare(findChild(page, "nativeGyroCurveY1").value, 51);
-        verify(findChild(page, "nativeGyroMouseNote").visible);
-        verify(findChild(page, "nativeGyroMouseRadius").visible);
-        setNumber(page, "nativeGyroMouseRadius", 120);
-        setNumber(page, "nativeGyroCurveY1", 90);
-        choose(page, "nativeGyroTarget", 0);
-        verify(!findChild(page, "nativeGyroKey").visible);
-        compare(App.profile.nativeGyro.nodes[1].y, 90);
-        choose(page, "nativeGyroTarget", 1);
-        compare(findChild(page, "nativeGyroCurveX1").value, 145);
-        compare(App.profile.nativeGyro.mouseRadius, 120);
-        verify(!findChild(page, "nativeGyroMouseRadius").visible);
+        choose(page, "gpa6GyroTarget", 2);
+        choose(page, "gpa6GyroMidpointCount", 2);
+        choose(page, "gpa6GyroTarget", 3);
+        compare(findChild(page, "gpa6GyroMidpointCount").currentIndex, 0);
+        compare(findChild(page, "gpa6GyroCurveY1").value, 51);
+        verify(findChild(page, "gpa6GyroMouseNote").visible);
+        verify(findChild(page, "gpa6GyroMouseRadius").visible);
+        setNumber(page, "gpa6GyroMouseRadius", 120);
+        setNumber(page, "gpa6GyroCurveY1", 90);
+        choose(page, "gpa6GyroTarget", 0);
+        verify(!findChild(page, "gpa6GyroKey").visible);
+        compare(App.profile.gpa6Gyro.nodes[1].y, 90);
+        choose(page, "gpa6GyroTarget", 1);
+        compare(findChild(page, "gpa6GyroCurveX1").value, 145);
+        compare(App.profile.gpa6Gyro.mouseRadius, 120);
+        verify(!findChild(page, "gpa6GyroMouseRadius").visible);
     }
 
     function test_rejected_key_restores_binding_and_second_key_works_in_toggle_mode() {
         let page = createTemporaryObject(gyro, suite);
         verify(page);
         waitForRendering(page);
-        choose(page, "nativeGyroTarget", 2);
-        choose(page, "nativeGyroKey", keyIndex("M1"));
-        choose(page, "nativeGyroEnableType", 1);
-        verify(findChild(page, "nativeGyroSecondKey").visible);
-        verify(findChild(page, "nativeGyroSecondKey").enabled);
-        choose(page, "nativeGyroSecondKey", keyIndex("Right trigger"));
-        choose(page, "nativeGyroKey", 0);
-        compare(findChild(page, "nativeGyroKey").currentIndex, keyIndex("M1"));
-        verify(findChild(page, "nativeGyroError").visible);
-        choose(page, "nativeGyroSecondKey", 0);
-        compare(App.profile.nativeGyro.secondKey, 0);
-        verify(!findChild(page, "nativeGyroError").visible);
-        App.profile.nativeGyro.invertX = true;
-        compare(findChild(page, "nativeGyroInvertX").checked, true);
-        App.profile.nativeGyro.invertX = false;
-        compare(findChild(page, "nativeGyroInvertX").checked, false);
+        choose(page, "gpa6GyroTarget", 2);
+        choose(page, "gpa6GyroKey", keyIndex("M1"));
+        choose(page, "gpa6GyroEnableType", 1);
+        verify(findChild(page, "gpa6GyroSecondKey").visible);
+        verify(findChild(page, "gpa6GyroSecondKey").enabled);
+        choose(page, "gpa6GyroSecondKey", keyIndex("Right trigger"));
+        choose(page, "gpa6GyroKey", 0);
+        compare(findChild(page, "gpa6GyroKey").currentIndex, keyIndex("M1"));
+        verify(findChild(page, "gpa6GyroError").visible);
+        choose(page, "gpa6GyroSecondKey", 0);
+        compare(App.profile.gpa6Gyro.secondKey, 0);
+        verify(!findChild(page, "gpa6GyroError").visible);
+        App.profile.gpa6Gyro.invertX = true;
+        compare(findChild(page, "gpa6GyroInvertX").checked, true);
+        App.profile.gpa6Gyro.invertX = false;
+        compare(findChild(page, "gpa6GyroInvertX").checked, false);
     }
 
     function test_actual_keyboard_input_and_wheel_scroll() {
@@ -131,8 +131,8 @@ TestCase {
         // Keep this wheel test scrollable across font metrics and desktop themes.
         page.anchors.bottomMargin = 200;
         waitForRendering(page);
-        App.profile.nativeGyro.target = 2;
-        let input = findChild(page, "nativeGyroCurveY1");
+        App.profile.gpa6Gyro.target = 2;
+        let input = findChild(page, "gpa6GyroCurveY1");
         verify(input);
         input.contentItem.forceActiveFocus();
         keyClick(Qt.Key_A, Qt.ControlModifier);
@@ -140,7 +140,7 @@ TestCase {
         keyClick(Qt.Key_0);
         keyClick(Qt.Key_0);
         keyClick(Qt.Key_Return);
-        compare(App.profile.nativeGyro.nodes[1].y, 200);
+        compare(App.profile.gpa6Gyro.nodes[1].y, 200);
         let flickable = page.flickable;
         const inputY = () => input.mapToItem(flickable.contentItem, input.width / 2, input.height / 2).y;
         tryVerify(() => flickable.contentHeight > flickable.height && inputY() > flickable.height / 2);
@@ -151,7 +151,7 @@ TestCase {
         const where = input.mapToItem(flickable, input.width / 2, input.height / 2);
         verify(where.y > 0 && where.y < flickable.height);
         mouseWheel(flickable, where.x, where.y, 0, 120);
-        compare(App.profile.nativeGyro.nodes[1].y, 200);
+        compare(App.profile.gpa6Gyro.nodes[1].y, 200);
         tryVerify(() => flickable.contentY < before, 2000);
     }
 
@@ -160,14 +160,14 @@ TestCase {
         let page = createTemporaryObject(gyro, suite);
         verify(page);
         waitForRendering(page);
-        choose(page, "nativeGyroTarget", 2);
-        choose(page, "nativeGyroKey", keyIndex("M4"));
+        choose(page, "gpa6GyroTarget", 2);
+        choose(page, "gpa6GyroKey", keyIndex("M4"));
         page.destroy();
         page = createTemporaryObject(gyro, suite);
         verify(page);
         waitForRendering(page);
-        compare(findChild(page, "nativeGyroTarget").currentIndex, 2);
-        compare(findChild(page, "nativeGyroKey").currentIndex, keyIndex("M4"));
+        compare(findChild(page, "gpa6GyroTarget").currentIndex, 2);
+        compare(findChild(page, "gpa6GyroKey").currentIndex, keyIndex("M4"));
         Fixture.useLegacy();
         tryCompare(App.profile, "apex6", false, 5000);
         tryCompare(App.profile, "loaded", true, 5000);
@@ -177,6 +177,6 @@ TestCase {
         page.destroy();
         page = createTemporaryObject(legacyGyro, suite);
         tryVerify(() => findChild(page, "gyroTarget").visible, 5000);
-        tryVerify(() => !findChild(page, "nativeGyroTarget"));
+        tryVerify(() => !findChild(page, "gpa6GyroTarget"));
     }
 }

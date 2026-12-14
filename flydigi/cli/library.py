@@ -11,10 +11,10 @@ from typing import Any, Callable
 
 from ..application.restore import preview
 from ..domain.devices import Driver
-from ..domain.native import Package, Snapshot
+from ..domain.gpa6_profile import Package, Snapshot
 from ..drivers import restore as restores
 from ..storage.catalog import Catalog, reviewed_loader
-from ..storage.native import Library
+from ..storage.gpa6_packages import Library
 from .common import Effect, register
 from .gpa6_options import write_options, zero_based_guard
 

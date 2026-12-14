@@ -14,7 +14,7 @@ Controls.SpinBox {
     id: root
     // A verified Apply can advance the draft while the user is already
     // typing the next value. Only a replacement retires that input.
-    readonly property Gpa6Controller controller: App.navigation.currentNative
+    readonly property Gpa6Controller controller: App.navigation.currentGpa6
     signal inputRetired()
     property int multiple: 1
     property bool immediate: false

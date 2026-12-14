@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: MIT
 
-"""Persistent, reversible motor records for both native controller families."""
+"""Persistent, reversible motor records for both GPA6 product lines."""
 from . import wire
 
 SIDES = ("left", "right")

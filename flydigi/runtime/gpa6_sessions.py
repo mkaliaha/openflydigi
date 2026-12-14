@@ -10,12 +10,12 @@ from typing import Callable
 
 from flydigi import identity, registry, vader5_live
 from flydigi.domain.devices import Driver, valid_uid
-from flydigi.domain.native import Snapshot
-from flydigi.drivers import apex_profiles, feedback, native_live, restore, vader5
+from flydigi.domain.gpa6_profile import Snapshot
+from flydigi.drivers import apex_profiles, feedback, gpa6_live, restore, vader5
 from flydigi.storage.catalog import Catalog, reviewed_loader
 
 from . import gpa6_jobs as jobs
-from .gpa6_jobs import (EditorWrite, Effect, NativeRequest, Publish, Record, Restore, Result,
+from .gpa6_jobs import (EditorWrite, Effect, Gpa6Request, Publish, Record, Restore, Result,
                         Session, Setting, Switch, Vibration)
 
 
@@ -33,13 +33,13 @@ class ApexSession(Session):
     def record(self, op: Record, stop: Event, ready: Callable[[], None]) -> Effect:
         if op.seconds is None:
             raise ValueError("Missing Apex recording duration")
-        target = native_live.Target(self.pad.uid, op.slot)
-        return Effect(native_live.record_apex(self.pad.ctrl, target, stop=stop, seconds=op.seconds, ready=ready))
+        target = gpa6_live.Target(self.pad.uid, op.slot)
+        return Effect(gpa6_live.record_apex(self.pad.ctrl, target, stop=stop, seconds=op.seconds, ready=ready))
 
     def vibrate(self, op: Vibration, stop: Event) -> None:
         with feedback.ProfileVibrationTest(self.pad.ctrl, expected_uid=self.pad.uid,
                                            expected_slot=op.slot, stop=stop) as test:
-            native_live.refresh_rumble(test.tick, stop, 10)
+            gpa6_live.refresh_rumble(test.tick, stop, 10)
 
 
 @dataclass(frozen=True)
@@ -63,7 +63,7 @@ class VaderSession(Session):
         vader5_live.test_vibration(self.pad.ctrl, expected_uid=self.pad.uid, expected_slot=op.slot, stop=stop)
 
 
-def run_request(request: NativeRequest, *, path: str, cancelled: Event, dispatched: Event,
+def run_request(request: Gpa6Request, *, path: str, cancelled: Event, dispatched: Event,
                 track: Callable[[Publish], Publish] | None = None, verify_global: bool = False,
                 cached: Callable[[str], apex_profiles.Apex6] | None = None,
                 check_cancelled: Callable[[], None] | None = None,

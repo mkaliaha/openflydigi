@@ -25,11 +25,11 @@ from flydigi.drivers.vader5 import Gpa6Vader5
 from flydigi.storage import apex6, vader5
 from flydigi.runtime import gpa6_jobs as gpa6
 from flydigi.runtime.gpa6_sessions import ApexSession, VaderSession
-from gui.jobs.requests import NativeJob, SettingsRequest, SettingsTarget
+from gui.jobs.requests import Gpa6Job, SettingsRequest, SettingsTarget
 from gui.worker import DeviceWorker
 
 
-class NativeQueueTests(MockBusTests):
+class Gpa6QueueTests(MockBusTests):
     def setUp(self):
         super().setUp()
         self.bus.write_text(json.dumps({"hide_real": True, "devices": [VARIANTS[1], VARIANTS[2]]}))
@@ -37,7 +37,7 @@ class NativeQueueTests(MockBusTests):
         self.submissions = []
         self.replies = []
         self.worker.submitted.connect(self.submissions.append)
-        self.worker.native_finished.connect(lambda *args: self.replies.append(args))
+        self.worker.gpa6_finished.connect(lambda *args: self.replies.append(args))
         self.settings = []
         self.worker.settings_finished.connect(self.settings.append)
 
@@ -52,12 +52,12 @@ class NativeQueueTests(MockBusTests):
             yield driver
 
     def job(self, operation, **options):
-        request = gpa6.NativeRequest(self.driver, self.pad.uid, operation)
+        request = gpa6.Gpa6Request(self.driver, self.pad.uid, operation)
         path = self.path if self.driver is Driver.VADER5 else ""
-        return NativeJob(request, path=path, **options)
+        return Gpa6Job(request, path=path, **options)
 
     def perform(self, job):
-        self.worker.native_job(job)
+        self.worker.gpa6_job(job)
         self.assertTrue(job.done.is_set())
         self.assertEqual(len(self.replies), 1)
         returned, result, message, reload_required = self.replies.pop()

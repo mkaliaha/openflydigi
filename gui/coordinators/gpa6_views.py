@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Compose native pages with the capabilities of their original owner."""
+"""Compose GPA6 pages with the capabilities of their original owner."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -9,7 +9,7 @@ from typing import Callable, Mapping
 
 
 @dataclass(frozen=True)
-class NativeView:
+class Gpa6View:
     selected: Callable[[], bool]
     editable: Callable[[], bool]
     busy: Callable[[], bool]
@@ -34,25 +34,25 @@ def features(controller, settings, lights, guidance):
         "lighting": ("LightingEditorCard", dict(lights=lights)),
         "buttons": ("Gpa6ButtonsEditor", dict(editor=profile.buttons)),
         "macros": ("Gpa6MacrosEditor", dict(editor=profile.macros)),
-        "sticks": ("NativeSticks", dict(editor=profile.sticks, motion=profile.mouse)),
-        "gyro": ("NativeGyro", dict(editor=profile.gyro, motion=profile.tilt)),
+        "sticks": ("Gpa6Sticks", dict(editor=profile.sticks, motion=profile.mouse)),
+        "gyro": ("Gpa6Gyro", dict(editor=profile.gyro, motion=profile.tilt)),
         "triggers": ("Gpa6Triggers", dict(editor=profile.triggers, controller=controller)),
         "record": ("Gpa6LiveControls", dict(controller=controller, action="record")),
         "vibrationTest": ("Gpa6LiveControls", dict(controller=controller, action="vibration")),
     }
 
 
-def bind_native_views(app):
+def bind_gpa6_views(app):
     """Only these bindings know the concrete library and actuator editors."""
     profile, lights, pad = app.profile, app.lighting, app.vader5
-    apex = features(profile.native, app.settings.nativeSettings, lights,
+    apex = features(profile.gpa6Controller, app.settings.gpa6Settings, lights,
                     "Press Turbo with a button to toggle rapid fire. "
                     "On Apex 6 Pro, hold M1, add Turbo and the desired button, "
                     "then hold all three for 1.5 seconds to remap M1. "
                     "Hold M1 and Turbo alone to clear it. Record sequences on the Macros page.")
-    apex["triggerScenes"] = ("Apex6TriggerScenesEditor", dict(editor=profile.nativeHaptics))
-    apex["vibration"] = ("Apex6VibrationEditor", dict(editor=profile.nativeHaptics))
-    profile.native.present(NativeView(
+    apex["triggerScenes"] = ("Apex6TriggerScenesEditor", dict(editor=profile.gpa6Haptics))
+    apex["vibration"] = ("Apex6VibrationEditor", dict(editor=profile.gpa6Haptics))
+    profile.gpa6Controller.present(Gpa6View(
         selected=lambda: (app.devices.currentCode or profile.modelCode) == "k6" and not app.devices.currentIsDock,
         editable=lambda: profile.apex6 and not app.switchingPad,
         busy=lambda: profile.writing or lights.writing or profile.refreshing,
@@ -60,17 +60,17 @@ def bind_native_views(app):
         message=lambda: "",
         components=apex,
     ))
-    app.apexLibrary.changed.connect(profile.native.changed)
-    profile.loadedChanged.connect(profile.native.changed)
-    app.padSelectionChanged.connect(profile.native.changed)
-    profile.keysChanged.connect(profile.native.changed)
+    app.apexLibrary.changed.connect(profile.gpa6Controller.changed)
+    profile.loadedChanged.connect(profile.gpa6Controller.changed)
+    app.padSelectionChanged.connect(profile.gpa6Controller.changed)
+    profile.keysChanged.connect(profile.gpa6Controller.changed)
 
-    rotary = features(pad.native, pad.nativeSettings, pad.nativeLighting,
+    rotary = features(pad.gpa6Controller, pad.gpa6Settings, pad.gpa6Lighting,
                       "For a local remap, hold Turbo, the extra button and the target together. "
                       "Omitting the target can prevent the profile from loading.")
     rotary["vibration"] = ("VaderVibration", dict(pad=pad))
-    rotary["backups"] = ("VaderBackups", dict(pad=pad, controller=pad.native))
-    pad.native.present(NativeView(
+    rotary["backups"] = ("VaderBackups", dict(pad=pad, controller=pad.gpa6Controller))
+    pad.gpa6Controller.present(Gpa6View(
         selected=lambda: app.devices.currentVader5Gpa6,
         restore=pad.restore,
         editable=lambda: pad.draftAvailable,
@@ -81,5 +81,5 @@ def bind_native_views(app):
         warning="Experimental GPA6 support for firmware 7.2.2.8. Tested in emulation only. "
                 "Back up before editing. Apply can persist and a matching read-back does not guarantee playback.",
     ))
-    app.devices.currentChanged.connect(pad.native.changed)
-    return profile.native, pad.native
+    app.devices.currentChanged.connect(pad.gpa6Controller.changed)
+    return profile.gpa6Controller, pad.gpa6Controller

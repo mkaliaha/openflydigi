@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: MIT
 
-"""Ordered native feedback edits across XMUL and persistent trigger records."""
+"""Ordered GPA6 feedback edits across XMUL and persistent trigger records."""
 import math
 
 from .motors import MotorConfig, SIDES

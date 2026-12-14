@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""The native profile editor. Only immutable snapshots cross the job boundary."""
+"""The GPA6 profile editor. Only immutable snapshots cross the job boundary."""
 from __future__ import annotations
 
 from PySide6.QtCore import QObject, Signal
@@ -19,7 +19,7 @@ from .gpa6_motion_mapping import Gpa6MotionMappingModel
 
 
 class Gpa6Profile(QObject):
-    """One XMUL graph and one transaction history per selected native target."""
+    """One XMUL graph and one transaction history per selected GPA6 target."""
 
     edited = Signal()
     feedback = Signal(str)
@@ -31,7 +31,7 @@ class Gpa6Profile(QObject):
         self.buttonLabels = layout.labels
         self._editable = editable
         self.session = EditSession()
-        self.nativeConfig = None
+        self.gpa6Config = None
         self.lights = None
         self.mappingIssue = ""
         self.buttons = Gpa6ButtonsModel(self, sources=layout.sources)
@@ -47,13 +47,13 @@ class Gpa6Profile(QObject):
         """RAM 4 belongs to this draft, even when the controls also serve legacy pads."""
         self.lights = editor
         editor.edited.connect(self._stage_lighting)
-        if self.nativeConfig is not None:
-            editor.replaceProfile(self.nativeConfig.lighting)
+        if self.gpa6Config is not None:
+            editor.replaceProfile(self.gpa6Config.lighting)
 
     def _stage_lighting(self, blob):
-        if self.nativeConfig is None or not self.lights.profileLighting:
+        if self.gpa6Config is None or not self.lights.profileLighting:
             return
-        self.nativeConfig.lighting = blob
+        self.gpa6Config.lighting = blob
         self.feedback.emit("")
         self.markChanged()
 
@@ -76,27 +76,27 @@ class Gpa6Profile(QObject):
 
     @property
     def mappingFeaturesAvailable(self):
-        return self.nativeConfig is not None and gpa6_draft.supports_features(self.nativeConfig)
+        return self.gpa6Config is not None and gpa6_draft.supports_features(self.gpa6Config)
 
     def mappingFeatureConfig(self):
-        return gpa6_draft.feature_config(self.nativeConfig)
+        return gpa6_draft.feature_config(self.gpa6Config)
 
     def _preflight(self, mapping):
         # Preflight a disposable copy. The recording remains editable if the
         # loader refuses the resulting layout or the user cancels Update.
-        gpa6_draft.checked_mapping(self.nativeConfig, mapping, self.baseline)
+        gpa6_draft.checked_mapping(self.gpa6Config, mapping, self.baseline)
 
-    def setNativeMapping(self, mapping):
+    def setGpa6Mapping(self, mapping):
         self._stage_mapping(mapping)
 
     def _stage_mapping(self, mapping, *, motors=None):
-        if self.nativeConfig is None or not self._editable():
+        if self.gpa6Config is None or not self._editable():
             return
         try:
-            candidate, repair = gpa6_draft.checked_mapping(self.nativeConfig, mapping, self.baseline)
+            candidate, repair = gpa6_draft.checked_mapping(self.gpa6Config, mapping, self.baseline)
             if motors is not None:
                 candidate.motors = motors
-            self.nativeConfig = candidate
+            self.gpa6Config = candidate
             self.mappingIssue = repair_message(repair)
         except ValueError as exc:
             self.feedback.emit(str(exc))
@@ -105,13 +105,13 @@ class Gpa6Profile(QObject):
         self.refresh()
         self.markChanged()
 
-    def setNativeHaptics(self, config):
+    def setGpa6Haptics(self, config):
         if self.haptics is not None:
             # A refused curve edit must also leave the original motor records intact.
             self._stage_mapping(config.mapping, motors=config.motors)
 
     def markChanged(self):
-        draft = self.nativeConfig.freeze() if self.nativeConfig is not None else None
+        draft = self.gpa6Config.freeze() if self.gpa6Config is not None else None
         self.session.edited(draft, child_dirty=draft is not None and self.macros.draftDirty)
         self.edited.emit()
 
@@ -135,18 +135,18 @@ class Gpa6Profile(QObject):
         """Install an authoritative read or discard on selection change."""
         if snapshot is not None:
             self.session.opened(snapshot, snapshot.slot, snapshot.slot)
-        self.nativeConfig = self.layout.thaw(snapshot) if snapshot is not None else None
+        self.gpa6Config = self.layout.thaw(snapshot) if snapshot is not None else None
         self.mappingIssue = ""
         self._discard_motion()
         # A deliberate reload discards all local palettes even when the
         # running controller still has exactly the same LGHT bytes.
         if self.lights is not None and (snapshot is not None or self.lights.profileLighting):
-            self.lights.replaceProfile(self.nativeConfig.lighting if self.nativeConfig else None)
+            self.lights.replaceProfile(self.gpa6Config.lighting if self.gpa6Config else None)
         self.refresh(reset=reset, discard=True)
 
     def observe(self, state):
         build = rules.from_info(self.session.baseline.source())
-        return self.session.observe_native(
+        return self.session.observe_gpa6(
             state, mapping_crc=build.verify_mapping_crc, global_crc=build.verify_global_crc)
 
     def merge(self, observed, *, submitted=None, written=(), saved=None, before=None):
@@ -154,18 +154,18 @@ class Gpa6Profile(QObject):
         target = self.session.uid, self.session.slot
         if any((snap.uid, snap.slot) != target for snap in (observed, before) if snap is not None):
             return False
-        merge = self.session.verified_native(observed, submitted=submitted,
+        merge = self.session.verified_gpa6(observed, submitted=submitted,
                                              written=written, before=before)
         if saved is not None:
             self.session.saved = saved
-        self.nativeConfig = self.layout.thaw(merge.draft)
+        self.gpa6Config = self.layout.thaw(merge.draft)
         if merge.conflicting:
             self.conflict.emit()
         if 5 in merge.replaced:
             self._discard_motion()
         if self.lights is not None:
             if 4 in merge.replaced:
-                self.lights.replaceProfile(self.nativeConfig.lighting)
+                self.lights.replaceProfile(self.gpa6Config.lighting)
             else:
                 # The submitted lighting may have been superseded while a
                 # write ran. Undo now targets the newly verified RAM 4.

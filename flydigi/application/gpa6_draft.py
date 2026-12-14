@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: MIT
 
-"""Prepare incremental native edits without authorizing any device operation.
+"""Prepare incremental GPA6 edits without authorizing any device operation.
 
 An interactive draft may carry an unfinished repair. Every device write and
 export still requires independent validation of the complete result.

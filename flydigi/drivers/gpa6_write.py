@@ -13,7 +13,7 @@ import zlib
 from .. import gpa6
 from ..codecs.gpa6.blocks import RAM_BLOCKS
 from ..codecs.gpa6.rules import BuildRules
-from ..domain.native import Plan, Snapshot, matches_active_blocks
+from ..domain.gpa6_profile import Plan, Snapshot, matches_active_blocks
 from . import journal
 
 

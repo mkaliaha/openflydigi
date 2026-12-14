@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""One native job dispatcher. Only the worker owns handles and cancellation."""
+"""One GPA6 job dispatcher. Only the worker owns handles and cancellation."""
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
@@ -14,7 +14,7 @@ from flydigi.application.gpa6_profiles import EditorWrite
 from flydigi.application.restore import Preview
 from flydigi.application.settings import SettingChange, SettingsPort, set_setting
 from flydigi.domain.devices import Connection, Driver, OperationCancelled, SettingsRoute, valid_uid
-from flydigi.domain.native import Snapshot
+from flydigi.domain.gpa6_profile import Snapshot
 from flydigi.drivers.gpa6_pad import Gpa6Pad, switch_rejected
 from flydigi.drivers.journal import RolledBack
 from flydigi.drivers.settings import ProfileSettings
@@ -74,7 +74,7 @@ Publish = Callable[[Any], Any]
 
 
 @dataclass(frozen=True)
-class NativeRequest:
+class Gpa6Request:
     """One immutable authority. No mutable models, transport or events."""
     driver: Driver
     uid: str
@@ -85,7 +85,7 @@ class NativeRequest:
         return self.driver.connection
 
     @classmethod
-    def setting(cls, driver: Driver, uid: str, change: SettingChange, baseline: Snapshot | None) -> NativeRequest:
+    def setting(cls, driver: Driver, uid: str, change: SettingChange, baseline: Snapshot | None) -> Gpa6Request:
         """Only an independent settings endpoint can acquire its own fresh review."""
         if driver.settings is not SettingsRoute.INDEPENDENT:
             raise ValueError("Expected an independent controller settings endpoint")
@@ -190,7 +190,7 @@ def _effect(op: Record | Vibration, session: Session) -> Effect:
     return Effect()
 
 
-def dispatch(request: NativeRequest, session: Session) -> Result:
+def dispatch(request: Gpa6Request, session: Session) -> Result:
     """Execute once on the serialized worker. No retry or legacy fallback."""
     driver, uid, op = request.driver, request.uid, request.operation
     pad = session.pad

@@ -4,8 +4,8 @@
 """XMUL macro records and names, independent of the legacy macro wire format.
 
 Steps share the recorder's delay-before-step and MACRO_PRESS/MACRO_RELEASE
-conventions. Native targets cover keyboard, mouse, triggers and stick movement.
-Playback modes are native strings: they are not the legacy numeric macro types.
+conventions. GPA6 targets cover keyboard, mouse, triggers and stick movement.
+Playback modes are GPA6 strings: they are not the legacy numeric macro types.
 """
 from collections import Counter
 import struct
@@ -35,7 +35,7 @@ def integer(value, maximum, name):
 
 
 def step_target(step):
-    """Accept recorder keys or an explicit native target, never both."""
+    """Accept recorder keys or an explicit GPA6 target, never both."""
     if (not isinstance(step, dict) or set(step) - {"delay", "event", "key", "target"}
             or ("key" in step) == ("target" in step)):
         raise ValueError("a macro step requires delay, event and either key or target")
@@ -112,7 +112,7 @@ def encode_record(macro_id, steps, mode, interval, previous=None, *, rules=APEX,
                   web_balance=True, check_balance=True):
     integer(macro_id, 255, "macro ID")
     if mode not in MODES:
-        raise ValueError("unsupported native macro playback mode")
+        raise ValueError("unsupported GPA6 macro playback mode")
     integer(interval, 65535, "macro interval")
     if not isinstance(steps, (list, tuple)) or len(steps) > LIMITS.steps:
         raise ValueError(f"a macro supports at most {LIMITS.steps} steps")

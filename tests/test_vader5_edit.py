@@ -274,7 +274,7 @@ class EditTests(unittest.TestCase):
         self.assertEqual(change(start=[0, 0]).mapping.trigger_zones("right", layer=2),
                          before.mapping.trigger_zones("right", layer=2))
 
-    def test_collapsed_response_uses_native_travel_without_rewriting_coordinates(self):
+    def test_collapsed_response_uses_gpa6_travel_without_rewriting_coordinates(self):
         def edit(start, end, zone, last=127):
             return vader5_edit.edited(self.current, {
                 "curves": [dict(control="trigger", side="left", start=[127, start], end=[last, end])],
@@ -600,7 +600,7 @@ class ApexCliTests(unittest.TestCase):
     def test_same_document_has_matching_intent_on_independent_builds(self):
         from flydigi.application.gpa6_edit import apex_feedback, edited_apex
         from flydigi.drivers.apex_profiles import Apex6
-        from flydigi.storage.native import load_changes
+        from flydigi.storage.gpa6_packages import load_changes
         other = registry.open_pad("mock:pad2")
         self.addCleanup(other.close)
         first = Apex6(self.pad, self.pad.uid).read(verify_global=True)

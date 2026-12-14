@@ -102,12 +102,12 @@ def verify_handle(ctrl: Any, *, expected_uid: str, driver: Driver,
             return verified_legacy_target(ctrl, found, operation)
         uid = found["uid"]
     elif driver is Driver.VADER5:
-        # The restricted reader alone can use native framing on a shared 2401.
+        # The restricted reader alone can use GPA6 framing on a shared 2401.
         found, _, uid, versions = vader5.identify_reader(ctrl)
     elif driver is Driver.APEX6:
         found = identity.require(ctrl, "k6")
         if found["dialect"] != "gpa6":
-            raise identity.WrongDevice("Apex 6 requires native framing")
+            raise identity.WrongDevice("Apex 6 requires GPA6 framing")
         protocol = gpa6.Protocol(ctrl)
         uid = protocol.uid()
         if operation in APEX_FORMAT_OPERATIONS:
@@ -130,7 +130,7 @@ def verify_handle(ctrl: Any, *, expected_uid: str, driver: Driver,
 
 
 def identify_pad(ctrl: Any, *codes: str, expected_uid: str | None) -> ResolvedTarget:
-    """Identify a normal pad connection. Native Vader uses its restricted driver."""
+    """Identify a normal pad connection. GPA6 Vader uses its restricted driver."""
     found = identity.require(ctrl, *codes)
     dialect = getattr(ctrl, "dialect", "legacy")
     if found["dialect"] != dialect or (found["code"] == "k6") != (dialect == "gpa6"):

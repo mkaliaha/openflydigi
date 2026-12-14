@@ -5,7 +5,7 @@
 """Presentation of controller slots and their last verified titles."""
 from PySide6.QtCore import Property, QAbstractListModel, QModelIndex, QObject, Qt, Signal, Slot
 from PySide6.QtQml import QmlElement
-from flydigi.domain.native import Snapshot
+from flydigi.domain.gpa6_profile import Snapshot
 
 QML_IMPORT_NAME = "OpenFlydigi"
 QML_IMPORT_MAJOR_VERSION = 1

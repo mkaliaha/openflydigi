@@ -12,7 +12,7 @@ import OpenFlydigi
 ColumnLayout {
     id: root
     required property Gpa6MotionMappingModel editor
-    readonly property string prefix: editor.tilt ? "nativeTilt" : "nativeMouse"
+    readonly property string prefix: editor.tilt ? "gpa6Tilt" : "gpa6Mouse"
     readonly property var settings: editor.settings
     readonly property bool customActivation: settings.activation_slots !== undefined
     spacing: Kirigami.Units.largeSpacing
@@ -78,7 +78,7 @@ ColumnLayout {
     FormCard.FormCard {
         visible: root.editor.active && root.editor.tilt
         FormComboBox {
-            objectName: "nativeTiltActivation"
+            objectName: "gpa6TiltActivation"
             text: "Tilt activation"
             model: ["Firmware default", "Choose buttons"]
             Binding on currentIndex { value: root.customActivation ? 1 : 0; restoreMode: Binding.RestoreNone }
@@ -88,7 +88,7 @@ ColumnLayout {
             }
         }
         Kirigami.InlineMessage {
-            objectName: "nativeTiltEmptyActivation"
+            objectName: "gpa6TiltEmptyActivation"
             Layout.fillWidth: true
             visible: root.customActivation && root.editor.keys.length === 0
             type: Kirigami.MessageType.Warning
@@ -103,7 +103,7 @@ ColumnLayout {
                 Layout.fillWidth: true
                 FormComboBox {
                     Layout.fillWidth: true
-                    objectName: "nativeTiltKey" + slotRow.index
+                    objectName: "gpa6TiltKey" + slotRow.index
                     text: slotRow.index === 0 ? "First button" : "Second button"
                     description: slotRow.key && slotRow.key.index < 0
                         ? "Stored button " + slotRow.key.label + " is unavailable on this controller." : ""
@@ -116,7 +116,7 @@ ColumnLayout {
                     Layout.fillWidth: true
                     visible: !!slotRow.key
                     enabled: !!slotRow.key && slotRow.key.index >= 0
-                    objectName: "nativeTiltMode" + slotRow.index
+                    objectName: "gpa6TiltMode" + slotRow.index
                     text: "Activation mode"
                     model: ["While held", "Press to toggle"]
                     Binding on currentIndex { value: slotRow.key && slotRow.key.toggle ? 1 : 0; restoreMode: Binding.RestoreNone }

@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Shared native output fields for button actions, analog zones and macro steps."""
+"""Shared GPA6 output fields for button actions, analog zones and macro steps."""
 from copy import deepcopy
 
 from PySide6.QtCore import QObject, Property, Signal, Slot
@@ -64,7 +64,7 @@ class TargetFields(QObject):
 
     @property
     def policy(self):
-        package = self._profile.nativeConfig
+        package = self._profile.gpa6Config
         build = rules.from_info(package.source) if package is not None else rules.APEX
         return edits.EditPolicy(build, edits.Mode.DRAFT)
 

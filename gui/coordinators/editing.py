@@ -23,18 +23,18 @@ class Editing(QObject):
         self._device = device
         self._profile = profile
         self._lighting = lighting
-        lighting.controller = profile.native
+        lighting.controller = profile.gpa6Controller
         profile.gpa6.bind_lights(lighting)
-        profile.native.bind(lambda: selection.ready and profile.apex6 and not devices.currentIsDock,
+        profile.gpa6Controller.bind(lambda: selection.ready and profile.apex6 and not devices.currentIsDock,
                             selection.readyChanged, devices.currentChanged,
-                            settings.changed, available=profile.nativeAvailable, rescan=devices.refresh,
-                            settings_pending=settings.writing_native)
-        profile.native.refreshDevice.connect(self.refresh_device)
-        settings.bindNative(profile.native)
-        settings.globalVerified.connect(profile.native.setting_verified)
-        settings.reviewStale.connect(profile.native.setting_stale)
-        profile.native.snapshotChanged.connect(self.native_snapshot)
-        profile.native.notice.connect(self.native_notice)
+                            settings.changed, available=profile.gpa6Available, rescan=devices.refresh,
+                            settings_pending=settings.writing_gpa6)
+        profile.gpa6Controller.refreshDevice.connect(self.refresh_device)
+        settings.bindGpa6(profile.gpa6Controller)
+        settings.globalVerified.connect(profile.gpa6Controller.setting_verified)
+        settings.reviewStale.connect(profile.gpa6Controller.setting_stale)
+        profile.gpa6Controller.snapshotChanged.connect(self.gpa6_snapshot)
+        profile.gpa6Controller.notice.connect(self.gpa6_notice)
         self._vader5 = vader5
         self._settings = settings
         self._screen = screen
@@ -76,15 +76,15 @@ class Editing(QObject):
 
     def inactive_dirty(self, current):
         # The cached connection also holds the legacy editor. A dock visit
-        # can leave either draft in memory with no foreground native page.
-        if current is self._vader5.native:
+        # can leave either draft in memory with no foreground GPA6 page.
+        if current is self._vader5.gpa6Controller:
             return self._profile.dirty or self._lighting.dirty
         return self._vader5.dirty
 
     def connect_worker(self, worker, library):
-        for controller in (self._profile.native, self._vader5.native):
-            controller.requested.connect(worker.native_job)
-            worker.native_finished.connect(controller.finished)
+        for controller in (self._profile.gpa6Controller, self._vader5.gpa6Controller):
+            controller.requested.connect(worker.gpa6_job)
+            worker.gpa6_finished.connect(controller.finished)
         library.requested.connect(worker.profile_library)
         worker.library_finished.connect(library.finished)
         worker.library_restored.connect(library.restored)
@@ -101,7 +101,7 @@ class Editing(QObject):
         worker.vader_recording_ready.connect(self._vader5.recordingReady)
         worker.vader_config_finished.connect(self._vader5.finished)
         worker.active_changed.connect(self.active_changed)
-        worker.native_status.connect(self.native_status)
+        worker.gpa6_status.connect(self.gpa6_status)
         worker.legacy_status.connect(self.legacy_status)
         worker.profile_loaded.connect(self._profile.profileLoaded)
         worker.current_profile_loaded.connect(self.current_profile_loaded)
@@ -152,7 +152,7 @@ class Editing(QObject):
             self.refresh_device()
             self.requestSettings.emit()
         elif self._profile.apex6:
-            self._profile.native.reload(self._profile.generation)
+            self._profile.gpa6Controller.reload(self._profile.generation)
         else:
             self.requestInfo.emit()
             self.read_the_rest(keep_edits=False)
@@ -167,11 +167,11 @@ class Editing(QObject):
         """A reconnect verifies retained edits. Only Reload may replace them."""
         if self._profile.apex6:
             if keep_edits:
-                self._profile.native.refresh()
+                self._profile.gpa6Controller.refresh()
                 self.requestTransport.emit()
                 self.requestSettings.emit()
             else:
-                self._profile.native.reload(self._profile.generation)
+                self._profile.gpa6Controller.reload(self._profile.generation)
             return
         # Legacy mapping and lighting reads both select a slot. Resolve
         # the running bank in the worker just before reading either one.
@@ -237,19 +237,19 @@ class Editing(QObject):
         elif slot != profile.slots.active:
             self.active_changed(slot)
 
-    def native_notice(self, message):
+    def gpa6_notice(self, message):
         if message:
             self._device.status = message
 
-    def native_snapshot(self, snapshot, decision):
-        self._settings.nativeSnapshot(snapshot)
+    def gpa6_snapshot(self, snapshot, decision):
+        self._settings.gpa6Snapshot(snapshot)
         self._device.status = f"Profile {snapshot.slot + 1} read"
 
-    def native_status(self, state):
+    def gpa6_status(self, state):
         # A connection info reply includes A1. Route it through the same
-        # observation policy as a standalone native poll.
+        # observation policy as a standalone GPA6 poll.
         if self.selection.ready and self._profile.apex6:
-            owner = self._profile.native
+            owner = self._profile.gpa6Controller
             if not owner.loaded:
                 owner.refresh()
             else:

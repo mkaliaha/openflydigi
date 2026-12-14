@@ -140,7 +140,7 @@ class Selection(QObject):
                 self.poll_pad()
 
     def scan_devices(self, *, explicit=False):
-        # A legacy timeout followed by a native receiver probe can take
+        # A legacy timeout followed by a GPA6 receiver probe can take
         # longer than the search interval. Both timers share one request.
         # Keep a manual refresh made during a scan so it sees new hotplugs.
         if not self.attached:
@@ -176,7 +176,7 @@ class Selection(QObject):
             return
         if self.requested_pad:
             self.requestInfo.emit()
-            # A cached native handle includes the active slot in its info poll.
+            # A cached GPA6 handle includes the active slot in its info poll.
             if explicit or not self._active_controller():
                 self.poll_profile(full=explicit)
         elif self._active_controller():
@@ -188,7 +188,7 @@ class Selection(QObject):
         return next((controller for controller in self.controllers if controller.connected), None)
 
     def poll_profile(self, *, full=False):
-        # Native editors both start with A1. Only a change or an outstanding
+        # GPA6 editors both start with A1. Only a change or an outstanding
         # verification needs a full read of the active slot.
         if (not self.polling or not self._window_visible or self.pending_selections
                 or self._devices.currentIsDock or self._screen.busy or self._xhaptics.running):

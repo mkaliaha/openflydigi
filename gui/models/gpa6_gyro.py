@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Native profile-wide gyro settings over the shared mapping transaction."""
+"""GPA6 profile-wide gyro settings over the shared mapping transaction."""
 
 from PySide6.QtCore import QObject, Property, Signal, Slot
 from PySide6.QtQml import QmlElement
@@ -40,7 +40,7 @@ class Gpa6GyroModel(QObject):
         self._cache = {}
 
     def _config(self):
-        package = self._profile.nativeConfig
+        package = self._profile.gpa6Config
         return package.mapping if package is not None else None
 
     def _read(self):
@@ -50,7 +50,7 @@ class Gpa6GyroModel(QObject):
             config = self._config()
             if config is not None:
                 try:
-                    state["motion"] = gpa6_draft.motion(self._profile.nativeConfig)
+                    state["motion"] = gpa6_draft.motion(self._profile.gpa6Config)
                 except wire.ProtocolError as exc:
                     state["issue"] = str(exc)
                 if not state["issue"]:
@@ -75,7 +75,7 @@ class Gpa6GyroModel(QObject):
             self._error = str(exc)
             self.changed.emit()
             return
-        self._profile.setNativeMapping(candidate)
+        self._profile.setGpa6Mapping(candidate)
 
     def refresh(self):
         self._cache_key = None

@@ -14,12 +14,12 @@ TestCase {
     height: 850
     visible: true
 
-    Component { id: controller; Gpa6Page { anchors.fill: parent; controller: App.profile.native; sectionId: "controller"; label: "Controller" } }
-    Component { id: settings; Gpa6Page { anchors.fill: parent; controller: App.profile.native; sectionId: "device"; label: "Device" } }
-    Component { id: lighting; Gpa6Page { anchors.fill: parent; controller: App.profile.native; sectionId: "lighting"; label: "Lighting" } }
-    Component { id: buttons; Gpa6Page { anchors.fill: parent; controller: App.profile.native; sectionId: "buttons"; label: "Buttons" } }
-    Component { id: sticks; Gpa6Page { anchors.fill: parent; controller: App.profile.native; sectionId: "sticks"; label: "Sticks" } }
-    Component { id: triggers; Gpa6Page { anchors.fill: parent; controller: App.profile.native; sectionId: "triggers"; label: "Triggers" } }
+    Component { id: controller; Gpa6Page { anchors.fill: parent; controller: App.profile.gpa6Controller; sectionId: "controller"; label: "Controller" } }
+    Component { id: settings; Gpa6Page { anchors.fill: parent; controller: App.profile.gpa6Controller; sectionId: "device"; label: "Device" } }
+    Component { id: lighting; Gpa6Page { anchors.fill: parent; controller: App.profile.gpa6Controller; sectionId: "lighting"; label: "Lighting" } }
+    Component { id: buttons; Gpa6Page { anchors.fill: parent; controller: App.profile.gpa6Controller; sectionId: "buttons"; label: "Buttons" } }
+    Component { id: sticks; Gpa6Page { anchors.fill: parent; controller: App.profile.gpa6Controller; sectionId: "sticks"; label: "Sticks" } }
+    Component { id: triggers; Gpa6Page { anchors.fill: parent; controller: App.profile.gpa6Controller; sectionId: "triggers"; label: "Triggers" } }
 
     function init() {
         failOnWarning(/.*/);
@@ -38,7 +38,7 @@ TestCase {
         verify(!App.profile.apex6);
     }
 
-    function test_settings_write_native_values() {
+    function test_settings_write_gpa6_values() {
         let page = createTemporaryObject(settings, suite);
         verify(page);
         waitForRendering(page);
@@ -51,19 +51,19 @@ TestCase {
         toggle.toggle();
         toggle.toggled();
         tryVerify(() => Fixture.settingsReads > seen, 5000);
-        tryVerify(() => Fixture.nativeSettings.quick_switch === false, 5000);
+        tryVerify(() => Fixture.gpa6Settings.quick_switch === false, 5000);
         let resolution = findChild(page, "precisionCombo");
         seen = Fixture.settingsReads;
         resolution.currentIndex = 1;
         resolution.activated(1);
         tryVerify(() => Fixture.settingsReads > seen, 5000);
-        tryVerify(() => Fixture.nativeSettings.stick_resolution === 9, 5000);
+        tryVerify(() => Fixture.gpa6Settings.stick_resolution === 9, 5000);
         let rate = findChild(page, "reportRateCombo");
         seen = Fixture.settingsReads;
         rate.currentIndex = 0;
         rate.activated(0);
         tryVerify(() => Fixture.settingsReads > seen, 5000);
-        tryVerify(() => Fixture.nativeSettings.usb_report_rate_hz === 125, 5000);
+        tryVerify(() => Fixture.gpa6Settings.usb_report_rate_hz === 125, 5000);
     }
 
     function test_dirty_slot_switch_waits_for_confirmation() {
@@ -71,7 +71,7 @@ TestCase {
         waitForRendering(page)
         let current = App.profile.cfgId
         let target = (current + 1) % 4
-        App.profile.nativeButtons.addAction()
+        App.profile.gpa6Buttons.addAction()
         verify(App.profile.dirty)
         mouseClick(findChild(page, "profileSlot" + target))
         let prompt = findChild(page, "discardProfileDialog")
@@ -118,20 +118,20 @@ TestCase {
         tryVerify(() => Fixture.profileReads > seen, 5000);
         // Switching can complete before the modal finishes closing.
         tryCompare(prompt, "visible", false);
-        compare(Fixture.nativeSlot, 2);
+        compare(Fixture.gpa6Slot, 2);
         compare(App.profile.cfgId, 2);
         let save = findChild(page, "saveButton");
         compare(save.text, "Save profile");
         verify(save.enabled);
         mouseClick(save);
-        let write = findChild(page, "nativeWriteDialog");
+        let write = findChild(page, "gpa6WriteDialog");
         tryCompare(write, "visible", true);
         verify(write.customFooterActions[0].enabled);
         write.customFooterActions[0].trigger();
-        tryVerify(() => Fixture.nativeSaveCount() === 1, 5000);
+        tryVerify(() => Fixture.gpa6SaveCount() === 1, 5000);
     }
 
-    function test_lighting_uses_native_effects_and_apply_save() {
+    function test_lighting_uses_gpa6_effects_and_apply_save() {
         let page = createTemporaryObject(lighting, suite);
         verify(page);
         waitForRendering(page);
@@ -144,19 +144,19 @@ TestCase {
         findChild(page, "speed").moved(61);
         verify(App.lighting.dirty);
         mouseClick(findChild(page, "lightingApplyButton"));
-        findChild(page, "nativeWriteDialog").customFooterActions[0].trigger();
+        findChild(page, "gpa6WriteDialog").customFooterActions[0].trigger();
         tryCompare(App.lighting, "dirty", false, 5000);
-        compare(Fixture.nativeLighting.base.mode, 2);
-        compare(Fixture.nativeLighting.base.config.brightness, 37);
-        compare(Fixture.nativeLighting.base.config.speed, 61);
+        compare(Fixture.gpa6Lighting.base.mode, 2);
+        compare(Fixture.gpa6Lighting.base.config.brightness, 37);
+        compare(Fixture.gpa6Lighting.base.config.speed, 61);
         compare(findChild(page, "lightingSaveButton").text, "Save applied changes");
         // A fast mock can finish before the modal Apply dialog has closed.
-        tryCompare(findChild(page, "nativeWriteDialog"), "visible", false);
+        tryCompare(findChild(page, "gpa6WriteDialog"), "visible", false);
         mouseClick(findChild(page, "lightingSaveButton"));
-        verify(findChild(page, "nativeWriteDialog").review > 0);
-        findChild(page, "nativeWriteDialog").customFooterActions[0].trigger();
+        verify(findChild(page, "gpa6WriteDialog").review > 0);
+        findChild(page, "gpa6WriteDialog").customFooterActions[0].trigger();
         tryCompare(App.lighting, "saveNeeded", false, 5000);
-        compare(Fixture.nativeSaveCount(), 1);
+        compare(Fixture.gpa6SaveCount(), 1);
     }
 
     function choose(page, name, index) {
@@ -182,40 +182,40 @@ TestCase {
         let page = createTemporaryObject(data.stick ? sticks : triggers, suite);
         verify(page);
         waitForRendering(page);
-        let editor = data.stick ? App.profile.nativeSticks : App.profile.nativeTriggers;
-        verify(findChild(page, "nativeAnalogSide").visible);
+        let editor = data.stick ? App.profile.gpa6Sticks : App.profile.gpa6Triggers;
+        verify(findChild(page, "gpa6AnalogSide").visible);
         verify(!findChild(page, data.stick ? "leftStick" : "leftTrigger"));
         verify(!App.profile.dirty);
-        choose(page, "nativeAnalogSide", 1);
-        number(page, "nativeCurveX0", 20);
-        number(page, "nativeCurveY1", 240);
-        choose(page, "nativeMidpointCount", 2);
-        number(page, "nativeCurveY1", 70);
-        number(page, "nativeCurveY2", 210);
+        choose(page, "gpa6AnalogSide", 1);
+        number(page, "gpa6CurveX0", 20);
+        number(page, "gpa6CurveY1", 240);
+        choose(page, "gpa6MidpointCount", 2);
+        number(page, "gpa6CurveY1", 70);
+        number(page, "gpa6CurveY2", 210);
         compare(editor.nodes[0].x, 20);
         compare(editor.nodes[3].y, 240);
         if (data.stick) {
-            findChild(page, "nativeInvertX").moved(true);
-            findChild(page, "nativeCircular").moved(false);
+            findChild(page, "gpa6InvertX").moved(true);
+            findChild(page, "gpa6Circular").moved(false);
         } else {
-            verify(!findChild(page, "nativeCircular").visible);
+            verify(!findChild(page, "gpa6Circular").visible);
         }
-        choose(page, "nativeZoneLayer", 2);
-        verify(findChild(page, "nativeZoneCreateLayer").visible);
-        findChild(page, "nativeZoneCreateLayer").clicked();
-        findChild(page, "nativeAddZone").clicked();
-        number(page, "nativeZoneStart", 90);
-        number(page, "nativeZoneStop", 200);
+        choose(page, "gpa6ZoneLayer", 2);
+        verify(findChild(page, "gpa6ZoneCreateLayer").visible);
+        findChild(page, "gpa6ZoneCreateLayer").clicked();
+        findChild(page, "gpa6AddZone").clicked();
+        number(page, "gpa6ZoneStart", 90);
+        number(page, "gpa6ZoneStop", 200);
         if (data.stick) {
-            choose(page, "nativeZoneAngle", 1);
-            choose(page, "nativeZoneDirection", 5);
+            choose(page, "gpa6ZoneAngle", 1);
+            choose(page, "gpa6ZoneDirection", 5);
         }
-        choose(page, "nativeFieldChoice0", 1); // B
+        choose(page, "gpa6FieldChoice0", 1); // B
         findChild(page, "applyButton").clicked();
-        findChild(page, "nativeWriteDialog").customFooterActions[0].trigger();
+        findChild(page, "gpa6WriteDialog").customFooterActions[0].trigger();
         tryCompare(App.profile, "writing", false, 5000);
         compare(App.profile.dirty, false);
-        let stored = Fixture.nativeAnalog(data.stick ? "stick" : "trigger", "right", 2);
+        let stored = Fixture.gpa6Analog(data.stick ? "stick" : "trigger", "right", 2);
         compare(stored.response.curve.start[0], 20);
         compare(stored.response.curve.end[1], 240);
         compare(stored.response.curve.points[0][1], 70);
@@ -232,13 +232,13 @@ TestCase {
             compare(stored.zones.angle_mode, "8way");
         }
         findChild(page, "saveButton").clicked();
-        findChild(page, "nativeWriteDialog").customFooterActions[0].trigger();
-        tryVerify(() => Fixture.nativeSaveCount() === 1, 5000);
-        choose(page, "nativeAnalogSide", 0);
+        findChild(page, "gpa6WriteDialog").customFooterActions[0].trigger();
+        tryVerify(() => Fixture.gpa6SaveCount() === 1, 5000);
+        choose(page, "gpa6AnalogSide", 0);
         compare(editor.nodes[0].x, 0);
         compare(editor.zoneNames.length, 0);
-        choose(page, "nativeAnalogSide", 1);
-        findChild(page, "nativeClearZones").clicked();
+        choose(page, "gpa6AnalogSide", 1);
+        findChild(page, "gpa6ClearZones").clicked();
         compare(editor.zoneNames.length, 0);
         compare(editor.nodes[0].x, 20);
     }
@@ -247,36 +247,36 @@ TestCase {
         let page = createTemporaryObject(sticks, suite);
         verify(page);
         waitForRendering(page);
-        let editor = App.profile.nativeSticks;
-        choose(page, "nativeResponsePreset", 3);
-        compare(findChild(page, "nativeResponsePreset").currentIndex, 0);
+        let editor = App.profile.gpa6Sticks;
+        choose(page, "gpa6ResponsePreset", 3);
+        compare(findChild(page, "gpa6ResponsePreset").currentIndex, 0);
         verify(!App.profile.dirty);
-        number(page, "nativeCurveX0", 30);
+        number(page, "gpa6CurveX0", 30);
         editor.side = 1;
-        compare(findChild(page, "nativeCurveX0").value, 0);
+        compare(findChild(page, "gpa6CurveX0").value, 0);
         editor.side = 0;
-        compare(findChild(page, "nativeCurveX0").value, 30);
-        findChild(page, "nativeInvertY").moved(true);
+        compare(findChild(page, "gpa6CurveX0").value, 30);
+        findChild(page, "gpa6InvertY").moved(true);
         editor.invertY = false;
-        compare(findChild(page, "nativeInvertY").checked, false);
+        compare(findChild(page, "gpa6InvertY").checked, false);
         editor.layer = 3;
         verify(!editor.layerExists);
-        App.profile.nativeButtons.layer = 3;
-        App.profile.nativeButtons.createLayer();
-        verify(!findChild(page, "nativeZoneCreateLayer").visible);
-        verify(findChild(page, "nativeAddZone").enabled);
+        App.profile.gpa6Buttons.layer = 3;
+        App.profile.gpa6Buttons.createLayer();
+        verify(!findChild(page, "gpa6ZoneCreateLayer").visible);
+        verify(findChild(page, "gpa6AddZone").enabled);
         editor.addZone();
-        choose(page, "nativeZoneTarget", 7); // No macro exists.
-        verify(findChild(page, "nativeAnalogError").visible);
+        choose(page, "gpa6ZoneTarget", 7); // No macro exists.
+        verify(findChild(page, "gpa6AnalogError").visible);
         compare(editor.target, 0);
-        compare(findChild(page, "nativeZoneTarget").currentIndex, 0);
+        compare(findChild(page, "gpa6ZoneTarget").currentIndex, 0);
     }
 
     function test_analog_keyboard_and_wheel_keep_model_bindings() {
         let page = createTemporaryObject(sticks, suite);
         verify(page);
         waitForRendering(page);
-        let spin = findChild(page, "nativeCurveX0");
+        let spin = findChild(page, "gpa6CurveX0");
         let flickable = page.flickable;
         let offset = spin.mapToItem(flickable.contentItem, 0, 0).y;
         flickable.contentY = Math.max(0, offset - flickable.height / 2);
@@ -286,25 +286,25 @@ TestCase {
         keyClick(Qt.Key_3);
         keyClick(Qt.Key_0);
         keyClick(Qt.Key_Return);
-        compare(App.profile.nativeSticks.nodes[0].x, 30);
-        App.profile.nativeSticks.side = 1;
+        compare(App.profile.gpa6Sticks.nodes[0].x, 30);
+        App.profile.gpa6Sticks.side = 1;
         compare(spin.value, 0);
-        App.profile.nativeSticks.side = 0;
+        App.profile.gpa6Sticks.side = 0;
         compare(spin.value, 30);
         const before = flickable.contentY;
         const where = spin.mapToItem(flickable, spin.width / 2, spin.height / 2);
         verify(where.y > 0 && where.y < flickable.height);
         mouseWheel(flickable, where.x, where.y, 0, 120);
-        compare(App.profile.nativeSticks.nodes[0].x, 30);
+        compare(App.profile.gpa6Sticks.nodes[0].x, 30);
         tryVerify(() => flickable.contentY < before, 2000);
     }
 
     Component { id: legacyTriggers; TriggersPage { anchors.fill: parent } }
-    function test_retired_native_page_cannot_edit_the_new_legacy_selection() {
+    function test_retired_gpa6_page_cannot_edit_the_new_legacy_selection() {
         let page = createTemporaryObject(triggers, suite);
         verify(page);
         waitForRendering(page);
-        verify(findChild(page, "nativeAnalogSide").visible);
+        verify(findChild(page, "gpa6AnalogSide").visible);
         Fixture.useLegacy();
         tryCompare(App.profile, "loaded", true, 5000);
         waitForRendering(page);
@@ -319,7 +319,7 @@ TestCase {
         Fixture.useApex6();
         tryCompare(App.profile, "loaded", true, 5000);
         waitForRendering(page);
-        verify(findChild(page, "nativeAnalogSide").visible);
+        verify(findChild(page, "gpa6AnalogSide").visible);
         verify(!findChild(page, "leftTrigger"));
         verify(!App.profile.dirty);
     }
@@ -329,69 +329,69 @@ TestCase {
         verify(page);
         waitForRendering(page);
         verify(!App.profile.dirty); // Constructing the controls must not edit.
-        choose(page, "nativeLayer", 1);
-        verify(findChild(page, "nativeCreateLayer").visible);
-        mouseClick(findChild(page, "nativeCreateLayer"));
-        verify(App.profile.nativeButtons.layerExists);
-        choose(page, "nativeSource", 0);
-        findChild(page, "nativeAddAction").clicked();
-        choose(page, "nativeFieldChoice0", 3); // Shift A -> Y
-        choose(page, "nativeLayer", 0);
-        choose(page, "nativeSource", 17); // M4
-        findChild(page, "nativeAddAction").clicked();
-        choose(page, "nativeTarget", 5); // Hold Shift
-        compare(App.profile.nativeButtons.fields[0].choices.length, 2);
-        compare(App.profile.nativeButtons.fields[0].selected, 1);
+        choose(page, "gpa6Layer", 1);
+        verify(findChild(page, "gpa6CreateLayer").visible);
+        mouseClick(findChild(page, "gpa6CreateLayer"));
+        verify(App.profile.gpa6Buttons.layerExists);
+        choose(page, "gpa6Source", 0);
+        findChild(page, "gpa6AddAction").clicked();
+        choose(page, "gpa6FieldChoice0", 3); // Shift A -> Y
+        choose(page, "gpa6Layer", 0);
+        choose(page, "gpa6Source", 17); // M4
+        findChild(page, "gpa6AddAction").clicked();
+        choose(page, "gpa6Target", 5); // Hold Shift
+        compare(App.profile.gpa6Buttons.fields[0].choices.length, 2);
+        compare(App.profile.gpa6Buttons.fields[0].selected, 1);
         let apply = findChild(page, "applyButton");
         verify(apply.visible && apply.enabled);
         mouseClick(apply);
-        findChild(page, "nativeWriteDialog").customFooterActions[0].trigger();
+        findChild(page, "gpa6WriteDialog").customFooterActions[0].trigger();
         tryCompare(App.profile, "writing", false, 5000);
         compare(App.profile.dirty, false);
-        compare(Fixture.nativeActions(0, "m4")[0].target.type, "layer_hold");
-        compare(Fixture.nativeActions(0, "m4")[0].target.layer_id, 1);
-        compare(Fixture.nativeActions(1, "a")[0].target.id, "y");
+        compare(Fixture.gpa6Actions(0, "m4")[0].target.type, "layer_hold");
+        compare(Fixture.gpa6Actions(0, "m4")[0].target.layer_id, 1);
+        compare(Fixture.gpa6Actions(1, "a")[0].target.id, "y");
         // A fast mock can finish before the modal Apply dialog has closed.
-        tryCompare(findChild(page, "nativeWriteDialog"), "visible", false);
+        tryCompare(findChild(page, "gpa6WriteDialog"), "visible", false);
         mouseClick(findChild(page, "saveButton"));
-        verify(findChild(page, "nativeWriteDialog").review > 0);
-        findChild(page, "nativeWriteDialog").customFooterActions[0].trigger();
+        verify(findChild(page, "gpa6WriteDialog").review > 0);
+        findChild(page, "gpa6WriteDialog").customFooterActions[0].trigger();
         tryCompare(App.profile, "writing", false, 5000);
-        compare(Fixture.nativeSaveCount(), 1);
+        compare(Fixture.gpa6SaveCount(), 1);
     }
 
     function test_buttons_action_parameters_and_press_timing() {
         let page = createTemporaryObject(buttons, suite);
         verify(page);
         waitForRendering(page);
-        findChild(page, "nativeAddAction").clicked();
-        choose(page, "nativeActivator", 2); // Long press
-        choose(page, "nativeTarget", 4); // Turbo
-        choose(page, "nativeFieldChoice0", 1); // B
-        let interval = findChild(page, "nativeFieldValue1");
+        findChild(page, "gpa6AddAction").clicked();
+        choose(page, "gpa6Activator", 2); // Long press
+        choose(page, "gpa6Target", 4); // Turbo
+        choose(page, "gpa6FieldChoice0", 1); // B
+        let interval = findChild(page, "gpa6FieldValue1");
         interval.value = 170;
         interval.valueModified();
-        let timing = findChild(page, "nativeLongPress");
+        let timing = findChild(page, "gpa6LongPress");
         timing.value = 750;
         timing.valueModified();
-        compare(App.profile.nativeButtons.longPress, 750);
+        compare(App.profile.gpa6Buttons.longPress, 750);
         verify(!interval.wheelEnabled);
         verify(!timing.wheelEnabled);
-        choose(page, "nativeTarget", 7); // No macros: retain the existing action.
-        verify(findChild(page, "nativeMappingError").visible);
-        compare(App.profile.nativeButtons.target, 4);
+        choose(page, "gpa6Target", 7); // No macros: retain the existing action.
+        verify(findChild(page, "gpa6MappingError").visible);
+        compare(App.profile.gpa6Buttons.target, 4);
         findChild(page, "applyButton").clicked();
-        findChild(page, "nativeWriteDialog").customFooterActions[0].trigger();
+        findChild(page, "gpa6WriteDialog").customFooterActions[0].trigger();
         tryCompare(App.profile, "writing", false, 5000);
         compare(App.profile.dirty, false);
-        let stored = Fixture.nativeActions(0, "a")[0];
+        let stored = Fixture.gpa6Actions(0, "a")[0];
         compare(stored.type, "timing_long");
         compare(stored.target.button_id, "b");
         compare(stored.target.turbo_interval_10ms, 17);
-        findChild(page, "nativeRemoveAction").clicked();
-        compare(App.profile.nativeButtons.actionNames.length, 0);
-        verify(App.profile.nativeButtons.bindingState.indexOf("Empty override") >= 0);
-        findChild(page, "nativeResetButton").clicked();
-        compare(App.profile.nativeButtons.bindingState, "No override in this layer.");
+        findChild(page, "gpa6RemoveAction").clicked();
+        compare(App.profile.gpa6Buttons.actionNames.length, 0);
+        verify(App.profile.gpa6Buttons.bindingState.indexOf("Empty override") >= 0);
+        findChild(page, "gpa6ResetButton").clicked();
+        compare(App.profile.gpa6Buttons.bindingState, "No override in this layer.");
     }
 }

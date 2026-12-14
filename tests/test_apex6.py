@@ -345,7 +345,7 @@ class ProtocolTests(unittest.TestCase):
             with self.assertRaises(gpa6.ProtocolError):
                 gpa6.Protocol(pad).mode(0x12, 0)
 
-    def test_complete_native_restore_fixtures(self):
+    def test_complete_gpa6_restore_fixtures(self):
         fixtures = json.loads((ROOT / "tests/fixtures/apex6-lifecycle.json").read_text())["restore"]
         for case in fixtures["cases"]:
             with self.subTest(case=case):
@@ -714,7 +714,7 @@ class RacingPlaybackTests(unittest.TestCase):
         self.assertNotIn(4, [cmd for cmd, _ in list(self.pad.history)[len(reports):]])
         session.stop()
 
-    def test_native_water_restores_individual_rotary_grip_gains(self):
+    def test_gpa6_water_restores_individual_rotary_grip_gains(self):
         pad = FakeApex6(features=0x77)
         original = pad.runtime.copy()
         session = xhaptics_racing.RacingSession(pad, experimental=True, expected_uid=pad.uid)
@@ -1200,7 +1200,7 @@ class LifecycleTests(unittest.TestCase):
         session.stop()
         self.assertEqual(self.pad.runtime, {16: (0, b""), 17: (1, b"\x16")})
 
-    def test_session_uses_native_sequence_and_rereads_same_slot(self):
+    def test_session_uses_gpa6_sequence_and_rereads_same_slot(self):
         with patch.object(self.pad, "send", wraps=self.pad.send) as send:
             session = self.session().start()
         self.assertFalse(any(c == 0xa3 for c, _ in self.pad.history))
@@ -1208,7 +1208,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual([c.args[0][5:8].hex() for c in modes], ["010200", "011202"])
         self.assertEqual([c.kwargs["wait"] for c in modes], [0, 0])
         # Change every motor entry without changing the slot. Cleanup must
-        # replay these fresh values, including the native trigger modes.
+        # replay these fresh values, including the GPA6 trigger modes.
         self.pad.maps[0][1:12] = bytes([1]) + bytes(range(10))
         self.pad.maps[0][12:16] = bytes((2, 0, 64, 6))
         self.pad.maps[0][23:27] = bytes((0, 0, 1, 22))
@@ -1273,7 +1273,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(self.pad.runtime[17], (0, b""))
         self.assertIsNone(self.pad._grip_session)
 
-    def test_pro_9086_native_cleanup_restores_on_stop_despite_refused_replay(self):
+    def test_pro_9086_gpa6_cleanup_restores_on_stop_despite_refused_replay(self):
         capture = json.loads((ROOT / "tests/fixtures/apex6-hardware.json").read_text())
         self.pad.main_firmware = 0x9086
         self.pad.maps[0][:] = bytes.fromhex(capture["ram"]["6"]["hex"])

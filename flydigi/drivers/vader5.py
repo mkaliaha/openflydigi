@@ -3,7 +3,7 @@
 
 """GPA6 identification, diagnostics and mapping checks for the Vader 5 Pro 7.2.2.8 firmware image.
 
-Restrict the shared native editor to the qualified controller and commands.
+Restrict the shared GPA6 editor to the qualified controller and commands.
 Command 7 advertises mapping protocol 110 even with factory XMUL 1.8 in RAM.
 """
 from __future__ import annotations
@@ -22,7 +22,7 @@ from ..domain.vader5 import (
     Config, MappingRefused, plan, validate,
 )
 from . import bus, gpa6_write
-from .native import NativeEditor, read_snapshot, verified_uid
+from .gpa6_editor import Gpa6Editor, read_snapshot, verified_uid
 from .gpa6_pad import Gpa6Pad
 
 
@@ -53,7 +53,7 @@ class ReadOnly:
             self.report_layout = ctrl.report_layout
             self._send = ctrl.send
         else:
-            raise identity.WrongDevice("Vader 5 Pro GPA6 requires a native report layout")
+            raise identity.WrongDevice("Vader 5 Pro GPA6 requires a GPA6 report layout")
 
     def send(self, report, wait, until=None):
         if report[3] not in (1, 4, 7, 0xa1, 0xa3):
@@ -68,7 +68,7 @@ def identify_reader(ctrl):
 
 
 def reader(ctrl, found=None):
-    """Recheck native identity, or reuse discovery's command 1 on this handle."""
+    """Recheck GPA6 identity, or reuse discovery's command 1 on this handle."""
     transport = ReadOnly(ctrl)
     if found is None:
         found = identity.identify(transport)
@@ -110,7 +110,7 @@ def snapshot_at(path: str, *, expected_uid: str) -> dict:
 def snapshot(ctrl, *, expected_uid):
     """Capture only active RAM. Never change slots, apply, save or restore."""
     with ctrl.claim(timeout=0):
-        # Discovery already selected the native driver. On a shared 2401
+        # Discovery already selected the GPA6 driver. On a shared 2401
         # receiver, repeat command 1 in GPA6 framing without legacy retries.
         found = identity.identify(ReadOnly(ctrl))
         protocol, uid, versions = reader(ctrl, found)
@@ -158,7 +158,7 @@ class _SlotTransport(ReadOnly):
 
 
 class Gpa6Vader5(Gpa6Pad[Config]):
-    """Only a restricted reader may qualify native Vader on a shared receiver."""
+    """Only a restricted reader may qualify GPA6 Vader on a shared receiver."""
 
     driver = Driver.VADER5
 
@@ -186,7 +186,7 @@ class Gpa6Vader5(Gpa6Pad[Config]):
         return _SlotTransport(self.ctrl, destination)
 
     def write_protocol(self, capture, *, check_cancelled, dispatched):
-        editor = gpa6_write.read_retry(NativeEditor, _WriteTransport(self.ctrl), self.uid, driver=self.driver,
+        editor = gpa6_write.read_retry(Gpa6Editor, _WriteTransport(self.ctrl), self.uid, driver=self.driver,
                                        check_cancelled=check_cancelled, dispatched=dispatched)
         return editor.bind(capture, recovery_required=True)
 

@@ -14,7 +14,7 @@ QML_IMPORT_MAJOR_VERSION = 1
 
 
 @QmlElement
-@QmlUncreatable("Provided by the native controller")
+@QmlUncreatable("Provided by the GPA6 controller")
 class Gpa6Live(QObject):
     changed = Signal()
     targetChanged = Signal()
@@ -116,7 +116,7 @@ class Gpa6Live(QObject):
         if self._editor is not None:
             self._editor.startLive(self._controller.revision, action)
         elif action == "record":
-            self._recording.recordNativeMacro()
+            self._recording.recordGpa6Macro()
         else:
             self._recording.startVibrationTest()
         return self.operation if self.running == action else 0

@@ -39,10 +39,10 @@ class Backend:
     def refresh_info(self):
         info, state = self.telemetry.sample()
         self.worker.publish(reports.InfoChanged(info))
-        self.worker.publish(reports.NativeStatus(state))
+        self.worker.publish(reports.Gpa6Status(state))
 
     def refresh_status(self):
-        self.worker.publish(reports.NativeStatus(self.telemetry.status()))
+        self.worker.publish(reports.Gpa6Status(self.telemetry.status()))
 
     def refresh_transport(self):
         self.worker.publish(reports.VersionsChanged(self.telemetry.versions()))

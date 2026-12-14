@@ -14,7 +14,7 @@ from flydigi import gpa6
 from flydigi.codecs.gpa6 import blocks, feedback, layout, profile
 from flydigi.mock.apex6 import FakeVader5, build_pad
 
-from .native_profiles import ApexProfiles, _abort, _read, settings
+from .gpa6_profiles import ApexProfiles, _abort, _read, settings
 from .vader import Firmware
 
 

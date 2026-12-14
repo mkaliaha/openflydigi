@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Replay the same native settings editor actions against both desktop adapters."""
+"""Replay the same GPA6 settings editor actions against both desktop adapters."""
 from collections import deque
 import json
 from pathlib import Path
@@ -16,7 +16,7 @@ from flydigi.application.settings import SettingChange
 from flydigi.domain.settings import GLOBAL_VALUES
 
 
-class NativeSettingsTests(MockBusTests):
+class Gpa6SettingsTests(MockBusTests):
     def start(self, code):
         if code == "k6":
             self.configure(["k6"], [True])
@@ -37,9 +37,9 @@ class NativeSettingsTests(MockBusTests):
         if code == "k6":
             owner.writeRequested.connect(lambda request: self.sent.append(request.change))
         else:
-            owner.native.requested.connect(lambda request: self.sent.append(request.setting)
+            owner.gpa6Controller.requested.connect(lambda request: self.sent.append(request.setting)
                                            if request.action == "setting" else None)
-        self.editor = owner.nativeSettings
+        self.editor = owner.gpa6Settings
         self.assertTrue(self.editor.editable)
 
     def exercise(self, code):

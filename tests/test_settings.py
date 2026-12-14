@@ -380,7 +380,7 @@ def test_a_failed_readback_never_redispatches_the_setting():
           setter.call_count == 1 and settings.read_status(pad)["quick_switch"] is False)
 
 
-def test_native_setting_requires_a_restorable_original_field():
+def test_gpa6_setting_requires_a_restorable_original_field():
     # Decoding 2 for display yields False. Neither a false no-op nor a
     # rollback that writes 0 would correctly represent this unknown value.
     for wanted in (False, True):
@@ -462,7 +462,7 @@ def main():
                  test_screen_only_features_follow_verified_model,
                  test_setting_operation_checks_intent_and_identity_before_writing,
                  test_a_failed_readback_never_redispatches_the_setting,
-                 test_native_setting_requires_a_restorable_original_field,
+                 test_gpa6_setting_requires_a_restorable_original_field,
                  test_retired_selection_cancels_dispatch_after_verification,
                  test_retiring_after_a_lost_reply_never_cancels_rollback,
                  test_the_reply_a_real_pad_gave_decodes_feature_by_feature,

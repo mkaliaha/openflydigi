@@ -34,7 +34,7 @@ ColumnLayout {
 
     Kirigami.Action {
         id: activate
-        objectName: root.recorder ? "recordAction" : "nativeVibrationAction"
+        objectName: root.recorder ? "recordAction" : "gpa6VibrationAction"
         text: root.preparing ? "Cancel recording setup"
             : root.recorder ? (root.running ? "Stop recording" : "Record a macro")
                             : (root.running ? "Stop vibration test" : "Test vibration for 10 seconds")
@@ -61,7 +61,7 @@ ColumnLayout {
 
     FormCard.FormCard {
         FormCard.FormButtonDelegate {
-            objectName: root.recorder ? "nativeRecordMacro" : "nativeVibrationTest"
+            objectName: root.recorder ? "gpa6RecordMacro" : "gpa6VibrationTest"
             focusPolicy: Qt.TabFocus
             text: activate.text
             enabled: activate.enabled

@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""One controller-wide editor for both native GPA6 transaction owners."""
+"""One controller-wide editor for both GPA6 transaction owners."""
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -11,7 +11,7 @@ from PySide6.QtCore import QObject, Property, Signal, Slot
 from PySide6.QtQml import QmlElement, QmlUncreatable
 
 from flydigi.application.settings import SettingChange, reviewed_settings
-from flydigi.domain.native import Snapshot
+from flydigi.domain.gpa6_profile import Snapshot
 from flydigi.domain.settings import GLOBAL_VALUES, validate_global
 
 QML_IMPORT_NAME = "OpenFlydigi"

@@ -51,7 +51,7 @@ class AutoTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             desktop.set_auto(PAD, "default", True)
 
-    def test_only_native_uuid_candidates_can_launch_or_probe_game_audio(self):
+    def test_only_gpa6_uuid_candidates_can_launch_or_probe_game_audio(self):
         grants = {s: ["42"] for s in ("uid:" + "ab" * 13, "uid:" + "00" * 16, PAD)}
         with desktop.profiles.editing():
             path = desktop.profiles.directory() / "auto.json"

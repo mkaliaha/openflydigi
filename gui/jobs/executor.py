@@ -30,7 +30,7 @@ class DeviceExecutor:
         self._uid = None
         # Discovery supplies a full UID. An empty picker cannot open a pad.
         self._selector = ""
-        # Legacy 166 and native A7 may commit more than one editor's
+        # Legacy 166 and GPA6 A7 may commit more than one editor's
         # changes. Retain uncertainty across reconnects and reject queued
         # mutations until this controller's complete active state is read.
         self._unverified_profiles = set()
@@ -40,7 +40,7 @@ class DeviceExecutor:
         """Open the pad, and refuse it if it is not the one this app drives.
 
         One identity read chooses the supported device family per connection.
-        Native jobs select a concrete handler; _attempt separately refuses a
+        GPA6 jobs select a concrete handler; _attempt separately refuses a
         GPA6 handle before any legacy callback. Opening a supported controller
         is not permission to send another generation's profile format.
         """
@@ -125,16 +125,16 @@ class DeviceExecutor:
         self.publish(reports.ProfileWriteRefused("Controller changed. Reload before applying the profile."))
         return False
 
-    def _native_uncertain(self, uid, slot):
+    def _gpa6_uncertain(self, uid, slot):
         # The UI cannot revoke requests that already reached this thread.
         self._unverified_profiles.add(uid)
         self.publish(reports.Apex6ReloadRequired(uid, slot))
 
-    def _require_verified_native(self, uid):
+    def _require_verified_gpa6(self, uid):
         if uid in self._unverified_profiles:
             raise gpa6.ReloadRequired("Profile state unverified. Reload the controller before writing.")
 
-    def _native_target(self, selector):
+    def _gpa6_target(self, selector):
         if not selector.startswith("uid:") or not selector[4:] or selector != self._selector:
             raise ValueError("The selected controller changed.")
         ctrl = self._controller()
@@ -160,7 +160,7 @@ class DeviceExecutor:
             raise identity.WrongDevice("Selected Apex 6 UUID changed.")
         return backend
 
-    def native_failure(self, exc, *, probe=False):
+    def gpa6_failure(self, exc, *, probe=False):
         cause = exc.__cause__ if isinstance(exc, gpa6.ReloadRequired) and exc.__cause__ else exc
         if isinstance(cause, (OSError, device.DeviceNotFound, identity.WrongDevice)):
             self._drop()
@@ -178,8 +178,8 @@ class DeviceExecutor:
             self._drop()
         return transient, disconnected
 
-    def native(self, task, run):
-        """Try the explicit native handler. A failed native job never falls back to legacy."""
+    def run_gpa6(self, task, run):
+        """Try the explicit GPA6 handler. A failed GPA6 job never falls back to legacy."""
         try:
             ctrl = self._controller()
             if getattr(ctrl, "dialect", None) != "gpa6":
@@ -190,7 +190,7 @@ class DeviceExecutor:
         except OperationCancelled:
             raise
         except Exception as exc:
-            self.native_failure(exc, probe=task.probe)
+            self.gpa6_failure(exc, probe=task.probe)
             self.publish(reports.Failed(f"{task.label}: {exc}"))
             task.reject(self.publish)
         return True

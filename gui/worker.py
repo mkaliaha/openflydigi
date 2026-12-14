@@ -10,11 +10,11 @@ from PySide6.QtCore import QObject, QThread, Signal, Slot
 
 from flydigi.domain.devices import Connection, Driver, SettingsRoute
 from flydigi.domain.dock import DockSelection
-from .jobs import controller, devices, dock, library, live, native, profiles, reports, vader
+from .jobs import controller, devices, dock, library, live, gpa6_profile, profiles, reports, vader
 from .jobs.base import Completion, Job, Progress, Target, Task
-from flydigi.runtime.gpa6_jobs import NativeRequest
+from flydigi.runtime.gpa6_jobs import Gpa6Request
 from .jobs.queue import OrderedQueue
-from .jobs.requests import NativeJob
+from .jobs.requests import Gpa6Job
 
 
 class DeviceWorker(QObject):
@@ -24,7 +24,7 @@ class DeviceWorker(QObject):
     drain = Signal()
     relay_sessions = Signal(object, str)
     info_changed = Signal(dict)          # battery, connection
-    # Immutable native snapshot or legacy bytes (mapping and macro store).
+    # Immutable GPA6 snapshot or legacy bytes (mapping and macro store).
     profile_loaded = Signal(int, object, str)  # raw slot, profile, title
     library_finished = Signal(list, str)
     library_restored = Signal(str, object)  # selector and verified full profile
@@ -44,8 +44,8 @@ class DeviceWorker(QObject):
     macro_recording_ready = Signal(object)  # original request, after pairing the input reader
     macro_recorded = Signal(object, object, str)  # request, steps or None, error
     active_changed = Signal(int)
-    native_finished = Signal(object, object, str, bool)
-    native_status = Signal(object)  # GPA6 A1, passive observation only.
+    gpa6_finished = Signal(object, object, str, bool)
+    gpa6_status = Signal(object)  # GPA6 A1, passive observation only.
     legacy_status = Signal(int)  # Exact raw slot, passive observation only.
     switch_copy_finished = Signal(object, object)    # LegacySwitchCopy, SwitchCopy or None
     profile_reset_finished = Signal(object, object)  # LegacyReset, ResetResult or None
@@ -111,8 +111,8 @@ class DeviceWorker(QObject):
     def settings_job(self, request):
         target = request.target
         if request.change is not None and target.driver.settings is SettingsRoute.INDEPENDENT:
-            operation = NativeRequest.setting(target.driver, target.uid, request.change, request.baseline)
-            self.native_job(NativeJob(operation, settings_request=request))
+            operation = Gpa6Request.setting(target.driver, target.uid, request.change, request.baseline)
+            self.gpa6_job(Gpa6Job(operation, settings_request=request))
             return
         self._submit(controller.ControllerSettings(request), self._pad)
 
@@ -186,9 +186,9 @@ class DeviceWorker(QObject):
             self._submit(library.LocalLibrary(Driver.APEX6, request), None)
 
     @Slot(object)
-    def native_job(self, job):
+    def gpa6_job(self, job):
         target = self._pad if job.request.connection is Connection.SELECTION else None
-        self._submit(native.NativeProfile(job), target)
+        self._submit(gpa6_profile.Gpa6ProfileTask(job), target)
 
     @Slot(object)
     def vader_config(self, request):

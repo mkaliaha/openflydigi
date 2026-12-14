@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from tests.apex6_cli import invoke
 from flydigi import gpa6, identity
-from flydigi.codecs.gpa6 import blocks as native_blocks
+from flydigi.codecs.gpa6 import blocks as gpa6_blocks
 from flydigi.drivers import apex_profiles
 from flydigi.codecs.gpa6 import inspection, layout, profile
 from flydigi.codecs.gpa6 import gyro as gpa6_gyro
@@ -39,19 +39,19 @@ def roll_record():
 
 
 def bare(blob):
-    return native_blocks.unwrap_blob(blob, b'XMUL')
+    return gpa6_blocks.unwrap_blob(blob, b'XMUL')
 
 
 def replace_record(config, raw):
     parsed = layout.parse(config.blob)
     data, extensions = parsed.data, parsed.extensions
     _, a, b = next(item for item in extensions if item[0] == 5)
-    return profile.MappingConfig(native_blocks.wrap_blob(data[:a] + bytes([5, len(raw)]) + raw + data[b:]))
+    return profile.MappingConfig(gpa6_blocks.wrap_blob(data[:a] + bytes([5, len(raw)]) + raw + data[b:]))
 
 
 class GyroTests(unittest.TestCase):
     def setUp(self):
-        self.original = native_blocks.wrap_blob(bytes.fromhex(next(c['before_hex'] for c in FIXTURE['cases'] if c['name'] == '1.9-mode-0-0')))
+        self.original = gpa6_blocks.wrap_blob(bytes.fromhex(next(c['before_hex'] for c in FIXTURE['cases'] if c['name'] == '1.9-mode-0-0')))
         self.config = profile.MappingConfig(self.original, cfg_id=2)
 
     def test_complete_profiles_match_independent_vendor_encoder(self):
@@ -61,7 +61,7 @@ class GyroTests(unittest.TestCase):
                 (c.set_motion if case['operation'] == 'motion' else c.set_motion_curve)(**case['args'])
                 self.assertEqual(bare(c.blob).hex(), case['after_hex'])
 
-    def test_shared_ids_names_and_native_trigger_keys(self):
+    def test_shared_ids_names_and_gpa6_trigger_keys(self):
         c = self.config
         c.set_motion(controls.MOTION_RIGHT_STICK, controls.MOTION_PRESS, ('select', 'lt'))
         self.assertEqual(c.motion()['target'], controls.MOTION_RIGHT_STICK)

@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""One native LGHT draft for a single verified controller profile."""
+"""One GPA6 LGHT draft for a single verified controller profile."""
 from __future__ import annotations
 
 from copy import deepcopy

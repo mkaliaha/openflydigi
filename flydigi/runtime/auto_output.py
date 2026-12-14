@@ -236,7 +236,7 @@ class TriggerOutput:
             if entry.get("error"):
                 continue
             # A shallow probe has no UUID. Bind and verify only candidate
-            # legacy nodes, leaving all native nodes at command 1.
+            # legacy nodes, leaving all GPA6 nodes at command 1.
             if not entry["supported"] or feedback_driver(entry["code"]) is not Family.LEGACY:
                 current[node] = None
                 continue

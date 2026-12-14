@@ -38,8 +38,8 @@ class TestFeedback(Task):
         try:
             if stop.is_set():
                 return
-            pad = Apex6(io._native_target(selector), selector[4:])
-            request = jobs.NativeRequest(Driver.APEX6, pad.uid, jobs.Vibration(self.slot))
+            pad = Apex6(io._gpa6_target(selector), selector[4:])
+            request = jobs.Gpa6Request(Driver.APEX6, pad.uid, jobs.Vibration(self.slot))
             jobs.dispatch(request, ApexSession(pad, stop=stop))
         except Exception as exc:
             io.publish(reports.ProfileWriteRefused(f"Vibration test: {exc}"))
@@ -73,8 +73,8 @@ class RecordMacro(Task):
                     io.publish(reports.MacroRecordingReady(stop))
 
                 if self.slot >= 0:
-                    pad = Apex6(io._native_target(selector), selector[4:])
-                    request = jobs.NativeRequest(Driver.APEX6, pad.uid, jobs.Record(self.slot, seconds))
+                    pad = Apex6(io._gpa6_target(selector), selector[4:])
+                    request = jobs.Gpa6Request(Driver.APEX6, pad.uid, jobs.Record(self.slot, seconds))
                     steps = jobs.dispatch(request, ApexSession(pad, stop=stop, ready=ready)).steps
                 else:
                     ctrl = io._controller()

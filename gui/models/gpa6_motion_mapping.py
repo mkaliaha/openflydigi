@@ -31,7 +31,7 @@ class Gpa6MotionMappingModel(QObject):
         self._removed = None
 
     def refresh(self):
-        package = self._profile.nativeConfig
+        package = self._profile.gpa6Config
         self._settings = package.mapping.mapping_features().get(self._feature, {}) if self.available else {}
         if self._settings:
             self.discardDraft()
@@ -67,8 +67,8 @@ class Gpa6MotionMappingModel(QObject):
         if changes is None:
             # Edits replace the mapping with a copy. Keep the prior record
             # available until the removal is applied or discarded.
-            self._removed = self._profile.nativeConfig.mapping
-        self._profile.setNativeMapping(candidate)
+            self._removed = self._profile.gpa6Config.mapping
+        self._profile.setGpa6Mapping(candidate)
 
     @Property(bool, notify=changed)
     def active(self):

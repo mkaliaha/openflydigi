@@ -5,14 +5,14 @@
 from __future__ import annotations
 
 from ..coordinators.gpa6 import Gpa6Controller
-from ..jobs.requests import NativeJob, VaderRequest
+from ..jobs.requests import Gpa6Job, VaderRequest
 
 from PySide6.QtCore import QObject, Property, QUrl, Signal, Slot
 from PySide6.QtQml import QmlElement
 
 from flydigi.application import vader5_edit
 from flydigi.domain.devices import Driver
-from flydigi.domain.native import RestoreScope, Snapshot
+from flydigi.domain.gpa6_profile import RestoreScope, Snapshot
 from flydigi.domain.sessions import Recovery, Review
 from .gpa6_analog import Gpa6AnalogModel
 from .gpa6_buttons import Gpa6ButtonsModel
@@ -44,12 +44,12 @@ class Vader5Model(QObject):
         self._devices = devices
         self.gpa6 = Gpa6Profile(self, VaderLayout, editable=lambda: self.canEditDraft)
         self._session = self.gpa6.session
-        self._native = Gpa6Controller(self.gpa6, driver=Driver.VADER5, path=lambda: self._target.observation.path)
-        self._native.bind(lambda: self.available, self.changed, available=lambda: self.canReload)
-        self._native.profileReplacing.connect(self.profileReplacing)
-        self._native.stateChanged.connect(self._native_state)
-        self._native.notice.connect(self._mapping_feedback)
-        self._native.snapshotChanged.connect(self.nativeRead)
+        self._gpa6_controller = Gpa6Controller(self.gpa6, driver=Driver.VADER5, path=lambda: self._target.observation.path)
+        self._gpa6_controller.bind(lambda: self.available, self.changed, available=lambda: self.canReload)
+        self._gpa6_controller.profileReplacing.connect(self.profileReplacing)
+        self._gpa6_controller.stateChanged.connect(self._gpa6_state)
+        self._gpa6_controller.notice.connect(self._mapping_feedback)
+        self._gpa6_controller.snapshotChanged.connect(self.gpa6Read)
         self.gpa6.edited.connect(self.changed)
         self.gpa6.feedback.connect(self._mapping_feedback)
         self._target = None
@@ -63,26 +63,26 @@ class Vader5Model(QObject):
         self._lights.editRejected.connect(self._lighting_error)
         self.changed.connect(self._lights.invalidatePicker)
         self._message = self._restore_info = ""
-        self._native_settings = Gpa6SettingsModel(
-            self, self._settings_view, self.native.submit_setting, self._reject_setting)
-        self.changed.connect(self._native_settings.sync)
+        self._gpa6_settings = Gpa6SettingsModel(
+            self, self._settings_view, self.gpa6Controller.submit_setting, self._reject_setting)
+        self.changed.connect(self._gpa6_settings.sync)
         self._library = VaderLibraryModel(self)
         self._library.deviceRequested.connect(self._library_request)
         devices.relayTargetChanged.connect(self._selection)
 
     @Property(Gpa6Controller, constant=True)
-    def native(self):
-        return self._native
+    def gpa6Controller(self):
+        return self._gpa6_controller
 
-    def _native_state(self):
+    def _gpa6_state(self):
         if self.reloadRequired:
             self._restore = None
             self._restore_info = ""
         self.changed.emit()
 
     @property
-    def nativeConfig(self):
-        return self.gpa6.nativeConfig
+    def gpa6Config(self):
+        return self.gpa6.gpa6Config
 
     def mappingFeatureConfig(self):
         return self.gpa6.mappingFeatureConfig()
@@ -147,7 +147,7 @@ class Vader5Model(QObject):
         self.targetChanged.emit()
 
     def cancelPending(self):
-        self.native.retire()
+        self.gpa6Controller.retire()
         if self._pending:
             # A disconnect can race the first mutation. Keep the editor
             # locked until the worker has finished with the old handle.
@@ -161,7 +161,7 @@ class Vader5Model(QObject):
     def shutdown(self):
         # aboutToQuit may bypass both UI guards. The worker signals done
         # directly, so this also works after the GUI event loop has stopped.
-        self.native.shutdown()
+        self.gpa6Controller.shutdown()
         if self._writing:
             self._writing.done.wait()
             if self._pending is self._writing:
@@ -180,7 +180,7 @@ class Vader5Model(QObject):
 
     @Property(bool, notify=changed)
     def writing(self):
-        return self.native.writing or self._writing is not None
+        return self.gpa6Controller.writing or self._writing is not None
 
     @Property(bool, notify=changed)
     def busy(self):
@@ -204,7 +204,7 @@ class Vader5Model(QObject):
 
     @Property(bool, notify=changed)
     def canReload(self):
-        return self.available and not self.native.occupied and not self.writing and self._restore is None
+        return self.available and not self.gpa6Controller.occupied and not self.writing and self._restore is None
 
     @Property(str, notify=changed)
     def message(self):
@@ -238,7 +238,7 @@ class Vader5Model(QObject):
 
     @property
     def canEditDraft(self):
-        return self.native.editable and self.draftAvailable
+        return self.gpa6Controller.editable and self.draftAvailable
 
     @property
     def draftAvailable(self):
@@ -291,7 +291,7 @@ class Vader5Model(QObject):
     def _submit(self, action, **options):
         if not self.available or self.busy or self.reloadRequired:
             return
-        self.native.cancel_probe()
+        self.gpa6Controller.cancel_probe()
         self._message = ""
         self._recording = False
         self._session.invalidate()
@@ -306,18 +306,18 @@ class Vader5Model(QObject):
 
     @Slot(int, int)
     def switchSlot(self, revision, slot):
-        self.native.switch(slot - 1, revision)
+        self.gpa6Controller.switch(slot - 1, revision)
 
     @Slot(int)
     def reload(self, revision):
-        self.native.reload(revision)
+        self.gpa6Controller.reload(revision)
 
     @Slot()
     def refreshOnConnect(self):
-        self.native.refresh()
+        self.gpa6Controller.refresh()
 
     def revalidate(self, *, slot_only=False):
-        self.native.revalidate(slot_only=slot_only)
+        self.gpa6Controller.revalidate(slot_only=slot_only)
 
     @Slot(int, QUrl, bool)
     def chooseFile(self, revision, url, restore):
@@ -341,11 +341,11 @@ class Vader5Model(QObject):
 
     @Slot(int, bool)
     def writeProfile(self, revision, save):
-        self.native.write(lighting=False, save=save, revision=revision)
+        self.gpa6Controller.write(lighting=False, save=save, revision=revision)
 
     @Slot(int, bool)
     def writeLighting(self, revision, save):
-        self.native.write(lighting=True, save=save, revision=revision)
+        self.gpa6Controller.write(lighting=True, save=save, revision=revision)
 
     @Slot(int)
     def restore(self, revision):
@@ -382,7 +382,7 @@ class Vader5Model(QObject):
         if action == "library-backup":
             self._library.refresh()
         if result is not None and action in ("backup", "library-backup"):
-            self.native.read(result, preserve=True, context=message)
+            self.gpa6Controller.read(result, preserve=True, context=message)
             return
         elif action == "record" and result is not None:
             if not self.gpa6.macros.recorded(request.layer, request.macro_id, result):
@@ -403,11 +403,11 @@ class Vader5Model(QObject):
             self._restore = None
             self._restore_info = ""
         elif result is not None and action == "restore":
-            self.native.read(result, revision=job.revision, destination=self._session.slot)
+            self.gpa6Controller.read(result, revision=job.revision, destination=self._session.slot)
             return
         self.changed.emit()
 
-    def nativeRead(self, observed, decision):
+    def gpa6Read(self, observed, decision):
         if decision == Review.REPLACE:
             self._restore = None
             self._restore_info = ""
@@ -448,14 +448,14 @@ class Vader5Model(QObject):
 
     @Property("QVariantMap", notify=changed)
     def settings(self):
-        return self.nativeConfig.settings() if self.loaded else {}
+        return self.gpa6Config.settings() if self.loaded else {}
 
     @Property(Gpa6SettingsModel, constant=True)
-    def nativeSettings(self):
-        return self._native_settings
+    def gpa6Settings(self):
+        return self._gpa6_settings
 
     def _settings_view(self):
-        change = self._pending.setting if isinstance(self._pending, NativeJob) else None
+        change = self._pending.setting if isinstance(self._pending, Gpa6Job) else None
         return SettingsView.from_snapshot(self._session.baseline, editable=self.editable, change=change)
 
     def _reject_setting(self, message):
@@ -464,13 +464,13 @@ class Vader5Model(QObject):
 
     @Slot(str, "QVariant")
     def writeSetting(self, name, value):
-        self.nativeSettings.write(name, value)
+        self.gpa6Settings.write(name, value)
 
     @Property("QVariantMap", notify=changed)
     def vibration(self):
         if not self.loaded:
             return {}
-        result = {key: self.nativeConfig.vibration(key) for key in ("grips", "left", "right")}
+        result = {key: self.gpa6Config.vibration(key) for key in ("grips", "left", "right")}
         for side in ("left", "right"):
             curve = result[side]["curve"]
             result[side]["strengthZero"] = not any(y for _, y in (curve["start"], *curve["points"], curve["end"]))
@@ -482,9 +482,9 @@ class Vader5Model(QObject):
             return
         try:
             if key == "level":
-                candidate = vader5_edit.adjust_strength(self.nativeConfig, self._baseline, target, value)
+                candidate = vader5_edit.adjust_strength(self.gpa6Config, self._baseline, target, value)
             else:
-                candidate = vader5_edit.edited(self.nativeConfig, {"vibration": {target: {key: value}}})
+                candidate = vader5_edit.edited(self.gpa6Config, {"vibration": {target: {key: value}}})
                 vader5_edit.keep_original_layout(candidate, self._baseline)
             if target in ("left", "right") and key == "enabled" and value:
                 # Undoing Off before Apply must retain the original binding.
@@ -495,7 +495,7 @@ class Vader5Model(QObject):
             self._message = str(exc)
             self.changed.emit()
             return
-        self.gpa6.nativeConfig = candidate
+        self.gpa6.gpa6Config = candidate
         self._message = ""
         self.gpa6.refresh()
         self.gpa6.markChanged()
@@ -505,7 +505,7 @@ class Vader5Model(QObject):
         self.changed.emit()
 
     @Property(LightingEditor, constant=True)
-    def nativeLighting(self):
+    def gpa6Lighting(self):
         return self._lights
 
     @Property("QStringList", constant=True)

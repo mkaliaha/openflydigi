@@ -80,7 +80,7 @@ class Receiver:
 
 
 def run(firmware) -> None:
-    """Compare native and unnumbered snapshots, then save and restore all four RAM blocks."""
+    """Compare numbered and unnumbered GPA6 snapshots, then save and restore all four RAM blocks."""
     if not __debug__:
         raise RuntimeError("Firmware acceptance requires Python assertions")
     uid = firmware.boot().uid()

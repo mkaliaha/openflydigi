@@ -67,8 +67,8 @@ class ActiveLightingTests(MockBusTests):
             app.selection.poll_pad()
             until(lambda: not editor._checking and not editor.busy)
             self.assertEqual(editor.slot, 3)
-            self.assertEqual(editor.nativeConfig.lighting, pad.ram(4))
-            self.assertNotEqual(editor.nativeConfig.lighting, original)
+            self.assertEqual(editor.gpa6Config.lighting, pad.ram(4))
+            self.assertNotEqual(editor.gpa6Config.lighting, original)
             self.assertTrue({cmd for cmd, _ in pad.history} <= {1, 4, 7, 0xa1, 0xa3})
 
             # A1 has no checksum for lighting. A hardware edit can therefore
@@ -85,13 +85,13 @@ class ActiveLightingTests(MockBusTests):
             self.assertFalse(editor.editable)
             self.assertEqual(pad.ram(4), original)
 
-            number = app.navigation.requestNativeProfile(editor.native, -1)
+            number = app.navigation.requestGpa6Profile(editor.gpa6Controller, -1)
             self.assertTrue(number)
             app.navigation.proceed(number)
             until(lambda: not editor.busy)
             self.assertTrue(editor.editable and not editor.dirty)
             self.assertEqual(editor.slot, 3)
-            self.assertEqual(editor.nativeConfig.lighting, original)
+            self.assertEqual(editor.gpa6Config.lighting, original)
             self.assertTrue({cmd for cmd, _ in pad.history} <= {1, 4, 7, 0xa1, 0xa3})
 
 
@@ -177,7 +177,7 @@ class BuildExtension(unittest.TestCase):
         self.enable_playback()
         self.scan()
         self.editor.reload(self.editor.revision)
-        self.editor.native.finished(self.editor._pending, self.read().freeze(), "")
+        self.editor.gpa6Controller.finished(self.editor._pending, self.read().freeze(), "")
         self.editor.setLight("mode", 1)
         self.assertTrue(self.editor.dirty)
         previous = self.editor.revision
@@ -185,7 +185,7 @@ class BuildExtension(unittest.TestCase):
         self.scan()
         self.assertGreater(self.editor.revision, previous)
         self.assertTrue(self.editor.dirty and self.editor.verifyRequired)
-        self.assertFalse(self.editor.native.canWriteLighting)
+        self.assertFalse(self.editor.gpa6Controller.canWriteLighting)
         self.editor.writeLighting(previous, True)
         self.assertIsNone(self.editor._pending)
 
@@ -205,9 +205,9 @@ class BuildExtension(unittest.TestCase):
         edits.write_text(json.dumps({"timing": {"long_ms": 335}}))
         self.assertIn("450 ms", self.command("show", "--preview", edits, status=1))
         pending = []
-        self.editor.native.requested.connect(pending.append)
+        self.editor.gpa6Controller.requested.connect(pending.append)
         self.editor.reload(self.editor.revision)
-        self.editor.native.finished(pending.pop(), self.read().freeze(), "")
+        self.editor.gpa6Controller.finished(pending.pop(), self.read().freeze(), "")
         self.assertTrue(self.editor.loaded)
         self.assertEqual(self.editor.buttons.fixedLongPress, 450)
         self.assertEqual(self.editor.buttons.longPress, 300)  # stored bytes did not change

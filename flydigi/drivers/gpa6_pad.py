@@ -13,9 +13,9 @@ from ..application.gpa6_profiles import EditorWrite, plan_switch
 from ..application.settings import SettingChange, plan_settings
 from ..codecs.gpa6 import rules
 from ..domain.devices import Driver
-from ..domain.native import Plan, Snapshot
+from ..domain.gpa6_profile import Plan, Snapshot
 from . import gpa6_write
-from .native import checked_global, verified_uid
+from .gpa6_editor import checked_global, verified_uid
 
 C = TypeVar("C", bound=gpa6_write.Configuration)
 Capture = dict[str, Any]

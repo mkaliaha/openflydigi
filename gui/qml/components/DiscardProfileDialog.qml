@@ -14,20 +14,20 @@ Kirigami.PromptDialog {
     property int sourceSlot
     readonly property bool busy: controller ? controller.busy
         : App.profile.writing || App.lighting.writing || App.profile.fileBusy
-    readonly property bool nativeSwitch: nextSlot >= 0 && sourceSlot > 0
-    title: nextSlot < 0 ? "Discard edits and reload?" : nativeSwitch
+    readonly property bool gpa6Switch: nextSlot >= 0 && sourceSlot > 0
+    title: nextSlot < 0 ? "Discard edits and reload?" : gpa6Switch
            ? "Switch to profile " + (nextSlot + 1) + "?" : "Switch profiles with unsaved changes?"
-    subtitle: nativeSwitch ? "Switching can save pending changes on the controller to profile "
+    subtitle: gpa6Switch ? "Switching can save pending changes on the controller to profile "
               + sourceSlot + " even without Save. A recovery backup will be created before switching."
               + (App.navigation.warning ? "\n" + App.navigation.warning : "") : App.navigation.warning
     standardButtons: Kirigami.Dialog.Cancel
     function request(slot: int) {
         // A departing page can still receive a click during the stack animation.
-        if (controller !== App.navigation.currentNative)
+        if (controller !== App.navigation.currentGpa6)
             return
         nextSlot = slot
         sourceSlot = controller ? controller.slot : 0
-        review = controller ? App.navigation.requestNativeProfile(controller, slot)
+        review = controller ? App.navigation.requestGpa6Profile(controller, slot)
                             : App.navigation.requestProfile(slot)
         if (review)
             open()

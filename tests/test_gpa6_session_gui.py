@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Run the same external shortcut trace on every native desktop editor."""
+"""Run the same external shortcut trace on every GPA6 desktop editor."""
 from collections import deque
 import json
 import unittest
@@ -13,7 +13,7 @@ from flydigi.runtime.gpa6_jobs import Read
 from gui.models.lighting import LightingModel
 
 
-class NativeSessionTests(MockBusTests):
+class Gpa6SessionTests(MockBusTests):
     def test_apex_6(self):
         self.check_shortcuts(VARIANTS[0])
 
@@ -43,9 +43,9 @@ class NativeSessionTests(MockBusTests):
 
     def test_offline_recheck_rescans_before_verifying_a_retained_draft(self):
         pad, editor = self.open_editor(VARIANTS[1])
-        owner = editor.native
+        owner = editor.gpa6Controller
         owner.profile.buttons.addAction()
-        draft = editor.nativeConfig.freeze()
+        draft = editor.gpa6Config.freeze()
         # The bus still presents the same pad on the next inventory scan.
         self.app.devices.devicesReceived([])
         self.assertTrue(owner.verifyRequired and owner.canReload)
@@ -59,12 +59,12 @@ class NativeSessionTests(MockBusTests):
         until(lambda: owner.ready and not self.app.thread.worker._pending)
         self.assertTrue(any(isinstance(job.operation, Read) for job in reads))
         self.assertTrue(owner.dirty)
-        self.assertEqual(editor.nativeConfig.freeze(), draft)
+        self.assertEqual(editor.gpa6Config.freeze(), draft)
         self.assertFalse({0xa2, 0xa4, 0xa7}.intersection(cmd for cmd, _ in pad.history))
 
     def test_same_slot_apex_reload_keeps_editor_choices(self):
         pad, editor = self.open_editor(VARIANTS[1])
-        buttons, sticks, triggers = editor.nativeButtons, editor.nativeSticks, editor.nativeTriggers
+        buttons, sticks, triggers = editor.gpa6Buttons, editor.gpa6Sticks, editor.gpa6Triggers
         buttons.source, buttons.layer = 7, 1
         sticks.side = triggers.side = 1
         self.app.reload()
@@ -87,7 +87,7 @@ class NativeSessionTests(MockBusTests):
                 editor.modelCode = "k6"
                 editor.setSlotCount(4)
                 lights = LightingModel(editor)
-                lights.controller = editor.native
+                lights.controller = editor.gpa6Controller
                 editor.gpa6.bind_lights(lights)
 
                 def load_original():
@@ -105,19 +105,19 @@ class NativeSessionTests(MockBusTests):
 
                 load_original()
                 lights.effect = 2
-                self.assertTrue(editor.native.lightingDirty)
-                self.assertFalse(editor.native.profileDirty)
+                self.assertTrue(editor.gpa6Controller.lightingDirty)
+                self.assertFalse(editor.gpa6Controller.profileDirty)
                 requests = []
-                editor.native.requested.connect(requests.append)
+                editor.gpa6Controller.requested.connect(requests.append)
                 # A changed mapping can merge beside an independent draft.
                 # A synchronous selection while cancelling gestures retires
                 # that authority, even after returning to the same UUID/slot.
-                editor.native.status(pad.status())
+                editor.gpa6Controller.status(pad.status())
                 request, = requests
                 self.assertIsInstance(request.operation, Read)
                 self.assertTrue(request.preserve_edits)
                 editor.profileReplacing.connect(select_another)
-                accepted = editor.native.finished(request, changed)
+                accepted = editor.gpa6Controller.finished(request, changed)
                 self.assertEqual(reentered, [True])
                 expected = original if return_to_same else None
                 self.assertEqual(editor.slots.stored(0), expected)
@@ -136,7 +136,7 @@ class NativeSessionTests(MockBusTests):
         # Edit before the GUI processes the reconnect status. A1 reports
         # the same slot but the draft now rules out replacing the profile.
         self.app.editing.read_the_rest(keep_edits=True)
-        editor.nativeButtons.addAction()
+        editor.gpa6Buttons.addAction()
         until(lambda: not self.app.thread.worker._pending)
         self.assertTrue(editor.dirty and editor.verifyRequired)
         self.assertFalse(editor.canApply)
@@ -149,7 +149,7 @@ class NativeSessionTests(MockBusTests):
 
     def test_late_edit_cannot_reauthorize_a_returned_profile_on_status_alone(self):
         pad, editor = self.open_editor(VARIANTS[1])
-        editor.nativeButtons.addAction()
+        editor.gpa6Buttons.addAction()
         pad.change_profile(1)
         self.app.pollProfile()
         until(lambda: not self.app.thread.worker._pending)
@@ -185,7 +185,7 @@ class NativeSessionTests(MockBusTests):
 
         def assert_editor(writable):
             self.assertTrue(editor.dirty)
-            self.assertEqual(editor.nativeConfig.freeze(), draft)
+            self.assertEqual(editor.gpa6Config.freeze(), draft)
             if vader:
                 self.assertEqual(editor.editable, writable)
             else:
@@ -200,11 +200,11 @@ class NativeSessionTests(MockBusTests):
         self.assertTrue(editor.verifyRequired)
         self.assertFalse(editor.editable if vader else editor.canApply or self.app.lighting.canWrite)
         poll(full=True)
-        self.assertEqual(editor.nativeConfig.cfg_id, 2)
+        self.assertEqual(editor.gpa6Config.cfg_id, 2)
         self.assertFalse(editor.verifyRequired)
         poll()
-        (editor.buttons if vader else editor.nativeButtons).addAction()
-        draft = editor.nativeConfig.freeze()
+        (editor.buttons if vader else editor.gpa6Buttons).addAction()
+        draft = editor.gpa6Config.freeze()
         if spec.get("firmware") in ("9.0.8.6", "7.2.2.8"):
             # Only these two builds have a qualified same-slot XMUL hint.
             mapping = pad.ram(5)

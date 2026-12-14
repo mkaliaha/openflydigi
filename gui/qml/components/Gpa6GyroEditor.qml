@@ -16,7 +16,7 @@ ColumnLayout {
     spacing: Kirigami.Units.largeSpacing
 
     Kirigami.InlineMessage {
-        objectName: "nativeGyroError"
+        objectName: "gpa6GyroError"
         Layout.fillWidth: true
         visible: root.editor.error !== ""
         text: root.editor.error
@@ -29,13 +29,13 @@ ColumnLayout {
             description: "These settings apply throughout the profile. Changes stay in this editor until you Apply or Save profile."
         }
         FormCard.FormTextDelegate {
-            objectName: "nativeGyroIssue"
+            objectName: "gpa6GyroIssue"
             visible: root.editor.issue !== ""
             text: "Stored gyro settings cannot be edited"
             description: root.editor.issue + " The stored settings are kept unchanged."
         }
         FormComboBox {
-            objectName: "nativeGyroTarget"
+            objectName: "gpa6GyroTarget"
             enabled: root.editor.editable
             text: "Mapped to"
             description: "Changing to a stick or mouse starts with its default response curve. Off keeps the curve."
@@ -47,7 +47,7 @@ ColumnLayout {
             onActivated: (index) => root.editor.target = index
         }
         FormCard.FormTextDelegate {
-            objectName: "nativeGyroMouseNote"
+            objectName: "gpa6GyroMouseNote"
             visible: root.editor.editable && root.editor.target === 3
             text: "Mouse configuration"
             description: "Mouse settings can be stored on the controller. Mouse output and radius have not been verified on Linux."
@@ -63,13 +63,13 @@ ColumnLayout {
     FormCard.FormCard {
         visible: root.editor.editable && root.editor.target !== 0
         FormCard.FormTextDelegate {
-            objectName: "nativeGyroNoKey"
+            objectName: "gpa6GyroNoKey"
             visible: !root.editor.hasKey
             text: "Choose an activation key"
             description: "No button currently activates gyro mapping."
         }
         FormComboBox {
-            objectName: "nativeGyroKey"
+            objectName: "gpa6GyroKey"
             text: "Primary activation key"
             description: root.editor.key < 0
                 ? "Stored button " + root.editor.storedKeys[0] + " is unavailable on this controller."
@@ -82,7 +82,7 @@ ColumnLayout {
             onActivated: (index) => root.editor.key = index
         }
         FormComboBox {
-            objectName: "nativeGyroSecondKey"
+            objectName: "gpa6GyroSecondKey"
             enabled: root.editor.key !== 0
             text: "Second activation key"
             description: root.editor.secondKey < 0
@@ -96,7 +96,7 @@ ColumnLayout {
             onActivated: (index) => root.editor.secondKey = index
         }
         FormComboBox {
-            objectName: "nativeGyroEnableType"
+            objectName: "gpa6GyroEnableType"
             enabled: root.editor.hasKey
             text: "Turned on by"
             description: root.editor.enableType < 0 && root.editor.hasKey
@@ -110,19 +110,19 @@ ColumnLayout {
             onActivated: (index) => root.editor.enableType = index
         }
         FormCard.FormTextDelegate {
-            objectName: "nativeGyroAdditionalKeys"
+            objectName: "gpa6GyroAdditionalKeys"
             visible: root.editor.additionalKeys !== ""
             text: "Additional activation keys"
             description: root.editor.additionalKeys + ". These keys are preserved when changing the primary and second keys."
         }
         ModelSwitch {
-            objectName: "nativeGyroInvertX"
+            objectName: "gpa6GyroInvertX"
             text: "Invert horizontal direction"
             value: root.editor.invertX
             onMoved: (wanted) => root.editor.invertX = wanted
         }
         ModelSwitch {
-            objectName: "nativeGyroInvertY"
+            objectName: "gpa6GyroInvertY"
             text: "Invert vertical direction"
             value: root.editor.invertY
             onMoved: (wanted) => root.editor.invertY = wanted
@@ -137,7 +137,7 @@ ColumnLayout {
                     wrapMode: Text.WordWrap
                 }
                 EditorSpinBox {
-                    objectName: "nativeGyroMouseRadius"
+                    objectName: "gpa6GyroMouseRadius"
                     Accessible.name: "Mouse window radius"
                     from: 0
                     to: 255
@@ -164,7 +164,7 @@ ColumnLayout {
         }
         Gpa6CurveEditor {
             visible: root.editor.curveEditable
-            namePrefix: "nativeGyro"
+            namePrefix: "gpa6Gyro"
             nodes: root.editor.nodes
             midpointCount: root.editor.midpointCount
             onCountModified: (count) => root.editor.midpointCount = count

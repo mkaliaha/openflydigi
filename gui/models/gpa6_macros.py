@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Native macro definitions, with a draft for editing whole valid timelines."""
+"""GPA6 macro definitions, with a draft for editing whole valid timelines."""
 from copy import deepcopy
 
 from PySide6.QtCore import QObject, Property, Signal, Slot
@@ -38,7 +38,7 @@ class Gpa6MacrosModel(QObject):
         self._cache = {}
 
     def _config(self):
-        package = self._profile.nativeConfig
+        package = self._profile.gpa6Config
         return package.mapping if package is not None else None
 
     def _read(self):
@@ -138,7 +138,7 @@ class Gpa6MacrosModel(QObject):
             self.changed.emit()
             return
         self._error = ""
-        self._profile.setNativeMapping(candidate)
+        self._profile.setGpa6Mapping(candidate)
         if select_id is not None:
             # The parent can refuse an otherwise valid definition during
             # migration. In that case keep both the current macro and step.
@@ -200,7 +200,7 @@ class Gpa6MacrosModel(QObject):
             return
         self._draft = self._baseline = None
         self._error = ""
-        self._profile.setNativeMapping(candidate)
+        self._profile.setGpa6Mapping(candidate)
 
     @Slot()
     def discard(self):

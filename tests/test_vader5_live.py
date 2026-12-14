@@ -15,7 +15,7 @@ from unittest.mock import Mock, call, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from flydigi import evdev, evdev_rumble, gpa6, identity, macros, vader5_live
-from flydigi.drivers import feedback, native_live
+from flydigi.drivers import feedback, gpa6_live
 from flydigi.mock.apex6 import FakeApex6, FakeVader5
 
 
@@ -142,7 +142,7 @@ class LiveTests(unittest.TestCase):
                     clock.monotonic.return_value += .1
                     should_stop()
                 return [dict(key="a", event=1, delay=0)]
-            with self.subTest(field=field), patch.object(native_live, "time") as clock, \
+            with self.subTest(field=field), patch.object(gpa6_live, "time") as clock, \
                     patch.object(macros, "record_from_pad", capture), self.assertRaises(error):
                 clock.monotonic.return_value = 10
                 vader5_live.record(self.pad, **self.target)
@@ -159,7 +159,7 @@ class LiveTests(unittest.TestCase):
             self.assertTrue(should_stop())
             self.assertEqual(list(ctrl.history), before)
             return []
-        with patch.object(native_live, "time") as clock, patch.object(macros, "record_from_pad", capture):
+        with patch.object(gpa6_live, "time") as clock, patch.object(macros, "record_from_pad", capture):
             clock.monotonic.return_value = 10
             self.assertEqual(vader5_live.record(self.pad, **self.target), [])
 

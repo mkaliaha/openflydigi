@@ -16,7 +16,7 @@ FormCard.FormCard {
         description: root.editor.issue
     }
     FormComboBox {
-        objectName: "nativeScene_" + root.sideName
+        objectName: "gpa6Scene_" + root.sideName
         text: "Scene"
         description: "Current mode: " + root.editor.modeText
         model: root.editor.sceneNames
@@ -25,13 +25,13 @@ FormCard.FormCard {
         onActivated: (index) => root.editor.scene = index
     }
     FormCard.FormTextDelegate {
-        objectName: "nativeSceneCustom_" + root.sideName
+        objectName: "gpa6SceneCustom_" + root.sideName
         visible: root.editor.editable && !root.editor.adjustable && root.editor.scene !== 0
         text: "Custom scene settings"
         description: "The stored settings are kept unchanged. Select a preset to replace them and adjust travel or frequency."
     }
     FormComboBox {
-        objectName: "nativeSceneTravel_" + root.sideName
+        objectName: "gpa6SceneTravel_" + root.sideName
         text: "Travel"
         model: ["1 · Early", "2 · Middle", "3 · Late"]
         visible: root.editor.adjustable
@@ -39,7 +39,7 @@ FormCard.FormCard {
         onActivated: (index) => root.editor.travel = index + 1
     }
     FormComboBox {
-        objectName: "nativeSceneFrequency_" + root.sideName
+        objectName: "gpa6SceneFrequency_" + root.sideName
         text: "Frequency"
         model: ["1 · Slow", "2 · Medium", "3 · Fast"]
         visible: root.editor.adjustable && root.editor.hasFrequency

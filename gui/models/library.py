@@ -123,7 +123,7 @@ class ApexLibraryModel(LibraryModel):
 
     def _destination(self, selector, slot):
         profile, lights = self._profile, self._lighting
-        if (profile is None or not profile.native.ready
+        if (profile is None or not profile.gpa6Controller.ready
                 or profile.dirty or lights.dirty or not lights.canWrite):
             return None
         snapshot = profile.reviewedSnapshot

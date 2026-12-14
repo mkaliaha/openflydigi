@@ -21,7 +21,7 @@ from flydigi.application.settings import SettingCancelled, SettingChange, set_se
 from flydigi.drivers import journal
 from flydigi.drivers.settings import ApexSettings
 from flydigi.mock.apex6 import FakeApex6
-from flydigi.storage import apex6, native_settings, packages
+from flydigi.storage import apex6, gpa6_settings, packages
 
 
 class GlobalRecoveryTests(unittest.TestCase):
@@ -35,7 +35,7 @@ class GlobalRecoveryTests(unittest.TestCase):
         self.pad = FakeApex6()
         self.retired = Event()
 
-    def change(self, value=False, *, publisher=native_settings.publish_recovery):
+    def change(self, value=False, *, publisher=gpa6_settings.publish_recovery):
         change = SettingChange(self.pad.uid, "quick_switch", value)
         return set_setting(change, ApexSettings(self.pad, cancelled=self.retired, publish_recovery=publisher))
 
@@ -53,7 +53,7 @@ class GlobalRecoveryTests(unittest.TestCase):
 
                 def publish(record):
                     self.assertFalse(self.mutations())
-                    paths.append(native_settings.publish_recovery(record))
+                    paths.append(gpa6_settings.publish_recovery(record))
                     self.assertFalse(self.mutations())
                     return paths[-1]
 
@@ -115,7 +115,7 @@ class GlobalRecoveryTests(unittest.TestCase):
                 self.retired.clear()
 
                 def changed(record):
-                    path = native_settings.publish_recovery(record)
+                    path = gpa6_settings.publish_recovery(record)
                     if reason == "setting":
                         self.pad.global_data[6] = 0
                     elif reason == "unrelated":

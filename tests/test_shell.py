@@ -320,9 +320,9 @@ def test_gpa6_apex_recheck_retains_drafts(qt_app):
             pump(qt_app, 12)
             pad = mock.instance("mock:pad0")
             profile = app.profile
-            profile.nativeButtons.addAction()
+            profile.gpa6Buttons.addAction()
             app.lighting.effect = 2
-            draft = profile.nativeConfig.freeze()
+            draft = profile.gpa6Config.freeze()
             original = pad.ram(4)
             slot = pad.slot
             pad.history.clear()
@@ -335,8 +335,8 @@ def test_gpa6_apex_recheck_retains_drafts(qt_app):
             app.pollProfile()
             pump(qt_app, 12)
             button = window.findChild(QObject, "reloadButton")
-            row = window.findChild(QObject, "nativeRead")
-            discard = window.findChild(QObject, "nativeDiscardAndReload")
+            row = window.findChild(QObject, "gpa6Read")
+            discard = window.findChild(QObject, "gpa6DiscardAndReload")
             check("a real conflict offers a nondestructive recheck and a separate discard",
                   profile.reloadRequired and not app.lighting.canWrite and discard and discard.isVisible()
                   and button.property("text") == row.property("text") == "Check again")
@@ -349,7 +349,7 @@ def test_gpa6_apex_recheck_retains_drafts(qt_app):
             QMetaObject.invokeMethod(button, "click")
             pump(qt_app, 12)
             check("a matching recheck re-enables editing with the same mapping and lighting drafts",
-                  profile.canApply and app.lighting.canWrite and profile.nativeConfig.freeze() == draft
+                  profile.canApply and app.lighting.canWrite and profile.gpa6Config.freeze() == draft
                   and profile.dirty and app.lighting.dirty and app.lighting.effect == 2
                   and button.property("text") == "Reload from pad")
             pad.configs[slot][5] = xmul.timing(pad.ram(5), long_ms=4321)
@@ -357,7 +357,7 @@ def test_gpa6_apex_recheck_retains_drafts(qt_app):
             pump(qt_app, 12)
             QMetaObject.invokeMethod(discard, "click")
             pump(qt_app, 6)
-            prompt = next((d for d in window.findChildren(QObject, "nativeReloadDialog")
+            prompt = next((d for d in window.findChildren(QObject, "gpa6ReloadDialog")
                            if d.property("visible")), None)
             check("discarding a real conflict still waits for approval",
                   prompt and profile.dirty and app.lighting.dirty and not profile.canApply)
@@ -366,7 +366,7 @@ def test_gpa6_apex_recheck_retains_drafts(qt_app):
                 pump(qt_app, 12)
                 check("confirmed reload replaces both drafts with the active profile",
                       profile.canApply and app.lighting.canWrite and not profile.dirty and not app.lighting.dirty
-                      and profile.nativeConfig.mapping.blob == pad.ram(5) and app.lighting.effect != 2)
+                      and profile.gpa6Config.mapping.blob == pad.ram(5) and app.lighting.effect != 2)
             check("a recheck only reads the active profile",
                   not {0x53, 0xa0, 0xa2, 0xa4, 0xa7}.intersection(cmd for cmd, _ in pad.history))
         finally:
@@ -393,7 +393,7 @@ def test_apex_switch_cancels_gestures_started_during_backup(qt_app):
                 app.navigation.proceed(app.navigation.requestProfile(1))
                 window.openSection(ALL_SECTIONS.index("Vibration"))
                 pump(qt_app, 10)
-                slider = window.findChild(QObject, "nativeFeedbackLevel_gripsSlider")
+                slider = window.findChild(QObject, "gpa6FeedbackLevel_gripsSlider")
                 QTest.mousePress(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
                                  scene_point(slider, 0.935))
                 check("a drag can begin while backing up the outgoing profile",
@@ -559,7 +559,7 @@ def test_profile_library_follows_the_selected_controller(qt_app):
             while time.monotonic() < deadline:
                 pump(qt_app, 1)
                 page = window.property("openPage")
-                if (page is not None and window.property("pageController") is app.navigation.currentNative
+                if (page is not None and window.property("pageController") is app.navigation.currentGpa6
                         and app.devices.pad == "uid:" + pad.uid and library.canBackup):
                     break
             else:
@@ -1310,36 +1310,36 @@ def test_leaving_a_section_destroys_its_page(qt_app):
 
 def test_apex6_pages_and_switching_back_to_apex5(qt_app):
     with isolated_pad_bus("k6", "k5", "f5", {"kind": "pad", "code": "f5", "dialect": "gpa6"}):
-        native = mock.instance("mock:pad0")
+        gpa6_pad = mock.instance("mock:pad0")
         legacy = mock.instance("mock:pad1")
-        native.features |= 1 << gpa6.FEATURES.index("screen")
-        native.change_profile(2)
+        gpa6_pad.features |= 1 << gpa6.FEATURES.index("screen")
+        gpa6_pad.change_profile(2)
         app, engine, window = load_shell(qt_app)
         window.show()
         pump(qt_app)
-        check("native startup reads the current slot", app.profile.cfgId == native.slot == 2)
-        check("native startup loads settings and lighting", app.settings.loaded and app.lighting.loaded)
-        check("native sidebar offers only wired editors",
+        check("GPA6 startup reads the current slot", app.profile.cfgId == gpa6_pad.slot == 2)
+        check("GPA6 startup loads settings and lighting", app.settings.loaded and app.lighting.loaded)
+        check("GPA6 sidebar offers only wired editors",
               window.property("drawerSections").toVariant() == ["Devices", "Controller", "Device", "Buttons", "Macros", "Sticks", "Gyro", "Vibration", "Triggers", "Lighting", "Screen", "xHaptics", "DualSense", "Setup"])
         for name in ("Controller", "Device", "Buttons", "Macros", "Sticks", "Gyro", "Vibration", "Triggers", "Lighting", "Screen", "xHaptics", "DualSense"):
             window.openSection(ALL_SECTIONS.index(name))
             pump(qt_app, rounds=5)
-            check(f"native {name} page opens", window.property("openPageTitle") == name)
+            check(f"GPA6 {name} page opens", window.property("openPageTitle") == name)
         app.lighting.effect = 2
         app.devices.select(1)
         pump(qt_app)
         check("Apex 5 model returns after switching", app.thread.worker.executor._ctrl is legacy
               and not app.profile.apex6 and app.profile.loaded)
-        check("Apex 5 lighting replaces native edits", not app.lighting.profileLighting and not app.lighting.dirty)
+        check("Apex 5 lighting replaces GPA6 edits", not app.lighting.profileLighting and not app.lighting.dirty)
         check("Apex 5 sidebar returns", window.property("drawerSections").toVariant() == SECTIONS)
         window.openSection(ALL_SECTIONS.index("Buttons"))
         app.devices.select(0)
         pump(qt_app)
-        check("switching to native keeps the shared Buttons page", window.property("openPageTitle") == "Buttons")
-        check("native profile loads again", app.thread.worker.executor._ctrl is native
+        check("switching to GPA6 keeps the shared Buttons page", window.property("openPageTitle") == "Buttons")
+        check("GPA6 profile loads again", app.thread.worker.executor._ctrl is gpa6_pad
               and app.profile.apex6 and app.profile.loaded)
         window.openSection(ALL_SECTIONS.index("DualSense"))
-        check("native DualSense works without adaptive triggers",
+        check("GPA6 DualSense works without adaptive triggers",
               not app.devices.capabilities.get("adaptive_triggers") and app.devices.relay_target().available)
         app.devices.select(2)
         pump(qt_app)
@@ -1353,9 +1353,9 @@ def test_apex6_pages_and_switching_back_to_apex5(qt_app):
         app.devices.select(3)
         pump(qt_app)
         check("GPA6 Vader keeps Buttons open with its own model",
-              window.property("openPageTitle") == "Buttons" and (window.property("pageController") is app.vader5.native)
+              window.property("openPageTitle") == "Buttons" and (window.property("pageController") is app.vader5.gpa6Controller)
               and app.vader5.loaded and not app.profile.loaded)
-        check("GPA6 Vader has the native editors, without Apex-only pages",
+        check("GPA6 Vader has the GPA6 editors, without Apex-only pages",
               window.property("drawerSections").toVariant() == VADER_SECTIONS)
         window.pressDrawerAction(VADER_SECTIONS.index("Devices"))
         pump(qt_app, rounds=10)
@@ -1369,7 +1369,7 @@ def test_apex6_pages_and_switching_back_to_apex5(qt_app):
         QMetaObject.invokeMethod(configure, "click")
         pump(qt_app, rounds=10)
         check("Configure opens the Vader Controller page",
-              window.property("openPageTitle") == "Controller" and (window.property("pageController") is app.vader5.native)
+              window.property("openPageTitle") == "Controller" and (window.property("pageController") is app.vader5.gpa6Controller)
               and window.findChild(QObject, "vaderBackup").isEnabled())
         window.openSection(ALL_SECTIONS.index("Triggers"))
         for row, name in enumerate(("Apex 6", "Apex 5", "legacy Vader")):
@@ -1379,7 +1379,7 @@ def test_apex6_pages_and_switching_back_to_apex5(qt_app):
                 pump(qt_app, 1)
             check(f"Vader Triggers follows {name} capabilities",
                   window.property("openPageTitle") == "Triggers"
-                  and not (window.property("pageController") is app.vader5.native)
+                  and not (window.property("pageController") is app.vader5.gpa6Controller)
                   and "Triggers" in window.property("drawerSections").toVariant())
             if row:
                 pump(qt_app, 4)
@@ -1405,7 +1405,7 @@ def test_apex6_pages_and_switching_back_to_apex5(qt_app):
         pump(qt_app)
         check("returning to Apex 5 restores the editor",
               window.property("drawerSections").toVariant() == SECTIONS and app.profile.loaded
-              and not (window.property("pageController") is app.vader5.native) and not app.vader5.loaded)
+              and not (window.property("pageController") is app.vader5.gpa6Controller) and not app.vader5.loaded)
         app.shutdown()
 
 
@@ -1432,9 +1432,9 @@ def test_desktop_and_daemon_selections_survive_relaunch(qt_app):
         app.shutdown()
         app, engine, window = load_shell(qt_app)
         pump(qt_app, 22)
-        check("the desktop reopens the Vader through its native editor",
+        check("the desktop reopens the Vader through its GPA6 editor",
               app.vader5.loaded and app.devices.pad == "uid:" + vader.uid
-              and (window.property("pageController") is app.vader5.native))
+              and (window.property("pageController") is app.vader5.gpa6Controller))
         window.openSection(ALL_SECTIONS.index("Devices"))
         pump(qt_app, 8)
         combo = window.findChild(QObject, "daemonPad")
@@ -1461,7 +1461,7 @@ def test_vader5_mapping_repair(qt_app):
         page = window.property("openPage")
         apply = page.findChild(QObject, "applyButton")
         save = page.findChild(QObject, "saveButton")
-        reset = page.findChild(QObject, "nativeResetButton")
+        reset = page.findChild(QObject, "gpa6ResetButton")
         buttons = app.vader5.buttons
         buttons.source = buttons.sourceNames.index("M1")
         QMetaObject.invokeMethod(reset, "click")
@@ -1637,7 +1637,7 @@ def test_vader5_sleep_input(qt_app):
         field = sleep_field()
         initial = vader.settings["sleep_time"]
         requested = []
-        vader.native.requested.connect(lambda req: requested.append(req.setting.value)
+        vader.gpa6Controller.requested.connect(lambda req: requested.append(req.setting.value)
                                        if req.action == "setting" else None)
         resume = Event()
         save = vader_packages.publish_recovery
@@ -1759,10 +1759,10 @@ def test_vader5_numeric_actions(qt_app):
         buttons.source = buttons.sourceNames.index("M1")
         buttons.addAction()
         buttons.target = buttons.targetNames.index("Turbo button")
-        interval = window.findChild(QObject, "nativeFieldValue1")
+        interval = window.findChild(QObject, "gpa6FieldValue1")
         page = window.property("openPage")
         apply = page.findChild(QObject, "applyButton")
-        confirm = page.findChild(QObject, "nativeConfirmWrite")
+        confirm = page.findChild(QObject, "gpa6ConfirmWrite")
         type_number(window, interval, 155)
         click(apply)
         check("invalid Turbo input cannot open Apply for the previous interval",
@@ -1777,15 +1777,15 @@ def test_vader5_numeric_actions(qt_app):
 
         window.openSection(ALL_SECTIONS.index("Macros"))
         pump(qt_app, 8)
-        field = window.findChild(QObject, "nativeMacroNewId")
-        create = window.findChild(QObject, "nativeMacroCreate")
+        field = window.findChild(QObject, "gpa6MacroNewId")
+        create = window.findChild(QObject, "gpa6MacroCreate")
         type_number(window, field, 999)
         click(create)
         check("invalid macro ID cannot create a macro at the previous ID", not vader.macros.macroNames)
         type_number(window, field, 999)
         with patch("flydigi.vader5_live.record", return_value=[]) as record:
             page = window.property("openPage")
-            click(page.findChild(QObject, "nativeRecordMacro"))
+            click(page.findChild(QObject, "gpa6RecordMacro"))
             check("invalid macro ID cannot start recording", not record.called and not vader.busy)
         type_number(window, field, 42)
         click(create)
@@ -1793,8 +1793,8 @@ def test_vader5_numeric_actions(qt_app):
         window.resize(1020, 1800)
         vader.macros.name = "Tap"
         pump(qt_app, 3)
-        delay = window.findChild(QObject, "nativeMacroDelay")
-        update = window.findChild(QObject, "nativeMacroCommit")
+        delay = window.findChild(QObject, "gpa6MacroDelay")
+        update = window.findChild(QObject, "gpa6MacroCommit")
         type_number(window, delay, 65539)
         click(update)
         check("Update macro keeps the draft after an invalid delay", vader.macros.draftDirty)
@@ -1804,13 +1804,13 @@ def test_vader5_numeric_actions(qt_app):
         app.shutdown()
 
 
-def test_native_macro_number_submission(qt_app):
+def test_gpa6_macro_number_submission(qt_app):
     for spec in (dict(code="k6", device_type=150, firmware="9.0.8.6"), dict(code="f5", dialect="gpa6")):
         with isolated_pad_bus(dict(kind="pad", **spec)):
             app, engine, window = load_shell(qt_app)
             code = spec["code"]
             profile = app.vader5 if code == "f5" else app.profile
-            macros = app.vader5.macros if code == "f5" else app.profile.nativeMacros
+            macros = app.vader5.macros if code == "f5" else app.profile.gpa6Macros
             window.resize(1020, 1800)
             window.show()
             pump(qt_app, 18)
@@ -1823,34 +1823,34 @@ def test_native_macro_number_submission(qt_app):
                                  scene_point(button))
                 pump(qt_app, 3)
 
-            click("nativeMacroCreate")
-            delay = window.findChild(QObject, "nativeMacroDelay")
-            name = window.findChild(QObject, "nativeMacroName")
+            click("gpa6MacroCreate")
+            delay = window.findChild(QObject, "gpa6MacroDelay")
+            name = window.findChild(QObject, "gpa6MacroName")
             text = delay.property("contentItem")
             check(f"{code} numeric and text fields use the same view colours",
                   all(text.property(role) == name.property(role)
                       for role in ("color", "selectionColor", "selectedTextColor")))
-            type_number(window, window.findChild(QObject, "nativeMacroNewId"), 42)
+            type_number(window, window.findChild(QObject, "gpa6MacroNewId"), 42)
             check(f"{code} choosing a new ID does not edit the existing macro",
-                  not window.findChild(QObject, "nativeMacroCommit").isEnabled())
+                  not window.findChild(QObject, "gpa6MacroCommit").isEnabled())
             type_number(window, delay, 80)
-            click("nativeMacroCommit")
+            click("gpa6MacroCommit")
             check(f"{code} Update macro submits a typed-only delay",
-                  not macros.draftDirty and profile.nativeConfig.mapping.macro(0)["steps"][0]["delay"] == 80)
+                  not macros.draftDirty and profile.gpa6Config.mapping.macro(0)["steps"][0]["delay"] == 80)
             # The second step already adds 50 ms. Reject an excessive total,
             # then accept its correction directly from the same field.
             type_number(window, delay, 65535)
-            click("nativeMacroCommit")
+            click("gpa6MacroCommit")
             check(f"{code} Update macro validates the whole submitted sequence",
                   macros.draftDirty and macros.validation and not macros.canCommit)
             type_number(window, delay, 45)
-            click("nativeMacroCommit")
+            click("gpa6MacroCommit")
             check(f"{code} Update macro submits a typed correction to an invalid draft",
-                  not macros.draftDirty and profile.nativeConfig.mapping.macro(0)["steps"][0]["delay"] == 45)
+                  not macros.draftDirty and profile.gpa6Config.mapping.macro(0)["steps"][0]["delay"] == 45)
             app.shutdown()
 
 
-def test_native_profile_number_submission(qt_app):
+def test_gpa6_profile_number_submission(qt_app):
     for spec in (dict(code="k6", device_type=150, firmware="9.0.8.6"), dict(code="f5", dialect="gpa6")):
         with isolated_pad_bus(dict(kind="pad", **spec)):
             pad = mock.instance("mock:pad0")
@@ -1863,14 +1863,14 @@ def test_native_profile_number_submission(qt_app):
             pump(qt_app, 18)
             window.openSection(ALL_SECTIONS.index("Triggers"))
             pump(qt_app, 8)
-            triggers = profile.triggers if vader else profile.nativeTriggers
+            triggers = profile.triggers if vader else profile.gpa6Triggers
             triggers.setCoordinate(1, 1, 128)
             triggers.addZone()
             page = window.property("openPage")
-            field = page.findChild(QObject, "nativeZoneStart")
+            field = page.findChild(QObject, "gpa6ZoneStart")
             apply = page.findChild(QObject, "applyButton")
             save = page.findChild(QObject, "saveButton")
-            confirm = page.findChild(QObject, "nativeConfirmWrite")
+            confirm = page.findChild(QObject, "gpa6ConfirmWrite")
 
             def click(button):
                 QTest.mouseClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
@@ -1925,12 +1925,12 @@ def test_apex6_apply_keeps_the_next_typed_value(qt_app):
         window.show()
         window.openSection(ALL_SECTIONS.index("Buttons"))
         pump(qt_app, 8)
-        buttons = app.profile.nativeButtons
+        buttons = app.profile.gpa6Buttons
         buttons.source = buttons.sourceNames.index("M1")
         buttons.addAction()
         buttons.activator = buttons.activatorNames.index("Double press")
         page = window.property("openPage")
-        field = page.findChild(QObject, "nativeDoublePress")
+        field = page.findChild(QObject, "gpa6DoublePress")
         backend = app.thread.worker.executor._apex6_backend
         write = backend.pad.write_editor
         resume = Event()
@@ -1951,7 +1951,7 @@ def test_apex6_apply_keeps_the_next_typed_value(qt_app):
               not app.profile.writing and field.property("contentItem").property("text") == "37")
         QTest.keyClick(window, Qt.Key.Key_5)
         QMetaObject.invokeMethod(page.findChild(QObject, "applyButton"), "click")
-        QMetaObject.invokeMethod(page.findChild(QObject, "nativeConfirmWrite"), "trigger")
+        QMetaObject.invokeMethod(page.findChild(QObject, "gpa6ConfirmWrite"), "trigger")
         pump(qt_app, 12)
         stored = blocks.mapping_header(mock.instance("mock:pad0").ram(5))
         check("the complete number reaches the controller", stored["double_press_ms"] == 375)
@@ -1980,7 +1980,7 @@ def test_vader5_profile_change_cancels_gestures(qt_app):
                 pump(qt_app, 1)
 
         vader.buttons.source = vader.buttons.sourceNames.index("M1")
-        output = window.findChild(QObject, "nativeFieldChoice0")
+        output = window.findChild(QObject, "gpa6FieldChoice0")
         output.forceActiveFocus()
         QTest.keyClick(window, Qt.Key.Key_Space)
         QTest.keyClick(window, Qt.Key.Key_Down)
@@ -1993,7 +1993,7 @@ def test_vader5_profile_change_cancels_gestures(qt_app):
               vader.slot == 2 and not output.property("down") and output.property("currentText") == "B"
               and not vader.dirty)
 
-        field = window.findChild(QObject, "nativeDoublePress")
+        field = window.findChild(QObject, "gpa6DoublePress")
         type_number(window, field, 245)
         change_profile(0)
         check("a profile change cancels pending button timing without editing the next slot",
@@ -2075,7 +2075,7 @@ def test_vader5_controls_follow_confirmed_values(qt_app):
         window.openSection(ALL_SECTIONS.index("Gyro"))
         pump(qt_app, 8)
         app.vader5.gyro.target = 2
-        tilt = window.findChild(QObject, "nativeTiltEnabled")
+        tilt = window.findChild(QObject, "gpa6TiltEnabled")
         QMetaObject.invokeMethod(tilt, "click")
         check("a conflicting tilt switch stays off even when the model value never changes",
               app.vader5.tilt.error and not app.vader5.tilt.active and not tilt.property("checked"))
@@ -2098,9 +2098,9 @@ def test_vader5_target_controls(qt_app):
         pump(qt_app, 8)
         buttons = app.vader5.buttons
         buttons.source = buttons.sourceNames.index("C")
-        first = window.findChild(QObject, "nativeFieldValue0")
-        second = window.findChild(QObject, "nativeFieldValue1")
-        picker = window.findChild(QObject, "nativeFieldChoice0")
+        first = window.findChild(QObject, "gpa6FieldValue0")
+        second = window.findChild(QObject, "gpa6FieldValue1")
+        picker = window.findChild(QObject, "gpa6FieldChoice0")
         check("old keyboard fields display their stored usage and modifier",
               first.property("value") == 255 and second.property("value") == 0)
         for i, label in ((2, "M5"), (3, "M6")):
@@ -2119,7 +2119,7 @@ def test_vader5_target_controls(qt_app):
               second.property("value") == 65530 and buttons.field(1)["value"] == 65530
               and pad.ram(5) == original.blob)
         buttons.source = buttons.sourceNames.index("M1")
-        output = window.findChild(QObject, "nativeTarget")
+        output = window.findChild(QObject, "gpa6Target")
         output.setProperty("currentIndex", 4)
         output.activated.emit(4)
         check("a rejected On press Turbo target returns the picker to the existing action",
@@ -2139,7 +2139,7 @@ def test_vader5_target_edits(qt_app):
         buttons.addAction()
         buttons.target = buttons.targetNames.index("Turbo button")
         buttons.setField(1, 50)
-        interval = window.findChild(QObject, "nativeFieldValue1")
+        interval = window.findChild(QObject, "gpa6FieldValue1")
         type_number(window, interval, 150)
         check("typing Turbo does not submit partial digits", buttons.field(1)["value"] == 50)
         QTest.keyClick(window, Qt.Key.Key_Return)
@@ -2159,7 +2159,7 @@ def test_vader5_target_edits(qt_app):
         macros.commit()
         macros.duplicate(10)
         buttons.target = buttons.targetNames.index("Macro")
-        picker = window.findChild(QObject, "nativeFieldChoice0")
+        picker = window.findChild(QObject, "gpa6FieldChoice0")
         check("duplicate macro names include their IDs", picker.property("model") == ["16 · Tap", "10 · Tap"])
         buttons.setField(0, 1)
         macros.name = "Second"
@@ -2186,7 +2186,7 @@ def test_vader5_stepped_trigger(qt_app):
         window.openSection(ALL_SECTIONS.index("Triggers"))
         pump(qt_app, 8)
         triggers = app.vader5.triggers
-        start = window.findChild(QObject, "nativeZoneStart")
+        start = window.findChild(QObject, "gpa6ZoneStart")
         triggers.setCoordinate(0, 1, 58)
         triggers.addZone()
         type_number(window, start, 75)
@@ -2203,13 +2203,13 @@ def test_vader5_stepped_trigger(qt_app):
         QTest.mouseClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
                          scene_point(apply))
         check("a rejected trigger start cannot confirm the previous setting",
-              "held" in triggers.error and not page.findChild(QObject, "nativeConfirmWrite").property("enabled"))
+              "held" in triggers.error and not page.findChild(QObject, "gpa6ConfirmWrite").property("enabled"))
         type_number(window, start, 250)
         QTest.keyClick(window, Qt.Key.Key_Return)
         check("the maximum start is accepted", triggers.start == 250)
         triggers.side = 1
         curve = triggers.nodes
-        repair = window.findChild(QObject, "nativeRepairZoneRange")
+        repair = window.findChild(QObject, "gpa6RepairZoneRange")
         check("a skipped zone with an unsafe start permits joint repair", repair.isVisible())
         QMetaObject.invokeMethod(repair, "click")
         check("repairing the skipped zone keeps X and the stepped curve",
@@ -2231,8 +2231,8 @@ def test_vader5_zone_playback_controls(qt_app):
         wait_for_vader(qt_app, app.vader5)
         window.openSection(ALL_SECTIONS.index("Triggers"))
         pump(qt_app, 8)
-        start = window.findChild(QObject, "nativeZoneStart")
-        warning = window.findChild(QObject, "nativeZoneWarning")
+        start = window.findChild(QObject, "gpa6ZoneStart")
+        warning = window.findChild(QObject, "gpa6ZoneWarning")
         check("a stored trigger start of zero is shown with a release warning",
               start.property("value") == 0 and warning.isVisible() and "held" in warning.property("text")
               and not app.vader5.dirty)
@@ -2242,7 +2242,7 @@ def test_vader5_zone_playback_controls(qt_app):
               app.vader5.triggers.start == 6 and not warning.isVisible()
               and start.property("from") == 6 and start.property("to") == 250)
         app.vader5.triggers.side = 1
-        repair = window.findChild(QObject, "nativeRepairZoneRange")
+        repair = window.findChild(QObject, "gpa6RepairZoneRange")
         check("both endpoints can be repaired together on a short stored range",
               repair.isVisible() and repair.isEnabled() and "6–255" in repair.property("text"))
         QMetaObject.invokeMethod(repair, "click")
@@ -2253,15 +2253,15 @@ def test_vader5_zone_playback_controls(qt_app):
         pump(qt_app, 8)
         sticks = app.vader5.sticks
         page = window.property("openPage")
-        native = page.findChild(QObject, "nativeZoneOutput")
+        output = page.findChild(QObject, "gpa6ZoneOutput")
         sticks.zoneOutput = 2
         check("suppression without a zone is shown as dormant",
-              native.property("currentIndex") == 2 and "add a zone" in native.property("description"))
+              output.property("currentIndex") == 2 and "add a zone" in output.property("description"))
         sticks.addZone()
         check("with a zone the control explains that the full travel is suppressed",
-              "full travel" in native.property("description"))
-        angle = page.findChild(QObject, "nativeZoneAngle")
-        direction = page.findChild(QObject, "nativeZoneDirection")
+              "full travel" in output.property("description"))
+        angle = page.findChild(QObject, "gpa6ZoneAngle")
+        direction = page.findChild(QObject, "gpa6ZoneDirection")
         check("four-way mode offers only cardinal directions", len(direction.property("model")) == 4)
         sticks.direction = 3
         for method in ("incrementCurrentIndex", "decrementCurrentIndex", "incrementCurrentIndex"):
@@ -2278,7 +2278,7 @@ def test_vader5_zone_playback_controls(qt_app):
               angle.property("currentIndex") == 2 and pad.ram(5) == original.blob)
         sticks.removeZone()
         check("removing the final zone retains the dormant flag",
-              native.property("currentIndex") == 2 and "add a zone" in native.property("description"))
+              output.property("currentIndex") == 2 and "add a zone" in output.property("description"))
         sticks.side = 1
         check("a dormant diagonal remains selected", direction.property("currentIndex") == 4)
         sticks.angle = 1
@@ -2298,10 +2298,10 @@ def test_vader5_mouse_error_on_sticks(qt_app):
         window.openSection(ALL_SECTIONS.index("Sticks"))
         pump(qt_app, 8)
         page = window.property("openPage")
-        QMetaObject.invokeMethod(page.findChild(QObject, "nativeMouseEnabled"), "click")
+        QMetaObject.invokeMethod(page.findChild(QObject, "gpa6MouseEnabled"), "click")
         error = app.vader5.mouse.error
         check("Sticks reports the refused mouse mapping in its footer",
-              error and page.findChild(QObject, "nativeFooterMessage").property("text") == error)
+              error and page.findChild(QObject, "gpa6FooterMessage").property("text") == error)
         window.openSection(ALL_SECTIONS.index("Gyro"))
         pump(qt_app, 8)
         check("Gyro has no stale mouse error", not window.property("openPage").property("editError"))
@@ -2337,18 +2337,18 @@ def test_vader5_refused_vibration_level(qt_app):
         window.openSection(ALL_SECTIONS.index("Triggers"))
         pump(qt_app, 8)
         page = window.property("openPage")
-        add = page.findChild(QObject, "nativeAddZone")
+        add = page.findChild(QObject, "gpa6AddZone")
         view = add.parentItem()
         while not view.inherits("QQuickFlickable"):
             view = view.parentItem()
         view.setProperty("contentY", view.property("contentHeight") - view.height())
         QMetaObject.invokeMethod(add, "click")
         pump(qt_app, 4)
-        status = page.findChild(QObject, "nativeFooterMessage")
+        status = page.findChild(QObject, "gpa6FooterMessage")
         check("a migration error stays visible at the bottom of the zone editor",
               status.isVisible() and "mapping refused" in status.property("text")
               and not app.vader5.triggers.zoneNames)
-        picker = page.findChild(QObject, "nativeMidpointCount")
+        picker = page.findChild(QObject, "gpa6MidpointCount")
         QMetaObject.invokeMethod(picker, "incrementCurrentIndex")
         check("a refused midpoint count matches the graph",
               picker.property("currentIndex") == 0 and len(app.vader5.triggers.nodes) == 2 and not app.vader5.dirty)
@@ -2362,7 +2362,7 @@ def test_vader5_refused_vibration_level(qt_app):
         app.shutdown()
 
 
-def test_native_picker_selection(qt_app):
+def test_gpa6_picker_selection(qt_app):
     """The visible row and the record edited by the next click must agree."""
     for device in (dict(code="f5", dialect="gpa6"), dict(code="k6", device_type=150, firmware="9.0.8.6")):
         with isolated_pad_bus(device):
@@ -2389,34 +2389,34 @@ def test_native_picker_selection(qt_app):
                     if profile.loaded and not (profile.busy if vader else profile.writing):
                         return
                     pump(qt_app, 1)
-                raise AssertionError("Native profile operation timed out")
+                raise AssertionError("GPA6 profile operation timed out")
 
             for section in ("Macros", "Sticks", "Triggers", "Buttons"):
                 wait_for_profile()
                 window.openSection(ALL_SECTIONS.index(section))
                 pump(qt_app, 5)
                 page = window.property("openPage")
-                model = getattr(profile, section.lower() if vader else "native" + section)
-                prefix = {"Buttons": "native", "Macros": "nativeMacro"}.get(section, "nativeZone")
+                model = getattr(profile, section.lower() if vader else "gpa6" + section)
+                prefix = {"Buttons": "gpa6", "Macros": "gpa6Macro"}.get(section, "gpa6Zone")
                 invoke(prefix + "Layer", "incrementCurrentIndex", 3)
                 invoke(prefix + "CreateLayer")
                 selection(prefix + "Layer", 3, "Shift 3")
                 if section == "Macros":
                     for key in (Qt.Key.Key_A, Qt.Key.Key_B):
-                        invoke("nativeMacroCreate")
-                        page.findChild(QObject, "nativeMacroName").forceActiveFocus()
+                        invoke("gpa6MacroCreate")
+                        page.findChild(QObject, "gpa6MacroName").forceActiveFocus()
                         QTest.keyClick(window, key)
-                        invoke("nativeMacroCommit")
-                    selection("nativeMacroPicker", 1, "1 · b")
-                    invoke("nativeMacroDelete")
+                        invoke("gpa6MacroCommit")
+                    selection("gpa6MacroPicker", 1, "1 · b")
+                    invoke("gpa6MacroDelete")
                     check("Delete removes only the visible macro", model.macroNames == ["0 · a"])
-                    invoke("nativeMacroAddStep")
-                    selection("nativeMacroStep", 2, model.stepNames[2])
+                    invoke("gpa6MacroAddStep")
+                    selection("gpa6MacroStep", 2, model.stepNames[2])
                 elif section == "Buttons":
                     model.source = model.sourceNames.index("M1")
-                    invoke("nativeAddAction", count=2)
-                    invoke("nativeTarget", "incrementCurrentIndex")
-                    selection("nativeAction", 1, "2. While held → Keyboard key")
+                    invoke("gpa6AddAction", count=2)
+                    invoke("gpa6Target", "incrementCurrentIndex")
+                    selection("gpa6Action", 1, "2. While held → Keyboard key")
                     if vader:
                         profile.writeProfile(profile.revision, False)
                     else:
@@ -2429,12 +2429,12 @@ def test_native_picker_selection(qt_app):
                           and [a["target"]["type"] for a in actions] == ["btn_gamepad", "btn_keyboard"])
                     break
                 else:
-                    invoke("nativeAddZone", count=2)
+                    invoke("gpa6AddZone", count=2)
                     model.start = 77
-                    selection("nativeZone", 1, model.zoneNames[1])
-                    invoke("nativeRemoveZone")
+                    selection("gpa6Zone", 1, model.zoneNames[1])
+                    invoke("gpa6RemoveZone")
                     check("Remove leaves the first zone untouched", len(model.zoneNames) == 1 and model.start == 64)
-                profile.native.reload(profile.native.revision)
+                profile.gpa6Controller.reload(profile.gpa6Controller.revision)
             app.shutdown()
 
 
@@ -2518,18 +2518,18 @@ def test_apex6_uncertain_save_disables_both_editors(qt_app):
         pad.versions = (25, 110, 10)
         app, engine, window = load_shell(qt_app)
         pump(qt_app, 22)
-        app.profile.nativeButtons.addAction()
+        app.profile.gpa6Buttons.addAction()
         app.lighting.effect = 2
         pad.faults[0xa7] = deque(["drop"])
         page = window.property("openPage")
         save = page.findChild(QObject, "saveButton")
         QMetaObject.invokeMethod(save, "click")
-        QMetaObject.invokeMethod(page.findChild(QObject, "nativeConfirmWrite"), "trigger")
+        QMetaObject.invokeMethod(page.findChild(QObject, "gpa6ConfirmWrite"), "trigger")
         pump(qt_app, 20)
         check("a lost Apex Save retains drafts and disables the profile footer",
               app.profile.reloadRequired and app.profile.dirty and app.lighting.dirty
               and not save.isEnabled() and not page.findChild(QObject, "applyButton").isEnabled())
-        for section, control in (("Buttons", "nativeAddAction"), ("Macros", "nativeMacroCreate"),
+        for section, control in (("Buttons", "gpa6AddAction"), ("Macros", "gpa6MacroCreate"),
                                  ("Lighting", "effectCombo")):
             window.openSection(ALL_SECTIONS.index(section))
             pump(qt_app, 8)
@@ -2550,7 +2550,7 @@ def test_apex6_uncertain_save_disables_both_editors(qt_app):
 
 
 def test_controller_switch_blocks_old_editors(qt_app):
-    for code, section, control in (("k6", "Buttons", "nativeAddAction"), ("k5", "Controller", "profileName")):
+    for code, section, control in (("k6", "Buttons", "gpa6AddAction"), ("k5", "Controller", "profileName")):
         with isolated_pad_bus(code, code):
             app, engine, window = load_shell(qt_app)
 
@@ -2578,7 +2578,7 @@ def test_controller_switch_blocks_old_editors(qt_app):
             if code == "k6":
                 QMetaObject.invokeMethod(editor, "click")
                 check("a late button click cannot edit the previous controller", not app.profile.dirty)
-            for name, item in (("Macros", "nativeMacroCreate" if code == "k6" else "buildAction"),
+            for name, item in (("Macros", "gpa6MacroCreate" if code == "k6" else "buildAction"),
                                ("Lighting", "effectCombo")):
                 window.openSection(ALL_SECTIONS.index(name))
                 check(f"{code} opening {name} during a switch keeps edits disabled",
@@ -2599,7 +2599,7 @@ def test_apex6_controller_selection_guards_drafts(qt_app):
             pump(qt_app, 22)
             dialog = window.findChild(QObject, "switchPadDialog")
             accept = window.findChild(QObject, "confirmSwitchPad")
-            macros = app.profile.nativeMacros
+            macros = app.profile.gpa6Macros
             macros.recorded(0, 7, [dict(delay=0, event=1, key="x"), dict(delay=50, event=0, key="x")])
             macros.name = "Draft"
             app.selectDevice(1, True)
@@ -2810,7 +2810,7 @@ def test_vader5_same_receiver_refresh(qt_app):
         page = window.property("openPage")
         QMetaObject.invokeMethod(page.findChild(QObject, "applyButton"), "click")
         pump(qt_app, 2)
-        apply = page.findChild(QObject, "nativeConfirmWrite")
+        apply = page.findChild(QObject, "gpa6ConfirmWrite")
         revision = editor.revision
         app.devices.refresh()
         finish()
@@ -2830,7 +2830,7 @@ def test_vader5_same_receiver_refresh(qt_app):
         app.selection.poll_pad()
         finish()
         check("a changed profile still offers a deliberate discard",
-              window.findChild(QObject, "nativeDiscardAndReload").isVisible())
+              window.findChild(QObject, "gpa6DiscardAndReload").isVisible())
         editor.reload(editor.revision)
         finish()
         pad.change_profile(2)
@@ -2864,14 +2864,14 @@ def test_vader5_same_slot_backups(qt_app):
         wait_for_vader(qt_app, editor)
         check("a new backup also refreshes changed RAM in the same slot",
               os.path.exists(output) and editor.editable and not editor.dirty
-              and editor.nativeConfig.mapping.blob == pad.ram(5) and "Backed up" in editor.message)
+              and editor.gpa6Config.mapping.blob == pad.ram(5) and "Backed up" in editor.message)
         editor.buttons.addAction()
-        draft = bytes(editor.nativeConfig.mapping.blob)
+        draft = bytes(editor.gpa6Config.mapping.blob)
         remap("y")
         editor.library.backup(app.devices.pad, editor.slot - 1, "Changed on controller")
         wait_for_vader(qt_app, editor)
         check("a library backup keeps local edits behind a conflict on same-slot drift",
-              editor.reloadRequired and editor.dirty and editor.nativeConfig.mapping.blob == draft
+              editor.reloadRequired and editor.dirty and editor.gpa6Config.mapping.blob == draft
               and "Added profile" in editor.message and "kept" in editor.message)
         app.shutdown()
 
@@ -2913,17 +2913,17 @@ def test_vader5_gpa6_pages(qt_app):
         page = window.property("openPage")
         check("Vader Controller offers full backup, restore and the shared profile library",
               all(page.findChild(QObject, name).isEnabled()
-                  for name in ("nativeRead", "vaderBackup", "vaderRestore", "openProfileLibrary")))
+                  for name in ("gpa6Read", "vaderBackup", "vaderRestore", "openProfileLibrary")))
         for name in VADER_SECTIONS[2:-1]:
             window.pressDrawerAction(VADER_SECTIONS.index(name))
             pump(qt_app, rounds=6)
             check(f"Vader {name} opens in the sidebar",
                   window.property("openPageTitle") == name and window.property("openPageCount") == 1
-                  and (window.property("pageController") is app.vader5.native))
+                  and (window.property("pageController") is app.vader5.gpa6Controller))
             page = window.property("openPage")
             if name == "Macros":
-                check("Vader offers live recording", page.findChild(QObject, "nativeRecordMacro").isEnabled())
-                QMetaObject.invokeMethod(window.findChild(QObject, "nativeMacroCreate"), "click")
+                check("Vader offers live recording", page.findChild(QObject, "gpa6RecordMacro").isEnabled())
+                QMetaObject.invokeMethod(window.findChild(QObject, "gpa6MacroCreate"), "click")
                 check("the Vader macro editor has its own edits", app.vader5.macros.macroId == 0
                       and app.vader5.profileDirty and not app.profile.loaded)
             if name == "Vibration":
@@ -2931,7 +2931,7 @@ def test_vader5_gpa6_pages(qt_app):
                 # evdev lookup or vibration output on the test machine.
                 with patch("flydigi.vader5_live.test_vibration",
                            side_effect=lambda *_, stop, **kw: stop.wait(3)):
-                    test = page.findChild(QObject, "nativeVibrationTest")
+                    test = page.findChild(QObject, "gpa6VibrationTest")
                     QMetaObject.invokeMethod(test, "click")
                     check("Vader live test keeps Stop available", test.isEnabled()
                           and app.vader5.liveAction == "vibration")
@@ -2950,7 +2950,7 @@ def test_vader5_gpa6_pages(qt_app):
               all(command in (1, 4, 7, 0xa1, 0xa3) for command, _ in pad.history))
         app.vader5.setLight("mode", 1)
         QMetaObject.invokeMethod(lighting.findChild(QObject, "lightingApplyButton"), "click")
-        QMetaObject.invokeMethod(lighting.findChild(QObject, "nativeConfirmWrite"), "trigger")
+        QMetaObject.invokeMethod(lighting.findChild(QObject, "gpa6ConfirmWrite"), "trigger")
         pump(qt_app, rounds=12)
         check("Lighting Apply keeps the profile staged",
               app.vader5.light["mode"] == 1 and not app.vader5.lightingDirty
@@ -3064,7 +3064,7 @@ def test_vader5_write_blocks_quit(qt_app):
             with patch.object(vader_packages, "publish_recovery", pause):
                 page = root.property("openPage")
                 QMetaObject.invokeMethod(page.findChild(QObject, "saveButton"), "click")
-                QMetaObject.invokeMethod(page.findChild(QObject, "nativeConfirmWrite"), "trigger")
+                QMetaObject.invokeMethod(page.findChild(QObject, "gpa6ConfirmWrite"), "trigger")
                 check("the confirmed Save is busy on a clean editor",
                       started.wait(2) and editor.writing and not app.needsDiscard)
                 check("window close waits for Save", not root.close() and root.isVisible())
@@ -3094,7 +3094,7 @@ def test_vader5_retry_and_dock_visit(qt_app):
         wait_for_vader(qt_app, editor)
         editor.buttons.addAction()
         editor.setLight("mode", 1)
-        draft = editor.nativeConfig.blocks()
+        draft = editor.gpa6Config.blocks()
         pad.history.clear()
         pad.faults[1] = deque(["drop"])
         app.selection.poll_pad()
@@ -3107,7 +3107,7 @@ def test_vader5_retry_and_dock_visit(qt_app):
         QMetaObject.invokeMethod(retry, "click")
         wait_for_vader(qt_app, editor)
         check("recheck verifies RAM without opening the discard dialog",
-              editor.editable and editor.nativeConfig.blocks() == draft and editor.dirty
+              editor.editable and editor.gpa6Config.blocks() == draft and editor.dirty
               and not root.findChild(QObject, "discardProfileDialog").property("visible")
               and any(cmd == 0xa3 for cmd, _ in pad.history))
         editor.writeProfile(editor.revision, False)
@@ -3121,7 +3121,7 @@ def test_vader5_retry_and_dock_visit(qt_app):
         app.selectDevice(0, False)
         wait_for_vader(qt_app, editor)
         check("returning from the dock keeps the other draft editable",
-              editor.editable and editor.lightingDirty and editor.nativeConfig.blocks() == draft)
+              editor.editable and editor.lightingDirty and editor.gpa6Config.blocks() == draft)
         app.shutdown()
 
 
@@ -3160,7 +3160,7 @@ def test_dirty_tray_quit(qt_app):
             app.vader5.buttons.addAction()
             root.openSection(ALL_SECTIONS.index("Buttons"))
             pump(qt_app, 8)
-            type_number(root, root.findChild(QObject, "nativeDoublePress"), 377)
+            type_number(root, root.findChild(QObject, "gpa6DoublePress"), 377)
             prompt = root.findChild(QObject, "quitDiscardDialog")
             confirm = root.findChild(QObject, "confirmQuitDiscard")
             root.close()
@@ -3324,8 +3324,8 @@ def main():
                      test_vader5_mapping_repair,
                      test_vader5_sleep_input, test_sleep_input_follows_selected_apex,
                      test_native_colour_dialog_belongs_to_the_loaded_profile,
-                     test_vader5_numeric_actions, test_native_macro_number_submission,
-                     test_native_profile_number_submission,
+                     test_vader5_numeric_actions, test_gpa6_macro_number_submission,
+                     test_gpa6_profile_number_submission,
                      test_apex6_apply_keeps_the_next_typed_value,
                      test_vader5_profile_change_cancels_gestures,
                      test_vader5_controls_follow_confirmed_values,
@@ -3333,7 +3333,7 @@ def main():
                      test_vader5_stepped_trigger,
                      test_vader5_target_controls, test_vader5_zone_playback_controls,
                      test_vader5_mouse_error_on_sticks, test_vader5_refused_vibration_level,
-                     test_native_picker_selection, test_vader5_library_buttons,
+                     test_gpa6_picker_selection, test_vader5_library_buttons,
                      test_apex6_library_playback_preview,
                      test_apex6_uncertain_save_disables_both_editors,
                      test_controller_switch_blocks_old_editors,

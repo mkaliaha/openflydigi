@@ -50,7 +50,7 @@ models tests/test_gpa6_jobs_gui.py
 models tests/test_gpa6_lighting_gui.py
 models tests/test_gpa6_session.py
 models tests/test_gpa6_session_gui.py
-models tests/test_native_job.py
+models tests/test_gpa6_job.py
 models tests/test_gpa6_settings_editor_gui.py
 backend tests/test_gpa6_settings.py
 models tests/test_gpa6_settings_gui.py
@@ -62,8 +62,8 @@ backend tests/test_macros.py
 backend tests/test_legacy_profiles.py
 backend tests/test_mapping.py
 backend tests/test_mapping_extension.py
-backend tests/test_native_plans.py
-backend tests/test_native_restore.py
+backend tests/test_gpa6_plans.py
+backend tests/test_gpa6_restore.py
 backend tests/test_navigation.py
 models tests/test_navigation_gui.py
 models tests/test_models.py

@@ -9,7 +9,7 @@ import argparse
 from operator import attrgetter
 
 from ... import registry, xhaptics_games
-from ...codecs.gpa6 import actions as native_actions, gyro as gyro_codec, layout, macros as macro_codec
+from ...codecs.gpa6 import actions as gpa6_actions, gyro as gyro_codec, layout, macros as macro_codec
 from ...codecs.gpa6.feedback import SCENES
 from ...codecs.gpa6.lighting import MODES
 from ...domain.settings import GLOBAL_VALUES
@@ -109,7 +109,7 @@ def _motion(leaf):
                       help="secondary activation button; none removes it")
     for flag in ("invert-x", "invert-y"):
         gyro.add_argument("--" + flag, choices=("on", "off"))
-    gyro.add_argument("--mouse-window-radius", type=int, help="mouse deadzone, native 0..255 scale")
+    gyro.add_argument("--mouse-window-radius", type=int, help="mouse deadzone, raw 0..255 scale")
     gyro.add_argument("--curve-start", type=int, nargs=2, metavar=("X", "Y"),
                       help="absolute input/output start, 0..255")
     gyro.add_argument("--curve-end", type=int, nargs=2, metavar=("X", "Y"), help="absolute input/output end, 0..255")
@@ -126,12 +126,12 @@ def _macros(leaf):
     macros = leaf("macros", bindings.macro, Effect.INSPECT, help="list macro definitions in one layer")
     macros.add_argument("--layer", type=int, choices=range(4), default=0)
     macro = leaf("macro", bindings.macro, macro_options,
-                 help="read, create, edit or delete a native macro definition")
+                 help="read, create, edit or delete a GPA6 macro definition")
     macro.add_argument("id", type=int, choices=range(256), metavar="ID")
     macro.add_argument("--layer", type=int, choices=range(4), default=0)
     body = macro.add_mutually_exclusive_group()
     body.add_argument("--step", nargs=3, action="append", metavar=("DELAY_MS", "EVENT", "TARGET"),
-                      help="replace steps; repeat up to 32 times; EVENT is press/release, TARGET is a button or native JSON")
+                      help="replace steps; repeat up to 32 times; EVENT is press/release, TARGET is a button or GPA6 JSON")
     body.add_argument("--steps-file",
                       help="JSON list of delay/event/key-or-target steps, using the existing recorder format")
     body.add_argument("--empty", action="store_true", help="create an empty macro or clear its steps")
@@ -142,14 +142,14 @@ def _macros(leaf):
     macro.add_argument("--mode", choices=macro_codec.MODES)
     macro.add_argument("--interval", type=int, help="repeat interval in milliseconds, 0..10000")
     macro.add_argument("--name", help="v1.9 macro name; an empty string clears it")
-    macro.add_argument("--bind", choices=tuple(native_actions.BUTTONS),
+    macro.add_argument("--bind", choices=tuple(gpa6_actions.BUTTONS),
                        help="replace this button's activators with the macro binding. " + SOURCE_NOTE)
     macro.add_argument("--save", action="store_true", help="also explicitly save; edits may already persist")
 
 
 def _feedback(leaf):
     vibration = leaf("vibration", feedback.vibration, ProfileOptions(("enabled", "level")),
-                     help="read/edit native grip vibration or trigger-bound feedback")
+                     help="read/edit GPA6 grip vibration or trigger-bound feedback")
     vibration.add_argument("target", choices=("grips", "left", "right"), nargs="?")
     vibration.add_argument("--enabled", choices=("on", "off"))
     vibration.add_argument("--level", type=int, choices=range(1, 6))
@@ -159,7 +159,7 @@ def _feedback(leaf):
     vibration_test.add_argument("--duration", type=float, default=60,
                                 help="maximum test time in seconds (default 60)")
     scene = leaf("trigger-scene", feedback.scene, ProfileOptions(("scene", "travel", "frequency")),
-                 help="read/select native trigger haptic scenes")
+                 help="read/select GPA6 trigger haptic scenes")
     scene.add_argument("side", choices=("left", "right", "both"), nargs="?", default="both")
     scene.add_argument("--scene", choices=("normal", *SCENES),
                        help="normal resets selected base trigger curves/zones when leaving haptics, like web Pro mode")
@@ -178,19 +178,19 @@ def _edits(leaf):
     leaf("save", profile.save, Effect.SAVE, help="save the active profile's current settings")
     remap = leaf("map", profile.remap, ProfileOptions(),
                  help="replace one button's activators with a simple button mapping", epilog=SOURCE_NOTE)
-    remap.add_argument("source", choices=tuple(native_actions.BUTTONS))
-    remap.add_argument("target", choices=(*native_actions.BUTTONS, "default"))
+    remap.add_argument("source", choices=tuple(gpa6_actions.BUTTONS))
+    remap.add_argument("target", choices=(*gpa6_actions.BUTTONS, "default"))
     remap.add_argument("--layer", type=int, choices=range(4), default=0)
     remap.add_argument("--save", action="store_true",
                        help="also send explicit profile save; applied edits may already persist")
     bind = leaf("bind", bindings.bind, ProfileOptions(("action", "clear")),
                 help="read or replace one button's full activator list", epilog=SOURCE_NOTE)
-    bind.add_argument("source", choices=tuple(native_actions.BUTTONS))
+    bind.add_argument("source", choices=tuple(gpa6_actions.BUTTONS))
     bind.add_argument("--layer", type=int, choices=range(4), default=0)
     actions = bind.add_mutually_exclusive_group()
     actions.add_argument("--action", nargs=2, action="append", metavar=("TYPE", "TARGET"),
-                         help="repeat up to five times; TYPE: " + ", ".join(native_actions.ACTIVATORS)
-                         + "; TARGET: button/none, layer-hold:N, layer-toggle:N, or native target JSON")
+                         help="repeat up to five times; TYPE: " + ", ".join(gpa6_actions.ACTIVATORS)
+                         + "; TARGET: button/none, layer-hold:N, layer-toggle:N, or GPA6 target JSON")
     actions.add_argument("--clear", action="store_true",
                          help="remove the override, restoring inherited/default behavior")
     bind.add_argument("--save", action="store_true")

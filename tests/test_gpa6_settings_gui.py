@@ -67,7 +67,7 @@ class SettingsQueueTests(MockBusTests):
         self.assertFalse(self.app.settings.loaded or self.app.profile.canApply or self.app.lighting.canWrite)
         self.app.profile.write(True)
         self.assertFalse(self.app.profile.writing)
-        self.assertFalse(self.app.navigation.requestNativeWrite(self.app.profile.native, False, True))
+        self.assertFalse(self.app.navigation.requestGpa6Write(self.app.profile.gpa6Controller, False, True))
         worker = self.app.thread.worker
         self.assertIn(self.pad.uid, worker.executor._unverified_profiles)
         self.assertFalse(any(c == 0xa7 for c, _ in self.pad.history))
@@ -86,7 +86,7 @@ class SettingsQueueTests(MockBusTests):
             return b"\x01\x02" + data[2:] if number == 1 else data
 
         complete = []
-        worker.native_finished.connect(
+        worker.gpa6_finished.connect(
             lambda job, observed, *_: complete.append(observed) if isinstance(job.operation, Read) else None)
         with patch.object(self.pad, "ram", wrong_slot):
             self.app.reload()

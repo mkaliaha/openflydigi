@@ -144,7 +144,7 @@ class Dispatch(unittest.TestCase):
         with patch("flydigi.cli.apex6.playback.tone", side_effect=KeyboardInterrupt):
             self.assertEqual(apex6.main(["--experimental", "tone"], self.context), 0)
 
-    def test_native_mismatched_readback_keeps_json_and_fails(self):
+    def test_gpa6_mismatched_readback_keeps_json_and_fails(self):
         from types import SimpleNamespace
         from flydigi import registry
         from flydigi.cli import apex6
@@ -222,7 +222,7 @@ class CommandTests(unittest.TestCase):
         self.assertIn("saved to flash", result.stdout)
         self.assertEqual(result.stderr, "")
 
-    def test_native_json_stays_on_stdout_and_save_is_opt_in(self):
+    def test_gpa6_json_stays_on_stdout_and_save_is_opt_in(self):
         bus = Path(self.env["FLYDIGI_MOCK_BUS"])
         bus.write_text(json.dumps({"hide_real": True, "devices": [{"code": "k6"}]}))
         result = self.launch("flydigi-apex6", "info")
