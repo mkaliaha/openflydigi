@@ -7,12 +7,8 @@
 // Whichever dock the picker has selected — there can be more than one, and they
 // are told apart by uid, so nothing here says "the dock".
 //
-// The switches take effect the moment they move and are read back afterwards,
-// like the pad's own device settings and for the same reason: an ack carries the
-// command id and nothing about what it changed. Lighting is different — the dock
-// plays frames rather than generating them, so an effect is about 24 kB computed
-// here and uploaded in 487 packets, which is a button and a progress bar rather
-// than a switch.
+// Each switch has its own acknowledgement. The upload button sends a
+// complete animation and reads the resulting lighting header back.
 
 pragma ComponentBehavior: Bound
 
@@ -79,6 +75,13 @@ Kirigami.ScrollablePage {
             explanation: App.dock.error !== "" ? App.dock.error : ""
         }
 
+        Kirigami.InlineMessage {
+            Layout.fillWidth: true
+            visible: App.dock.present && App.dock.error !== ""
+            type: Kirigami.MessageType.Error
+            text: App.dock.error
+        }
+
         FormCard.FormHeader {
             Layout.fillWidth: true
             visible: App.dock.present
@@ -135,8 +138,8 @@ Kirigami.ScrollablePage {
             wrapMode: Text.WordWrap
             font: Kirigami.Theme.smallFont
             color: Kirigami.Theme.disabledTextColor
-            text: "These take effect as you move them, and what each one shows "
-                + "is what the dock reported afterwards — not what was asked for."
+            text: "Each switch takes effect immediately. If the dock does not "
+                + "acknowledge a change, the switch returns to its last confirmed position."
         }
 
         // Not a rule this enforces -- both switches are set as asked, because a

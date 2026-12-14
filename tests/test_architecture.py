@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+
+"""Check source dependencies, including deferred imports in functions."""
+import ast
+from graphlib import TopologicalSorter
+from importlib.util import resolve_name
+from pathlib import Path
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+MODULES = {".".join(path.relative_to(ROOT).with_suffix("").parts).removesuffix(".__init__"): path
+           for package in ("flydigi", "gui") for path in (ROOT / package).rglob("*.py")}
+# Remove an edge when its last caller migrates. Even within an existing cycle
+# every other edge must still form an acyclic graph.
+DEFERRED = {
+    ("device", "blobs"), ("device", "mock"), ("registry", "mock"),
+    ("mock.apex6", "mock"),
+    ("charger", "registry"), ("gpa6_config", "gpa6_backup"),
+    ("gpa6_config", "gpa6_profile"), ("gpa6_config", "gpa6_haptics"),
+    ("host_client", "dsmode"), ("host_client", "setup"),
+    ("xhaptics_presets", "xhaptics_games"),
+}
+
+
+def imports(tree, package):
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                yield alias.name, None
+        elif isinstance(node, ast.ImportFrom):
+            parent = resolve_name("." * node.level + (node.module or ""), package)
+            for alias in node.names:
+                child = parent + "." + alias.name
+                if child in MODULES:
+                    yield child, None
+                else:
+                    yield parent, alias.name
+
+
+class ArchitectureTests(unittest.TestCase):
+    def test_dependencies(self):
+        graph, deferred = TopologicalSorter(), set()
+        for module, path in MODULES.items():
+            package = module if path.stem == "__init__" else module.rpartition(".")[0]
+            source = module.removeprefix("flydigi.")
+            layer = source.split(".")[0]
+            for target, name in imports(ast.parse(path.read_bytes(), str(path)), package):
+                root = target.split(".")[0]
+                dependency = target.removeprefix("flydigi.")
+                other = dependency.split(".")[0]
+                edge = source, dependency
+                if module.startswith("flydigi"):
+                    self.assertNotIn(root, {"gui", "PySide6", "PyQt6", "tools"}, edge)
+                    if layer in {"domain", "codecs"}:
+                        self.assertNotIn(root, {"argparse", "os", "pathlib", "subprocess", "fcntl"}, edge)
+                    if root == "flydigi" and layer in {"domain", "codecs", "application", "storage"}:
+                        self.assertNotIn(other, {"cli", "drivers", "mock", "runtime", "host"}, edge)
+                        if layer in {"domain", "codecs", "storage"}:
+                            self.assertNotIn(other, {"application", "registry", "device"}, edge)
+                        if layer in {"domain", "codecs"}:
+                            self.assertNotEqual(other, "storage", edge)
+                if other in {"application", "domain", "codecs", "storage", "drivers"} and layer != other:
+                    self.assertFalse((name or "").startswith("_"), (edge, name))
+                if root == "flydigi" and module != target:
+                    if edge in DEFERRED:
+                        deferred.add(edge)
+                    else:
+                        graph.add(source, dependency)
+        self.assertEqual(DEFERRED, deferred, "retire unused cycle exceptions")
+        graph.prepare()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -111,6 +111,7 @@ def vader5_snapshot(args):
 
 def name(args):
     entry = registry.find(args.device, kinds_from(args))
+    uid = registry.require_legacy_uid(entry["uid"])
     what = registry.label(entry)
     if not args.yes:
         print(f"Naming {what} ({entry['path']}) {args.nickname!r}.")
@@ -119,12 +120,12 @@ def name(args):
         if input("Go ahead? [y/N] ").strip().lower() not in ("y", "yes"):
             print("nothing sent")
             return 1
-    with registry.open_device(entry["path"], entry["kind"]) as handle:
+    handle, _ = registry.open_verified_legacy(
+        entry["path"], kind=entry["kind"], expected_uid=uid)
+    with handle, handle.claim():
         if entry["kind"] == registry.KIND_DOCK:
-            charger.require(handle)
             written = charger.write_nickname(handle, args.nickname)
         else:
-            identity.require(handle)
             written = identity.write_nickname(handle, args.nickname,
                                               reference=args.reference)
     if written == args.nickname:

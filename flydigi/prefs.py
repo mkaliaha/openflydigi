@@ -35,16 +35,19 @@ surprise. Either way one toggle per game overrides it.
 The file is ~/.config/flydigi/games.json. It is rewritten atomically because
 the daemon re-reads it while the app is editing it.
 """
-import json
+from copy import deepcopy
+from pathlib import Path
+from typing import Optional
 import os
 
 from . import games
+from .storage import preferences as store
 
 DEFAULT_PATH = os.path.join(
     os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"),
     "flydigi", "games.json")
 
-VERSION = 1
+VERSION = store.VERSION
 
 # Routes that may act on their own. See the module docstring.
 AUTO_BY_DEFAULT = ("vibration",)
@@ -109,30 +112,27 @@ class Prefs:
 
     def __init__(self, path=DEFAULT_PATH):
         self.path = path
-        self.data = self._load()
-
-    def _load(self):
+        # Sample before opening. If the file changes between here and the
+        # first poll, the worst case is one redundant reload.
+        self._loaded_stamp = self._stamp()
+        self.error = None
         try:
-            with open(self.path) as fh:
-                raw = json.load(fh)
-        except (OSError, ValueError):
-            raw = {}
-        if not isinstance(raw, dict):
-            raw = {}
-        raw.setdefault("version", VERSION)
-        # The file shipped as an empty object before it had a schema, so an
-        # absent "games" is the normal first-run state rather than corruption.
-        if not isinstance(raw.get("games"), dict):
-            raw["games"] = {}
-        return raw
+            self.data = store.read(Path(path))
+        except OSError as exc:
+            self.error = exc
+            self.data = store.empty()
+        self._published = deepcopy(self.data)
+        self._changes = []
+
+    def _stage(self, change):
+        self._changes.append(change)
+        change.apply(self.data)
 
     def _entry(self, game):
         return self.data["games"].get(key(game)) or {}
 
     def _update(self, game, field, value):
-        entry = dict(self._entry(game))
-        entry[field] = value
-        self.data["games"][key(game)] = entry
+        self._stage(store.Change(key(game), field, value))
 
     # -- auto -------------------------------------------------------------
 
@@ -144,6 +144,10 @@ class Prefs:
         Fallout 4 to its mod stops it acting unasked, and switching it back to
         the preset does not silently start it again.
         """
+        # A damaged file may contain an explicit opt-out. Only a genuinely
+        # missing file inherits route defaults.
+        if self.error is not None:
+            return False
         entry = self._entry(game)
         if "auto" in entry:
             return bool(entry["auto"])
@@ -158,7 +162,8 @@ class Prefs:
 
     def clear(self, game):
         """Drop the override and go back to the route default."""
-        self.data["games"].pop(key(game), None)
+        self._update(game, "auto", None)
+        self._update(game, "route", None)
 
     # -- route ------------------------------------------------------------
 
@@ -203,26 +208,43 @@ class Prefs:
         `flydigi/registry.py:key` -- because node numbers move on every
         reconnect and this file outlives them.
         """
-        if selector:
-            self.data["primary_pad"] = str(selector)
-        else:
-            self.data.pop("primary_pad", None)
+        self._stage(store.Change(None, "primary_pad", str(selector) if selector else None))
 
-    # -- persistence ------------------------------------------------------
+    def save(self) -> Optional[set[str]]:
+        """Return changed game IDs, or None when defaults need re-evaluating.
 
-    def save(self):
-        """Atomic, because the daemon re-reads this file while it is written."""
-        os.makedirs(os.path.dirname(self.path), exist_ok=True)
-        tmp = self.path + ".tmp"
-        with open(tmp, "w") as fh:
-            json.dump(self.data, fh, indent=2, sort_keys=True)
-            fh.write("\n")
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp, self.path)
+        Commit this batch only. Never replay a failed edit in another save.
+        """
+        changes, self._changes = self._changes, []
+        try:
+            self.data = store.update(Path(self.path), changes)
+        except OSError:
+            self.data = deepcopy(self._published)
+            raise
+        previous, current = self._published["games"], self.data["games"]
+        recovered = self.error is not None
+        self.error = None
+        self._published = deepcopy(self.data)
+        if recovered:
+            return None
+        return {key for key in previous.keys() | current.keys()
+                if previous.get(key) != current.get(key)}
+
+    def _stamp(self):
+        try:
+            stat = os.stat(self.path)
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            return ("error", exc.errno)
+        return stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns
+
+    def changed(self) -> bool:
+        """Has the file changed since this reader began loading it?"""
+        return self._stamp() != self._loaded_stamp
 
     def mtime(self):
-        """For the daemon's reload check. 0 when the file is not there yet."""
+        """Last update in seconds. 0 when the file is not there yet."""
         try:
             return os.stat(self.path).st_mtime
         except OSError:

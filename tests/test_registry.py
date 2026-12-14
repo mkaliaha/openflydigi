@@ -14,10 +14,14 @@ answer the same protocol.
 
     python3 tests/test_registry.py
 """
+import contextlib
+import io
 import json
 import os
+import runpy
 import sys
 import tempfile
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -285,6 +289,102 @@ def test_a_selected_pad_is_the_one_that_is_opened():
                   "Vader 5 Pro" in str(exc), str(exc))
 
 
+def _cli(command, *args):
+    path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "tools", "flydigi-" + command)
+    with patch.object(sys, "argv", [path, *args]), contextlib.redirect_stdout(io.StringIO()), \
+            contextlib.redirect_stderr(io.StringIO()):
+        try:
+            runpy.run_path(path, run_name="__main__")
+        except SystemExit as exc:
+            return exc.code
+        return 0
+
+
+@with_bus(TWO_PADS_TWO_DOCKS)
+def test_legacy_commands_reject_reused_nodes():
+    # Name and UID lookup observed A. Reopening its path now reaches B, a
+    # supported controller with a perfectly valid identity of its own.
+    first, second = registry.list_pads(deep=True)[:2]
+    first_dock, second_dock = registry.list_docks()
+    pad = mock.instance(second["path"])
+    dock = mock.instance(second_dock["path"])
+    with patch.object(registry, "find", return_value=dict(first, path=second["path"])):
+        for command, args in (
+                ("mapping", ("--device", "Desk", "rename", "2", "Oops", "--save")),
+                ("settings", ("--device", "Desk", "quick-switch", "on")),
+                ("screen", ("on", "--device", "Desk")),
+                ("devices", ("name", "Oops", "--device", "Desk", "--yes"))):
+            with patch.object(pad, "send", wraps=pad.send) as send:
+                result = _cli(command, *args)
+                dispatched = [call.args[0][3] for call in send.call_args_list]
+                check(f"{command} refuses a same-model replacement before any effect",
+                      result and dispatched and set(dispatched) <= {1, 4}, str(dispatched))
+        try:
+            registry.open_capable_pad("Desk", "adaptive_triggers").close()
+        except (device.DeviceNotFound, identity.WrongDevice):
+            check("explicit live output refuses the replacement", True)
+        else:
+            check("explicit live output refuses the replacement", False)
+
+    with patch.object(registry, "find", return_value=dict(first_dock, path=second_dock["path"])):
+        for command, args in (
+                ("charger", ("--uid", first_dock["uid"], "lighting-sync", "off")),
+                ("devices", ("name", "Oops", "--device", "Shelf", "--yes"))):
+            with patch.object(dock, "send", wraps=dock.send) as send:
+                result = _cli(command, *args)
+                dispatched = [call.args[0][3] for call in send.call_args_list]
+                check(f"{command} refuses a replacement dock before writing",
+                      result and dispatched and set(dispatched) <= {1, 4}, str(dispatched))
+
+
+@with_bus(TWO_PADS_TWO_DOCKS)
+def test_legacy_identity_after_interaction():
+    first, second = registry.list_pads(deep=True)[:2]
+    pad = mock.instance(first["path"])
+
+    def replace(*_args):
+        pad.uid = second["uid"]
+        return "yes"
+
+    for selector in ("", "  "):
+        check("an explicit empty selector never means first device",
+              _cli("devices", "name", "Oops", "--device", selector, "--yes")
+              and not pad.nickname_writes)
+
+    for command, args in (
+            ("mapping", ("--device", first["path"], "reset", "2")),
+            ("mapping", ("--device", first["uid"], "reset-all")),
+            ("devices", ("name", "Oops", "--device", first["uid"]))):
+        pad.uid = first["uid"]
+        with patch("builtins.input", replace):
+            result = _cli(command, *args)
+            check(f"{command} {args} rechecks identity after confirmation",
+                  result and not (pad.reset_slots or pad.nickname_writes or pad.reads_answered))
+
+    def record(*_args):
+        replace()
+        return [{"key": "a", "event": 1, "delay": 0}]
+
+    pad.uid = first["uid"]
+    with patch("flydigi.macros.record_from_pad", side_effect=record) as recorded:
+        result = _cli("mapping", "--device", first["path"], "macro-record", "0", "m1", "--save")
+        check("the profile writer rechecks the UID after macro recording",
+              result and recorded.called and not pad.packets_received and not pad.saved)
+
+    pad.uid = first["uid"]
+    with patch("flydigi.identity.read_uid", return_value=None):
+        check("missing UID still allows passive diagnostics on a known model",
+              _cli("screen", "status", "--device", first["path"]) == 0
+              and _cli("settings", "--device", first["path"], "show") == 0)
+        check("screen controls require UID even on a known model",
+              _cli("screen", "on", "--device", first["path"]) and not pad.always_on)
+        check("no UID means no slot selection even for a path",
+              _cli("mapping", "--device", first["path"], "apply", "2") and pad.active == 0)
+    with patch.object(registry, "find", return_value=dict(first, uid=None)):
+        check("a missing UID during selection cannot be recovered from another open",
+              _cli("mapping", "--device", "Desk", "apply", "2") and pad.active == 0)
+
+
 @with_bus(TWO_PADS_TWO_DOCKS)
 def test_naming_a_pad_reproduces_what_the_hardware_does():
     """Command 24, and every claim here came off the pad rather than the SDK.
@@ -399,6 +499,8 @@ def main():
                  test_an_ambiguous_name_is_refused_rather_than_guessed,
                  test_a_kind_narrows_the_search,
                  test_a_selected_pad_is_the_one_that_is_opened,
+                 test_legacy_commands_reject_reused_nodes,
+                 test_legacy_identity_after_interaction,
                  test_naming_a_pad_reproduces_what_the_hardware_does,
                  test_state_survives_the_handle_being_closed,
                  test_a_device_that_is_not_present_is_not_on_the_bus,

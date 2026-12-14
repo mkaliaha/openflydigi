@@ -378,6 +378,10 @@ def find(selector=None, kinds=KINDS, deep=True, *, skip_busy=False):
     does, and answering it with "that is ambiguous" would turn plugging in a
     second device into an error in the tools that have not been pointed at one.
     """
+    if selector is not None:
+        selector = selector.strip()
+        if not selector:
+            raise DeviceNotFound("Empty device selector")
     kinds = (kinds,) if isinstance(kinds, str) else tuple(kinds)
     entries = list_devices(kinds, deep=deep, skip_busy=skip_busy)
     if selector and selector.startswith("uid:") and len(selector[4:]) in (2 * identity.UID_LEN, 32):
@@ -502,18 +506,67 @@ def open_pad(selector=None):
     return open_device(selector, KIND_PAD)
 
 
+def require_legacy_uid(uid):
+    """Refuse an incomplete discovery result before falling back to its path."""
+    if (not isinstance(uid, str) or len(uid) != 2 * identity.UID_LEN
+            or any(c not in "0123456789abcdef" for c in uid)):
+        raise DeviceNotFound("Selected legacy device did not report a full UID")
+    return uid
+
+
+def verify_legacy(handle, *, kind=KIND_PAD, capability=None, expected_uid=None):
+    """Identify a claimed handle, preserving the existing firmware gates."""
+    if kind == KIND_DOCK:
+        from . import charger
+        found = charger.require(handle)
+        uid = charger.read_uid(handle)
+    elif kind == KIND_PAD:
+        found = (identity.require(handle) if capability is None else
+                 identity.require_capability(handle, capability))
+        if found["native"]:
+            raise identity.WrongDevice("Expected a legacy controller")
+        uid = identity.read_uid(handle)
+    else:
+        raise ValueError(f"Unknown device kind {kind!r}")
+    require_legacy_uid(uid)
+    if expected_uid is not None and uid != expected_uid:
+        raise DeviceNotFound(f"Selected {NOUNS[kind]} UID changed")
+    return dict(found, uid=uid)
+
+
+def open_verified_legacy(selector=None, *, kind=KIND_PAD, capability=None, expected_uid=None):
+    """Open one legacy device and return the handle and verified observation.
+
+    Named selectors bind to the full identity discovered at lookup. For a
+    direct path or the legacy first-device default the first handle supplies
+    the identity. Carry it across prompts and verify again under the claim.
+    """
+    if selector is not None and not selector.strip():
+        raise DeviceNotFound("Empty device selector")
+    if selector and _node_selector(selector) is None:
+        entry = find(selector, kind)
+        uid = require_legacy_uid(entry.get("uid"))
+        if expected_uid is not None and expected_uid != uid:
+            raise DeviceNotFound(f"Selected {NOUNS[kind]} UID changed")
+        expected_uid, selector = uid, entry["path"]
+    handle = open_dock(selector) if kind == KIND_DOCK else open_pad(selector)
+    try:
+        with handle.claim():
+            found = verify_legacy(handle, kind=kind, capability=capability,
+                                  expected_uid=expected_uid)
+        return handle, found
+    except BaseException:
+        handle.close()
+        raise
+
+
 def open_capable_pad(selector, capability):
     """Open the selected pad, or the first available pad with this capability."""
     def checked(candidate):
-        ctrl = open_pad(candidate)
-        try:
-            identity.require_capability(ctrl, capability)
-            return ctrl
-        except BaseException:
-            ctrl.close()
-            raise
+        ctrl, _ = open_verified_legacy(candidate, capability=capability)
+        return ctrl
 
-    if selector:
+    if selector is not None:
         return checked(selector)
     for path in nodes(KIND_PAD):
         try:

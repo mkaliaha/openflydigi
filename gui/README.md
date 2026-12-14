@@ -572,3 +572,14 @@ The repository root's `pyproject.toml` describes `gui/` to `pyside6-project`
 classes and, on Python 3.11 or newer, the project file list against `gui/`.
 The optional `pyside6-project` command is unnecessary for launching the
 app, running tests or using the static checks above.
+
+## Legacy operation lifetime
+
+Only passive worker reads opt into a reconnect attempt. A profile read can
+activate a slot. The desktop does not retry it or a mutation following
+failed readback. A factory reset owns a pending request through readback.
+A successful reply advances the verified slot and keeps later draft edits.
+An uncertain reset blocks a shared lighting Save until an explicit reload
+succeeds. The dock uses independent requests for reads, switch changes and
+lighting uploads. A late completion or error cannot update another dock
+or disconnect a controller.

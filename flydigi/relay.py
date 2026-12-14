@@ -566,19 +566,21 @@ class PadLink:
             return True
 
     def _close_nodes(self):
-        if self.mask:
-            self.mask.restore()
-        for handle in (self.reader, self.ctrl):
-            if handle is not None:
-                try:
-                    handle.close()
-                except OSError:
-                    pass
-        self.reader = self.ctrl = self.name = None
-        self.motion_on = False
-        # Resolved again on the way back in. A pad that has re-enumerated is on
-        # a different node, and may be on a different USB port entirely.
-        self.path = self.usb_root = None
+        try:
+            if self.mask:
+                self.mask.restore()
+        finally:
+            handles = self.reader, self.ctrl
+            self.reader = self.ctrl = self.name = None
+            self.motion_on = False
+            # A returning pad may have a new node or USB port.
+            self.path = self.usb_root = None
+            for handle in handles:
+                if handle is not None:
+                    try:
+                        handle.close()
+                    except OSError:
+                        pass
 
     def close(self, restore=True):
         """Give the pad back the way we found it, if it is still here at all.
@@ -588,19 +590,20 @@ class PadLink:
         that is not on the bus cannot be handed anything.
         """
         with self.lock:
-            if restore and self.ctrl is not None:
-                if self.motion_on:
+            try:
+                if restore and self.ctrl is not None:
+                    if self.motion_on:
+                        try:
+                            motion.disable(self.ctrl)
+                        except (OSError, DeviceBusy) as exc:
+                            self._log(f"motion cleanup failed: {exc}")
                     try:
-                        motion.disable(self.ctrl)
-                    except OSError:
-                        pass
-                try:
-                    effects.rumble(self.ctrl, 0, 0, wait=0.0)
-                except OSError:
-                    pass
-                if self.has_triggers:
-                    try:
-                        effects.clear_all(self.ctrl)
-                    except OSError:
-                        pass
-            self._close_nodes()
+                        effects.rumble(self.ctrl, 0, 0, wait=0.0)
+                    except (OSError, DeviceBusy) as exc:
+                        self._log(f"rumble cleanup failed: {exc}")
+                    if self.has_triggers:
+                        result = effects.reset_triggers(self.ctrl)
+                        if not result.confirmed:
+                            self._log(f"trigger reset incomplete: {result.summary()}")
+            finally:
+                self._close_nodes()

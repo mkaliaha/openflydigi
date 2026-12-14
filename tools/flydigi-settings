@@ -130,15 +130,12 @@ def main():
         return 2
 
     try:
-        with registry.open_pad(args.device) as ctrl:
-            # Every Flydigi pad opens the same way -- one vendor id, one report
-            # descriptor -- so the only thing that keeps these writes off a
-            # Vader is the identify read. `show` is gated too: reporting a
-            # Vader's settings block under this pad's field names would be
-            # worse than refusing.
-            identity.require(ctrl)
-            if args.cmd == "show":
+        if args.cmd == "show":
+            with registry.open_pad(args.device) as ctrl:
+                identity.require(ctrl)
                 return show(settings.read_status(ctrl))
+        ctrl, _ = registry.open_verified_legacy(args.device)
+        with ctrl, ctrl.claim():
             if args.cmd == "restart":
                 # No read-back: the pad is on its way off the bus, and a read
                 # here would either time out or reopen a handle that is about
@@ -164,7 +161,7 @@ def main():
                 name, value = "report_rate", rate[args.hz]
 
             return show(settings.apply(ctrl, name, value))
-    except (device.DeviceNotFound, device.DeviceBusy, settings.SettingsError,
+    except (OSError, device.DeviceNotFound, device.DeviceBusy, settings.SettingsError,
             identity.WrongDevice) as exc:
         print(exc, file=sys.stderr)
         return 1

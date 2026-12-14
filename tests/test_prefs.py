@@ -13,6 +13,7 @@ Use --real-data to check the downloaded catalog and its expected counts.
 """
 import json
 import os
+from pathlib import Path
 import re
 import shlex
 import sys
@@ -172,14 +173,79 @@ def main():
         with open(path, "w") as fh:
             fh.write("not json at all")
         p = prefs.Prefs(path)
-        results.append(check("corrupt file falls back to defaults",
-                             p.auto(vibration) and not p.auto(monitor)))
+        results.append(check("corrupt file pauses Auto until repaired",
+                             p.error and not p.auto(vibration) and not p.auto(monitor)))
+
+        p.set_primary_pad("uid:refused")
+        try:
+            p.save()
+        except OSError:
+            pass
+        results.append(check("a corrupt file cannot be silently replaced",
+                             Path(path).read_text() == "not json at all"
+                             and p.primary_pad() is None))
+        Path(path).write_text("{}")
+        p = prefs.Prefs(path)
 
         # mtime drives the daemon's reload, so it has to move on save.
         missing = prefs.Prefs(os.path.join(tmp, "absent.json")).mtime()
         p.save()
         results.append(check("mtime is 0 before the file exists", missing == 0.0))
         results.append(check("mtime is set after a save", p.mtime() > 0))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "games.json")
+        a, b, c = (prefs.Prefs(path) for _ in range(3))
+        a.set_auto(game, False)
+        a.save()
+        b.set_primary_pad("uid:kept")
+        b.save()
+        c.set_route(game, "vibration")
+        c.save()
+        saved = prefs.Prefs(path)
+        results.append(check("stale writers only replace the requested field",
+                             saved.is_explicit(game) and not saved.auto(game)
+                             and saved.route(game) == "vibration"
+                             and saved.primary_pad() == "uid:kept" and c.data == saved.data))
+        old = Path(path).read_bytes()
+        saved.set_auto(game, True)
+        with patch("os.replace", side_effect=OSError("interrupted")):
+            try:
+                saved.save()
+            except OSError:
+                pass
+        results.append(check("failed publication restores the snapshot and removes staging files",
+                             not saved.auto(game) and Path(path).read_bytes() == old
+                             and not (set(os.listdir(tmp)) - {"games.json", "games.json.lock"})))
+        saved.set_primary_pad(None)
+        saved.save()
+        results.append(check("a later save does not retry an abandoned update",
+                             not prefs.Prefs(path).auto(game)))
+        # Race an atomic replacement between reading the bytes and the first poll.
+        original_read = Path.read_bytes
+
+        def swap_during_load(file):
+            before = original_read(file)
+            replacement = file.with_suffix(".replacement")
+            replacement.write_text("{}")
+            os.replace(replacement, file)
+            return before
+
+        with patch.object(Path, "read_bytes", swap_during_load):
+            old_view = prefs.Prefs(path)
+        results.append(check("a replacement during initial load forces a reload",
+                             old_view.is_explicit(game) and old_view.changed()))
+        results.append(check("a fresh read observes a stable file", not prefs.Prefs(path).changed()))
+        for invalid in ('{"version":true}', '{"games":1}', '{"games":{"1":false}}', '{"games":{},"games":{}}',
+                        '{"games":{"1":{"auto":"false"}}}', '{"primary_pad":123}'):
+            Path(path).write_text(invalid)
+            saved.set_auto(game, True)
+            try:
+                saved.save()
+            except OSError:
+                pass
+            results.append(check("invalid preferences stay intact " + invalid,
+                                 Path(path).read_text() == invalid))
 
     # Setup: the rule comparison ignores comments, which is why the checklist
     # stopped reporting the live rules as stale over an added SPDX header.

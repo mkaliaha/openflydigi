@@ -23,6 +23,7 @@ because a zero-dependency backend has no business reading a GIF.
 One of Flydigi's ten modes is still missing, and stays missing: `default` needs
 a file their installer ships and this repository does not have.
 """
+from dataclasses import dataclass
 import math
 import os
 
@@ -274,6 +275,20 @@ class DockColoursModel(QAbstractListModel):
         self.countChanged.emit()
 
 
+@dataclass(frozen=True, eq=False)
+class DockRequest:
+    """One queued operation. Returning to the same UID creates a new request."""
+
+    selector: str
+
+
+@dataclass(frozen=True, eq=False)
+class SwitchRequest(DockRequest):
+    name: str
+    previous: bool
+    value: bool
+
+
 @QmlElement
 class DockModel(QObject):
     """What the Dock page binds to, for whichever dock is selected."""
@@ -299,9 +314,10 @@ class DockModel(QObject):
     # Requests out. The selector rides along on every one of them: the page
     # binds to whichever dock is chosen, and a write must not land on the dock
     # that happened to be selected when the worker last looked.
-    refreshRequested = Signal(str)
-    switchRequested = Signal(str, str, bool)          # selector, name, value
-    lightingRequested = Signal(str, dict)             # selector, config
+    refreshRequested = Signal(object)
+    switchRequested = Signal(object)
+    lightingRequested = Signal(object, dict)
+    status = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -321,12 +337,11 @@ class DockModel(QObject):
         # `stateReceived`.
         self._stored_lighting = None
         self._lighting_dirty = False
-        # Switch name -> what it read before it was clicked, for as long as the
-        # write is in the air. See `setSwitch` and `switchFinished`.
         self._pending_switches = {}
+        self._read = None
+        self._upload = None
         self._docked = None
         self._dock_battery = -1
-        self._busy = False
         self._progress = 0.0
         self._error = ""
         # -- the picture
@@ -471,13 +486,20 @@ class DockModel(QObject):
             return
         self._selector = selector
         self._present = False
+        self._pending_switches.clear()
+        self._read = self._upload = None
+        self._progress = 0.0
+        self._error = self._nickname = self._uid = ""
+        self._info = {}
+        self._docked, self._dock_battery = None, -1
+        self.busyChanged.emit()
         # A different dock is a different device: what is on screen belongs to
         # the one being left, so the next reply lands whole.
         self._stored_lighting = None
         self._lighting_dirty = False
         self._restated()
-        if selector:
-            self.refreshRequested.emit(selector)
+        self._relit()
+        self.reload()
 
     @Property(str, notify=changed)
     def selector(self):
@@ -491,11 +513,18 @@ class DockModel(QObject):
     @Slot()
     def reload(self):
         if self._selector:
-            self.refreshRequested.emit(self._selector)
+            self._read = DockRequest(self._selector)
+            self.refreshRequested.emit(self._read)
 
     # -- what came back ----------------------------------------------------
 
-    @Slot(dict)
+    @Slot(object, dict)
+    def readFinished(self, request, state):
+        if request is not self._read:
+            return
+        self._read = None
+        self.stateReceived(state)
+
     def stateReceived(self, state):
         """One whole read: heartbeat, uid, nickname and the LED header."""
         if state.get("selector") and state["selector"] != self._selector:
@@ -504,7 +533,9 @@ class DockModel(QObject):
             return
         self._present = True
         self._error = ""
+        pending = {name: self._info[name] for name in self._pending_switches}
         self._info = dict(state.get("info") or {})
+        self._info.update(pending)
         self._uid = state.get("uid") or ""
         self._nickname = state.get("nickname") or ""
         lighting = state.get("lighting") or {}
@@ -547,26 +578,40 @@ class DockModel(QObject):
         self._restated()
         self._relit()
 
-    @Slot(str)
-    def failed(self, message):
-        self._error = str(message or "")
-        self._restated()
+    def _current(self, request):
+        return request is not None and (
+            request is self._read or request is self._upload
+            or request in self._pending_switches.values())
 
-    @Slot(float)
-    def progressReceived(self, fraction):
-        self._progress = float(fraction)
-        self.busyChanged.emit()
+    @Slot(object, str)
+    def failed(self, request, message):
+        if self._current(request):
+            if request is self._read:
+                self._read = None
+            self._error = str(message or "")
+            self._restated()
 
-    @Slot(bool)
-    def writeFinished(self, ok):
-        self._busy = False
+    @Slot(object, str)
+    def reportStatus(self, request, message):
+        if self._current(request):
+            self.status.emit(message)
+
+    @Slot(object, float)
+    def progressReceived(self, request, fraction):
+        if request is self._upload:
+            self._progress = float(fraction)
+            self.busyChanged.emit()
+
+    @Slot(object, bool)
+    def writeFinished(self, request, ok):
+        if request is not self._upload:
+            return
+        self._upload = None
         self._progress = 0.0
         self.busyChanged.emit()
-        if ok and self._selector:
-            # Read the header back rather than trusting what was sent: the
-            # dock's reply to a write says nothing about what it changed, which
-            # is the same reason every device-settings write re-reads.
-            self.refreshRequested.emit(self._selector)
+        if ok:
+            # The acknowledgement does not report the resulting LED header.
+            self.reload()
 
     # -- the switches ------------------------------------------------------
 
@@ -586,37 +631,33 @@ class DockModel(QObject):
 
     @Slot(str, bool)
     def setSwitch(self, name, value):
-        """Move a switch now, and put it back if the dock refuses it.
-
-        **Optimistic, and nothing reads it back.** Each of the dock's switches
-        is its own command and `charger._set_flag` raises unless the dock
-        answers that command, so whether the write landed is known where it is
-        made -- there is nothing a read would add. It used to end in a read of
-        the whole dock, which cost about a second and overwrote the lighting on
-        the page with what was still on the device. See
-        `DeviceWorker.set_dock_switch`; the pad's settings are re-read and the
-        reason they have to be is there too.
-
-        A page that moves the instant it is clicked has to be able to move back,
-        so what the switch read before is kept until the worker says.
-        """
-        if not self._selector:
+        """Show the latest intent, with at most one write in flight per switch."""
+        if not self._selector or name not in SWITCH_LABELS:
             return
-        name = str(name)
-        self._pending_switches.setdefault(name, bool(self._info.get(name)))
+        previous = self.switchValue(name)
         self._info[name] = bool(value)
+        if name not in self._pending_switches:
+            self._submit_switch(name, previous, bool(value))
         self._restated()
-        self.switchRequested.emit(self._selector, name, bool(value))
 
-    @Slot(str, str, bool)
-    def switchFinished(self, selector, name, ok):
-        """The write landed, or it did not and the switch goes back."""
-        if selector != self._selector:
+    def _submit_switch(self, name, previous, value):
+        request = SwitchRequest(self._selector, name, previous, value)
+        self._pending_switches[name] = request
+        self._error = ""
+        self.switchRequested.emit(request)
+
+    @Slot(object, bool)
+    def switchFinished(self, request, ok):
+        name = request.name
+        if self._pending_switches.get(name) is not request:
             return
-        was = self._pending_switches.pop(str(name), None)
-        if ok or was is None:
-            return
-        self._info[str(name)] = was
+        del self._pending_switches[name]
+        confirmed = request.value if ok else request.previous
+        wanted = self.switchValue(name)
+        if wanted != request.value and wanted != confirmed:
+            self._submit_switch(name, confirmed, wanted)
+        else:
+            self._info[name] = confirmed
         self._restated()
 
     @Property(bool, notify=changed)
@@ -858,7 +899,7 @@ class DockModel(QObject):
 
     @Property(bool, notify=busyChanged)
     def busy(self):
-        return self._busy
+        return self._upload is not None
 
     @Property(float, notify=busyChanged)
     def progress(self):
@@ -1372,7 +1413,7 @@ class DockModel(QObject):
         value Qt cannot marshal makes a cross-thread call vanish with no error
         at all.
         """
-        if self._busy or not self._selector:
+        if self.busy or not self._selector:
             return
         wanted = {
             "mode": self._mode,
@@ -1396,7 +1437,7 @@ class DockModel(QObject):
                 else max(1, charger.js_round(self._interval / PERIOD_MS)))
             wanted["direction"] = charger.DIR_NONE
             wanted["colours"] = []
-        self._busy = True
+        self._upload = DockRequest(self._selector)
         self._progress = 0.0
         self.busyChanged.emit()
-        self.lightingRequested.emit(self._selector, wanted)
+        self.lightingRequested.emit(self._upload, wanted)

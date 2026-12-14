@@ -78,11 +78,10 @@ def reply(method, args):
         relays = {}
         sessions = ds5_session.active_sessions(include_hid=method == "ListEmulationSessions")
         for uid, record in sessions.items():
-            fields = {key: GLib.Variant("b", bool(record.get(key))) for key in
-                      ("usb", "native", "motors", "logged", "hide_physical", "masked")}
-            fields["pid"] = GLib.Variant("u", record["pid"])
-            fields["pad"] = GLib.Variant("a{ss}", {
-                key: value for key, value in record.get("pad", {}).items() if value})
+            status = ds5_session.public_status(record)
+            fields = {key: GLib.Variant("b", status[key]) for key in ds5_session.PUBLIC_FLAGS}
+            fields["pid"] = GLib.Variant("u", status["pid"])
+            fields["pad"] = GLib.Variant("a{ss}", status["pad"])
             relays[uid] = fields
         return GLib.Variant("(a{sa{sv}})", (relays,))
     raise ValueError(f"Unknown method {method}")

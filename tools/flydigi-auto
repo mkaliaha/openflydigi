@@ -89,6 +89,9 @@ def main():
         sys.exit(exc.strerror)
     settings = prefs.Prefs()
 
+    if settings.error:
+        print(settings.error, file=sys.stderr)
+        return 1
     if cmd == "list":
         if not hasattr(args, "on"):
             args.on = args.off = False
@@ -115,7 +118,11 @@ def main():
     else:
         settings.set_auto(game, cmd == "on")
 
-    settings.save()
+    try:
+        settings.save()
+    except OSError as exc:
+        print(f"Could not save preferences: {exc}", file=sys.stderr)
+        return 1
     print(f"  {game.get('enGameName')}  {settings.route(game)}  {state_of(settings, game)}")
     return 0
 

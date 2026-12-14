@@ -136,11 +136,10 @@ def main():
     finally:
         if not args.dump:
             try:
-                effects.clear_all(ctrl)
-                log("triggers reset")
-            except OSError:
-                pass
-            ctrl.close()
+                result = effects.reset_triggers(ctrl)
+                log(f"trigger reset acknowledgements: {result.summary()}")
+            finally:
+                ctrl.close()
 
 
 if __name__ == "__main__":

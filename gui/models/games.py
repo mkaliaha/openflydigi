@@ -142,11 +142,8 @@ class GameListModel(QAbstractListModel):
     `QVariantList`, `detail` a paragraph of prose.
 
     So `_decode` works a game out in one pass and `data` returns what it stored.
-    The invalidation is the same shape as `gui/models/profile.py`'s: a decoded
-    row is refilled wherever the data under it moves, and there are only three
-    such places -- `setGames` replaces the lot, `_changed` refills the one row a
-    mutator just wrote, and `refresh` exists for anything that writes through
-    `prefs()` without going through either.
+    Rebuild rows when replacing the catalog and after saving preferences.
+    A save also imports edits from other writers, which can affect any row.
     """
 
     NameRole = Qt.UserRole + 1
@@ -168,6 +165,8 @@ class GameListModel(QAbstractListModel):
     # would be a second thing to keep in step.
     SearchKey = "search"
 
+    preferenceFailed = Signal(str)
+    preferencesSaved = Signal()
     countChanged = Signal()
 
     def __init__(self, parent=None, settings=None):
@@ -268,7 +267,7 @@ class GameListModel(QAbstractListModel):
             # preference about it would only mislead whoever read the file.
             return
         self._prefs.set_auto(game, value)
-        self._changed(row)
+        self._save_preferences(row)
 
     def setRouteIndex(self, row, choice):
         """Pick a route by its position in this row's `routeChoices`.
@@ -284,36 +283,30 @@ class GameListModel(QAbstractListModel):
         if not 0 <= choice < len(available):
             return
         self._prefs.set_route(game, available[choice])
-        self._changed(row)
+        self._save_preferences(row)
 
-    def _changed(self, row):
-        """Save, re-decode the row, and tell the view.
+    def _save_preferences(self, row):
+        try:
+            changed = self._prefs.save()
+        except OSError as exc:
+            changed = set()
+            self.preferenceFailed.emit(f"Could not save game preferences. {exc}")
+        else:
+            # A concurrent command may have changed another row or the primary.
+            self.preferencesSaved.emit()
+        if changed is not None:
+            changed.add(prefs.key(self._games[row]))
+        self.refresh(changed)
 
-        Every role: the route drives most of them. The re-decode happens before
-        the signal goes out, because the signal is delivered synchronously and
-        the filter proxy re-tests the row the moment it arrives -- a row decoded
-        afterwards would be filtered on the route it had a moment ago.
-        """
-        self._prefs.save()
-        if 0 <= row < len(self._rows):
-            self._rows[row] = self._decode(self._games[row])
-        index = self.index(row, 0)
-        self.dataChanged.emit(index, index)
-
-    def refresh(self):
-        """Re-decode every row from the preferences file.
-
-        The way round the rule that a row is refilled where its data moves.
-        `prefs()` hands the settings out, and a caller that writes through them
-        rather than through `setAuto` or `setRouteIndex` would leave these rows
-        saying what the file said before. Nothing in the app does that today --
-        this is what it would have to call.
-        """
-        if not self._rows:
-            return
-        self._rows = [self._decode(game) for game in self._games]
-        self.dataChanged.emit(self.index(0, 0),
-                              self.index(len(self._rows) - 1, 0))
+    def refresh(self, changed=None):
+        """Rebuild affected rows before the filter proxy sees their notifications."""
+        rows = [i for i, game in enumerate(self._games)
+                if changed is None or prefs.key(game) in changed]
+        for i in rows:
+            self._rows[i] = self._decode(self._games[i])
+        for i in rows:
+            index = self.index(i, 0)
+            self.dataChanged.emit(index, index)
 
     @Property(int, notify=countChanged)
     def count(self):

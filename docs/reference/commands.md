@@ -17,6 +17,9 @@ for active-slot configuration and restorable backups. Use
 private, read-only snapshot of the active slot. Choose a new file.
 The Apex 6 CLI and backup format do not support Vader 5 Pro.
 
+See the [migration notes](../development/architecture-changes.md) for updated
+legacy selector and remap checks and the effects of reading a slot.
+
 | Command | Purpose |
 |---|---|
 | `tools/apex5-setup` | Check and manage udev rules, user service, autostart, and desktop entry |

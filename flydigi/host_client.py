@@ -77,9 +77,11 @@ def sessions(*, include_hid=False):
         from . import setup
         if setup.is_flatpak():
             raise
-        return ds5_session.active_sessions(include_hid=include_hid)
-    return {uid: {key: variant["data"] for key, variant in fields.items()}
-            for uid, fields in relays.items()}
+        records = ds5_session.active_sessions(include_hid=include_hid)
+    else:
+        records = {uid: {key: variant["data"] for key, variant in fields.items()}
+                   for uid, fields in relays.items()}
+    return {uid: ds5_session.public_status(record) for uid, record in records.items()}
 
 
 def stop_relay(selector, *, include_hid=False):

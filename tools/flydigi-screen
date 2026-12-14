@@ -67,13 +67,8 @@ def open_pad(args):
     excuses a wireless upload, not the wrong device.
     """
     try:
-        ctrl = registry.open_pad(getattr(args, "device", None))
-    except device.DeviceNotFound as exc:
-        sys.exit(f"error: {exc}")
-    try:
-        identity.require_capability(ctrl, "screen")
-    except identity.WrongDevice as exc:
-        ctrl.close()
+        ctrl, _ = registry.open_verified_legacy(getattr(args, "device", None), capability="screen")
+    except (device.DeviceNotFound, identity.WrongDevice) as exc:
         sys.exit(f"error: {exc}")
     return ctrl
 
@@ -236,10 +231,11 @@ def do_probe(args):
 
 
 def do_status(args):
-    try:
-        status = screen.read_screen_status(open_pad(args), wait=args.wait)
-    except screen.ScreenError as exc:
-        sys.exit(f"error: {exc}")
+    # Passive inspection remains available when command 4 is unanswered.
+    # All screen mutations go through the UID-bound opener above.
+    with registry.open_pad(args.device) as ctrl:
+        identity.require_capability(ctrl, "screen")
+        status = screen.read_screen_status(ctrl, wait=args.wait)
     print(f"display          {'shows your picture' if status['always_on'] else 'dark when idle'}"
           f"{'' if status['always_on_usable'] else '   (not supported)'}")
     print(f"status bar       {'always on' if status['status_bar_always_on'] else 'auto'}"

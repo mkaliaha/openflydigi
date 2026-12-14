@@ -16,6 +16,9 @@ import subprocess
 import signal
 import sys
 import time
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from typing import Optional
 
 from . import device, effects, games, identity, monitor, prefs, registry
 from .auto_engines import apex5_options
@@ -263,32 +266,41 @@ def _binding_succeeded(results):
     return bool(attempted) and all(ok is True for ok in attempted)
 
 
-def _apply_bindings(game, pads):
+@contextmanager
+def _trigger_pad(entry):
+    """Keep verification and both trigger commands under one device claim."""
+    with registry.open_device(entry["path"], registry.KIND_PAD) as ctrl, ctrl.claim():
+        found = registry.verify_legacy(ctrl, capability="adaptive_triggers",
+                                       expected_uid=entry.get("uid"))
+        # Shallow discovery often has only a MAC. Some receivers report
+        # none, so the claimed handle always supplies the binding identity.
+        mac = entry.get("mac")
+        if mac and mac.lower() != (found["info"].get("mac") or "").lower():
+            raise identity.WrongDevice("controller MAC changed after discovery")
+        yield ctrl, f"uid:{found['uid']}"
+
+
+def _apply_bindings(game, pads, attempted=None):
     """Return whether any bind succeeded and the verified identity per bound path."""
     name = game.get("enGameName")
     acknowledged = False
     bound = {}
     for entry in pads:
-        mac = entry.get("mac")
-        key = f"mac:{mac.lower()}" if mac else None
         # The node too: with two pads and no nicknames set, "Apex 5" twice
         # is a log nobody can act on.
         label = f"{registry.label(entry)} ({entry['path']})"
         try:
-            with registry.open_device(entry["path"], registry.KIND_PAD) as ctrl:
-                identity.require_capability(ctrl, "adaptive_triggers")
-                if key is None:
-                    # The Apex 5 receiver can report zero MAC bytes. Use the
-                    # UID from this handle before deciding whether to bind it.
-                    uid = identity.read_uid(ctrl)
-                    key = f"uid:{uid}" if uid else None
+            with _trigger_pad(entry) as (ctrl, key):
+                # Even the first call can lose its reply after a change.
+                if attempted is not None:
+                    attempted.add((entry["path"], key))
                 results = effects.apply_game(ctrl, game)
         except (DeviceNotFound, device.DeviceBusy, identity.WrongDevice, OSError) as exc:
             log(f"could not apply to {label}: {exc}")
             continue
         complete = _binding_succeeded(results)
         acknowledged = acknowledged or complete
-        if complete and key is not None:
+        if complete:
             bound[entry["path"]] = key
         outcome = "applied" if complete else "bind incomplete"
         log(f"{outcome} for {name} on {label}: " + ", ".join(
@@ -339,10 +351,10 @@ def _node_key(path):
     return path, st.st_dev, st.st_ino, st.st_ctime_ns
 
 
-def refresh_bindings(game, known, reassert=False):
+def refresh_bindings(game, known, reassert=False, *, attempted=None):
     """Reconcile one game's bindings without querying unchanged nodes.
 
-    Remember a MAC/UID after a successful bind, or None for a known
+    Remember the UID after a successful bind, or None for a known
     incompatible device. Failed probes and incomplete binds are retried.
     A new node always gets a fresh capability check, even for the same pad.
     """
@@ -361,7 +373,7 @@ def refresh_bindings(game, known, reassert=False):
         if not entry["supported"] or not identity.can(entry["code"], "adaptive_triggers"):
             current[node] = None
             continue
-        _, bound = _apply_bindings(game, [entry])
+        _, bound = _apply_bindings(game, [entry], attempted)
         if path in bound:
             current[node] = bound[path]
     known.clear()
@@ -457,10 +469,13 @@ def clear_triggers():
     # a pad that has trigger effects to clear.
     for entry in registry.drivable_pads(capability="adaptive_triggers"):
         try:
-            with registry.open_device(entry["path"], registry.KIND_PAD) as ctrl:
-                identity.require_capability(ctrl, "adaptive_triggers")
-                effects.clear_all(ctrl)
-            cleared.append(f"{registry.label(entry)} ({entry['path']})")
+            with _trigger_pad(entry) as (ctrl, _key):
+                result = effects.reset_triggers(ctrl)
+            label = f"{registry.label(entry)} ({entry['path']})"
+            if result.confirmed:
+                cleared.append(f"{label} [left and right acknowledged]")
+            else:
+                log(f"trigger reset incomplete on {label}: {result.summary()}")
         except (DeviceNotFound, device.DeviceBusy, identity.WrongDevice, OSError) as exc:
             log(f"reset skipped for {registry.label(entry)}: {exc}")
     if cleared:
@@ -476,6 +491,31 @@ def _catalog_stamp(path):
     return stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns
 
 
+@dataclass
+class ActiveRoute:
+    """What actually owns the output, independent of the next preference read."""
+
+    game: dict
+    route: str
+    attempted: set[tuple[str, str]] = field(default_factory=set)
+    bound: dict[tuple, Optional[str]] = field(default_factory=dict)
+    last_assert: float = 0.0
+
+    def refresh(self, interval: float = 0.0) -> None:
+        now = time.monotonic()
+        reassert = bool(interval and now - self.last_assert >= interval)
+        refresh_bindings(self.game, self.bound, reassert, attempted=self.attempted)
+        if not interval or reassert:
+            self.last_assert = now
+
+    def stop(self, driver: Driver) -> None:
+        driver.stop()
+        # A partial bind or missing reply leaves an obligation even when
+        # there are no confirmed bindings. Keep the all-capable-pad policy.
+        if self.route != "vibration" or self.attempted:
+            clear_triggers()
+
+
 def watch(args, stopped):
     shared_catalog = games.DATA_DIR / "gamelist.json"
     catalog_path = games.data_path("gamelist.json")
@@ -487,7 +527,8 @@ def watch(args, stopped):
     log(f"watching for {len(index)} process names")
 
     settings = prefs.Prefs()
-    settings_mtime = settings.mtime()
+    if settings.error:
+        log(f"Auto suspended: {settings.error}")
 
     def primary():
         """Which pad the single-pad routes drive, re-read as the file changes.
@@ -500,9 +541,7 @@ def watch(args, stopped):
     scanner = Scanner(index)
     active = None
     driver = Driver()
-    reset_needed = False
-    last_assert = 0.0
-    bound_pads = {}
+    waiting_nodes = {}
     ignored = set()
     unsupported = set()
     waiting = set()
@@ -537,15 +576,14 @@ def watch(args, stopped):
 
             # The app edits this file while we run, so a toggle takes effect on the
             # next poll rather than on the next login.
-            if settings.mtime() != settings_mtime:
+            if settings.changed():
                 settings = prefs.Prefs()
-                settings_mtime = settings.mtime()
                 ignored.clear()
                 unsupported.clear()
                 waiting.clear()
                 deaths.clear()
                 scanner.reset()
-                log("preferences reloaded")
+                log(f"Auto suspended: {settings.error}" if settings.error else "preferences reloaded")
 
             scanner.refresh()
 
@@ -556,13 +594,22 @@ def watch(args, stopped):
             for gone in [k for k, (_, g) in deaths.items() if not scanner.is_running(g)]:
                 del deaths[gone]
 
-            if active is not None and not scanner.is_running(active):
-                log(f"{active.get('enGameName')} exited")
-                driver.stop()
-                clear_triggers()
-                active = None
-                bound_pads.clear()
-                reset_needed = False
+            if active is not None:
+                title = active.game
+                if not scanner.is_running(title):
+                    reason = "exited"
+                elif not settings.auto(title):
+                    reason = "disabled in Auto"
+                elif settings.route(title) != active.route:
+                    reason = "changed route"
+                else:
+                    reason = None
+                if reason:
+                    log(f"{title.get('enGameName')} {reason}")
+                    active.stop(driver)
+                    active = None
+                    if stopped.is_set():
+                        break
 
             if active is None:
                 game, game_pid = scanner.candidate()
@@ -586,14 +633,15 @@ def watch(args, stopped):
                     route = settings.route(game)
                     argv = driver_argv(game, route, primary())
                     if route == "vibration":
-                        # Nothing to start by design: the pad drives itself once
-                        # the preset is written.
-                        reset_needed = True
-                        # Until the first successful bind only incompatible
-                        # nodes are cached. Keep skipping them while waiting.
-                        if refresh_bindings(game, bound_pads):
-                            active = game
-                            last_assert = time.time()
+                        # Own cleanup before dispatch, including partial binds.
+                        active = ActiveRoute(game, route, bound=waiting_nodes)
+                        active.refresh()
+                        if active.attempted:
+                            waiting_nodes = {}
+                        else:
+                            # No capable pad yet. Leave game selection open
+                            # while retaining the known incompatible nodes.
+                            active = None
                     elif argv is not None:
                         if route in NEEDS_GAME_PROCESS and game_pid is None:
                             # The process name matches. Wait for Wine to map the
@@ -603,8 +651,7 @@ def watch(args, stopped):
                                 log(f"{game.get('enGameName')}: launching — waiting "
                                     f"for the game itself before starting the driver")
                         elif driver.start(game, argv):
-                            reset_needed = True
-                            active = game
+                            active = ActiveRoute(game, route)
                             waiting.discard(key)
                     elif key not in unsupported:
                         unsupported.add(key)
@@ -615,7 +662,6 @@ def watch(args, stopped):
                             f"'{route}' route — start it before the game "
                             f"(see tools/flydigi-run)")
             else:
-                route = settings.route(active)
                 if driver.died():
                     # The driver is gone but the game is not. Restart it, but not
                     # without end: a config whose offsets a game patch broke fails
@@ -625,8 +671,8 @@ def watch(args, stopped):
                     # the commonest reason for that -- the pad sleeping mid-game --
                     # comes back on its own, so `spend_restart` forgives the count.
                     spent, again = spend_restart(
-                        deaths, prefs.key(active), active, driver.last_run_seconds)
-                    name = active.get("enGameName")
+                        deaths, prefs.key(active.game), active.game, driver.last_run_seconds)
+                    name = active.game.get("enGameName")
                     if again:
                         log(f"{name}: restarting its driver "
                             f"({spent} of {DRIVER_RESTARTS})")
@@ -634,30 +680,17 @@ def watch(args, stopped):
                         log(f"{name}: driver has died {spent} times without "
                             f"settling — not starting it again this session. Run "
                             f"it by hand to see why")
-                    clear_triggers()
-                    bound_pads.clear()
-                    reset_needed = False
+                    active.stop(driver)
                     active = None
-                else:
-                    # The vibration route leaves nothing running. A bind is live
-                    # state -- command 82, not something the profile carries -- so
-                    # each compatible pad is tracked independently and rebound
-                    # after its own reconnect. The other routes have a driver
-                    # holding one pad, which is a louder failure and its own
-                    # problem.
-                    if route == "vibration":
-                        reassert = bool(args.reassert and (
-                            time.time() - last_assert >= args.reassert))
-                        refresh_bindings(active, bound_pads, reassert=reassert)
-                        if reassert:
-                            last_assert = time.time()
+                elif active.route == "vibration":
+                    active.refresh(args.reassert)
 
             stopped.wait(args.interval)
     finally:
-        driver.stop()
-        # A partial bind may have written one trigger before the pad acknowledged both.
-        if reset_needed:
-            clear_triggers()
+        if active is not None:
+            active.stop(driver)
+        else:
+            driver.stop()
 
 
 def main():

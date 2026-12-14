@@ -32,7 +32,7 @@ from flydigi import screen_ota, ds5_session, dsmode, host_client, mapping, mock,
 from flydigi.mock.apex6 import FakeApex6, FakeVader5
 from gui.app import App
 from gui.models.lighting import LightingModel
-from gui.models.profile import ProfileModel
+from gui.models.profile import LegacyReset, ProfileModel
 from gui.models.apex6_buttons import SOURCES
 from gui.worker import DeviceWorker
 from tests.qml_harness import TestPad
@@ -1955,6 +1955,42 @@ class LightingWriteTests(MockBusTests):
         until(lambda: self.app.profile.cfgId == 1 and self.light.canWrite)
         self.assertFalse(self.light.dirty)
 
+    def test_reset_also_guards_the_shared_lighting_save(self):
+        self.open_lighting("k5")
+        profile = self.app.profile
+        self.light.brightness = 33
+        writes = []
+        self.light.writeRequested.connect(lambda *args: writes.append(args))
+        with patch("gui.worker.mapping.reset_config", side_effect=OSError("lost reset reply")):
+            profile.resetToFactory()
+            pending = self.light.canWrite
+            self.light.write(True)
+            until(lambda: not profile.writing)
+        self.assertTrue(profile.reloadRequired)
+        self.light.write(True)
+        self.assertEqual((pending, self.light.canWrite, writes), (False, False, []))
+        self.assertTrue(self.light.dirty)
+
+    def test_reset_preserves_edits_made_after_confirmation(self):
+        self.open_lighting("f5")
+        profile = self.app.profile
+        self.light.brightness = 11
+        reads = []
+        self.worker.lighting_loaded.connect(lambda *args: reads.append(args))
+        profile.resetToFactory()
+        self.assertTrue(profile.writing)
+        profile.title = "New"
+        self.light.brightness = 15
+        until(lambda: reads and not profile.writing)
+        self.assertEqual(profile.title, "New")
+        self.assertEqual(self.light.brightness, 15)
+        self.assertTrue(profile.dirty and self.light.dirty)
+        profile.resetAllProfiles()
+        self.assertTrue(profile.writing)
+        until(lambda: len(reads) == 2 and not profile.writing)
+        self.assertFalse(profile.dirty or self.light.dirty or profile.reloadRequired)
+        self.assertEqual(profile.cfgId, self.pad.active)
+
     def test_reset_loads_new_vader_baseline_only_for_slots_with_presets(self):
         self.open_lighting("f5")
         light = self.light
@@ -2044,7 +2080,8 @@ class FoundationTests(unittest.TestCase):
         self.assertFalse(self.errors)
         self.assertFalse(any(cmd == 0xa2 for cmd, _ in self.pad.history))
         self.assertIsNone(self.app.profile.config)  # legacy editors are inert
-        for operation in (self.worker.reset_all_profiles, self.worker.refresh_screen,
+        reset = LegacyReset(0, self.pad.uid, 0, True)
+        for operation in (lambda: self.worker.reset_profile(reset), self.worker.refresh_screen,
                           lambda: self.worker.apply_vibration({}),
                           lambda: self.worker.write_setting("quick_switch", 0),
                           lambda: self.worker.set_third_party(True)):

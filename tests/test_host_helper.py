@@ -20,7 +20,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from flydigi import ds5_session, host_client, setup
+from flydigi import ds5_session, dsmode, host_client, setup
 
 BOX = None
 FIRST, SECOND = "uid:" + "12" * 13, "uid:" + "34" * 16
@@ -49,7 +49,7 @@ def serve(directory):
 
 def claim(directory, selector, usb=True):
     ds5_session._directory = lambda: directory
-    with ds5_session.claim(selector, native=usb, motors=usb, usb=usb) as publish:
+    with ds5_session.claim(selector, native=usb, motors=usb, usb=usb, fusion_triggers=usb) as publish:
         publish(dict(model="Apex 6 Pro", nickname="Desk"))
         print("ready", flush=True)
         time.sleep(60)
@@ -130,6 +130,14 @@ class HostHelperTests(unittest.TestCase):
             self.assertEqual(child.stdout.readline(), "ready\n")
 
         self.assertEqual(set(host_client.sessions()), {FIRST, SECOND})
+        for include_hid in (False, True):
+            with self.subTest(include_hid=include_hid):
+                sessions = host_client.sessions(include_hid=include_hid)
+                self.assertTrue(dsmode.state(FIRST, sessions=sessions)["fusion_triggers"])
+                with patch.object(host_client, "_call", side_effect=host_client.MissingHelper), \
+                     patch.object(ds5_session, "_directory", return_value=self.directory), \
+                     patch.object(setup, "is_flatpak", return_value=False):
+                    self.assertEqual(host_client.sessions(include_hid=include_hid), sessions)
         self.assertTrue(host_client.set_login(True))
         self.assertEqual(host_client.detection(), [False, True])
         self.assertTrue(host_client.set_detection(True))
@@ -234,6 +242,14 @@ class HostHelperTests(unittest.TestCase):
         self.assertFalse(worker.exists())
         self.assertFalse(list((self.data / "dbus-1/services").glob("*.service")))
         self.assertTrue(game_list.exists())
+
+    def test_older_helper_omits_optional_session_fields(self):
+        record = {"usb": True, "pid": 42, "motors": True, "logged": False}
+        reply = {FIRST: {key: {"data": value} for key, value in record.items()}}
+        with patch.object(host_client, "_call", return_value=[reply]):
+            session = host_client.sessions()[FIRST]
+        self.assertFalse(session["fusion_triggers"])
+        self.assertEqual(session["pid"], 42)
 
     def test_incompatible_version_reports_owners_instructions(self):
         with patch.object(host_client, "_call", return_value=[2, "Update via the package manager."]):

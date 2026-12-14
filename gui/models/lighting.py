@@ -202,6 +202,7 @@ class LightingModel(QObject):
         self._uid = ""
         self._slot = -1
         self._active = -1
+        self._profile_blocked = False
         self._pending = None
 
     @Property(bool, notify=backendChanged)
@@ -215,7 +216,7 @@ class LightingModel(QObject):
     @Property(bool, notify=backendChanged)
     def canWrite(self):
         # A Vader reply carries the raw bank ID. The picker shows 0–3.
-        return (self.loaded and not self.writing
+        return (self.loaded and not self.writing and not self._profile_blocked
                 and (self._slot < 0 or mapping.logical_slot(self._slot) == self._active))
 
     @Property(bool, notify=effectChanged)
@@ -225,6 +226,13 @@ class LightingModel(QObject):
     @Property(bool, notify=effectChanged)
     def hasSpeed(self):
         return not self._apex6 or self.effect in (2, 3, 4, 5)
+
+    def setProfileBlocked(self, blocked):
+        # Even global Apex 5 lighting can send command 166, which commits
+        # the running mapping. A slot comparison alone cannot protect it.
+        if self._profile_blocked != blocked:
+            self._profile_blocked = blocked
+            self.backendChanged.emit()
 
     def setActive(self, slot):
         self._active = slot

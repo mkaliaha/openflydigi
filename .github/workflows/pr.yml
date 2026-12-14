@@ -51,6 +51,19 @@ jobs:
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           ci/run-lint "$BASE" "$HEAD_SHA"
 
+  minimum:
+    name: Python 3.9 backend and command help
+    needs: paths
+    if: needs.paths.outputs.suites != '[]'
+    runs-on: ubuntu-latest
+    container: python:3.9-slim
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: python -B ci/check-runtime.py
+
   tests:
     name: ${{ matrix.suite }}
     needs: paths
@@ -78,19 +91,20 @@ jobs:
   result:
     name: PR checks
     if: always()
-    needs: [paths, baseline, tests]
+    needs: [paths, baseline, minimum, tests]
     runs-on: ubuntu-latest
     steps:
       - env:
           PATHS: ${{ needs.paths.result }}
           BASELINE: ${{ needs.baseline.result }}
           SUITES: ${{ needs.paths.outputs.suites }}
+          MINIMUM: ${{ needs.minimum.result }}
           TESTS: ${{ needs.tests.result }}
         run: |
           echo "Selection $PATHS, baseline $BASELINE, suites $SUITES, tests $TESTS"
           [[ $PATHS == success && $BASELINE == success ]] || exit 1
           if [[ $SUITES == '[]' ]]; then
-            [[ $TESTS == skipped ]]
+            [[ $TESTS == skipped && $MINIMUM == skipped ]]
           else
-            [[ -n $SUITES && $TESTS == success ]]
+            [[ -n $SUITES && $TESTS == success && $MINIMUM == success ]]
           fi
