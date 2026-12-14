@@ -2294,8 +2294,13 @@ class DesktopBacklogTests(MockBusTests):
         self.assertFalse({0xa0, 0xa2, 0xa4, 0x53, 0xa7}.intersection(commands[commands.index(0xa7) + 1:]))
         self.app.reload()
         until(lambda: profile.canApply)
+        observed = []
+        settings.observed.connect(observed.append)
         settings.quickSwitch = not previous
-        until(lambda: any(cmd == 0xa0 for cmd, _ in self.pad.history))
+        # The mock records A0 before the worker reads back the setting and releases the profile.
+        until(lambda: observed and profile.gpa6Controller.ready)
+        self.assertEqual(observed[-1]["quick_switch"], not previous)
+        self.assertTrue(any(cmd == 0xa0 for cmd, _ in self.pad.history))
         self.restore(entry)
         self.assertIn("Restored Desk", self.completed())
 
