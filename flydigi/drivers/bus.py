@@ -22,6 +22,11 @@ def simulation_summary() -> str:
     return mock.summary()
 
 
+def visible(path: str) -> bool:
+    """Apply the same bus policy to session records and live handles."""
+    return is_mock(path) or not (mock.enabled() and mock.hide_real())
+
+
 def find_nodes(family: int = device.FAMILY_PAD) -> Iterator[str]:
     """Keep physical nodes first, followed by mock nodes in fixture order."""
     simulated = mock.enabled()
@@ -47,7 +52,7 @@ def _open(path: str, family: int, real_handle):
         if family_of(path) != family or path not in mock.nodes(family):
             raise device.DeviceNotFound(f"{path} is not an attached mock {device.FAMILY_NAMES[family]}")
         return mock.instance(path)
-    if mock.enabled() and mock.hide_real():
+    if not visible(path):
         raise device.DeviceNotFound("Physical devices are hidden by the mock bus")
     return real_handle(path)
 

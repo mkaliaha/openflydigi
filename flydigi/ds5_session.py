@@ -18,6 +18,7 @@ import time
 
 from . import registry
 from .domain.devices import Driver, Operation, driver_for, feedback_driver, support, valid_uid
+from .drivers import bus
 from .drivers.access import observation
 
 
@@ -81,6 +82,17 @@ class RelayTarget:
     route: RelayRoute | None = None
     available: bool = False
 
+    def feedback_capabilities(self, entry):
+        """Keep both pages reachable while a session holds the controller."""
+        owned = bool(self.route and entry.get("relay_only"))
+        caps = {"dualsense_relay": self.available or owned}
+        if self.route and Capability.PLAYBACK in self.route.capabilities:
+            features = entry.get("features", {})
+            caps.update({key: bool(features.get(key)) for key in ("trigger_haptic", "haptic_grip")})
+            caps["feedback_active"] = owned
+            caps["playback"] = entry.get("playback", {})
+        return caps
+
     def controls(self, selected, *, third_party=False, playing=False):
         if self.route is None:
             return RelayControls()
@@ -106,17 +118,6 @@ def relay_target(entry):
     if not observed.owns_session and driver_for(observed) is not route.driver:
         return RelayTarget()
     return RelayTarget(registry.key(entry), route, support(observed, Operation.RELAY).available)
-
-
-def feedback_capabilities(entry):
-    """Keep an existing owner's Stop control even when output is unavailable."""
-    target = relay_target(entry)
-    caps = {"dualsense_relay": target.available or bool(target.route and entry.get("relay_only"))}
-    if target.route and Capability.PLAYBACK in target.route.capabilities:
-        features = entry.get("features", {})
-        caps.update({key: bool(features.get(key)) for key in ("trigger_haptic", "haptic_grip")})
-        caps["playback"] = entry.get("playback", {})
-    return caps
 
 
 def require_relay(entry, driver):
@@ -293,16 +294,22 @@ def _owned_row(entries, selector, path):
 
 def discover(sessions, *, helper_error=False):
     """Project running owners into discovery without granting device access."""
-    playback = playback_sessions()
-    entries = registry.list_devices(deep=True, skip_busy=bool(sessions or playback or helper_error))
-    for selector, owner in playback.items():
-        if not APEX6.accepts(selector):
+    skip_busy = bool(sessions or helper_error or playback_sessions())
+    entries = registry.list_devices(deep=True, skip_busy=skip_busy)
+    # A player can claim a controller while an earlier scan is in flight.
+    for selector, owner in playback_sessions().items():
+        if not APEX6.accepts(selector) or not bus.visible(owner.get("path", "")):
             continue
         row = _owned_row(entries, selector, owner.get("path"))
-        if row is not None:
-            row.update(uid=selector[4:], code=APEX6.code, dialect="gpa6", model=row.get("model") or "Apex 6",
-                       features=owner.get("features", {}), playback=owner, relay_only=True,
-                       error="xHaptics active")
+        if row is None:
+            # Keep Stop reachable until the player exits, even if the node
+            # vanished or now belongs to a different controller.
+            row = dict(kind=registry.KIND_PAD, path=selector)
+            entries.append(row)
+        row.update(uid=selector[4:], code=APEX6.code, dialect="gpa6",
+                   model=row.get("model") or owner.get("model") or "Apex 6",
+                   features=owner.get("features", {}), playback=owner, relay_only=True,
+                   error="xHaptics active")
     for selector, record in sessions.items():
         route = _session_route(record)
         if not route.accepts(selector):

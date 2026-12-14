@@ -61,6 +61,12 @@ def fusion_options(args, parser, root):
         args.options.append("-watch")
 
 
+def _playback_details(info):
+    """Keep the model and outputs visible while the player holds the device."""
+    return dict(model=gpa6.SKUS.get(info["device_type"]),
+                features={k: info[k] for k in ("trigger_haptic", "haptic_grip")})
+
+
 def forza(job: Invocation) -> int:
     args, parser = job.args, job.parser
     if not args.experimental or not ds5_session.full_selector(args.device or ""):
@@ -84,7 +90,7 @@ def forza(job: Invocation) -> int:
                 raise identity.WrongDevice("selected Apex 6 UUID changed before Horizon playback")
         if not info["trigger_haptic"]:
             raise identity.WrongDevice("Horizon UDP playback requires haptic triggers")
-        playback.update(features={k: info[k] for k in ("trigger_haptic", "haptic_grip")}, preset=args.preset)
+        playback.update(_playback_details(info), preset=args.preset)
         publish()
         return xhaptics_racing.play(ctrl, args.device[4:].lower(), command, experimental=args.experimental,
                                    grips=info["haptic_grip"], control=monitor, synchronize=True)
@@ -111,7 +117,7 @@ def fusion(job: Invocation) -> int:
             control("uid:" + uid, getattr(args, "diagnostics", None),
                     playback["game"], args.stream) as monitor, \
             waveform.rumble_reader(ctrl, experimental=args.experimental, expected_uid=uid) as (fd, info):
-        playback["features"] = {k: info[k] for k in ("trigger_haptic", "haptic_grip")}
+        playback.update(_playback_details(info))
         publish()
         command = [args.renderer, *args.options, "-rumble-fd", str(fd)]
         if args.command == "fusion-play":
