@@ -1,5 +1,9 @@
 # Architecture
 
+For the CLI, desktop and runtime assessment at `4d28e2c`, see the
+[architecture review](architecture-review.md). The [migration plan](architecture-plan.md)
+describes the proposed boundaries, implementation order and acceptance tests.
+
 ## Repository layout
 
 | Path | Responsibility |
