@@ -13,7 +13,7 @@ from flydigi import xhaptics_diagnostics as diagnostics_store
 from flydigi import xhaptics_desktop as desktop, xhaptics_games, xhaptics_profiles as profiles
 from .playback_status import PlaybackStatus
 
-QML_IMPORT_NAME = "Apex5"
+QML_IMPORT_NAME = "OpenFlydigi"
 QML_IMPORT_MAJOR_VERSION = 1
 
 

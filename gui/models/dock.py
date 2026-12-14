@@ -41,7 +41,7 @@ from .dock_image import (IMAGE_FIT_MODES, INTERVAL_MAX_MS, INTERVAL_MIN_MS, PERI
 from .imaging import ZOOM_MAX, ZOOM_MIN
 
 # See gui/models/device.py for what these two names do.
-QML_IMPORT_NAME = "Apex5"
+QML_IMPORT_NAME = "OpenFlydigi"
 QML_IMPORT_MAJOR_VERSION = 1
 
 MODES = tuple((effect.label, effect.mode) for effect in cd2.EFFECTS)

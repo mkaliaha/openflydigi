@@ -6,11 +6,11 @@ import QtQuick.Layouts
 import QtQuick.Controls as Controls
 import org.kde.kirigami as Kirigami
 import org.kde.kirigamiaddons.formcard as FormCard
-import Apex5
+import OpenFlydigi
 
 ColumnLayout {
     id: root
-    required property Apex6ButtonsModel editor
+    required property Gpa6ButtonsModel editor
     spacing: Kirigami.Units.largeSpacing
 
     Kirigami.InlineMessage {
@@ -95,8 +95,8 @@ ColumnLayout {
             Layout.fillWidth: true
             Layout.margins: Kirigami.Units.largeSpacing
             visible: root.editor.actionNames.length > 0 && root.editor.editable
-            Apex6ActionField { Layout.fillWidth: true; editor: root.editor.targetFields; fieldIndex: 0 }
-            Apex6ActionField { Layout.fillWidth: true; editor: root.editor.targetFields; fieldIndex: 1 }
+            Gpa6ActionField { Layout.fillWidth: true; editor: root.editor.targetFields; fieldIndex: 0 }
+            Gpa6ActionField { Layout.fillWidth: true; editor: root.editor.targetFields; fieldIndex: 1 }
         }
         FormCard.FormButtonDelegate {
             objectName: "nativeAddAction"

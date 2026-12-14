@@ -8,7 +8,7 @@ import QtQuick
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import org.kde.kirigamiaddons.formcard as FormCard
-import Apex5
+import OpenFlydigi
 
 import "../components"
 
@@ -33,15 +33,8 @@ Kirigami.ScrollablePage {
             explanation: "Pick a profile on the Controller page."
         }
 
-        Loader {
-            Layout.fillWidth: true
-            active: App.profile.apex6 && App.profile.loaded
-            visible: active
-            sourceComponent: Apex6VibrationEditor { editor: App.profile.nativeHaptics }
-        }
-
         FormCard.FormCard {
-            visible: App.profile.loaded && !App.profile.apex6
+            visible: App.profile.loaded
 
             ModelSwitch {
                 objectName: "vibrationMaster"
@@ -53,31 +46,31 @@ Kirigami.ScrollablePage {
         }
 
         FormCard.FormHeader {
-            visible: App.profile.loaded && !App.profile.apex6
+            visible: App.profile.loaded
             title: "Left grip"
         }
 
         VibrationSide {
             objectName: "leftGrip"
-            visible: App.profile.loaded && !App.profile.apex6
+            visible: App.profile.loaded
             side: App.profile.vibration.left
             sideName: "left"
         }
 
         FormCard.FormHeader {
-            visible: App.profile.loaded && !App.profile.apex6
+            visible: App.profile.loaded
             title: "Right grip"
         }
 
         VibrationSide {
             objectName: "rightGrip"
-            visible: App.profile.loaded && !App.profile.apex6
+            visible: App.profile.loaded
             side: App.profile.vibration.right
             sideName: "right"
         }
 
         FormCard.FormCard {
-            visible: App.profile.loaded && !App.profile.apex6
+            visible: App.profile.loaded
             Layout.topMargin: Kirigami.Units.largeSpacing
 
             FormCard.FormTextDelegate {

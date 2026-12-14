@@ -13,11 +13,11 @@ from PySide6.QtQml import QmlElement
 
 from flydigi import motion
 
-# Registers this class into the Apex5 QML module. The decorator reads these two
+# Registers this class into the OpenFlydigi QML module. The decorator reads these two
 # names out of the module's globals, so every file with a QmlElement needs
 # them. `tools/generate-qmltypes` turns the result into the type information
 # qmllint checks QML against.
-QML_IMPORT_NAME = "Apex5"
+QML_IMPORT_NAME = "OpenFlydigi"
 QML_IMPORT_MAJOR_VERSION = 1
 
 # The pad reports charge in steps, not a percentage. Showing "4/5" is honest

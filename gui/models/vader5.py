@@ -4,39 +4,35 @@
 """One selected Vader 5 Pro GPA6 controller, always on its active slot."""
 from __future__ import annotations
 
-from copy import deepcopy
+from ..coordinators.gpa6 import Gpa6Controller
 from ..jobs.requests import VaderRequest
 
 from PySide6.QtCore import QObject, Property, QUrl, Signal, Slot
 from PySide6.QtQml import QmlElement
 
 from flydigi.application import vader5_edit
-from flydigi.domain import vader5
 from flydigi.domain.native import RestoreScope, Snapshot
-from flydigi.domain.sessions import EditSession, Observation, Recovery, Review
-from flydigi.codecs.gpa6 import actions, migration, rules
-from flydigi.application.settings import SettingChange
-from flydigi.domain.settings import validate_global
-from flydigi.codecs.gpa6.lighting import LightingConfig
-from .apex6_analog import Apex6AnalogModel
-from .apex6_buttons import Apex6ButtonsModel
-from .apex6_gyro import Apex6GyroModel
-from .apex6_macros import Apex6MacrosModel
-from .apex6_motion_mapping import Apex6MotionMappingModel
-from .apex6_target import BUTTON_LABELS
-from .lighting import LIGHT_EFFECTS, from_hex, to_hex
+from flydigi.domain.sessions import Recovery, Review
+from flydigi.codecs.gpa6 import blocks
+from .gpa6_analog import Gpa6AnalogModel
+from .gpa6_buttons import Gpa6ButtonsModel
+from .gpa6_gyro import Gpa6GyroModel
+from .gpa6_macros import Gpa6MacrosModel
+from .gpa6_motion_mapping import Gpa6MotionMappingModel
+from .gpa6_layouts import VaderLayout
+from .gpa6_profile import Gpa6Profile
+from .gpa6_settings import Gpa6SettingsModel, SettingsView
+from .lighting import LightingEditor, to_hex
 from .vader5_library import VaderLibraryModel
 
-QML_IMPORT_NAME = "Apex5"
+QML_IMPORT_NAME = "OpenFlydigi"
 QML_IMPORT_MAJOR_VERSION = 1
 
-SOURCES = {k: BUTTON_LABELS[k] for k in actions.BUTTONS}
-SOURCES.update(m5="M5", m6="M6")
+SOURCES = VaderLayout.sources
 
 
 @QmlElement
 class Vader5Model(QObject):
-    allowNativeDisable = False
     changed = Signal()
     requested = Signal(object)
     openRequested = Signal()
@@ -46,27 +42,49 @@ class Vader5Model(QObject):
     def __init__(self, devices):
         super().__init__(devices)
         self._devices = devices
-        self._session = EditSession()
+        self.gpa6 = Gpa6Profile(self, VaderLayout, editable=lambda: self.editable)
+        self._session = self.gpa6.session
+        self._native = Gpa6Controller(self.gpa6, self)
+        self._native.bind(lambda: self.available, self.changed, reload=self.reload)
+        self.gpa6.edited.connect(self.changed)
+        self.gpa6.feedback.connect(self._mapping_feedback)
+        self.gpa6.conflict.connect(self._conflict)
+        self.gpa6.lightingReplaced.connect(self._reset_lights)
         self._target = None
         self._foreground = False
         self._writing = None
         self._recording = False
-        self._restore = self.nativeConfig = None
-        self._lights = {}
+        self._restore = None
+        # Vibration sync is not verified on the restricted Vader receiver.
+        self._lights = LightingEditor(self, allow_sync=False, editable=lambda: self.editable)
+        self._lights.edited.connect(self._stage_light)
+        self._lights.editRejected.connect(self._lighting_error)
+        self.changed.connect(self._lights.invalidatePicker)
         self._message = self._restore_info = ""
-        self._mapping_issue = ""
+        self._native_settings = Gpa6SettingsModel(
+            self, self._settings_view, self._submit_setting, self._reject_setting)
+        self.changed.connect(self._native_settings.sync)
         self._library = VaderLibraryModel(self)
         self._library.deviceRequested.connect(self._library_request)
-        # These are independent views over the common XMUL codec. The Apex
-        # profile, its hardware adapter and its actuator model never participate.
-        self._buttons = Apex6ButtonsModel(self, sources=SOURCES)
-        self._macros = Apex6MacrosModel(self, check_mapping=self._checked_mapping)
-        self._sticks = Apex6AnalogModel(self, "stick")
-        self._triggers = Apex6AnalogModel(self, "trigger")
-        self._gyro = Apex6GyroModel(self, sources=SOURCES)
-        self._tilt = Apex6MotionMappingModel(self, "tilt_stick", sources=SOURCES)
-        self._mouse = Apex6MotionMappingModel(self, "stick_mouse", sources=SOURCES)
         devices.relayTargetChanged.connect(self._selection)
+
+    @Property(Gpa6Controller, constant=True)
+    def native(self):
+        return self._native
+
+    @property
+    def nativeReady(self):
+        return self.editable
+
+    @property
+    def nativeConfig(self):
+        return self.gpa6.nativeConfig
+
+    def mappingFeatureConfig(self):
+        return self.gpa6.mappingFeatureConfig()
+
+    def _mapping_feedback(self, message):
+        self._message = message
 
     @property
     def generation(self):
@@ -85,7 +103,7 @@ class Vader5Model(QObject):
     def _baseline(self):
         # Create a disposable typed editor view. Only the immutable snapshot
         # can become the reviewed baseline of another worker submission.
-        return vader5.Config.thaw(self._session.baseline) if self.loaded else None
+        return self.gpa6.baseline
 
     def _selection(self):
         target = self._devices.vader5_target()
@@ -113,7 +131,9 @@ class Vader5Model(QObject):
             else:
                 self._session.select(self._session.uid, retain=True)
         if switched:
-            self._replace(None)
+            self.profileReplacing.emit()
+            self.gpa6.replace(None, reset=True)
+            self.changed.emit()
         else:
             if same and not self.writing:
                 self._session.invalidate()
@@ -183,8 +203,8 @@ class Vader5Model(QObject):
 
     @Property(str, notify=changed)
     def message(self):
-        if not self._message and self._macros.recorded_draft:
-            return self._macros.validation or "Review the recorded draft and choose Update macro."
+        if not self._message and self.gpa6.macros.recorded_draft:
+            return self.gpa6.macros.validation or "Review the recorded draft and choose Update macro."
         return self._message
 
     @Property(str, notify=changed)
@@ -197,12 +217,11 @@ class Vader5Model(QObject):
 
     @Property(bool, notify=changed)
     def profileDirty(self):
-        return self.loaded and (self._session.child_dirty
-                                or not self._session.dirty_domains.isdisjoint((5, 6)))
+        return self.gpa6.profileDirty
 
     @Property(bool, notify=changed)
     def lightingDirty(self):
-        return 4 in self._session.dirty_domains
+        return self.gpa6.lightingDirty
 
     @Property(bool, notify=changed)
     def dirty(self):
@@ -212,7 +231,7 @@ class Vader5Model(QObject):
     def editable(self):
         return self.canReload and self.loaded and not self.reloadRequired
 
-    @Property(VaderLibraryModel, constant=True)
+    @property
     def library(self):
         return self._library
 
@@ -239,9 +258,9 @@ class Vader5Model(QObject):
     def startLive(self, revision, kind):
         if revision != self.revision or not self.editable:
             return
-        if kind == "record" and self._macros.canAdd:
+        if kind == "record" and self.gpa6.macros.canAdd:
             try:
-                layer, macro_id = self._macros.recordingTarget()
+                layer, macro_id = self.gpa6.macros.recordingTarget()
             except ValueError as exc:
                 self._message = str(exc)
                 self.changed.emit()
@@ -263,7 +282,7 @@ class Vader5Model(QObject):
         self._recording = False
         self._session.invalidate()
         request = VaderRequest(action, *self._target, baseline=self._session.baseline,
-                               candidate=candidate.freeze() if candidate else None, **options)
+                               candidate=candidate, **options)
         submitted = request.preview.plan.wanted if request.preview is not None else request.candidate
         self._session.submit(request, submitted)
         if request.mutates:
@@ -273,8 +292,10 @@ class Vader5Model(QObject):
 
     @Slot(int, int)
     def switchSlot(self, revision, slot):
-        if revision == self.revision and self.editable and slot in range(1, 5) and slot != self.slot:
-            self._submit("switch", slot=slot - 1)
+        self.native.switch(slot - 1, revision)
+
+    def queueSwitch(self, baseline, slot):
+        self._submit("switch", slot=slot)
 
     @Slot(int)
     def reload(self, revision):
@@ -325,20 +346,15 @@ class Vader5Model(QObject):
         self._restore_info = ""
         self.changed.emit()
 
-    def _observe_native(self, state):
-        observation = self._session.observe_native(
-            state, mapping_crc=rules.from_info(self._session.baseline.source()).verify_mapping_crc)
-        if observation == Observation.AWAY:
-            self._away()
-        elif observation == Observation.READ:
-            # Retire dialogs based on the old slot before starting a guarded
-            # foreground read. This request rechecks identity on its own handle.
-            self._restore = None
-            self._restore_info = ""
-            # Cancel gestures while the editor still has focus. Starting
-            # the read disables the loader before the new profile arrives.
-            self.profileReplacing.emit()
-            self.refreshOnConnect()
+    def nativeAway(self):
+        self._away(self._message)
+
+    def queueVerification(self):
+        self._restore = None
+        self._restore_info = ""
+        # Cancel gestures before disabling the loader at the start of I/O.
+        self.profileReplacing.emit()
+        self.refreshOnConnect()
 
     @Slot(int, QUrl, bool)
     def chooseFile(self, revision, url, restore):
@@ -362,19 +378,14 @@ class Vader5Model(QObject):
 
     @Slot(int, bool)
     def writeProfile(self, revision, save):
-        if revision != self.revision or not self.editable or self._macros.draftDirty or self.mappingIssue:
-            return
-        if save or self.profileDirty:
-            candidate = self.nativeConfig.copy()
-            candidate.lighting = self._baseline.lighting
-            self._submit("profile", candidate=candidate, save=save)
+        self.native.write(lighting=False, save=save, revision=revision)
 
     @Slot(int, bool)
     def writeLighting(self, revision, save):
-        if revision == self.revision and self.editable and (save or self.lightingDirty):
-            candidate = self._baseline.copy()
-            candidate.lighting = self.nativeConfig.lighting
-            self._submit("lighting", candidate=candidate, save=save)
+        self.native.write(lighting=True, save=save, revision=revision)
+
+    def queueEdit(self, edit):
+        self._submit("lighting" if edit.lighting else "profile", candidate=edit.candidate, save=edit.save)
 
     @Slot(int)
     def restore(self, revision):
@@ -399,7 +410,7 @@ class Vader5Model(QObject):
         if job is None:
             return
         if checking and action == "poll" and not reload_required and result is not None:
-            self._observe_native(result)
+            self.native.status(result)
             return
         if (checking and not reload_required
                 and (result is None or result.same_baseline(self._session.baseline))):
@@ -409,8 +420,6 @@ class Vader5Model(QObject):
             if result.uid != self._session.uid:
                 result, reload_required = None, True
                 self._message = "Controller changed. Verify the selected profile before continuing."
-            else:
-                result = vader5.Config.thaw(result)
         if self.loaded and (reload_required or (action == "read" and result is None)):
             # Failed verification never lowers a lock from a previous write.
             self._session.failed(dispatched=request.dispatched.is_set(), conflict=request.mutates,
@@ -421,11 +430,11 @@ class Vader5Model(QObject):
         if action == "library-backup":
             self._library.refresh()
         if result is not None and (request.preserve_edits or action in ("verify", "backup", "library-backup")):
-            if self._verified_read(result, preserve=request.preserve_edits):
-                return
+            self.native.read(result, preserve=True, verification=request.preserve_edits)
+            return
         elif action == "record" and result is not None:
-            if not self._macros.recorded(request.layer, request.macro_id, result):
-                self._message = f"Recording rejected. {self._macros.error}"
+            if not self.gpa6.macros.recorded(request.layer, request.macro_id, result):
+                self._message = f"Recording rejected. {self.gpa6.macros.error}"
         elif result is not None and action in ("preview", "library-preview"):
             self._restore = result
             source = result.package.contents.source()
@@ -444,22 +453,13 @@ class Vader5Model(QObject):
         elif result is not None and action in ("profile", "lighting", "setting"):
             # The worker result is a complete readback. A7 must never
             # install a staged lighting palette alongside a mapping edit.
-            if result.cfg_id != self._session.slot:
-                self._conflict()
-            else:
-                domains = {"profile": (5, 6), "lighting": (4,), "setting": (1,)}
-                self._merge(result.freeze(), submitted=job.candidate, written=domains[action])
-                return
+            domains = {"profile": (5, 6), "lighting": (4,), "setting": (1,)}
+            self.native.written(result, submitted=job.candidate, written=domains[action])
+            return
         elif result is not None and action in ("restore", "read", "switch"):
-            if (job.revision != self.generation
-                    or (action == "switch" and result.cfg_id != request.slot)
-                    or (action == "restore" and result.cfg_id != self._session.slot)):
-                self._restore = None
-                self._restore_info = ""
-                self._conflict()
-            else:
-                self._replace(result)
-                return
+            destination = {"switch": request.slot, "restore": self._session.slot}.get(action)
+            self.native.read(result, revision=job.revision, destination=destination)
+            return
         self.changed.emit()
 
     def _conflict(self):
@@ -468,167 +468,80 @@ class Vader5Model(QObject):
         self._message = (self._message + " The controller settings or active profile changed. "
                          "Your edits have been kept.").strip()
 
-    def _verified_read(self, result, *, preserve):
-        """A1 never reaches here unless a complete read was also obtained."""
-        observed = result.freeze()
-        review = self._session.review_external(observed, verification=preserve)
-        if review == Review.AWAY:
-            self._away(self._message)
-            return True
-        if review == Review.CONFLICT:
-            self._conflict()
-        elif review == Review.REPLACE:
-            self._replace(result)
-            return True
-        elif review == Review.MERGE:
-            self._merge(observed)
-            return True
-        return False
-
-    def _merge(self, observed, *, submitted=None, written=()):
-        merge = self._session.verified_native(observed, submitted=submitted, written=written)
-        self.nativeConfig = vader5.Config.thaw(merge.draft)
-        if merge.conflicting:
-            self._conflict()
-        if 5 in merge.replaced:
-            self._discard_motion_drafts()
-        if 4 in merge.replaced:
-            self._reset_lights()
-        self._refresh()
-
-    def _replace(self, config):
-        self.profileReplacing.emit()
-        self._discard_motion_drafts()
-        self._mapping_issue = ""
-        if config is not None:
-            self._session.opened(config.freeze(), config.cfg_id, config.cfg_id)
-            self._session.active = config.cfg_id
+    def nativeConflict(self):
         self._restore = None
         self._restore_info = ""
-        self.nativeConfig = config.copy() if config else None
-        self._reset_lights()
-        self._refresh(reset=True)
-
-    def _discard_motion_drafts(self):
-        self._tilt.discardDraft()
-        self._mouse.discardDraft()
-
-    def _refresh(self, *, reset=False):
-        self._session.invalidate()
-        for editor in (self._buttons, self._macros, self._sticks, self._triggers):
-            if reset:
-                editor.clear()
-            else:
-                editor.refresh()
-        for editor in (self._gyro, self._mouse, self._tilt):
-            editor.refresh()
-        self.markChanged()
-
-    def markChanged(self):
-        # A macro draft belongs to this editor until committed or discarded.
-        self._session.edited(self.nativeConfig.freeze() if self.nativeConfig else None,
-                             child_dirty=self.loaded and self._macros.draftDirty)
+        self._conflict()
         self.changed.emit()
 
-    @property
-    def mappingFeaturesAvailable(self):
-        return self.loaded
-
-    def mappingFeatureConfig(self):
-        config = self.nativeConfig.copy()
-        config.upgrade_mapping()
-        return config.mapping
+    def nativeRead(self, observed, decision):
+        if decision == Review.REPLACE:
+            self._restore = None
+            self._restore_info = ""
+        if decision != Review.MERGE:
+            self.changed.emit()
 
     @Property(str, notify=changed)
     def mappingIssue(self):
-        return self._mapping_issue
+        return self.gpa6.mappingIssue
 
-    def _checked_mapping(self, mapping):
-        candidate = self.nativeConfig.copy()
-        candidate.mapping = mapping
-        # A profile with several incompatible sections must be repairable one
-        # side/layer at a time. Never send or export an edited old layout.
-        conflicts = migration.zone_migration_conflicts(self.nativeConfig.mapping)
-        if conflicts:
-            remaining = migration.zone_migration_conflicts(mapping)
-            if remaining and remaining < conflicts:
-                locations = sorted({f"{side} {control} ({'Shift ' + str(layer) if layer else 'base'})"
-                                    for control, side, layer, _ in remaining})
-                advice = ("Clear the zones or reset the response curve for "
-                          if all(reason == "curve" for *_, reason in remaining) else "Clear the zones for ")
-                return candidate, advice + ", ".join(locations) + " before applying."
-        candidate.upgrade_mapping()
-        try:
-            vader5.validate(candidate)
-        except vader5.MappingRefused as exc:
-            # A factory layout can have several overrides that won't load
-            # together on 1.10. Permit progress one edit at a time, locally.
-            # This includes Update macro. Device writes still need a valid map.
-            if not conflicts and not exc.is_partial_repair(self.mappingFeatureConfig()):
-                raise
-            if exc.shortcut_buttons:
-                return candidate, ("Before applying, open Buttons and reset or remap "
-                                   + ", ".join(exc.shortcut_buttons) + " on the base layer.")
-            return candidate, str(exc)
-        vader5_edit.keep_original_layout(candidate, self._baseline)
-        return candidate, ""
-
-    def setNativeMapping(self, mapping):
-        if not self.editable or mapping.blob == self.nativeConfig.mapping.blob:
-            return
-        try:
-            self.nativeConfig, self._mapping_issue = self._checked_mapping(mapping)
-        except ValueError as exc:
-            self._message = str(exc)
-            self._refresh()
-            return
-        self._message = ""
-        self._refresh()
-
-    @Property(Apex6ButtonsModel, constant=True)
+    @Property(Gpa6ButtonsModel, constant=True)
     def buttons(self):
-        return self._buttons
+        return self.gpa6.buttons
 
-    @Property(Apex6MacrosModel, constant=True)
+    @Property(Gpa6MacrosModel, constant=True)
     def macros(self):
-        return self._macros
+        return self.gpa6.macros
 
-    @Property(Apex6AnalogModel, constant=True)
+    @Property(Gpa6AnalogModel, constant=True)
     def sticks(self):
-        return self._sticks
+        return self.gpa6.sticks
 
-    @Property(Apex6AnalogModel, constant=True)
+    @Property(Gpa6AnalogModel, constant=True)
     def triggers(self):
-        return self._triggers
+        return self.gpa6.triggers
 
-    @Property(Apex6GyroModel, constant=True)
+    @Property(Gpa6GyroModel, constant=True)
     def gyro(self):
-        return self._gyro
+        return self.gpa6.gyro
 
-    @Property(Apex6MotionMappingModel, constant=True)
+    @Property(Gpa6MotionMappingModel, constant=True)
     def tilt(self):
-        return self._tilt
+        return self.gpa6.tilt
 
-    @Property(Apex6MotionMappingModel, constant=True)
+    @Property(Gpa6MotionMappingModel, constant=True)
     def mouse(self):
-        return self._mouse
+        return self.gpa6.mouse
 
     @Property("QVariantMap", notify=changed)
     def settings(self):
         return self.nativeConfig.settings() if self.loaded else {}
 
+    @Property(Gpa6SettingsModel, constant=True)
+    def nativeSettings(self):
+        return self._native_settings
+
+    def _settings_view(self):
+        baseline = self._session.baseline
+        if baseline is None:
+            return SettingsView()
+        # A local profile draft never supplies the reviewed RAM 1 baseline.
+        fields = blocks.global_config(baseline.block(1), baseline.source()["format_versions"][0])
+        fields.pop("display_name")
+        change = self._pending.setting if self._pending else None
+        return SettingsView(baseline.uid, self.editable, fields,
+                            {change.name: change.value} if change else {})
+
+    def _submit_setting(self, change):
+        self._submit("setting", setting=change)
+
+    def _reject_setting(self, message):
+        self._message = message
+        self.changed.emit()
+
     @Slot(str, "QVariant")
     def writeSetting(self, name, value):
-        if not self.editable:
-            return
-        try:
-            validate_global(name, value)
-        except ValueError as exc:
-            self._message = str(exc)
-            self.changed.emit()
-            return
-        if self._baseline.settings()[name] != value:
-            self._submit("setting", setting=SettingChange(self._target[1], name, value))
+        self.nativeSettings.write(name, value)
 
     @Property("QVariantMap", notify=changed)
     def vibration(self):
@@ -659,66 +572,49 @@ class Vader5Model(QObject):
             self._message = str(exc)
             self.changed.emit()
             return
-        self.nativeConfig = candidate
+        self.gpa6.nativeConfig = candidate
         self._message = ""
-        self._refresh()
+        self.gpa6.refresh()
+        self.gpa6.markChanged()
 
     def _reset_lights(self):
-        self._lights.clear()
-        if self.nativeConfig:
-            self._light = LightingConfig(self.nativeConfig.lighting)
-            self._lights[self._light.mode] = self._light
+        self._lights.replaceNative(self.nativeConfig.lighting if self.nativeConfig else None)
 
-    def _stage_light(self, light):
-        # Only the active mode goes on the wire. Retain the other drafts
-        # until lighting is applied or the profile is explicitly replaced.
-        try:
-            self.nativeConfig.lighting = vader5_edit.edited(self._baseline, {"lighting": light.base()}).lighting
-        except ValueError as exc:
-            self._message = str(exc)
-            self.changed.emit()
-            return
-        self._light = self._lights[light.mode] = light
+    def _stage_light(self, blob):
+        self.nativeConfig.lighting = blob
         self._message = ""
-        self._refresh()
+        self.gpa6.markChanged()
+
+    def _lighting_error(self, message):
+        self._message = message
+        self.changed.emit()
+
+    @Property(LightingEditor, constant=True)
+    def nativeLighting(self):
+        return self._lights
 
     @Property("QStringList", constant=True)
     def lightModes(self):
-        return LIGHT_EFFECTS
+        return self._lights.effectNames
 
     @Property("QVariantMap", notify=changed)
     def light(self):
         if not self.loaded:
             return {}
-        light = self._light
-        return dict(mode=light.mode, brightness=light.brightness, speed=light.speed,
-                    colours=[to_hex(c) for c in light.colours])
+        light = self._lights
+        return dict(mode=light.effect, brightness=light.brightness, speed=light.speed,
+                    colours=[to_hex(c) for c in light.colours.colours()])
 
     @Slot(str, int)
     def setLight(self, key, value):
-        if not self.editable or key not in ("mode", "brightness", "speed"):
-            return
-        light = deepcopy(self._lights.get(value, self._light) if key == "mode" else self._light)
-        setattr(light, key, value)
-        if light.mode == 1:
-            light.colours = light.colours[:1]
-        self._stage_light(light)
+        if key == "mode":
+            self._lights.effect = value
+        elif key == "brightness":
+            self._lights.brightness = value
+        elif key == "speed":
+            self._lights.speed = value
 
     @Slot(int, int, str)
     def setColour(self, revision, index, colour):
-        if not self.editable or revision != self.revision:
-            return
-        light = deepcopy(self._light)
-        if light.mode not in (1, 2, 3) or index not in range(len(light.colours) + 1):
-            return
-        if not colour:
-            if len(light.colours) <= 1 or index == len(light.colours):
-                return
-            del light.colours[index]
-        elif index == len(light.colours):
-            if light.mode == 1 or index == 8:
-                return
-            light.colours.append(from_hex(colour))
-        else:
-            light.colours[index] = from_hex(colour)
-        self._stage_light(light)
+        if revision == self.revision:
+            self._lights.setColour(self._lights.paletteRevision, index, colour)

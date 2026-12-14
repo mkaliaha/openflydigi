@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Vader library operations through the same desktop worker as device edits."""
+"""Shared local profile operations and guarded Vader desktop restores."""
 from collections import deque
 import json
 import os
@@ -16,8 +16,88 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test_apex6_gui import MockBusTests, QUrl, until
 from flydigi import mock
 from flydigi.application import vader5_edit
-from flydigi.drivers import vader5
-from flydigi.storage import vader5 as backup, vader5_library
+from flydigi.domain.devices import Driver
+from flydigi.drivers import apex_profiles, vader5
+from flydigi.storage import apex6, vader5 as backup, vader5_library
+from gui.jobs.library import LocalLibrary
+from gui.jobs.requests import LibraryRequest
+from gui.worker import DeviceWorker
+
+
+class LocalLibraryTests(MockBusTests):
+    """Both offline endpoints use one task without borrowing the selected pad."""
+
+    def setUp(self):
+        super().setUp()
+        self.bus.write_text(json.dumps({"hide_real": True, "devices": [
+            {"code": "k6"}, {"code": "f5", "dialect": "gpa6"}]}))
+        apex, vader = mock.instance("mock:pad0"), mock.instance("mock:pad1")
+        self.sources = (
+            (apex6.Library(), apex_profiles.read_config(apex)),
+            (vader5_library.Library(), vader5.read_config(vader, expected_uid=vader.uid)),
+        )
+        self.worker = DeviceWorker()
+        self.worker.set_pad_ready(False)
+        self.replies = []
+        self.worker.library_finished.connect(lambda rows, msg: self.replies.append((0, rows, msg)))
+        self.worker.vader_library_finished.connect(lambda rows, msg: self.replies.append((1, rows, msg)))
+        self.submissions = []
+        self.worker.submitted.connect(self.submissions.append)
+
+    def perform(self, index, action, **args):
+        endpoint = (self.worker.profile_library, self.worker.vader_library)[index]
+        endpoint(LibraryRequest(action, **args))
+        self.assertIsNone(self.submissions[-1].target)
+        self.assertEqual(len(self.replies), 1)
+        family, rows, message = self.replies.pop()
+        self.assertEqual(family, index)
+        return rows, message
+
+    def test_one_local_task_sorts_both_formats_and_preserves_invalid_entries(self):
+        for index, (store, config) in enumerate(self.sources):
+            with self.subTest(store=store.directory):
+                for key, name in (("1", "Zulu"), ("2", "alpha")):
+                    store.path(store.add(config, name=name)).rename(store.path(key * 32))
+                store.path("3" * 32).write_bytes(b"bad")
+                rows, message = self.perform(index, "list")
+                self.assertEqual(message, "")
+                self.assertEqual([r["label"] for r in rows], ["alpha", "Invalid package · " + "3" * 32, "Zulu"])
+                self.assertIn("error", rows[1])
+                self.assertEqual("package" in rows[0], index == 0)
+                rows, message = self.perform(index, "remove", entry=rows[1]["id"])
+                self.assertIn("removed", message.lower())
+                self.assertEqual([r["name"] for r in rows], ["alpha", "Zulu"])
+                self.assertFalse(store.path("3" * 32).exists())
+        self.assertEqual(len({type(job.task) for job in self.submissions}), 1)
+
+    def test_unsupported_format_never_defaults_to_a_native_store(self):
+        with self.assertRaises(ValueError):
+            LocalLibrary(Driver.LEGACY, LibraryRequest("list"))
+
+    def test_refresh_error_returns_to_the_requesting_library(self):
+        for index, (store, _) in enumerate(self.sources):
+            with patch.object(type(store), "list", side_effect=OSError("read failed")):
+                rows, message = self.perform(index, "list")
+                self.assertEqual(rows, [])
+                self.assertIn("read failed", message)
+
+    def test_wrong_format_and_unknown_actions_are_rejected_and_refresh_the_list(self):
+        for index, (store, config) in enumerate(self.sources):
+            with self.subTest(store=store.directory):
+                entry = store.add(config, name="Keep")
+                source = self.bus.with_name(f"portable-{index}.json")
+                self.perform(index, "export", entry=entry, path=str(source))
+                exported = source.read_bytes()
+                _, message = self.perform(index, "export", entry=entry, path=str(source))
+                self.assertIn("already exists", message)
+                self.assertEqual(source.read_bytes(), exported)
+                previous, _ = self.perform(1 - index, "list")
+                rows, message = self.perform(1 - index, "import", path=str(source))
+                self.assertIn("profile", message.lower())
+                self.assertEqual(rows, previous)
+                rows, message = self.perform(index, "unknown", entry=entry)
+                self.assertIn("Unknown", message)
+                self.assertEqual([r["id"] for r in rows], [entry])
 
 
 class VaderLibraryTests(MockBusTests):
@@ -39,6 +119,53 @@ class VaderLibraryTests(MockBusTests):
     def wait(self):
         until(lambda: not self.editor.busy and not self.library.busy)
 
+    def test_catalog_retires_open_file_pickers_and_restore_consent_on_selection(self):
+        library = self.app.library
+        until(lambda: library.canBackup)
+        epoch = library.epoch
+        library.backup(epoch, "Original")
+        until(lambda: not library.busy)
+        entry, = library.entries
+        number = library.reviewRestore(epoch, entry["id"])
+        consent = self.app.navigation.reviewRestore(number)
+        self.assertTrue(consent)
+
+        source = self.bus.with_name("full.json")
+        backup.export_config(source, self.before)
+        saved = self.bus.with_name("portable.json")
+        sent = []
+        self.app.apexLibrary.requested.connect(sent.append)
+        self.library.requested.connect(sent.append)
+        for index in (1, 0):
+            self.app.devices.select(index)
+            self.assertNotEqual(epoch, library.epoch)
+            self.assertFalse(library.validReview(number))
+            self.assertFalse(self.app.navigation.validReview)
+            library.importFile(epoch, QUrl.fromLocalFile(str(source)))
+            library.exportFile(epoch, entry["id"], QUrl.fromLocalFile(str(saved)))
+            library.remove(epoch, entry["id"])
+            library.backup(epoch, "Stale")
+            self.assertFalse(library.reviewRestore(epoch, entry["id"]))
+            self.app.navigation.proceed(consent)
+            self.assertFalse(sent)
+        until(lambda: library.canBackup)
+        self.assertFalse(saved.exists())
+        self.assertEqual(library.entries, [entry])
+        self.assertFalse(self.library.entries)
+
+    def test_offline_file_action_cannot_follow_a_round_trip_between_formats(self):
+        library = self.app.library
+        self.app.devices.devicesReceived([])
+        self.assertTrue(library.canChoose)
+        epoch = library.epoch
+        library.selectFamily(1)
+        library.selectFamily(0)
+        submitted = []
+        self.app.apexLibrary.requested.connect(submitted.append)
+        library.remove(epoch, "f" * 32)
+        self.assertFalse(submitted)
+        self.assertFalse(library.canBackup or library.canRestore)
+
     def test_local_files_without_a_selected_vader(self):
         self.assertFalse(self.editor.available)
         source = self.bus.with_name("full.json")
@@ -48,7 +175,7 @@ class VaderLibraryTests(MockBusTests):
         self.wait()
         entry, = self.library.entries
         self.assertEqual(entry["source"], self.before.source)
-        self.assertEqual(self.app.library.entries, [])
+        self.assertEqual(self.app.apexLibrary.entries, [])
         self.library.exportFile(entry["id"], QUrl.fromLocalFile(str(target)))
         self.wait()
         self.assertEqual(vader5_library.load_config(target).blocks()[5], self.before.blocks()[5])

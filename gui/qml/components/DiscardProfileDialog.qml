@@ -3,24 +3,32 @@
 
 import QtQuick
 import org.kde.kirigami as Kirigami
-import Apex5
+import OpenFlydigi
 
 Kirigami.PromptDialog {
     id: prompt
     objectName: "discardProfileDialog"
+    property Gpa6Controller controller: null
     property int review
     property int nextSlot
-    readonly property bool busy: App.profile.writing || App.lighting.writing || App.profile.fileBusy
-    readonly property bool nativeSwitch: nextSlot >= 0 && App.profile.apex6
+    property int sourceSlot
+    readonly property bool busy: controller ? controller.busy
+        : App.profile.writing || App.lighting.writing || App.profile.fileBusy
+    readonly property bool nativeSwitch: nextSlot >= 0 && sourceSlot > 0
     title: nextSlot < 0 ? "Discard edits and reload?" : nativeSwitch
            ? "Switch to profile " + (nextSlot + 1) + "?" : "Switch profiles with unsaved changes?"
     subtitle: nativeSwitch ? "Switching can save pending changes on the controller to profile "
-              + (App.profile.cfgId + 1) + " even without Save. A recovery backup will be created before switching."
+              + sourceSlot + " even without Save. A recovery backup will be created before switching."
               + (App.navigation.warning ? "\n" + App.navigation.warning : "") : App.navigation.warning
     standardButtons: Kirigami.Dialog.Cancel
     function request(slot: int) {
+        // A departing page can still receive a click during the stack animation.
+        if (controller !== App.navigation.currentNative)
+            return
         nextSlot = slot
-        review = App.navigation.requestProfile(slot)
+        sourceSlot = controller ? controller.slot : 0
+        review = controller ? App.navigation.requestNativeProfile(controller, slot)
+                            : App.navigation.requestProfile(slot)
         if (review)
             open()
     }

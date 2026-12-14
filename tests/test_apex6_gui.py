@@ -51,7 +51,7 @@ from gui.app import App
 from gui.models.lighting import LightingModel
 from gui.models.profile import ProfileModel
 from gui.jobs.requests import ApexSwitch, LegacyReset
-from gui.models.apex6_buttons import SOURCES
+from gui.models.gpa6_buttons import SOURCES
 from gui.worker import DeviceThread, DeviceWorker
 from gui.jobs import reports
 from gui.jobs.base import Completion, Progress
@@ -2042,7 +2042,7 @@ class DesktopBacklogTests(MockBusTests):
         self.addCleanup(env.stop)
         self.configure(("k6", "k6"), (True, True))
         self.launch()
-        self.library = self.app.library
+        self.library = self.app.apexLibrary
         self.selector = self.app.devices.pad
         self.pad = mock.instance("mock:pad0")
 
@@ -2442,7 +2442,7 @@ class ApexQuickSwitchTests(MockBusTests):
         pad.configs[0][5] = pad.configs[2][5]
         self.app.pollProfile()
         until(lambda: profile.verifyRequired)
-        with patch.object(apex_profiles, "read_config", side_effect=gpa6.ReplyTimeout("lost read")):
+        with patch.object(apex_profiles.Apex6, "read", side_effect=gpa6.ReplyTimeout("lost read")):
             self.app.reload()
             until(lambda: not self.app.thread.worker._pending)
         self.assertTrue(profile.verifyRequired and profile.dirty and lights.dirty)
@@ -2797,7 +2797,7 @@ class QueuedProfileTests(MockBusTests):
         self.assertFalse(profile.canApply or lights.canWrite)
         lights.write(True)
         self.assertFalse(lights.writing)
-        with patch.object(apex_profiles, "read_config", side_effect=gpa6.ReplyTimeout("lost read")):
+        with patch.object(apex_profiles.Apex6, "read", side_effect=gpa6.ReplyTimeout("lost read")):
             self.app.reload()
             until(lambda: any("load current profile" in message for message in errors))
         self.assertTrue(profile.reloadRequired and lights.dirty and profile.nativeMacros.draftDirty)

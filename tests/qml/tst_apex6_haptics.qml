@@ -3,7 +3,7 @@
 
 import QtQuick
 import QtTest
-import Apex5
+import OpenFlydigi
 import "../../gui/qml/pages"
 
 TestCase {
@@ -14,8 +14,8 @@ TestCase {
     height: 600
     visible: true
 
-    Component { id: vibration; VibrationPage { anchors.fill: parent } }
-    Component { id: triggers; TriggersPage { anchors.fill: parent } }
+    Component { id: vibration; Gpa6Page { anchors.fill: parent; controller: App.profile.native; sectionId: "vibration"; label: "Vibration" } }
+    Component { id: triggers; Gpa6Page { anchors.fill: parent; controller: App.profile.native; sectionId: "triggers"; label: "Triggers" } }
 
     function init() {
         failOnWarning(/.*/);
@@ -51,7 +51,7 @@ TestCase {
         verify(page);
         waitForRendering(page);
         verify(!App.profile.dirty);
-        verify(!findChild(page, "vibrationMaster").visible);
+        verify(!findChild(page, "vibrationMaster"));
         findChild(page, "nativeFeedbackLevel_grips").moved(2);
         toggle(page, "left", true);
         findChild(page, "nativeFeedbackLevel_left").moved(3);
@@ -161,6 +161,8 @@ TestCase {
         tryVerify(() => flickable.contentY < before, 2000);
     }
 
+    Component { id: legacyVibration; VibrationPage { anchors.fill: parent } }
+    Component { id: legacyTriggers; TriggersPage { anchors.fill: parent } }
     function test_navigation_preserves_edits_and_legacy_page_returns() {
         let page = createTemporaryObject(triggers, suite);
         verify(page);
@@ -177,6 +179,11 @@ TestCase {
         tryCompare(App.profile, "loaded", true, 5000);
         tryCompare(App.lighting, "loaded", true, 5000);
         tryCompare(App.settings, "loaded", true, 5000);
+        verify(!feedback.controller.active && !page.controller.active);
+        feedback.destroy();
+        page.destroy();
+        feedback = createTemporaryObject(legacyVibration, suite);
+        page = createTemporaryObject(legacyTriggers, suite);
         tryVerify(() => findChild(feedback, "vibrationMaster").visible, 5000);
         verify(findChild(feedback, "leftGrip").visible);
         verify(findChild(page, "leftTrigger").visible);

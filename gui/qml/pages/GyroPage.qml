@@ -12,7 +12,7 @@ import QtQuick
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import org.kde.kirigamiaddons.formcard as FormCard
-import Apex5
+import OpenFlydigi
 
 import "../components"
 
@@ -37,18 +37,11 @@ Kirigami.ScrollablePage {
             explanation: "Pick a profile on the Controller page."
         }
 
-        Loader {
-            Layout.fillWidth: true
-            active: App.profile.apex6 && App.profile.loaded
-            visible: active
-            sourceComponent: NativeFeature { sectionId: "gyro" }
-        }
-
         FormCard.FormCard {
             // A profile set up in Space Station to move the host's pointer. The
             // byte is real and this app cannot honour it, so it says so instead
             // of showing Off and quietly meaning it.
-            visible: App.profile.loaded && !App.profile.apex6 && App.profile.motion.isMouse
+            visible: App.profile.loaded && App.profile.motion.isMouse
 
             FormCard.FormTextDelegate {
                 objectName: "gyroIsMouse"
@@ -62,7 +55,7 @@ Kirigami.ScrollablePage {
         }
 
         FormCard.FormCard {
-            visible: App.profile.loaded && !App.profile.apex6
+            visible: App.profile.loaded
 
             FormComboBox {
                 objectName: "gyroTarget"
@@ -104,7 +97,7 @@ Kirigami.ScrollablePage {
         }
 
         FormCard.FormCard {
-            visible: App.profile.loaded && !App.profile.apex6 && App.profile.motion.enabled
+            visible: App.profile.loaded && App.profile.motion.enabled
             Layout.topMargin: Kirigami.Units.largeSpacing
 
             FormComboBox {
@@ -174,7 +167,7 @@ Kirigami.ScrollablePage {
         }
 
         FormCard.FormCard {
-            visible: App.profile.loaded && !App.profile.apex6 && App.profile.motion.enabled
+            visible: App.profile.loaded && App.profile.motion.enabled
             Layout.topMargin: Kirigami.Units.largeSpacing
 
             SliderRow {
@@ -206,7 +199,7 @@ Kirigami.ScrollablePage {
         }
 
         FormCard.FormCard {
-            visible: App.profile.loaded && !App.profile.apex6
+            visible: App.profile.loaded
             Layout.topMargin: Kirigami.Units.largeSpacing
 
             FormCard.FormTextDelegate {

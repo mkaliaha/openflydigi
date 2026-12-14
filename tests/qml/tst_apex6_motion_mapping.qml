@@ -3,7 +3,7 @@
 
 import QtQuick
 import QtTest
-import Apex5
+import OpenFlydigi
 import "../../gui/qml/pages"
 
 TestCase {
@@ -14,9 +14,9 @@ TestCase {
     height: 600
     visible: true
 
-    Component { id: gyro; GyroPage { anchors.fill: parent } }
-    Component { id: sticks; SticksPage { anchors.fill: parent } }
-    Component { id: triggers; TriggersPage { anchors.fill: parent } }
+    Component { id: gyro; Gpa6Page { anchors.fill: parent; controller: App.profile.native; sectionId: "gyro"; label: "Gyro" } }
+    Component { id: sticks; Gpa6Page { anchors.fill: parent; controller: App.profile.native; sectionId: "sticks"; label: "Sticks" } }
+    Component { id: triggers; Gpa6Page { anchors.fill: parent; controller: App.profile.native; sectionId: "triggers"; label: "Triggers" } }
 
     function connectPad(updated) {
         Fixture.useApex6(updated);

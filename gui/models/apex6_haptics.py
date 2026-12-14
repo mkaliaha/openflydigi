@@ -7,7 +7,7 @@ from PySide6.QtQml import QmlElement
 
 from flydigi.codecs.gpa6 import feedback, wire
 
-QML_IMPORT_NAME = "Apex5"
+QML_IMPORT_NAME = "OpenFlydigi"
 QML_IMPORT_MAJOR_VERSION = 1
 SCENES = list(feedback.SCENES)
 SCENE_NAMES = ["Normal (no scene)"] + [name.replace("-", " ").capitalize() for name in SCENES]

@@ -7,11 +7,11 @@ import QtQuick
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import org.kde.kirigamiaddons.formcard as FormCard
-import Apex5
+import OpenFlydigi
 
 ColumnLayout {
     id: root
-    required property Apex6MotionMappingModel editor
+    required property Gpa6MotionMappingModel editor
     readonly property string prefix: editor.tilt ? "nativeTilt" : "nativeMouse"
     readonly property var settings: editor.settings
     readonly property bool customActivation: settings.activation_slots !== undefined
@@ -127,7 +127,7 @@ ColumnLayout {
     }
     FormCard.FormCard {
         visible: root.editor.active
-        Apex6CurveEditor {
+        Gpa6CurveEditor {
             namePrefix: root.prefix
             nodes: root.editor.nodes
             midpointCount: Math.max(0, nodes.length - 2)

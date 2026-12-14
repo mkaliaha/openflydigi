@@ -1,5 +1,9 @@
 # Controller families
 
+The [GPA6 desktop migration](gpa6-desktop.md) records the follow-up
+to this driver pass. The desktop now shares one native editor, navigation
+flow and profile library. Its measurements supersede the GUI figures below.
+
 This continues the [architecture migration](architecture-progress.md) from
 `2b3255c`. Keep one implementation of each configuration operation per
 protocol family. A firmware change can move the same product to another

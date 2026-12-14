@@ -16,7 +16,7 @@ import QtQuick.Controls as Controls
 import QtQuick.Dialogs as Dialogs
 import org.kde.kirigami as Kirigami
 import org.kde.kirigamiaddons.formcard as FormCard
-import Apex5
+import OpenFlydigi
 
 import "../components"
 
@@ -25,7 +25,6 @@ Kirigami.ScrollablePage {
     objectName: "controllerPage"
     title: "Controller"
     readonly property var capabilities: App.devices.capabilities
-    readonly property bool checkProfile: App.padReady && App.profile.verifyRequired
     readonly property bool restoresLighting: (capabilities.factory_lighting_slots || []).indexOf(App.profile.cfgId) >= 0
     readonly property string resetLightingText: restoresLighting
         ? "Factory lighting for this edition and slot will also be restored."
@@ -34,9 +33,7 @@ Kirigami.ScrollablePage {
     // This page edits the profile too -- its name -- so it needs the same
     // apply and save the other profile pages have.
     footer: ProfileFooter {}
-    ProfileLibraryDialog { id: library }
     DiscardProfileDialog { id: discard }
-
 
     // The conflict warning below reads DS mode's state, which is only current
     // once something has asked for it -- the model polls rather than being
@@ -45,7 +42,7 @@ Kirigami.ScrollablePage {
 
     ColumnLayout {
         spacing: 0
-        enabled: !App.switchingPad
+        enabled: !App.switchingPad && !App.navigation.currentNative
 
         FormCard.FormHeader {
             title: "Device"
@@ -76,28 +73,9 @@ Kirigami.ScrollablePage {
             FormCard.FormButtonDelegate {
                 objectName: "reloadRow"
                 enabled: !discard.busy && !App.profile.refreshing
-                text: page.checkProfile ? "Check again" : "Reload from pad"
-                description: page.checkProfile ? "Check the running profile without discarding edits."
-                                               : "Read device info, the profile running on the pad and its lighting."
+                text: "Reload from pad"
+                description: "Read device info, the profile running on the pad and its lighting."
                 icon.name: "view-refresh"
-                onClicked: {
-                    if (page.checkProfile) {
-                        App.navigation.finishInput()
-                        App.profile.checkAgain()
-                    } else {
-                        discard.request(-1)
-                    }
-                }
-            }
-
-            FormCard.FormDelegateSeparator { visible: page.checkProfile }
-
-            FormCard.FormButtonDelegate {
-                objectName: "discardConflictingProfile"
-                visible: page.checkProfile
-                enabled: !discard.busy && !App.profile.refreshing
-                text: "Discard and reload…"
-                description: "Replace local edits with the profile running on the pad."
                 onClicked: discard.request(-1)
             }
         }
@@ -111,13 +89,10 @@ Kirigami.ScrollablePage {
             Layout.fillWidth: true
             Layout.leftMargin: Kirigami.Units.largeSpacing
             Layout.rightMargin: Kirigami.Units.largeSpacing
-            visible: page.checkProfile || (App.padReady && App.profile.loaded && App.profile.slots.active >= 0
-                     && App.profile.cfgId !== App.profile.slots.active)
+            visible: App.padReady && App.profile.loaded && App.profile.slots.active >= 0
+                     && App.profile.cfgId !== App.profile.slots.active
             type: Kirigami.MessageType.Warning
-            text: page.checkProfile
-                ? "The active profile couldn’t be verified. Your edits are still here. Check again with Profile "
-                  + (App.profile.cfgId + 1) + " active."
-                : "The pad is running Profile " + (App.profile.slots.active + 1)
+            text: "The pad is running Profile " + (App.profile.slots.active + 1)
                 + ". You’re editing Profile " + (App.profile.cfgId + 1)
                 + ". Choose Reload from pad to open the running profile, or switch back on the pad."
         }
@@ -148,7 +123,6 @@ Kirigami.ScrollablePage {
                     autoExclusive: false
                     checked: slotRow.isCurrent
                     enabled: App.padReady && !discard.busy && !App.profile.reloadRequired
-                             && (!App.profile.apex6 || App.profile.canApply)
                     onClicked: {
                         discard.request(slotRow.index)
                         checked = Qt.binding(() => slotRow.isCurrent)
@@ -183,24 +157,17 @@ Kirigami.ScrollablePage {
             }
         }
 
-        FormCard.FormCard {
-            visible: App.profile.apex6 || !App.padReady
-            FormCard.FormButtonDelegate {
-                objectName: "openProfileLibrary"
-                text: "Apex 6 profile library…"
-                description: "Back up the active slot, import, export or restore a saved profile."
-                icon.name: "folder-open"
-                onClicked: library.open()
-            }
+        // A local library is also useful while no controller is attached.
+        ProfileLibraryCard {
+            visible: !App.padReady
+            Layout.fillWidth: true
         }
 
         FormCard.FormHeader {
             title: "Selected profile"
-            visible: !App.profile.apex6
         }
 
         FormCard.FormCard {
-            visible: !App.profile.apex6
             FormCard.FormTextFieldDelegate {
                 id: nameField
 
@@ -210,7 +177,7 @@ Kirigami.ScrollablePage {
                 // would truncate on its own, the model truncates too, and the
                 // two chase each other into a binding loop. The model is the
                 // one that has to be right, so it is the only one that clips.
-                enabled: App.profile.loaded && !App.profile.apex6
+                enabled: App.profile.loaded
                 placeholderText: "unnamed"
 
                 // Deliberately not `text: App.profile.title`. The model caps
@@ -262,7 +229,6 @@ Kirigami.ScrollablePage {
 
             FormCard.FormButtonDelegate {
                 objectName: "switchCopyButton"
-                visible: !App.profile.apex6
                 text: "Copy to the Switch profile"
                 // Named rather than described as "apply to Switch", because
                 // what it copies into is a slot with a number the pad's own
@@ -306,7 +272,6 @@ Kirigami.ScrollablePage {
 
             FormCard.FormButtonDelegate {
                 objectName: "backupButton"
-                visible: !App.profile.apex6
                 text: "Back up this profile…"
                 icon.name: "document-save-as"
                 enabled: App.profile.loaded
@@ -317,7 +282,6 @@ Kirigami.ScrollablePage {
 
             FormCard.FormButtonDelegate {
                 objectName: "restoreButton"
-                visible: !App.profile.apex6
                 text: "Restore from a file…"
                 icon.name: "document-open"
                 enabled: App.profile.loaded
@@ -331,7 +295,6 @@ Kirigami.ScrollablePage {
 
         FormCard.FormCard {
             Layout.topMargin: Kirigami.Units.largeSpacing
-            visible: !App.profile.apex6
 
             FormCard.FormButtonDelegate {
                 objectName: "resetAllButton"

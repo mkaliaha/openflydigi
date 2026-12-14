@@ -4,65 +4,42 @@
 """Selected editor projection and single-use desktop navigation reviews."""
 from __future__ import annotations
 
-from dataclasses import dataclass
-
 from PySide6.QtCore import QObject, Property, QUrl, Signal, Slot
 from PySide6.QtQml import QmlElement, QmlUncreatable
 
+from .coordinators.gpa6 import Gpa6Controller
 from .navigation_policy import BY_KEY, SECTIONS, Draft, Intent, NativeWrite, Review, Selection
 
-QML_IMPORT_NAME = "Apex5"
+QML_IMPORT_NAME = "OpenFlydigi"
 QML_IMPORT_MAJOR_VERSION = 1
-
-
-@dataclass(frozen=True)
-class MappingEditors:
-    buttons: QObject
-    macros: QObject
-    triggers: QObject
-    sticks: QObject
-    mouse: QObject
-    gyro: QObject
-    tilt: QObject
-
-    def arguments(self, key):
-        primary = {"buttons": self.buttons, "macros": self.macros, "triggers": self.triggers,
-                   "gyro": self.gyro, "sticks": self.sticks}
-        paired = {"gyro": self.tilt, "sticks": self.mouse}
-        properties = dict(editor=primary[key])
-        if key in paired:
-            properties["motion"] = paired[key]
-        return properties
 
 
 @QmlElement
 @QmlUncreatable("Provided by App")
 class Navigation(QObject):
+    activated = Signal()
     routesChanged = Signal()
     controllerRequested = Signal()
     reviewChanged = Signal()
     finishInput = Signal()
 
-    def __init__(self, app, *, select_device):
+    def __init__(self, app, controllers, *, select_device):
         super().__init__(app)
         self.app = app
+        self._controllers = controllers
         self._select_device = select_device
         self._number = 0
         self._review = self._tray = None
         self._selection = self._selected()
         self._window_active = False
-        apex, vader = app.profile, app.vader5
-        vader.openRequested.connect(self.controllerRequested)
-        self._native = MappingEditors(apex.nativeButtons, apex.nativeMacros, apex.nativeTriggers,
-                                      apex.nativeSticks, apex.nativeMouse, apex.nativeGyro, apex.nativeTilt)
-        self._vader = MappingEditors(vader.buttons, vader.macros, vader.triggers, vader.sticks,
-                                     vader.mouse, vader.gyro, vader.tilt)
+        for owner in controllers:
+            owner.changed.connect(self.reviewChanged)
         for signal in (app.devices.currentChanged, app.screen.changed, app.xhaptics.playbackChanged):
             signal.connect(self._refresh)
         for signal in (app.draftRevisionChanged, app.padSelectionChanged, app.padReadyChanged,
                        app.profile.cfgIdChanged, app.profile.writingChanged, app.profile.filesChanged,
                        app.lighting.backendChanged, app.library.changed,
-                       app.vader5.changed, app.devices.padChanged, app.screen.changed):
+                       app.devices.padChanged, app.screen.changed):
             signal.connect(self.reviewChanged)
 
     @Slot()
@@ -70,15 +47,17 @@ class Navigation(QObject):
         """Automatic native reads begin only once the window is ready."""
         if not self._window_active:
             self._window_active = True
-            self.app.vader5.targetChanged.connect(self.app.vader5.refreshOnConnect)
+            self.activated.emit()
 
     @Slot()
     def leavePage(self):
-        self.app.vader5.stopLive()
+        for native in self._controllers:
+            native.live.leave()
 
     def _selected(self):
         devices = self.app.devices
-        return Selection(devices.currentKind, devices.currentCode, devices.currentVader5Gpa6,
+        owner = self.currentNative
+        return Selection(devices.currentKind, owner is not None, bool(owner and owner.restricted),
                          devices.capabilities, self.app.screen.nativePanel, self.app.xhaptics.running)
 
     def _refresh(self):
@@ -95,7 +74,7 @@ class Navigation(QObject):
     @Property("QVariantList", notify=routesChanged)
     def sections(self):
         selected = self._selection
-        return [dict(key=s.key, name=s.label, icon=s.icon, visible=selected.visible(s),
+        return [dict(key=s.key, name=s.label, icon=s.icon, native=s.native, visible=selected.visible(s),
                      page=selected.page(s)) for s in SECTIONS]
 
     @Property(str, notify=routesChanged)
@@ -104,7 +83,7 @@ class Navigation(QObject):
 
     @Property(bool, notify=routesChanged)
     def pollController(self):
-        return not self._selection.vader
+        return not self._selection.restricted
 
     @Slot(str, str, result=str)
     def nextSection(self, current, previous_kind):
@@ -115,31 +94,29 @@ class Navigation(QObject):
         section = BY_KEY[key]
         if self._selection.page(section) == section.page:
             return {}
-        return dict(sectionId=key, label=section.label, pad=self.app.vader5)
+        return dict(sectionId=key, label=section.label, controller=self.currentNative)
 
-    @Slot(str, result=str)
-    def featureName(self, key):
-        section = BY_KEY.get(key)
-        return (section.feature or section.vader_page) if section else ""
-
-    @Slot(str, result="QVariantMap")
-    def featureProperties(self, key):
-        """Pass concrete editor objects once, so leaving pages cannot retarget."""
-        if not self.featureName(key):
-            return {}
-        if BY_KEY[key].vader_page:
-            return dict(pad=self.app.vader5)
-        selected = self._vader if self._selection.vader else self._native
-        return selected.arguments(key)
+    @Property(Gpa6Controller, notify=routesChanged)
+    def currentNative(self):
+        # Resolve the selected owner once at the edge. A departing page
+        # retains its own controller, never a proxy following the picker.
+        if self.app.devices.currentIsDock:
+            return None
+        return next((owner for owner in self._controllers if owner.active), None)
 
     def _draft(self):
-        app, profile, lights, vader = self.app, self.app.profile, self.app.lighting, self.app.vader5
+        app, profile, lights = self.app, self.app.profile, self.app.lighting
+        current = self.currentNative
         slots = app.devices.capabilities.get("factory_lighting_slots", ())
-        return Draft(app.devices.pad, app.selection.generation, app.draftRevision, profile.cfgId,
-                     vader.revision, profile.modelCode, profile.dirty, lights.dirty, vader.dirty,
-                     not profile.apex6 and profile.saveNeeded,
-                     not profile.apex6 and lights.saveNeeded, profile.cfgId in slots,
-                     profile.generation, lights.revision)
+        inactive = app.editing.inactive_dirty(current)
+        staged_profile, staged_lighting = app.editing.staged
+        return Draft(app.devices.pad, app.selection.generation, app.draftRevision,
+                     current.session.slot if current else profile.cfgId,
+                     current.revision if current else 0, profile.modelCode,
+                     current.profileDirty if current else profile.dirty,
+                     current.lightingDirty if current else lights.dirty, inactive,
+                     staged_profile, staged_lighting, profile.cfgId in slots,
+                     profile.generation, lights.revision, current)
 
     @property
     def stagedChanges(self):
@@ -152,29 +129,26 @@ class Navigation(QObject):
 
     def _blocked(self, intent):
         app = self.app
+        if intent in (Intent.SLOT, Intent.RELOAD) and app.devices.currentIsDock:
+            return "Select the controller first."
         if intent in (Intent.CLOSE, Intent.TRAY) and app.screen.busy:
             return "Wait for the screen upload to finish before quitting."
         if app.library.restoring:
             return "Wait for the profile restore to finish."
         if app.profile.macroReviewId:
             return "Choose whether to keep or clear the current macros, or cancel the import."
-        if app.vader5.writing:
-            return "Wait for the Vader 5 Pro write to finish."
-        if app.vader5.busy and (intent == Intent.PAD or self.needsDiscard):
-            return "Wait for the Vader 5 Pro operation to finish."
-        if app.profile.writing or app.lighting.writing or app.profile.fileBusy:
+        if app.editing.writing:
             return "Wait for the current write to finish."
-        if intent in (Intent.RESET, Intent.RESET_ALL, Intent.SLOT, Intent.IMPORT, Intent.RESTORE):
+        if app.editing.exclusive and (intent == Intent.PAD or self.needsDiscard):
+            return "Wait for the current controller operation to finish."
+        native = self.currentNative
+        if native is not None and intent in (Intent.SLOT, Intent.RELOAD):
+            if not native.canReload or (intent == Intent.SLOT and not native.ready):
+                return "Wait for the selected controller."
+        elif intent in (Intent.RESET, Intent.RESET_ALL, Intent.SLOT, Intent.IMPORT, Intent.RESTORE):
             if not app.padReady or app.profile.reloadRequired:
                 return "Reload the selected controller before continuing."
-        if intent == Intent.SLOT and app.profile.apex6 and not app.profile.canApply:
-            return "Reload the running profile before switching."
-        if intent == Intent.VADER_SLOT and not app.vader5.editable:
-            return "Wait for the selected controller."
-        if intent == Intent.VADER_RELOAD and not app.vader5.canReload:
-            return "Wait for the selected controller."
-        if intent == Intent.VADER_RESTORE and (not app.vader5.restoreInfo or app.vader5.dirty
-                                              or app.vader5.busy or not app.vader5.available):
+        if intent == Intent.NATIVE_RESTORE and (not native or not native.canRestore):
             return "Review the backup on the selected controller before restoring."
         if intent == Intent.RESTORE and app.devices.currentIsDock:
             return "Select the controller before restoring a library entry."
@@ -188,13 +162,21 @@ class Navigation(QObject):
         previous, self._review = self._review, None
         self._cancel_restore(previous)
 
+    def _target(self):
+        return self.app.devices.pad, self.app.selection.generation, self.currentNative
+
     def _prepare(self, intent, destination="", configure=False):
         self._number += 1
         number = self._number
+        # Committing focused text may change the draft, never the pad
+        # that a picker click or a write confirmation belongs to.
+        target = self._target()
         self.finishInput.emit()
-        if self._number != number:
+        if self._number != number or target != self._target():
             return 0
         self._retire()
+        if self._number != number or target != self._target():
+            return 0
         reason = self._blocked(intent)
         if reason:
             self.app.device.error = reason
@@ -206,7 +188,7 @@ class Navigation(QObject):
 
     @Slot(str, result=int)
     def prepare(self, intent):
-        if intent not in (Intent.CLOSE, Intent.IMPORT, Intent.RESET, Intent.RESET_ALL, Intent.VADER_RESTORE):
+        if intent not in (Intent.CLOSE, Intent.IMPORT, Intent.RESET, Intent.RESET_ALL):
             return 0
         return self._prepare(Intent(intent))
 
@@ -219,54 +201,42 @@ class Navigation(QObject):
             self.app.library.cancelReview(library_review)
         return number
 
-    def _can_write(self, edit):
-        app = self.app
-        if app.devices.currentIsDock or app.vader5.available != edit.vader:
-            return False
-        if edit.vader:
-            pad = app.vader5
-            if not pad.editable:
-                return False
-            if edit.lighting:
-                return edit.save or pad.lightingDirty
-            return not pad.macros.draftDirty and not pad.mappingIssue and (edit.save or pad.profileDirty)
-        profile = app.profile
-        if not (app.padReady and profile.apex6 and profile.canApply):
-            return False
-        if edit.lighting:
-            return app.lighting.canWrite and (edit.save or app.lighting.dirty)
-        return not profile.nativeMacros.draftDirty and (edit.save or profile.dirty)
+    @Slot(Gpa6Controller, int, result=int)
+    def reviewNativeRestore(self, owner, revision):
+        if owner is None or owner is not self.currentNative or revision != owner.revision:
+            return 0
+        return self._prepare(Intent.NATIVE_RESTORE, revision)
 
-    @Slot(bool, bool, bool, result=int)
-    def requestNativeWrite(self, vader, lighting, save):
-        edit = NativeWrite(vader, lighting, save)
+    def _can_write(self, edit):
+        controller = self.currentNative
+        return (controller is not None and edit.controller is controller
+                and controller.can_write(lighting=edit.lighting, save=edit.save))
+
+    @Slot(Gpa6Controller, bool, bool, result=int)
+    def requestNativeWrite(self, controller, lighting, save):
+        edit = NativeWrite(controller, lighting, save)
         if not self._can_write(edit):
             return 0
         return self._prepare(Intent.NATIVE_WRITE, edit)
 
-    @Slot(int, result=int)
-    def reviewVaderSlot(self, slot):
-        if slot not in range(1, 5) or slot == self.app.vader5.slot:
+    @Slot(Gpa6Controller, int, result=int)
+    def requestNativeProfile(self, controller, slot):
+        if controller is None or controller is not self.currentNative:
             return 0
-        return self._prepare(Intent.VADER_SLOT, slot)
+        return self.requestProfile(slot)
 
     @Slot(int, result=int)
     def requestProfile(self, slot):
-        """Return a review ID only when the view must ask before continuing."""
+        """One zero-based picker contract. Reload uses -1."""
+        native = self.currentNative
         profile = self.app.profile
-        if slot not in range(-1, profile.slots.count) or (slot == profile.cfgId and slot >= 0 and profile.loaded):
+        count = 4 if native else profile.slots.count
+        current = native.session.slot if native else profile.cfgId if profile.loaded else -1
+        if slot not in range(-1, count) or (slot >= 0 and slot == current):
             return 0
         intent = Intent.RELOAD if slot < 0 else Intent.SLOT
         number = self._prepare(intent, slot)
-        if number and not self.requiresConfirmation and not (profile.apex6 and intent == Intent.SLOT):
-            self.proceed(number)
-            return 0
-        return number
-
-    @Slot(result=int)
-    def requestVaderReload(self):
-        number = self._prepare(Intent.VADER_RELOAD)
-        if number and not self.requiresConfirmation:
+        if number and not self.requiresConfirmation and not (native and intent == Intent.SLOT):
             self.proceed(number)
             return 0
         return number
@@ -276,6 +246,8 @@ class Navigation(QObject):
             return False
         if review.intent == Intent.NATIVE_WRITE:
             return self._can_write(review.destination)
+        if review.intent == Intent.NATIVE_RESTORE:
+            return review.destination == review.draft.native_revision
         return review.intent != Intent.RESTORE or self.app.library.validReview(review.destination)
 
     def _valid(self, number):
@@ -324,18 +296,19 @@ class Navigation(QObject):
         if not self._consume(number):
             return
         intent, target = review.intent, review.destination
+        native = review.draft.controller
         if intent == Intent.NATIVE_WRITE:
-            if target.vader:
-                pad = self.app.vader5
-                write = pad.writeLighting if target.lighting else pad.writeProfile
-                write(review.draft.vader_revision, target.save)
-            else:
-                editor = self.app.lighting if target.lighting else self.app.profile
-                editor.write(target.save)
+            native.write(lighting=target.lighting, save=target.save, revision=review.draft.native_revision)
         elif intent == Intent.RELOAD:
-            self.app.reload()
+            if native:
+                native.reload(review.draft.native_revision)
+            else:
+                self.app.reload()
         elif intent == Intent.SLOT:
-            self.app.profile.select(target)
+            if native:
+                native.switch(target, review.draft.native_revision)
+            else:
+                self.app.profile.select(target)
         elif intent == Intent.RESET:
             self.app.profile.resetToFactory()
         elif intent == Intent.RESET_ALL:
@@ -344,12 +317,8 @@ class Navigation(QObject):
             self.app.library.restore(target)
         elif intent == Intent.IMPORT and target:
             self.app.profile.restore(target)
-        elif intent == Intent.VADER_RELOAD:
-            self.app.vader5.reload(review.draft.vader_revision)
-        elif intent == Intent.VADER_SLOT:
-            self.app.vader5.switchSlot(review.draft.vader_revision, target)
-        elif intent == Intent.VADER_RESTORE:
-            self.app.vader5.restore(review.draft.vader_revision)
+        elif intent == Intent.NATIVE_RESTORE:
+            native.restore(review.draft.native_revision)
 
     @Slot(int, QUrl, result=int)
     def requestImport(self, number, url):

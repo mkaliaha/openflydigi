@@ -19,7 +19,7 @@ import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls as Controls
 import org.kde.kirigami as Kirigami
-import Apex5
+import OpenFlydigi
 
 // Sits in the global drawer's header, so it has to read well in a narrow
 // column rather than across a toolbar.
@@ -27,29 +27,14 @@ ColumnLayout {
     id: root
     spacing: Kirigami.Units.smallSpacing
 
-    DiscardProfileDialog { id: discard }
-
-    Kirigami.PromptDialog {
-        id: discardVader
-        objectName: "discardVaderDialog"
-        property int review
-        onClosed: App.navigation.cancel(review)
-        title: "Discard edits and reload?"
-        subtitle: App.navigation.warning
-        standardButtons: Kirigami.Dialog.Cancel
-        customFooterActions: Kirigami.Action {
-            objectName: "vaderDiscardConfirm"
-            text: "Discard and reload"
-            enabled: discardVader.review > 0 && discardVader.review === App.navigation.validReview
-            onTriggered: {
-                App.navigation.proceed(discardVader.review)
-                discardVader.close()
-            }
-        }
+    readonly property Gpa6Controller controller: App.navigation.currentNative
+    readonly property bool showingDock: App.devices.currentIsDock
+    readonly property bool checkProfile: controller?.verifyRequired ?? false
+    DiscardProfileDialog {
+        id: discard
+        controller: root.controller
     }
 
-    readonly property bool showingDock: App.devices.currentIsDock
-    readonly property bool checkProfile: App.padReady && App.profile.verifyRequired
     readonly property bool canChoose: App.devices.count > 1
         || (App.devices.count === 1 && App.devices.currentIndex < 0)
 
@@ -89,7 +74,7 @@ ColumnLayout {
                 implicitWidth: Kirigami.Units.iconSizes.medium
                 implicitHeight: Kirigami.Units.iconSizes.medium
                 opacity: (root.showingDock ? App.dock.present
-                                           : App.padReady || App.vader5.available) ? 1 : 0.5
+                                           : App.padReady || root.controller) ? 1 : 0.5
             }
 
             ColumnLayout {
@@ -121,17 +106,15 @@ ColumnLayout {
                         if (root.showingDock)
                             return App.dock.present ? App.dock.dockedState
                                                     : "reading the dock…";
-                        if (App.vader5.available && App.vader5.verifyRequired)
+                        if (root.checkProfile)
                             return "GPA6 · Check controller";
-                        if (App.vader5.available && App.vader5.reloadRequired)
+                        if (root.controller?.reloadRequired)
                             return "GPA6 · Reload required";
-                        if (App.vader5.available)
-                            return App.vader5.loaded ? "GPA6 · Profile " + App.vader5.slot : "GPA6 · Experimental";
+                        if (!App.padReady && root.controller)
+                            return root.controller.loaded ? "GPA6 · Profile " + root.controller.slot : "GPA6 · Experimental";
                         if (!App.padReady)
                             return App.devices.currentIndex < 0 ? "press a button to wake it"
                                                                 : "waiting for the controller…";
-                        if (App.profile.verifyRequired)
-                            return "GPA6 · Check controller";
                         if (App.device.charging)
                             return "Charging";
                         return App.device.connectionType + " · battery "
@@ -205,38 +188,29 @@ ColumnLayout {
         objectName: "reloadButton"
         Layout.fillWidth: true
         focusPolicy: Qt.TabFocus
-        enabled: root.showingDock || (App.devices.currentVader5Gpa6
-            ? App.vader5.canReload
+        enabled: root.showingDock || (root.controller
+            ? root.controller.canReload
             : !discard.busy && !App.profile.refreshing)
         icon.name: "view-refresh"
         text: root.showingDock ? "Reload from dock"
-            : root.checkProfile || (App.vader5.available && App.vader5.verifyRequired)
-              ? "Check again" : "Reload from pad"
+            : root.checkProfile ? "Check again" : "Reload from pad"
         onClicked: {
-            // Resolve the focused editor before checking dirty state or
-            // capturing the revision that the discard prompt will confirm.
+            // Resolve focused input before reading the draft or its revision.
+            const owner = root.controller
+            const dock = root.showingDock
             App.navigation.finishInput()
-            if (!root.showingDock && root.checkProfile) {
-                App.profile.checkAgain()
+            if (owner !== root.controller || dock !== root.showingDock)
+                return
+            if (root.checkProfile) {
+                owner.checkAgain()
                 return
             }
-            // The bus as well as the device: pressing Reload with a pad that
-            // has just been plugged in should find it, and the hotplug poll is
-            // ten seconds wide.
-            App.devices.refresh();
-            if (root.showingDock)
-                App.dock.reload();
-            else if (App.devices.currentVader5Gpa6) {
-                if (App.vader5.verifyRequired) {
-                    App.vader5.refreshOnConnect()
-                } else {
-                    discardVader.review = App.navigation.requestVaderReload()
-                    if (discardVader.review)
-                        discardVader.open()
-                }
-            }
+            // Refresh inventory too so Reload finds newly plugged devices.
+            App.devices.refresh()
+            if (dock)
+                App.dock.reload()
             else
-                discard.request(-1);
+                discard.request(-1)
         }
 
         Controls.ToolTip.visible: hovered

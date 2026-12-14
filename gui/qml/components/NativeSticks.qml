@@ -5,17 +5,17 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import QtQuick.Layouts
-import Apex5
+import OpenFlydigi
 
 ColumnLayout {
     id: root
-    required property Apex6AnalogModel editor
-    required property Apex6MotionMappingModel motion
-    Apex6AnalogEditor { Layout.fillWidth: true; editor: root.editor }
+    required property Gpa6AnalogModel editor
+    required property Gpa6MotionMappingModel motion
+    Gpa6AnalogEditor { Layout.fillWidth: true; editor: root.editor }
     Loader {
         Layout.fillWidth: true
         active: root.motion.available
         visible: active
-        sourceComponent: Apex6MotionMappingEditor { editor: root.motion }
+        sourceComponent: Gpa6MotionMappingEditor { editor: root.motion }
     }
 }

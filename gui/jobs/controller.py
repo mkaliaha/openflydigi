@@ -12,11 +12,13 @@ from flydigi.codecs.gpa6 import blocks
 from flydigi.domain.devices import Driver, Operation
 from flydigi.drivers.access import verify_handle
 from flydigi.drivers.journal import RollbackIncomplete
-from flydigi.drivers.settings import ApexSettings, LegacySettings
+from flydigi.drivers.apex_profiles import Apex6
+from flydigi.drivers.settings import LegacySettings
 from flydigi.storage import native_settings
 from .requests import SettingsRequest, SettingsReply
 
-from . import reports
+from . import gpa6 as jobs, reports
+from .gpa6_sessions import ApexSession
 from .base import Task
 from .executor import DeviceExecutor
 
@@ -244,6 +246,8 @@ class ControllerSettings(Task):
             try:
                 if io._selector and io._selector != "uid:" + target.uid:
                     raise identity.WrongDevice("The selected controller changed.")
+                if target.driver not in (Driver.LEGACY, Driver.APEX6):
+                    raise identity.WrongDevice("Unsupported controller settings target.")
                 ctrl = io._controller()
                 native = target.driver is Driver.APEX6
                 if native != (getattr(ctrl, "dialect", None) == "gpa6"):
@@ -265,11 +269,13 @@ class ControllerSettings(Task):
                         raise identity.WrongDevice("The settings edit belongs to another controller.")
                     if native:
                         io._require_verified_native(target.uid)
-                        port = ApexSettings(ctrl, cancelled=target.retired, publish_recovery=publish)
+                        native_request = jobs.NativeRequest(target.driver, target.uid, jobs.Setting(request.change))
+                        session = ApexSession(Apex6(ctrl, target.uid), cancelled=target.retired,
+                                              publish_recovery=publish)
+                        result = jobs.dispatch(native_request, session)
                     else:
-                        port = LegacySettings(ctrl, cancelled=target.retired)
-                    result = set_setting(request.change, port)
-                    reply = SettingsReply(request, result.observed, result.confirmed, recovery_path=recovery)
+                        result = set_setting(request.change, LegacySettings(ctrl, cancelled=target.retired))
+                    reply = SettingsReply(request, dict(result.fields), result.confirmed, recovery_path=recovery)
             except Exception as exc:
                 uncertain = isinstance(exc, RollbackIncomplete)
                 if uncertain:

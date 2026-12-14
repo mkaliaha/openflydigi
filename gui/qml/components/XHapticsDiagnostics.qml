@@ -7,7 +7,7 @@ import QtQuick
 import QtQuick.Controls as Controls
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
-import Apex5
+import OpenFlydigi
 
 ColumnLayout {
     id: root

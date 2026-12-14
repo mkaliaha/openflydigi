@@ -3,7 +3,7 @@
 
 import QtQuick
 import QtTest
-import Apex5
+import OpenFlydigi
 import "../../gui/qml/pages"
 
 TestCase {
@@ -14,9 +14,10 @@ TestCase {
     height: 850
     visible: true
 
-    Component { id: macros; MacrosPage { anchors.fill: parent } }
-    Component { id: buttons; ButtonsPage { anchors.fill: parent } }
+    Component { id: macros; Gpa6Page { anchors.fill: parent; controller: App.profile.native; sectionId: "macros"; label: "Macros" } }
+    Component { id: buttons; Gpa6Page { anchors.fill: parent; controller: App.profile.native; sectionId: "buttons"; label: "Buttons" } }
 
+    Component { id: legacyMacros; MacrosPage { anchors.fill: parent } }
     function init() {
         failOnWarning(/.*/);
         Fixture.useApex6();
@@ -56,9 +57,9 @@ TestCase {
         verify(record.visible && record.enabled);
         record.trigger();
         tryCompare(findChild(page, "recordDialog"), "opened", true);
-        verify(!findChild(page, "macroKeyPicker").visible);
+        verify(!findChild(page, "macroKeyPicker"));
         findChild(page, "recordCancelAction").trigger();
-        verify(!findChild(page, "buildAction").visible);
+        verify(!findChild(page, "buildAction"));
         findChild(page, "nativeMacroCreate").clicked();
         let editor = App.profile.nativeMacros;
         compare(editor.macroId, 0);
@@ -246,10 +247,16 @@ TestCase {
         Fixture.useLegacy();
         tryCompare(App.profile, "loaded", true, 5000);
         verify(!App.profile.nativeMacros.draftDirty);
+        verify(!page.controller.active);
+        page.destroy();
+        page = createTemporaryObject(legacyMacros, suite);
+        waitForRendering(page);
         verify(findChild(page, "recordAction").visible);
         verify(findChild(page, "buildAction").visible);
+        page.destroy();
         Fixture.useApex6();
         tryCompare(App.profile, "loaded", true, 5000);
+        page = createTemporaryObject(macros, suite);
         waitForRendering(page);
         verify(findChild(page, "nativeMacroCreate").visible);
         compare(App.profile.nativeMacros.macroId, -1);

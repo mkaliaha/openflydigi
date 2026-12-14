@@ -3218,7 +3218,7 @@ def test_gui_manifests_cover_sources_and_qml_types():
     properties = {(cls["className"], prop["name"]): prop["type"]
                   for cls in classes for prop in cls["properties"]}
     check("the registrar receives list element types",
-          properties["Apex6AnalogModel", "zoneNames"] == "QList<QString>"
+          properties["Gpa6AnalogModel", "zoneNames"] == "QList<QString>"
           and properties["ScreenModel", "previewFrames"] == "QList<QVariant>")
 
 

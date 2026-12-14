@@ -3,7 +3,7 @@
 
 import QtQuick
 import QtTest
-import Apex5
+import OpenFlydigi
 import "../../gui/qml/pages"
 
 TestCase {
@@ -14,12 +14,12 @@ TestCase {
     height: 850
     visible: true
 
-    Component { id: controller; ControllerPage { anchors.fill: parent } }
-    Component { id: settings; DeviceSettingsPage { anchors.fill: parent } }
-    Component { id: lighting; LightingPage { anchors.fill: parent } }
-    Component { id: buttons; ButtonsPage { anchors.fill: parent } }
-    Component { id: sticks; SticksPage { anchors.fill: parent } }
-    Component { id: triggers; TriggersPage { anchors.fill: parent } }
+    Component { id: controller; Gpa6Page { anchors.fill: parent; controller: App.profile.native; sectionId: "controller"; label: "Controller" } }
+    Component { id: settings; Gpa6Page { anchors.fill: parent; controller: App.profile.native; sectionId: "device"; label: "Device" } }
+    Component { id: lighting; Gpa6Page { anchors.fill: parent; controller: App.profile.native; sectionId: "lighting"; label: "Lighting" } }
+    Component { id: buttons; Gpa6Page { anchors.fill: parent; controller: App.profile.native; sectionId: "buttons"; label: "Buttons" } }
+    Component { id: sticks; Gpa6Page { anchors.fill: parent; controller: App.profile.native; sectionId: "sticks"; label: "Sticks" } }
+    Component { id: triggers; Gpa6Page { anchors.fill: parent; controller: App.profile.native; sectionId: "triggers"; label: "Triggers" } }
 
     function init() {
         failOnWarning(/.*/);
@@ -42,8 +42,8 @@ TestCase {
         let page = createTemporaryObject(settings, suite);
         verify(page);
         waitForRendering(page);
-        verify(!findChild(page, "sensitivityCombo").visible);
-        verify(!findChild(page, "stickDebounceToggle").visible);
+        verify(!findChild(page, "sensitivityCombo"));
+        verify(!findChild(page, "stickDebounceToggle"));
         verify(findChild(page, "reportRateCombo").visible);
         verify(findChild(page, "autoCalibrationToggle").enabled);
         let toggle = findChild(page, "quickSwitchToggle");
@@ -104,10 +104,10 @@ TestCase {
         let page = createTemporaryObject(controller, suite);
         verify(page);
         waitForRendering(page);
-        verify(!findChild(page, "profileName").enabled);
-        verify(!findChild(page, "switchCopyButton").visible);
-        verify(!findChild(page, "backupButton").visible);
-        verify(!findChild(page, "resetAllButton").visible);
+        verify(!findChild(page, "profileName"));
+        verify(!findChild(page, "switchCopyButton"));
+        verify(!findChild(page, "backupButton"));
+        verify(!findChild(page, "resetAllButton"));
         let seen = Fixture.profileReads;
         mouseClick(findChild(page, "profileSlot2"));
         let prompt = findChild(page, "discardProfileDialog");
@@ -176,7 +176,7 @@ TestCase {
         waitForRendering(page);
         let editor = data.stick ? App.profile.nativeSticks : App.profile.nativeTriggers;
         verify(findChild(page, "nativeAnalogSide").visible);
-        verify(!findChild(page, data.stick ? "leftStick" : "leftTrigger").visible);
+        verify(!findChild(page, data.stick ? "leftStick" : "leftTrigger"));
         verify(!App.profile.dirty);
         choose(page, "nativeAnalogSide", 1);
         number(page, "nativeCurveX0", 20);
@@ -291,7 +291,8 @@ TestCase {
         tryVerify(() => flickable.contentY < before, 2000);
     }
 
-    function test_cached_analog_pages_switch_to_legacy_controls() {
+    Component { id: legacyTriggers; TriggersPage { anchors.fill: parent } }
+    function test_retired_native_page_cannot_edit_the_new_legacy_selection() {
         let page = createTemporaryObject(triggers, suite);
         verify(page);
         waitForRendering(page);
@@ -299,13 +300,19 @@ TestCase {
         Fixture.useLegacy();
         tryCompare(App.profile, "loaded", true, 5000);
         waitForRendering(page);
-        verify(findChild(page, "leftTrigger").visible);
-        verify(findChild(page, "rightTrigger").visible);
+        verify(!page.controller.active);
+        verify(!findChild(page, "saveButton").enabled);
+        verify(!findChild(page, "leftTrigger"));
+        let legacy = createTemporaryObject(legacyTriggers, suite);
+        waitForRendering(legacy);
+        verify(findChild(legacy, "leftTrigger").visible);
+        verify(findChild(legacy, "rightTrigger").visible);
+        legacy.visible = false;
         Fixture.useApex6();
         tryCompare(App.profile, "loaded", true, 5000);
         waitForRendering(page);
         verify(findChild(page, "nativeAnalogSide").visible);
-        verify(!findChild(page, "leftTrigger").visible);
+        verify(!findChild(page, "leftTrigger"));
         verify(!App.profile.dirty);
     }
 

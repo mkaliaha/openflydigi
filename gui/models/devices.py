@@ -39,7 +39,7 @@ from flydigi.domain.devices import Operation, support
 from flydigi.drivers.access import observation, resolve_target
 
 # See gui/models/device.py for what these two names do.
-QML_IMPORT_NAME = "Apex5"
+QML_IMPORT_NAME = "OpenFlydigi"
 QML_IMPORT_MAJOR_VERSION = 1
 
 # One per kind, since the sidebar's icon and the picker's have to agree and

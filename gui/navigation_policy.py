@@ -15,22 +15,20 @@ class Section:
     label: str
     icon: str
     page: str
-    # Native mapping features use the same editors in either profile shell.
-    feature: str = ""
-    vader_page: str = ""
+    native: bool = False
 
 
 SECTIONS = (
     Section("devices", "Devices", "network-card", "DevicesPage"),
-    Section("controller", "Controller", "input-gaming", "ControllerPage", vader_page="VaderController"),
-    Section("device", "Device", "preferences-system", "DeviceSettingsPage", vader_page="VaderSettings"),
-    Section("buttons", "Buttons", "input-keyboard", "ButtonsPage", "Apex6ButtonsEditor"),
-    Section("macros", "Macros", "media-record", "MacrosPage", "Apex6MacrosEditor"),
-    Section("sticks", "Sticks", "input-gamepad-symbolic", "SticksPage", "NativeSticks"),
-    Section("gyro", "Gyro", "gnumeric-object-arrow", "GyroPage", "NativeGyro"),
-    Section("vibration", "Vibration", "media-playback-start", "VibrationPage", vader_page="VaderVibration"),
-    Section("triggers", "Triggers", "input-gamepad", "TriggersPage", "Apex6AnalogEditor"),
-    Section("lighting", "Lighting", "color-management", "LightingPage", vader_page="VaderLighting"),
+    Section("controller", "Controller", "input-gaming", "ControllerPage", native=True),
+    Section("device", "Device", "preferences-system", "DeviceSettingsPage", native=True),
+    Section("buttons", "Buttons", "input-keyboard", "ButtonsPage", native=True),
+    Section("macros", "Macros", "media-record", "MacrosPage", native=True),
+    Section("sticks", "Sticks", "input-gamepad-symbolic", "SticksPage", native=True),
+    Section("gyro", "Gyro", "gnumeric-object-arrow", "GyroPage", native=True),
+    Section("vibration", "Vibration", "media-playback-start", "VibrationPage", native=True),
+    Section("triggers", "Triggers", "input-gamepad", "TriggersPage", native=True),
+    Section("lighting", "Lighting", "color-management", "LightingPage", native=True),
     Section("screen", "Screen", "video-display", "ScreenPage"),
     Section("games", "Games", "applications-games", "GamesPage"),
     Section("xhaptics", "xHaptics", "audio-volume-high", "XHapticsPage"),
@@ -44,8 +42,8 @@ BY_KEY = {section.key: section for section in SECTIONS}
 @dataclass(frozen=True)
 class Selection:
     kind: str
-    code: str
-    vader: bool
+    native: bool
+    restricted: bool
     capabilities: Mapping[str, object]
     panel: bool
     playing: bool
@@ -60,24 +58,24 @@ class Selection:
             return True
         if self.kind == "dock" or key == "dock":
             return self.kind == key
-        if self.vader:
-            return bool(section.feature or section.vader_page)
+        if self.restricted:
+            return section.native
         cap = self.capabilities
         if key == "screen":
-            return self.panel if self.code == "k6" else bool(cap.get("screen"))
+            return self.panel if self.native else bool(cap.get("screen"))
         if key == "xhaptics":
-            return self.code == "k6" and bool(self.playing or cap.get("trigger_haptic") or cap.get("haptic_grip"))
+            return self.native and bool(self.playing or cap.get("trigger_haptic") or cap.get("haptic_grip"))
         if key == "dualsense":
             return bool(cap.get("dualsense_relay"))
         if key == "games":
-            return self.code != "k6" and bool(cap.get("adaptive_triggers"))
+            return not self.native and bool(cap.get("adaptive_triggers"))
         if key == "triggers":
-            return self.code == "k6" or bool(cap.get("trigger_travel") or cap.get("adaptive_triggers"))
+            return self.native or bool(cap.get("trigger_travel") or cap.get("adaptive_triggers"))
         return True
 
     def page(self, section: Section) -> str:
-        if self.vader and (section.feature or section.vader_page):
-            return "Vader5Page"
+        if self.native and section.native:
+            return "Gpa6Page"
         return section.page
 
     def next_section(self, current: str, previous_kind: str) -> str:
@@ -95,9 +93,7 @@ class Intent(str, Enum):
     IMPORT = "import"
     RESTORE = "restore"
     NATIVE_WRITE = "native-write"
-    VADER_RESTORE = "vader-restore"
-    VADER_RELOAD = "vader-reload"
-    VADER_SLOT = "vader-slot"
+    NATIVE_RESTORE = "native-restore"
     CLOSE = "close"
     TRAY = "tray"
 
@@ -131,26 +127,26 @@ class Draft:
     generation: int
     revision: int
     slot: int
-    vader_revision: int
+    native_revision: int
     code: str
     profile_dirty: bool
     lighting_dirty: bool
-    vader_dirty: bool
+    inactive_dirty: bool
     profile_staged: bool
     lighting_staged: bool
     factory_lighting: bool
     profile_generation: int = 0
     lighting_revision: int = 0
+    controller: object | None = None
 
     def losses(self, intent: Intent) -> Losses:
         if intent == Intent.NATIVE_WRITE:
             return Losses(False, False, False)
         leaving = intent in (Intent.PAD, Intent.CLOSE, Intent.TRAY)
-        vader = intent in (Intent.VADER_RELOAD, Intent.VADER_SLOT, Intent.VADER_RESTORE)
         lighting = (leaving or intent in (Intent.RELOAD, Intent.SLOT, Intent.RESET_ALL) or
                     (intent == Intent.RESET and self.factory_lighting))
         return Losses(
-            profile=((leaving or vader) and self.vader_dirty) or (not vader and self.profile_dirty),
+            profile=self.profile_dirty or (leaving and self.inactive_dirty),
             lighting=lighting and self.lighting_dirty,
             staged=(leaving or intent == Intent.SLOT)
                    and (self.profile_staged or lighting and self.lighting_staged),
@@ -160,7 +156,7 @@ class Draft:
 @dataclass(frozen=True)
 class NativeWrite:
     """A confirmation can only apply the reviewed editor on its original pad."""
-    vader: bool
+    controller: object
     lighting: bool
     save: bool
 

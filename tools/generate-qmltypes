@@ -34,7 +34,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-MODULE = "Apex5"
+MODULE = "OpenFlydigi"
 MAJOR = 1
 MINOR = 0
 OUT_DIR = os.path.join(ROOT, MODULE)
@@ -201,7 +201,7 @@ def main():
 
     sources = collect()
     os.makedirs(OUT_DIR, exist_ok=True)
-    metatypes = os.path.join(OUT_DIR, "apex5metatypes.json")
+    metatypes = os.path.join(OUT_DIR, f"{MODULE.lower()}metatypes.json")
     with open(metatypes, "w") as fh:
         json.dump(sources, fh, indent=2)
 

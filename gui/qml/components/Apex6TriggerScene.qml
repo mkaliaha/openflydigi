@@ -3,7 +3,7 @@
 
 import QtQuick
 import org.kde.kirigamiaddons.formcard as FormCard
-import Apex5
+import OpenFlydigi
 
 FormCard.FormCard {
     id: root

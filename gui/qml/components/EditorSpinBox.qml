@@ -5,16 +5,17 @@ import QtQuick
 import QtQuick.Controls as Controls
 import QtQuick.Templates as Templates
 import org.kde.kirigami as Kirigami
-import Apex5
+import OpenFlydigi
 
 // The KDE style submits every acceptable prefix from its content item.
 // Leave Return and focus loss to SpinBox itself. An unsubmitted
 // number belongs only to the editor and controller where typing started.
 Controls.SpinBox {
     id: root
-    // Apex lets the user keep typing while Apply is in flight. Its ACK
-    // changes draftRevision even when the editor and its value stay put.
-    readonly property int revision: App.vader5.available ? App.vader5.revision : 0
+    // A verified Apply can advance the draft while the user is already
+    // typing the next value. Only a replacement retires that input.
+    readonly property Gpa6Controller controller: App.navigation.currentNative
+    signal inputRetired()
     property int multiple: 1
     property bool immediate: false
     readonly property bool pending: input.activeFocus && input.text !== textFromValue(value, locale)
@@ -24,12 +25,17 @@ Controls.SpinBox {
     editable: true
     wheelEnabled: false
 
-    onRevisionChanged: cancelEdit()
+    onControllerChanged: inputRetired()
+    onInputRetired: cancelEdit()
     onEnabledChanged: if (!enabled) cancelEdit()
     Connections {
+        target: root.controller
+        function onProfileReplacing() { root.inputRetired() }
+    }
+    Connections {
         target: App.profile
-        enabled: root.pending && !App.vader5.available
-        function onLoadedChanged() { root.cancelEdit() }
+        enabled: !root.controller
+        function onLoadedChanged() { root.inputRetired() }
     }
 
     // Validate the whole string. Filtering digits as they arrive can turn

@@ -1,17 +1,13 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""The portable Apex 6 library is available even before a controller connects."""
+"""Profile storage adapters and the cached handle’s restore transaction."""
 from dataclasses import dataclass
 
 from flydigi.application.restore import preview
 from ..jobs.requests import LibraryRequest
 
 from PySide6.QtCore import QObject, Property, QUrl, Signal, Slot
-from PySide6.QtQml import QmlElement
-
-QML_IMPORT_NAME = "Apex5"
-QML_IMPORT_MAJOR_VERSION = 1
 
 
 class LibraryModel(QObject):
@@ -82,6 +78,13 @@ class LibraryModel(QObject):
     def _rows(self, entries):
         return entries
 
+    @property
+    def restoring(self):
+        return False
+
+    def reviewRestore(self, selector, slot, entry):
+        raise NotImplementedError
+
 
 @dataclass(frozen=True)
 class RestoreReview:
@@ -90,8 +93,7 @@ class RestoreReview:
     lighting_revision: int
 
 
-@QmlElement
-class ProfileLibraryModel(LibraryModel):
+class ApexLibraryModel(LibraryModel):
     """The prompt reviews a specific entry, destination and playback issues."""
 
     def __init__(self, parent=None):
@@ -121,8 +123,8 @@ class ProfileLibraryModel(LibraryModel):
 
     def _destination(self, selector, slot):
         profile, lights = self._profile, self._lighting
-        if (profile is None or not profile.apex6 or not profile.loaded or not profile.canSaveToFlash
-                or profile.dirty or profile.writing or lights.dirty or not lights.canWrite):
+        if (profile is None or not profile.native.ready
+                or profile.dirty or lights.dirty or not lights.canWrite):
             return None
         snapshot = profile.reviewedSnapshot
         if snapshot is None or (selector, slot) != ("uid:" + snapshot.uid, snapshot.slot):

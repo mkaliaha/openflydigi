@@ -12,7 +12,7 @@ from flydigi.codecs.legacy import macros as macro_codec
 from flydigi.domain import controls
 from .profile_common import Decodes, key_label
 
-QML_IMPORT_NAME = "Apex5"
+QML_IMPORT_NAME = "OpenFlydigi"
 QML_IMPORT_MAJOR_VERSION = 1
 
 

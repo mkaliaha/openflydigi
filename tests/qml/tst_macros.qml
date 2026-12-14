@@ -28,7 +28,7 @@
 
 import QtQuick
 import QtTest
-import Apex5
+import OpenFlydigi
 
 import "../../gui/qml/pages"
 

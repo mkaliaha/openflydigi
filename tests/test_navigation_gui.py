@@ -3,7 +3,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 """Navigation reviews must survive synchronous Qt callbacks before dispatch."""
+import json
+from threading import Event
 import unittest
+from unittest.mock import patch
 
 from test_apex6_gui import MockBusTests, mock, until
 
@@ -29,6 +32,44 @@ class NavigationReviewTests(MockBusTests):
                 action()
 
         self.nav.reviewChanged.connect(released)
+
+    def test_dock_cannot_dispatch_a_native_command_through_the_default_picker(self):
+        self.bus.write_text(json.dumps({"hide_real": True, "devices": [
+            dict(kind="pad", code="k6", device_type=150, firmware="9.0.8.6"),
+            dict(kind="dock", type=0)]}))
+        self.launch()
+        pad = mock.instance("mock:pad0")
+        nav, owner = self.app.navigation, self.app.profile.native
+        until(lambda: owner.canSwitch and not self.app.thread.worker._pending)
+        before = pad.slot
+        number = nav.requestNativeProfile(owner, 1)
+        self.assertTrue(number)
+        self.app.devices.select(1)
+        self.assertTrue(self.app.devices.currentIsDock)
+        self.assertFalse(owner.canSwitch)
+        pad.history.clear()
+        nav.proceed(number)
+        self.assertFalse(nav.requestProfile(1))
+        self.assertFalse(nav.requestNativeProfile(owner, 1))
+        self.assertFalse(nav.requestNativeWrite(owner, False, True))
+        self.app.profile.select(1)
+        until(lambda: not self.app.thread.worker._pending)
+        self.assertEqual(pad.slot, before)
+        self.assertFalse({0xa2, 0xa4, 0xa7}.intersection(cmd for cmd, _ in pad.history))
+
+    def check_reentrant_slot(self, code):
+        pad = self.open_editor(code)
+        self.nav.finishInput.connect(lambda: self.app.devices.devicesReceived([]))
+        self.assertFalse(self.nav.requestProfile(2))
+        self.assertFalse(self.nav.validReview)
+        until(lambda: not self.app.thread.worker._pending)
+        self.assertEqual(pad.slot if code == "k6" else pad.active, 0)
+
+    def test_finishing_focused_text_cannot_redirect_a_native_slot_request(self):
+        self.check_reentrant_slot("k6")
+
+    def test_finishing_focused_text_cannot_redirect_a_legacy_slot_request(self):
+        self.check_reentrant_slot("k5")
 
     def test_native_switch_cannot_discard_a_later_lighting_edit(self):
         pad = self.open_editor("k6")
@@ -87,17 +128,44 @@ class NavigationReviewTests(MockBusTests):
         self.assertTrue(replacement[0])
         self.assertEqual(self.nav.validReview, replacement[0])
 
+    def test_restore_cannot_be_approved_while_a_live_test_owns_the_handle(self):
+        self.open_editor("k6")
+        owner = self.profile.native
+        library = self.app.library
+        library.backup(library.epoch, "Desk")
+        until(lambda: not library.busy)
+        entry = library.entries[0]["id"]
+        review = library.reviewRestore(library.epoch, entry)
+        self.assertTrue(review)
+        running = Event()
+
+        def vibrate(tick, stop, seconds):
+            running.set()
+            stop.wait(5)
+
+        with patch("flydigi.drivers.feedback.ProfileVibrationTest"), \
+                patch("flydigi.drivers.native_live.refresh_rumble", side_effect=vibrate):
+            operation = owner.live.start("vibration", 0)
+            try:
+                until(running.is_set)
+                self.assertFalse(library.validReview(review))
+                self.assertFalse(self.nav.reviewRestore(review))
+                self.assertFalse(library.reviewRestore(library.epoch, entry))
+            finally:
+                owner.live.stop(operation)
+                until(lambda: not owner.live.running)
+        self.assertTrue(library.reviewRestore(library.epoch, entry))
+
     def test_displaced_restore_retires_its_library_review_only(self):
         self.open_editor("k6")
         library = self.app.library
-        selector = self.app.devices.pad
-        library.backup(selector, 0, "Desk")
+        library.backup(library.epoch, "Desk")
         until(lambda: not library.busy)
-        review = library.reviewRestore(selector, 0, library.entries[0]["id"])
+        review = library.reviewRestore(library.epoch, library.entries[0]["id"])
         number = self.nav.reviewRestore(review)
         self.assertTrue(number)
         replacement, sent = [], []
-        library.requested.connect(sent.append)
+        self.app.apexLibrary.requested.connect(sent.append)
         self.on_release(lambda: replacement.append(self.nav.prepare("close")))
         self.nav.proceed(number)
         self.assertFalse(sent or library.restoring)

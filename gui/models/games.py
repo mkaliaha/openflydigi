@@ -15,7 +15,7 @@ from PySide6.QtQml import QmlElement
 from flydigi import games, prefs
 
 # See gui/models/device.py for what these two names do.
-QML_IMPORT_NAME = "Apex5"
+QML_IMPORT_NAME = "OpenFlydigi"
 QML_IMPORT_MAJOR_VERSION = 1
 
 TIER_LABELS = {

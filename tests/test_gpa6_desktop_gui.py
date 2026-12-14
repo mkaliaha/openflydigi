@@ -31,18 +31,38 @@ class DesktopEdits(MockBusTests):
         directory = self.bus.parent / "data/openflydigi" / ("vader5" if vader else "apex6") / "recovery"
         storage = vader_packages if vader else apex_library
 
+        controller = nav.currentNative
+        self.assertIs(controller, (v if vader else p).native)
+        other = (p if vader else v).native
+
+        # Both bindings serve one page. Only the optional trigger scenes,
+        # actuator and package formats have concrete editor components.
+        for section in nav.sections:
+            if section["page"] != "Gpa6Page":
+                continue
+            key = section["key"]
+            self.assertIs(nav.pageProperties(key)["controller"], controller)
+            self.assertTrue(controller.featureName(key))
+            if key != "vibration":
+                self.assertEqual(controller.featureName(key), other.featureName(key))
+        self.assertEqual(bool(controller.featureName("triggerScenes")), not vader)
+        self.assertIs(controller.featureProperties("buttons")["editor"], controller.profile.buttons)
+
         def changes():
             return [cmd for cmd, _ in pad.history if cmd not in (1, 4, 7, 0xa1, 0xa3)]
 
         def review(lighting, save):
-            number = nav.requestNativeWrite(vader, lighting, save)
+            number = nav.requestNativeWrite(controller, lighting, save)
             self.assertTrue(number)
             self.assertEqual(nav.validReview, number)
             return number
 
-        self.assertFalse(nav.requestNativeWrite(not vader, False, True))
-        self.assertFalse(nav.requestNativeWrite(vader, False, False))
+        self.assertFalse(nav.requestNativeWrite(other, False, True))
+        self.assertFalse(nav.requestNativeWrite(controller, False, False))
         buttons = v.buttons if vader else p.nativeButtons
+        revision = controller.revision
+        buttons.resetButton()
+        self.assertEqual(controller.revision, revision)
         buttons.addAction()
         stale = review(False, True)
         if vader:

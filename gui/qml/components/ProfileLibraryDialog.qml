@@ -8,31 +8,78 @@ import QtQuick.Controls as Controls
 import QtQuick.Layouts
 import QtQuick.Dialogs as Dialogs
 import org.kde.kirigami as Kirigami
-import Apex5
+import OpenFlydigi
 
 Kirigami.Dialog {
     id: library
     objectName: "profileLibraryDialog"
-    title: "Apex 6 profile library"
+    title: "Profile library"
     standardButtons: Kirigami.Dialog.Close
     preferredWidth: Kirigami.Units.gridUnit * 29
 
-    readonly property bool onPad: App.padReady && !App.devices.currentIsDock && App.profile.apex6
-                                  && App.profile.loaded && App.profile.canSaveToFlash
-    readonly property bool clean: !App.profile.dirty && !App.lighting.dirty
-                                  && !App.profile.writing && !App.lighting.writing
-    readonly property var entry: App.library.entries[entries.currentIndex] || ({})
-    property string chosenId
-    property string chosenName
-    property string chosenWarnings
-    property string destination
-    property string destinationLabel
-    property int slot
-    onVisibleChanged: if (visible) App.library.refresh()
+    readonly property var entry: App.library.entries[entries.currentIndex] ?? ({})
+    // A native file picker may still deliver its result after close().
+    // Keep each request pinned to the original library and controller.
+    function retireRequests() {
+        importFile.epoch = -1
+        exportFile.epoch = -1
+        removePrompt.epoch = -1
+        importFile.close()
+        exportFile.close()
+        removePrompt.close()
+        restorePrompt.retire()
+    }
+
+    onVisibleChanged: {
+        if (visible)
+            App.library.refresh()
+        else
+            retireRequests()
+    }
+
+    Connections {
+        target: App.library
+        function onEpochChanged() {
+            library.retireRequests()
+            name.clear()
+            if (library.visible)
+                App.library.refresh()
+        }
+        function onPreviewOpened() {
+            // Some packages need an asynchronous preview on Controller.
+            if (library.visible)
+                library.close()
+        }
+    }
 
     ColumnLayout {
         spacing: Kirigami.Units.smallSpacing
 
+        Controls.ComboBox {
+            id: family
+            objectName: "libraryFamily"
+            Layout.fillWidth: true
+            visible: App.library.canChoose
+            enabled: !App.library.busy
+            Accessible.name: "Controller family"
+            wheelEnabled: false
+            model: App.library.families
+            Binding on currentIndex { value: App.library.familyIndex; restoreMode: Binding.RestoreNone }
+            onActivated: index => App.library.selectFamily(index)
+        }
+        Controls.Label {
+            Layout.fillWidth: true
+            font.bold: true
+            visible: !family.visible
+            text: App.library.families[App.library.familyIndex] ?? ""
+        }
+        Controls.Label {
+            Layout.fillWidth: true
+            Layout.preferredWidth: Kirigami.Units.gridUnit * 26
+            wrapMode: Text.Wrap
+            visible: text !== ""
+            text: App.library.note
+        }
         Controls.Label { text: "Saved profiles"; font.bold: true }
         Controls.ComboBox {
             id: entries
@@ -46,10 +93,12 @@ Kirigami.Dialog {
         }
         Controls.Label {
             Layout.fillWidth: true
-            wrapMode: Text.Wrap
+            wrapMode: Text.WrapAnywhere
+            textFormat: Text.PlainText
             text: library.entry.error || (library.entry.source
-                  ? "Captured " + library.entry.source.captured_at + " from Profile "
-                    + (library.entry.source.slot + 1) + " · " + library.entry.source.uid : "")
+                  ? "Profile " + (library.entry.source.slot + 1) + " · " + library.entry.source.uid
+                    + (library.entry.source.mock ? " · Simulated" : "")
+                    + "\nCaptured " + library.entry.source.captured_at : "")
             visible: text !== ""
         }
         Flow {
@@ -59,21 +108,29 @@ Kirigami.Dialog {
                 objectName: "libraryImport"
                 text: "Import…"
                 enabled: !App.library.busy
-                onClicked: importFile.open()
+                onClicked: {
+                    importFile.epoch = App.library.epoch
+                    importFile.open()
+                }
             }
             Controls.Button {
                 objectName: "libraryExport"
                 text: "Export…"
                 enabled: !App.library.busy && !!library.entry.name
-                onClicked: { library.chosenId = library.entry.id; exportFile.open() }
+                onClicked: {
+                    exportFile.epoch = App.library.epoch
+                    exportFile.entryId = library.entry.id
+                    exportFile.open()
+                }
             }
             Controls.Button {
                 objectName: "libraryRemove"
                 text: "Remove…"
                 enabled: !App.library.busy && !!library.entry.id
                 onClicked: {
-                    library.chosenId = library.entry.id
-                    library.chosenName = library.entry.label
+                    removePrompt.epoch = App.library.epoch
+                    removePrompt.entryId = library.entry.id
+                    removePrompt.entryLabel = library.entry.label
                     removePrompt.open()
                 }
             }
@@ -82,51 +139,41 @@ Kirigami.Dialog {
         Controls.Label {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
-            text: library.onPad ? App.devices.currentLabel + " · Profile " + (App.profile.cfgId + 1)
-                                : "Connect an Apex 6 and load its active slot to back up or restore."
+            textFormat: Text.PlainText
+            text: App.library.slot > 0 ? App.devices.currentLabel + " · Profile " + App.library.slot
+                : "Connect a compatible controller and load its active profile to back up or restore."
         }
         Controls.TextField {
             id: name
             objectName: "libraryBackupName"
             Layout.fillWidth: true
             placeholderText: "Name for a new backup"
-            enabled: library.onPad && !App.library.busy
+            maximumLength: 120
+            enabled: App.library.canBackup && !App.library.busy
         }
         Controls.Button {
             objectName: "libraryBackup"
             text: "Back up active slot"
-            enabled: library.onPad && !App.library.busy
-            onClicked: App.library.backup(App.devices.pad, App.profile.cfgId, name.text)
+            enabled: App.library.canBackup && !App.library.busy
+            onClicked: App.library.backup(App.library.epoch, name.text)
         }
         Controls.Button {
             objectName: "libraryRestore"
             text: "Restore selected profile…"
-            enabled: library.onPad && library.clean && !!library.entry.name && !App.library.busy
-            onClicked: {
-                library.chosenId = library.entry.id
-                library.chosenName = library.entry.name
-                library.destination = App.devices.pad
-                library.destinationLabel = App.devices.currentLabel
-                library.slot = App.profile.cfgId
-                const review = App.library.reviewRestore(library.destination, library.slot, library.chosenId)
-                if (review) {
-                    restorePrompt.review = App.navigation.reviewRestore(review)
-                    library.chosenWarnings = App.library.reviewWarnings(review)
-                    if (restorePrompt.review)
-                        restorePrompt.open()
-                }
-            }
+            enabled: App.library.canRestore && !!library.entry.name && !App.library.busy
+            onClicked: restorePrompt.request()
         }
         Controls.Label {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
-            visible: library.onPad && !library.clean
+            visible: App.library.dirty
             text: "Backups read the slot on the controller. Apply or discard your pending edits before restoring."
         }
         Controls.Label {
             objectName: "libraryMessage"
             Layout.fillWidth: true
             wrapMode: Text.WrapAnywhere
+            textFormat: Text.PlainText
             text: App.library.busy ? "Working…" : App.library.message
             visible: text !== ""
         }
@@ -134,28 +181,77 @@ Kirigami.Dialog {
 
     Dialogs.FileDialog {
         id: importFile
-        title: "Import Apex 6 profile"
+        objectName: "libraryImportFile"
+        property int epoch: -1
+        title: "Import a profile"
         nameFilters: ["Profile packages (*.json)"]
-        onAccepted: App.library.importFile(selectedFile)
+        onRejected: epoch = -1
+        onAccepted: {
+            const request = epoch
+            epoch = -1
+            if (request === App.library.epoch)
+                App.library.importFile(request, selectedFile)
+        }
     }
     Dialogs.FileDialog {
         id: exportFile
-        title: "Export Apex 6 profile to a new file"
+        objectName: "libraryExportFile"
+        property int epoch: -1
+        property string entryId
+        title: "Export a profile to a new file"
         nameFilters: ["Profile packages (*.json)"]
         defaultSuffix: "json"
         fileMode: Dialogs.FileDialog.SaveFile
-        onAccepted: App.library.exportFile(library.chosenId, selectedFile)
+        onRejected: epoch = -1
+        onAccepted: {
+            const request = epoch
+            epoch = -1
+            if (request === App.library.epoch)
+                App.library.exportFile(request, entryId, selectedFile)
+        }
     }
     Kirigami.PromptDialog {
         id: restorePrompt
         objectName: "libraryRestorePrompt"
         property int review
-        onClosed: App.navigation.cancel(review)
-        title: "Restore " + library.chosenName + "?"
-        subtitle: "Replace Profile " + (library.slot + 1) + " on " + library.destinationLabel
-                  + " (" + library.destination + "). A recovery copy will be saved before writing. "
+        property string chosenName
+        property string chosenWarnings
+        property string destination
+        property string destinationLabel
+        property int slot
+        function retire() {
+            App.navigation.cancel(review)
+            review = 0
+            close()
+        }
+        function request() {
+            const epoch = App.library.epoch
+            chosenName = library.entry.name
+            destination = App.devices.pad
+            destinationLabel = App.devices.currentLabel
+            slot = App.library.slot
+            const preview = App.library.reviewRestore(epoch, library.entry.id)
+            if (!preview || epoch !== App.library.epoch)
+                return
+            review = App.navigation.reviewRestore(preview)
+            if (!review)
+                return
+            if (!library.visible || epoch !== App.library.epoch) {
+                retire()
+                return
+            }
+            chosenWarnings = App.library.reviewWarnings(preview)
+            open()
+        }
+        onClosed: {
+            App.navigation.cancel(review)
+            review = 0
+        }
+        title: "Restore " + chosenName + "?"
+        subtitle: "Replace Profile " + slot + " on " + destinationLabel
+                  + " (" + destination + "). A recovery copy will be saved before writing. "
                   + "The controller may retain these changes after a restart."
-                  + (library.chosenWarnings ? "\n\n" + library.chosenWarnings : "")
+                  + (chosenWarnings ? "\n\n" + chosenWarnings : "")
         standardButtons: Kirigami.Dialog.Cancel
         customFooterActions: Kirigami.Action {
             text: "Restore"
@@ -168,11 +264,20 @@ Kirigami.Dialog {
     }
     Kirigami.PromptDialog {
         id: removePrompt
-        title: "Remove " + library.chosenName + " from the library?"
+        objectName: "libraryRemovePrompt"
+        property int epoch: -1
+        property string entryId
+        property string entryLabel
+        title: "Remove " + entryLabel + " from the library?"
         standardButtons: Kirigami.Dialog.Cancel
+        onClosed: epoch = -1
         customFooterActions: Kirigami.Action {
             text: "Remove"
-            onTriggered: { App.library.remove(library.chosenId); removePrompt.close() }
+            enabled: removePrompt.visible && removePrompt.epoch === App.library.epoch && !App.library.busy
+            onTriggered: {
+                App.library.remove(removePrompt.epoch, removePrompt.entryId)
+                removePrompt.close()
+            }
         }
     }
 }

@@ -3,7 +3,7 @@
 Check the model before applying an edit. Apex 5 uses a working copy that
 can be saved to flash. An Apex 6 can retain an edit as soon as you apply it.
 Vader 5 Pro on 7.1.x.x follows the Apex 5 code path. On 7.2.2.8,
-DeviceType 130 uses its [own editor](../guides/controllers.md#vader-5-pro).
+DeviceType 130 uses the [GPA6 editor](../guides/controllers.md#vader-5-pro) with restricted device access.
 [Compare GPA6 desktop controls](../guides/controllers.md#apex-6-and-vader-5-pro-in-the-desktop-app)
 or check [support by model](../../PROGRESS.md).
 
@@ -42,10 +42,29 @@ verification fails or the bytes conflict. Offer **Check again** or a
 deliberate discard and reload. A failed reload retires any consent to
 discard. An ordinary poll cannot clear an unconfirmed mutation.
 
+### Profile library
+
+[ProfileCatalog](../../gui/models/profile_catalog.py) supplies one dialog
+on Controller and Devices. The selected native controller determines the
+package format. Offline users can select a family for local operations.
+Changing format, selecting another controller or retiring a connection
+invalidates outstanding file dialogs and approvals. A late listing
+updates its original collection only. An entry can be copied to another
+compatible controller, so filtering on the original UUID would hide
+legitimate backups. The restore review still binds the exact destination.
+
+The shared [file task](../../gui/jobs/library.py) runs without a device
+handle. Apex restore reviews use the immutable package from the listing.
+The restricted adapter requests a preview on the worker and opens
+Controller for confirmation. Each adapter rechecks the reviewed file
+and device before writing. A full Vader backup also covers global
+settings. Importing it into the library extracts the portable profile.
+Full recovery remains a separate **Restore…** action on Controller.
+
 ## Vader 5 Pro on GPA6
 
-The [Vader model](../../gui/models/vader5.py) owns the selected controller’s
-reviewed baseline and working copy. Device settings write immediately.
+The [Vader adapter](../../gui/models/vader5.py) supplies the selected
+handle to the common editor for each operation. Device settings write immediately.
 Lighting and mapping/vibration each have their own Apply action. The worker
 submits only the participating changes and merges verified values into
 the baseline. Drafts on other pages remain local. An unfinished macro blocks
@@ -231,7 +250,7 @@ value would leave other clients' cached profiles looking current.
 
 ## QML model registration
 
-QML binds to the `App` singleton in module `Apex5 1.0`. Models are registered
+QML binds to the `App` singleton in module `OpenFlydigi 1.0`. Models are registered
 with `QmlElement` decorators so `qmllint` can use the generated type information.
 
 See [static checking](../../gui/README.md#static-checking). The
@@ -254,7 +273,7 @@ maintained in [gui/README.md](../../gui/README.md#tests).
 - The Buttons page binds its list model only for a loaded legacy profile.
   Otherwise `KeyMapModel` would expose editable placeholder rows for every
   [model key](../../flydigi/codecs/legacy/keys.py), 23 on Apex 5 or 25 on Vader 5 Pro.
-  Apex 6 uses a separate editor.
+  Apex 6 and GPA6 Vader use the native editor.
 - `GameFilterModel.total` distinguishes an unavailable game list from a filter
   with no matches.
 - An item's own `visible` property does not prove that it is drawable when an

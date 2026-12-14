@@ -647,7 +647,7 @@ Definitions use `macro_id`, `type`, `interval`, `name`, `steps`. `type` is one
 of the four native strings, **not** the legacy numeric macro enum:
 `press_once`, `press_loop_immediate`, `press_loop_wait`, `press_hold`.
 Bindings refer to definitions in the selected layer. The desktop uses
-`Apex6MacrosModel` in `gui/models/apex6_macros.py` to edit drafts by layer
+`Gpa6MacrosModel` in `gui/models/gpa6_macros.py` to edit drafts by layer
 and macro ID. Legacy profiles identify macros by key.
 
 Steps reuse the existing recorder's relative `delay` and `event` conventions:

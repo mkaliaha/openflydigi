@@ -19,7 +19,7 @@ import QtQuick.Layouts
 import QtQuick.Controls as Controls
 import org.kde.kirigami as Kirigami
 import org.kde.kirigamiaddons.formcard as FormCard
-import Apex5
+import OpenFlydigi
 
 import "../components"
 
@@ -28,8 +28,7 @@ Kirigami.ScrollablePage {
     objectName: "macrosPage"
     title: "Macros"
 
-    readonly property bool blocked: App.profile.apex6 ? !App.profile.canApply
-        : App.device.thirdParty || App.profile.macroWarning !== ""
+    readonly property bool blocked: App.device.thirdParty || App.profile.macroWarning !== ""
 
     actions: [
         Kirigami.Action {
@@ -37,7 +36,7 @@ Kirigami.ScrollablePage {
             text: "Record a macro"
             icon.name: "media-record"
             enabled: App.padReady && App.profile.loaded && !page.blocked && !App.macroRecording
-                     && (App.profile.apex6 ? App.profile.nativeMacros.canAdd : App.profile.macros.canAdd)
+                     && App.profile.macros.canAdd
             onTriggered: recordDialog.open()
         },
         // Building one is the other half of the same job, and the reason it is
@@ -48,7 +47,6 @@ Kirigami.ScrollablePage {
         Kirigami.Action {
             objectName: "buildAction"
             text: "Build a macro"
-            visible: !App.profile.apex6
             icon.name: "list-add"
             enabled: !App.switchingPad && App.profile.loaded && App.profile.macros.canAdd
                      && App.profile.macros.canAddStep
@@ -57,18 +55,11 @@ Kirigami.ScrollablePage {
         }
     ]
 
-    footer: ProfileFooter { macroPage: true }
+    footer: ProfileFooter {}
 
     ColumnLayout {
         spacing: 0
         enabled: !App.switchingPad && !App.profile.reloadRequired
-
-        Loader {
-            Layout.fillWidth: true
-            active: App.profile.apex6 && App.profile.loaded
-            visible: active
-            sourceComponent: NativeFeature { sectionId: "macros" }
-        }
 
         // Not a warning about something that might go wrong: with another
         // driver holding the pad the gamepad node stops reporting, so a
@@ -78,7 +69,7 @@ Kirigami.ScrollablePage {
             objectName: "macrosThirdParty"
             Layout.fillWidth: true
             Layout.margins: Kirigami.Units.largeSpacing
-            visible: !App.profile.apex6 && App.device.thirdParty
+            visible: App.device.thirdParty
             type: Kirigami.MessageType.Warning
             text: "Other software is allowed to take the pad over"
                   + (App.device.controlBy !== ""
@@ -115,9 +106,7 @@ Kirigami.ScrollablePage {
             visible: !App.profile.loaded
             icon.name: "input-gaming"
             text: "No profile open"
-            explanation: App.profile.apex6
-                         ? "Reload from the controller to read its active profile."
-                         : "Pick a profile on the Controller page. Reading one "
+            explanation: "Pick a profile on the Controller page. Reading one "
                          + "makes the pad re-seat its trigger motors, so it "
                          + "only happens when you ask."
         }
@@ -126,7 +115,7 @@ Kirigami.ScrollablePage {
             objectName: "macrosEmpty"
             Layout.fillWidth: true
             Layout.margins: Kirigami.Units.gridUnit
-            visible: !App.profile.apex6 && App.profile.loaded && App.profile.macros.count === 0
+            visible: App.profile.loaded && App.profile.macros.count === 0
             icon.name: "media-record"
             text: "No macros in this profile"
             explanation: "A macro is a sequence of button presses the pad "
@@ -135,7 +124,7 @@ Kirigami.ScrollablePage {
         }
 
         Repeater {
-            model: App.profile.loaded && !App.profile.apex6 ? App.profile.macros : null
+            model: App.profile.loaded ? App.profile.macros : null
 
             // A whole card per macro rather than rows in one card: a macro has
             // a heading, three controls and a step list, and the rows of two
@@ -266,7 +255,7 @@ Kirigami.ScrollablePage {
 
         FormCard.FormCard {
             Layout.topMargin: Kirigami.Units.largeSpacing
-            visible: App.profile.loaded && !App.profile.apex6
+            visible: App.profile.loaded
 
             FormCard.FormTextDelegate {
                 objectName: "macroBudget"
@@ -491,12 +480,10 @@ Kirigami.ScrollablePage {
                 icon.name: recordDialog.recording
                            ? "media-playback-stop" : "media-record"
                 enabled: recordDialog.recording || (App.padReady && App.profile.loaded && !page.blocked
-                         && (App.profile.apex6 ? App.profile.nativeMacros.canAdd : App.profile.macros.canAdd))
+                         && App.profile.macros.canAdd)
                 onTriggered: {
                     if (recordDialog.recording)
                         App.stopMacroRecording();
-                    else if (App.profile.apex6)
-                        App.recordNativeMacro();
                     else
                         App.profile.macros.record(keyPicker.currentIndex);
                 }
@@ -523,15 +510,9 @@ Kirigami.ScrollablePage {
                 wrapMode: Text.WordWrap
                 text: recordDialog.preparing
                       ? "Preparing the selected gamepad. Wait for Stop before pressing buttons."
-                      : recordDialog.recording && App.profile.apex6
-                      ? "Recording — play the sequence on the pad. Recording stops at 32 steps or after 30 seconds."
                       : recordDialog.recording
                       ? "Recording — play the sequence on the pad. Anything "
                         + "still held down is released at the end."
-                      : App.profile.apex6
-                      ? "Record macro " + App.profile.nativeMacros.newId + " in "
-                        + App.profile.nativeMacros.layerNames[App.profile.nativeMacros.layer]
-                        + ". Record up to 32 steps, review them and choose Update macro."
                       : "Pick the key that will run it, press Start, then play "
                         + "the sequence on the pad. Paddles are the usual "
                         + "choice: they can run a macro, and a macro cannot "
@@ -541,7 +522,6 @@ Kirigami.ScrollablePage {
             Controls.ComboBox {
                 id: keyPicker
                 objectName: "macroKeyPicker"
-                visible: !App.profile.apex6
                 Layout.fillWidth: true
                 Layout.leftMargin: Kirigami.Units.largeSpacing
                 Layout.rightMargin: Kirigami.Units.largeSpacing

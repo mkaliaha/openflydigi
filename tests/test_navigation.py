@@ -15,16 +15,19 @@ from gui.navigation_policy import BY_KEY, SECTIONS, Draft, Intent, Review, Selec
 
 class NavigationTests(unittest.TestCase):
     def setUp(self):
-        self.apex = Selection("pad", "k6", False, {"dualsense_relay": True}, False, False)
-        self.vader = Selection("pad", "f5", True, {}, False, False)
-        self.dock = Selection("dock", "f5", False, {}, False, False)
+        self.apex = Selection("pad", True, False, {"dualsense_relay": True}, False, False)
+        self.vader = Selection("pad", True, True, {}, False, False)
+        self.dock = Selection("dock", False, False, {}, False, False)
         self.draft = Draft("uid:first", 1, 42, 0, 0, "k5", False, False, False, False, False, False)
 
     def test_routes_use_stable_identifiers_across_editor_families(self):
         self.assertEqual(len(BY_KEY), len(SECTIONS))
         self.assertEqual(self.vader.next_section("buttons", "pad"), "buttons")
-        self.assertNotEqual(self.vader.page(BY_KEY["buttons"]), self.apex.page(BY_KEY["buttons"]))
-        self.assertTrue(BY_KEY["buttons"].feature)
+        for section in SECTIONS:
+            if section.native:
+                self.assertEqual(self.vader.page(section), "Gpa6Page")
+                self.assertEqual(self.apex.page(section), "Gpa6Page")
+        self.assertTrue(BY_KEY["buttons"].native)
         self.assertEqual(self.vader.next_section("dualsense", "pad"), "controller")
         self.assertEqual(self.dock.next_section("macros", "pad"), "dock")
         self.assertEqual(self.apex.next_section("dock", "dock"), "controller")
@@ -34,7 +37,7 @@ class NavigationTests(unittest.TestCase):
                           "gyro", "vibration", "triggers", "lighting", "setup"])
 
     def test_frontmost_controller_capabilities_drive_navigation(self):
-        legacy = replace(self.vader, vader=False)
+        legacy = replace(self.vader, native=False, restricted=False)
         self.assertFalse(legacy.visible(BY_KEY["triggers"]))
         travel = replace(legacy, capabilities={"trigger_travel": True})
         self.assertTrue(travel.visible(BY_KEY["triggers"]))
@@ -52,7 +55,7 @@ class NavigationTests(unittest.TestCase):
         self.assertTrue(review.matches(10, self.draft))
         self.assertFalse(review.matches(11, self.draft))
         for change in (dict(selector="uid:next"), dict(generation=3), dict(revision=43),
-                       dict(slot=2), dict(vader_revision=1), dict(lighting_staged=True)):
+                       dict(slot=2), dict(native_revision=1), dict(lighting_staged=True)):
             self.assertFalse(review.matches(10, replace(self.draft, **change)))
 
     def test_only_discarded_domains_need_confirmation(self):
@@ -68,7 +71,7 @@ class NavigationTests(unittest.TestCase):
         for intent in (Intent.CLOSE, Intent.TRAY, Intent.PAD):
             self.assertTrue(staged.losses(intent).needs_confirmation)
             self.assertTrue(lights.losses(intent).needs_confirmation)
-            self.assertTrue(replace(self.draft, vader_dirty=True).losses(intent).needs_confirmation)
+            self.assertTrue(replace(self.draft, inactive_dirty=True).losses(intent).needs_confirmation)
 
 
 if __name__ == "__main__":

@@ -7,7 +7,7 @@ from collections import deque
 import json
 import unittest
 
-from test_apex6_gui import App, MockBusTests, blocks, mock, until, xmul
+from test_apex6_gui import App, MockBusTests, ProfileModel, apex_profiles, blocks, mock, until, xmul
 from test_gpa6_family import VARIANTS
 
 
@@ -38,6 +38,80 @@ class NativeSessionTests(MockBusTests):
         self.app.selection.devices_timer.stop()
         pad.history = deque()
         return pad, editor
+
+    def test_offline_recheck_rescans_before_verifying_a_retained_draft(self):
+        pad, editor = self.open_editor(VARIANTS[1])
+        owner = editor.native
+        owner.profile.buttons.addAction()
+        draft = editor.nativeConfig.freeze()
+        # The bus still presents the same pad on the next inventory scan.
+        self.app.devices.devicesReceived([])
+        self.assertTrue(owner.verifyRequired and owner.canReload)
+        self.assertFalse(owner.ready)
+        scans, reads = [], []
+        self.app.devices.refreshRequested.connect(lambda: scans.append(True))
+        editor.loadCurrentRequested.connect(reads.append)
+        owner.checkAgain()
+        self.assertEqual(scans, [True])
+        self.assertFalse(reads)
+        until(lambda: owner.ready and not self.app.thread.worker._pending)
+        self.assertTrue(owner.dirty)
+        self.assertEqual(editor.nativeConfig.freeze(), draft)
+        self.assertFalse({0xa2, 0xa4, 0xa7}.intersection(cmd for cmd, _ in pad.history))
+
+    def test_same_slot_apex_reload_keeps_editor_choices(self):
+        pad, editor = self.open_editor(VARIANTS[1])
+        buttons, sticks, triggers = editor.nativeButtons, editor.nativeSticks, editor.nativeTriggers
+        buttons.source, buttons.layer = 7, 1
+        sticks.side = triggers.side = 1
+        self.app.reload()
+        until(lambda: not self.app.thread.worker._pending)
+        self.assertIn(0xa3, [cmd for cmd, _ in pad.history])
+        self.assertTrue(editor.canApply)
+        self.assertEqual((buttons.source, buttons.layer, sticks.side, triggers.side), (7, 1, 1, 1))
+
+    def test_reentrant_selection_during_merge_retires_the_read_and_its_slot_cache(self):
+        self.bus.write_text(json.dumps({"hide_real": True, "devices": [VARIANTS[1]]}))
+        ctrl = mock.instance("mock:pad0")
+        pad = apex_profiles.Apex6(ctrl, ctrl.uid)
+        original = pad.read().freeze()
+        ctrl.configs[0][5] = xmul.timing(ctrl.ram(5), double_ms=276)
+        changed = pad.read().freeze()
+
+        for return_to_same in (False, True):
+            with self.subTest(return_to_same=return_to_same):
+                editor = ProfileModel()
+                editor.modelCode = "k6"
+                editor.setSlotCount(4)
+
+                def load_original():
+                    editor.clear(original.uid)
+                    editor.setActive(0)
+                    editor.profileLoaded(0, original, "Profile 1")
+
+                reentered = []
+
+                def select_another():
+                    reentered.append(True)
+                    editor.clear("aa" * 16)
+                    if return_to_same:
+                        load_original()
+
+                load_original()
+                requests = []
+                editor.loadCurrentRequested.connect(requests.append)
+                # A changed mapping can merge beside an independent draft.
+                # A synchronous selection while cancelling gestures retires
+                # that authority, even after returning to the same UUID/slot.
+                editor.observeNative(pad.status(), lighting_dirty=True)
+                request, = requests
+                editor.profileReplacing.connect(select_another)
+                accepted = editor.currentProfileLoaded(request, changed, lighting_dirty=True)
+                self.assertEqual(reentered, [True])
+                expected = original if return_to_same else None
+                self.assertEqual(editor.slots.stored(0), expected)
+                self.assertEqual(editor.reviewedSnapshot, expected)
+                self.assertFalse(accepted)
 
     def test_reconnect_status_cannot_release_lighting_after_failed_verification(self):
         pad, editor = self.open_editor(VARIANTS[1])

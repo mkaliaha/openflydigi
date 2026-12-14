@@ -4,7 +4,7 @@
 
 """QML entry point.
 
-The models reach QML as the `App` singleton of the Apex5 module, not as context
+The models reach QML as the `App` singleton of the OpenFlydigi module, not as context
 properties. Importing `gui.app` is what registers the module -- the QmlElement
 decorators run at import time -- so the import below is load-bearing even
 though `App` is only named once here.
@@ -23,12 +23,12 @@ from PySide6.QtWidgets import QApplication
 
 from flydigi.host import environment
 from gui import i18n, watchdog
-from .app import App  # noqa: F401  -- registers the Apex5 QML module
+from .app import App  # noqa: F401  -- registers the OpenFlydigi QML module
 from .tray import DesktopTray
 
 QML_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "qml")
 
-QML_MODULE = "Apex5"
+QML_MODULE = "OpenFlydigi"
 QML_MODULE_MAJOR = 1
 QML_MODULE_MINOR = 0
 

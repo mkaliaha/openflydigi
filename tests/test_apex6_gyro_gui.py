@@ -19,7 +19,7 @@ from flydigi.codecs import legacy as legacy_codec
 from flydigi.domain import controls
 from flydigi.mock.apex6 import FakeApex6
 from gui.app import App
-from gui.models.apex6_gyro import Apex6GyroModel, KEYS, ENABLE_TYPES
+from gui.models.gpa6_gyro import Gpa6GyroModel, KEYS, ENABLE_TYPES
 from gui.models.profile import ProfileModel
 from gui.models.vader5 import SOURCES as VADER_SOURCES
 from tests.qml_harness import TestPad
@@ -74,7 +74,7 @@ class GyroModelTests(unittest.TestCase):
                         if primary in ("c", "z"):
                             # The codec fixture covers all wire IDs. Only Vader
                             # actually has these two physical activation keys.
-                            vader = Apex6GyroModel(self.profile, sources=VADER_SOURCES)
+                            vader = Gpa6GyroModel(self.profile, sources=VADER_SOURCES)
                             vader.key = vader.keyNames.index(primary.upper())
                         else:
                             self.editor.key = KEYS.index(primary)

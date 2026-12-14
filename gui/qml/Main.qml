@@ -20,7 +20,7 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import org.kde.kirigami as Kirigami
-import Apex5
+import OpenFlydigi
 
 import "components"
 
@@ -38,8 +38,8 @@ Kirigami.ApplicationWindow {
     property string sectionId: ""
     property string currentPage: ""
     property string shownKind: ""
-    // Kept as a property of the window so shell tests can inspect the loaded page.
-    readonly property bool showingVaderPage: currentPage === "Vader5Page"
+    // The same page URL can belong to a different controller after selection.
+    property QtObject pageController
 
     function followSelection() {
         const next = App.navigation.nextSection(sectionId, shownKind)
@@ -218,6 +218,7 @@ Kirigami.ApplicationWindow {
     // The window's own view of what it is showing. `pageStack` is a Kirigami
     // type, and anything outside QML that wants to know what is open should
     // ask the window rather than reach through it.
+    readonly property Item openPage: pageStack.currentItem
     readonly property int openPageCount: pageStack.depth
     readonly property string openPageTitle: {
         // currentItem is typed as a plain Item, so the page's own properties
@@ -275,14 +276,14 @@ Kirigami.ApplicationWindow {
     // which is a thing a person does occasionally, against a cost that was
     // being paid on every notification, which is a thing the pad does
     // constantly.
-    function pageFor(section) {
+    function pageFor(section, properties) {
         const url = Qt.resolvedUrl("pages/" + section.page + ".qml")
         const component = Qt.createComponent(url, Component.PreferSynchronous)
         if (component.status === Component.Error) {
             console.error("cannot load " + url + ": " + component.errorString())
             return null
         }
-        return component.createObject(pageStack, App.navigation.pageProperties(section.key))
+        return component.createObject(pageStack, properties)
     }
 
     // Drop a page the window has navigated away from.
@@ -301,16 +302,23 @@ Kirigami.ApplicationWindow {
 
     function navigate(key) {
         const section = sections.find(item => item.key === key)
-        if (!section || (key === sectionId && section.page === currentPage))
+        if (!section)
+            return
+        // Only pages that receive an editor belong to that controller.
+        // Devices can keep its library open across a change of selection.
+        const properties = App.navigation.pageProperties(key)
+        const native = section.native ? App.navigation.currentNative : null
+        if (key === sectionId && section.page === currentPage && native === pageController)
             return
         finishNumberEdit()
-        const page = pageFor(section)
+        const page = pageFor(section, properties)
         if (!page)
             return
         App.navigation.leavePage()
         const leaving = pageStack.currentItem
         sectionId = key
         currentPage = section.page
+        pageController = native
         // replace() on an empty stack has nothing to replace and drops the
         // page on the floor -- it still gets created, just never shown.
         if (pageStack.depth === 0)
@@ -427,7 +435,7 @@ Kirigami.ApplicationWindow {
         interval: 2000
         repeat: true
         running: root.showing && root.sectionId === "controller"
-                 && (App.padReady || App.vader5.available)
+                 && (App.padReady || App.navigation.currentNative?.connected === true)
         onTriggered: App.pollProfile()
     }
 

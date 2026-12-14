@@ -2,13 +2,13 @@
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Legacy adaptive-trigger settings, or native scenes, response and action zones.
+// Adaptive trigger effects and travel limits in the legacy profile.
 
 import QtQuick
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import org.kde.kirigamiaddons.formcard as FormCard
-import Apex5
+import OpenFlydigi
 
 import "../components"
 
@@ -33,51 +33,32 @@ Kirigami.ScrollablePage {
             explanation: "Pick a profile on the Controller page."
         }
 
-        Loader {
-            Layout.fillWidth: true
-            active: App.profile.apex6 && App.profile.loaded
-            visible: active
-            sourceComponent: Apex6TriggerScenesEditor { editor: App.profile.nativeHaptics }
-        }
-
         FormCard.FormHeader {
-            visible: App.profile.apex6 && App.profile.loaded
-            title: "Response and action zones"
-        }
-
-        Loader {
-            Layout.fillWidth: true
-            active: App.profile.apex6 && App.profile.loaded
-            visible: active
-            sourceComponent: NativeFeature { sectionId: "triggers" }
-        }
-
-        FormCard.FormHeader {
-            visible: App.profile.loaded && !App.profile.apex6
+            visible: App.profile.loaded
             title: "Left trigger"
         }
 
         TriggerSide {
             objectName: "leftTrigger"
-            visible: App.profile.loaded && !App.profile.apex6
+            visible: App.profile.loaded
             side: App.profile.triggers.left
             sideName: "left"
         }
 
         FormCard.FormHeader {
-            visible: App.profile.loaded && !App.profile.apex6
+            visible: App.profile.loaded
             title: "Right trigger"
         }
 
         TriggerSide {
             objectName: "rightTrigger"
-            visible: App.profile.loaded && !App.profile.apex6
+            visible: App.profile.loaded
             side: App.profile.triggers.right
             sideName: "right"
         }
 
         FormCard.FormCard {
-            visible: App.profile.loaded && !App.profile.apex6
+            visible: App.profile.loaded
             Layout.topMargin: Kirigami.Units.largeSpacing
 
             FormCard.FormTextDelegate {

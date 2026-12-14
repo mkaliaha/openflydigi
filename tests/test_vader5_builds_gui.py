@@ -85,7 +85,7 @@ class ActiveLightingTests(MockBusTests):
             self.assertFalse(editor.editable)
             self.assertEqual(pad.ram(4), original)
 
-            number = app.navigation.requestVaderReload()
+            number = app.navigation.requestNativeProfile(editor.native, -1)
             self.assertTrue(number)
             app.navigation.proceed(number)
             until(lambda: not editor.busy)

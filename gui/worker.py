@@ -8,6 +8,7 @@ from itertools import count
 from threading import Event
 from PySide6.QtCore import QObject, QThread, Signal, Slot
 
+from flydigi.domain.devices import Driver
 from flydigi.domain.dock import DockSelection
 from .jobs import controller, devices, dock, library, live, profiles, reports, vader
 from .jobs.base import Completion, Job, Progress, Target, Task
@@ -182,11 +183,14 @@ class DeviceWorker(QObject):
 
     @Slot(object)
     def vader_library(self, request):
-        self._submit(library.VaderLibrary(request), None)
+        self._submit(library.LocalLibrary(Driver.VADER5, request), None)
 
     @Slot(object)
     def profile_library(self, request):
-        self._submit(library.ApexLibrary(request), self._pad if request.action in ("backup", "restore") else None)
+        if request.action in ("backup", "restore"):
+            self._submit(library.ApexLibrary(request), self._pad)
+        else:
+            self._submit(library.LocalLibrary(Driver.APEX6, request), None)
 
     @Slot(object)
     def vader_config(self, request):
