@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from threading import Event
 
-from flydigi import blobs, device, gpa6, identity, registry
+from flydigi import blobs, device, gpa6, identity, registry, settings
 from flydigi.application import legacy_profiles as profiles
 from flydigi.domain.devices import OperationCancelled
 from flydigi.drivers.legacy_sessions import LegacyProfiles
@@ -142,28 +142,55 @@ class DeviceExecutor:
             raise ValueError("Select the original Apex 6 controller.")
         return ctrl
 
-    def native(self, task, run, *, slot=None):
+    def _cached_backend(self, ctrl):
+        if self._apex6_backend is None:
+            self._apex6_backend = Apex6Backend(self, ctrl, self._uid)
+            self.publish(reports.BackendChanged("k6", self._apex6_backend.uid))
+        return self._apex6_backend
+
+    def editor_backend(self, uid):
+        """Only lend the selected handle. A fixture may supply it without a picker."""
+        if self._selector and self._selector != f"uid:{uid}":
+            raise ValueError("Controller changed. Reload before applying the profile.")
+        ctrl = self._controller()
+        if getattr(ctrl, "dialect", None) != "gpa6" or (self._uid and self._uid != uid):
+            raise ValueError("Select the original Apex 6 controller.")
+        backend = self._cached_backend(ctrl)
+        if backend.ctrl is not ctrl or backend.uid != uid:
+            raise identity.WrongDevice("Selected Apex 6 UUID changed.")
+        return backend
+
+    def native_failure(self, exc, *, probe=False):
+        cause = exc.__cause__ if isinstance(exc, gpa6.ReloadRequired) and exc.__cause__ else exc
+        if isinstance(cause, (OSError, device.DeviceNotFound, identity.WrongDevice)):
+            self._drop()
+            self.publish(reports.PadUnavailable())
+        elif probe:
+            self.publish(reports.PadUnavailable())
+
+    def settings_failure(self, exc):
+        """SettingsReply carries the disconnection, only a read may retry."""
+        cause = exc.__cause__ if isinstance(exc, gpa6.ReloadRequired) and exc.__cause__ else exc
+        transient = isinstance(cause, (OSError, device.DeviceNotFound, device.DeviceBusy,
+                                       blobs.ProtocolError, settings.SettingsError))
+        disconnected = transient or isinstance(cause, identity.WrongDevice)
+        if disconnected:
+            self._drop()
+        return transient, disconnected
+
+    def native(self, task, run):
         """Try the explicit native handler. A failed native job never falls back to legacy."""
         try:
             ctrl = self._controller()
             if getattr(ctrl, "dialect", None) != "gpa6":
                 return False
-            if self._apex6_backend is None:
-                self._apex6_backend = Apex6Backend(self, ctrl, self._uid)
-                self.publish(reports.BackendChanged("k6", self._apex6_backend.uid))
+            backend = self._cached_backend(ctrl)
             self.check_cancelled()
-            run(self._apex6_backend)
+            run(backend)
         except OperationCancelled:
             raise
         except Exception as exc:
-            if slot is not None and isinstance(exc, gpa6.ReloadRequired) and self._apex6_backend is not None:
-                self._native_uncertain(self._apex6_backend.uid, slot)
-            cause = exc.__cause__ if isinstance(exc, gpa6.ReloadRequired) and exc.__cause__ else exc
-            if isinstance(cause, (OSError, device.DeviceNotFound, identity.WrongDevice)):
-                self._drop()
-                self.publish(reports.PadUnavailable())
-            elif task.probe:
-                self.publish(reports.PadUnavailable())
+            self.native_failure(exc, probe=task.probe)
             self.publish(reports.Failed(f"{task.label}: {exc}"))
             task.reject(self.publish)
         return True

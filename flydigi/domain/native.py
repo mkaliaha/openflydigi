@@ -78,13 +78,15 @@ class Snapshot:
     def block(self, ram: int) -> bytes:
         return self.blocks()[ram]
 
-    def matches_active_state(self, state: Sequence[int], *, mapping_crc: bool = True) -> bool:
+    def matches_active_state(self, state: Sequence[int], *, mapping_crc: bool = True,
+                             global_crc: bool = True) -> bool:
         """A1 hints at changes to the running slot, XMUL and global settings.
 
         A portable profile omits globals. Lighting and motors have no A1
         fingerprint, so even a match cannot authorize a write.
         """
-        return matches_active_blocks(state, self.slot, self.blocks(), mapping_crc=mapping_crc, global_crc=True)
+        return matches_active_blocks(state, self.slot, self.blocks(),
+                                     mapping_crc=mapping_crc, global_crc=global_crc)
 
     def same_baseline(self, other: Snapshot) -> bool:
         """Capture timestamps and a library label carry no write authority."""

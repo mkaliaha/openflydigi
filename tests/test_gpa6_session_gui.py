@@ -9,6 +9,8 @@ import unittest
 
 from test_apex6_gui import App, MockBusTests, ProfileModel, apex_profiles, blocks, mock, until, xmul
 from test_gpa6_family import VARIANTS
+from gui.jobs.gpa6 import Read
+from gui.models.lighting import LightingModel
 
 
 class NativeSessionTests(MockBusTests):
@@ -50,11 +52,12 @@ class NativeSessionTests(MockBusTests):
         self.assertFalse(owner.ready)
         scans, reads = [], []
         self.app.devices.refreshRequested.connect(lambda: scans.append(True))
-        editor.loadCurrentRequested.connect(reads.append)
+        owner.requested.connect(reads.append)
         owner.checkAgain()
         self.assertEqual(scans, [True])
         self.assertFalse(reads)
         until(lambda: owner.ready and not self.app.thread.worker._pending)
+        self.assertTrue(any(isinstance(job.operation, Read) for job in reads))
         self.assertTrue(owner.dirty)
         self.assertEqual(editor.nativeConfig.freeze(), draft)
         self.assertFalse({0xa2, 0xa4, 0xa7}.intersection(cmd for cmd, _ in pad.history))
@@ -83,6 +86,9 @@ class NativeSessionTests(MockBusTests):
                 editor = ProfileModel()
                 editor.modelCode = "k6"
                 editor.setSlotCount(4)
+                lights = LightingModel(editor)
+                lights.controller = editor.native
+                editor.gpa6.bind_lights(lights)
 
                 def load_original():
                     editor.clear(original.uid)
@@ -98,15 +104,20 @@ class NativeSessionTests(MockBusTests):
                         load_original()
 
                 load_original()
+                lights.effect = 2
+                self.assertTrue(editor.native.lightingDirty)
+                self.assertFalse(editor.native.profileDirty)
                 requests = []
-                editor.loadCurrentRequested.connect(requests.append)
+                editor.native.requested.connect(requests.append)
                 # A changed mapping can merge beside an independent draft.
                 # A synchronous selection while cancelling gestures retires
                 # that authority, even after returning to the same UUID/slot.
-                editor.observeNative(pad.status(), lighting_dirty=True)
+                editor.native.status(pad.status())
                 request, = requests
+                self.assertIsInstance(request.operation, Read)
+                self.assertTrue(request.preserve_edits)
                 editor.profileReplacing.connect(select_another)
-                accepted = editor.currentProfileLoaded(request, changed, lighting_dirty=True)
+                accepted = editor.native.finished(request, changed)
                 self.assertEqual(reentered, [True])
                 expected = original if return_to_same else None
                 self.assertEqual(editor.slots.stored(0), expected)

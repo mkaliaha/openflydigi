@@ -119,7 +119,7 @@ class MacroModelTests(unittest.TestCase):
         editor.create(7)
         before = self.model._snapshot()
         sent, refused = [], []
-        self.model.apex6WriteRequested.connect(lambda *a: sent.append(a))
+        self.model.native.requested.connect(sent.append)
         self.model.saveRefused.connect(refused.append)
         editor.setField(0, 1)  # Press B, but release A until its partner is edited.
         self.assertTrue(editor.draftDirty)
@@ -375,13 +375,13 @@ class MacroModelTests(unittest.TestCase):
         editor = self.editor
         editor.create(7)
         self.model.write(False)
-        request = self.model._native_pending
+        request = self.model.native.session.request
         editor.step = 1
         editor.delay = 87
         self.model.nativeButtons.addAction()
         self.assertEqual(editor.delay, 87)
         self.assertTrue(editor.draftDirty)
-        self.assertTrue(self.model.apex6Written(request, request.candidate))
+        self.assertTrue(self.model.native.finished(request, request.candidate))
         self.assertTrue(self.model.dirty)
         editor.commit()
         self.assertTrue(self.model.dirty)

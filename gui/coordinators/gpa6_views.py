@@ -55,7 +55,7 @@ def bind_native_views(app):
     apex["vibration"] = ("Apex6VibrationEditor", dict(editor=profile.nativeHaptics))
     profile.native.present(NativeView(
         selected=lambda: (app.devices.currentCode or profile.modelCode) == "k6" and not app.devices.currentIsDock,
-        editable=lambda: profile.apex6 and not profile.reloadRequired and not app.switchingPad,
+        editable=lambda: profile.apex6 and not app.switchingPad,
         busy=lambda: profile.writing or lights.writing or profile.refreshing,
         restoring=lambda: app.apexLibrary.restoring,
         message=lambda: "",
@@ -75,7 +75,7 @@ def bind_native_views(app):
         selected=lambda: app.devices.currentVader5Gpa6,
         restricted=True,
         restore=pad.restore,
-        editable=lambda: pad.editable,
+        editable=lambda: pad.draftAvailable,
         busy=lambda: pad.busy or pad.writing,
         restoring=lambda: bool(pad.restoreInfo),
         message=lambda: pad.message,

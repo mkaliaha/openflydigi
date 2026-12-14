@@ -311,7 +311,7 @@ class NativeTests(unittest.TestCase):
         self.devices.relayTargetChanged.emit()
         self.editor.reload(self.editor.revision)
         self.original = vader5.read_config(self.pad, expected_uid=self.pad.uid)
-        self.editor.finished(self.editor._pending, self.original.freeze(), "")
+        self.editor.native.finished(self.editor._pending, self.original.freeze(), "")
 
     def test_apex_revert_during_write_matches_qt_free_transition(self):
         profile = ProfileModel()
@@ -323,9 +323,9 @@ class NativeTests(unittest.TestCase):
         profile.profileLoaded(0, before.freeze(), "Profile 1")
         profile.nativeButtons.addAction()
         profile.write(False)
-        request = profile._native_pending
+        request = profile.native.session.request
         profile.setNativeMapping(before.mapping.copy())
-        profile.apex6Written(request, request.candidate)
+        profile.native.finished(request, request.candidate)
         session = EditSession()
         session.opened(before.freeze(), 0, 0)
         session.edited(request.candidate)
@@ -343,7 +343,7 @@ class NativeTests(unittest.TestCase):
         self.editor.reload(self.editor.revision)
         request = self.editor._pending
         self.editor.macros.name = "Later"
-        self.editor.finished(request, self.original.freeze(), "")
+        self.editor.native.finished(request, self.original.freeze(), "")
         self.assertEqual(self.editor.macros.name, "Later")
         self.assertTrue(self.editor.reloadRequired and self.editor.dirty)
 
@@ -353,9 +353,9 @@ class NativeTests(unittest.TestCase):
         draft = self.editor.nativeConfig.blocks()
         external = self.original.copy()
         external.mapping.set_activators("m1", [dict(type="simple", target="a")])
-        self.editor.finished(self.editor._checking, external.freeze(), "")
+        self.editor.native.finished(self.editor._checking, external.freeze(), "")
         self.editor.refreshOnConnect()
-        self.editor.finished(self.editor._pending, external.freeze(), "")
+        self.editor.native.finished(self.editor._pending, external.freeze(), "")
         self.assertTrue(self.editor.verifyRequired and self.editor.dirty)
         self.assertFalse(self.editor.editable)
         self.assertEqual(self.editor.nativeConfig.blocks(), draft)
@@ -365,7 +365,7 @@ class NativeTests(unittest.TestCase):
         self.editor.revalidate()
         external = self.original.copy()
         external.mapping.set_activators("m1", [dict(type="simple", target="a")])
-        self.editor.finished(self.editor._checking, external.freeze(), "")
+        self.editor.native.finished(self.editor._checking, external.freeze(), "")
         self.assertTrue(self.editor.editable and self.editor.lightingDirty)
         self.assertFalse(self.editor.profileDirty)
         self.assertEqual(self.editor.nativeConfig.mapping.blob, external.mapping.blob)
@@ -381,9 +381,9 @@ class ReloadTests(MockBusTests):
     def test_native_recovery_cannot_drop_later_lighting_edits(self):
         self.lights.effect = 2
         self.profile.requireReload(0)
-        self.profile.reloadActive(0)
+        self.profile.native.reload(self.profile.generation)
         self.lights.effect = 3
-        until(lambda: self.profile._current_read is None)
+        until(lambda: not self.profile.native.refreshing)
         self.assertTrue(self.profile.reloadRequired and self.lights.dirty)
         self.assertFalse(self.profile.canApply or self.lights.canWrite)
         self.assertEqual(self.lights.effect, 3)
@@ -395,22 +395,22 @@ class ReloadTests(MockBusTests):
         original = self.lights.effect
         self.lights.effect = 2
         self.profile.requireReload(0)
-        self.profile.reloadActive(0)
+        self.profile.native.reload(self.profile.generation)
         self.lights.effect = original
         self.assertFalse(self.lights.dirty)
-        until(lambda: self.profile._current_read is None)
+        until(lambda: not self.profile.native.refreshing)
         self.assertTrue(self.profile.reloadRequired)
         self.assertEqual(self.lights.effect, original)
         self.assertFalse(self.profile.canApply or self.lights.canWrite)
 
     def test_reload_does_not_clear_dirty_lights_on_intermediate_slot_status(self):
         self.lights.effect = 3
-        self.app.editing.native_refresh_pending = self.app.draftRevision, False
+        self.profile.native.reload(self.profile.generation)
         self.app.editing.active_changed(1)
         self.assertTrue(self.lights.loaded and self.lights.dirty)
         self.assertFalse(self.lights.canWrite)
-        request = self.profile._current_read
-        self.app.editing.current_profile_loaded(request, None)
+        request = self.profile.native.session.request
+        self.profile.native.finished(request, None, "Read failed")
         self.assertTrue(self.profile.reloadRequired and self.lights.dirty)
         self.assertEqual(self.lights.effect, 3)
 

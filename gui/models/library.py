@@ -202,8 +202,6 @@ class ApexLibraryModel(LibraryModel):
         # Install both verified domains before unlocking. A queued reload
         # would leave a window for Save against the previous controller bytes.
         profile.profileLoaded(snapshot.slot, snapshot, snapshot.name)
-        lights.clear(apex6=True, reloading=True)
-        lights.apex6ConfigLoaded(snapshot.block(4), snapshot.uid, snapshot.slot)
 
     @Slot(list, str)
     def finished(self, entries, message):

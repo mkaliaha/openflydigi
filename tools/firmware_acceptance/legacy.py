@@ -28,11 +28,12 @@ PLAYBACK = SRAM + 0x83ac
 class FirmwarePad(LegacyPad):
     path = "offline:vader-7154"
     handlers = {
-        161: 0xbd2c, 162: 0xbe06, 163: 0xbe38, 164: 0xbe9c, 165: 0xbee6,
-        166: 0xbf58, 172: 0xc164, 173: 0xc1c8, 174: 0xc212,
+        4: 0xb662, 161: 0xbd2c, 162: 0xbe06, 163: 0xbe38, 164: 0xbe9c, 165: 0xbee6,
+        166: 0xbf58, 167: 0xbf9c, 168: 0xc002, 169: 0xc04c,
+        172: 0xc164, 173: 0xc1c8, 174: 0xc212,
     }
     # Independent packet counts also catch an SDK-sized short transfer.
-    read_packets = {163: 42, 172: 83}
+    read_packets = {163: 42, 167: 16, 172: 83}
     stored_bytes = 2496
     store_write, store_read = 0x1656e, 0x15a20
     notifications = (0xa1a0, 0xc7bc)
@@ -81,7 +82,7 @@ def run(image: Path) -> None:
     try:
         pad.apply(first.packed, first.packed, save=True)
     except profiles.ProfileWriteRefused:
-        pad.check(set(pad.commands) == {161, 163, 172}, "stale Save did not stop at verification")
+        pad.check(set(pad.commands) == {4, 161, 163, 172}, "stale Save did not stop at verification")
     else:
         raise AssertionError("A stale Save overwrote an onboard recording")
 
@@ -111,3 +112,4 @@ def run(image: Path) -> None:
     pad.check(pad.playback(18, 0, 122) == [16] * 79 + [0] * 42 + [32], "M1 playback after restore")
     print("Vader 7.1.5.4: two onboard recordings, stale Save refusal, 4-packet Apply, "
           "Save-only, reload, M2 repeat and packed restore with original M1 playback passed")
+    FirmwarePad(image).verify_transfers(FirmwarePad(image))

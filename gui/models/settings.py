@@ -110,6 +110,8 @@ class SettingsModel(QObject):
     readRequested = Signal(object)
     writeRequested = Signal(object)
     observed = Signal(dict)
+    globalVerified = Signal(object, object)
+    reviewStale = Signal(object)
     failed = Signal(str, bool)
     status = Signal(str)
 
@@ -121,6 +123,9 @@ class SettingsModel(QObject):
         self._loaded = False
         self._recovery_required = False
         self._target = None
+        self._review = None
+        self._can_edit = lambda: True
+        self._cancel_probe = lambda: None
         self._sequence = self._last_observation = 0
         self._native_settings = Gpa6SettingsModel(
             self, self._settings_view, self._enqueue, lambda message: self.failed.emit(message, False))
@@ -130,11 +135,21 @@ class SettingsModel(QObject):
     def nativeSettings(self):
         return self._native_settings
 
+    def bindNative(self, controller):
+        # The independent settings endpoint still serves standalone pages.
+        # An open profile must honor the same conflict and recovery gates.
+        self._can_edit = lambda: not (controller.reloadRequired or controller.profile_busy)
+        self._cancel_probe = controller.cancel_probe
+        controller.stateChanged.connect(self._native_settings.sync)
+
+    def writing_native(self):
+        return self.apex6 and any(self._pending)
+
     def _settings_view(self):
         if not self._target or self._target.driver is not Driver.APEX6 or not self.loaded:
             return SettingsView()
         return SettingsView(
-            self._target.uid, True,
+            self._target.uid, self._can_edit(),
             {field: self._state[name] for name, field in SETTING_FIELDS.items()},
             {change.name: change.value for change in self._wanted.values()})
 
@@ -142,6 +157,7 @@ class SettingsModel(QObject):
         if not self._target:
             return
         self._target.retired.set()
+        self._review = None
         self._target = None
         self._pending.clear()
         self._wanted.clear()
@@ -193,15 +209,39 @@ class SettingsModel(QObject):
     def _enqueue(self, change):
         name = PAGE_FIELDS[change.name] if self.apex6 else change.name
         self._wanted[name] = change
-        if name not in self._pending:
+        # A0 verifies a whole RAM block. Only dispatch the next field once
+        # the previous readback has rebased the review. An empty key is a read.
+        if name not in self._pending and (not self.apex6 or not any(self._pending)):
             self._submit(name, change)
         self.changed.emit()
 
     def _submit(self, name, change):
         self._sequence += 1
-        request = SettingsRequest(self._target, self._sequence, name, change)
+        request = SettingsRequest(self._target, self._sequence, name, change, self._review)
         self._pending[name] = request
+        if self.apex6:
+            self._cancel_probe()
         self.writeRequested.emit(request)
+
+    def _advance_native(self, reply, wanted, *, reviewed):
+        """Continue a burst only after verifying and adopting the previous A0."""
+        request = reply.request
+        if not (reviewed and reply.confirmed and not reply.error
+                and reply.observed is not None and self.loaded and self._can_edit()):
+            self._wanted.clear()
+            return
+        if request.baseline is not None and (self._review is None
+                                             or self._review.blocks().get(1) != reply.global_data):
+            self._wanted.clear()
+            return
+        if wanted != request.change:
+            self._wanted[request.name] = wanted
+        for field in tuple(self._wanted):
+            change = self._wanted[field]
+            if change.value != self._state.get(field):
+                self._submit(field, change)
+                return
+            del self._wanted[field]
 
     @Slot(object)
     def finished(self, reply):
@@ -209,25 +249,42 @@ class SettingsModel(QObject):
         name = request.name
         if self._target is not request.target or self._pending.get(name) is not request:
             return
-        del self._pending[name]
-        wanted = self._wanted.pop(name, None)
+        reviewed = self._review is request.baseline
         # Another command can read this same block. It can update the verified
         # baseline, but only the owning request can settle an optimistic edit.
-        fresh = request.sequence > self._last_observation
+        fresh = request.sequence > self._last_observation and (not request.change or reviewed)
         if fresh and reply.observed is not None:
             self._last_observation = request.sequence
             self._state = (settings_state(reply.observed) if self._target.driver is Driver.APEX6
                            else dict(reply.observed))
             self._loaded = True
+            if (request.change is not None and reply.confirmed and not reply.error
+                    and reply.global_data is not None):
+                self.globalVerified.emit(request.change, reply.global_data)
+                if self._target is not request.target:
+                    return
             self.observed.emit(self._state)
             if self._target is not request.target:
                 return
+        if self._pending.get(name) is not request:
+            return
+        del self._pending[name]
+        wanted = self._wanted.pop(name, None)
+        native = request.change is not None and request.target.driver is Driver.APEX6
+        if native:
+            self._advance_native(reply, wanted, reviewed=fresh)
+            if self._target is not request.target:
+                return
         if reply.error:
+            if reply.review_stale and request.baseline is not None:
+                self.reviewStale.emit(request.baseline)
+                if self._target is not request.target:
+                    return
             self.failed.emit(reply.error, reply.disconnected)
         elif request.change:
             if not reply.confirmed:
                 self.failed.emit(describe_setting(name, self._state) + " (change not confirmed)", False)
-            elif wanted != request.change and wanted.value != self._state.get(name):
+            elif not native and wanted != request.change and wanted.value != self._state.get(name):
                 # Multiple edits during one exchange collapse to the last one.
                 # Never schedule another write after uncertain verification.
                 self._wanted[name] = wanted
@@ -254,6 +311,24 @@ class SettingsModel(QObject):
     @thirdParty.setter
     def thirdParty(self, value):
         self._set_flag("third_party", value)
+
+    def nativeSnapshot(self, snapshot):
+        """Project the same RAM 1 that the native editor reviewed for Save."""
+        if (not self._target or self._target.driver is not Driver.APEX6
+                or self._target.uid != snapshot.uid):
+            return
+        view = SettingsView.from_snapshot(snapshot, editable=True)
+        self._review = snapshot
+        was_loaded = self.loaded
+        self._recovery_required = False
+        state = settings_state(view.values) if view.values else {}
+        if was_loaded == bool(state) and self._state == state:
+            return
+        self._state = state
+        self._loaded = bool(state)
+        if state:
+            self.observed.emit(state)
+        self.changed.emit()
 
     def setRecoveryRequired(self, required):
         # A settings-only poll can refresh the display data, but cannot

@@ -182,7 +182,8 @@ Kirigami.ScrollablePage {
             visible: active && (!root.lighting || root.controller.loaded)
             // Slots and controller-wide settings have independent gates.
             // A profile write can leave editing open for the next draft.
-            enabled: root.overview || root.settings || root.controller.editable
+            enabled: root.overview || root.settings || (root.controller.editable
+                     && (!root.lighting || !root.controller.refreshing))
             sourceComponent: NativeFeature {
                 controller: root.controller
                 sectionId: root.sectionId

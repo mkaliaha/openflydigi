@@ -10,8 +10,10 @@ LEGACY_CASE = "Vader 5 Pro 7.1.5.4 legacy"
 APEX5_CASE = "Apex 5 7.0.4.5 legacy profiles, inline macros and adaptive triggers"
 RECEIVER_CASE = "Vader 5 Pro 7.2.2.8 simulated 2401"
 APEX_CASE = "Apex 6 and Pro 9.0.8.6 simulated boards"
+PROFILE_CASE = "Paired GPA6 command handlers, deferred slot storage and motor records"
 NATIVE_CASE = "GPA6 dispatcher, mapping, playback, persistence and recovery"
-REQUIRED = (LEGACY_CASE, APEX5_CASE, RECEIVER_CASE, APEX_CASE, NATIVE_CASE)
+PARITY_CASE = "GPA6 mock replies, active RAM and deferred storage against both pinned images"
+REQUIRED = (LEGACY_CASE, APEX5_CASE, RECEIVER_CASE, APEX_CASE, PROFILE_CASE, NATIVE_CASE, PARITY_CASE)
 
 
 def validate(record):

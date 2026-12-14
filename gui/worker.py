@@ -10,9 +10,11 @@ from PySide6.QtCore import QObject, QThread, Signal, Slot
 
 from flydigi.domain.devices import Driver
 from flydigi.domain.dock import DockSelection
-from .jobs import controller, devices, dock, library, live, profiles, reports, vader
+from .jobs import controller, devices, dock, library, live, native, profiles, reports, vader
 from .jobs.base import Completion, Job, Progress, Target, Task
+from .jobs.gpa6 import NativeRequest, Setting
 from .jobs.queue import OrderedQueue
+from .jobs.requests import NativeJob
 
 
 class DeviceWorker(QObject):
@@ -42,6 +44,7 @@ class DeviceWorker(QObject):
     macro_recording_ready = Signal(object)  # original request, after pairing the input reader
     macro_recorded = Signal(object, object, str)  # request, steps or None, error
     active_changed = Signal(int)
+    native_finished = Signal(object, object, str, bool)
     native_status = Signal(object)  # GPA6 A1, passive observation only.
     legacy_status = Signal(int)  # Exact raw slot, passive observation only.
     switch_copy_finished = Signal(object, object)    # LegacySwitchCopy, SwitchCopy or None
@@ -55,11 +58,7 @@ class DeviceWorker(QObject):
     pad_selected = Signal(str)           # earlier requests have finished
     pad_unavailable = Signal()           # the selected handle needs a fresh info read
     backend_changed = Signal(str, str)   # open controller's device code and UID
-    apex6_lighting_loaded = Signal(bytes, str, int)
     current_profile_loaded = Signal(object, object)
-    apex6_lighting_written = Signal(object, str)  # EditResult, UID
-    apex6_profile_written = Signal(object, object)  # ProfileWrite, verified Snapshot
-    apex6_profile_write_failed = Signal(object)    # original ProfileWrite
     apex6_reload_required = Signal(str, int)  # original UUID and requested slot
     profile_write_refused = Signal(str)  # stale request; the current pad is still connected
     profile_load_failed = Signal(int)
@@ -110,6 +109,11 @@ class DeviceWorker(QObject):
 
     @Slot(object)
     def settings_job(self, request):
+        target = request.target
+        if target.driver is Driver.APEX6 and request.change is not None:
+            operation = NativeRequest(target.driver, target.uid, Setting(request.change, request.baseline))
+            self.native_job(NativeJob(operation, settings_request=request))
+            return
         self._submit(controller.ControllerSettings(request), self._pad)
 
     @Slot()
@@ -148,10 +152,7 @@ class DeviceWorker(QObject):
 
     @Slot(object)
     def load_current_profile(self, request):
-        if isinstance(request, profiles.ApexSwitch):
-            self._submit(profiles.SwitchApexProfile(request), self._pad)
-        else:
-            self._submit(profiles.ReadCurrentProfile(request), self._pad)
+        self._submit(profiles.ReadCurrentProfile(request), self._pad)
 
     @Slot(object)
     def reset_profile(self, request):
@@ -165,10 +166,6 @@ class DeviceWorker(QObject):
     def write_profile(self, request, reviewed):
         self._submit(profiles.WriteLegacyProfile(request, reviewed), self._pad)
 
-    @Slot(object)
-    def write_apex6_profile(self, request):
-        self._submit(profiles.WriteApexProfile(request), self._pad)
-
     @Slot()
     def load_lighting(self, slot=-1):
         self._submit(profiles.ReadLighting(slot), self._pad)
@@ -176,10 +173,6 @@ class DeviceWorker(QObject):
     @Slot(bytes, bytes, bool, str, int, object)
     def write_lighting(self, blob, previous, save, uid, slot, reviewed):
         self._submit(profiles.WriteLegacyLighting(blob, previous, save, uid, slot, reviewed), self._pad)
-
-    @Slot(bytes, bytes, bool, str, int, object)
-    def write_apex6_lighting(self, blob, previous, save, uid, slot, reviewed):
-        self._submit(profiles.WriteApexLighting(blob, previous, save, uid, slot, reviewed), self._pad)
 
     @Slot(object)
     def vader_library(self, request):
@@ -191,6 +184,11 @@ class DeviceWorker(QObject):
             self._submit(library.ApexLibrary(request), self._pad)
         else:
             self._submit(library.LocalLibrary(Driver.APEX6, request), None)
+
+    @Slot(object)
+    def native_job(self, job):
+        target = self._pad if job.driver is Driver.APEX6 else None
+        self._submit(native.NativeProfile(job), target)
 
     @Slot(object)
     def vader_config(self, request):
@@ -272,7 +270,7 @@ class DeviceWorker(QObject):
             task.reject(lambda report: report.notify(self))
             return
         if isinstance(task, (profiles.ReadProfile, profiles.ReadLighting, profiles.ReadCurrentProfile,
-                             profiles.WriteLegacyLighting, profiles.WriteApexLighting)):
+                             profiles.WriteLegacyLighting)):
             # These Qt properties have a single pending operation per
             # editor. Supersede by submission identity, even for equal bytes.
             for old in tuple(self._pending.values()):

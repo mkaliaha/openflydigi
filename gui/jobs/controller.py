@@ -5,20 +5,16 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from flydigi import blobs, device, effects, gpa6, identity, motion, settings
+from flydigi import blobs, effects, gpa6, identity, motion, settings
 from flydigi.application import legacy_profiles as profiles
 from flydigi.application.settings import set_setting
 from flydigi.codecs.gpa6 import blocks
 from flydigi.domain.devices import Driver, Operation
 from flydigi.drivers.access import verify_handle
-from flydigi.drivers.journal import RollbackIncomplete
-from flydigi.drivers.apex_profiles import Apex6
 from flydigi.drivers.settings import LegacySettings
-from flydigi.storage import native_settings
 from .requests import SettingsRequest, SettingsReply
 
-from . import gpa6 as jobs, reports
-from .gpa6_sessions import ApexSession
+from . import reports
 from .base import Task
 from .executor import DeviceExecutor
 
@@ -211,7 +207,7 @@ class ActivateProfile(Task):
 
 @dataclass(frozen=True)
 class ControllerSettings(Task):
-    """Keep all consequences of this job, even disconnection, on its reply."""
+    """Cached settings reads and legacy writes. Native edits use NativeJob."""
     request: SettingsRequest
 
     def cancel(self):
@@ -228,18 +224,6 @@ class ControllerSettings(Task):
         request = self.request
         target = request.target
         read = request.change is None
-        recovery = ""
-
-        def publish(before):
-            nonlocal recovery
-            try:
-                path = native_settings.publish_recovery(before)
-            except (OSError, ValueError) as exc:
-                # A local publication failure is unrelated to USB connectivity.
-                raise ValueError(f"Could not create settings recovery copy. No change was sent. {exc}") from exc
-            recovery = str(path)
-            return path
-
         for attempt in (1, 2):
             if target.retired.is_set() or io.stopping.is_set():
                 return
@@ -248,6 +232,8 @@ class ControllerSettings(Task):
                     raise identity.WrongDevice("The selected controller changed.")
                 if target.driver not in (Driver.LEGACY, Driver.APEX6):
                     raise identity.WrongDevice("Unsupported controller settings target.")
+                if not read and target.driver is not Driver.LEGACY:
+                    raise ValueError("Expected a legacy settings edit.")
                 ctrl = io._controller()
                 native = target.driver is Driver.APEX6
                 if native != (getattr(ctrl, "dialect", None) == "gpa6"):
@@ -267,34 +253,13 @@ class ControllerSettings(Task):
                 else:
                     if request.change.uid != target.uid:
                         raise identity.WrongDevice("The settings edit belongs to another controller.")
-                    if native:
-                        io._require_verified_native(target.uid)
-                        native_request = jobs.NativeRequest(target.driver, target.uid, jobs.Setting(request.change))
-                        session = ApexSession(Apex6(ctrl, target.uid), cancelled=target.retired,
-                                              publish_recovery=publish)
-                        result = jobs.dispatch(native_request, session)
-                    else:
-                        result = set_setting(request.change, LegacySettings(ctrl, cancelled=target.retired))
-                    reply = SettingsReply(request, dict(result.fields), result.confirmed, recovery_path=recovery)
+                    result = set_setting(request.change, LegacySettings(ctrl, cancelled=target.retired))
+                    reply = SettingsReply(request, dict(result.fields), result.confirmed)
             except Exception as exc:
-                uncertain = isinstance(exc, RollbackIncomplete)
-                if uncertain:
-                    # A0 edits global RAM. Every slot can persist the change.
-                    io._native_uncertain(target.uid, -1)
-                cause = exc.__cause__ if isinstance(exc, gpa6.ReloadRequired) and exc.__cause__ else exc
-                transient = isinstance(cause, (OSError, device.DeviceNotFound, device.DeviceBusy,
-                                               blobs.ProtocolError, settings.SettingsError))
-                disconnected = transient or isinstance(cause, identity.WrongDevice)
-                if disconnected:
-                    io._drop()
+                transient, disconnected = io.settings_failure(exc)
                 if read and transient and attempt == 1:
                     continue
                 action = "Reading controller settings" if read else "Changing controller settings"
-                message = f"{action}: {exc}"
-                if uncertain:
-                    message += " Reload the controller before writing."
-                if recovery:
-                    message += f" Recovery copy at {recovery}"
-                reply = SettingsReply(request, error=message, disconnected=disconnected, recovery_path=recovery)
+                reply = SettingsReply(request, error=f"{action}: {exc}", disconnected=disconnected)
             io.publish(reports.SettingsFinished(reply))
             return

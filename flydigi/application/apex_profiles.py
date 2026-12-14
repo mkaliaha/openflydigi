@@ -86,6 +86,8 @@ def plan_profile(baseline: Snapshot, candidate: Snapshot, *, trigger_haptic: boo
     if (wanted.source["features_raw"] ^ before.source["features_raw"]) & PROFILE_FEATURES:
         raise ProtocolError("backup capabilities are incompatible with the selected controller")
     wanted.mapping.blob[:] = mapping_for_profile(wanted, before, restore=restore)
+    # Neither a portable restore nor a local edit can supply RAM 1.
+    wanted.observed_global = before.observed_global
     wanted.source = before.source
     wanted.cfg_id = wanted.mapping.cfg_id = baseline.slot
     validate(wanted)

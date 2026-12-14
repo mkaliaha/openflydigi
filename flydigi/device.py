@@ -318,7 +318,7 @@ class Controller:
             except BlockingIOError:
                 return
 
-    def send(self, buf, wait=0.3, until=None, *, before_retry=None):
+    def send(self, buf, wait=0.3, until=None, *, before_retry=None, single_attempt=False):
         """Write a packet and collect replies for `wait` seconds.
 
         `until` is a predicate on the replies so far; when it returns true the
@@ -339,11 +339,13 @@ class Controller:
         report = b"\0" + bytes(buf[1:])
         command = report[3]
         retryable = command in _RECEIVER_READS or command in _RECEIVER_TRANSFERS
-        attempts = 3 if retryable and until is not None and wait > 0 else 1
+        # A dropped status check after a UID check ends the pair. Retrying
+        # only status could authorize a new peer on the same slot.
+        attempts = 3 if retryable and not single_attempt and until is not None and wait > 0 else 1
         with self.claim():
             for attempt in range(attempts):
-                # Slot-addressed reads and transfer headers can switch
-                # profiles. Their owner must revalidate after a timeout.
+                # Reads and headers can select a slot. Data packets target
+                # whichever slot is active at dispatch, including on retry.
                 if attempt and before_retry is not None:
                     before_retry()
                 replies = self._send_report(report, wait, until)
@@ -351,7 +353,6 @@ class Controller:
                     return replies
                 # PR #3 measured suppression of consecutive identical reads.
                 # A different read lets a retry through even across handles.
-                # Keep these probes out of write sequences.
                 if attempt == 0 and attempts > 1 and command in _RECEIVER_READS:
                     separator = checksummed(1 if command == 16 else 16)
                     self._send_report(b"\0" + separator[1:], 0.25, bool)

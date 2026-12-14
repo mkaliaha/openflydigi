@@ -213,7 +213,6 @@ class FakePad:
                       for i in range(slots)}
         # 7.1.5.4 sets version 1.0 and zero count when loading an empty store.
         self.macro_blobs = {i: self._empty_macros() for i in range(slots)}
-        self._pending_macro_write = None
         # Lighting is a separate config with the same transfer shape.
         leds = 10 if model == "f5" else 12
         self.led_blob = bytearray(b"\xff" * (lighting.OFF_FRAMES + 10 * leds * 3))
@@ -266,8 +265,14 @@ class FakePad:
         # dropped packet looks like from the host: the config is live, the
         # caller gets an exception, and nothing says the two happened together.
         self.fail_reads = False
-        self._pending_write = None     # (cfg_id, start_index, count)
-        self._pending_led = None
+        # On the two measured images the transfer start index defaults to
+        # zero and is shared across domains, even after a completed write.
+        self._shared_packets = set()
+        if (device_type, firmware) in ((128, "7.0.4.5"), (130, "7.1.5.4")):
+            self._shared_packets.update((layout.CMD_WRITE_PACK, lighting.CMD_WRITE_PACK))
+            if model == "f5":
+                self._shared_packets.add(layout.CMD_WRITE_MACROS_PACK)
+        self._packet_headers = dict.fromkeys(self._shared_packets, (0, 0, None))
 
         # -- live trigger effects -------------------------------------------
         # Kept per side, because a stored effect does nothing until one of
@@ -588,6 +593,52 @@ class FakePad:
                 self._before_stage = (bytes(self.blobs[slot]), bytes(self.macro_blobs[slot]),
                                       bytes(self.led_slots.get(slot, self.led_blob)))
 
+    def _begin_packets(self, cmd, payload):
+        slot, start, count, _size = payload[:4]
+        targets = self._shared_packets if cmd in self._shared_packets else (cmd,)
+        if self._paged_profiles and slot not in self.blobs:
+            for target in targets:
+                self._packet_headers.pop(target, None)
+            return False
+        self._stage(slot)
+        # A count in the header does not limit subsequent packet indices
+        # on the measured builds. Other mock configurations retain it.
+        header = (slot, start, None if cmd in self._shared_packets else count)
+        for target in targets:
+            self._packet_headers[target] = header
+        return True
+
+    def _write_packet(self, cmd, payload):
+        header = self._packet_headers.get(cmd)
+        if header is None or len(payload) != 1 + legacy.PKG_SIZE:
+            return []
+        slot, start, count = header
+        offset, chunk = payload[0], payload[1:]
+        macro = cmd == layout.CMD_WRITE_MACROS_PACK
+        if macro and count is not None and offset >= count:
+            return []
+        # 165, 169 and 174 carry an offset, no slot. A quick switch after
+        # the header redirects the packet into the newly loaded working RAM.
+        if self._paged_profiles:
+            slot = self.active
+            if slot not in self.blobs:
+                return []
+            self._stage(slot)
+        if macro:
+            blob = self.macro_blobs[slot]
+        elif cmd == lighting.CMD_WRITE_PACK:
+            blob = self.led_slots.get(slot, self.led_blob)
+        else:
+            blob = self.blobs[slot]
+        position = (start + offset) * legacy.PKG_SIZE
+        if position + len(chunk) > len(blob):
+            return []
+        if macro and len(blob) == macro_codec.MACRO_STORE_BYTES:
+            chunk = chunk[:max(0, macro_codec.MACRO_STORE_DATA_BYTES - position)]
+        blob[position:position + len(chunk)] = chunk
+        self.packets_received += 1
+        return [self._ack(cmd, bytes([offset]) if macro else b"")]
+
     def _read(self, payload):
         cfg_id, pkg_size = payload[0], payload[1]
         blob = self.blobs.get(cfg_id)
@@ -645,6 +696,9 @@ class FakePad:
         body[4] = 1
         body[6] = self.active
         for slot, blob in self.blobs.items():
+            # Command 161 reports the saved tag even while 163 reads staged bytes.
+            if slot == self.active and self._before_stage is not None:
+                blob = self._before_stage[0]
             body[7 + 2 * slot:9 + 2 * slot] = blob[layout.OFF_DATA_VERSION:layout.OFF_DATA_VERSION + 2]
         return [bytes(body)]
 
@@ -673,23 +727,12 @@ class FakePad:
         return self._stream(lighting.CMD_READ, blob, payload[0], payload[1])
 
     def _write_start_led(self, payload):
-        if self._paged_profiles and payload[0] not in self.blobs:
-            self._pending_led = None
+        if not self._begin_packets(lighting.CMD_WRITE_PACK, payload):
             return []
-        self._stage(payload[0])
-        self._pending_led = (payload[0], payload[1])
         return [self._ack(lighting.CMD_WRITE_START)]
 
     def _write_pack_led(self, payload):
-        if self._pending_led is None:
-            return []
-        slot, start = self._pending_led
-        index = start + payload[0]
-        chunk = payload[1:]
-        blob = self.led_slots.get(slot, self.led_blob)
-        blob[index * legacy.PKG_SIZE : index * legacy.PKG_SIZE + len(chunk)] = chunk
-        self.packets_received += 1
-        return [self._ack(lighting.CMD_WRITE_PACK)]
+        return self._write_packet(lighting.CMD_WRITE_PACK, payload)
 
     def _apply(self, payload):
         self.active = payload[0]
@@ -741,21 +784,12 @@ class FakePad:
         return [self._ack(layout.CMD_SAVE_SWITCH)]
 
     def _write_start(self, payload):
-        cfg_id, start, count, _size = payload[0], payload[1], payload[2], payload[3]
-        self._stage(cfg_id)
-        self._pending_write = (cfg_id, start, count)
+        if not self._begin_packets(layout.CMD_WRITE_PACK, payload):
+            return []
         return [self._ack(layout.CMD_WRITE_START)]
 
     def _write_pack(self, payload):
-        if self._pending_write is None:
-            return []
-        cfg_id, start, _count = self._pending_write
-        offset, chunk = payload[0], payload[1:]
-        index = start + offset
-        blob = self.blobs[cfg_id]
-        blob[index * legacy.PKG_SIZE : index * legacy.PKG_SIZE + len(chunk)] = chunk
-        self.packets_received += 1
-        return [self._ack(layout.CMD_WRITE_PACK)]
+        return self._write_packet(layout.CMD_WRITE_PACK, payload)
 
     # -- the v3.2 macro store ----------------------------------------------
     #
@@ -776,25 +810,12 @@ class FakePad:
         return self._stream(layout.CMD_READ_MACROS, blob, cfg_id, pkg_size)
 
     def _write_macros_start(self, payload):
-        cfg_id, start, count, _size = payload[0], payload[1], payload[2], payload[3]
-        self._stage(cfg_id)
-        self._pending_macro_write = (cfg_id, start, count)
+        if not self._begin_packets(layout.CMD_WRITE_MACROS_PACK, payload):
+            return []
         return [self._ack(layout.CMD_WRITE_MACROS_START, b"\0")]
 
     def _write_macros_pack(self, payload):
-        if self._pending_macro_write is None:
-            return []
-        cfg_id, start, count = self._pending_macro_write
-        offset, chunk = payload[0], payload[1:]
-        if offset >= count or len(chunk) != legacy.PKG_SIZE:
-            return []
-        index = start + offset
-        blob = self.macro_blobs[cfg_id]
-        if len(blob) == macro_codec.MACRO_STORE_BYTES:
-            chunk = chunk[:max(0, macro_codec.MACRO_STORE_DATA_BYTES - index * legacy.PKG_SIZE)]
-        blob[index * legacy.PKG_SIZE : index * legacy.PKG_SIZE + len(chunk)] = chunk
-        self.packets_received += 1
-        return [self._ack(layout.CMD_WRITE_MACROS_PACK, bytes([offset]))]
+        return self._write_packet(layout.CMD_WRITE_MACROS_PACK, payload)
 
     # -- screen ------------------------------------------------------------
 

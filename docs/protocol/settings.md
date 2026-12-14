@@ -361,10 +361,10 @@ Three commands, sharing the blob transfer of [PROTOCOL.md](../../PROTOCOL.md) §
   * `WriteRgbConfigStart` = **168**, `[4]=6, [5]=cfgId, [6]=startIdx, [7]=nPkts, [8]=pkgSize, [9]=crc`
   * `WriteRgbConfigCommand` = **169**, written in packs: `[4]=len+3, [5]=packNum, [6..]=pack data`
 
-Both LED and mapping blobs move as contiguous runs of changed packets diffed against an `old` blob,
-with a 168-style header per run announcing how many packets follow — so the pad is tracking a
-sequence, and nothing else may interleave (`flydigi/blobs.write_blob` holds `ctrl.claim()` for the
-whole transfer).
+LED and mapping blobs move as contiguous runs of changed packets. Each
+header announces the start and packet count. `flydigi/blobs.write_blob`
+holds `ctrl.claim()` throughout. Only the [qualified UID and bank checks](profiles.md#legacy-transfer-destinations)
+may interrupt a run on Apex 5 7.0.4.5 and Vader 5 Pro 7.1.5.4.
 
 **The Apex 5's config is 380 bytes**, 19 packets of 20, and not the shape the older decompiled
 struct describes — do not assume `id[16]` × 10 or a 490-byte blob:

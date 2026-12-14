@@ -83,6 +83,65 @@ class SaveTests(unittest.TestCase):
                 self.assertEqual(result.macro_reapplied, model == 128)
                 self.assertEqual(result.committed.draft().macro("m1"), draft.macro("m1"))
 
+    def test_switch_after_header_refuses_first_data_packet_and_commit(self):
+        for model, headers in ((128, (164, 168)), (130, (164, 168, 173))):
+            for header in headers:
+                with self.subTest(model=model, header=header):
+                    self.prepare(model)
+                    if header == 173:
+                        draft = self.before.draft()
+                        draft.set_macro("m1", [{"delay": 0, "key": "a", "event": 1},
+                                               {"delay": 80, "key": "a", "event": 0}])
+                        self.mapping = legacy.pack_config(draft)
+
+                    def interrupt(cmd):
+                        if cmd == header:
+                            self.pad.active = 4
+
+                    self.after = interrupt
+                    with self.assertRaises(profiles.ProfileWriteRefused):
+                        self.save(header == 168)
+                    self.assertEqual(self.commands[self.commands.index(header) + 1:], [4, 161])
+                    self.assertEqual(self.pad.active, 4)
+
+    def test_controller_replacement_on_same_bank_stops_before_data(self):
+        for model in (128, 130):
+            for header in (164, 168):
+                with self.subTest(model=model, header=header):
+                    self.prepare(model)
+
+                    def change_uid(cmd):
+                        if cmd == header:
+                            self.pad.uid = "12" * 13
+
+                    self.after = change_uid
+                    with self.assertRaises(profiles.ProfileWriteRefused):
+                        self.save(header == 168)
+                    self.assertEqual(self.commands[self.commands.index(header):], [header, 4])
+
+    def test_unqualified_builds_keep_uninterrupted_packet_runs(self):
+        for model, firmware in ((128, "7.0.4.4"), (130, "7.1.4.4")):
+            with self.subTest(model=model):
+                self.prepare(model)
+                self.pad.versions["main"] = firmware
+                self.assertTrue(self.save(False).saved)
+                self.assertEqual(self.commands[self.commands.index(164) + 1], 165)
+
+    def test_switch_during_contiguous_run_refuses_next_packet(self):
+        for model in (128, 130):
+            with self.subTest(model=model):
+                self.prepare(model)
+
+                def interrupt(cmd):
+                    if cmd == 165:
+                        self.pad.active = 4
+
+                self.after = interrupt
+                with self.assertRaises(profiles.ProfileWriteRefused):
+                    self.save(False)
+                self.assertEqual(self.commands[self.commands.index(164):], [164, 4, 161, 165, 4, 161])
+                self.assertEqual(self.pad.active, 4)
+
     def test_cli_save_reviews_lighting_before_edit(self):
         for model, code in ((128, "k5"), (130, "f5")):
             with self.subTest(model=model):

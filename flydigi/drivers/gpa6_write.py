@@ -22,6 +22,36 @@ Blocks = dict[int, bytes]
 Check = Callable[[], None]
 
 
+class MutationGate:
+    """Check cancellation through staging, then finish verification and rollback.
+
+    Both drivers call this after the last identity check. A4 Begin and
+    chunks still permit cancellation. Abort bypasses the gate entirely.
+    Only a commit, direct command or Save may change the reviewed state.
+    """
+
+    def __init__(self, check_cancelled: Check | None, dispatched: Event | None) -> None:
+        self._check_cancelled = check_cancelled
+        self._dispatched = dispatched
+        self._record: Check | None = None
+
+    def arm(self, record: Check | None) -> None:
+        self._record = record
+
+    def before_send(self, *, staging: bool) -> None:
+        if self._check_cancelled is not None:
+            self._check_cancelled()
+        if staging:
+            return
+        self._check_cancelled = None
+        if self._dispatched is not None:
+            self._dispatched.set()
+            self._dispatched = None
+        if self._record is not None:
+            self._record()
+            self._record = None
+
+
 class Configuration(Protocol):
     def blocks(self) -> Blocks: ...
     def freeze(self) -> Snapshot: ...
@@ -36,7 +66,6 @@ class WriteProtocol:
     read_ram: Callable[[int], bytes]
     build: BuildRules
     arm_step_guard: Callable[[Blocks, Check | None], None]
-    verify_staged: bool = False
     recovery_required: bool = False
 
 
@@ -102,7 +131,7 @@ def execute(pad: WritePad[C], capture: dict[str, Any], plan: Plan, *,
 
     journal.write_profile_steps(
         port.writer, slot, initial, plan.steps, check_identity=port.check_identity,
-        read_ram=port.read_ram, save=plan.save, verify_staged=port.verify_staged,
+        read_ram=port.read_ram, save=plan.save, verify_staged=port.build.verify_staged,
         arm_step_guard=port.arm_step_guard, verify_mapping_crc=port.build.verify_mapping_crc)
 
     # A7 may already be queued. A failed or mismatched final read can never

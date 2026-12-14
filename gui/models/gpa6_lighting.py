@@ -24,15 +24,10 @@ class Gpa6LightingDraft:
     def colour_limit(self) -> int:
         return {1: 1, 2: 8, 3: 8}.get(self.current.mode, 0)
 
-    def verified(self, blob: bytes) -> bool:
-        """A reply for an earlier submission must leave later edits intact."""
-        self._original = LightingConfig(blob)
-        if self.current.blob != blob:
-            return False
-        # A mode such as Streaming does not encode the previous palette.
-        self.current = self._original
-        self._modes = {self.current.mode: self.current}
-        return True
+    def rebase(self, blob: bytes) -> None:
+        """Keep all palettes and newer edits, but undo to the verified bytes."""
+        if self._original.blob != blob:
+            self._original = LightingConfig(blob)
 
     def edit(self, field: str, value: object) -> bool:
         if field == "mode":

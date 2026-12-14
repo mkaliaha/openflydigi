@@ -176,8 +176,9 @@ class SharedJobs(MockBusTests):
                     jobs.dispatch(jobs.NativeRequest(driver, prefix, jobs.Poll()),
                                   replace(session, pad=type(pad)(ctrl, prefix)))
                 change = SettingChange(ctrl.uid, "quick_switch", False)
-                wrong_setting = jobs.Setting(change, None if vader else before)
-                settings_session = session if vader else replace(session, cancelled=Event(), check_cancelled=None)
+                wrong_setting = jobs.Setting(change, None if vader else replace(before, uid="aa" * 16))
+                settings_session = session if vader else replace(
+                    session, cancelled=Event(), dispatched=Event(), check_cancelled=None)
                 with self.assertRaises((ValueError, identity.WrongDevice)):
                     jobs.dispatch(jobs.NativeRequest(driver, ctrl.uid, wrong_setting), settings_session)
                 # A mixed lifetime would silently ignore one of the
@@ -192,7 +193,7 @@ class SharedJobs(MockBusTests):
                                       settings_session)
                     with self.assertRaises(ValueError):
                         jobs.dispatch(jobs.NativeRequest(driver, ctrl.uid, setting),
-                                      replace(settings_session, dispatched=Event()))
+                                      replace(settings_session, dispatched=None))
                 other = replace(before, uid="aa" * 16)
                 with self.assertRaises(identity.WrongDevice):
                     jobs.dispatch(jobs.NativeRequest(driver, ctrl.uid, jobs.Switch(other, 2)), session)

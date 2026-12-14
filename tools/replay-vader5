@@ -22,6 +22,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tools")]
 from firmware_acceptance.apex import ApexLoader
+from firmware_acceptance.native_profiles import ApexProfiles, settings
 from firmware_acceptance.machine import FLASH, INPUT
 from firmware_acceptance.vader import Firmware
 from flydigi import gpa6
@@ -81,7 +82,32 @@ def replay(fw, suite, raw):
     return "exact" if loads == [0] else "read back but failed to load"
 
 
-def inventory(fw, factory, web, apex):
+def roundtrip(board, wrapped, *, pro):
+    """Compare persisted XMUL after the active slot has actually changed twice."""
+    if pro:
+        p = board.boot()
+        p.write_ram(5, wrapped, expected=p.ram_info(5))
+    else:
+        # replay() has already exercised the full dispatcher and queued load.
+        p = gpa6.Protocol(board)
+    assert p.slot() == 0 and p.read_ram(5) == wrapped
+    p.save_slot(0)
+    board.call(0x1d600 if pro else 0x22e34)
+    assert board.store[3 if pro else b"dev_map_0"] == wrapped
+    for slot in (1, 0):
+        assert p.ask(0xa2, 11, bytes([slot]))[0] == slot
+        board.call(0x1c7c8 if pro else 0x22108)
+        assert p.slot() == slot
+        if not pro:
+            assert board.activate() == [0]
+    assert p.read_ram(5) == wrapped
+    if pro:
+        # A separate call to the mapping engine tests the returned bytes.
+        # The Pro harness does not run the board's scheduler.
+        assert board.load(wrapped) == 0
+
+
+def inventory(fw, factory, web, apex, board):
     cases = list(mappings())
     source = vader5.read_config(fw, expected_uid=gpa6.Protocol(fw).uid())
 
@@ -99,11 +125,18 @@ def inventory(fw, factory, web, apex):
     for suite, raw in cases:
         status = replay(fw, suite, raw)
         assert accepted(raw) == (status == "exact"), (suite, status)
+        wrapped = ram_blocks.wrap_blob(raw)
+        if status == "exact":
+            roundtrip(fw, wrapped, pro=False)
+        if board:
+            roundtrip(board, wrapped, pro=True)
         results[suite, status] += 1
     print("Original XMUL", dict(results))
     assert sum(results.values()) == 483
     assert {k: v for k, v in results.items() if k[1] != "exact"} == {
         ("activators", "commit refused"): 2, ("gyro", "normalized"): 8}
+    if apex:
+        print("Original XMUL after A4, A7 and switching away and back: Pro 483 exact, Vader 473 exact")
     if not web:
         return
     inputs = [raw.hex() for _, raw in cases] + [factory[4:].hex()]
@@ -155,35 +188,6 @@ def inventory(fw, factory, web, apex):
     assert {k: v for k, v in results.items() if k[1] != "exact"} == {
         ("activators", "read back but failed to load"): 6,
         ("zones", "read back but failed to load"): 8}
-
-
-def settings(fw):
-    counts = Counter()
-    for case in fixture("config")["lighting"]:
-        p = fw.boot()
-        p.write_ram(4, bytes.fromhex(case["wrapped_hex"]), expected=p.ram_info(4))
-        counts["lighting"] += 1
-    for field, offset, values in ram_blocks.GLOBAL_FIELDS.values():
-        for value in values:
-            p = fw.boot()
-            expected = bytearray(p.read_ram(1))
-            data = int(value).to_bytes(2 if field == 33 else 1, "little")
-            expected[offset + 2:offset + 2 + len(data)] = data
-            p.set_global(field, data)
-            assert p.read_ram(1) == expected
-            counts["global"] += 1
-    modes = [(0, b""), (2, bytes.fromhex("00 40 06"))]
-    modes.extend((1, bytes.fromhex(case["params_hex"])) for case in fixture("haptics")["scenes"])
-    for index, side in enumerate(("left", "right")):
-        for mode, params in modes:
-            p = fw.boot()
-            expected = MotorConfig(p.read_ram(6))
-            expected.set_trigger(side, mode, params)
-            p.configure_trigger(index, mode, params)
-            assert p.read_ram(6) == expected.blob
-            counts["motor"] += 1
-    print("Verified RAM edits", dict(counts))
-    assert counts == {"lighting": 12, "global": 275, "motor": 124}
 
 
 def bind(cfg, source, mode, target="x"):
@@ -1473,16 +1477,19 @@ def main():
     if not __debug__:
         parser.error("replay requires Python assertions")
     fw = Firmware(args.image)
-    apex = ApexLoader(args.apex_pro) if args.apex_pro else None
+    apex = args.apex_pro
     run_checks(fw, apex, args.web)
 
 
-def run_checks(fw, apex=None, web=None):
+def run_checks(fw, apex_path=None, web=None):
     """Run the same dispatcher and playback checks for standalone and tag acceptance."""
     factory = snapshot(fw.boot())[5]
     assert ram_blocks.mapping_header(factory)["version"] == "1.8"
     base = migration.upgrade_to_110(factory)
-    inventory(fw, factory, web, apex)
+    # Independent boards install different storage and peripheral callbacks.
+    apex = ApexLoader(apex_path) if apex_path else None
+    board = ApexProfiles(apex_path) if apex_path else None
+    inventory(fw, factory, web, apex, board)
     settings(fw)
     output_ids(fw, base, apex)
     playback(fw, base)

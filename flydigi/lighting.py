@@ -142,12 +142,12 @@ def read_config(ctrl, cfg_id=0, wait=1.5, retries=3, *, before_retry=None):
                                      before_retry=before_retry), cfg_id)
 
 
-def write_config(ctrl, config, old=None, cfg_id=None, wait=0.5, *, before_run=None):
+def write_config(ctrl, config, old=None, cfg_id=None, wait=0.5, *, before_run=None, before_packet=None):
     """Write lighting back, sending only changed packets."""
     cfg_id = config.cfg_id if cfg_id is None else cfg_id
     return blobs.write_blob(ctrl, CMD_WRITE_START, CMD_WRITE_PACK, cfg_id or 0,
                             config.blob, old.blob if old is not None else None,
-                            wait=wait, before_run=before_run)
+                            wait=wait, before_run=before_run, before_packet=before_packet)
 
 
 class LedConfig:

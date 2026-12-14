@@ -3,6 +3,7 @@
 
 """Lossless native profile drafts and validation, independent of file encoding."""
 import copy
+from dataclasses import replace
 import hashlib
 import re
 
@@ -23,7 +24,7 @@ class ProfileConfig:
     metadata always describes the capture and is never used to select a slot.
     """
 
-    def __init__(self, mapping_blob, lighting_blob, motor_blob, source, *, name="", cfg_id=None):
+    def __init__(self, mapping_blob, lighting_blob, motor_blob, source, *, name="", cfg_id=None, observed_global=None):
         self.mapping = profile.MappingConfig(mapping_blob, cfg_id)
         blocks.lighting_config(lighting_blob)
         self.lighting = bytes(lighting_blob)
@@ -31,21 +32,27 @@ class ProfileConfig:
         self.source = copy.deepcopy(source)
         self.name = name
         self.cfg_id = cfg_id
+        # Controller-wide settings are evidence for a live operation. Only
+        # the three portable domains below belong to a profile package.
+        self.observed_global = None if observed_global is None else bytes(observed_global)
 
     def blocks(self):
         return {5: bytes(self.mapping.blob), 4: bytes(self.lighting), 6: bytes(self.motors.blob)}
 
     def copy(self):
         return ProfileConfig(self.mapping.blob, self.lighting, self.motors.blob,
-                             self.source, name=self.name, cfg_id=self.cfg_id)
+                             self.source, name=self.name, cfg_id=self.cfg_id, observed_global=self.observed_global)
 
     def freeze(self) -> Snapshot:
-        return Snapshot.capture(self)
+        snapshot = Snapshot.capture(self)
+        if self.observed_global is not None:
+            return replace(snapshot, values=((1, self.observed_global), *snapshot.values))
+        return snapshot
 
     @classmethod
     def thaw(cls, value: Snapshot):
         return cls(value.block(5), value.block(4), value.block(6),
-                   value.source(), name=value.name, cfg_id=value.slot)
+                   value.source(), name=value.name, cfg_id=value.slot, observed_global=value.blocks().get(1))
 
     def describe(self):
         blocks = self.blocks()

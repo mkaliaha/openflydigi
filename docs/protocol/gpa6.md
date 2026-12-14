@@ -63,7 +63,7 @@ Waveform frames keep their 8 ms cadence. [Receiver tests](../research/apex6.md#a
 | `0xA3` query | `1, ramId` | `1, status, ramId, slot, length:u16, crc32:u32` |
 | `0xA3` chunk | `0, ramId, chunkIndex, 16` | `0, status, ramId, slot, totalLength:u16, chunkIndex:u8, count:u8, data...` |
 | `0xA4` begin | `0, ramId, length:u16, crc32:u32` | `op, status, ramId, slot, length:u16, crc32:u32` |
-| `0xA4` chunk | `1, byteOffset:u16, count:u8, data...` (up to 16 bytes) | Same layout, length reports cumulative offset |
+| `0xA4` chunk | `1, byteOffset:u16, count:u8, data...` (up to 16 bytes) | Same layout, length reports the highest end offset reached |
 | `0xA4` commit | `2, length:u16, crc32:u32` | Same layout, echoes length and CRC32 |
 | `0xA4` abort | `3` | 10-byte v21 reply. Check only the leading `3, 0` and ignore the remaining fields. |
 | `0xA7` | `1, slot` | `0` |
@@ -104,10 +104,23 @@ chunk indices. A duplicate last A4 chunk was idempotent on the tested Pro.
 OpenFlydigi retries timed-out chunks up to three attempts and never
 automatically repeats begin or commit.
 
+[Paired replay](../../tools/firmware_acceptance/parity.py) on Apex 6 Pro
+150 9.0.8.6 and Vader 5 Pro 7.2.2.8 found that A4 can overwrite an earlier
+offset. An incomplete commit returns status 4 with the received length and
+CRC and consumes the staging buffer. A late commit after abort or refusal
+returns `00 00 02` followed by seven zeros. Check the operation and slot
+as well as the status. Both builds preserved staging across A3 reads, so
+the driver can recheck the complete review before committing on those
+builds. A switch after the last check can still redirect a commit.
+
 A2 selects a resident slot. The shared GPA6 selector sends A2
 once and checks the active slot with A1. An A1 timeout or the previous slot
-allows another read, up to three reads in total. The [Vader firmware replay](../research/vader5.md#guarded-configuration)
-showed the A2 acknowledgment arriving before the slot changed.
+allows another read, up to three reads in total. On both images A2 echoed
+the destination with outgoing checksums before its task stored the
+outgoing profile. A7 acknowledged even a stale slot and its task stored
+the active profile. Both tasks can persist globals. The [live review](../development/gpa6-session.md)
+therefore covers all four blocks, including RAM 1, even when saving only
+lighting. Portable profiles contain only RAM 4, 5 and 6.
 
 On the tested Pro, unsaved edits survived both
 reselecting the same slot and switching away and back. A7 requests a save

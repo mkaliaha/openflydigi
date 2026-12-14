@@ -1,0 +1,362 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Exercise both GPA6 handle lifetimes through one ordered desktop job."""
+from collections import deque
+import json
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from test_apex6_gui import MockBusTests
+from test_gpa6_family import VARIANTS
+from flydigi import gpa6 as wire, mock
+from flydigi.application.gpa6_profiles import EditorWrite
+from flydigi.application.settings import SettingChange
+from flydigi.codecs.gpa6.lighting import LightingConfig
+from flydigi.domain.devices import Driver
+from flydigi.storage import native_settings, vader5
+from gui.jobs import gpa6
+from gui.jobs.requests import NativeJob, SettingsRequest, SettingsTarget
+from gui.worker import DeviceWorker
+
+
+class NativeQueueTests(MockBusTests):
+    def setUp(self):
+        super().setUp()
+        self.bus.write_text(json.dumps({"hide_real": True, "devices": [VARIANTS[1], VARIANTS[2]]}))
+        self.worker = DeviceWorker()
+        self.submissions = []
+        self.replies = []
+        self.worker.submitted.connect(self.submissions.append)
+        self.worker.native_finished.connect(lambda *args: self.replies.append(args))
+        self.settings = []
+        self.worker.settings_finished.connect(self.settings.append)
+
+    def targets(self):
+        for index, driver in enumerate((Driver.APEX6, Driver.VADER5)):
+            self.path = f"mock:pad{index}"
+            self.pad = mock.instance(self.path)
+            self.driver = driver
+            if driver is Driver.APEX6:
+                self.worker.select_pad("uid:" + self.pad.uid)
+                self.worker.set_pad_ready(True)
+            yield driver
+
+    def job(self, operation, **options):
+        request = gpa6.NativeRequest(self.driver, self.pad.uid, operation)
+        path = self.path if self.driver is Driver.VADER5 else ""
+        return NativeJob(request, path=path, **options)
+
+    def perform(self, job):
+        self.worker.native_job(job)
+        self.assertTrue(job.done.is_set())
+        self.assertEqual(len(self.replies), 1)
+        returned, result, message, reload_required = self.replies.pop()
+        self.assertIs(returned, job)
+        return result, message, reload_required
+
+    def read(self, **options):
+        result, message, reload_required = self.perform(self.job(gpa6.Read(), **options))
+        self.assertFalse(reload_required, message)
+        self.assertIsNotNone(result, message)
+        return result
+
+    def lights(self, before):
+        lights = LightingConfig(before.block(4))
+        lights.mode = 2
+        return lights
+
+    def setting(self, before, *, uid=None):
+        change = SettingChange(uid or before.uid, "quick_switch", not bool(self.pad.ram(1)[6]))
+        if self.driver is Driver.APEX6:
+            target = SettingsTarget(before.uid, self.driver)
+            return SettingsRequest(target, 1, change.name, change)
+        return self.job(gpa6.Setting(change, before))
+
+    def apply_setting(self, request):
+        if isinstance(request, SettingsRequest):
+            self.worker.settings_job(request)
+            reply, = self.settings
+            self.settings.clear()
+            self.assertIs(reply.request, request)
+            self.assertFalse(self.replies)
+            job = self.submissions[-1].task.job
+            self.assertIs(job.cancelled, request.target.retired)
+            self.assertIs(job.setting, request.change)
+            self.assertTrue(job.done.is_set())
+            return job, reply.observed, reply.error, reply.recovery_path
+        result, message, _ = self.perform(request)
+        return request, result, message, message.partition("Recovery copy at ")[2]
+
+    def test_settings_share_the_editor_task_and_retain_the_original_request(self):
+        for driver in self.targets():
+            before = self.read()
+            original = self.pad.ram(1)
+            task = type(self.submissions[-1].task)
+            self.pad.history.clear()
+            request = self.setting(before)
+            with patch.object(gpa6, "dispatch", wraps=gpa6.dispatch) as dispatch:
+                job, result, message, recovery = self.apply_setting(request)
+                self.assertIsInstance(self.submissions[-1].task, task)
+                self.assertEqual(dispatch.call_count, 1)
+                self.assertIs(dispatch.call_args.args[0], job.request)
+            self.assertEqual(job.action, "setting")
+            self.assertIsNone(job.candidate)
+            self.assertTrue(job.mutates and job.dispatched.is_set(), message)
+            self.assertIsNotNone(result, message)
+            self.assertEqual([cmd for cmd, _ in self.pad.history if cmd in (0xa0, 0xa7)], [0xa0])
+            self.assertEqual(self.pad.ram(1)[6], job.setting.value)
+            if driver is Driver.APEX6:
+                self.assertEqual(message, "")
+                self.assertEqual(result["quick_switch"], job.setting.value)
+                record = json.loads(Path(recovery).read_text())
+                self.assertEqual(record["global_hex"], original.hex())
+            else:
+                self.assertIs(job.baseline, before)
+                self.assertEqual(result.block(1), self.pad.ram(1))
+                self.assertTrue(vader5.load_config(recovery).freeze().same_baseline(before))
+
+    def test_settings_retirement_during_publication_prevents_first_write(self):
+        for driver in self.targets():
+            before = self.read()
+            original = self.pad.ram(1)
+            request = self.setting(before)
+            publication = native_settings if driver is Driver.APEX6 else vader5
+            publish = publication.publish_recovery
+
+            def retire(*args):
+                path = publish(*args)
+                if isinstance(request, SettingsRequest):
+                    request.target.retired.set()
+                else:
+                    request.cancelled.set()
+                return path
+
+            self.pad.history.clear()
+            with patch.object(publication, "publish_recovery", retire):
+                job, result, message, recovery = self.apply_setting(request)
+            self.assertTrue(job.cancelled.is_set() and not job.dispatched.is_set(), message)
+            self.assertTrue(Path(recovery).is_file())
+            self.assertIsNone(result)
+            self.assertEqual(self.pad.ram(1), original)
+            self.assertNotIn(0xa0, [cmd for cmd, _ in self.pad.history])
+            self.assertNotIn(job.uid, self.worker.executor._unverified_profiles)
+
+    def test_failed_setting_rollback_fences_writes_until_explicit_reload(self):
+        for driver in self.targets():
+            before = self.read()
+            self.pad.history.clear()
+            self.pad.faults[0xa0] = deque(["drop", "packet_error"])
+            job, result, message, recovery = self.apply_setting(self.setting(before))
+            self.assertTrue(job.dispatched.is_set(), message)
+            self.assertIsNone(result)
+            self.assertTrue(Path(recovery).is_file())
+            self.assertIn(job.uid, self.worker.executor._unverified_profiles)
+            verified = self.read(background=True)
+            refused, result, _, _ = self.apply_setting(self.setting(verified))
+            self.assertIsNone(result)
+            self.assertFalse(refused.dispatched.is_set())
+            save = self.job(EditorWrite(verified, verified, lighting=False, save=True))
+            self.assertTrue(self.perform(save)[2])
+            self.assertFalse(save.dispatched.is_set())
+            self.assertEqual([cmd for cmd, _ in self.pad.history if cmd in (0xa0, 0xa7)], [0xa0, 0xa0])
+            current = self.read()
+            allowed, result, message, _ = self.apply_setting(self.setting(current))
+            self.assertTrue(allowed.dispatched.is_set(), message)
+            self.assertIsNotNone(result, message)
+
+    def test_settings_reject_a_different_edit_uid_before_publication(self):
+        for driver in self.targets():
+            before = self.read()
+            self.pad.history.clear()
+            job, result, _, recovery = self.apply_setting(self.setting(before, uid="aa" * 16))
+            self.assertIsNone(result)
+            self.assertFalse(job.dispatched.is_set() or recovery)
+            self.assertNotIn(0xa0, [cmd for cmd, _ in self.pad.history])
+
+    def test_one_task_preserves_exact_request_and_marks_real_mutations(self):
+        tasks = set()
+        for driver in self.targets():
+            before = self.read()
+            lights = self.lights(before)
+            with patch.object(gpa6, "dispatch", wraps=gpa6.dispatch) as dispatch:
+                for operation in (gpa6.Poll(), gpa6.Read(), EditorWrite.for_lighting(before, lights.encode(), save=False)):
+                    job = self.job(operation)
+                    result, message, reload_required = self.perform(job)
+                    self.assertIsNotNone(result, message)
+                    self.assertFalse(reload_required)
+                    self.assertIs(dispatch.call_args.args[0], job.request)
+                    self.assertEqual(job.dispatched.is_set(), job.mutates)
+                    tasks.add(type(self.submissions[-1].task))
+                self.assertEqual(dispatch.call_count, 3)
+            self.assertEqual(result.block(4), lights.encode())
+            switch = self.job(gpa6.Switch(result, 2))
+            after, message, reload_required = self.perform(switch)
+            self.assertIsNotNone(after, message)
+            self.assertTrue(switch.dispatched.is_set())
+            self.assertEqual(after.slot, 2)
+            self.assertFalse(reload_required)
+            tasks.add(type(self.submissions[-1].task))
+        self.assertEqual(len(tasks), 1)
+
+    def test_save_ambiguity_fences_both_drivers_until_explicit_reload(self):
+        for driver in self.targets():
+            before = self.read()
+            self.pad.history = deque()
+            self.pad.faults[0xa7] = deque(["drop"])
+            save = EditorWrite(before, before, lighting=False, save=True)
+            write = self.job(save)
+            result, message, reload_required = self.perform(write)
+            self.assertIsNone(result)
+            self.assertTrue(write.dispatched.is_set() and reload_required, message)
+            self.assertIn("Recovery", message)
+            for options in ({"background": True}, {"preserve_edits": True}):
+                self.read(**options)
+                refused = self.job(save)
+                result, message, reload_required = self.perform(refused)
+                self.assertIsNone(result)
+                self.assertFalse(refused.dispatched.is_set())
+                self.assertTrue(reload_required, message)
+            self.assertEqual(sum(cmd == 0xa7 for cmd, _ in self.pad.history), 1)
+            self.read()
+            result, message, reload_required = self.perform(self.job(save))
+            self.assertIsNotNone(result, message)
+            self.assertFalse(reload_required)
+
+    def test_rejected_switch_and_verified_rollback_allow_a_new_review(self):
+        for driver in self.targets():
+            before = self.read()
+            self.pad.faults[0xa2] = deque(["packet_error"])
+            switch = self.job(gpa6.Switch(before, 2))
+            result, message, reload_required = self.perform(switch)
+            self.assertIsNone(result)
+            self.assertTrue(switch.dispatched.is_set())
+            self.assertFalse(reload_required, message)
+            self.assertEqual(self.pad.slot, before.slot)
+            edit = EditorWrite.for_lighting(before, self.lights(before).encode(), save=False)
+            job = self.job(edit)
+            send, markers = self.pad.send, []
+
+            def lose_commit(report, **kwargs):
+                reply = send(report, **kwargs)
+                if report[3] == 0xa4 and report[5] in (0, 2):
+                    markers.append((report[5], job.dispatched.is_set()))
+                    if report[5] == 2 and len(markers) == 2:
+                        raise wire.ReplyTimeout("lost commit")
+                return reply
+
+            with patch.object(self.pad, "send", lose_commit):
+                result, message, reload_required = self.perform(job)
+            self.assertEqual(markers, [(0, False), (2, True), (0, True), (2, True)])
+            self.assertIsNone(result)
+            self.assertIn("Original RAM verified", message)
+            self.assertFalse(reload_required)
+            self.assertEqual(self.pad.ram(4), before.block(4))
+            result, message, _ = self.perform(self.job(edit))
+            self.assertIsNotNone(result, message)
+
+    def test_unexpected_postdispatch_error_and_cancelled_reload_keep_writes_locked(self):
+        for driver in self.targets():
+            before = self.read()
+            switch = self.job(gpa6.Switch(before, 2))
+            dispatch = gpa6.dispatch
+
+            def late_failure(*args):
+                dispatch(*args)
+                raise ValueError("late failure")
+
+            with patch.object(gpa6, "dispatch", late_failure):
+                result, message, reload_required = self.perform(switch)
+            self.assertTrue(switch.dispatched.is_set() and reload_required, message)
+            self.assertIsNone(result)
+            self.assertEqual(self.pad.slot, 2)
+            read = self.job(gpa6.Read())
+
+            def retire(*args):
+                snapshot = dispatch(*args)
+                read.cancelled.set()
+                return snapshot
+
+            with patch.object(gpa6, "dispatch", retire):
+                result, _, _ = self.perform(read)
+            self.assertIsNone(result)
+            target = self.read(background=True)
+            refused = self.job(gpa6.Switch(target, 1))
+            self.assertTrue(self.perform(refused)[2])
+            self.assertFalse(refused.dispatched.is_set())
+            self.assertEqual(self.pad.slot, 2)
+
+    def test_failed_checks_are_not_interpreted_as_unchanged(self):
+        for driver in self.targets():
+            with patch.object(gpa6, "dispatch", side_effect=ValueError("check failed")):
+                for operation in (gpa6.Poll(), gpa6.Read()):
+                    job = self.job(operation, background=True)
+                    result, message, reload_required = self.perform(job)
+                    self.assertIsNone(result)
+                    self.assertTrue(reload_required, message)
+
+    def test_retirement_during_staging_aborts_until_the_actual_commit(self):
+        for driver in self.targets():
+            before = self.read()
+            wanted = self.lights(before).encode()
+            edit = EditorWrite.for_lighting(before, wanted, save=True)
+            for phase in ("begin", "chunk", "last chunk"):
+                with self.subTest(driver=driver, phase=phase):
+                    self.pad.history.clear()
+                    job = self.job(edit)
+                    send = self.pad.send
+
+                    def retire(report, **kwargs):
+                        reply = send(report, **kwargs)
+                        if report[3] == 0xa4:
+                            kind = report[5]
+                            end = int.from_bytes(report[6:8], "little") + report[8]
+                            if ((phase == "begin" and kind == 0) or (phase == "chunk" and kind == 1)
+                                    or (phase == "last chunk" and kind == 1 and end == len(wanted))):
+                                job.cancelled.set()
+                        return reply
+
+                    with patch.object(self.pad, "send", retire):
+                        result, _, _ = self.perform(job)
+                    self.assertTrue(job.cancelled.is_set())
+                    self.assertFalse(job.dispatched.is_set())
+                    self.assertIsNone(result)
+                    self.assertEqual(self.pad.ram(4), before.block(4))
+                    self.assertEqual([body[0] for cmd, body in self.pad.history
+                                      if cmd == 0xa4 and body[0] != 1], [0, 3])
+                    self.assertNotIn(0xa7, [cmd for cmd, _ in self.pad.history])
+            self.assertIsNotNone(self.perform(self.job(edit))[0])
+
+    def test_stale_review_refusal_can_be_rechecked_without_losing_drafts(self):
+        for driver in self.targets():
+            before = self.read()
+            self.pad.change_profile(1)
+            job = self.job(gpa6.Switch(before, 2))
+            result, _, required = self.perform(job)
+            self.assertIsNone(result)
+            self.assertTrue(required)
+            self.assertFalse(job.dispatched.is_set())
+            self.pad.change_profile(before.slot)
+            verified = self.read(preserve_edits=True)
+            self.assertTrue(verified.same_baseline(before))
+            result, message, _ = self.perform(self.job(gpa6.Switch(verified, 2)))
+            self.assertIsNotNone(result, message)
+
+    def test_cancel_before_dispatch_settles_without_touching_controller(self):
+        for driver in self.targets():
+            before = self.read()
+            self.pad.history = deque()
+            job = self.job(gpa6.Switch(before, 2))
+            job.cancelled.set()
+            result, _, _ = self.perform(job)
+            self.assertIsNone(result)
+            self.assertFalse(self.pad.history or job.dispatched.is_set())
+
+
+if __name__ == "__main__":
+    unittest.main()

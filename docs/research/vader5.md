@@ -61,13 +61,40 @@ or support for DeviceTypes 144 and 145.
   use `00 40 06` when binding a trigger. Preserve original bytes on unrelated
   edits. Keep Apex defaults and haptic actuators out of this path.
 
+## Paired native command checks
+
+[Local firmware acceptance](../development/testing.md#local-firmware-acceptance)
+compares the Vader 7.2.2.8 dispatcher with the Apex 6 Pro 9.0.8.6 command
+handlers. The Pro test seeds synthetic active RAM. Both use simulated
+peripherals and storage. These results apply to the pinned images only.
+
+| Observation | Result on both builds |
+|---|---|
+| A0 global settings | All 275 field/value cases updated the expected RAM 1 bytes and matched the A1 global checksum. |
+| A4 staging | Full A3 reads and fingerprint checks left 12 lighting records and one mapping committable. Aborting at Begin, first chunk or final chunk left both RAM and storage intact, even after a late commit attempt. |
+| A2 | The immediate response named the destination with outgoing checksums. A1 and A3 still showed the old slot. Advancing the task saved the outgoing mapping and lighting without A7 and loaded the destination. |
+| A7 | Supplying a stale slot still returned success. The task saved the **active** slot. RAM 1's 80-byte payload followed the controller across slots. The first 32 motor bytes were slot-local. |
+| Lighting and triggers | Both stored both sync flags and 124 trigger records including scene payloads. Storage alone cannot verify physical sync or actuator output. |
+
+The area-1 linear grip stream selector (0x53, target 0x12, mode 2)
+changed grip RAM on Pro and was rejected on Vader. Keep the hardware
+capability checks even where command payloads look interchangeable.
+
 ## Mapping inventory
 
 Each row counts fixture cases, including equivalent edits in different source
 layouts. The first run sent the original 1.8, 1.9 or 1.10 bytes. The second
 decoded each case, selected 1.10 and re-encoded it using the web codec.
 A case passes here only if the expected bytes read back through A3 **and**
-the queued mapping loaded. The Apex control runs the loader only.
+the queued mapping loaded. For converted web inputs the Apex control runs the loader only.
+
+For the original layouts the local acceptance suite now also drives the
+9.0.8.6 Pro A4 handler with the same 483 mappings. All 483 were byte-exact
+after A7, switching to the next slot and switching back. The Pro mapping
+loader accepted every returned record in a separate call. The Vader
+dispatcher retained and activated all 473 exact records across the same
+round trip. This comparison uses emulated storage and explicitly advances
+the firmware tasks. It does not measure power loss or physical flash.
 
 | Fixture family | Cases | Vader original exact | Vader web 1.10 loaded | Apex 6 Pro 9.0.8.6 web 1.10 loaded |
 |---|---:|---:|---:|---:|
@@ -386,9 +413,12 @@ The [mock](../../flydigi/mock/apex6.py) builds synthetic defaults from the
 7.2.2.8 field values. These include the command 1 version tuple, a 182-byte
 XMUL 1.8 mapping, stick centers at 13/255, LB gyro activation and asymmetric
 level-3 grip curves. `FakeVader5(sparse=True)` supplies a 46-byte mapping
-without the optional extensions. Replay remains the reference for mapping
-activation, legacy sparse Shift rejection, old gyro normalization and
-unsupported motor scene commands.
+without the optional extensions. The [paired replay](../../tools/firmware_acceptance/parity.py)
+checks the mock against the image for all 483 originals and 448 additional
+old gyro records. The additional sweep yielded 216 conversions and 232
+refusals. Both native images accepted a saved scene record. Only Pro
+accepted the tested linear grip stream. Acceptance of bytes alone gives
+no evidence of physical scene playback or of a matching motor on Vader.
 
 The mock advances queued tasks after dispatch by default.
 With `FakeVader5(auto_advance=False)`, `run_tasks()`

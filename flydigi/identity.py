@@ -203,12 +203,13 @@ def answers(cmd_id):
     return check
 
 
-def _ask(ctrl, cmd_id, wait):
+def _ask(ctrl, cmd_id, wait, *, single_attempt=False):
     """Send a bare command and return the reply that answers it, or None."""
     buf = build(cmd_id)
     buf[4] = 2
     buf[5] = checksum(buf, 3, 3 + buf[4])
-    for reply in ctrl.send(buf, wait=wait, until=answers(cmd_id)):
+    options = {"single_attempt": True} if single_attempt and getattr(ctrl, "unnumbered_legacy", False) else {}
+    for reply in ctrl.send(buf, wait=wait, until=answers(cmd_id), **options):
         # Their `IsAck` is the command byte alone, at data[2] before the report
         # id is put back. Anything else on the node is somebody else's reply.
         if len(reply) > 3 and reply[0] == motion.INPUT_REPORT_ID \
@@ -217,7 +218,7 @@ def _ask(ctrl, cmd_id, wait):
     return None
 
 
-def read_uid(ctrl, wait=0.6):
+def read_uid(ctrl, wait=0.6, *, single_attempt=False):
     """The pad's 13-byte uid as lower-case hex, or None if it does not answer.
 
     `ReadUidControllerCommandNewXInput`: command 4, payload from data[5] in
@@ -227,7 +228,7 @@ def read_uid(ctrl, wait=0.6):
     if getattr(ctrl, "dialect", None) == "gpa6":
         from .gpa6 import Protocol
         return Protocol(ctrl).uid()
-    reply = _ask(ctrl, CMD_READ_UID, wait)
+    reply = _ask(ctrl, CMD_READ_UID, wait, single_attempt=single_attempt)
     if reply is None or len(reply) < 6 + UID_LEN:
         return None
     return "".join(f"{b:02x}" for b in reply[6 : 6 + UID_LEN])

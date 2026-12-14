@@ -21,7 +21,6 @@ class Gpa6Profile(QObject):
 
     edited = Signal()
     feedback = Signal(str)
-    lightingReplaced = Signal()
     conflict = Signal()
 
     def __init__(self, parent, layout, *, editable):
@@ -31,6 +30,7 @@ class Gpa6Profile(QObject):
         self._editable = editable
         self.session = EditSession()
         self.nativeConfig = None
+        self.lights = None
         self.mappingIssue = ""
         self.allowNativeDisable = layout.allow_disable
         self.buttons = Gpa6ButtonsModel(self, sources=layout.sources)
@@ -41,6 +41,20 @@ class Gpa6Profile(QObject):
         self.tilt = Gpa6MotionMappingModel(self, "tilt_stick", sources=layout.sources)
         self.mouse = Gpa6MotionMappingModel(self, "stick_mouse", sources=layout.sources)
         self.haptics = layout.haptics(self) if layout.haptics else None
+
+    def bind_lights(self, editor):
+        """RAM 4 belongs to this draft, even when the controls also serve legacy pads."""
+        self.lights = editor
+        editor.edited.connect(self._stage_lighting)
+        if self.nativeConfig is not None:
+            editor.replaceNative(self.nativeConfig.lighting)
+
+    def _stage_lighting(self, blob):
+        if self.nativeConfig is None or not self.lights.usesNative:
+            return
+        self.nativeConfig.lighting = blob
+        self.feedback.emit("")
+        self.markChanged()
 
     @property
     def generation(self):
@@ -118,13 +132,16 @@ class Gpa6Profile(QObject):
         self.nativeConfig = self.layout.thaw(snapshot) if snapshot is not None else None
         self.mappingIssue = ""
         self._discard_motion()
-        self.lightingReplaced.emit()
+        # A deliberate reload discards all local palettes even when the
+        # running controller still has exactly the same LGHT bytes.
+        if self.lights is not None and (snapshot is not None or self.lights.usesNative):
+            self.lights.replaceNative(self.nativeConfig.lighting if self.nativeConfig else None)
         self.refresh(reset=reset, discard=True)
 
-    def observe(self, state, *, lighting_dirty=False):
+    def observe(self, state):
+        build = rules.from_info(self.session.baseline.source())
         return self.session.observe_native(
-            state, mapping_crc=rules.from_info(self.session.baseline.source()).verify_mapping_crc,
-            independent=frozenset({4}) if lighting_dirty else frozenset())
+            state, mapping_crc=build.verify_mapping_crc, global_crc=build.verify_global_crc)
 
     def merge(self, observed, *, submitted=None, written=(), saved=None, before=None):
         """Preserve later edits, including the other editor and child drafts."""
@@ -140,8 +157,13 @@ class Gpa6Profile(QObject):
             self.conflict.emit()
         if 5 in merge.replaced:
             self._discard_motion()
-        if 4 in merge.replaced:
-            self.lightingReplaced.emit()
+        if self.lights is not None:
+            if 4 in merge.replaced:
+                self.lights.replaceNative(self.nativeConfig.lighting)
+            else:
+                # The submitted lighting may have been superseded while a
+                # write ran. Undo now targets the newly verified RAM 4.
+                self.lights.rebaseNative(observed.block(4))
         self.refresh()
         self.markChanged()
         return True

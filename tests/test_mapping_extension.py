@@ -185,7 +185,10 @@ class MappingExtension(unittest.TestCase):
         self.warning = "Translated"
         self.assertIn(self.warning, preview(package, self.original.freeze()).issues[0].message)
         verified = self.execute(review)
-        self.assertEqual(verified.blocks(), wanted.blocks())
+        # A restore returns a complete live review. Its global bytes
+        # belong to the destination and are absent from the package.
+        self.assertEqual(verified.blocks(), {1: self.original.observed_global, **wanted.blocks()})
+        self.assertEqual(self.pad.ram(1), self.original.observed_global)
         self.assertEqual(self.pad.ram(5), wanted.blocks()[5])
         self.assertEqual([copy.blocks() for copy in self.copies], [self.original.blocks()])
 

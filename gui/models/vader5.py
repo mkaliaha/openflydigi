@@ -5,15 +5,15 @@
 from __future__ import annotations
 
 from ..coordinators.gpa6 import Gpa6Controller
-from ..jobs.requests import VaderRequest
+from ..jobs.requests import NativeJob, VaderRequest
 
 from PySide6.QtCore import QObject, Property, QUrl, Signal, Slot
 from PySide6.QtQml import QmlElement
 
 from flydigi.application import vader5_edit
+from flydigi.domain.devices import Driver
 from flydigi.domain.native import RestoreScope, Snapshot
 from flydigi.domain.sessions import Recovery, Review
-from flydigi.codecs.gpa6 import blocks
 from .gpa6_analog import Gpa6AnalogModel
 from .gpa6_buttons import Gpa6ButtonsModel
 from .gpa6_gyro import Gpa6GyroModel
@@ -42,27 +42,29 @@ class Vader5Model(QObject):
     def __init__(self, devices):
         super().__init__(devices)
         self._devices = devices
-        self.gpa6 = Gpa6Profile(self, VaderLayout, editable=lambda: self.editable)
+        self.gpa6 = Gpa6Profile(self, VaderLayout, editable=lambda: self.canEditDraft)
         self._session = self.gpa6.session
-        self._native = Gpa6Controller(self.gpa6, self)
-        self._native.bind(lambda: self.available, self.changed, reload=self.reload)
+        self._native = Gpa6Controller(self.gpa6, driver=Driver.VADER5, path=lambda: self._target[0])
+        self._native.bind(lambda: self.available, self.changed, available=lambda: self.canReload)
+        self._native.profileReplacing.connect(self.profileReplacing)
+        self._native.stateChanged.connect(self._native_state)
+        self._native.notice.connect(self._mapping_feedback)
+        self._native.snapshotChanged.connect(self.nativeRead)
         self.gpa6.edited.connect(self.changed)
         self.gpa6.feedback.connect(self._mapping_feedback)
-        self.gpa6.conflict.connect(self._conflict)
-        self.gpa6.lightingReplaced.connect(self._reset_lights)
         self._target = None
         self._foreground = False
         self._writing = None
         self._recording = False
         self._restore = None
         # Vibration sync is not verified on the restricted Vader receiver.
-        self._lights = LightingEditor(self, allow_sync=False, editable=lambda: self.editable)
-        self._lights.edited.connect(self._stage_light)
+        self._lights = LightingEditor(self, allow_sync=False, editable=lambda: self.canEditDraft)
+        self.gpa6.bind_lights(self._lights)
         self._lights.editRejected.connect(self._lighting_error)
         self.changed.connect(self._lights.invalidatePicker)
         self._message = self._restore_info = ""
         self._native_settings = Gpa6SettingsModel(
-            self, self._settings_view, self._submit_setting, self._reject_setting)
+            self, self._settings_view, self.native.submit_setting, self._reject_setting)
         self.changed.connect(self._native_settings.sync)
         self._library = VaderLibraryModel(self)
         self._library.deviceRequested.connect(self._library_request)
@@ -72,9 +74,11 @@ class Vader5Model(QObject):
     def native(self):
         return self._native
 
-    @property
-    def nativeReady(self):
-        return self.editable
+    def _native_state(self):
+        if self.reloadRequired:
+            self._restore = None
+            self._restore_info = ""
+        self.changed.emit()
 
     @property
     def nativeConfig(self):
@@ -143,7 +147,7 @@ class Vader5Model(QObject):
         self.targetChanged.emit()
 
     def cancelPending(self):
-        self._cancel_check()
+        self.native.retire()
         if self._pending:
             # A disconnect can race the first mutation. Keep the editor
             # locked until the worker has finished with the old handle.
@@ -157,6 +161,7 @@ class Vader5Model(QObject):
     def shutdown(self):
         # aboutToQuit may bypass both UI guards. The worker signals done
         # directly, so this also works after the GUI event loop has stopped.
+        self.native.shutdown()
         if self._writing:
             self._writing.done.wait()
             if self._pending is self._writing:
@@ -175,7 +180,7 @@ class Vader5Model(QObject):
 
     @Property(bool, notify=changed)
     def writing(self):
-        return self._writing is not None
+        return self.native.writing or self._writing is not None
 
     @Property(bool, notify=changed)
     def busy(self):
@@ -199,7 +204,7 @@ class Vader5Model(QObject):
 
     @Property(bool, notify=changed)
     def canReload(self):
-        return self.available and not self.busy and not self.writing and self._restore is None
+        return self.available and not self.native.occupied and not self.writing and self._restore is None
 
     @Property(str, notify=changed)
     def message(self):
@@ -232,6 +237,15 @@ class Vader5Model(QObject):
         return self.canReload and self.loaded and not self.reloadRequired
 
     @property
+    def canEditDraft(self):
+        return self.native.editable and self.draftAvailable
+
+    @property
+    def draftAvailable(self):
+        return (self.available and self._restore is None and self._writing is None
+                and not isinstance(self._pending, VaderRequest))
+
+    @property
     def library(self):
         return self._library
 
@@ -242,7 +256,7 @@ class Vader5Model(QObject):
 
     @Property(str, notify=changed)
     def liveAction(self):
-        return self._pending.action if self.busy and self._pending.action in ("record", "vibration") else ""
+        return self._pending.action if self._pending and self._pending.action in ("record", "vibration") else ""
 
     @Property(bool, notify=changed)
     def recording(self):
@@ -274,16 +288,15 @@ class Vader5Model(QObject):
         if self.liveAction:
             self._pending.stop.set()
 
-    def _submit(self, action, *, candidate=None, **options):
-        if not self.available or self.busy or (self.reloadRequired and action != "read"):
+    def _submit(self, action, **options):
+        if not self.available or self.busy or self.reloadRequired:
             return
-        self._cancel_check()
+        self.native.cancel_probe()
         self._message = ""
         self._recording = False
         self._session.invalidate()
-        request = VaderRequest(action, *self._target, baseline=self._session.baseline,
-                               candidate=candidate, **options)
-        submitted = request.preview.plan.wanted if request.preview is not None else request.candidate
+        request = VaderRequest(action, *self._target, baseline=self._session.baseline, **options)
+        submitted = request.preview.plan.wanted if request.preview is not None else None
         self._session.submit(request, submitted)
         if request.mutates:
             self._writing = request
@@ -294,67 +307,16 @@ class Vader5Model(QObject):
     def switchSlot(self, revision, slot):
         self.native.switch(slot - 1, revision)
 
-    def queueSwitch(self, baseline, slot):
-        self._submit("switch", slot=slot)
-
     @Slot(int)
     def reload(self, revision):
-        if revision == self.revision and self.canReload:
-            self._submit("read")
+        self.native.reload(revision)
 
     @Slot()
     def refreshOnConnect(self):
-        """Check retained drafts against the new handle without discarding them."""
-        if not self.canReload:
-            return
-        if self._session.recovery != Recovery.RELOAD:
-            # Only a deliberate reload can clear an unconfirmed mutation,
-            # even if it had no associated draft (a slot switch or Save).
-            self._submit("read", preserve_edits=self.loaded)
-
-    def _cancel_check(self):
-        if self._checking:
-            self._checking.cancelled.set()
-            self._session.finish(self._checking)
+        self.native.refresh()
 
     def revalidate(self, *, slot_only=False):
-        """Check the same receiver without interrupting editing or dialogs."""
-        recovery = self._session.recovery
-        if not self.available or self.busy or recovery == Recovery.RELOAD:
-            return
-        if slot_only and recovery == Recovery.CONFLICT:
-            return  # A known conflict waits for a rescan or deliberate recheck.
-        if recovery == Recovery.VERIFY or (not slot_only and self.verifyRequired):
-            self.refreshOnConnect()
-            return
-        if not self.loaded:
-            if not slot_only:
-                self.refreshOnConnect()
-            return
-        if self._checking:
-            if slot_only or self._checking.action == "verify":
-                return
-            self._cancel_check()
-        request = VaderRequest("poll" if slot_only else "verify", *self._target,
-                               baseline=self._session.baseline)
-        self._session.submit(request, background=True)
-        self.requested.emit(request)
-
-    def _away(self, message=""):
-        self._message = message or "The active profile changed. Return to the edited profile to recheck your draft."
-        self._restore = None
-        self._restore_info = ""
-        self.changed.emit()
-
-    def nativeAway(self):
-        self._away(self._message)
-
-    def queueVerification(self):
-        self._restore = None
-        self._restore_info = ""
-        # Cancel gestures before disabling the loader at the start of I/O.
-        self.profileReplacing.emit()
-        self.refreshOnConnect()
+        self.native.revalidate(slot_only=slot_only)
 
     @Slot(int, QUrl, bool)
     def chooseFile(self, revision, url, restore):
@@ -384,9 +346,6 @@ class Vader5Model(QObject):
     def writeLighting(self, revision, save):
         self.native.write(lighting=True, save=save, revision=revision)
 
-    def queueEdit(self, edit):
-        self._submit("lighting" if edit.lighting else "profile", candidate=edit.candidate, save=edit.save)
-
     @Slot(int)
     def restore(self, revision):
         if revision == self.revision and self._restore and not self.dirty:
@@ -405,32 +364,24 @@ class Vader5Model(QObject):
                 self.changed.emit()
                 self.refreshOnConnect()
                 return
-        checking = request is self._checking
         job = self._session.finish(request)
         if job is None:
             return
-        if checking and action == "poll" and not reload_required and result is not None:
-            self.native.status(result)
-            return
-        if (checking and not reload_required
-                and (result is None or result.same_baseline(self._session.baseline))):
-            return  # Unchanged background reads must not invalidate open dialogs.
         self._message = message
         if isinstance(result, Snapshot):
             if result.uid != self._session.uid:
                 result, reload_required = None, True
                 self._message = "Controller changed. Verify the selected profile before continuing."
-        if self.loaded and (reload_required or (action == "read" and result is None)):
+        if self.loaded and reload_required:
             # Failed verification never lowers a lock from a previous write.
-            self._session.failed(dispatched=request.dispatched.is_set(), conflict=request.mutates,
-                                 verification=request.preserve_edits)
+            self._session.failed(dispatched=request.dispatched.is_set(), conflict=request.mutates)
             self._session.invalidate()
             self._restore = None
             self._restore_info = ""
         if action == "library-backup":
             self._library.refresh()
-        if result is not None and (request.preserve_edits or action in ("verify", "backup", "library-backup")):
-            self.native.read(result, preserve=True, verification=request.preserve_edits)
+        if result is not None and action in ("backup", "library-backup"):
+            self.native.read(result, preserve=True, context=message)
             return
         elif action == "record" and result is not None:
             if not self.gpa6.macros.recorded(request.layer, request.macro_id, result):
@@ -450,28 +401,9 @@ class Vader5Model(QObject):
             # Even a pre-dispatch failure retires this single-use preview.
             self._restore = None
             self._restore_info = ""
-        elif result is not None and action in ("profile", "lighting", "setting"):
-            # The worker result is a complete readback. A7 must never
-            # install a staged lighting palette alongside a mapping edit.
-            domains = {"profile": (5, 6), "lighting": (4,), "setting": (1,)}
-            self.native.written(result, submitted=job.candidate, written=domains[action])
+        elif result is not None and action == "restore":
+            self.native.read(result, revision=job.revision, destination=self._session.slot)
             return
-        elif result is not None and action in ("restore", "read", "switch"):
-            destination = {"switch": request.slot, "restore": self._session.slot}.get(action)
-            self.native.read(result, revision=job.revision, destination=destination)
-            return
-        self.changed.emit()
-
-    def _conflict(self):
-        self._session.failed(conflict=True)
-        self._session.invalidate()
-        self._message = (self._message + " The controller settings or active profile changed. "
-                         "Your edits have been kept.").strip()
-
-    def nativeConflict(self):
-        self._restore = None
-        self._restore_info = ""
-        self._conflict()
         self.changed.emit()
 
     def nativeRead(self, observed, decision):
@@ -522,18 +454,8 @@ class Vader5Model(QObject):
         return self._native_settings
 
     def _settings_view(self):
-        baseline = self._session.baseline
-        if baseline is None:
-            return SettingsView()
-        # A local profile draft never supplies the reviewed RAM 1 baseline.
-        fields = blocks.global_config(baseline.block(1), baseline.source()["format_versions"][0])
-        fields.pop("display_name")
-        change = self._pending.setting if self._pending else None
-        return SettingsView(baseline.uid, self.editable, fields,
-                            {change.name: change.value} if change else {})
-
-    def _submit_setting(self, change):
-        self._submit("setting", setting=change)
+        change = self._pending.setting if isinstance(self._pending, NativeJob) else None
+        return SettingsView.from_snapshot(self._session.baseline, editable=self.editable, change=change)
 
     def _reject_setting(self, message):
         self._message = message
@@ -555,7 +477,7 @@ class Vader5Model(QObject):
 
     @Slot(str, str, "QVariant")
     def setVibration(self, target, key, value):
-        if not self.editable:
+        if not self.canEditDraft:
             return
         try:
             if key == "level":
@@ -575,14 +497,6 @@ class Vader5Model(QObject):
         self.gpa6.nativeConfig = candidate
         self._message = ""
         self.gpa6.refresh()
-        self.gpa6.markChanged()
-
-    def _reset_lights(self):
-        self._lights.replaceNative(self.nativeConfig.lighting if self.nativeConfig else None)
-
-    def _stage_light(self, blob):
-        self.nativeConfig.lighting = blob
-        self._message = ""
         self.gpa6.markChanged()
 
     def _lighting_error(self, message):

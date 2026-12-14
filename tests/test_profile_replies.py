@@ -75,6 +75,65 @@ class LightingSlotTests(unittest.TestCase):
                 self.assertEqual(after, original)
 
 
+class TransferDestinationTests(unittest.TestCase):
+    def test_stray_data_uses_zero_then_the_last_header_across_domains(self):
+        for model, commands in ((128, (163, 167)), (130, (163, 167, 172))):
+            for header in (None, *commands):
+                for read in commands:
+                    with self.subTest(model=model, header=header, read=read):
+                        pad = FakePad(device_type=model)
+                        changed = blobs.read_blob(pad, read, 2, "working")
+                        start = 0
+                        if header is not None:
+                            start = 2
+                            original = blobs.read_blob(pad, header, 0, "source")
+                            self.assertTrue(blobs.acked(pad, header + 1, bytes([0, start, 1, 20]), 0.5))
+                            self.assertTrue(blobs.acked(pad, header + 2, b"\0" + original[40:60], 0.5))
+                            self.assertTrue(transfers.save_config(pad, 0x1234))
+                            self.assertTrue(transfers.apply_config(pad, 2))
+                        # Index one is beyond the completed one-packet transfer.
+                        offset = (start + 1) * 20
+                        changed[offset + 5] ^= 1
+                        packet = b"\1" + changed[offset:offset + 20]
+                        self.assertTrue(blobs.acked(pad, read + 2, packet, 0.5))
+                        self.assertEqual(blobs.read_blob(pad, read, 2, "working"), changed)
+
+    def test_unmeasured_builds_do_not_infer_headerless_write_support(self):
+        for model, firmware in ((128, "7.0.4.4"), (130, "7.1.4.4")):
+            with self.subTest(model=model):
+                pad = FakePad(device_type=model, firmware=firmware)
+                self.assertFalse(blobs.acked(pad, 165, bytes(21), 0.5))
+
+    def test_packets_follow_a_switch_after_the_header_and_only_change_working_memory(self):
+        for model, commands in ((128, (163, 167)), (130, (163, 167, 172))):
+            for read in commands:
+                with self.subTest(model=model, read=read):
+                    pad = FakePad(device_type=model)
+                    original = blobs.read_blob(pad, read, 0, "original")
+                    other = blobs.read_blob(pad, read, 2, "other")
+                    self.assertTrue(blobs.acked(pad, read + 1, bytes([2, 1, 1, 20]), 0.5))
+                    self.assertTrue(transfers.apply_config(pad, 0))
+                    changed = bytearray(original)
+                    changed[25] ^= 1
+                    self.assertTrue(blobs.acked(pad, read + 2, b"\0" + changed[20:40], 0.5))
+                    self.assertEqual(blobs.read_blob(pad, read, 0, "working"), changed)
+                    self.assertEqual(blobs.read_blob(pad, read, 2, "other"), other)
+                    self.assertEqual(blobs.read_blob(pad, read, 0, "original"), original)
+
+    def test_status_tracks_persisted_tag_while_readback_includes_staged_tag(self):
+        for model in (128, 130):
+            with self.subTest(model=model):
+                pad = FakePad(device_type=model)
+                config = transfers.select_and_read(pad, 2)
+                before = config.data_version
+                config.blob[layout.OFF_DATA_VERSION] ^= 1
+                transfers.write_config(pad, 2, config)
+                self.assertEqual(transfers.select_and_read(pad, 2).data_version, config.data_version)
+                self.assertEqual(transfers.read_status(pad)["versions"][2], before)
+                self.assertTrue(transfers.save_config(pad, 0x1234))
+                self.assertEqual(transfers.read_status(pad)["versions"][2], 0x1234)
+
+
 class SlotGuardTests(unittest.TestCase):
     def setUp(self):
         delay = patch("flydigi.effects.time.sleep")
@@ -140,6 +199,92 @@ class SlotGuardTests(unittest.TestCase):
         self.assertNotIn(172, trace)
         self.assertEqual(pad.active, 6)
 
+    def test_receiver_revalidates_exact_bank_before_data_retry(self):
+        for switch in (False, True):
+            with self.subTest(switch=switch):
+                pad, port, trace = self.pad(130, 169, receiver=True, drop=True, switch=switch)
+                original = profiles.read_lighting(port, 2)
+                changed = lighting.LedConfig(original.data, 2)
+                changed.brightness = 11
+
+                def save():
+                    profiles.apply_lighting(port, original, bytes(changed.blob), save=True)
+
+                if switch:
+                    with self.assertRaises(profiles.ProfileWriteRefused):
+                        save()
+                    self.assertEqual(trace.count(169), 1)
+                    self.assertNotIn(166, trace)
+                else:
+                    save()
+                    self.assertEqual(trace.count(169), 2)
+                    self.assertEqual(trace.count(166), 1)
+                first = trace.index(169)
+                self.assertEqual(trace[first - 2:first + 3], [4, 161, 169, 4, 161])
+
+    def test_receiver_revalidates_uid_before_data_retry(self):
+        pad, port, trace = self.pad(130, 169, receiver=True, drop=True, switch=False)
+        report = pad._send_report
+
+        def swap(frame, *args):
+            reply = report(frame, *args)
+            if frame[3] == 169:
+                pad.uid = "12" * 13
+            return reply
+
+        pad._send_report = swap
+        original = profiles.read_lighting(port, 2)
+        changed = lighting.LedConfig(original.data, 2)
+        changed.brightness = 11
+        with self.assertRaises(profiles.ProfileWriteRefused):
+            profiles.apply_lighting(port, original, bytes(changed.blob), save=True)
+        self.assertEqual(trace[trace.index(169):], [169, 4])
+
+    def test_receiver_probe_timeout_during_run_does_not_send_a_separator(self):
+        for lost_header in (False, True):
+            for command in (4, 161):
+                with self.subTest(command=command, lost_header=lost_header):
+                    pad, port, trace = self.pad(130, 168, receiver=True, drop=lost_header, switch=False)
+                    report = pad._send_report
+
+                    def drop_probe(frame, *args):
+                        reply = report(frame, *args)
+                        return [] if frame[3] == command and 168 in trace else reply
+
+                    pad._send_report = drop_probe
+                    original = profiles.read_lighting(port, 2)
+                    changed = lighting.LedConfig(original.data, 2)
+                    changed.brightness = 11
+                    with self.assertRaises(profiles.ProfileWriteRefused):
+                        profiles.apply_lighting(port, original, bytes(changed.blob), save=True)
+                    prefix = [] if command == 4 else [4]
+                    self.assertEqual(trace[trace.index(168) + 1:], prefix + [command])
+
+    def test_last_status_timeout_before_save_revokes_the_uid_check(self):
+        for model in (128, 130):
+            with self.subTest(model=model):
+                pad, port, trace = self.pad(model, None, receiver=True)
+                report = pad._send_report
+
+                def drop_last_status(frame, *args):
+                    reply = report(frame, *args)
+                    if 169 in trace and trace[-5:] == [167, 4, 161, 4, 161]:
+                        # The next peer reports the same slot. A status-only
+                        # retry here would allow 166 to save the wrong pad.
+                        pad.uid = "12" * 13
+                        return []
+                    return reply
+
+                pad._send_report = drop_last_status
+                original = profiles.read_lighting(port, 2)
+                changed = lighting.LedConfig(original.data, 2)
+                changed.brightness = 11
+                with self.assertRaises(profiles.ProfileWriteRefused):
+                    profiles.apply_lighting(port, original, bytes(changed.blob), save=True)
+                self.assertEqual(pad.uid, "12" * 13)
+                self.assertEqual(trace[-5:], [167, 4, 161, 4, 161])
+                self.assertNotIn(166, trace)
+
     def test_partial_reset_cannot_restart_a_run_or_commit(self):
         for model in (128, 130):
             with self.subTest(model=model):
@@ -147,6 +292,7 @@ class SlotGuardTests(unittest.TestCase):
                 with self.assertRaises(blobs.ProtocolError):
                     profiles.reset_profile(port, 2, factory_config, require_active=True)
                 self.assertEqual(trace.count(164), 1)
+                self.assertEqual(trace.count(165), 1)
                 self.assertNotIn(166, trace)
                 self.assertEqual(pad.active, 6)
 

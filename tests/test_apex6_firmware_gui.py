@@ -4,7 +4,6 @@
 
 """Desktop transactions on a protocol-110 controller retaining a 1.9 profile."""
 import unittest
-from unittest.mock import Mock
 
 from test_apex6_gui import QT
 from test_apex6_firmware import pad_for, run_cli, vector
@@ -12,21 +11,57 @@ from flydigi import gpa6
 from flydigi.drivers import apex_profiles
 from flydigi.codecs.gpa6 import blocks, profile as xmul
 from flydigi.codecs.gpa6.profiles import ProfileConfig
-from gui.apex6 import Backend
-from gui.jobs.reports import Apex6LightingWritten, Apex6ProfileWritten
 from gui.models.lighting import LightingModel
 from gui.models.profile import ProfileModel
+from gui.worker import DeviceWorker
 
 
-class LightingParityTests(unittest.TestCase):
+class Desktop(unittest.TestCase):
+    """Run real approved requests synchronously on the in-memory controller."""
+
+    def open_pad(self, pad):
+        self.pad = pad
+        self.model = ProfileModel()
+        self.model.modelCode = "k6"
+        self.model.setSlotCount(4)
+        self.lights = LightingModel()
+        self.lights.controller = self.model.native
+        self.model.gpa6.bind_lights(self.lights)
+        self.model.setActive(0)
+        self.model.profileLoaded(0, apex_profiles.read_config(pad).freeze(), "Profile 1")
+        self.sent = []
+        self.model.native.requested.connect(self.sent.append)
+        self.worker = DeviceWorker()
+        self.worker.executor._controller = lambda: pad
+        self.replies = []
+        self.worker.native_finished.connect(lambda *args: self.replies.append(args))
+
+    def _commit(self, request, *, failure=None, conflict=False):
+        self.assertIs(request, self.model.native.session.request)
+        self.worker.native_job(request)
+        reply, = self.replies
+        self.replies.clear()
+        completed, observed, message, _ = reply
+        self.assertIs(completed, request)
+        accepted = self.model.native.finished(*reply)
+        if failure is not None:
+            self.assertIsNone(observed)
+            self.assertRegex(message, failure)
+            self.assertFalse(accepted)
+            return
+        self.assertEqual(accepted, not conflict, message)
+        self.assertEqual(observed.block(5), self.pad.ram(5))
+        return observed
+
+
+class LightingParityTests(Desktop):
     def test_apply_and_save_match_the_cli_on_independent_controllers(self):
         for version in (19, 110):
             for save, edit in ((False, True), (True, False), (True, True)):
                 with self.subTest(version=version, save=save, edit=edit):
                     cli, gui = pad_for(version), pad_for(version)
-                    model = LightingModel()
-                    model.setActive(0)
-                    model.apex6ConfigLoaded(gui.ram(4), gui.uid, 0)
+                    self.open_pad(gui)
+                    model = self.lights
                     args = ["--experimental", "light"]
                     if edit:
                         args += ["--mode", "gradient", "--color", "0022ff", "fe4800",
@@ -41,14 +76,12 @@ class LightingParityTests(unittest.TestCase):
                     if save:
                         args.append("--save")
                     run_cli(cli, *args)
-                    requests = []
-                    model.apex6WriteRequested.connect(lambda *args: requests.append(args))
                     model.write(save)
-                    request, = requests
-                    self.assertEqual(cli.ram(4), request[0])
-                    worker = Mock()
-                    reviewed = apex_profiles.read_config(gui).freeze()
-                    Backend(worker, gui).write_lighting(*request, reviewed)
+                    request, = self.sent
+                    self.assertTrue(request.operation.lighting)
+                    self.assertEqual(cli.ram(4), request.candidate.block(4))
+                    self._commit(request)
+                    self.assertFalse(model.dirty)
                     self.assertEqual(cli.configs, gui.configs)
                     self.assertEqual(cli.stored_configs, gui.stored_configs)
                     def writes(pad):
@@ -57,17 +90,9 @@ class LightingParityTests(unittest.TestCase):
                     self.assertEqual(sum(cmd == 0xa7 for cmd, _ in writes(gui)), int(save))
 
 
-class FirmwareProfileTests(unittest.TestCase):
+class FirmwareProfileTests(Desktop):
     def setUp(self):
-        self.pad = pad_for(110)
-        self.model = ProfileModel()
-        self.model.modelCode = "k6"
-        self.model.setSlotCount(4)
-        self.model.setActive(0)
-        config = apex_profiles.read_config(self.pad)
-        self.model.profileLoaded(0, config.freeze(), "Profile 1")
-        self.sent = []
-        self.model.apex6WriteRequested.connect(self.sent.append)
+        self.open_pad(pad_for(110))
 
     def test_press_controls_follow_the_loaded_firmware(self):
         buttons = self.model.nativeButtons
@@ -114,30 +139,19 @@ class FirmwareProfileTests(unittest.TestCase):
         self.assertIn("skips its range", triggers.error)
         self.assertEqual(triggers.nodes[2]["x"], 65)
 
-    def _commit(self, request):
-        worker = Mock()
-        Backend(worker, self.pad).write_profile(request)
-        report, = worker.publish.call_args.args
-        self.assertIsInstance(report, Apex6ProfileWritten)
-        completed, observed = report.request, report.snapshot
-        self.assertIs(completed, request)
-        self.assertEqual(observed.block(5), self.pad.ram(5))
-        self.assertTrue(self.model.apex6Written(completed, observed))
-        return observed
-
     def test_failed_migration_leaves_working_profile_and_retry_baseline_exact(self):
         self.model.write(True)
         first = self.sent.pop()
         self.assertEqual(first.candidate.block(5), vector("legacy"))
         self.assertEqual(first.baseline.block(5), vector("legacy"))
-        self.model.apex6WriteFailed(first)
+        self.assertFalse(self.model.native.finished(first, None))
         self.assertEqual(self.model.nativeConfig.mapping.blob, vector("legacy"))
         self.assertFalse(self.model.dirty)
         self.model.write(True)
         retry = self.sent.pop()
         self.assertEqual(retry.candidate, first.candidate)
         self.assertEqual(retry.baseline, first.baseline)
-        self.assertFalse(self.model.apex6Written(first, first.candidate))
+        self.assertFalse(self.model.native.finished(first, first.candidate))
         self.assertTrue(self.model.writing)
         observed = self._commit(retry)
         self.assertEqual(self.model.nativeConfig.mapping.blob, vector("base"))
@@ -156,16 +170,19 @@ class FirmwareProfileTests(unittest.TestCase):
         self.assertEqual(self.sent[-1].baseline, observed)
         self.assertIn("tilt_stick", ProfileConfig.thaw(self.sent[-1].candidate).mapping.mapping_features())
 
-    def save_lighting(self):
-        worker = Mock()
-        config = self.model.nativeConfig
+    def save_lighting(self, *, failure=None):
         light = blocks.encode_lighting({"base": {"mode": 4, "config": {"brightness": 65, "speed": 50}}})
-        Backend(worker, self.pad).write_lighting(light, config.lighting, True, self.pad.uid, 0,
-                                                self.model.reviewedSnapshot)
-        report, = (call.args[0] for call in worker.publish.call_args_list
-                   if isinstance(call.args[0], Apex6LightingWritten))
-        self.model.apex6LightingWritten(report.result, report.uid)
-        self.assertEqual(self.pad.ram(4), light)
+        self.lights.effect = 4
+        self.lights.brightness = 65
+        self.lights.speed = 50
+        self.lights.write(True)
+        request = self.sent.pop()
+        self.assertEqual(request.candidate.block(4), light)
+        self._commit(request, failure=failure)
+        if failure is None:
+            self.assertEqual(self.pad.ram(4), light)
+        else:
+            self.assertTrue(self.lights.dirty)
 
     def test_lighting_save_advances_baseline_without_overwriting_local_edits(self):
         self.model.nativeTriggers.zoneOutput = 2
@@ -175,12 +192,11 @@ class FirmwareProfileTests(unittest.TestCase):
         self.model.write(False)
         self.assertEqual(self.sent[-1].baseline.block(5), vector("base"))
 
-    def observe_remap(self):
-        requests = []
-        self.model.loadCurrentRequested.connect(requests.append)
-        self.model.observeNative(gpa6.Protocol(self.pad).config_state(), lighting_dirty=False)
-        request, = requests
-        self.model.currentProfileLoaded(request, apex_profiles.read_config(self.pad).freeze())
+    def observe_remap(self, *, conflict=False):
+        self.model.native.status(gpa6.Protocol(self.pad).config_state())
+        if self.model.native.verifyRequired:
+            self.model.native.check_again()
+        self._commit(self.sent.pop(), conflict=conflict)
 
     def test_lighting_save_requires_a_fresh_baseline_and_keeps_the_motor_draft(self):
         self.pad.main_firmware = 0x9086
@@ -190,18 +206,26 @@ class FirmwareProfileTests(unittest.TestCase):
         self.model.nativeHaptics.left.enabled = True
         self.model.write(True)
         self.assertEqual(self.sent[-1].candidate.block(5), config.mapping.blob)
-        self.model.apex6WriteFailed(self.sent.pop())
+        self.assertFalse(self.model.native.finished(self.sent.pop(), None))
         remap = xmul.remap(self.pad.ram(5), "m1", "a")
         self.pad.configs[0][5] = remap
-        with self.assertRaisesRegex(gpa6.ProtocolError, "changed"):
-            self.save_lighting()
+        self.save_lighting(failure="changed")
         self.assertFalse(any(cmd in (0x53, 0xa4, 0xa7) for cmd, _ in self.pad.history))
+        # A refused write freezes the reviewed baseline until rechecked.
+        # Once the pad returns to it, a subsequent unrelated remap may be
+        # merged without discarding the motor and lighting drafts.
+        self.assertTrue(self.model.native.verifyRequired)
+        self.pad.configs[0][5] = config.mapping.blob
         self.observe_remap()
+        self.assertTrue(self.model.native.ready)
+        self.pad.configs[0][5] = remap
+        self.observe_remap()
+        self.assertTrue(self.lights.dirty)
         self.save_lighting()
         self.assertEqual(self.model.nativeConfig.mapping.blob, remap)
         self.assertTrue(self.model.dirty and self.model.nativeHaptics.left.enabled)
         self.model.write(False)
-        Backend(Mock(), self.pad).write_profile(self.sent.pop())
+        self._commit(self.sent.pop())
         self.assertEqual(self.pad.ram(5), remap)
         self.assertEqual(self.pad.ram(6)[1], 2)
 
@@ -211,10 +235,9 @@ class FirmwareProfileTests(unittest.TestCase):
         self.model.nativeTriggers.zoneOutput = 2
         changed = xmul.remap(self.pad.ram(5), "m1", "a")
         self.pad.configs[0][5] = changed
-        with self.assertRaisesRegex(gpa6.ProtocolError, "changed"):
-            self.save_lighting()
+        self.save_lighting(failure="changed")
         self.assertFalse(any(cmd in (0x53, 0xa4, 0xa7) for cmd, _ in self.pad.history))
-        self.observe_remap()
+        self.observe_remap(conflict=True)
         self.assertTrue(self.model.reloadRequired and self.model.dirty)
         self.assertEqual(self.model.nativeTriggers.zoneOutput, 2)
         self.model.write(False)

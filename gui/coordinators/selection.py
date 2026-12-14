@@ -32,6 +32,7 @@ class Selection(QObject):
         self._settings = settings
         self._screen = screen
         self._vader5 = vader5
+        self.controllers = ()
         self._xhaptics = xhaptics
         self.attached = False
         self.generation = 0
@@ -189,8 +190,9 @@ class Selection(QObject):
         if (not self.polling or not self._window_visible or self.pending_selections
                 or self._devices.currentIsDock or self._screen.busy or self._xhaptics.running):
             return
-        if self._vader5.available:
-            self._vader5.revalidate(slot_only=True)
+        owner = next((controller for controller in self.controllers if controller.connected), None)
+        if owner is not None:
+            owner.revalidate(slot_only=True)
         elif self.ready and self.backend_key:
             self.requestProfileStatus.emit()
 

@@ -16,7 +16,7 @@ writes back on refresh, so the guard is gone.
 from dataclasses import replace
 
 from ..coordinators.gpa6 import Gpa6Controller
-from ..jobs.requests import ApexSwitch, LegacyProfileWrite, LegacyReset, LegacySwitchCopy, ProfileWrite
+from ..jobs.requests import LegacyProfileWrite, LegacyReset, LegacySwitchCopy
 
 from PySide6.QtCore import Property, QObject, QUrl, Signal, Slot
 from PySide6.QtQml import QmlElement
@@ -24,10 +24,10 @@ from flydigi.application.legacy_import import MacroChoice
 from flydigi.application.legacy_profiles import EditorSnapshot
 from flydigi.codecs import legacy
 from flydigi.codecs.gpa6 import rules
-from flydigi.codecs.gpa6.profiles import ProfileConfig
 from flydigi.codecs.legacy import keys as legacy_keys
 from flydigi.codecs.legacy import layout
-from flydigi.domain.native import EditResult, Snapshot
+from flydigi.domain.devices import Driver
+from flydigi.domain.native import Snapshot
 from flydigi.domain.sessions import EditSession, Recovery, Review
 from .gpa6_buttons import Gpa6ButtonsModel
 from .gpa6_analog import Gpa6AnalogModel
@@ -81,7 +81,6 @@ class ProfileModel(QObject):
     # These mirror the worker's slot signatures exactly, so wiring is a
     # straight connect with no adapter in between.
     writeRequested = Signal(object)  # LegacyProfileWrite
-    apex6WriteRequested = Signal(object)  # ProfileWrite
     loadRequested = Signal(int)
     loadCurrentRequested = Signal(object)
     resetRequested = Signal(object)      # LegacyReset
@@ -101,9 +100,6 @@ class ProfileModel(QObject):
         self._review_id = 0
         self._legacy_config = None
         self._current_read = None
-        self._background_read = None
-        self._queued_slot = None
-        self._finishing_switch = None
         self._reload_revision = None
         self._reading_slot = None
         # Empty windows start with the legacy layout until discovery identifies a pad.
@@ -115,50 +111,29 @@ class ProfileModel(QObject):
         self._triggers = TriggerModel(self)
         self._sticks = StickModel(self)
         self._motion = MotionModel(self)
-        self.gpa6 = Gpa6Profile(self, ApexLayout, editable=lambda: not self.reloadRequired)
+        self.gpa6 = Gpa6Profile(self, ApexLayout, editable=lambda: self.native.editable)
         self.gpa6.edited.connect(self._publish_dirty)
-        self.gpa6.conflict.connect(self._native_conflict)
-        self._native = Gpa6Controller(self.gpa6, self)
-        self._native.bind(lambda: self.apex6, self.dirtyChanged, self.cfgIdChanged, self.writingChanged)
+        self._native = Gpa6Controller(self.gpa6, driver=Driver.APEX6)
+        self._native.bind(lambda: self.apex6, self.dirtyChanged, self.cfgIdChanged, self.writingChanged,
+                          available=self.nativeAvailable)
+        self._native.profileReplacing.connect(self.profileReplacing)
+        self._native.snapshotChanged.connect(self._native_read)
+        self._native.stateChanged.connect(self._native_state)
 
     @Property(Gpa6Controller, constant=True)
     def native(self):
         return self._native
 
-    @property
-    def canReload(self):
-        return not (self.refreshing or self.writing or self._restoring or self.fileBusy)
+    def nativeAvailable(self):
+        return not (self._restoring or self.fileBusy or self.macroReviewId)
 
-    @property
-    def nativeReady(self):
-        return (self.apex6 and self.canApply and not self.writing
-                and not self.fileBusy and not self.macroReviewId)
+    def _native_state(self):
+        self._slots.setActive(self._session.active if not self.reloadRequired else -1)
+        self.cfgIdChanged.emit()
+        self.writingChanged.emit()
+        self.dirtyChanged.emit()
 
-    def queueEdit(self, edit):
-        if edit.lighting:
-            self.native.lights.submitNative(edit)
-        else:
-            request = ProfileWrite(edit.baseline, edit.candidate, edit.save)
-            self._session.submit(request, request.candidate)
-            self.writingChanged.emit()
-            self.apex6WriteRequested.emit(request)
-
-    def queueSwitch(self, baseline, slot):
-        self._request_current(switch=ApexSwitch(baseline, slot))
-
-    def queueVerification(self):
-        if not (self.writing or self.refreshing or self._restoring or self._reading_slot is not None):
-            self._request_current(background=True)
-
-    def nativeAway(self):
-        self.setActive(self._session.active)
-
-    def nativeConflict(self):
-        self._session.failed(conflict=True)
-        self.cancelSelection()
-        self.setActive(-1)
-
-    def nativeRead(self, observed, decision):
+    def _native_read(self, observed, decision):
         if decision == Review.REPLACE:
             self._slots.forget()
             self._slots.setCurrent(observed.slot)
@@ -169,9 +144,6 @@ class ProfileModel(QObject):
         elif decision == Review.MERGE:
             self._slots.setStored(observed.slot, observed, self.title)
         self.cfgIdChanged.emit()
-
-    def _native_conflict(self):
-        self.setActive(-1)
 
     @property
     def _session(self):
@@ -231,8 +203,6 @@ class ProfileModel(QObject):
 
     def clear(self, uid=""):
         """A new controller has its own active slot, cache and pending reads."""
-        self._queued_slot = None
-        self._finishing_switch = None
         self._retire_file()
         self._current_read = None
         self._reload_revision = None
@@ -240,6 +210,7 @@ class ProfileModel(QObject):
         # clear() runs before the picker publishes the new family.
         self._legacy_session.select(uid)
         self._legacy_config = None
+        self.native.retire(drained=True)
         self.gpa6.session.select(uid)
         self.gpa6.replace(None, reset=True)
         self.writingChanged.emit()
@@ -256,11 +227,6 @@ class ProfileModel(QObject):
     def _legacy_pending(self):
         token = self._session.request
         return token if isinstance(token, LegacyProfileWrite) else None
-
-    @property
-    def _native_pending(self):
-        token = self._session.request
-        return token if isinstance(token, ProfileWrite) else None
 
     @property
     def _maintenance_pending(self):
@@ -283,16 +249,16 @@ class ProfileModel(QObject):
 
     def cancelSelection(self):
         """Do not enqueue a follow-up read on a disconnected handle."""
-        self._queued_slot = None
         self._retire_file()
         self._current_read = None
         self._reading_slot = None
         self._reload_revision = None
         writing = self.writing
-        self._finishing_switch = None
+        if self.apex6:
+            self.native.retire()
         self._session.select(self._session.uid, retain=True)
         self._slots.setActive(-1)
-        if writing:
+        if writing and not self.apex6:
             self._session.failed(dispatched=True)
             self.writingChanged.emit()
         self.cfgIdChanged.emit()
@@ -332,45 +298,7 @@ class ProfileModel(QObject):
 
     @Property(bool, notify=cfgIdChanged)
     def refreshing(self):
-        return self._current_read is not None or self._reload_revision is not None
-
-    def reloadActive(self, cfg_id, *, retain=False):
-        """Read the native active slot without switching back to a cached one."""
-        if self._restoring or self._current_read is not None or self._reading_slot is not None:
-            return  # The outstanding read already includes the whole profile.
-        if retain or self.reloadRequired or self.dirty or self.saveNeeded:
-            # A second failure must not cost the user their local drafts.
-            self._request_current()
-            return
-        self._slots.forget()
-        self._session.active = cfg_id
-        self._slots.setActive(cfg_id)
-        self._load(cfg_id, current=True)
-
-    def observeNative(self, state, *, lighting_dirty):
-        """Follow the running profile without issuing a slot selection."""
-        if self.reviewedSnapshot is None or self._restoring or self._reading_slot is not None:
-            return
-        self.native.status(state, lighting_dirty=lighting_dirty)
-        if self.refreshing:
-            self.setActive(state[0])
-
-    def apex6LightingWritten(self, result: EditResult, uid):
-        # Lighting has its own draft owner. Here block 4 tracks reviewed
-        # controller bytes needed for the next guarded whole-profile write.
-        if (self.nativeConfig is None or self._session.slot != result.slot
-                or self._session.uid != uid or self._session.baseline is None):
-            return
-        observed = result.after
-        if observed is None:
-            current = ProfileConfig.thaw(self._session.baseline)
-            current.lighting = bytes(result.data)
-            observed = current.freeze()
-        self._verified_native(observed, submitted=self._session.draft, written=(4,),
-                              saved=result.save_acknowledged, before=result.before)
-
-    def _verified_native(self, observed, *, submitted, written, saved, before=None):
-        return self.native.written(observed, submitted=submitted, written=written, saved=saved, before=before)
+        return self.native.refreshing if self.apex6 else self._current_read is not None
 
     @property
     def nativeConfig(self):
@@ -420,21 +348,7 @@ class ProfileModel(QObject):
 
     @Property(bool, notify=writingChanged)
     def writing(self):
-        return self._session.pending is not None or self._finishing_switch is not None
-
-    @Slot(object)
-    def apex6WriteFailed(self, request):
-        if request is self._native_pending and self._session.finish(request) is not None:
-            self.writingChanged.emit()
-
-    def apex6Written(self, request, observed):
-        """Install the actual conversion while preserving later domain edits."""
-        if request is not self._native_pending or self._session.finish(request) is None:
-            return False
-        accepted = self.nativeConfig is not None and self._verified_native(
-            observed, submitted=request.candidate, written=(5, 6), saved=request.save)
-        self.writingChanged.emit()
-        return accepted
+        return self.native.writing if self.apex6 else self._session.pending is not None
 
     @Property("QStringList", notify=keysChanged)
     def keyLabels(self):
@@ -539,7 +453,7 @@ class ProfileModel(QObject):
         three times, and the footer is on seven pages that are all alive at
         once. `_recompute_dirty` does the comparison once, where the bytes move.
         """
-        return self._session.dirty
+        return self.gpa6.profileDirty if self.apex6 else self._session.dirty
 
     def _recompute_dirty(self):
         if not self.apex6:
@@ -663,27 +577,11 @@ class ProfileModel(QObject):
     @Slot(int)
     def select(self, cfg_id):
         if self.apex6:
-            if cfg_id not in range(self._slots.count):
-                return
-            if isinstance(self._current_read, ApexSwitch):
-                self._queued_slot = cfg_id
-            else:
-                self.native.switch(cfg_id, self.generation)
+            self.native.switch(cfg_id, self.generation)
             return
         if self._restoring or self.reloadRequired or self.writing:
             return
         self._load(cfg_id, current=False)
-
-    def finishSelection(self, request):
-        """Release both editors together after installing the switch result."""
-        if request is None or request is not self._finishing_switch:
-            return
-        self._finishing_switch = None
-        slot, self._queued_slot = self._queued_slot, None
-        if slot is not None:
-            self.select(slot)
-        if not self.writing:
-            self.writingChanged.emit()
 
     def _load(self, cfg_id, *, current):
         cfg_id = int(cfg_id)
@@ -724,15 +622,9 @@ class ProfileModel(QObject):
         else:
             self._request_slot()
 
-    def _request_current(self, *, background=False, switch=None):
-        # A slot number alone cannot distinguish reads across a reconnect
-        # or a round trip through another controller.
+    def _request_current(self):
         self._reload_revision = self.generation if self.loaded else None
-        self._current_read = switch if switch is not None else object()
-        self._background_read = self._current_read if background else None
-        if switch is not None:
-            self._session.submit(switch)
-            self.writingChanged.emit()
+        self._current_read = object()
         self.cfgIdChanged.emit()
         self.loadCurrentRequested.emit(self._current_read)
 
@@ -753,6 +645,9 @@ class ProfileModel(QObject):
     @Slot()
     def forget(self, *, retain=False):
         """Refresh from the running slot. Never dispatch a cached selection."""
+        if self.apex6:
+            self.native.reload(self.generation)
+            return
         if (self._restoring or self._maintenance_pending is not None
                 or self._current_read is not None or self._reading_slot is not None):
             return
@@ -791,52 +686,18 @@ class ProfileModel(QObject):
             self._open(blob, raw)
             self.cfgIdChanged.emit()
 
-    def currentProfileLoaded(self, request, config, *, newer_lighting=False, lighting_dirty=False):
-        if request is None or request is not self._current_read:
+    def currentProfileLoaded(self, request, config, *, newer_lighting=False):
+        if request is None or request is not self._current_read or self.apex6:
             return False
-        if isinstance(request, ApexSwitch):
-            if self._session.finish(request) is None:
-                return False
-            # The coordinator still needs to install the matching lights.
-            # A synchronous writingChanged handler could otherwise edit
-            # the previous profile after its revision was already checked.
-            self._finishing_switch = request
-            # Uncertain A2 results revoke this request before completion.
-            # A definite refusal leaves the original drafts untouched.
-            if config is None:
-                # The next picker click was approved for the same draft.
-                # A later edit invalidates that approval, even on refusal.
-                if newer_lighting or self.generation != self._reload_revision:
-                    self._queued_slot = None
-                self._current_read = self._reload_revision = None
-                self.cfgIdChanged.emit()
-                return False
-            if config.slot != request.destination:
-                self.requireReload(self.cfgId)
-                return False
         self._current_read = None
-        expected = Snapshot if self.apex6 else EditorSnapshot
-        if (newer_lighting or not isinstance(config, expected) or config.uid != self._session.uid
-                or (self._reload_revision is not None and self._reload_revision != self.generation)):
-            self._reload_revision = None
-            if request is self._background_read:
-                self._background_read = None
-                # Do not retry a stale snapshot as though the read timed out.
-                self._session.failed(verification=True, conflict=config is not None)
-            if self.verifyRequired:
-                self.cancelSelection()
-                self.setActive(-1)
-            elif self.loaded or newer_lighting or (not self.apex6 and self.cfgId >= 0):
+        revision, self._reload_revision = self._reload_revision, None
+        if (newer_lighting or not isinstance(config, EditorSnapshot) or config.uid != self._session.uid
+                or (revision is not None and revision != self.generation)):
+            if self.loaded or newer_lighting or self.cfgId >= 0:
                 self.requireReload(self._session.slot)
             else:
                 self.cfgIdChanged.emit()
             return False
-        self._reload_revision = None
-        if self.apex6:
-            background = request is self._background_read
-            self._background_read = None
-            return self.native.read(config, preserve=background, verification=background,
-                                    lighting_dirty=lighting_dirty)
         cfg_id = config.slot
         raw, blob, title = config.profile.raw, config.profile.packed, config.profile.title
         self._slots.forget()
@@ -858,7 +719,11 @@ class ProfileModel(QObject):
         # opening slot 0 by default would switch the pad away from the profile
         # in use and back again, for nothing.
         if self._session.slot < 0 and cfg_id >= 0 and self._maintenance_pending is None and not self.refreshing:
-            self._load(cfg_id, current=self.apex6)
+            if self.apex6:
+                self._session.slot = cfg_id
+                self._slots.setCurrent(cfg_id)
+            else:
+                self._load(cfg_id, current=False)
 
     # -- editing -----------------------------------------------------------
 
