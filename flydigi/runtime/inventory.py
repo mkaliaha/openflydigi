@@ -36,17 +36,20 @@ def project(entry: dict) -> DeviceFacts:
     if driver is Driver.VADER5 and registry.selection_target(entry) is None:
         driver = None
     restricted = driver is Driver.VADER5
-    # An Apex can still be identified on a partial probe or an owned
-    # playback row without a SKU. Only a verified target can open it.
-    experimental = restricted or (seen.code == "k6" and seen.dialect == "gpa6")
-    supported = experimental or bool(entry.get("supported"))
     dock_ready = driver is Driver.DOCK and support(seen, Operation.SETTING).available
     caps: dict[str, object] = {}
     if seen.kind == registry.KIND_PAD and not entry.get("vader5_gpa6"):
         caps.update(CAPABILITIES.get(seen.code or "", {}))
-        caps.update(ds5_session.feedback_capabilities(entry))
+        target = ds5_session.relay_target(entry)
+        caps.update(target.feedback_capabilities(entry))
+        # An exclusive session can hide the SKU. Its full identity still
+        # selects the right pages. Only a live probe can authorize writes.
+        if seen.owns_session and seen.device_type is None and target.route:
+            driver = target.route.driver
         presets = factory_config.FACTORY_LIGHTING.get(seen.device_type, ()) if seen.device_type is not None else ()
         caps["factory_lighting_slots"] = [i for i, preset in enumerate(presets) if preset is not None]
+    experimental = restricted or driver is Driver.APEX6 or (seen.code == "k6" and seen.dialect == "gpa6")
+    supported = experimental or bool(entry.get("supported"))
     return DeviceFacts(driver, supported=supported, experimental=experimental, configure=restricted,
                        diagnostics=restricted, dock_ready=dock_ready, owns_session=seen.owns_session,
                        capabilities=caps)

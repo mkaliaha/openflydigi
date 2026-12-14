@@ -16,7 +16,7 @@ from tests import test_shell as shell
 from tests.test_xhaptics_profiles import ProfileFixture
 from PySide6.QtCore import QEvent, QPointF, Qt
 from PySide6.QtTest import QTest
-from flydigi import gpa6, mock, xhaptics_desktop as desktop, xhaptics_profiles as profiles
+from flydigi import ds5_session, gpa6, mock, xhaptics_desktop as desktop, xhaptics_profiles as profiles
 
 shell.QQuickStyle.setStyle("org.kde.desktop")
 QT = shell.QApplication.instance() or shell.QApplication([])
@@ -27,6 +27,7 @@ class PageTests(ProfileFixture):
         super().setUp()
         shell.WARNINGS.clear()
         for context in (shell.isolated_pad_bus("k6", "k5"),
+                        patch.object(ds5_session, "_directory", return_value=self.base.parent / "relays"),
                         patch.object(desktop, "streams", return_value=[
                             dict(serial="12", label="Silent"), dict(serial="34", label="Example")]),
                         patch.object(desktop, "voice_status", return_value="Unavailable")):
@@ -274,6 +275,128 @@ class PageTests(ProfileFixture):
             self.assertIn("fusion-play", argv)
             self.assertIn("--no-grips", argv)
             self.assertNotIn("--no-triggers", argv)
+
+    def test_capture_refresh_keeps_the_busy_controller_and_stop_action(self):
+        picker = self.app.devices
+        selector = picker.pad
+        controller = self.app.navigation.currentGpa6
+        self.app.profile.gpa6Buttons.addAction()
+        self.assertTrue(controller.dirty)
+        playback = dict(path=self.pad.path, game="default", stream="12",
+                        model=picker.currentLabel, features=dict(trigger_haptic=True, haptic_grip=True))
+        child = [sys.executable, "-c", "import time; print('Capturing Example', flush=True); time.sleep(20)"]
+        # The renderer holds the pad while the HID thread rescans. Only the
+        # playback record has the UUID and actuator flags during this scan.
+        with patch.object(desktop, "command", return_value=child), \
+                ds5_session.claim(selector, route=ds5_session.APEX6, playback=playback), self.pad.claim():
+            self.control("xhPlay").click()
+            self.until(lambda: picker.entry(0).get("playback") and not self.app.selection.pending_selections)
+            self.assertIsNone(picker.entry(0)["device_type"])
+            self.assertEqual(picker.pad, selector)
+            self.assertTrue(self.model.running)
+            self.assertIn("xHaptics", self.window.property("drawerSections").toVariant())
+            self.assertIn("DualSense", self.window.property("drawerSections").toVariant())
+            self.assertEqual(self.window.property("openPageTitle"), "xHaptics")
+            self.assertEqual(self.control("deviceSummary").property("text"), playback["model"])
+            self.assertEqual(self.control("batteryLabel").property("text"), "xHaptics active")
+            self.assertIs(self.app.navigation.currentGpa6, controller)
+            self.assertIsNone(picker.selected_target())
+            self.assertFalse(self.app.padReady or controller.canWriteProfile or self.app.dsmode.canStart)
+            # A second scan can miss the node entirely during shutdown.
+            with patch.object(mock, "nodes", return_value=[]):
+                picker.refresh()
+                self.until(lambda: picker.count == 1 and not self.app.selection.scan_pending)
+                self.assertEqual(picker.pad, selector)
+                self.assertEqual(self.window.property("openPageTitle"), "xHaptics")
+                self.assertIsNone(picker.selected_target())
+            play = self.control("xhPlay")
+            self.assertTrue(play.property("enabled"))
+            self.assertEqual(play.property("text"), "Stop")
+            play.click()
+        self.until(lambda: not self.model.running and self.app.padReady and controller.ready)
+        self.assertEqual(picker.pad, selector)
+        self.assertTrue(controller.dirty)
+        self.assertNotEqual(self.control("batteryLabel").property("text"), "xHaptics active")
+        self.assertEqual(self.window.property("openPageTitle"), "xHaptics")
+        self.assertTrue(self.control("xhPlay").property("enabled"))
+        self.assertFalse(shell.WARNINGS)
+
+    def test_external_playback_keeps_diagnostics_without_taking_over_the_player(self):
+        picker = self.app.devices
+        selector = picker.pad
+        # A running older helper reports the actuator flags but no model.
+        playback = dict(path=self.pad.path, game="3230", stream="UDP 5300")
+        with ds5_session.claim(selector, route=ds5_session.APEX6, playback=playback) as publish, self.pad.claim():
+            picker.refresh()
+            self.until(lambda: picker.capabilities.get("playback") == playback)
+            self.assertFalse(self.model.running or self.app.padReady)
+            self.assertEqual(self.window.property("openPageTitle"), "xHaptics")
+            self.assertFalse(self.control("xhPlay").property("enabled"))
+            playback["features"] = dict(trigger_haptic=True, haptic_grip=False)
+            publish()
+            picker.refresh()
+            self.until(lambda: picker.capabilities.get("playback") == playback)
+            self.assertTrue(self.control("xhTriggers").property("visible"))
+            self.assertFalse(self.control("xhGrips").property("visible"))
+            self.app.devices.select(1)
+            self.assertNotIn("xHaptics", self.window.property("drawerSections").toVariant())
+            self.app.devices.select(0)
+            self.assertIn("xHaptics", self.window.property("drawerSections").toVariant())
+            self.assertFalse(self.app.padReady)
+        picker.refresh()
+        self.until(lambda: self.app.padReady and picker.pad == selector)
+        self.assertFalse(shell.WARNINGS)
+
+    def test_isolated_mock_bus_does_not_import_host_playback(self):
+        playback = dict(path="/dev/hidraw42", game="default", stream="34")
+        with ds5_session.claim("uid:" + "ab" * 16, route=ds5_session.APEX6, playback=playback):
+            self.app.devices.refresh()
+            self.until(lambda: not self.app.selection.scan_pending)
+            self.assertEqual(self.app.devices.count, 2)
+
+    def test_dualsense_keeps_both_pages_on_busy_apex6(self):
+        self.check_relay(ds5_session.APEX6, self.pad.claim())
+
+    def test_sleeping_apex5_keeps_only_its_own_relay_controls(self):
+        self.app.devices.select(1)
+        self.until(lambda: self.app.padReady and self.app.profile.loaded and not self.app.switchingPad)
+        self.check_relay(ds5_session.LEGACY, patch.object(mock, "nodes", return_value=[]))
+
+    def check_relay(self, route, unavailable):
+        picker = self.app.devices
+        selector = picker.pad
+        controller = self.app.navigation.currentGpa6
+        self.window.openSection(shell.ALL_SECTIONS.index("DualSense"))
+        with patch.object(shell.host_client, "sessions", side_effect=ds5_session.usb_sessions), \
+                patch.object(shell.host_client, "stop_relay", return_value=True) as stop:
+            with ds5_session.claim(selector, route=route, hide_physical=True) as publish, unavailable:
+                publish(picker.entry(picker.currentIndex), masked=True)
+                picker.refresh()
+                self.until(lambda: self.app.dsmode.running and not self.app.padReady
+                           and not self.app.selection.scan_pending and not self.app.selection.pending_selections)
+                self.assertEqual(picker.pad, selector)
+                self.assertIsNone(picker.selected_target())
+                self.assertFalse(self.app.dsmode.canStart)
+                sections = self.window.property("drawerSections").toVariant()
+                self.assertIn("DualSense", sections)
+                self.assertEqual(self.window.property("openPageTitle"), "DualSense")
+                self.assertEqual("xHaptics" in sections, route is ds5_session.APEX6)
+                self.assertIs(self.app.navigation.currentGpa6, controller)
+                self.assertEqual(self.control("batteryLabel").property("text"), "DualSense active")
+                if route is ds5_session.APEX6:
+                    self.open_page()
+                    self.assertFalse(self.control("xhPlay").property("enabled"))
+                    self.assertFalse(controller.canWriteProfile)
+                    self.window.openSection(shell.ALL_SECTIONS.index("DualSense"))
+                toggle = self.control("dsModeToggle")
+                self.assertTrue(toggle.property("checked") and toggle.property("enabled"))
+                toggle.click()
+                self.until(lambda: stop.called and not self.app.dsmode.busy)
+                stop.assert_called_once_with(selector)
+            picker.refresh()
+            self.until(lambda: not self.app.dsmode.running and self.app.padReady)
+        self.assertEqual(picker.pad, selector)
+        self.assertFalse(shell.WARNINGS)
 
     def test_routing_lifetime_and_switch(self):
         self.assertTrue(self.control("xhConfigurationNotice").property("visible"))

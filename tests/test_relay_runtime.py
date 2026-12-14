@@ -71,6 +71,30 @@ class EligibilityTests(unittest.TestCase):
         self.assertFalse(choice.available)
         self.assertIsNone(registry.selection_target(owned))
 
+    def test_playback_does_not_claim_a_new_pad_at_the_same_path(self):
+        pad = self.discover(FakeApex6())
+        selector = "uid:" + "01" * 16
+        owner = dict(path=pad["path"], features=dict(trigger_haptic=True))
+        with patch.object(registry, "list_devices", return_value=[pad.copy()]), \
+                patch.object(ds5_session, "playback_sessions", return_value={selector: owner}):
+            live, owned = ds5_session.discover({})
+        self.assertEqual(live, pad)
+        self.assertEqual(registry.key(owned), selector)
+        self.assertNotEqual(owned["path"], pad["path"])
+        self.assertIsNone(registry.selection_target(owned))
+        self.assertFalse(ds5_session.relay_target(owned).available)
+
+    def test_playback_can_start_while_discovery_is_in_flight(self):
+        selector = "uid:" + "01" * 16
+        owner = dict(path="mock:pad0", stream="12")
+        busy = dict(kind="pad", path=owner["path"], probe="busy", error="busy")
+        with patch.object(registry, "list_devices", return_value=[busy]), \
+                patch.object(ds5_session, "playback_sessions", side_effect=[{}, {selector: owner}]):
+            row, = ds5_session.discover({})
+        self.assertEqual(registry.key(row), selector)
+        self.assertEqual(row["playback"], owner)
+        self.assertIsNone(registry.selection_target(row))
+
     def test_discovery_legacy_and_native_relays_share_live_output_policy(self):
         for pad, route in ((FakePad(), ds5_session.LEGACY), (FakePad(device_type=130), None),
                            (FakeVader5(), None), (FakeApex6(features=0x27), None),

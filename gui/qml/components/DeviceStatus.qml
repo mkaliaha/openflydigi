@@ -28,6 +28,7 @@ ColumnLayout {
     spacing: Kirigami.Units.smallSpacing
 
     readonly property Gpa6Controller controller: App.navigation.currentGpa6
+    readonly property var caps: App.devices.capabilities
     readonly property bool showingDock: App.devices.currentIsDock
     readonly property bool checkProfile: controller?.verifyRequired ?? false
     DiscardProfileDialog {
@@ -74,7 +75,7 @@ ColumnLayout {
                 implicitWidth: Kirigami.Units.iconSizes.medium
                 implicitHeight: Kirigami.Units.iconSizes.medium
                 opacity: (root.showingDock ? App.dock.present
-                                           : App.padReady || root.controller) ? 1 : 0.5
+                                           : App.padReady || root.controller || App.dsmode.running) ? 1 : 0.5
             }
 
             ColumnLayout {
@@ -106,6 +107,10 @@ ColumnLayout {
                         if (root.showingDock)
                             return App.dock.present ? App.dock.dockedState
                                                     : "reading the dock…";
+                        if (root.caps.playback?.path)
+                            return "xHaptics active";
+                        if (!App.padReady && App.dsmode.running)
+                            return "DualSense active";
                         if (root.checkProfile)
                             return "GPA6 · Check controller";
                         if (root.controller?.reloadRequired)

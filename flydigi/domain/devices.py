@@ -76,7 +76,9 @@ def controller_features(driver: Driver, capabilities: Mapping[str, object], *,
         enabled.update((Feature.PROFILE_EDITOR, Feature.TRIGGERS))
         if panel:
             enabled.add(Feature.SCREEN)
-        if playing or capabilities.get("trigger_haptic") or capabilities.get("haptic_grip"):
+        # Either exclusive session can hide the actuator flags during a scan.
+        if (playing or capabilities.get("feedback_active")
+                or capabilities.get("trigger_haptic") or capabilities.get("haptic_grip")):
             enabled.add(Feature.XHAPTICS)
     elif driver is Driver.LEGACY:
         if capabilities.get("adaptive_triggers"):
