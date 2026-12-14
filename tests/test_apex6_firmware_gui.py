@@ -8,8 +8,9 @@ from unittest.mock import Mock
 
 from test_apex6_gui import QT
 from test_apex6_firmware import pad_for, run_cli, vector
+from flydigi import gpa6
 from flydigi.drivers import apex_profiles
-from flydigi.codecs.gpa6 import blocks, migration, profile as xmul
+from flydigi.codecs.gpa6 import blocks, profile as xmul
 from flydigi.codecs.gpa6.profiles import ProfileConfig
 from gui.apex6 import Backend
 from gui.jobs.reports import Apex6LightingWritten, Apex6ProfileWritten
@@ -46,7 +47,8 @@ class LightingParityTests(unittest.TestCase):
                     request, = requests
                     self.assertEqual(cli.ram(4), request[0])
                     worker = Mock()
-                    Backend(worker, gui).write_lighting(*request)
+                    reviewed = apex_profiles.read_config(gui).freeze()
+                    Backend(worker, gui).write_lighting(*request, reviewed)
                     self.assertEqual(cli.configs, gui.configs)
                     self.assertEqual(cli.stored_configs, gui.stored_configs)
                     def writes(pad):
@@ -158,7 +160,8 @@ class FirmwareProfileTests(unittest.TestCase):
         worker = Mock()
         config = self.model.nativeConfig
         light = blocks.encode_lighting({"base": {"mode": 4, "config": {"brightness": 65, "speed": 50}}})
-        Backend(worker, self.pad).write_lighting(light, config.lighting, True, self.pad.uid, 0)
+        Backend(worker, self.pad).write_lighting(light, config.lighting, True, self.pad.uid, 0,
+                                                self.model.reviewedSnapshot)
         report, = (call.args[0] for call in worker.publish.call_args_list
                    if isinstance(call.args[0], Apex6LightingWritten))
         self.model.apex6LightingWritten(report.result, report.uid)
@@ -172,7 +175,14 @@ class FirmwareProfileTests(unittest.TestCase):
         self.model.write(False)
         self.assertEqual(self.sent[-1].baseline.block(5), vector("base"))
 
-    def test_lighting_save_uses_pad_remap_and_the_next_profile_edit_keeps_it(self):
+    def observe_remap(self):
+        requests = []
+        self.model.loadCurrentRequested.connect(requests.append)
+        self.model.observeNative(gpa6.Protocol(self.pad).config_state(), lighting_dirty=False)
+        request, = requests
+        self.model.currentProfileLoaded(request, apex_profiles.read_config(self.pad).freeze())
+
+    def test_lighting_save_requires_a_fresh_baseline_and_keeps_the_motor_draft(self):
         self.pad.main_firmware = 0x9086
         self.pad.configs[0][5] = xmul.remap(vector("legacy"), "m1", "m1")
         config = apex_profiles.read_config(self.pad)
@@ -183,6 +193,10 @@ class FirmwareProfileTests(unittest.TestCase):
         self.model.apex6WriteFailed(self.sent.pop())
         remap = xmul.remap(self.pad.ram(5), "m1", "a")
         self.pad.configs[0][5] = remap
+        with self.assertRaisesRegex(gpa6.ProtocolError, "changed"):
+            self.save_lighting()
+        self.assertFalse(any(cmd in (0x53, 0xa4, 0xa7) for cmd, _ in self.pad.history))
+        self.observe_remap()
         self.save_lighting()
         self.assertEqual(self.model.nativeConfig.mapping.blob, remap)
         self.assertTrue(self.model.dirty and self.model.nativeHaptics.left.enabled)
@@ -192,15 +206,20 @@ class FirmwareProfileTests(unittest.TestCase):
         self.assertEqual(self.pad.ram(6)[1], 2)
 
     def test_lighting_save_conflicting_mapping_keeps_draft_for_review(self):
+        self.pad.main_firmware = 0x9068
+        self.model.profileLoaded(0, apex_profiles.read_config(self.pad).freeze(), "Profile 1")
         self.model.nativeTriggers.zoneOutput = 2
         changed = xmul.remap(self.pad.ram(5), "m1", "a")
         self.pad.configs[0][5] = changed
-        self.save_lighting()
+        with self.assertRaisesRegex(gpa6.ProtocolError, "changed"):
+            self.save_lighting()
+        self.assertFalse(any(cmd in (0x53, 0xa4, 0xa7) for cmd, _ in self.pad.history))
+        self.observe_remap()
         self.assertTrue(self.model.reloadRequired and self.model.dirty)
         self.assertEqual(self.model.nativeTriggers.zoneOutput, 2)
         self.model.write(False)
         self.assertFalse(self.sent)
-        self.assertEqual(self.pad.ram(5), migration.upgrade_to_110(changed))
+        self.assertEqual(self.pad.ram(5), changed)
 
 
 if __name__ == "__main__":

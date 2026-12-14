@@ -39,10 +39,13 @@ def replay_stored(ctrl, config, code, raw, uid):
 def _verify(ctrl, raw, expected, code, uid, message):
     # Onboard recordings need not change the tag. A status check alone
     # cannot protect an edit, even a zero-packet Save after an earlier Apply.
-    _require_identity(ctrl, uid)
-    current = transfers.select_and_read(ctrl, raw)
-    _require_identity(ctrl, uid)
-    _require_active(ctrl, legacy.logical_slot(raw), raw)
+    def guard():
+        _require_identity(ctrl, uid)
+        _require_active(ctrl, legacy.logical_slot(raw), raw)
+
+    guard()
+    current = transfers.select_and_read(ctrl, raw, guard=guard)
+    guard()
     if legacy.profile_contents(current) != legacy.profile_contents(expected):
         # A read re-seats Apex 5 triggers. Restore the *actual* live effects,
         # never the rejected draft's, before handing control back to the UI.
@@ -91,9 +94,13 @@ def write_profile(ctrl, cfg_id, new, old, *, code, save, expected_active, expect
             check_cancelled()
         if dispatched is not None:
             dispatched.set()
-        packets = transfers.write_config(ctrl, raw, new, old=live)
-        _require_identity(ctrl, expected_uid)
-        _require_active(ctrl, expected_active, raw)
+
+        def guard():
+            _require_identity(ctrl, expected_uid)
+            _require_active(ctrl, expected_active, raw)
+
+        packets = transfers.write_config(ctrl, raw, new, old=live, before_run=guard)
+        guard()
         reapplied = False
         if packets and code != "f5" and new.macros_in_blob and new.macro_page != old.macro_page:
             # Apex 5 reparses on 162. Vader 5 Pro ignores a same-slot
@@ -107,10 +114,9 @@ def write_profile(ctrl, cfg_id, new, old, *, code, save, expected_active, expect
         saved = False
         if save:
             version = transfers.next_data_version(new.data_version)
-            _require_identity(ctrl, expected_uid)
+            guard()
             saved = transfers.save_config(ctrl, version)
-            _require_identity(ctrl, expected_uid)
-            _require_active(ctrl, expected_active, raw)
+            guard()
             if saved:
                 new.data_version = version
                 live = _verify(ctrl, raw, new, code, expected_uid,

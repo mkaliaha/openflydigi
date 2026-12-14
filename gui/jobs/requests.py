@@ -105,6 +105,13 @@ class VaderRequest:
 
 
 @dataclass(frozen=True, eq=False)
+class ApexSwitch:
+    """The outgoing profile reviewed when the user confirmed the switch."""
+    baseline: Snapshot
+    destination: int
+
+
+@dataclass(frozen=True, eq=False)
 class ProfileWrite:
     """One exact submission. Conversion belongs to the writer's plan."""
     baseline: Snapshot

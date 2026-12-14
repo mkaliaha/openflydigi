@@ -159,6 +159,15 @@ automatically.
    needed for that selection. A reconnect keeps local drafts and verifies
    the device again. A confirmed **Reload from pad** replaces reviewed
    drafts only after the relevant reads succeed.
+4. While **Controller** is visible, the window checks the running slot
+   every two seconds. A legacy status poll uses 161 and never requests
+   a mapping or lighting transfer. A mismatch disables writes and offers
+   **Reload from pad**. The worker checks the slot again before writing
+   even when the most recent poll matched.
+   Both GPA6 editors use A1 to detect changes and a complete active RAM
+   read to follow the controller when clean. Preserve drafts on conflicts.
+   A1 alone cannot confirm lighting or motors. A lost write acknowledgement
+   requires explicit Reload even if no editor has pending changes.
 
 ### Worker lifecycle
 
@@ -217,7 +226,9 @@ and the acknowledged version tag become the baseline. Edits made while
 waiting remain available for the next Apply. Profile selection coalesces
 rapid clicks behind one outstanding read because each read selects a slot.
 These jobs use [shared legacy operations](../flydigi/application/legacy_profiles.py).
-The first status check identifies the active slot. Later status checks
+On startup and Reload, `read_editor` resolves the active raw bank on the
+worker and returns mapping and lighting in a single snapshot. Only an
+explicit picker click asks it to select a destination. Later status checks
 guard the selected bank, including after the trigger settling delay and
 before replaying each side. The desktop requires an already active,
 reviewed source for Switch copy. A CLI copy explicitly selects it.
@@ -357,7 +368,8 @@ Lighting has a separate write path. **Save** commits the whole active slot.
 On protocol 110 a lighting save can also migrate the stored XMUL 1.9 mapping
 to 1.10. Apex 6 Pro 9.0.8.6 retains the unchanged 1.9 layout.
 `ProfileModel.apex6LightingWritten()` uses the worker's verified profile
-to reflect on-pad remaps without confirming unsent mapping or motor edits.
+to reflect verified conversions without confirming unsent mapping or motor edits.
+Save verifies the entire previously reviewed profile before committing it.
 Simultaneous changes to the same domain keep the draft and require a reload.
 
 ### Available pages

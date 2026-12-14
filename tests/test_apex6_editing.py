@@ -13,6 +13,7 @@ from pathlib import Path
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import unittest
 from unittest.mock import patch
@@ -454,8 +455,11 @@ class CommandTests(unittest.TestCase):
     def test_slot_command_skips_current_slot_and_waits_for_a_delayed_selection(self):
         for number, readings, switches in (("1", [0], 0), ("2", [0, 0, 1], 1)):
             pad = FakeApex6()
-            with patch.object(gpa6.Protocol, "slot", side_effect=readings), redirect_stdout(io.StringIO()):
+            with tempfile.TemporaryDirectory() as data, patch.dict(os.environ, XDG_DATA_HOME=data), \
+                    patch.object(gpa6.Protocol, "slot", side_effect=readings), \
+                    redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
                 self.assertEqual(invoke(pad, "--experimental", "slot", number), 0)
+                self.assertEqual(len(list(Path(data).rglob("*.json"))), switches)
             self.assertEqual(sum(cmd == 0xa2 for cmd, _ in pad.history), switches)
 
     def test_light_save_refuses_a_profile_switch_after_read(self):

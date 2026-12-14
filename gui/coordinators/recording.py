@@ -14,8 +14,8 @@ from ..models.macros import RECORD_SECONDS
 class Recording(QObject):
     vibrationTestChanged = Signal()
     macroRecordingChanged = Signal()
-    requestVibrationTest = Signal(str, object)
-    requestMacroRecording = Signal(float, str, object)
+    requestVibrationTest = Signal(str, int, object)
+    requestMacroRecording = Signal(float, str, int, object)
 
     def __init__(self, profile, device, selected_pad):
         super().__init__()
@@ -40,13 +40,20 @@ class Recording(QObject):
     def vibrationTesting(self):
         return self._vibration_stop is not None
 
+    def _native_target(self):
+        snapshot = self._profile.reviewedSnapshot
+        if snapshot is None or not self._profile.canApply or self._selected_pad() != "uid:" + snapshot.uid:
+            return None
+        return "uid:" + snapshot.uid, snapshot.slot
+
     @Slot()
     def startVibrationTest(self):
-        if not (self._profile.apex6 and self._selected_pad()) or self.vibrationTesting:
+        target = self._native_target()
+        if target is None or self.vibrationTesting:
             return
         self._vibration_stop = Event()
         self.vibrationTestChanged.emit()
-        self.requestVibrationTest.emit(self._selected_pad(), self._vibration_stop)
+        self.requestVibrationTest.emit(*target, self._vibration_stop)
 
     @Slot()
     def stopVibrationTest(self):
@@ -74,21 +81,28 @@ class Recording(QObject):
 
     @Slot(float)
     def _record_legacy_macro(self, seconds):
-        self._start_macro_recording(seconds, self._profile.macros.recorded)
+        self._start_macro_recording(seconds, self._profile.macros.recorded, self._selected_pad(), -1)
 
     @Slot()
     def recordNativeMacro(self):
         editor = self._profile.nativeMacros
-        if editor.canAdd and not self.macroRecording:
-            self._start_macro_recording(RECORD_SECONDS, partial(editor.recorded, editor.layer, editor.nextId))
+        target = self._native_target()
+        if target is None or self.macroRecording:
+            return
+        try:
+            layer, macro_id = editor.recordingTarget()
+        except ValueError as exc:
+            self._device.error = str(exc)
+            return
+        self._start_macro_recording(RECORD_SECONDS, partial(editor.recorded, layer, macro_id), *target)
 
-    def _start_macro_recording(self, seconds, recipient):
-        if not self._selected_pad() or self.macroRecording:
+    def _start_macro_recording(self, seconds, recipient, selector, slot):
+        if not selector or self.macroRecording:
             recipient(None)
             return
         self.macro_stop = Event()
         self._macro_recipient = recipient
-        self.requestMacroRecording.emit(seconds, self._selected_pad(), self.macro_stop)
+        self.requestMacroRecording.emit(seconds, selector, slot, self.macro_stop)
         self.macroRecordingChanged.emit()
 
     @Slot()

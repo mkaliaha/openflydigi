@@ -277,6 +277,14 @@ class Apex6MacrosModel(QObject):
         return (self.layerExists and not self.readIssue and not self.draftDirty
                 and len(self._read()["macros"]) < macros.LIMITS.slots)
 
+    def recordingTarget(self):
+        """Freeze the ID shown in the shared editor before opening the gamepad."""
+        if not self.canAdd:
+            raise ValueError("Choose a layer with room for a new macro.")
+        if any(m["macro_id"] == self.newId for m in self._read()["macros"]):
+            raise ValueError("That macro ID is already used in this layer. Choose a free ID before recording.")
+        return self.layer, self.newId
+
     def recorded(self, layer, macro_id, steps):
         """Open a validated capture as an unbound draft in its original layer."""
         if steps is None:

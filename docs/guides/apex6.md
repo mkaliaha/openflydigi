@@ -97,7 +97,8 @@ Bind definitions on Buttons, Sticks or Triggers in
 the same layer. Deleting a definition removes only its matching bindings in that
 layer. Unsupported stored bodies remain readable and unchanged when renamed or
 given a new repeat gap. **Record a macro** captures up to 30 seconds from the
-selected controller. Press **Stop** to finish early. Buttons, D-pad directions
+selected controller. Choose a free **New macro ID** before recording.
+Press **Stop** to finish early. Buttons, D-pad directions
 and trigger presses become an editable draft in the current layer. Choose
 **Update macro**, then bind the macro and apply or save the profile.
 
@@ -106,6 +107,10 @@ and trigger presses become an editable draft in the current layer. Choose
 Before writing, the app checks the controller UUID, active slot and previously
 read profile bytes. Reconnects retain unsent mapping, feedback
 and lighting edits. Reload and slot selection ask before discarding pending edits or a macro draft.
+The app follows [profile switches on the pad](controllers.md#apex-6-and-vader-5-pro-in-the-desktop-app)
+when the editor is clean. For switches in the app, it verifies the outgoing
+profile against the last read and creates a **Before switch** recovery
+entry in the library. It refuses to switch if either check fails.
 Open **Apex 6 profile library** on Controller to back up the active slot under a local name
 or restore a saved profile to the displayed controller and slot. The library is also
 available from Devices while disconnected for import, export and removal.

@@ -166,6 +166,8 @@ class Navigation(QObject):
         if intent in (Intent.RESET, Intent.RESET_ALL, Intent.SLOT, Intent.IMPORT, Intent.RESTORE):
             if not app.padReady or app.profile.reloadRequired:
                 return "Reload the selected controller before continuing."
+        if intent == Intent.SLOT and app.profile.apex6 and not app.profile.canApply:
+            return "Reload the running profile before switching."
         if intent == Intent.VADER_SLOT and not app.vader5.editable:
             return "Wait for the selected controller."
         if intent == Intent.VADER_RELOAD and not app.vader5.canReload:
@@ -223,7 +225,7 @@ class Navigation(QObject):
             return 0
         intent = Intent.RELOAD if slot < 0 else Intent.SLOT
         number = self._prepare(intent, slot)
-        if number and not self.requiresConfirmation:
+        if number and not self.requiresConfirmation and not (profile.apex6 and intent == Intent.SLOT):
             self.proceed(number)
             return 0
         return number

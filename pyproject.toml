@@ -89,6 +89,7 @@ files = [
     "gui/qml/components/ModelSwitch.qml",
     "gui/qml/components/ProfileFooter.qml",
     "gui/qml/components/ProfileLibraryDialog.qml",
+    "gui/qml/components/SleepTimer.qml",
     "gui/qml/components/SliderRow.qml",
     "gui/qml/components/SliderWheelGuard.qml",
     "gui/qml/components/StickSide.qml",

@@ -57,7 +57,7 @@ def read_status(ctrl, wait=1.0, slots=4):
     return None
 
 
-def select_and_read(ctrl, cfg_id, wait=1.5, retries=3, macros=True):
+def select_and_read(ctrl, cfg_id, wait=1.5, retries=3, macros=True, *, guard=None):
     """Read one stored config off the pad.
 
     The reply is a run of packets carrying (total, index, cfgId, 20 bytes). The
@@ -81,13 +81,14 @@ def select_and_read(ctrl, cfg_id, wait=1.5, retries=3, macros=True):
     """
     with ctrl.claim():
         blob = blobs.read_blob(ctrl, CMD_READ, cfg_id, f"config {cfg_id}",
-                               wait=wait, retries=retries, valid_slots=profile_slots(cfg_id))
+                               wait=wait, retries=retries, valid_slots=profile_slots(cfg_id),
+                               before_retry=guard)
         config = MappingConfig(blob, cfg_id)
         if macros and not config.macros_in_blob:
             if len(blob) != PROFILE_BYTES:
                 raise ProtocolError(f"unexpected v3.2 profile size: {len(blob)} bytes")
             config.macro_store = select_and_read_macros(ctrl, cfg_id, wait=wait,
-                                                        retries=retries)
+                                                        retries=retries, guard=guard)
         return config
 
 
@@ -152,7 +153,8 @@ def _require_uid(ctrl, expected_uid):
         raise ProtocolError("Controller changed during factory reset.")
 
 
-def reset_config(ctrl, cfg_id, wait=0.5, *, factory, expected_uid=None, check_cancelled=None):
+def reset_config(ctrl, cfg_id, wait=0.5, *, factory, expected_uid=None, check_cancelled=None,
+                 require_active=False):
     """Restore **one** profile to factory. Returns (config, saved_to_flash).
 
     Not command 175, which ignores the slot it is given and resets all four --
@@ -183,27 +185,36 @@ def reset_config(ctrl, cfg_id, wait=0.5, *, factory, expected_uid=None, check_ca
         _require_uid(ctrl, expected_uid)
         restored = MappingConfig(factory.for_slot(cfg_id, found["code"]), cfg_id)
         rgb = factory.lighting_for_slot(found["device_type"], cfg_id)
+
+        def guard():
+            _require_uid(ctrl, expected_uid)
+            status = read_status(ctrl)
+            if (status is None or status["active"] != logical_slot(cfg_id)
+                    or (require_active and status["raw_active"] != cfg_id)):
+                raise ProtocolError("Active profile changed during factory reset.")
+            return status["raw_active"]
+
+        if require_active:
+            guard()
         if check_cancelled is not None:
             check_cancelled()
-        current = select_and_read(ctrl, cfg_id, wait=max(wait, 1.5))
+        current = select_and_read(ctrl, cfg_id, wait=max(wait, 1.5), guard=guard)
         if found["code"] == "f5" and current.macro_store is None:
             # A v3.1 slot can still have onboard recordings in command 172.
             # Restoring the v3.2 factory profile would activate them. Read
             # the store before any writes so we can clear it in its own format.
-            current.macro_store = select_and_read_macros(ctrl, cfg_id, wait=max(wait, 1.5))
+            current.macro_store = select_and_read_macros(ctrl, cfg_id, wait=max(wait, 1.5), guard=guard)
         if current.macro_store is not None:
             restored.macro_store = current.macro_store.empty_copy()
-        status = read_status(ctrl)
-        if status is None or status["active"] != logical_slot(cfg_id):
-            raise ProtocolError("Active profile changed before factory reset.")
-        raw = status["raw_active"]
-        _require_uid(ctrl, expected_uid)
-        write_config(ctrl, raw, restored, old=current, wait=wait, rgb=rgb)
-        status = read_status(ctrl)
-        if status is None or status["raw_active"] != raw:
-            raise ProtocolError("Active profile changed during factory reset.")
+        raw = guard()
+
+        def require_selected():
+            if guard() != raw:
+                raise ProtocolError("Active bank changed during factory reset.")
+
+        write_config(ctrl, raw, restored, old=current, wait=wait, rgb=rgb, before_run=require_selected)
         version = next_data_version(current.data_version)
-        _require_uid(ctrl, expected_uid)
+        require_selected()
         saved = save_config(ctrl, version)
         if saved:
             restored.data_version = version
@@ -262,7 +273,7 @@ def save_switch_config(ctrl, cfg_id, version, wait=10.0):
     return False
 
 
-def write_config(ctrl, cfg_id, config, old=None, wait=0.5, *, rgb=None):
+def write_config(ctrl, cfg_id, config, old=None, wait=0.5, *, rgb=None, before_run=None):
     """Write a config to the pad, sending only the packets that changed.
 
     Flydigi diffs against the previously read config and transfers contiguous
@@ -274,33 +285,36 @@ def write_config(ctrl, cfg_id, config, old=None, wait=0.5, *, rgb=None):
     """
     sent = blobs.write_blob(ctrl, CMD_WRITE_START, CMD_WRITE_PACK, cfg_id,
                             config.blob, old.blob if old is not None else None,
-                            wait=wait)
+                            wait=wait, before_run=before_run)
     # Space Station's single-slot reset writes mapping, full RGB, then macros.
     if rgb is not None:
-        sent += lighting.write_config(ctrl, lighting.LedConfig(rgb, cfg_id), wait=wait)
+        sent += lighting.write_config(ctrl, lighting.LedConfig(rgb, cfg_id), wait=wait, before_run=before_run)
     if config.macro_store is not None:
         sent += write_macro_store(
             ctrl, cfg_id, config.macro_store,
-            old=old.macro_store if old is not None else None, wait=wait)
+            old=old.macro_store if old is not None else None, wait=wait, before_run=before_run)
     return sent
 
 
-def select_and_read_macros(ctrl, cfg_id, wait=1.5, retries=3):
+def select_and_read_macros(ctrl, cfg_id, wait=1.5, retries=3, *, guard=None):
     """Read one profile's macro store. Command 172.
 
     Like command 163 this can switch the active profile.
     """
+    # 172 is itself a selecting read even when following 163.
+    if guard is not None:
+        guard()
     blob = blobs.read_blob(ctrl, CMD_READ_MACROS, cfg_id,
                            f"macro store {cfg_id}", wait=wait, retries=retries,
-                           valid_slots=profile_slots(cfg_id))
+                           valid_slots=profile_slots(cfg_id), before_retry=guard)
     if len(blob) not in MACRO_STORE_SIZES:
         raise ProtocolError(f"unexpected macro store size: {len(blob)} bytes")
     return MacroStore(blob, cfg_id)
 
 
-def write_macro_store(ctrl, cfg_id, store, old=None, wait=0.5):
+def write_macro_store(ctrl, cfg_id, store, old=None, wait=0.5, *, before_run=None):
     """Stage changed packets with 173/174. Save (166) rebuilds playback on 7.1.5.4."""
     return blobs.write_blob(ctrl, CMD_WRITE_MACROS_START, CMD_WRITE_MACROS_PACK,
                             cfg_id, store.blob,
                             old.blob if old is not None else None, wait=wait,
-                            check_index=store.firmware_layout)
+                            check_index=store.firmware_layout, before_run=before_run)

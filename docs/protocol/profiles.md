@@ -747,12 +747,20 @@ for `device_code=k5`, `device_id=128`, `app_version=4.2.3.1` and
 Keep it locally as `k5-7045.bin` for [firmware acceptance](../development/testing.md#local-firmware-acceptance).
 
 The [profile exercise](../../tools/firmware_acceptance/apex5.py) loads
-the image at `0x08005000` and calls the handlers for commands 161–166.
+the image at `0x08005000` and calls the handlers for commands 161–169.
 It supplies a synthetic identity, profile, button samples and storage.
 Command 163 returns 42 packets for one 840-byte v3.1 profile. Applying
 B → X and an inline M1 macro changes five packets. The application rejects
 a Save based on the old bytes even though the version has not changed.
 Saving the current edit sends 166 without retransmitting it.
+
+The emulator supplies separate `fdg_rgb_config_N` records for two slots.
+Reading lighting with 167 or sending the 168 write header selects the
+addressed profile, as confirmed by 161. Command 169 transfers the changed
+lighting data. Reading the same slot preserves staged mapping and lighting.
+Reading a different slot's lighting and returning discards both edits.
+After 166, returning restores the saved lighting and the other slot is
+unchanged. A stale desktop lighting request stops at the status check.
 
 The firmware mapper at `0x08008f8a` and timer at `0x08008870` produce
 X for B and, for one M1 tap, 40 ms of A, a 60 ms gap and 40 ms of B.

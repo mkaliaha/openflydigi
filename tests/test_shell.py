@@ -220,6 +220,131 @@ def test_startup_reads_only_the_open_profile(qt_app):
     app_object.shutdown()
 
 
+def test_apex5_reload_follows_the_profile_chosen_on_the_pad(qt_app):
+    with isolated_pad_bus("k5"):
+        pad = mock.instance("mock:pad0")
+        pad.active = 1
+        app, engine, window = load_shell(qt_app)
+        try:
+            pump(qt_app)
+            profile = app.profile
+            name = window.findChild(QObject, "profileName")
+            check("the Apex 5 editor starts on the running profile",
+                  pad.active == profile.slots.active == profile.cfgId == 1
+                  and name.property("text") == "Profile 2")
+
+            # The shortcut on the pad changes the running slot without
+            # disconnecting. Both mapping and lighting reads select a slot.
+            with patch.object(pad, "send", wraps=pad.send) as sent:
+                def profile_commands():
+                    # 162–169 cover Apply, mapping and lighting transfers, and Save.
+                    frames = (call.args[0] for call in sent.call_args_list)
+                    return [(frame[3], frame[5]) for frame in frames if 162 <= frame[3] <= 169]
+
+                pad.active = 2
+                app.selection.poll_pad()
+                pump(qt_app)
+                check("the passive poll moves only the running marker",
+                      pad.active == profile.slots.active == 2 and profile.cfgId == 1
+                      and name.property("text") == "Profile 2", str(profile.slots.active))
+                warning = window.findChild(QObject, "profileMismatch")
+                check("the mismatch names both slots and offers a safe reload",
+                      warning.property("visible") and not profile.canApply and not app.lighting.canWrite
+                      and all(s in warning.property("text") for s in ("Profile 2", "Profile 3", "Reload from pad")))
+                check("polling never selects a profile or loads its lighting",
+                      not profile_commands(), str(profile_commands()))
+
+                # Another shortcut between polls makes the last status stale.
+                # Reload must ask again before sending either selecting read.
+                sent.reset_mock()
+                pad.active = 3
+                QMetaObject.invokeMethod(window.findChild(QObject, "reloadRow"), "click")
+                pump(qt_app)
+                packets = profile_commands()
+                check("Reload reads only the running mapping and lighting without writes",
+                      sorted(packets) == [(163, 3), (167, 3)], str(packets))
+                check("Reload shows the profile chosen on the Apex 5 and leaves it running",
+                      pad.active == profile.slots.active == profile.cfgId == 3
+                      and profile.loaded and name.property("text") == "Profile 4"
+                      and not warning.property("visible") and profile.canApply and app.lighting.canWrite,
+                      str((pad.active, profile.slots.active, profile.cfgId, name.property("text"))))
+        finally:
+            app.shutdown()
+
+
+def test_gpa6_controller_page_follows_a_shortcut_without_reload(qt_app):
+    for spec in (dict(code="k6", device_type=152, firmware="9.0.4.1"),
+                 dict(code="k6", device_type=150, firmware="9.0.8.6"),
+                 dict(code="f5", dialect="gpa6", firmware="7.2.2.8")):
+        with isolated_pad_bus(spec):
+            app, engine, window = load_shell(qt_app)
+            try:
+                window.show()
+                window.openSection(ALL_SECTIONS.index("Controller"))
+                pump(qt_app, 12)
+                pad = mock.instance("mock:pad0")
+                app.selection.info_timer.stop()
+                app.selection.devices_timer.stop()
+                pad.history.clear()
+                target = (pad.slot + 1) % 4
+                pad.change_profile(target)
+                vader = app.vader5.available
+                row = "vaderSlot" + str(target + 1) if vader else "profileSlot" + str(target)
+                slots = window.findChild(QObject, "vaderProfileSlots" if vader else "profileSlots")
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    pump(qt_app, 3)
+                    item = next((child for child in slots.parentItem().childItems()
+                                 if child.objectName() == row), None)
+                    if item and item.property("checked"):
+                        break
+                check(f"{spec['firmware']} follows a shortcut with the Controller timer alone",
+                      item is not None and item.property("checked") and pad.slot == target)
+                commands = {cmd for cmd, _ in pad.history}
+                check("the editor uses read-only GPA6 commands to follow the slot",
+                      {0xa1, 0xa3} <= commands and not commands.intersection((0xa0, 0xa2, 0xa4, 0xa7)),
+                      str(commands))
+            finally:
+                app.shutdown()
+
+
+def test_apex_switch_cancels_gestures_started_during_backup(qt_app):
+    from flydigi.storage.apex6 import Library
+
+    with isolated_pad_bus(dict(code="k6", device_type=150, firmware="9.0.8.6")):
+        app, engine, window = load_shell(qt_app)
+        resume, entered = Event(), Event()
+        publish = Library.publish_recovery
+
+        def delayed(*args, **kwargs):
+            entered.set()
+            resume.wait(5)
+            return publish(*args, **kwargs)
+
+        try:
+            window.show()
+            pump(qt_app, 10)
+            with patch.object(Library, "publish_recovery", delayed):
+                app.navigation.proceed(app.navigation.requestProfile(1))
+                window.openSection(ALL_SECTIONS.index("Vibration"))
+                pump(qt_app, 10)
+                slider = window.findChild(QObject, "nativeFeedbackLevel_gripsSlider")
+                QTest.mousePress(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                                 scene_point(slider, 0.935))
+                check("a drag can begin while backing up the outgoing profile",
+                      entered.is_set() and slider.property("pressed") and not app.profile.dirty)
+                resume.set()
+                pump(qt_app, 15)
+            QTest.mouseMove(window, scene_point(slider, 0.65))
+            QTest.mouseRelease(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                               scene_point(slider, 0.25))
+            check("a drag cannot carry over to the newly selected Apex profile",
+                  app.profile.cfgId == 1 and not app.profile.dirty and app.profile.canApply)
+        finally:
+            resume.set()
+            app.shutdown()
+
+
 def test_the_models_reflect_what_the_pad_reported(qt_app):
     # Five, not six. Six is the charging sentinel, and a pad cannot report it
     # with the charging bit clear -- the fixture used to, which only looked
@@ -876,9 +1001,9 @@ def test_a_pad_that_was_there_all_along_is_read_once(qt_app):
         # Verify the selected bank after reading, before each command 81
         # (including the delay before replay) and after completing both.
         status = layout.CMD_STATUS
-        replay = [cmd for cmd in pad.asked[first_read:] if cmd in (status, 81)]
-        check("the remaining status checks guard the selected profile and its effects",
-              replay == [status, status, 81, status, 81, status], str(replay))
+        replay = [cmd for cmd in pad.asked[first_read:] if cmd in (status, 81, 167)]
+        check("status checks guard the profile, both effects and the lighting read",
+              replay == [status, status, 81, status, 81, status, status, 167, status], str(replay))
     finally:
         restore_intervals()
     app_object.shutdown()
@@ -1180,6 +1305,11 @@ def cancel_prompt(qt_app, window, prompt):
         pump(qt_app, 1)
 
 
+def settle_sleep_timer(qt_app):
+    # Allow for the 600 ms interval and a few frames to deliver the write.
+    pump(qt_app, 40)
+
+
 def test_sleep_input_follows_selected_apex(qt_app):
     with isolated_pad_bus(dict(code="k6", device_type=150, firmware="9.0.8.6"),
                           dict(code="k6", device_type=152, firmware="9.0.4.1")):
@@ -1197,7 +1327,7 @@ def test_sleep_input_follows_selected_apex(qt_app):
         check("pausing on a valid sleep prefix sends nothing", not requested)
         QTest.keyClick(window, Qt.Key.Key_2)
         QTest.keyClick(window, Qt.Key.Key_Return)
-        pump(qt_app, 40)
+        settle_sleep_timer(qt_app)
         check("typed sleep time submitted once", requested == [(42, first.uid)] and first.ram(1)[5] == 42)
         app.selectDevice(1, False)
         pump(qt_app, 24)
@@ -1206,18 +1336,21 @@ def test_sleep_input_follows_selected_apex(qt_app):
         check("switching between two 12-bit pads keeps the selected resolution",
               precision.property("currentIndex") == app.settings.precision == 4)
         spin.forceActiveFocus()
-        QTest.keyClick(window, Qt.Key.Key_Up)
-        pump(qt_app, 40)
-        check("step uses only the new pad's minutes",
-              requested == [(42, first.uid), (11, second.uid)] and second.ram(1)[5] == 11)
+        for _ in range(3):
+            QTest.keyClick(window, Qt.Key.Key_Up)
+        check("Apex keeps repeated steps local until the timer settles",
+              spin.property("value") == 13 and len(requested) == 1)
+        settle_sleep_timer(qt_app)
+        check("one write uses only the new pad's minutes",
+              requested == [(42, first.uid), (13, second.uid)] and second.ram(1)[5] == 13)
         type_number(window, spin, 1000)
         QTest.keyClick(window, Qt.Key.Key_Return)
-        pump(qt_app, 36)
+        settle_sleep_timer(qt_app)
         check("an invalid sleep time cannot commit its prefix", len(requested) == 2)
         type_number(window, spin, 32)
         QTest.keyClick(window, Qt.Key.Key_Return)
         app.selectDevice(0, False)
-        pump(qt_app, 40)
+        settle_sleep_timer(qt_app)
         check("a pending sleep timer cannot follow selection",
               len(requested) == 2 and spin.property("value") == first.ram(1)[5] == 42)
         # A click can both submit the number by focus loss and trigger an
@@ -1225,7 +1358,7 @@ def test_sleep_input_follows_selected_apex(qt_app):
         toggle = window.findChild(QObject, "quickSwitchToggle")
         type_number(window, spin, 53)
         QTest.mouseClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, scene_point(toggle))
-        pump(qt_app, 40)
+        settle_sleep_timer(qt_app)
         check("a toggle cannot cancel the submitted sleep interval",
               requested[2:] == [(0, first.uid), (53, first.uid)]
               and spin.property("value") == first.ram(1)[5] == 53)
@@ -1302,7 +1435,12 @@ def test_vader5_sleep_input(qt_app):
         window.show()
         window.openSection(ALL_SECTIONS.index("Device"))
         pump(qt_app, 8)
-        field = window.findChild(QObject, "vaderSleep")
+
+        def sleep_field():
+            # Reconnection replaces the page before Qt deletes its old controls.
+            return next(item for item in window.findChildren(QObject, "vaderSleep") if item.property("visible"))
+
+        field = sleep_field()
         initial = vader.settings["sleep_time"]
         requested = []
         vader.requested.connect(lambda req: requested.append(req.setting.value)
@@ -1320,6 +1458,9 @@ def test_vader5_sleep_input(qt_app):
                 check("typing minutes sends no prefix to the pad", not requested and not vader.busy)
                 QTest.keyClick(window, Qt.Key.Key_Return)
                 pump(qt_app, 2)
+                check("the accepted Vader interval settles before any write",
+                      not requested and not vader.busy and field.property("value") == 42)
+                settle_sleep_timer(qt_app)
                 check("the full sleep interval is submitted once and awaits verification",
                       requested == [42] and vader.busy and field.property("value") == initial)
             finally:
@@ -1329,31 +1470,39 @@ def test_vader5_sleep_input(qt_app):
         for value, key in ((255, Qt.Key.Key_Tab), (42, Qt.Key.Key_Return)):
             type_number(window, field, value)
             QTest.keyClick(window, key)
+            settle_sleep_timer(qt_app)
             wait_for_vader(qt_app, vader)
-            check(f"confirmed {value} minutes after {key.name}", field.property("value") == value)
+            check(f"confirmed {value} minutes after {key.name}",
+                  field.property("value") == vader.settings["sleep_time"] == value)
         type_number(window, field, 0)
         QTest.keyClick(window, Qt.Key.Key_Escape)
         QTest.keyClick(window, Qt.Key.Key_Tab)
         type_number(window, field, 1000)
         QTest.keyClick(window, Qt.Key.Key_Return)
+        settle_sleep_timer(qt_app)
         check("Escape and out-of-range minutes leave the last confirmed value intact",
               requested == [42, 255, 42] and field.property("displayText") == "42")
-        for value, key in ((73, Qt.Key.Key_Down), (42, Qt.Key.Key_Up)):
-            type_number(window, field, value)
-            QTest.keyClick(window, key)
-            wait_for_vader(qt_app, vader)
-        check("arrows step the typed interval once without writing the prefix",
-              requested[3:] == [72, 43] and vader.settings["sleep_time"] == 43)
+        type_number(window, field, 73)
+        QTest.keyClick(window, Qt.Key.Key_Down)
+        check("an arrow steps the typed interval without writing the prefix",
+              field.property("value") == 72 and requested == [42, 255, 42])
+        QTest.keyClick(window, Qt.Key.Key_Down)
+        QTest.keyClick(window, Qt.Key.Key_Down)
+        settle_sleep_timer(qt_app)
+        wait_for_vader(qt_app, vader)
+        check("repeated arrows submit only the final interval for verification",
+              requested[3:] == [70] and vader.settings["sleep_time"] == 70)
         type_number(window, field, 1000)
         QTest.keyClick(window, Qt.Key.Key_Down)
         check("an arrow cannot submit the previous value for invalid minutes",
-              field.property("invalid") and not vader.busy and requested[-1] == 43)
+              field.property("invalid") and not vader.busy and requested[-1] == 70)
         type_number(window, field, 78)
         QTest.mouseClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
                          scene_point(field, 0.85, 0.3))
+        settle_sleep_timer(qt_app)
         wait_for_vader(qt_app, vader)
         check("the spin indicator also steps the typed minutes once",
-              requested[3:] == [72, 43, 79] and vader.settings["sleep_time"] == 79)
+              requested[3:] == [70, 79] and vader.settings["sleep_time"] == 79)
         app.thread.worker.devices_changed.disconnect(app.devices.devicesReceived)
         original = app.devices.entry(0)
         type_number(window, field, 77)
@@ -1361,21 +1510,36 @@ def test_vader5_sleep_input(qt_app):
         app.devices.devicesReceived([original])
         wait_for_vader(qt_app, vader)
         QTest.keyClick(window, Qt.Key.Key_Return)
+        settle_sleep_timer(qt_app)
         check("an unfinished sleep edit cannot cross a disconnect",
-              requested == [42, 255, 42, 72, 43, 79] and vader.settings["sleep_time"] == 79)
+              requested == [42, 255, 42, 70, 79] and vader.settings["sleep_time"] == 79)
+        field = sleep_field()
+        type_number(window, field, 76)
+        QTest.keyClick(window, Qt.Key.Key_Return)
+        app.devices.devicesReceived([])
+        app.devices.devicesReceived([original])
+        wait_for_vader(qt_app, vader)
+        settle_sleep_timer(qt_app)
+        field = sleep_field()
+        check("a submitted Vader timer cannot cross a disconnect",
+              requested == [42, 255, 42, 70, 79] and field.property("value") == 79)
         vader.buttons.addAction()
-        type_number(window, field, 77)
-        QTest.mouseClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
-                         scene_point(window.findChild(QObject, "reloadButton")))
-        pump(qt_app, 6)
-        prompt = window.findChild(QObject, "discardVaderDialog")
-        check("sidebar reload asks about the draft without submitting a pending sleep time",
-              prompt.property("visible") and window.findChild(QObject, "vaderDiscardConfirm").property("enabled")
-              and requested[-1] == 79 and field.property("displayText") == "79" and not vader.busy)
-        cancel_prompt(qt_app, window, prompt)
+        for accepted in (False, True):
+            type_number(window, field, 77)
+            if accepted:
+                QTest.keyClick(window, Qt.Key.Key_Return)
+            QTest.mouseClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                             scene_point(window.findChild(QObject, "reloadButton")))
+            settle_sleep_timer(qt_app)
+            prompt = window.findChild(QObject, "discardVaderDialog")
+            stage = "settling" if accepted else "unfinished"
+            check(f"sidebar reload asks about the draft without submitting a {stage} sleep time",
+                  prompt.property("visible") and window.findChild(QObject, "vaderDiscardConfirm").property("enabled")
+                  and requested[-1] == 79 and field.property("displayText") == "79" and not vader.busy)
+            cancel_prompt(qt_app, window, prompt)
         type_number(window, field, 77)
         window.close()
-        pump(qt_app, 4)
+        settle_sleep_timer(qt_app)
         check("the quit dialog cannot submit pending immediate settings",
               window.findChild(QObject, "confirmQuitDiscard").property("enabled")
               and requested[-1] == 79 and not vader.busy)
@@ -1650,6 +1814,13 @@ def test_vader5_profile_change_cancels_gestures(qt_app):
         check("a profile change never submits a pending sleep interval against the old slot",
               not writes and vader.slot == 2 and vader.editable and not sleep.property("pending")
               and sleep.property("value") == vader.settings["sleep_time"] != 75)
+        type_number(window, sleep, 76)
+        QTest.keyClick(window, Qt.Key.Key_Return)
+        change_profile(0)
+        settle_sleep_timer(qt_app)
+        check("a replacement profile cancels an already submitted sleep timer",
+              not writes and vader.slot == 1 and vader.editable
+              and sleep.property("value") == vader.settings["sleep_time"] != 76)
 
         window.openSection(ALL_SECTIONS.index("Vibration"))
         pump(qt_app, 8)
@@ -1690,8 +1861,13 @@ def test_vader5_controls_follow_confirmed_values(qt_app):
             for attempt in range(2):
                 for method in methods:
                     QMetaObject.invokeMethod(control, method)
-                check(f"{name} waits for controller read-back",
-                      app.vader5.busy and control.property(prop) == before)
+                if name == "vaderSleep":
+                    check("sleep minutes settle before a write",
+                          not app.vader5.busy and control.property(prop) == before - 1)
+                    settle_sleep_timer(qt_app)
+                else:
+                    check(f"{name} waits for controller read-back",
+                          app.vader5.busy and control.property(prop) == before)
                 wait_for_vader(qt_app, app.vader5)
                 if attempt == 0:
                     check(f"{name} shows the original value after a rejected write",
@@ -2909,6 +3085,9 @@ def main():
     try:
         for test in (test_the_window_loads_and_pushes_its_first_page,
                      test_startup_reads_only_the_open_profile,
+                     test_apex5_reload_follows_the_profile_chosen_on_the_pad,
+                     test_gpa6_controller_page_follows_a_shortcut_without_reload,
+                     test_apex_switch_cancels_gestures_started_during_backup,
                      test_the_models_reflect_what_the_pad_reported,
                      test_a_charging_pad_says_so_rather_than_a_level,
                      test_every_section_opens,

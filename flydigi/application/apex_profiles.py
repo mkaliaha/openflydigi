@@ -12,11 +12,40 @@ from ..codecs.gpa6 import blocks, inspection, migration, profile
 from ..codecs.gpa6.feedback import HapticConfig
 from ..codecs.gpa6.motors import MotorConfig, SIDES
 from ..codecs.gpa6.profiles import ProfileConfig, validate
-from ..codecs.gpa6.wire import ProtocolError
+from ..codecs.gpa6.wire import ProtocolError, ReloadRequired
 from ..domain.native import Plan, Snapshot, Step
 
 # IMU, lighting, trigger haptics/vibration and grip technology affect profiles.
 PROFILE_FEATURES = 0xb3
+
+
+@dataclass(frozen=True)
+class SwitchPlan:
+    """Authority to leave the reviewed profile and select one other slot."""
+    before: Snapshot
+    destination: int
+
+    def verify_destination(self, result: Snapshot) -> None:
+        original, selected = self.before.source(), result.source()
+        # A profile library entry omits globals. The driver checks RAM 1
+        # separately and never infers it from the saved profile.
+        if (result.slot != self.destination or result.uid != self.before.uid
+                or any(original[key] != selected[key] for key in
+                       ("device_type", "features_raw", "firmware", "format_versions"))):
+            raise ReloadRequired("controller, firmware or profile changed during selection")
+
+
+def plan_switch(current: Snapshot, destination: int, *, expected_slot: int | None,
+                expected_config: Snapshot | None) -> SwitchPlan:
+    """Even a no-op cannot acknowledge a stale selection or profile review."""
+    if type(destination) is not int or destination not in range(4):
+        raise ValueError("slot must be an integer in 0..3")
+    if expected_slot is not None and (type(expected_slot) is not int or expected_slot not in range(4)):
+        raise ValueError("expected slot must be an integer in 0..3")
+    if ((expected_slot is not None and current.slot != expected_slot)
+            or (expected_config is not None and not current.same_baseline(expected_config))):
+        raise ReloadRequired("Active profile or configuration changed before switch. No switch was sent.")
+    return SwitchPlan(current, destination)
 
 
 def _steps(before: ProfileConfig, wanted: ProfileConfig, trigger_haptic: bool) -> tuple[Step, ...]:

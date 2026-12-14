@@ -2,15 +2,16 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 """Apex 6 desktop adapter. No legacy commands or Qt dependencies live here."""
-from .jobs.requests import ProfileWrite
+from .jobs.requests import ApexSwitch, ProfileWrite
 
 from .jobs import reports
 
 from flydigi import gpa6
 from flydigi.codecs.gpa6 import blocks
 from flydigi.codecs.gpa6.profiles import ProfileConfig
-from flydigi.domain.devices import OperationCancelled
+from flydigi.domain.native import EditResult, Snapshot
 from flydigi.drivers import apex_profiles
+from flydigi.storage.apex6 import Library
 
 
 SETTING_FIELDS = {
@@ -54,7 +55,7 @@ class Backend:
         self.refresh_status()
 
     def refresh_status(self):
-        self.worker.publish(reports.ActiveChanged(self.protocol.slot()))
+        self.worker.publish(reports.NativeStatus(self.protocol.config_state()))
 
     def refresh_transport(self):
         info = self.protocol.info()
@@ -65,31 +66,22 @@ class Backend:
         # Settings refresh supplies takeover permission. There is no native
         # equivalent of the legacy holder string, so do not guess one.
 
-    def load_profile(self, slot):
-        with self.ctrl.claim(timeout=0):
-            self._check()
-            previous = self.protocol.slot()
+    def switch_profile(self, request: ApexSwitch):
+        def recover(outgoing):
             try:
-                if previous != slot:
-                    apex_profiles.select_slot(self.ctrl, slot, expected_uid=self.uid, expected_slot=previous,
-                                              check_cancelled=self.worker.check_cancelled)
-                config = apex_profiles.read_config(self.ctrl, expected_uid=self.uid)
-                if config.cfg_id != slot:
-                    raise gpa6.ReloadRequired("Active profile changed during read")
-            except OperationCancelled:
-                raise
-            except Exception as exc:
-                if previous == slot or (isinstance(exc, gpa6.CommandRejected) and exc.command == 0xa2):
-                    raise
-                raise gpa6.ReloadRequired(f"Profile switch unconfirmed. Reload the active profile. {exc}") from exc
-        self.worker.publish(reports.ProfileLoaded(slot, config.freeze(), config.name))
-        self.worker.publish(reports.ActiveChanged(slot))
-        self.worker.publish(reports.Apex6LightingLoaded(config.lighting, self.uid, slot))
-        self.worker.publish(reports.Status(f"Profile {slot + 1} read"))
+                Library().publish_recovery(outgoing, operation="switch")
+            except (OSError, ValueError) as exc:
+                # A local filesystem failure says nothing about USB connectivity.
+                raise ValueError(f"Could not create the recovery backup. No switch was sent. {exc}") from exc
+
+        config = apex_profiles.switch_slot(
+            self.ctrl, request.destination, expected_uid=self.uid, expected_config=request.baseline,
+            publish_recovery=recover, check_cancelled=self.worker.check_cancelled)
+        self.worker.publish(reports.CurrentProfileLoaded(request, config.freeze()))
 
     def load_current_profile(self, request):
         config = apex_profiles.read_config(self.ctrl, expected_uid=self.uid)
-        self.worker.publish(reports.Apex6CurrentProfileLoaded(request, config.freeze()))
+        self.worker.publish(reports.CurrentProfileLoaded(request, config.freeze()))
 
     def write_profile(self, request: ProfileWrite):
         old = ProfileConfig.thaw(request.baseline)
@@ -114,7 +106,7 @@ class Backend:
             self._check(slot=fingerprint[0])
         self.worker.publish(reports.Apex6LightingLoaded(data, self.uid, fingerprint[0]))
 
-    def write_lighting(self, blob, previous, save, uid, slot):
+    def write_lighting(self, blob, previous, save, uid, slot, reviewed):
         def edit(current):
             if current != previous:
                 raise gpa6.ProtocolError("Lighting changed on the pad. Reload before writing.")
@@ -122,8 +114,23 @@ class Backend:
 
         if uid != self.uid:
             raise gpa6.ProtocolError("Controller changed. Reload before writing.")
-        result = apex_profiles.edit_ram(self.ctrl, 4, edit, save=save, expected_uid=uid, expected_slot=slot,
-                                       check_cancelled=self.worker.check_cancelled)
+        if save:
+            # A7 persists the whole slot, even when the light bytes are
+            # unchanged. Build the candidate from the reviewed snapshot so
+            # local mapping and motor drafts cannot leak into this Save.
+            if (not isinstance(reviewed, Snapshot) or (reviewed.uid, reviewed.slot) != (uid, slot)
+                    or reviewed.block(4) != previous):
+                raise gpa6.ProtocolError("Reload the active profile before saving lighting.")
+            before = ProfileConfig.thaw(reviewed)
+            candidate = before.copy()
+            candidate.lighting = blob
+            verified = apex_profiles.write_config(
+                self.ctrl, candidate, save=True, expected_uid=uid, expected_slot=slot,
+                expected_config=before, check_cancelled=self.worker.check_cancelled)
+            result = EditResult(verified.lighting, slot, True, reviewed, verified.freeze())
+        else:
+            result = apex_profiles.edit_ram(self.ctrl, 4, edit, expected_uid=uid, expected_slot=slot,
+                                           check_cancelled=self.worker.check_cancelled)
         self.worker.publish(reports.Apex6LightingWritten(result, uid))
         self.worker.publish(reports.Status("Lighting verified" + (" and profile save acknowledged" if result.save_acknowledged else
                                 "; the controller may retain applied changes without saving")))

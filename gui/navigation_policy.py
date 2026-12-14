@@ -119,7 +119,7 @@ class Losses:
         if self.lighting:
             warnings.append("Unapplied lighting edits will be discarded.")
         if self.staged:
-            warnings.append("Changes applied only in memory may be lost when the controller sleeps. "
+            warnings.append("Switching profiles or letting the controller sleep can discard changes applied only in memory. "
                             "Save them first to keep them.")
         return " ".join(warnings)
 
@@ -142,10 +142,8 @@ class Draft:
     def losses(self, intent: Intent) -> Losses:
         leaving = intent in (Intent.PAD, Intent.CLOSE, Intent.TRAY)
         vader = intent in (Intent.VADER_RELOAD, Intent.VADER_SLOT, Intent.VADER_RESTORE)
-        lighting = (leaving or intent == Intent.RELOAD or
-                    (intent == Intent.SLOT and self.code in ("k6", "f5")) or
-                    (intent == Intent.RESET and self.factory_lighting) or
-                    (intent == Intent.RESET_ALL and self.code == "f5"))
+        lighting = (leaving or intent in (Intent.RELOAD, Intent.SLOT, Intent.RESET_ALL) or
+                    (intent == Intent.RESET and self.factory_lighting))
         return Losses(
             profile=((leaving or vader) and self.vader_dirty) or (not vader and self.profile_dirty),
             lighting=lighting and self.lighting_dirty,

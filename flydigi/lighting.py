@@ -134,19 +134,20 @@ def suggest_colour(existing=()):
     return _hue((len(existing) / MAX_COLOURS + 0.33) % 1.0)
 
 
-def read_config(ctrl, cfg_id=0, wait=1.5, retries=3):
-    """Read lighting. On Vader 5 Pro 7.1.5.4 this selects the addressed profile."""
+def read_config(ctrl, cfg_id=0, wait=1.5, retries=3, *, before_retry=None):
+    """Read lighting, selecting the addressed profile on Apex 5 and legacy Vader."""
     return LedConfig(blobs.read_blob(ctrl, CMD_READ, cfg_id, "lighting config",
                                      wait=wait, retries=retries,
-                                     valid_slots=blobs.profile_slots(cfg_id)), cfg_id)
+                                     valid_slots=blobs.profile_slots(cfg_id),
+                                     before_retry=before_retry), cfg_id)
 
 
-def write_config(ctrl, config, old=None, cfg_id=None, wait=0.5):
+def write_config(ctrl, config, old=None, cfg_id=None, wait=0.5, *, before_run=None):
     """Write lighting back, sending only changed packets."""
     cfg_id = config.cfg_id if cfg_id is None else cfg_id
     return blobs.write_blob(ctrl, CMD_WRITE_START, CMD_WRITE_PACK, cfg_id or 0,
                             config.blob, old.blob if old is not None else None,
-                            wait=wait)
+                            wait=wait, before_run=before_run)
 
 
 class LedConfig:

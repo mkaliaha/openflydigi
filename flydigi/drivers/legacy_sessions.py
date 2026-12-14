@@ -68,14 +68,28 @@ class _Session:
     def require(self, raw: int) -> None:
         self._identity()
         if self.status().raw != raw:
-            raise ProfileWriteRefused("Active profile changed. Reload before continuing.")
+            raise ProfileWriteRefused("Active profile changed. Use Reload from pad before continuing.")
 
-    def select(self, slot: int) -> legacy.MappingConfig:
+    def select(self, slot: int | None) -> legacy.MappingConfig:
         self._identity()
+        # 163 selects its argument. For Reload, make 161 the last exchange
+        # before dispatch and preserve even a bank hidden by the picker.
+        raw = self.status().raw if slot is None else slot
         if self.check_cancelled is not None:
             self.check_cancelled()
-        config = packets.select_and_read(self.ctrl, slot)
-        self._record_selection(slot, config)
+
+        def guard() -> None:
+            if slot is None:
+                self.require(raw)
+            else:
+                self._selected(raw)
+            if self.check_cancelled is not None:
+                self.check_cancelled()
+
+        config = packets.select_and_read(self.ctrl, raw, guard=guard)
+        self._record_selection(raw, config)
+        if slot is None and config.cfg_id != raw:
+            raise ProfileWriteRefused("Active profile changed. Reload from pad.")
         return config
 
     def _record_selection(self, slot: int, config: legacy.MappingConfig) -> None:
@@ -96,7 +110,7 @@ class _Session:
             new = new.copy()
             new.macro_store.blob[MACRO_STORE_DATA_BYTES:] = old.macro_store.blob[MACRO_STORE_DATA_BYTES:]
         self._dispatch()
-        return packets.write_config(self.ctrl, slot, new, old=old)
+        return packets.write_config(self.ctrl, slot, new, old=old, before_run=lambda: self.require(slot))
 
     def commit_switch(self, destination: int, version: int) -> bool:
         self._dispatch()
@@ -127,8 +141,9 @@ class _Session:
             expected_active=edit.active, expected_raw=edit.raw, expected_uid=self.target.uid,
             dispatched=self.dispatched, check_cancelled=self._dispatch)
 
-    def reset_slot(self, slot: int, factory: Factory) -> tuple[legacy.MappingConfig, bool]:
+    def reset_slot(self, slot: int, factory: Factory, *, require_active: bool) -> tuple[legacy.MappingConfig, bool]:
         config, saved = packets.reset_config(self.ctrl, slot, factory=factory,
+                                            require_active=require_active,
                                             expected_uid=self.target.uid, check_cancelled=self._dispatch)
         self._record_selection(slot, config)
         return config, saved
@@ -139,24 +154,16 @@ class _Session:
             raise legacy.ProtocolError("No reset acknowledgement. Reload and verify the profiles.")
         self._identity()
 
-    def read_lighting(self, active: int) -> Lighting:
-        raw = -1
-        if self.code == "f5":
-            # Vader LEDs use the same raw bank as the profile. Reading with
-            # the wrong ID would select it and discard unsaved working bytes.
-            observed = self.status()
-            if observed.active != active:
-                raise ProfileWriteRefused("Active profile changed. Reload lighting.")
-            raw = observed.raw
-        return self._lights(raw)
+    def read_lighting(self, raw: int) -> Lighting:
+        # Both 167 and 168 can switch profiles on Apex 5 and legacy Vader.
+        def guard() -> None:
+            self.require(raw)
+            if self.check_cancelled is not None:
+                self.check_cancelled()
 
-    def _lights(self, raw: int) -> Lighting:
-        if raw >= 0:
-            self.require(raw)
-        config = lighting.read_config(self.ctrl, max(raw, 0))
-        self._identity()
-        if raw >= 0:
-            self.require(raw)
+        guard()
+        config = lighting.read_config(self.ctrl, raw, before_retry=guard)
+        self.require(raw)
         return Lighting(raw, bytes(config.blob))
 
     def _save_lighting(self, raw: int) -> bool:
@@ -167,40 +174,39 @@ class _Session:
         if current.raw != raw:
             raise ProfileWriteRefused("Active profile changed. Reload lighting.")
         version = current.versions[current.active]
-        if self.code == "f5" and raw >= legacy.SWITCH_BANK:
-            version = packets.select_and_read(self.ctrl, raw, macros=False).data_version
+        if raw >= legacy.SWITCH_BANK:
+            config = packets.select_and_read(self.ctrl, raw, macros=False, guard=lambda: self.require(raw))
+            version = config.data_version
             self.require(raw)
+            if self.adaptive:
+                self.replay(config)
         saved = packets.save_config(self.ctrl, version)
         self.require(raw)
         return saved
 
     def write_lighting(self, before: Lighting, data: bytes, save: bool) -> LightingResult:
         raw = before.slot
-        if (self.code == "f5") != (raw >= 0):
-            raise ProfileWriteRefused("Lighting scope changed. Reload lighting.")
-        active = self.status().raw if save and raw == -1 else raw
-        observed = self._lights(raw)
+        observed = self.read_lighting(raw)
         if observed != before:
             raise ProfileWriteRefused("Lighting changed on the pad. Reload before applying.")
-        if active >= 0:
-            self.require(active)
-        transfer = max(raw, 0)
+        self.require(raw)
         self._dispatch()
         if self.dispatched is not None:
             self.dispatched.set()
-        sent = lighting.write_config(self.ctrl, lighting.LedConfig(data, transfer),
-                                     old=lighting.LedConfig(before.data, transfer))
+        sent = lighting.write_config(self.ctrl, lighting.LedConfig(data, raw),
+                                     old=lighting.LedConfig(before.data, raw),
+                                     before_run=lambda: self.require(raw))
         if sent:
-            observed = self._lights(raw)
+            observed = self.read_lighting(raw)
             if observed.data != data:
                 # A verified, unchanged baseline is safe to retry. Unknown or
                 # partially changed bytes could be persisted by a profile save.
                 if observed == before and self.dispatched is not None:
                     self.dispatched.clear()
                 raise ProfileWriteRefused("Lighting readback differs from the edit. Reload before saving.")
-        saved = save and self._save_lighting(active)
+        saved = save and self._save_lighting(raw)
         if saved:
-            observed = self._lights(raw)
+            observed = self.read_lighting(raw)
             if observed.data != data:
                 raise ProfileWriteRefused("Lighting readback differs after Save. Reload and check the pad.")
         return LightingResult(sent, saved, observed)

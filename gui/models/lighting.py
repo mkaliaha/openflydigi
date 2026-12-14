@@ -187,7 +187,7 @@ class LightingModel(QObject):
     infoChanged = Signal()
     backendChanged = Signal()
 
-    # Legacy lighting is global on Apex 5 and per profile on Vader 5 Pro.
+    # Legacy lighting shares the exact bank ID with the profile.
     writeRequested = Signal(bytes, bytes, bool, str, int)
     apex6WriteRequested = Signal(bytes, bytes, bool, str, int)
 
@@ -215,7 +215,7 @@ class LightingModel(QObject):
 
     @Property(bool, notify=backendChanged)
     def canWrite(self):
-        # A Vader reply carries the raw bank ID. The picker shows 0–3.
+        # A legacy reply carries the raw bank ID. The picker shows 0–3.
         return (self.loaded and not self.writing and not self._profile_blocked and not self._restoring
                 and (self._session.slot < 0 or self._session.slot == self._session.active))
 
@@ -236,8 +236,8 @@ class LightingModel(QObject):
         self.backendChanged.emit()
 
     def setProfileBlocked(self, blocked):
-        # Even global Apex 5 lighting can send command 166, which commits
-        # the running mapping. A slot comparison alone cannot protect it.
+        # Command 166 also commits the running mapping. A slot comparison
+        # alone cannot protect it while either editor is unverified.
         if self._profile_blocked != blocked:
             self._profile_blocked = blocked
             self.backendChanged.emit()

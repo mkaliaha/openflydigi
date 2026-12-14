@@ -8,11 +8,10 @@ recovery. New mapping edits use XMUL 1.10 under the qualified Vader rules.
 """
 from __future__ import annotations
 
-import binascii
 from collections import Counter
 import copy
 from datetime import datetime
-from typing import Any, Mapping, Protocol, Sequence
+from typing import Any, Mapping, Protocol
 
 from ..codecs.gpa6 import actions, blocks, feedback, inspection, macros, migration, profile, rules, wire
 from ..codecs.gpa6.issues import Issue
@@ -77,12 +76,6 @@ class Config:
     def matches_snapshot(self, other: Config) -> bool:
         """Check the controller, firmware, active slot and all captured RAM blocks."""
         return self.freeze().same_baseline(other.freeze())
-
-    def matches_active_state(self, state: Sequence[int]) -> bool:
-        """A1 covers the active mapping and globals, but omits lighting and motors."""
-        return (state[0] == self.cfg_id
-                and state[1 + self.cfg_id] == int.from_bytes(self.mapping.blob[2:4], "little")
-                and state[5] == binascii.crc_hqx(b"XMUL" + self.global_data[2:], 0xffff))
 
     def copy(self) -> Config:
         return copy.deepcopy(self)

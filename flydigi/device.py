@@ -318,7 +318,7 @@ class Controller:
             except BlockingIOError:
                 return
 
-    def send(self, buf, wait=0.3, until=None):
+    def send(self, buf, wait=0.3, until=None, *, before_retry=None):
         """Write a packet and collect replies for `wait` seconds.
 
         `until` is a predicate on the replies so far; when it returns true the
@@ -342,6 +342,10 @@ class Controller:
         attempts = 3 if retryable and until is not None and wait > 0 else 1
         with self.claim():
             for attempt in range(attempts):
+                # Slot-addressed reads and transfer headers can switch
+                # profiles. Their owner must revalidate after a timeout.
+                if attempt and before_retry is not None:
+                    before_retry()
                 replies = self._send_report(report, wait, until)
                 if replies:
                     return replies

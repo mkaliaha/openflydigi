@@ -6,13 +6,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from threading import Event
-import time
 
 from flydigi import identity, macros
 from flydigi.application.screens import Picture, upload_screen
 from flydigi.domain.devices import Driver
 from flydigi.drivers.screens import ScreenTransport
-from flydigi.drivers import feedback
+from flydigi.drivers import feedback, native_live
 
 from . import reports
 from .base import Task
@@ -22,6 +21,7 @@ from .executor import DeviceExecutor
 @dataclass(frozen=True)
 class TestFeedback(Task):
     selector: str
+    slot: int
     stop: Event
     drain_on_retirement = True
 
@@ -37,11 +37,9 @@ class TestFeedback(Task):
             if stop.is_set():
                 return
             ctrl = io._native_target(selector)
-            with feedback.VibrationTest(ctrl, expected_uid=selector[4:]) as test:
-                deadline = time.monotonic() + 10
-                while not stop.is_set() and time.monotonic() < deadline:
-                    test.tick()
-                    stop.wait(.05)
+            with feedback.ProfileVibrationTest(ctrl, expected_uid=selector[4:],
+                                                expected_slot=self.slot, stop=stop) as test:
+                native_live.refresh_rumble(test.tick, stop, 10)
         except Exception as exc:
             io.publish(reports.ProfileWriteRefused(f"Vibration test: {exc}"))
         finally:
@@ -53,6 +51,7 @@ class RecordMacro(Task):
     """One capture on the selected handle. A failed capture cannot be retried."""
     seconds: float
     selector: str
+    slot: int
     stop: Event
     drain_on_retirement = True
 
@@ -69,9 +68,20 @@ class RecordMacro(Task):
             if not selector or selector != io._selector:
                 raise identity.WrongDevice("The selected controller changed before recording.")
             if not stop.is_set() and not io.stopping.is_set():
-                steps = macros.record_from_pad(io._controller(), seconds,
-                                               should_stop=lambda: stop.is_set() or io.stopping.is_set(),
-                                               ready=lambda: io.publish(reports.MacroRecordingReady(stop)))
+                def ready():
+                    io.publish(reports.MacroRecordingReady(stop))
+
+                if self.slot >= 0:
+                    target = native_live.Target(selector[4:], self.slot)
+                    steps = native_live.record_apex(io._native_target(selector), target,
+                                                     stop=stop, seconds=seconds, ready=ready)
+                else:
+                    ctrl = io._controller()
+                    if getattr(ctrl, "dialect", None) == "gpa6":
+                        raise identity.WrongDevice("Reload the selected controller before recording.")
+                    steps = macros.record_from_pad(ctrl, seconds,
+                                                   should_stop=lambda: stop.is_set() or io.stopping.is_set(),
+                                                   ready=ready)
         except Exception as exc:
             error = f"Could not record a macro: {exc}"
         io.publish(reports.MacroRecorded(stop, steps, error))

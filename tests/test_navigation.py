@@ -53,7 +53,8 @@ class NavigationTests(unittest.TestCase):
 
     def test_only_discarded_domains_need_confirmation(self):
         lights = replace(self.draft, lighting_dirty=True)
-        self.assertFalse(lights.losses(Intent.SLOT).needs_confirmation)  # Apex 5 lighting is global.
+        self.assertTrue(lights.losses(Intent.SLOT).needs_confirmation)
+        self.assertTrue(lights.losses(Intent.RESET_ALL).needs_confirmation)
         self.assertTrue(lights.losses(Intent.RELOAD).needs_confirmation)
         for code in ("f5", "k6"):
             self.assertTrue(replace(lights, code=code).losses(Intent.SLOT).needs_confirmation)

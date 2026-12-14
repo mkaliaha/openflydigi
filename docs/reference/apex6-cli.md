@@ -53,6 +53,7 @@ tools/flydigi-apex6 --device uid:YOUR_UUID profile
 ## Back up and restore
 
 **Slot numbers differ between commands.** `slot 1` selects the first profile.
+`slot 2 --from-slot 1` switches to the second only if the first is running.
 `restore --slot 0` checks that the first profile is already active. The same
 rule applies to `library restore`. Run only the examples you need. Replace
 `ENTRY_ID` with a library ID from `library list`.
@@ -133,8 +134,18 @@ tools/flydigi-apex6 --device uid:YOUR_UUID --experimental light --mode solid --c
 tools/flydigi-apex6 --device uid:YOUR_UUID --experimental save
 ~~~
 
-Use `--experimental slot 1` through `--experimental slot 4` to select a resident profile. The `save` command
-or an edit’s `--save` flag sends an explicit save request for the active slot.
+Use `--experimental slot 1` through `--experimental slot 4` to select a resident
+profile. The optional `--from-slot 1..4` guard checks the outgoing slot even if
+the requested profile is already active. Switching can save pending changes.
+Before a switch the CLI saves and verifies a recovery copy of the outgoing
+profile in the local library and prints its path to standard error. Use
+`slot 2 --from-slot 1 --directory DIR` to choose another recovery directory.
+The copy excludes controller-wide settings. If the switch is unconfirmed,
+read the active profile before deciding what to do next. The CLI never
+repeats a switch or automatically switches back.
+
+The `save` command or an edit’s `--save` flag sends an explicit save request
+for the active slot.
 `map m1 default` removes the M1 override. Use `--layer` to select an existing
 layer (0–3). Remapping replaces all activators for that button and preserves
 the other mappings, macros, zones, curves and metadata.

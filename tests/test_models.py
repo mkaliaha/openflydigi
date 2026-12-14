@@ -44,7 +44,7 @@ from flydigi.drivers import legacy_profiles as transfers
 from flydigi.host import environment, probes, readiness
 from gui import models
 from flydigi.mock import pad as mock_pad
-from tests.fake_pad import FakePad, blank_blob
+from tests.fake_pad import FakePad, blank_blob, editor_snapshot
 
 PASSED = []
 FAILED = []
@@ -656,7 +656,7 @@ def test_pending_save_matches_device_slot_and_ram():
     write_and_confirm(profile, False)
     staged = profile.slots.stored(0)
     profile.forget()
-    profile.profileLoaded(0, staged, "Staged")
+    profile.currentProfileLoaded(profile._current_read, editor_snapshot(staged))
     check("rereading RAM retains a pending save", profile.saveNeeded and not profile.dirty)
     profile.select(1)
     profile.profileLoaded(1, staged, "Staged")
@@ -843,7 +843,7 @@ def test_reload_invalidates_even_an_identical_pending_write():
     profile.write(True)
     profile.forget()
     check("reload drops the pending write", not profile.writing)
-    profile.profileLoaded(0, initial, "Profile 1")
+    profile.currentProfileLoaded(profile._current_read, editor_snapshot(initial))
     profile.title = "Updated"
     profile.write(True)
     first, second = writes
@@ -945,9 +945,11 @@ def test_reselecting_the_open_profile_keeps_unsaved_edits():
 def test_reloading_still_re_reads_the_open_profile():
     """The guard above must not make "Reload from pad" a no-op."""
     profile, requested = make_profile()
-    before = list(requested)
+    current = []
+    profile.loadCurrentRequested.connect(current.append)
     profile.forget()
-    check("reload asks the pad again", requested == before + [0], str(requested))
+    check("reload asks for the active slot without reselecting zero",
+          len(current) == 1 and requested == [0], str(requested))
     check("and the profile is closed until it arrives", not profile.loaded)
 
 
@@ -5190,16 +5192,16 @@ def test_factory_reset_is_one_pending_write_and_preserves_a_later_draft():
           not profile.writing and profile.title == "AfterReset" and profile.dirty
           and profile.reloadRequired and not profile.canApply)
     profile.forget()
-    profile.loadFailed(0)
+    profile.currentProfileLoaded(profile._current_read, None)
     check("a failed verification read preserves the draft",
           profile.loaded and profile.title == "AfterReset" and profile.dirty and profile.reloadRequired)
     profile.forget()
     profile.title = "EvenLater"
-    profile.profileLoaded(0, factory, "Factory")
+    profile.currentProfileLoaded(profile._current_read, editor_snapshot(factory))
     check("a newer edit invalidates discard during verification",
           profile.title == "EvenLater" and profile.dirty and profile.reloadRequired)
     profile.forget()
-    profile.profileLoaded(0, factory, "Factory")
+    profile.currentProfileLoaded(profile._current_read, editor_snapshot(factory))
     check("a successful explicit reload resolves the uncertain reset",
           profile.title == "Factory" and not profile.dirty and not profile.reloadRequired)
 

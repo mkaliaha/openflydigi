@@ -73,7 +73,7 @@ class ReadStatus(Task):
         status = io._attempt(lambda ctrl: profiles.read_status(io.legacy_profiles(ctrl)),
                                "reading controller status", retry=True)
         if status:
-            io.publish(reports.ActiveChanged(status.active))
+            io.publish(reports.LegacyStatus(status.raw))
 
 
 @dataclass(frozen=True)

@@ -11,7 +11,7 @@ from ...application.settings import SettingChange, set_setting as change_setting
 from ...codecs.gpa6.blocks import global_config
 from ...domain.settings import GLOBAL_VALUES, validate_global
 from ...drivers import apex_profiles, bus
-from ...storage import packages
+from ...storage import apex6, packages
 from ...drivers.settings import ApexSettings
 from .session import Invocation
 
@@ -51,8 +51,17 @@ def set_setting(job: Invocation) -> int:
 
 def slot(job: Invocation) -> int:
     args = job.args
-    apex_profiles.select_slot(job.device.handle, args.number - 1, expected_uid=job.device.uid)
-    print(f"Selected profile {args.number}")
+    library = apex6.Library(args.directory)
+
+    def publish(before):
+        recovery = library.publish_recovery(before, operation="switch")
+        print(f"Recovery copy: {library.path(recovery)}", file=sys.stderr)
+
+    selected = apex_profiles.switch_slot(
+        job.device.handle, args.number - 1, expected_uid=job.device.uid,
+        expected_slot=args.from_slot - 1 if args.from_slot is not None else None,
+        expected_config=None, publish_recovery=publish)
+    print(f"Selected profile {selected.cfg_id + 1}")
     return 0
 
 

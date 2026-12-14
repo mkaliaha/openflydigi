@@ -29,6 +29,19 @@ sections for configuration. On **Controller**, choose one of four profiles
 or open the model’s profile library. **Switching profiles can make an
 applied change permanent, even without Save.** Back up before experimenting.
 
+If you switch on the pad, the app automatically opens the running profile
+and its lighting when there are no unapplied edits. **Controller** checks
+every two seconds while visible. With edits in progress, the app keeps
+them on the original profile and blocks writes. Choose **Reload from pad**
+to start over, or switch back and let the app verify the original profile.
+If it offers **Check again**, use it with the original profile running.
+Changes to lighting or vibration within the same profile can require
+an explicit Reload.
+
+When you select a different profile in the app, confirm the switch.
+The app backs up the outgoing profile and verifies the copy before
+switching. A switch made on the controller bypasses that backup.
+
 - **Device** writes each change immediately across all four profiles.
   **Lighting** has its own Apply button. The other editors apply mappings
   and vibration together. An unapplied edit stays in its own editor.
@@ -37,14 +50,17 @@ applied change permanent, even without Save.** Back up before experimenting.
   stick, stick to mouse and zone output suppression require protocol 110.
   Vader 7.2.2.8 reports 110. On Apex, availability depends on firmware.
 - **Record a macro** captures input from the selected Linux gamepad.
-  On Vader, choose a free **New macro ID** first. Wait until the button
+  Choose a free **New macro ID** first. Wait until the button
   says **Stop recording** before playing the sequence. Stay on the same
   profile while recording. A detected profile or controller change
   discards the capture.
   Review the draft, choose **Update macro** and assign it to a button.
   **Vibration** offers a ten-second rumble test with the settings on the
   controller. Hold either trigger past 20% and release both to stop rumble.
-  On Vader, a change of controller or active slot stops the test.
+  A detected controller or slot change stops the test. On Apex 6, status
+  reads [interrupt held rumble](../research/apex6.md#native-engine-restoration-investigation),
+  so the app checks before each hold and after release. Vader checks
+  throughout the hold. Release both triggers before changing profiles.
 - The libraries support named backups, import, export and copying a profile
   into another compatible slot. A library restore keeps the destination’s
   controller-wide settings. The Apex and Vader formats are separate.
@@ -106,7 +122,7 @@ prevents tilt from activating until you assign one or restore the default.
 | Disable a button | **Disabled** is available for ordinary gamepad actions on protocol 110. | The firmware rejects Disable. **Reset this button** removes the selected layer's override and restores the native default. |
 | Feedback | Trigger scenes, travel and frequency. The base model uses rotary grips and the Pro uses linear grips. | Rotary grips and independent trigger vibration. The firmware advertises trigger vibration only. |
 | Lighting and display | **Vibration light effect** and wired **Screen** uploads on pads with a display. | Six base effects. The editor preserves the light sync flag. The controller has no display. |
-| Recovery | A restore that changes data creates a recovery entry in the local library. | The app verifies a full recovery file before each write or slot change. It includes global settings and restores to the original controller and slot. |
+| Recovery | Switching in the app or restoring changed data creates a verified profile entry in the local library. It contains mapping, lighting and motors. | The app verifies a full recovery file before each write or slot change. It includes global settings and restores to the original controller and slot. |
 | Virtual DualSense | [USB DualSense mode](gaming.md#apex-6-and-apex-6-pro-virtual-dualsense) is available. | The relay is unavailable. **Allow third-party control** only changes a permission on the pad. |
 
 See the [Apex hardware results](../../PROGRESS.md#apex-6-validation) and
@@ -367,6 +383,16 @@ preserved. A single-slot Apex 5 reset also preserves the separate RGB settings.
 profiles and removes their names.
 
 ## Apex 5 device settings
+
+Enable **Device → Switch profile from the pad** to select a profile with
+**FN + A, B, X or Y**. Save changes before switching. Switching can discard
+both mappings and lighting applied only in memory.
+
+With **Controller** open, the app checks the running profile every two
+seconds. The checked row shows the profile open in the editor. If the pad
+is running another profile, use **Reload from pad** to open it along with
+its lighting, or switch back on the pad to keep editing the original.
+Apply and Save are unavailable while the profiles differ.
 
 ~~~bash
 tools/flydigi-settings sleep 30

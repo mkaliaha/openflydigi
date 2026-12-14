@@ -25,7 +25,7 @@ except ImportError:
 from test_apex6_gui import MockBusTests, mock, until
 from flydigi.domain.sessions import EditSession
 from flydigi.drivers import apex_profiles, vader5
-from flydigi.mock.pad import FakePad
+from tests.fake_pad import FakePad, editor_snapshot
 from flydigi.mock.apex6 import FakeApex6, FakeVader5
 from flydigi.storage import legacy_profiles
 from gui.models.profile import ProfileModel
@@ -172,7 +172,7 @@ class LegacyTests(unittest.TestCase):
             self.editor.resolveMacroImport(review, "clear")
             review = self.review("path")
             self.editor.forget()
-            self.editor.profileLoaded(0, self.original, "")
+            self.editor.currentProfileLoaded(self.editor._current_read, editor_snapshot(self.original, uid="A"))
             self.assertFalse(self.editor.macroReviewId)
             self.editor.resolveMacroImport(review, "clear")
             review = self.review("path")
@@ -199,19 +199,19 @@ class LegacyTests(unittest.TestCase):
     def test_failed_ordinary_reload_keeps_legacy_draft(self):
         self.editor.title = "Important"
         self.editor.forget()
-        self.editor.loadFailed(0)
+        self.editor.currentProfileLoaded(self.editor._current_read, None)
         self.assertEqual(self.editor.title, "Important")
         self.assertTrue(self.editor.reloadRequired and self.editor.dirty)
         self.assertFalse(self.editor.canApply)
         self.editor.forget()
-        self.editor.profileLoaded(0, self.original, "")
+        self.editor.currentProfileLoaded(self.editor._current_read, editor_snapshot(self.original, uid="A"))
         self.assertFalse(self.editor.reloadRequired or self.editor.dirty)
 
     def test_later_edit_invalidates_reviewed_legacy_reload(self):
         self.editor.title = "Reviewed"
         self.editor.forget()
         self.editor.title = "Later"
-        self.editor.profileLoaded(0, self.original, "")
+        self.editor.currentProfileLoaded(self.editor._current_read, editor_snapshot(self.original, uid="A"))
         self.assertEqual(self.editor.title, "Later")
         self.assertTrue(self.editor.dirty and self.editor.reloadRequired)
 
@@ -253,7 +253,7 @@ class LegacyTests(unittest.TestCase):
             self.editor.clear("B")
             self.editor.clear("A")
             self.editor.setActive(0)
-            self.editor.profileLoaded(0, self.original, "")
+            self.editor.currentProfileLoaded(self.editor._current_read, editor_snapshot(self.original, uid="A"))
             self.editor.restore("path")
             self.wait()
         self.assertEqual([], self.errors)

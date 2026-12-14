@@ -92,7 +92,9 @@ class LegacyPad(Machine):
             reply = b"\x04" + bytes(self.cpu.mem_read(REPORT, 31))
             self.check(reply[3] == cmd, f"unexpected reply to command {cmd}")
             if cmd in self.read_packets:
-                self.check(reply[4:7] == bytes([count, index, SLOT]), f"bad command {cmd} stream")
+                # All these fixtures use XInput slots, so the stream must
+                # report the requested slot on every packet.
+                self.check(reply[4:7] == bytes([count, index, buf[5]]), f"bad command {cmd} stream")
             if cmd == 174:
                 self.check(reply[6] == buf[5], "macro acknowledgement index mismatch")
             packets.append(reply)

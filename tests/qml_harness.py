@@ -245,7 +245,9 @@ class PadProbe(QObject):
         """
         fresh = FakePad()
         self._pad.blobs = {i: blank_blob(f"Profile {i + 1}") for i in range(4)}
+        self._pad._before_stage = None
         self._pad.led_blob = fresh.led_blob
+        self._pad.led_slots = fresh.led_slots
         # And the device settings, for the same reason: a case that turns
         # quick-switch off leaves it off, and the next case toggling it finds
         # nothing to change.
@@ -381,7 +383,7 @@ class Fixture(QObject):
         # Connected after each model's own handler, so by the time a counter
         # moves the model already holds the new config.
         app.thread.worker.profile_loaded.connect(self._count_profile_read)
-        app.thread.worker.apex6_current_profile_loaded.connect(self._count_profile_read)
+        app.thread.worker.current_profile_loaded.connect(self._count_current_read)
         app.thread.worker.lighting_loaded.connect(self._count_lighting_read)
         app.settings.observed.connect(self._count_settings_read)
         app.thread.worker.apex6_lighting_loaded.connect(self._count_lighting_read)
@@ -464,6 +466,11 @@ class Fixture(QObject):
         zones = getattr(config, control + "_zones")(side, layer=layer)
         # Tuples must become QVariantList values for nested QML indexing.
         return json.loads(json.dumps(dict(response=response, zones=zones)))
+
+    def _count_current_read(self, request, snapshot):
+        if snapshot is not None:
+            self._count_profile_read()
+            self._count_lighting_read()
 
     def _count_profile_read(self, *_args):
         self._profile_reads += 1

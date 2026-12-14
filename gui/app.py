@@ -38,7 +38,6 @@ class App(QObject):
     requestInfo = Signal()
     requestDevices = Signal()
     requestStatus = Signal()
-    requestLighting = Signal()
     requestTransport = Signal()
     requestScreenUpload = Signal(list, int, bool, str, str)
     requestSettings = Signal()
@@ -86,7 +85,6 @@ class App(QObject):
         self.editing.changed.connect(self.draftRevisionChanged)
         self.editing.requestStatus.connect(self.requestStatus)
         self.editing.requestTransport.connect(self.requestTransport)
-        self.editing.requestLighting.connect(self.requestLighting)
         for coordinator in (self.selection, self.editing):
             coordinator.requestInfo.connect(self.requestInfo)
             coordinator.requestSettings.connect(self.requestSettings)
@@ -153,7 +151,6 @@ class App(QObject):
         self.recording.connect_worker(worker)
         self.requestInfo.connect(worker.refresh_info)
         self.requestStatus.connect(worker.refresh_status)
-        self.requestLighting.connect(worker.load_lighting)
         self.requestTransport.connect(worker.refresh_transport)
         self.requestScreenUpload.connect(worker.upload_screen)
         self.requestSettings.connect(self._settings.refresh)
@@ -215,6 +212,11 @@ class App(QObject):
     @Slot()
     def refreshSettings(self):
         self.selection.refreshSettings()
+
+    @Slot()
+    def pollProfile(self):
+        if self._vader5.available or (self._profile.loaded and not self._profile.reloadRequired):
+            self.selection.poll_profile()
 
     @Slot()
     def reload(self):

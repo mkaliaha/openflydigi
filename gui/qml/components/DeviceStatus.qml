@@ -234,7 +234,7 @@ ColumnLayout {
         Controls.ToolTip.visible: hovered
         Controls.ToolTip.text: root.showingDock
             ? "Re-read this dock's switches and lighting"
-            : "Re-read the device info, the open profile and the lighting"
+            : "Read device info, the profile running on the pad and its lighting."
     }
 
     Kirigami.Separator {

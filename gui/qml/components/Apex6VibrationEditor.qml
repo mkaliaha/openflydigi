@@ -24,7 +24,7 @@ ColumnLayout {
             objectName: "nativeVibrationTest"
             text: App.vibrationTesting ? "Stop vibration test" : "Test vibration for 10 seconds"
             description: "Uses the settings on the pad. Hold either trigger past 20% to feel rumble. Release both to stop the motors."
-            enabled: App.vibrationTesting || App.padReady
+            enabled: App.vibrationTesting || (App.padReady && App.profile.canApply)
             icon.name: App.vibrationTesting ? "media-playback-stop" : "media-playback-start"
             onClicked: {
                 if (App.vibrationTesting) App.stopVibrationTest()

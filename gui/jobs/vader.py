@@ -49,7 +49,7 @@ def _vader_config(io, request):
                     protocol, uid, _ = vader5.reader(ctrl)
                     if uid != request.uid:
                         raise identity.WrongDevice("Selected Vader 5 Pro UUID changed.")
-                    changed = not baseline.matches_active_state(protocol.config_state())
+                    changed = not request.baseline.matches_active_state(protocol.config_state())
                 if changed and not request.cancelled.is_set():
                     reload_required = True
                     result = vader5.read_config(ctrl, expected_uid=request.uid)

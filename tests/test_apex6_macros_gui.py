@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test_apex6_gui import MockBusTests, QT, until
 from flydigi import evdev, macros, mock
 from flydigi.drivers import apex_profiles
+from flydigi.drivers import native_live
 from flydigi.codecs.gpa6 import actions, targets, blocks, macros as native_macros, profile as xmul
 from flydigi.codecs import legacy as legacy_codec
 from flydigi.mock.apex6 import FakeApex6
@@ -408,6 +409,66 @@ class SelectedRecordingTests(MockBusTests):
         self.launch()
         self.legacy = mock.instance("mock:pad0")
         self.native = mock.instance("mock:pad1")
+
+    def test_selected_id_and_layer_are_retained_and_collision_never_starts(self):
+        self.select(1, self.native)
+        editor = self.app.profile.nativeMacros
+        editor.create(7)
+        editor.newId = 7
+        pair = [dict(key="x", event=1, delay=0), dict(key="x", event=0, delay=50)]
+        with patch.object(macros, "record_from_pad", return_value=pair) as capture:
+            self.app.recordNativeMacro()
+            self.assertFalse(self.app.macroRecording)
+            self.assertIn("already used", self.app.device.error)
+            capture.assert_not_called()
+            editor.newId = 33
+            self.app.recordNativeMacro()
+            until(lambda: not self.app.macroRecording)
+            capture.assert_called_once()
+        self.assertEqual(editor.macroId, 33)
+        self.assertTrue(editor.draftDirty)
+        editor.commit()
+        self.assertEqual(self.app.profile.nativeConfig.mapping.macro(33)["steps"], pair)
+
+    def test_native_recording_drops_input_if_slot_changes_before_or_during_capture(self):
+        self.select(1, self.native)
+        self.native.change_profile(1)
+        with patch.object(macros, "record_from_pad") as capture:
+            self.app.recordNativeMacro()
+            until(lambda: not self.app.macroRecording)
+            capture.assert_not_called()
+        self.native.change_profile(0)
+
+        def capture(ctrl, seconds, should_stop, ready):
+            ready()
+            ctrl.change_profile(1)
+            return [dict(key="x", event=1, delay=0), dict(key="x", event=0, delay=50)]
+
+        with patch.object(macros, "record_from_pad", capture):
+            self.app.recordNativeMacro()
+            until(lambda: not self.app.macroRecording)
+        self.assertFalse(self.app.profile.nativeMacros.draftDirty)
+        self.assertEqual(self.native.slot, 1)
+        self.assertIn("Reload", self.app.device.error)
+
+    def test_native_recording_drops_transient_controller_change(self):
+        self.select(1, self.native)
+        with patch.object(native_live, "time") as clock:
+            clock.monotonic.return_value = 10
+
+            def capture(ctrl, seconds, should_stop, ready):
+                should_stop()
+                ready()
+                with patch.object(ctrl, "uid", "03" * 16):
+                    clock.monotonic.return_value += .1
+                    should_stop()
+                return [dict(key="x", event=1, delay=0), dict(key="x", event=0, delay=50)]
+
+            with patch.object(macros, "record_from_pad", capture):
+                self.app.recordNativeMacro()
+                until(lambda: not self.app.macroRecording)
+        self.assertIn("UUID changed", self.app.device.error)
+        self.assertFalse(self.app.profile.nativeMacros.draftDirty)
 
     def test_selected_pad_supplies_each_recording_and_native_stop_stages_a_draft(self):
         entered = threading.Event()

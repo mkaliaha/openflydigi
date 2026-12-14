@@ -6,20 +6,21 @@
 from __future__ import annotations
 
 import time
+from typing import Callable
 
 from .. import gpa6, identity
-from ..application.apex_profiles import plan_edit, plan_profile
+from ..application.apex_profiles import plan_edit, plan_profile, plan_switch
 from ..codecs.gpa6.blocks import inspect_block, global_config, global_field, restorable_global
 from ..domain.settings import validate_global
 from ..codecs.gpa6.profiles import DOMAINS, ProfileConfig, integer, validate
-from ..domain.devices import Driver, Operation, OperationCancelled
-from ..domain.native import EditResult
+from ..domain.devices import Driver, Operation
+from ..domain.native import EditResult, Snapshot
 from .access import verify_handle
 from .journal import report_restored, rollback_error, save_slot, write_profile_steps
 from .native import ApexEditor, read_snapshot
 
 
-def snapshot(ctrl, *, expected_uid=None):
+def snapshot(ctrl, *, expected_uid=None, recheck_info=False):
     """Capture the active RAM, checking device and configuration consistency.
 
     Holds our advisory claim throughout; third-party programs and physical
@@ -34,7 +35,8 @@ def snapshot(ctrl, *, expected_uid=None):
             raise identity.WrongDevice("selected Apex 6 UUID changed before snapshot")
         info = protocol.info()
         return read_snapshot(protocol, uid, info, protocol.versions(),
-                              schema="openflydigi.apex6.snapshot.v1", decode=inspect_block)
+                              schema="openflydigi.apex6.snapshot.v1", decode=inspect_block,
+                              recheck_info=recheck_info)
 
 
 def _from_snapshot(snapshot, name=None):
@@ -111,29 +113,80 @@ def write_config(ctrl, config, *, save=False, expected_uid=None, expected_slot=N
         return ProfileConfig.thaw(plan.wanted)
 
 
-def select_slot(ctrl, number: int, *, expected_uid: str, expected_slot: int | None = None,
-                check_cancelled=None) -> int:
-    """An explicit A2 with a freshly verified previous slot. Never replay a switch."""
-    if not integer(number, 0, 3):
-        raise ValueError("slot must be an integer in 0..3")
+class _SlotEditor(ApexEditor):
+    """Pin the outgoing slot through recovery publication and the last A2 check."""
+
+    def __init__(self, ctrl, capture, *, check_cancelled):
+        super().__init__(ctrl, capture["uid"], check_cancelled=check_cancelled)
+        if self.build != self._build(capture["info"]) or list(self.formats) != capture["format_versions"]:
+            raise gpa6.ReloadRequired("Apex configuration formats or firmware changed before switch")
+        self.expected_slot = capture["active_slot"]
+        self.state = (self.expected_slot, *capture["slot_crc16"], capture["global_crc16"])
+        self.fingerprints = {block["ram_id"]: (self.expected_slot, block["length"], int(block["crc32"], 16))
+                             for block in capture["blocks"].values()}
+        self.dispatched = False
+
+    def check_destination(self, when="before dispatch", *, staging=False):
+        # A1 alone cannot detect lighting or motor edits. Check all four
+        # RAM blocks and finish with the same build, slot and full UUID.
+        for ram, expected in self.fingerprints.items():
+            if self.ram_info(ram) != expected:
+                raise gpa6.ReloadRequired("Apex configuration changed after recovery backup")
+        state = super().check_destination(when, staging=staging)
+        if state != self.state:
+            raise gpa6.ReloadRequired("Apex profile state changed after recovery backup")
+        return state
+
+    def check_dispatch(self, *, staging=False):
+        super().check_dispatch(staging=staging)
+        self.dispatched = True
+
+
+def switch_slot(ctrl, number: int, *, expected_uid: str, expected_config: Snapshot | None,
+                publish_recovery: Callable[[ProfileConfig], object], expected_slot: int | None = None,
+                check_cancelled: Callable[[], None] | None = None) -> ProfileConfig:
+    """A2 can flush outgoing RAM. Back up first and never switch back or retry."""
     with ctrl.claim(timeout=0):
         verify_handle(ctrl, expected_uid=expected_uid, driver=Driver.APEX6, operation=Operation.SWITCH)
-        protocol = ApexEditor(ctrl, expected_uid, check_cancelled=check_cancelled)
-        previous = protocol.expected_slot = protocol.slot()
-        if expected_slot is not None and previous != expected_slot:
-            raise gpa6.ReloadRequired("profile changed before switch")
-        if previous != number:
-            try:
-                protocol.select_slot(number, previous=previous)
-            except OperationCancelled:
+        capture = _read_retry(snapshot, ctrl, expected_uid=expected_uid, recheck_info=True)
+        before = _from_snapshot(capture)
+        plan = plan_switch(before.freeze(), number, expected_slot=expected_slot, expected_config=expected_config)
+        if before.cfg_id == plan.destination:
+            return before
+        publish_recovery(before.copy())
+        # Re-identify *after* the file operation, before any more RAM
+        # requests. A receiver can now belong to a different controller.
+        protocol = _SlotEditor(ctrl, capture, check_cancelled=check_cancelled)
+        if protocol.verify_mapping_crc:
+            gpa6.check_mapping_crc(protocol.state, before.mapping.blob, "before switch")
+        try:
+            ack = protocol.select_slot(plan.destination, previous=before.cfg_id)
+            # On the measured Pro builds the ACK can expose a local remap
+            # between the final check and A2 flushing the outgoing profile.
+            previous = 1 + before.cfg_id
+            if protocol.verify_mapping_crc and ack[previous] != protocol.state[previous]:
+                raise gpa6.ProtocolError("Outgoing mapping changed during switch")
+            observed = _read_retry(snapshot, ctrl, expected_uid=expected_uid, recheck_info=True)
+            after = _from_snapshot(observed)
+            plan.verify_destination(after.freeze())
+            if protocol.verify_mapping_crc:
+                # The actual flush may run later than the ACK. A nonzero
+                # checksum on the now inactive slot can reveal a later edit.
+                stored = observed["slot_crc16"][before.cfg_id]
+                if stored and stored != protocol.state[previous]:
+                    raise gpa6.ProtocolError("Outgoing mapping changed after the switch acknowledgment")
+                state = (after.cfg_id, *observed["slot_crc16"], observed["global_crc16"])
+                gpa6.check_mapping_crc(state, after.mapping.blob, "after switch")
+            # RAM 1 begins with its layout byte and the active slot.
+            previous_global = bytes.fromhex(capture["blocks"]["global"]["data_hex"])
+            selected_global = bytes.fromhex(observed["blocks"]["global"]["data_hex"])
+            if previous_global[2:] != selected_global[2:]:
+                raise gpa6.ProtocolError("Global settings changed during switch")
+            return after
+        except Exception as exc:
+            if not protocol.dispatched or (isinstance(exc, gpa6.CommandRejected) and exc.command == 0xa2):
                 raise
-            except gpa6.CommandRejected as exc:
-                if exc.command == 0xa2:
-                    raise
-                raise gpa6.ReloadRequired(f"Profile switch unconfirmed. {exc}") from exc
-            except Exception as exc:
-                raise gpa6.ReloadRequired(f"Profile switch unconfirmed. {exc}") from exc
-        return number
+            raise gpa6.ReloadRequired(f"Profile switch unconfirmed. Reload the active profile. {exc}") from exc
 
 
 def edit_ram(ctrl, ram_id, transform, *, save=False, expected_uid=None, require_v110=False,

@@ -114,7 +114,24 @@ Kirigami.ApplicationWindow {
     // file and draft, even while a previous dialog is still closing.
     Connections {
         target: App.profile
+        property bool replacing: false
         function onFilesChanged() { macroImport.sync() }
+        function onProfileReplacing() {
+            // A gesture or unfinished number must stay on the old slot.
+            const field = root.activeFocusItem?.parent as EditorSpinBox
+            field?.cancelEdit()
+            if (root.activeFocusItem)
+                root.activeFocusItem.focus = false
+            replacing = root.pageStack.enabled
+            if (replacing)
+                root.pageStack.enabled = false
+        }
+        function onCfgIdChanged() {
+            if (replacing) {
+                replacing = false
+                root.pageStack.enabled = true
+            }
+        }
     }
 
     Kirigami.PromptDialog {
@@ -403,6 +420,15 @@ Kirigami.ApplicationWindow {
         property: "polling"
         value: root.showing && App.navigation.pollController
                && (root.sectionId === "controller" || root.sectionId === "dualsense")
+    }
+
+    // Keep the running marker current while the profile picker is visible.
+    Timer {
+        interval: 2000
+        repeat: true
+        running: root.showing && root.sectionId === "controller"
+                 && (App.padReady || App.vader5.available)
+        onTriggered: App.pollProfile()
     }
 
     // Progress messages are transient by nature, so they pass through rather

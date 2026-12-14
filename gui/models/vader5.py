@@ -240,9 +240,10 @@ class Vader5Model(QObject):
         if revision != self.revision or not self.editable:
             return
         if kind == "record" and self._macros.canAdd:
-            layer, macro_id = self._macros.layer, self._macros.newId
-            if self.nativeConfig.mapping.macro(macro_id, layer=layer) is not None:
-                self._message = "That macro ID is already used in this layer. Choose a free ID before recording."
+            try:
+                layer, macro_id = self._macros.recordingTarget()
+            except ValueError as exc:
+                self._message = str(exc)
                 self.changed.emit()
                 return
             self._submit(kind, layer=layer, macro_id=macro_id)
@@ -285,9 +286,10 @@ class Vader5Model(QObject):
         """Check retained drafts against the new handle without discarding them."""
         if not self.canReload:
             return
-        if not (self.dirty and self._session.recovery == Recovery.RELOAD):
-            # Inactive lighting palettes and editor selections have no wire bytes.
-            self._submit("read", preserve_edits=self.loaded and self._session.recovery != Recovery.RELOAD)
+        if self._session.recovery != Recovery.RELOAD:
+            # Only a deliberate reload can clear an unconfirmed mutation,
+            # even if it had no associated draft (a slot switch or Save).
+            self._submit("read", preserve_edits=self.loaded)
 
     def _cancel_check(self):
         if self._checking:

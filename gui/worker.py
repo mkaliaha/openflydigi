@@ -34,13 +34,15 @@ class DeviceWorker(QObject):
     settings_finished = Signal(object)   # SettingsReply, including failures
     screen_progress = Signal(int, int)
     screen_finished = Signal(bool)
-    lighting_loaded = Signal(bytes, str, int)  # legacy lighting, UID, slot (-1 for global)
+    lighting_loaded = Signal(bytes, str, int)  # legacy lighting, UID, exact bank
     lighting_written = Signal(int, bool, bytes, str, int)
     lighting_write_failed = Signal(bytes, str, int)
     legacy_lighting_uncertain = Signal(str)  # UID of the affected controller
     macro_recording_ready = Signal(object)  # original request, after pairing the input reader
     macro_recorded = Signal(object, object, str)  # request, steps or None, error
     active_changed = Signal(int)
+    native_status = Signal(object)  # GPA6 A1, passive observation only.
+    legacy_status = Signal(int)  # Exact raw slot, passive observation only.
     switch_copy_finished = Signal(object, object)    # LegacySwitchCopy, SwitchCopy or None
     profile_reset_finished = Signal(object, object)  # LegacyReset, ResetResult or None
     devices_changed = Signal(list)       # every device attached, probed
@@ -53,7 +55,7 @@ class DeviceWorker(QObject):
     pad_unavailable = Signal()           # the selected handle needs a fresh info read
     backend_changed = Signal(str, str)   # open controller's device code and UID
     apex6_lighting_loaded = Signal(bytes, str, int)
-    apex6_current_profile_loaded = Signal(object, object)
+    current_profile_loaded = Signal(object, object)
     apex6_lighting_written = Signal(object, str)  # EditResult, UID
     apex6_profile_written = Signal(object, object)  # ProfileWrite, verified Snapshot
     apex6_profile_write_failed = Signal(object)    # original ProfileWrite
@@ -80,6 +82,13 @@ class DeviceWorker(QObject):
     @Slot()
     def refresh_status(self):
         self._submit(controller.ReadStatus(), self._pad)
+
+    @Slot()
+    def poll_profile_status(self):
+        # Never build up polls behind a slow read, recording or upload.
+        if not any(job.target is self._pad and not isinstance(job.task, controller.ReadInfo)
+                   for job in self._pending.values()):
+            self.refresh_status()
 
     @Slot(str)
     def select_pad(self, selector):
@@ -132,13 +141,16 @@ class DeviceWorker(QObject):
     def write_dock_lighting(self, request, wanted):
         self._submit_dock(dock.WriteDockLighting(request, wanted))
 
-    @Slot(int, bool)
-    def load_profile(self, cfg_id, recover=False):
-        self._submit(profiles.ReadProfile(cfg_id, recover=recover), self._pad)
+    @Slot(int)
+    def load_profile(self, cfg_id):
+        self._submit(profiles.ReadProfile(cfg_id), self._pad)
 
     @Slot(object)
     def load_current_profile(self, request):
-        self._submit(profiles.ReadCurrentProfile(request), self._pad)
+        if isinstance(request, profiles.ApexSwitch):
+            self._submit(profiles.SwitchApexProfile(request), self._pad)
+        else:
+            self._submit(profiles.ReadCurrentProfile(request), self._pad)
 
     @Slot(object)
     def reset_profile(self, request):
@@ -164,9 +176,9 @@ class DeviceWorker(QObject):
     def write_lighting(self, blob, previous, save, uid, slot):
         self._submit(profiles.WriteLegacyLighting(blob, previous, save, uid, slot), self._pad)
 
-    @Slot(bytes, bytes, bool, str, int)
-    def write_apex6_lighting(self, blob, previous, save, uid, slot):
-        self._submit(profiles.WriteApexLighting(blob, previous, save, uid, slot), self._pad)
+    @Slot(bytes, bytes, bool, str, int, object)
+    def write_apex6_lighting(self, blob, previous, save, uid, slot, reviewed):
+        self._submit(profiles.WriteApexLighting(blob, previous, save, uid, slot, reviewed), self._pad)
 
     @Slot(object)
     def vader_library(self, request):
@@ -180,13 +192,13 @@ class DeviceWorker(QObject):
     def vader_config(self, request):
         self._submit(vader.ConfigureVader(request), None)
 
-    @Slot(str, object)
-    def test_vibration(self, selector, stop):
-        self._submit(live.TestFeedback(selector, stop), self._pad)
+    @Slot(str, int, object)
+    def test_vibration(self, selector, slot, stop):
+        self._submit(live.TestFeedback(selector, slot, stop), self._pad)
 
-    @Slot(float, str, object)
-    def record_macro(self, seconds, selector, stop):
-        self._submit(live.RecordMacro(seconds, selector, stop), self._pad)
+    @Slot(float, str, int, object)
+    def record_macro(self, seconds, selector, slot, stop):
+        self._submit(live.RecordMacro(seconds, selector, slot, stop), self._pad)
 
     @Slot(list, int, bool, str, str)
     def upload_screen(self, frames, interval, restore, selector, code):
