@@ -162,7 +162,7 @@ class VaderButtonTests(MockBusTests):
         self.assertIn("Release centres", m.playbackWarning)
         m.setField(0, 0)
         self.assertTrue(m.canCommit)
-        m.event = 0  # centred Press also releases
+        m.stepEvent = 0  # centred Press also releases
         self.assertTrue(m.canCommit)
         self.assertFalse(m.playbackWarning)
 
@@ -201,7 +201,7 @@ class VaderButtonTests(MockBusTests):
                 self.assertIn("Release centres", m.validation)
                 m.discard()
                 m.step = 0
-                m.event = 1  # converting a Press to Release at unchanged coordinates
+                m.stepEvent = 1  # converting a Press to Release at unchanged coordinates
                 self.assertIn("Release centres", m.validation)
 
     def test_removing_an_earlier_tap_keeps_the_stored_stick_release(self):
