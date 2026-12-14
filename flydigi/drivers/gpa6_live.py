@@ -10,6 +10,7 @@ import time
 from typing import Any, Callable
 
 from .. import gpa6, identity, macros
+from ..codecs.gpa6 import macros as gpa6_macros
 from .gpa6_editor import ApexEditor
 
 
@@ -32,7 +33,7 @@ def capture(ctrl: Any, protocol: gpa6.Protocol, target: Target, *, stop: Event,
             seconds: float, ready: Callable[[], None] | None = None) -> list[dict[str, Any]] | None:
     """Record under the caller's claim. Reject stale input even on manual Stop."""
     return macros.record_checked(ctrl, seconds, verify=lambda: target.verify(protocol),
-                                 stopped=stop.is_set, ready=ready)
+                                 stopped=stop.is_set, ready=ready, step_limit=gpa6_macros.LIMITS.steps)
 
 
 def record_apex(ctrl: Any, target: Target, *, stop: Event, seconds: float,

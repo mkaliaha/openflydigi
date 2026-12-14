@@ -25,6 +25,7 @@ from flydigi.runtime.gpa6_jobs import Gpa6Request
 from gui.jobs.requests import Gpa6Job
 from gui.models.lighting import LightingModel
 from gui.models.profile import ProfileModel
+from tests.fake_pad import bind_worker
 from tests.qml_harness import TestPad
 
 FIXTURES = json.loads((Path(__file__).parent / "fixtures/apex6-haptics.json").read_text())
@@ -198,7 +199,7 @@ class FeedbackWorkerTests(unittest.TestCase):
         self.app = App()
         self.app.start(False)
         self.worker = self.app.thread.worker
-        self.worker.executor._controller = lambda: self.pad
+        bind_worker(self.worker, self.pad)
         self.errors = []
         self.worker.failed.connect(self.errors.append)
         self.app.reload()

@@ -25,6 +25,21 @@ from flydigi.mock.pad import (       # noqa: F401  -- re-exported on purpose
 )
 
 
+def bind_worker(worker, pad):
+    """Supply an already identified controller to an isolated desktop worker."""
+    from flydigi import identity
+    from flydigi.domain.devices import selected_driver
+    from flydigi.runtime.controller import Binding
+
+    code = identity.code_for(pad.device_type)
+    binding = Binding(pad, selected_driver(code), code, pad.uid)
+    io = worker.executor
+    io._selector = "uid:" + binding.uid
+    io._binding = binding
+    io._ctrl, io._code, io._uid = binding.ctrl, binding.code, binding.uid
+    return pad
+
+
 def editor_snapshot(blob, *, uid="", raw=0):
     """Complete an editor refresh without a worker or a physical controller."""
     from flydigi.application.legacy_profiles import EditorSnapshot, Lighting, ProfileSnapshot

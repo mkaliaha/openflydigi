@@ -390,6 +390,7 @@ class SessionCases:
                           if cmd in (0x53, 0xa0, 0xa2, 0xa4, 0xa7)], [(0xa2, bytes([1]))])
 
     def test_switch_does_not_discard_edits_after_confirmation(self):
+        # Inject a draft change below the disabled lighting controls.
         self.buttons.addAction()
         self.nav.proceed(self.nav.requestGpa6Profile(self.owner, 2))
         self.assertTrue(self.owner.busy and self.owner.editable)

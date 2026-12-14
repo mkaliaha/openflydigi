@@ -27,7 +27,6 @@ import select
 import time
 
 from . import evdev
-from .codecs.gpa6 import macros as gpa6_macros
 from .domain import controls
 
 # evdev code -> ControllerKey name, for everything a step may carry.
@@ -147,7 +146,7 @@ def record(seconds, reader, clock=time.monotonic, should_stop=None, *, step_limi
     return recorder.finish()
 
 
-def record_checked(ctrl, seconds, *, verify, stopped, ready=None):
+def record_checked(ctrl, seconds, *, verify, stopped, ready=None, step_limit=None):
     """Keep evdev input bound to the reviewed pad and profile under the HID claim."""
     verify()
     if stopped():
@@ -165,13 +164,13 @@ def record_checked(ctrl, seconds, *, verify, stopped, ready=None):
             next_check = time.monotonic() + .05
         return stopped()
 
-    steps = record_from_pad(ctrl, seconds, should_stop=should_stop, ready=ready)
+    steps = record_from_pad(ctrl, seconds, should_stop=should_stop, ready=ready, step_limit=step_limit)
     if steps is not None:
         verify()
     return steps
 
 
-def record_from_pad(ctrl, seconds, should_stop=None, *, ready=None):
+def record_from_pad(ctrl, seconds, should_stop=None, *, ready=None, step_limit=None):
     """Pair the selected open controller with its physical gamepad input."""
     root = evdev.usb_device_of_hidraw(ctrl.path)
     if not root:
@@ -188,8 +187,7 @@ def record_from_pad(ctrl, seconds, should_stop=None, *, ready=None):
             if should_stop and should_stop():
                 return None
             ready()
-        limit = gpa6_macros.LIMITS.steps if getattr(ctrl, "dialect", None) == "gpa6" else None
-        return record(seconds, reader, should_stop=should_stop, step_limit=limit)
+        return record(seconds, reader, should_stop=should_stop, step_limit=step_limit)
 
 
 def describe(steps):

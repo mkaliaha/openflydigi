@@ -125,7 +125,7 @@ class LiveTests(unittest.TestCase):
 
     def test_record_drops_capture_after_slot_or_controller_change(self):
         for field, value in (("slot", 0), ("uid", "02" * 13 + "000000")):
-            def capture(ctrl, seconds, should_stop, ready):
+            def capture(ctrl, seconds, should_stop, ready, step_limit):
                 setattr(ctrl, field, value)
                 return [dict(key="a", event=1, delay=0)]
             with self.subTest(field=field), patch.object(self.pad, field, getattr(self.pad, field)), \
@@ -136,7 +136,7 @@ class LiveTests(unittest.TestCase):
     def test_record_rejects_transient_slot_and_identity_changes_mid_capture(self):
         for field, value, error in (("slot", 1, gpa6.ReloadRequired),
                                     ("uid", "02" * 13 + "000000", identity.WrongDevice)):
-            def capture(ctrl, seconds, should_stop, ready):
+            def capture(ctrl, seconds, should_stop, ready, step_limit):
                 self.assertFalse(should_stop())
                 with patch.object(ctrl, field, value):
                     clock.monotonic.return_value += .1
@@ -150,7 +150,7 @@ class LiveTests(unittest.TestCase):
             self.assertEqual(self.pad.uid, self.target["expected_uid"])
 
     def test_record_limits_vendor_reads_and_honors_stop_between_checks(self):
-        def capture(ctrl, seconds, should_stop, ready):
+        def capture(ctrl, seconds, should_stop, ready, step_limit):
             self.assertFalse(should_stop())
             before = list(ctrl.history)
             for _ in range(100):

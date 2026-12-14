@@ -18,6 +18,7 @@ from flydigi.codecs import legacy as legacy_codec
 from flydigi.mock.apex6 import FakeApex6
 from gui.app import App
 from gui.models.profile import ProfileModel
+from tests.fake_pad import bind_worker
 from tests.qml_harness import TestPad
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -361,7 +362,7 @@ class AnalogWorkerTests(unittest.TestCase):
         self.pad = FakeApex6()
         self.app = App()
         self.app.start(False)
-        self.app.thread.worker.executor._controller = lambda: self.pad
+        bind_worker(self.app.thread.worker, self.pad)
         self.errors = []
         self.app.thread.worker.failed.connect(self.errors.append)
         self.app.reload()

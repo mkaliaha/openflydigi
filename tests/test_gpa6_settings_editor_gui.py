@@ -207,20 +207,22 @@ class Gpa6SettingsTests(MockBusTests):
         until(lambda: not editor.pending)
         self.assertEqual(editor.values["quick_switch"], not before["quick_switch"])
 
-    def test_apex_coalesces_later_edits_and_retires_pending_with_target(self):
-        self.coalesced("k6")
+    def test_apex_reverts_after_confirmation_and_retires_pending_with_target(self):
+        self.revert_and_retire("k6")
 
-    def test_vader_coalesces_later_edits_and_retires_pending_with_target(self):
-        self.coalesced("f5")
+    def test_vader_reverts_after_confirmation_and_retires_pending_with_target(self):
+        self.revert_and_retire("f5")
 
-    def coalesced(self, code):
+    def revert_and_retire(self, code):
         self.start(code)
         editor = self.editor
         before = editor.values["quick_switch"]
         editor.write("quick_switch", not before)
-        editor.write("quick_switch", before)
         self.assertEqual(editor.pending, ["quick_switch"])
         self.assertEqual(len(self.sent), 1)
+        until(lambda: not editor.pending)
+        self.assertEqual(editor.values["quick_switch"], not before)
+        editor.write("quick_switch", before)
         until(lambda: not editor.pending)
         self.assertEqual([change.value for change in self.sent], [not before, before])
         self.assertEqual(editor.values["quick_switch"], before)
