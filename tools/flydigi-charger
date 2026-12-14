@@ -219,15 +219,13 @@ def main():
     try:
         if args.cmd == "list":
             return listing()
-        with charger.open_dock(args.device, args.uid) as dock:
-            # Once per connection, before anything writes -- and before `show`
-            # too, for the reason tools/flydigi-settings gates its own: another
-            # dock's fields printed under a CD2's names would mislead worse
-            # than a refusal. `list` stays ungated; an inventory should report
-            # what is there, including what it cannot drive.
-            charger.require(dock)
-            if args.cmd == "show":
+        if args.cmd == "show":
+            with charger.open_dock(args.device, args.uid) as dock:
+                charger.require(dock)
                 return show(dock)
+        selector = args.device if args.device is not None else args.uid
+        dock, _ = registry.open_verified_legacy(selector, kind=registry.KIND_DOCK)
+        with dock, dock.claim():
             if args.cmd == "light":
                 return light(dock, args)
             setter = SWITCHES[args.cmd][0]
@@ -239,7 +237,7 @@ def main():
             state = "on" if info[SWITCHES[args.cmd][1]] else "off"
             print(f"{args.cmd} is {state}")
             return 0
-    except (device.DeviceNotFound, device.DeviceBusy,
+    except (OSError, device.DeviceNotFound, device.DeviceBusy,
             charger.ProtocolError, charger.WrongDock) as exc:
         print(exc, file=sys.stderr)
         return 1

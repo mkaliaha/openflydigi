@@ -148,6 +148,7 @@ class DevicesModel(QAbstractListModel):
     padChanged = Signal()
     daemonPadsChanged = Signal()
     preferenceFailed = Signal(str)
+    preferencesSaved = Signal(object)
     relayTargetChanged = Signal()
     dockChanged = Signal()
     # Asking the worker to look at the bus, since enumerating blocks.
@@ -527,10 +528,14 @@ class DevicesModel(QAbstractListModel):
             return
         self._prefs.set_primary_pad(selector)
         try:
-            self._prefs.save()
+            changed = self._prefs.save()
         except OSError as exc:
-            self._prefs.set_primary_pad(previous)
             self.preferenceFailed.emit(f"Could not save the game daemon controller. {exc}")
+        else:
+            self.preferencesSaved.emit(changed)
+        self.refreshDaemonPads()
+
+    def refreshDaemonPads(self):
         self._daemon_pads = self._daemon_choices()
         self.daemonPadsChanged.emit()
 

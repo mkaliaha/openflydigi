@@ -114,9 +114,10 @@ def test_reset_and_switch_copy_act_on_the_open_profile():
     profile.resetRequested.connect(resets.append)
     profile.switchCopyRequested.connect(copies.append)
 
-    profile.resetToFactory()
     profile.copyToSwitch()
-    check("reset asks for the open slot", resets == [0], str(resets))
+    profile.resetToFactory()
+    check("reset asks for the open slot",
+          len(resets) == 1 and resets[0].cfg_id == 0 and not resets[0].all_slots, str(resets))
     check("so does the switch copy", copies == [0], str(copies))
 
     check("the open profile knows which Switch slot it copies into",
@@ -2702,13 +2703,12 @@ def test_an_empty_bus_still_shows_the_pad_pages():
 def test_a_dock_switch_moves_at_once_and_asks_the_worker():
     model = models.DockModel()
     asked = []
-    model.switchRequested.connect(lambda sel, name, value:
-                                  asked.append((sel, name, value)))
+    model.switchRequested.connect(lambda req: asked.append((req.selector, req.name, req.value)))
     reads = []
     model.refreshRequested.connect(reads.append)
 
     model.setSelector("uid:aa")
-    check("pointing it at a dock reads it", reads == ["uid:aa"], str(reads))
+    check("pointing it at a dock reads it", [req.selector for req in reads] == ["uid:aa"], str(reads))
     check("and it has nothing to show yet", not model.present)
 
     model.stateReceived({
@@ -2776,9 +2776,9 @@ def test_a_dock_effect_takes_its_own_defaults():
     model.lightingRequested.connect(lambda sel, cfg: wanted.append((sel, cfg)))
     model.apply()
     check("applying is busy until the upload finishes", model.busy)
-    check("and asks for this dock", wanted[0][0] == "uid:aa", str(wanted))
+    check("and asks for this dock", wanted[0][0].selector == "uid:aa", str(wanted))
     check("with the mode chosen", wanted[0][1]["mode"] == 5, str(wanted))
-    model.writeFinished(True)
+    model.writeFinished(wanted[-1][0], True)
     check("and stops being busy when it is done", not model.busy)
 
 
@@ -2972,7 +2972,7 @@ def test_a_picture_is_applied_as_frames_rather_than_as_a_mode():
     wanted = []
     model.lightingRequested.connect(lambda sel, cfg: wanted.append((sel, cfg)))
     model.apply()
-    check("it asked for this dock", wanted and wanted[0][0] == "uid:aa", str(wanted))
+    check("it asked for this dock", wanted and wanted[0][0].selector == "uid:aa", str(wanted))
     sent = wanted[0][1]
     check("the mode is custom", sent["mode"] == charger.MODE_CUSTOM, sent["mode"])
     check("the frames are one flat bytes", isinstance(sent["frames"], bytes),
@@ -2993,13 +2993,13 @@ def test_a_picture_is_applied_as_frames_rather_than_as_a_mode():
     # own `round` sends them to even. 50 ms is half a unit, a period of 3 their
     # way and 2 with Python's rounding -- a third too fast on the dock. And 50
     # needs no typing: a two-frame GIF at 40 and 60 ms averages to it.
-    model.writeFinished(True)
+    model.writeFinished(wanted[-1][0], True)
     wanted.clear()
     model.intervalMs = 50
     model.apply()
     check("a half-unit frame time rounds up, as theirs does",
           wanted[0][1]["period"] == 3, wanted[0][1]["period"])
-    model.writeFinished(True)
+    model.writeFinished(wanted[-1][0], True)
 
     # A still gets Space Station's own period of 1 rather than an interval.
     still, _ = dock_model_with("still")
@@ -3968,6 +3968,42 @@ def test_a_game_row_is_worked_out_once_rather_than_once_per_role():
           role(view, row, b"auto") is False, str(role(view, row, b"auto")))
 
 
+def test_game_rows_follow_concurrent_and_failed_preference_saves():
+    from unittest.mock import patch
+    source, view, settings = counting_games()
+    other = prefs.Prefs(settings.path)
+    other.set_auto(GAMES[3], True)
+    other.save()
+    settings.asked.clear()
+    view.setAutoAt(row_for(view, "Silksong"), False)
+    check("external changes refresh only the two affected games",
+          role(view, row_for(view, "Two Ways"), b"auto") is True
+          and set(settings.asked) == {"3", "4"}, str(settings.asked))
+    failures = []
+    source.preferenceFailed.connect(failures.append)
+    with patch("os.replace", side_effect=OSError("interrupted")):
+        view.setAutoAt(row_for(view, "Silksong"), True)
+    check("failure restores the previous game preference and reports the error",
+          len(failures) == 1 and not role(view, row_for(view, "Silksong"), b"auto")
+          and not settings.auto(GAMES[2]))
+
+
+def test_repairing_corrupt_preferences_refreshes_automatic_defaults():
+    with tempfile.TemporaryDirectory() as directory:
+        path = os.path.join(directory, "games.json")
+        with open(path, "w") as stream:
+            stream.write("{")
+        settings = prefs.Prefs(path)
+        source = models.GameListModel(settings=settings)
+        source.setGames([GAMES[2], dict(GAMES[2], id=7)])
+        with open(path, "w") as stream:
+            stream.write("{}")
+        source.setAuto(0, False)
+        check("a repaired file resumes defaults even on untouched rows",
+              not source.data(source.index(0), source.AutoRole)
+              and source.data(source.index(1), source.AutoRole))
+
+
 def test_a_search_matches_without_working_out_a_single_route():
     """`filterAcceptsRow` runs for all 94 rows on every keystroke.
 
@@ -4472,6 +4508,8 @@ def test_a_switch_write_does_not_throw_away_an_unapplied_effect():
     on screen to say why.
     """
     model = models.DockModel()
+    switches = []
+    model.switchRequested.connect(switches.append)
     model.setSelector("uid:aa")
     model.stateReceived(dock_state("Wave gradient"))
     check("the dock's own effect is shown",
@@ -4487,7 +4525,7 @@ def test_a_switch_write_does_not_throw_away_an_unapplied_effect():
     # `DeviceWorker.set_dock_switch` -- so the worst that can arrive is the
     # confirmation, which carries no lighting at all.
     model.setSwitch("sleep_when_charging", False)
-    model.switchFinished("uid:aa", "sleep_when_charging", True)
+    model.switchFinished(switches[-1], True)
 
     check("the switch took", not model.sleepWhenCharging)
     check("and the effect that was picked is still picked",
@@ -4513,26 +4551,28 @@ def test_a_switch_the_dock_refuses_goes_back():
     never took.
     """
     model = models.DockModel()
+    switches = []
+    model.switchRequested.connect(switches.append)
     model.setSelector("uid:aa")
     model.stateReceived(dock_state(sleep=True))
     check("the dock's own answer is shown", model.sleepWhenCharging)
 
     model.setSwitch("sleep_when_charging", False)
     check("the page moves at once", not model.sleepWhenCharging)
-    model.switchFinished("uid:aa", "sleep_when_charging", False)
+    model.switchFinished(switches[-1], False)
     check("and back, when the dock refused it", model.sleepWhenCharging)
 
     # A confirmation leaves it where the click put it.
     model.setSwitch("led_sync", True)
-    model.switchFinished("uid:aa", "led_sync", True)
+    model.switchFinished(switches[-1], True)
     check("a switch that landed stays where it was put", model.ledSync)
     # And a late failure for a switch already settled changes nothing.
-    model.switchFinished("uid:aa", "led_sync", False)
+    model.switchFinished(switches[-1], False)
     check("a second answer for it is not a second chance", model.ledSync)
 
     # A reply for a dock nobody is looking at is not this dock's business.
     model.setSwitch("close_with_system", False)
-    model.switchFinished("uid:zz", "close_with_system", False)
+    model.switchFinished(models.dock.SwitchRequest("uid:zz", "close_with_system", True, False), False)
     check("another dock's answer is ignored", not model.closeWithSystem)
 
 
@@ -4615,9 +4655,230 @@ def test_a_setting_the_pad_refuses_goes_back():
           model.sleepMinutes == 30, str(model.sleepMinutes))
 
 
+def test_worker_reconnects_only_for_passive_reads():
+    from unittest.mock import patch
+    from gui.worker import DeviceWorker
+
+    worker = DeviceWorker()
+    replies = []
+    worker.setting_written.connect(lambda *args: replies.append(args))
+    with patch.object(worker, "_controller", return_value=object()), \
+         patch("gui.worker.settings.set_feature") as setter, \
+         patch("gui.worker.settings.read_status", side_effect=OSError("lost readback")) as read:
+        worker.write_setting("quick_switch", 1)
+        check("lost readback cannot replay the accepted setting",
+              setter.call_count == 1 and replies == [("quick_switch", False)])
+        read.reset_mock()
+        worker.refresh_settings()
+        check("a passive settings read may reconnect once", read.call_count == 2)
+
+    with patch.object(worker, "_controller", return_value=object()), \
+         patch("gui.worker.mapping.read_config", side_effect=OSError("sleep")) as select:
+        worker.load_profile(1)
+        check("a profile read that selects the slot cannot replay", select.call_count == 1)
+
+
+def test_fetch_ownership_lasts_until_thread_exit():
+    from unittest.mock import patch
+    from gui.app import App
+    from PySide6.QtCore import Signal
+
+    class DelayedFetch(QObject):
+        done = Signal(object, str)
+        finished = Signal()
+
+        def start(self):
+            pass
+
+        def wait(self, timeout=None):
+            # The network job outlives the old five-second shutdown timeout.
+            self.joined = timeout is None
+            return self.joined
+
+    fetch = DelayedFetch()
+    app = App()
+    with patch("gui.app.FetchThread", return_value=fetch):
+        app.fetchGameList()
+        fetch.done.emit([], "")
+        check("receiving a result does not drop a running fetch", app.fetchingGames)
+        fetch.finished.emit()
+        check("the finished thread is released", not app.fetchingGames)
+        app.fetchGameList()
+        app.shutdown()
+        check("shutdown joins even a slow fetch", fetch.joined and not app.fetchingGames)
+
+
+def test_dock_requests_belong_to_one_selection():
+    model = models.DockModel()
+    reads, switches, uploads = [], [], []
+    model.refreshRequested.connect(reads.append)
+    model.switchRequested.connect(switches.append)
+    model.lightingRequested.connect(lambda request, cfg: uploads.append(request))
+    model.setSelector("uid:aa")
+    model.stateReceived(dock_state())
+    model.ledSync = True
+    model.apply()
+    model.setSelector("uid:bb")
+    check("replacement clears the upload and device details",
+          not model.busy and not model.present and not model.uid)
+    model.stateReceived({"selector": "uid:bb", "info": {"led_sync": True}})
+    model.ledSync = False
+    model.switchFinished(switches[-1], False)
+    check("a refusal restores B's confirmed value", model.ledSync)
+    model.setSelector("uid:aa")
+    model.readFinished(reads[0], dock_state())
+    check("a late read is stale even after returning to A", not model.present)
+    model.stateReceived(dock_state())
+    model.ledSync = True
+    model.apply()
+    model.failed(uploads[0], "late")
+    model.progressReceived(uploads[0], 0.75)
+    model.writeFinished(uploads[0], True)
+    model.switchFinished(switches[0], False)
+    check("old progress, errors and completion cannot finish a fresh request",
+          model.busy and model.progress == 0 and not model.error and model.ledSync and len(reads) == 3)
+    model.progressReceived(uploads[-1], 0.25)
+    model.switchFinished(switches[-1], False)
+    check("the new requests still receive replies", model.progress == 0.25 and not model.ledSync)
+
+
+def test_dock_switch_coalesces_until_the_first_reply():
+    model = models.DockModel()
+    switches = []
+    model.switchRequested.connect(switches.append)
+    model.setSelector("uid:aa")
+    model.stateReceived(dock_state())
+    model.ledSync = True
+    model.ledSync = False
+    check("a rapid second toggle waits behind its predecessor", len(switches) == 1 and not model.ledSync)
+    model.switchFinished(switches[0], True)
+    check("the final intent is then sent", len(switches) == 2 and not switches[1].value)
+    model.switchFinished(switches[0], False)
+    check("a duplicate reply cannot release the new request", not model.ledSync)
+    model.switchFinished(switches[1], False)
+    check("rollback restores the acknowledged intermediate value", model.ledSync)
+    model.ledSync = False
+    model.ledSync = True
+    model.switchFinished(switches[-1], False)
+    check("a failed first toggle needs no redundant write", len(switches) == 3 and model.ledSync)
+
+
+def test_dock_errors_never_disconnect_a_pad():
+    from unittest.mock import patch
+    from gui.worker import DeviceWorker
+
+    pad = models.DeviceModel()
+    pad.connected = True
+    worker = DeviceWorker()
+    model = models.DockModel()
+    worker.failed.connect(pad.failed)
+    worker.dock_failed.connect(model.failed)
+    model.refreshRequested.connect(worker.load_dock)
+    with patch("gui.worker.registry.open_dock", side_effect=OSError("test failure")):
+        model.setSelector("uid:" + "aa" * 13)
+    check("a failed dock open leaves the pad connected", pad.connected and not pad.error)
+    check("the dock reports its own failure", "test failure" in model.error)
+
+    from tests.fake_dock import FakeDock
+    dock = FakeDock()
+    model.switchRequested.connect(worker.set_dock_switch)
+    worker.dock_switch.connect(model.switchFinished)
+    with patch("gui.worker.registry.open_dock", return_value=dock), \
+         patch("gui.worker.charger.set_led_sync") as setter:
+        model.ledSync = True
+        check("a replaced dock cannot receive a queued write",
+              not setter.called and not model.ledSync and "UID changed" in model.error)
+
+    worker.dock_state.connect(model.readFinished)
+    worker.dock_progress.connect(model.progressReceived)
+    worker.dock_finished.connect(model.writeFinished)
+    model.lightingRequested.connect(worker.write_dock_lighting)
+    with patch("gui.worker.registry.open_dock", return_value=dock):
+        model.setSelector("uid:" + dock.uid.hex())
+        model.ledSync = False
+        model.brightness = 71
+        model.apply()
+        check("a verified dock can toggle and upload with header readback",
+              model.present and not model.error and not model.busy and not model.ledSync
+              and not model.lightingDirty and dock.led.brightness == 71)
+
+
+def test_factory_reset_is_one_pending_write_and_preserves_a_later_draft():
+    profile, reads = make_profile()
+    requests = []
+    profile.resetRequested.connect(requests.append)
+    profile.resetToFactory()
+    check("a factory reset owns the pending write", profile.writing)
+    profile.title = "AfterReset"
+    factory = bytes(blank_blob("Factory"))
+    profile.profileLoaded(0, factory, "Factory")
+    check("a generic read cannot complete a reset or discard a newer edit",
+          profile.writing and profile.title == "AfterReset" and profile.dirty)
+    profile.resetToFactory()
+    profile.resetAllProfiles()
+    profile.select(1)
+    profile.forget()
+    check("competing resets, selection and reload are blocked", len(requests) == 1 and reads == [0])
+
+    result = models.profile.LegacyResetResult(0, factory, False)
+    profile.finishReset(requests[0], result)
+    check("a reset advances only its baseline and exposes an unacknowledged Save",
+          not profile.writing and profile.slots.stored(0) == factory and profile.saveNeeded
+          and profile.title == "AfterReset" and profile.dirty)
+    profile.resetAllProfiles()
+    check("resetting all profiles owns a distinct request",
+          profile.writing and requests[-1].all_slots)
+    profile.finishReset(requests[0], result)
+    check("a duplicate reply cannot release a newer reset", profile.writing)
+    profile.finishReset(requests[-1], None)
+    check("an uncertain reset keeps the draft and blocks Apply",
+          not profile.writing and profile.title == "AfterReset" and profile.dirty
+          and profile.reloadRequired and not profile.canApply)
+    profile.forget()
+    profile.loadFailed(0)
+    check("a failed verification read preserves the draft",
+          profile.loaded and profile.title == "AfterReset" and profile.dirty and profile.reloadRequired)
+    profile.forget()
+    profile.title = "EvenLater"
+    profile.profileLoaded(0, factory, "Factory")
+    check("a newer edit invalidates discard during verification",
+          profile.title == "EvenLater" and profile.dirty and profile.reloadRequired)
+    profile.forget()
+    profile.profileLoaded(0, factory, "Factory")
+    check("a successful explicit reload resolves the uncertain reset",
+          profile.title == "Factory" and not profile.dirty and not profile.reloadRequired)
+
+
+def test_factory_reset_rechecks_the_target_before_writing():
+    from unittest.mock import patch
+    from gui.worker import DeviceWorker
+    from gui.models.profile import LegacyReset
+    worker = DeviceWorker()
+    pad = FakePad()
+    selected = "aa" * 13
+    worker._selector = "uid:" + selected
+    replies = []
+    worker.profile_reset_finished.connect(lambda *args: replies.append(args))
+    with patch.object(worker, "_controller", return_value=pad), \
+         patch("gui.worker.identity.read_uid", return_value="bb" * 13), \
+         patch("gui.worker.mapping.reset_all_configs") as reset:
+        request = LegacyReset(0, selected, 0, True)
+        worker.reset_profile(request)
+        check("a controller replacement refuses reset before dispatch",
+              not reset.called and replies == [(request, None)])
+
+
 def main():
     QCoreApplication.instance() or QCoreApplication([])
-    for test in (test_selecting_an_unread_profile_requests_it_once,
+    for test in (test_factory_reset_is_one_pending_write_and_preserves_a_later_draft,
+                 test_factory_reset_rechecks_the_target_before_writing,
+                 test_dock_errors_never_disconnect_a_pad,
+                 test_dock_requests_belong_to_one_selection,
+                 test_dock_switch_coalesces_until_the_first_reply,
+                 test_worker_reconnects_only_for_passive_reads,
+                 test_fetch_ownership_lasts_until_thread_exit,
+                 test_revisiting_a_profile_re_reads_it_because_the_read_is_the_switch,
+                 test_selecting_an_unread_profile_requests_it_once,
                  test_a_loaded_profile_is_clean,
                  test_editing_a_key_marks_dirty_and_lands_in_the_blob,
                  test_a_recording_becomes_a_macro_row,
@@ -4769,6 +5030,8 @@ def main():
                  test_the_launcher_command_is_worked_out_once,
                  test_a_reported_setup_worker_is_still_there_to_be_waited_on,
                  test_a_game_row_is_worked_out_once_rather_than_once_per_role,
+                 test_game_rows_follow_concurrent_and_failed_preference_saves,
+                 test_repairing_corrupt_preferences_refreshes_automatic_defaults,
                  test_a_search_matches_without_working_out_a_single_route,
                  test_a_battery_tick_moves_one_row_rather_than_rebuilding_the_list,
                  test_a_renamed_device_reports_the_name_the_picker_shows,

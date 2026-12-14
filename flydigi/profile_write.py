@@ -3,6 +3,8 @@
 # SPDX-License-Identifier: MIT
 
 """Apply a legacy mapping profile and its live effects on the same controller."""
+from __future__ import annotations
+
 from dataclasses import dataclass
 
 from . import effects, identity, mapping

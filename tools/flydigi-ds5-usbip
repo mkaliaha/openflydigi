@@ -24,6 +24,8 @@ feedback and wait for fresh game output. Stop the relay with Ctrl-C or SIGTERM.
 """
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 import math
 import os
 import queue
@@ -250,6 +252,12 @@ def serve_pad(args, selector, publish, mask, server, device, haptics, haptic_q, 
     # worth reporting, not a disconnection worth waiting out.
     pad = relay.PadLink(want_ctrl=not args.dump, want_motion=not args.no_motion,
                         log=log, pad=selector, identified=publish, mask=mask)
+    with ExitStack() as session:
+        session.callback(pad.close)
+        _serve(session, pad, args, server, device, haptics, haptic_q, outbox, out_reports)
+
+
+def _serve(session, pad, args, server, device, haptics, haptic_q, outbox, out_reports):
     connected, problem = pad.open()
     if not connected:
         sys.exit(problem)
@@ -292,6 +300,8 @@ def serve_pad(args, selector, publish, mask, server, device, haptics, haptic_q, 
             rumble_wake.wait(0.1)
             rumble_wake.clear()
             with pad.lock:
+                if rumble_stop.is_set():
+                    return
                 ctrl = pad.ctrl
                 if ctrl is None:
                     # Nothing to write to, and nothing we wrote survives -- a
@@ -310,7 +320,7 @@ def serve_pad(args, selector, publish, mask, server, device, haptics, haptic_q, 
                 hid, haptic = rumble_src["hid"], rumble_src["haptic"]
                 value = haptics_dsp.mix_rumble(hid, haptic)
                 try:
-                    while True:
+                    while not rumble_stop.is_set():
                         try:
                             payload = effect_q.get_nowait()
                         except queue.Empty:
@@ -318,7 +328,7 @@ def serve_pad(args, selector, publish, mask, server, device, haptics, haptic_q, 
                         ctrl.send(payload, wait=0.0)
                     # Rumble, by contrast, is a level: resending an unchanged
                     # one is pure cost.
-                    if value != last:
+                    if value != last and not rumble_stop.is_set():
                         last = value
                         effects.rumble(ctrl, value[0], value[1], wait=0.0)
                 except OSError:
@@ -327,9 +337,6 @@ def serve_pad(args, selector, publish, mask, server, device, haptics, haptic_q, 
                     # while it is selecting on it.
                     pad.broken = True
             rumble_stop.wait(1.0 / haptics_dsp.RUMBLE_HZ)
-
-    rumble_thread = threading.Thread(target=rumble_worker, daemon=True)
-    rumble_thread.start()
 
     grip_audio = haptics_dsp.UsbRumble(gain=args.gain, crossover=args.crossover,
                                       gate=args.gate, curve=args.curve)
@@ -369,6 +376,7 @@ def serve_pad(args, selector, publish, mask, server, device, haptics, haptic_q, 
         if vpath:
             try:
                 loopback = evdev.Reader(vpath)
+                session.callback(loopback.close)
                 log(f"verify: reading back {vname} ({vpath})")
             except OSError as exc:
                 log(f"verify: cannot open {vpath}: {exc}")
@@ -381,12 +389,18 @@ def serve_pad(args, selector, publish, mask, server, device, haptics, haptic_q, 
         """Everything to select on. Rebuilt whenever the pad comes or goes."""
         return pad.fds() + ([loopback.fileno()] if loopback else [])
 
+    # ExitStack runs these in reverse order. Stop the worker and wait for
+    # its last exchange before releasing any handle or the session claim.
+    executor = session.enter_context(ThreadPoolExecutor(max_workers=1, thread_name_prefix="feedback"))
+    feedback = None
     crashes = 0
     try:
+        feedback = executor.submit(rumble_worker)
         relay.build_state(pad.reader, state)
         watch = watched()
 
-        while True:
+        # Check completion outside the per-iteration retry policy.
+        while not feedback.done():
             # Nothing below is allowed to take the virtual pad away. A game
             # that loses a USB DualSense mid-session does not merely re-bind:
             # the audio device goes with it, and PS5 haptics are gone for the
@@ -480,7 +494,7 @@ def serve_pad(args, selector, publish, mask, server, device, haptics, haptic_q, 
                 # only from the newest. Working through a backlog is what made
                 # this feel sluggish and keep going after effects ended.
                 newest = None
-                while True:
+                while not feedback.done():
                     try:
                         buf = haptic_q.get_nowait()
                     except queue.Empty:
@@ -505,7 +519,7 @@ def serve_pad(args, selector, publish, mask, server, device, haptics, haptic_q, 
                         rumble_wake.set()
                 spent["dsp"] += time.monotonic() - _t0
 
-                while True:
+                while not feedback.done():
                     try:
                         data = outbox.get_nowait()
                     except queue.Empty:
@@ -591,6 +605,12 @@ def serve_pad(args, selector, publish, mask, server, device, haptics, haptic_q, 
     except KeyboardInterrupt:
         log("stopping")
     finally:
+        rumble_stop.set()
+        rumble_wake.set()
+        if feedback is not None:
+            failure = feedback.exception()
+            if failure is not None:
+                raise RuntimeError(f"feedback worker failed: {failure}") from failure
         log(f"{sent} reports served, {frames} evdev frames, "
             f"{motion_frames} motion frames, {out_reports[0]} output reports, "
             f"{pad.drops} pad disconnections ridden out")
@@ -613,15 +633,6 @@ def serve_pad(args, selector, publish, mask, server, device, haptics, haptic_q, 
                     "unpacking is WRONG, zero peaks mean nothing")
         if device.stalls:
             log(f"stalled endpoints: {device.stalls}")
-        if loopback:
-            loopback.close()
-        rumble_stop.set()
-        rumble_wake.set()
-        rumble_thread.join(timeout=1.0)
-        # Motors off, triggers back to normal, motion stream off -- and none of
-        # it required, because the pad may well be asleep on the other side of
-        # this. `close` writes what it can and swallows what it cannot.
-        pad.close()
 
 
 if __name__ == "__main__":

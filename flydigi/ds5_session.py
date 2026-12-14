@@ -129,6 +129,22 @@ def playback_sessions():
     return result
 
 
+PUBLIC_FLAGS = ("usb", "native", "motors", "logged", "hide_physical", "masked", "fusion_triggers")
+
+
+def public_status(record: dict) -> dict:
+    """Version 1 relay status for both local readers and D-Bus.
+
+    A previous helper or a still-running older relay may lack optional
+    flags. Keep the PID start time private to the ownership checks.
+    """
+    return {
+        **{key: bool(record.get(key)) for key in PUBLIC_FLAGS},
+        "pid": record["pid"],
+        "pad": {k: v for k, v in record.get("pad", {}).items() if v},
+    }
+
+
 def active_sessions(*, include_hid=False):
     sessions = {}
     for file in _directory().glob("*"):

@@ -183,7 +183,15 @@ def test_everything_that_opens_a_pad_to_write_takes_the_guard():
                     continue
                 if not any(marker in body for marker in OPENS_A_PAD):
                     continue
-                if "identity.require" in body or "models.require" in body:
+                if ("identity.require" in body or "models.require" in body
+                        or "registry.verify_legacy(" in body):
+                    continue
+                # The inventory CLI passes its only raw handle to the
+                # restricted native reader. Nickname writes re-open through
+                # the checked legacy path after the confirmation.
+                if (rel == "tools/flydigi-devices" and body.count("registry.open_pad(") == 1
+                        and "vader5.snapshot(ctrl, expected_uid=" in body
+                        and "registry.open_verified_legacy(" in body):
                     continue
                 # GPA6 Vader must refuse the legacy identity.require gate.
                 # Both the initial read and a write re-identify the open

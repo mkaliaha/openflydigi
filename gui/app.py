@@ -125,6 +125,9 @@ class App(QObject):
         self._profile.editsChanged.connect(self._draft_changed)
         self._profile.loadedChanged.connect(self._draft_changed)
         self._lighting.dirtyChanged.connect(self._draft_changed)
+        self._reset_lighting = None
+        self._profile.resetRequested.connect(self._review_reset_lighting)
+        self._lighting.dirtyChanged.connect(self._lighting_edited)
         self._games_view = GameFilterModel(self._games, self)
         self._screen = ScreenModel(self)
         self._settings = SettingsModel(self)
@@ -142,6 +145,9 @@ class App(QObject):
         # channel the user has to learn to look at.
         self._setup.failed.connect(self._setup_failed)
         self._devices.preferenceFailed.connect(self._setup_failed)
+        self._games.preferenceFailed.connect(self._setup_failed)
+        self._devices.preferencesSaved.connect(self._games.refresh)
+        self._games.preferencesSaved.connect(self._devices.refreshDaemonPads)
         # A macro the pad cannot hold, or a recording that caught nothing, is
         # the same kind of news -- it goes to the same banner.
         self._profile.macros.refused.connect(self._setup_failed)
@@ -188,6 +194,8 @@ class App(QObject):
         self._vader5.targetChanged.connect(self._vader_target_changed)
         self.padReadyChanged.connect(self._select_relay)
         self._device.connectedChanged.connect(self._connection_changed)
+        self._profile.cfgIdChanged.connect(self._guard_lighting)
+        self._profile.writingChanged.connect(self._guard_lighting)
         self._profile.cfgIdChanged.connect(self._profile_loading)
         self._profile.loadedChanged.connect(self._cancel_macro_recording)
 
@@ -233,7 +241,6 @@ class App(QObject):
             (self._profile.writeRequested, worker.write_profile),
             (self._profile.apex6WriteRequested, worker.write_apex6_profile),
             (self._profile.resetRequested, worker.reset_profile),
-            (self._profile.resetAllRequested, worker.reset_all_profiles),
             (self._profile.switchCopyRequested, worker.copy_to_switch),
             (self._lighting.writeRequested, worker.write_lighting),
             (self._lighting.apex6WriteRequested, worker.write_apex6_lighting),
@@ -268,7 +275,7 @@ class App(QObject):
         worker.profile_loaded.connect(self._profile.profileLoaded)
         worker.apex6_current_profile_loaded.connect(self._current_profile_loaded)
         worker.profile_load_failed.connect(self._profile.loadFailed)
-        worker.profiles_reset.connect(self._profile.forget)
+        worker.profile_reset_finished.connect(self._profile_reset_finished)
         worker.profile_write_finished.connect(self._profile_write_finished)
         worker.apex6_profile_written.connect(self._apex6_profile_written)
         worker.apex6_profile_write_failed.connect(self._profile.apex6WriteFailed)
@@ -282,7 +289,6 @@ class App(QObject):
         worker.lighting_loaded.connect(self._legacy_lighting_loaded)
         worker.lighting_written.connect(self._lighting_written)
         worker.lighting_write_failed.connect(self._lighting.writeFailed)
-        worker.lighting_reset.connect(self._lighting_reset)
         worker.apex6_lighting_loaded.connect(self._apex6_lighting_loaded)
         worker.apex6_lighting_written.connect(self._apex6_lighting_written)
         worker.vibration_applied.connect(self._vibration_applied)
@@ -292,7 +298,10 @@ class App(QObject):
         worker.screen_progress.connect(self._screen.progressReceived)
         worker.screen_finished.connect(self._screen_finished)
         worker.devices_changed.connect(self._devices.devicesReceived)
-        worker.dock_state.connect(self._dock.stateReceived)
+        worker.dock_state.connect(self._dock.readFinished)
+        worker.dock_failed.connect(self._dock.failed)
+        worker.dock_status.connect(self._dock.reportStatus)
+        self._dock.status.connect(self._status)
         worker.dock_switch.connect(self._dock.switchFinished)
         worker.dock_progress.connect(self._dock.progressReceived)
         worker.dock_finished.connect(self._dock.writeFinished)
@@ -408,9 +417,9 @@ class App(QObject):
         # both bring the app down through this call and nothing else.
         self._screen.wait(5000)
         if self._fetch is not None:
-            # Bounded because flydigi.games.fetch_gamelist has its own timeout;
-            # dropping the last reference to a running QThread is a qFatal.
-            self._fetch.wait(5000)
+            # The network timeout can exceed the old five-second wait. During
+            # shutdown Qt may no longer deliver finished, so join here too.
+            self._fetch.wait()
             self._fetch = None
         if self.thread is not None:
             # Keep the reference when the thread did not finish. Dropping it
@@ -817,12 +826,20 @@ class App(QObject):
             return
         self._fetch = FetchThread()
         self._fetch.done.connect(self._fetched)
+        self._fetch.finished.connect(self._fetch_finished)
         self._fetch.start()
         self.fetchingChanged.emit()
 
+    @Slot()
+    def _fetch_finished(self):
+        if self.sender() is self._fetch:
+            self._fetch = None
+            self.fetchingChanged.emit()
+
+    @Slot(object, str)
     def _fetched(self, entries, error):
-        self._fetch = None
-        self.fetchingChanged.emit()
+        if self.sender() is not None and self.sender() is not self._fetch:
+            return
         if error:
             self._device.error = f"Could not update the game list: {error}"
             return
@@ -889,6 +906,9 @@ class App(QObject):
         self._device.versionsReceived({})
         self._device.transportReceived({})
 
+    def _guard_lighting(self):
+        self._lighting.setProfileBlocked(self._profile.writing or self._profile.reloadRequired)
+
     def _profile_loading(self):
         if self._profile.reloadRequired:
             # Keep the draft but revoke its write target. The next verified
@@ -926,12 +946,24 @@ class App(QObject):
         if not self._profile.reloadRequired:
             self._profile.setActive(slot)
 
-    def _lighting_reset(self, uid, slot):
-        if self._backend_key != ("f5", uid):
+    def _review_reset_lighting(self, request):
+        self._reset_lighting = request
+
+    def _lighting_edited(self):
+        # A later edit was never included in the discard confirmation.
+        self._reset_lighting = None
+
+    @Slot(object, object)
+    def _profile_reset_finished(self, request, result):
+        discard = self._reset_lighting is request
+        if not self._profile.finishReset(request, result):
             return
-        presets = self._devices.capabilities.get("factory_lighting_slots", ())
-        if slot < 0 or (slot == self._profile.cfgId and slot in presets):
-            self._lighting.clear()
+        self._reset_lighting = None
+        if discard and self._backend_key == ("f5", request.uid):
+            presets = self._devices.capabilities.get("factory_lighting_slots", ())
+            if request.all_slots or request.cfg_id in presets:
+                self._lighting.clear()
+        self._active_changed(result.cfg_id)
 
     def _legacy_lighting_loaded(self, blob, uid, slot):
         if (self._backend_key != (self._profile.modelCode, uid)

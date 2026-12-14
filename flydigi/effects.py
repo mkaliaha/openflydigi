@@ -20,6 +20,7 @@ the live command cannot drift apart.
 """
 import collections
 import time
+from typing import NamedTuple, Optional
 
 from . import device, identity
 from .device import (
@@ -266,8 +267,36 @@ def normal(ctrl, side):
     return _apply(ctrl, CMD_SET_FORCE_TRIGGER, [1, side, MODE_NORMAL])
 
 
-def clear_all(ctrl):
-    return all(normal(ctrl, s) for s in (SIDE_LEFT, SIDE_RIGHT))
+class TriggerReset(NamedTuple):
+    left: Optional[str]
+    right: Optional[str]
+
+    @property
+    def confirmed(self) -> bool:
+        return self.left is None and self.right is None
+
+    def summary(self) -> str:
+        return f"left={self.left or 'ok'}, right={self.right or 'ok'}"
+
+
+def reset_triggers(ctrl) -> TriggerReset:
+    """Collect both acknowledgements independently on the same handle.
+
+    An acknowledgement is evidence for command 81 only. Whether Normal
+    cancels a previous command 82 vibration bind on hardware is unmeasured.
+    """
+    def attempt(side: int) -> Optional[str]:
+        try:
+            return None if normal(ctrl, side) else "no-ack"
+        except (device.DeviceBusy, OSError) as exc:
+            return str(exc) or type(exc).__name__
+
+    return TriggerReset(attempt(SIDE_LEFT), attempt(SIDE_RIGHT))
+
+
+def clear_all(ctrl) -> bool:
+    """Boolean interface used by low-level probes."""
+    return reset_triggers(ctrl).confirmed
 
 
 def race(ctrl, side, stroke, resistance, match_stroke=True):

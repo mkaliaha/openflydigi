@@ -14,8 +14,8 @@ before closing each phase.
 
 | Phase | State | Deliverables and verification |
 |---|---|---|
-| 0 | In progress | Register omitted cases, check minimum Python and test inventory. Reproduce and fix selection, input validation, job lifetime, storage, session projection, Auto and feedback failures. Run all seven suites. |
-| 1 | Pending | Separate framing, bus and observation from authorization. Verify targets on the claimed handle. Compare legacy, Apex and native Vader settings across CLI and Qt including lost readback. |
+| 0 | Verified | Register omitted cases, check minimum Python and test inventory. Reproduce and fix selection, input validation, job lifetime, storage, session projection, Auto and feedback failures. Run all seven suites. |
+| 1 | In progress | Separate framing, bus and observation from authorization. Verify targets on the claimed handle. Compare legacy, Apex and native Vader settings across CLI and Qt including lost readback. |
 | 2 | Pending | Importable command handlers, explicit effects and exit status, pure legacy edits and shared reads, reset, Apply, Save and guarded Switch copy. Check subprocess output and failure traces. |
 | 3 | Pending | Separate native codecs, issues, planning, execution and package storage. Compare byte-exact proposals, recovery, conflict and rollback paths. |
 | 4 | Pending | Plain edit sessions, scoped jobs, Qt coordinators, editor projections and discard behavior. Run pure, Qt, Kirigami and static checks. |
@@ -35,3 +35,25 @@ dispatch. Keep the previous file formats readable.
 
 - Started on `architecture/migration` from the reviewed Vader branch.
   Preserved the supplied plan, review and links as the baseline.
+
+### Phase 0
+
+| Area | Evidence and review |
+|---|---|
+| Inventory | The AST check found the two omissions on the original tree. Registered both and corrected the key assertions by model. The Python 3.9 import failed at `WriteResult` on the baseline. Core imports and 18 supported help forms passed after the fix. CI now runs the same checks. |
+| Targets and arguments | Reproduced same-model replacement and invalid inputs selecting another slot. Model-specific keys, slots, files and syntax are checked before slot selection. Review caught an empty selector, executable backup permissions and passive diagnostics requiring a UID. Added regressions for all three. |
+| Desktop | Reproduced setter replay, overlapping dock replies, reset replacing edits and fetch lifetime failures. Review also exposed a failed reload dropping edits and a lighting Save bypassing the reset guard. All now have focused coverage. |
+| Storage and helper | Reproduced lost Auto overrides, failed publication and missing Fusion in both D-Bus listings. Implemented the phase 5 preference store and phase 7 status projection here to avoid a second implementation. Guarded atomic replacement during initial load and tested old helpers and fallback. Integrated checks caught a path type regression and excess game row decoding. |
+| Runtime | Simulated preference changes, partial binds, failed cleanup on the first side, and feedback worker failure. Reviewed stale discovery during bind and cleanup, and a failed mask restore during shutdown. |
+| Structure | Added a test of local and top-level imports with an explicit baseline of deferred cycle edges. The list must shrink as the dependencies are removed. |
+
+The [unreleased changes](architecture-changes.md) describe compatibility
+decisions. Detailed hardware evidence stays in the existing protocol pages.
+
+Phase 0 passed through `adca380`. Integrated runs included the 52 backend
+scripts, ten model scripts (893 checks in the custom runner), 480 shell
+checks, 181 QML passes, generated types and zero-warning qmllint. Repeated
+the affected suites and focused cases after review fixes. Audio, voice
+including inference, Go vet and staging passed on Fedora 45 archives.
+Python 3.9 ran in an offline container. REUSE, actionlint, package version
+selection and whitespace checks passed. No physical behavior was inferred.

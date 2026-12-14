@@ -211,6 +211,98 @@ def test_cli_read_replays_the_effect_its_profile_read_reseats():
           str(pad.live_effects))
 
 
+def test_cli_preflight_leaves_the_running_profile_untouched():
+    tool = mapping_tool()
+
+    def run(pad, *args):
+        with patch.object(tool.registry, "open_pad", return_value=pad), \
+                patch.object(sys, "argv", ["flydigi-mapping", *args]), \
+                patch.object(tool.macro_recorder, "record_from_pad", return_value=TAP_A), \
+                patch.object(pad, "send", wraps=pad.send) as send, \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            try:
+                tool.main()
+            except SystemExit as exc:
+                result = exc.code
+            except KeyError:
+                result = 0  # an invalid key must be diagnosed, not propagate
+            else:
+                result = 0
+            return result, [call.args[0][3] for call in send.call_args_list]
+
+    def reject(*args):
+        pad = FakePad()
+        result, trace = run(pad, *args)
+        check(f"reject {' '.join(args)} before selecting a slot or playing effects",
+              result and set(trace) <= {1, 4} and pad.active == 0, str(trace))
+
+    reject("apply", "-1")
+    reject("apply", "8")
+    reject("show", "255")
+    reject("--profiles", "9", "list")
+    reject("reset", "4", "--yes")
+    reject("to-switch", "4")
+    reject("set", "2", "unknown", "a")
+    reject("set", "2", "c", "a")
+    reject("set", "2", "a", "m1")
+    reject("set", "2", "m1", "a", "--turbo", "256")
+    reject("clear", "2", "unknown")
+    reject("clear", "2", "z")
+    reject("macro-record", "2", "c")
+    reject("macro-record", "2", "m1", "--seconds", "nan")
+    reject("macro-clear", "2", "z")
+    reject("macro-set", "2", "m1", "bogus:a")
+    reject("macro-set", "2", "m1", "press:m1")
+    reject("macro-set", "2", "m1", "wait:-1", "press:a")
+    reject("macro-set", "2", "m1", "press:a", "wait:50")
+    reject("macro-set", "2", "m1", "press:a", "--interval", "-1")
+    reject("gyro", "2", "right")
+    reject("gyro", "2", "right", "--key", "c")
+    reject("gyro", "2", "right", "--key", "m1", "--key2", "z")
+    reject("gyro", "2", "right", "--key", "m1", "--dead-zone", "-1")
+
+    with tempfile.TemporaryDirectory() as folder:
+        path = os.path.join(folder, "profile.bin")
+        reject("restore", "2", path)
+        reject("backup", "2", folder)
+        reject("backup", "2", os.path.join(folder, "absent", "slot.bin"))
+        pad = FakePad()
+        with patch.object(mapping, "read_config", side_effect=mapping.ProtocolError("timeout")):
+            result, _ = run(pad, "backup", "0", path)
+            check("a failed backup leaves no empty file or temporary debris",
+                  result and not os.listdir(folder))
+        result, _ = run(pad, "backup", "0", path)
+        check("a new backup is data, never an executable",
+              not result and not os.stat(path).st_mode & 0o111)
+        malformed = mapping.MappingConfig(blank_blob())
+        malformed.set_macro("m1", TAP_A)
+        malformed.blob[mapping.OFF_MACROS + 1] = 255
+        for data in (b"x", bytes(840), bytes(841), malformed.blob):
+            with open(path, "wb") as stream:
+                stream.write(data)
+            reject("restore", "2", path)
+
+        previous = b"keep me" * 200
+        with open(path, "wb") as stream:
+            stream.write(previous)
+        pad = FakePad()
+        with patch.object(mapping, "read_config", side_effect=mapping.ProtocolError("timeout")):
+            result, _ = run(pad, "backup", "0", path)
+            with open(path, "rb") as stream:
+                check("failed backup read preserves an existing destination",
+                      result and stream.read() == previous)
+        result, _ = run(pad, "backup", "0", path)
+        with open(path, "rb") as stream:
+            check("successful overwrite removes any previous trailing bytes",
+                  not result and stream.read() == pad.blobs[0])
+
+    pad = FakePad(device_type=130)
+    result, trace = run(pad, "set", "2", "c", "a", "--save")
+    check("Vader still accepts C as a source",
+          not result and mapping.MappingConfig(pad.saved[2]).mapping("c")[0] == "a",
+          str(trace))
+
+
 def test_cli_slot_change_during_write_skips_save_and_live_effects():
     tool = mapping_tool()
     pad = FakePad()
@@ -227,7 +319,7 @@ def test_cli_slot_change_during_write_skips_save_and_live_effects():
         return packets
 
     refused = False
-    with patch.object(tool, "open_pad", return_value=pad), \
+    with patch.object(tool.registry, "open_pad", return_value=pad), \
             patch.object(sys, "argv", ["flydigi-mapping", "rename", "0", "Bench", "--save"]), \
             patch.object(mapping, "write_config", switch_after_write), \
             contextlib.redirect_stdout(io.StringIO()):
@@ -251,7 +343,7 @@ def test_cli_macro_edit_reapplies_and_saves():
     args = ["flydigi-mapping", "macro-set", "1", "m1", "press:a", "wait:80",
             "release:a", "--save"]
     output = io.StringIO()
-    with patch.object(tool, "open_pad", return_value=pad), \
+    with patch.object(tool.registry, "open_pad", return_value=pad), \
             patch.object(sys, "argv", args), \
             patch.object(mapping, "apply_config", wraps=mapping.apply_config) as apply, \
             contextlib.redirect_stdout(output):
@@ -1273,15 +1365,15 @@ def test_the_key_list_is_this_pad_s_and_not_another_s():
         check(f"{key} is not rebindable, so it is not offered",
               key not in mapping.APEX5_KEYS)
 
-    check("the extras are all real keys",
-          set(mapping.EXTRA_KEYS) <= set(mapping.APEX5_KEYS))
-    check("a key is either a target or an extra, never both",
-          not set(mapping.XINPUT_TARGETS) & set(mapping.EXTRA_KEYS))
-    check("and the two together account for every key",
-          set(mapping.XINPUT_TARGETS) | set(mapping.EXTRA_KEYS)
-          == set(mapping.APEX5_KEYS))
-    check("no key is listed twice",
-          len(mapping.APEX5_KEYS) == len(set(mapping.APEX5_KEYS)))
+    paddles = {"m1", "m2", "m3", "m4", "m5", "m6"}
+    check("extra keys cover both models", set(mapping.EXTRA_KEYS) == paddles | {"c", "z"})
+    for model, extra in (("k5", paddles), ("f5", paddles | {"c", "z"})):
+        keys = mapping.keys_for(model)
+        targets = set(mapping.targets_for(model))
+        check(f"{model} extras are never targets", not targets & extra)
+        check(f"{model} targets and extras account for every key",
+              targets | extra == set(keys))
+        check(f"{model} has no duplicate keys", len(keys) == len(set(keys)))
 
 
 def test_lighting_round_trip():
@@ -2148,7 +2240,7 @@ def test_legacy_cli_macro_guard_and_bare_restore():
     pad.device_code = "f5"
 
     def run(*args):
-        with patch.object(tool, "open_pad", return_value=pad), \
+        with patch.object(tool.registry, "open_pad", return_value=pad), \
                 patch.object(sys, "argv", ["flydigi-mapping", *args]), \
                 contextlib.redirect_stdout(io.StringIO()):
             tool.main()
@@ -2241,6 +2333,7 @@ def main():
                  test_unchanged_write_sends_nothing, test_apply_and_save,
                  test_cli_apply_skips_force_trigger_replay_on_vader,
                  test_cli_read_replays_the_effect_its_profile_read_reseats,
+                 test_cli_preflight_leaves_the_running_profile_untouched,
                  test_cli_slot_change_during_write_skips_save_and_live_effects,
                  test_cli_macro_edit_reapplies_and_saves,
                  test_reading_switches_the_pad, test_browsing_puts_the_pad_back,
@@ -2279,6 +2372,7 @@ def main():
                  test_editing_a_stick_writes_the_bank_too,
                  test_choosing_a_preset_restores_its_whole_shape,
                  test_editing_extras_does_not_disturb_buttons,
+                 test_the_key_list_is_this_pad_s_and_not_another_s,
                  test_targets_exclude_buttons_xinput_cannot_send,
                  test_a_macro_round_trips,
                  test_a_macro_binds_its_key_and_gives_it_back,

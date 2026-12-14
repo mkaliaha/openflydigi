@@ -25,7 +25,11 @@ activate new macros on Vader 5 Pro. Back up before writing. Use the
 desktop app for Vader backups that include the separate macro store.
 """
 import argparse
+from contextlib import contextmanager
+import math
+import os
 import sys
+import tempfile
 
 sys.path.insert(0, __file__.rsplit("/", 2)[0])
 
@@ -44,31 +48,14 @@ GYRO_TARGETS = {"off": mapping.MOTION_OFF,
 
 
 def open_pad(selector=None):
-    """Open the pad, having first checked it is the pad this tool writes to.
-
-    One command-1 exchange. Without it the tool would happily stream an 840-byte
-    Apex 5 profile into a Vader 4 Pro: `find_device` matches the vendor id and
-    the vendor report descriptor, and every Flydigi pad has the same pair.
-
-    The guard refuses; `--device` chooses. With two pads attached, a bare run
-    still takes whichever node sorts first -- so the guard is what stops a
-    profile landing in the wrong pad, and the selector is what puts it in the
-    right one.
-    """
+    """Bind the selected legacy pad before any slot-changing operation."""
     try:
-        ctrl = registry.open_pad(selector)
-    except device.DeviceNotFound as exc:
+        ctrl, found = registry.open_verified_legacy(selector)
+    except (device.DeviceNotFound, device.DeviceBusy, identity.WrongDevice, OSError) as exc:
         sys.exit(f"error: {exc}")
-    try:
-        found = identity.require(ctrl)
-    except identity.WrongDevice as exc:
-        ctrl.close()
-        sys.exit(f"error: {exc}")
-    # Kept rather than discarded: which buttons the pad has decides what
-    # "remapped" can even mean, and this read is the only thing that knows.
     ctrl.device_code = found["code"]
     ctrl.device_type = found["device_type"]
-    return ctrl
+    return ctrl, found["uid"]
 
 
 def read(ctrl, cfg_id):
@@ -125,12 +112,17 @@ def parse_steps(tokens):
         verb, _, argument = token.partition(":")
         if verb == "wait":
             try:
-                pending += int(argument)
+                milliseconds = int(argument)
             except ValueError:
                 sys.exit(f"error: {token!r} needs a number of milliseconds")
+            if milliseconds < 0:
+                sys.exit("error: a wait cannot be negative")
+            pending += milliseconds
         elif verb in ("press", "release"):
             if not argument:
                 sys.exit(f"error: {token!r} needs a key")
+            if argument not in mapping.XINPUT_TARGETS:
+                sys.exit(f"error: a macro cannot send {argument!r}")
             steps.append({
                 "delay": pending,
                 "key": argument,
@@ -143,6 +135,12 @@ def parse_steps(tokens):
                      "or wait:<ms>")
     if not steps:
         sys.exit("error: a macro needs at least one step")
+    if verb == "wait":
+        sys.exit("error: a wait goes before a press or release")
+    if len(steps) > mapping.MACRO_LIMITS_V32.steps:
+        sys.exit("error: too many macro steps")
+    if sum(step["delay"] // mapping.MACRO_TICK_MS for step in steps) > 0xffff:
+        sys.exit("error: macro duration exceeds the storage limit")
     return steps
 
 
@@ -165,14 +163,14 @@ def show_macros(config):
             print(f"    {line}")
 
 
-def commit(ctrl, cfg_id, new, old, save):
+def commit(ctrl, cfg_id, new, old, save, expected_uid):
     # None opts bench tools into ungated trigger replay. The CLI requires a
     # known capable model, including when a caller supplies its own handle.
     code = getattr(ctrl, "device_code", None) or ""
     try:
         result = profile_write.write_profile(
             ctrl, cfg_id, new, old, code=code, save=save,
-            expected_active=mapping.logical_slot(cfg_id))
+            expected_active=mapping.logical_slot(cfg_id), expected_uid=expected_uid)
     except profile_write.ProfileWriteRefused as exc:
         sys.exit(f"error: {exc}")
 
@@ -232,7 +230,7 @@ def main():
 
     p = sub.add_parser("set", help="remap a button")
     p.add_argument("cfg", type=int)
-    p.add_argument("key", help=f"one of: {', '.join(mapping.APEX5_KEYS)}")
+    p.add_argument("key", help="a remappable button on this controller")
     p.add_argument("target", help="key to send instead")
     p.add_argument("--turbo", type=int, default=0,
                    help="turbo frequency; 0 disables")
@@ -321,18 +319,109 @@ def main():
     p.add_argument("--save", action="store_true")
 
     args = parser.parse_args()
-    ctrl = open_pad(args.device)
+    ctrl, uid = open_pad(args.device)
     try:
-        run(ctrl, args)
-    except (ValueError, mapping.ProtocolError) as exc:
+        with ctrl:
+            run(ctrl, args, expected_uid=uid)
+    except (ValueError, mapping.ProtocolError, identity.WrongDevice,
+            device.DeviceNotFound, device.DeviceBusy, OSError) as exc:
         sys.exit(f"error: {exc}")
 
 
-def run(ctrl, args):
+def validate_args(args, code):
+    """Check everything independent of the live slot before activating it."""
+    count = mapping.SWITCH_BANK + mapping.SLOTS
+    if args.cmd == "list":
+        if not 1 <= args.profiles <= count:
+            sys.exit(f"error: --profiles must be 1..{count}")
+        return
+    if args.cmd == "reset-all":
+        return
+    if args.cmd in ("reset", "to-switch"):
+        count = mapping.SLOTS
+    if not 0 <= args.cfg < count:
+        sys.exit(f"error: profile slot must be 0..{count - 1}")
+
+    for key in (getattr(args, "key", None), getattr(args, "key2", None)):
+        if key is not None and key not in mapping.keys_for(code):
+            sys.exit(f"error: unknown key {key!r} for {identity.PRODUCT_NAMES[code]}")
+    if args.cmd == "set" and args.target not in mapping.targets_for(code):
+        sys.exit(f"error: unknown target {args.target!r} for {identity.PRODUCT_NAMES[code]}")
+    if args.cmd == "gyro" and args.target != "off" and args.key is None:
+        sys.exit("error: --key says which button turns the gyro on. "
+                 "There is no always-on setting, and the bytes already "
+                 "in the profile are the factory's, not a choice.")
+    for name, maximum in (("turbo", 255), ("sensitivity", mapping.MOTION_SENSITIVITY_MAX),
+                          ("dead_zone", mapping.MOTION_DEAD_ZONE_MAX),
+                          ("interval", mapping.MACRO_LIMITS_V32.interval_max)):
+        value = getattr(args, name, None)
+        if value is not None and not 0 <= value <= maximum:
+            sys.exit(f"error: --{name.replace('_', '-')} must be 0..{maximum}")
+    if args.cmd == "macro-record" and (not math.isfinite(args.seconds) or args.seconds <= 0):
+        sys.exit("error: --seconds must be a positive finite duration")
+
+
+def load_backup(path):
+    """Read the exact bytes once. Only the format match needs a live slot."""
+    with open(path, "rb") as stream:
+        blob = stream.read(mapping.PROFILE_BYTES + 1)
+    if len(blob) != mapping.PROFILE_BYTES:
+        sys.exit(f"error: {path} must contain a {mapping.PROFILE_BYTES}-byte raw profile")
+    backup = mapping.MappingConfig(blob)
+    if backup.proto_version not in (0x0301, mapping.PROTO_V32):
+        sys.exit(f"error: {path} has an unsupported profile format")
+    backup.validate_macros()
+    return blob
+
+
+@contextmanager
+def backup_destination(path):
+    """Check writability before selecting a slot, publish only after its read."""
+    try:
+        # Keep existing permissions and follow links and output streams.
+        # Do not truncate a previous backup until we have the replacement.
+        fd = os.open(path, os.O_WRONLY)
+    except FileNotFoundError:
+        if os.path.islink(path) or not os.path.basename(path):
+            raise
+        # A new backup should never appear empty after a failed read.
+        stream = tempfile.NamedTemporaryFile(dir=os.path.dirname(path) or ".", delete=False)
+        try:
+            with stream:
+                yield stream
+            os.replace(stream.name, path)
+        except BaseException:
+            os.unlink(stream.name)
+            raise
+    else:
+        with os.fdopen(fd, "wb") as stream:
+            yield stream
+            if stream.seekable():
+                stream.truncate()
+
+
+def run(ctrl, args, *, expected_uid=None):
+    validate_args(args, ctrl.device_code)
+    if args.cmd == "macro-set":
+        steps = parse_steps(args.steps)
+    if args.cmd == "restore":
+        blob = load_backup(args.path)
+
+    if args.cmd == "backup":
+        with backup_destination(args.path) as stream:
+            with ctrl.claim():
+                registry.verify_legacy(ctrl, expected_uid=expected_uid)
+                config = read(ctrl, args.cfg)
+            stream.write(config.blob)
+        print(f"wrote {len(config.blob)} bytes to {args.path}")
+        return
+
     if args.cmd == "list":
         for cfg_id in range(args.profiles):
             try:
-                config = mapping.read_config(ctrl, cfg_id)
+                with ctrl.claim():
+                    registry.verify_legacy(ctrl, expected_uid=expected_uid)
+                    config = mapping.read_config(ctrl, cfg_id)
             except mapping.ProtocolError as exc:
                 print(f"{cfg_id}: unreadable ({exc})")
                 continue
@@ -341,7 +430,9 @@ def run(ctrl, args):
         return
 
     if args.cmd == "apply":
-        apply_profile(ctrl, args.cfg)
+        with ctrl.claim():
+            registry.verify_legacy(ctrl, expected_uid=expected_uid)
+            apply_profile(ctrl, args.cfg)
         return
 
     if args.cmd == "reset":
@@ -361,10 +452,9 @@ def run(ctrl, args):
             if input("Type yes to continue: ").strip().lower() != "yes":
                 print("nothing sent")
                 return
-        try:
+        with ctrl.claim():
+            registry.verify_legacy(ctrl, expected_uid=expected_uid)
             restored, saved = mapping.reset_config(ctrl, args.cfg)
-        except (identity.WrongDevice, mapping.ProtocolError) as exc:
-            sys.exit(f"error: {exc}")
         print(f"profile {args.cfg} restored to {restored.title!r}"
               + ("" if saved else " -- but the save was not acknowledged, so it "
                                  "will not survive a power cycle"))
@@ -380,40 +470,47 @@ def run(ctrl, args):
             if input("Type yes to continue: ").strip().lower() != "yes":
                 print("nothing sent")
                 return
-        if mapping.reset_all_configs(ctrl):
+        with ctrl.claim():
+            registry.verify_legacy(ctrl, expected_uid=expected_uid)
+            reset = mapping.reset_all_configs(ctrl)
+        if reset:
             print("every profile restored to factory")
         else:
             print("no reply -- the pad may be asleep")
         return
 
     if args.cmd == "to-switch":
-        target = mapping.switch_cfg_id(args.cfg)
-        # Reading is what makes this profile the running one, which 171 needs:
-        # the command names the destination and copies whatever is live.
-        config = read(ctrl, args.cfg)
-        status = mapping.read_status(ctrl)
-        if status is None or status["raw_active"] != args.cfg:
-            sys.exit("error: select the source XInput profile before copying")
-        stripped = config.normalise_for_switch()
-        for note in stripped:
-            print(f"dropped for the Switch: {note}")
-        if stripped:
-            # The normalised copy has to actually be running before it can be
-            # committed, so it goes back to the source slot first -- to working
-            # memory only, exactly as Space Station does it. No 166 here, so
-            # the source profile's saved copy is untouched.
-            sent = mapping.write_config(ctrl, args.cfg, config, old=None)
-            print(f"wrote {sent} packet(s) back to profile {args.cfg} "
-                  f"(working memory only, not saved)")
-        version = mapping.next_data_version(config.data_version)
-        if mapping.save_switch_config(ctrl, target, version):
-            print(f"profile {args.cfg} copied into Switch slot {target} "
-                  f"(tag {version})")
-        else:
-            print("no reply -- the pad may be asleep")
+        with ctrl.claim():
+            registry.verify_legacy(ctrl, expected_uid=expected_uid)
+            target = mapping.switch_cfg_id(args.cfg)
+            # Reading is what makes this profile the running one, which 171 needs:
+            # the command names the destination and copies whatever is live.
+            config = read(ctrl, args.cfg)
+            status = mapping.read_status(ctrl)
+            if status is None or status["raw_active"] != args.cfg:
+                sys.exit("error: select the source XInput profile before copying")
+            stripped = config.normalise_for_switch()
+            for note in stripped:
+                print(f"dropped for the Switch: {note}")
+            if stripped:
+                # The normalised copy has to actually be running before it can be
+                # committed, so it goes back to the source slot first -- to working
+                # memory only, exactly as Space Station does it. No 166 here, so
+                # the source profile's saved copy is untouched.
+                sent = mapping.write_config(ctrl, args.cfg, config, old=None)
+                print(f"wrote {sent} packet(s) back to profile {args.cfg} "
+                      f"(working memory only, not saved)")
+            version = mapping.next_data_version(config.data_version)
+            if mapping.save_switch_config(ctrl, target, version):
+                print(f"profile {args.cfg} copied into Switch slot {target} "
+                      f"(tag {version})")
+            else:
+                print("no reply -- the pad may be asleep")
         return
 
-    config = read(ctrl, args.cfg)
+    with ctrl.claim():
+        expected_uid = registry.verify_legacy(ctrl, expected_uid=expected_uid)["uid"]
+        config = read(ctrl, args.cfg)
 
     if args.cmd == "show":
         version = f"{config.proto_version >> 8}.{config.proto_version & 0xF}"
@@ -435,18 +532,8 @@ def run(ctrl, args):
         show_macros(config)
         return
 
-    if args.cmd == "backup":
-        with open(args.path, "wb") as fh:
-            fh.write(bytes(config.blob))
-        print(f"wrote {len(config.blob)} bytes to {args.path}")
-        return
-
     new = config.copy()
     if args.cmd == "set":
-        if args.key not in mapping.KEY_IDS:
-            sys.exit(f"error: unknown key {args.key!r}")
-        if args.target not in mapping.KEY_IDS:
-            sys.exit(f"error: unknown target {args.target!r}")
         mode = mapping.TURBO_TOGGLE if args.turbo_toggle else mapping.TURBO_WHILE_HELD
         new.set_mapping(args.key, args.target, mode, args.turbo)
     elif args.cmd == "clear":
@@ -454,11 +541,9 @@ def run(ctrl, args):
     elif args.cmd == "rename":
         new.title = args.title
     elif args.cmd in ("macro-record", "macro-set"):
-        if args.key not in mapping.KEY_IDS:
-            sys.exit(f"error: unknown key {args.key!r}")
-        if args.cmd == "macro-set":
-            steps = parse_steps(args.steps)
-        else:
+        if args.interval is not None and args.interval > config.macro_limits.interval_max:
+            sys.exit(f"error: this profile accepts intervals up to {config.macro_limits.interval_max} ms")
+        if args.cmd == "macro-record":
             if config.mapping(args.key)[0] == "macro":
                 print(f"note: {args.key} already runs a macro, so pressing it "
                       "now plays that one rather than recording it")
@@ -478,29 +563,12 @@ def run(ctrl, args):
                 print(f"    {line}")
         new.set_macro(args.key, steps, MACRO_TYPES[args.type], args.interval)
     elif args.cmd == "macro-clear":
-        if args.key not in mapping.KEY_IDS:
-            sys.exit(f"error: unknown key {args.key!r}")
         if config.macro(args.key) is None:
             sys.exit(f"error: {args.key} has no macro on it")
         new.clear_macro(args.key)
     elif args.cmd == "gyro":
         target = GYRO_TARGETS[args.target]
-        for name in (args.key, args.key2):
-            if name is not None and name not in mapping.KEY_IDS:
-                sys.exit(f"error: unknown key {name!r}")
-        keys = None
-        if target != mapping.MOTION_OFF:
-            # Not optional, and not a default we could pick: the factory blob
-            # holds Lt and D-pad Up in the two enable-key bytes, so turning the
-            # gyro on without saying which button does it hands the mapping to
-            # whichever of those the firmware reads.
-            if args.key is None:
-                sys.exit("error: --key says which button turns the gyro on. "
-                         "There is no always-on setting, and the bytes already "
-                         "in the profile are the factory's, not a choice.")
-            keys = (args.key, args.key2)
-        elif args.key is not None or args.key2 is not None:
-            keys = (args.key, args.key2)
+        keys = (args.key, args.key2) if args.key is not None or args.key2 is not None else None
         new.set_motion(target=target, enable_type=args.enable, keys=keys,
                        sensitivity=args.sensitivity, dead_zone=args.dead_zone)
         print(f"gyro: {describe_motion(new)}")
@@ -518,8 +586,6 @@ def run(ctrl, args):
         if target != mapping.MOTION_OFF:
             print("note: the pad lowers its polling rate while this is on")
     elif args.cmd == "restore":
-        with open(args.path, "rb") as fh:
-            blob = fh.read()
         if len(blob) != len(config.blob):
             sys.exit(f"error: {args.path} is {len(blob)} bytes, "
                      f"pad expects {len(config.blob)}")
@@ -528,10 +594,8 @@ def run(ctrl, args):
         new.blob[:] = blob
         if new.proto_version != config.proto_version:
             sys.exit("error: This profile uses a different format from the controller.")
-        if new.macros_in_blob:
-            new.validate_macros()
 
-    commit(ctrl, args.cfg, new, config, getattr(args, "save", False))
+    commit(ctrl, args.cfg, new, config, getattr(args, "save", False), expected_uid)
 
 
 if __name__ == "__main__":

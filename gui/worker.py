@@ -9,10 +9,9 @@ waits over a second for 42 packets, and a flash save takes seconds. Doing any
 of it on the GUI thread would freeze the window, so all of it happens here and
 results come back as signals.
 
-The controller handle is opened lazily and reopened on demand. The pad sleeps
-and its hidraw node number changes between wired and dongle, so a handle that
-worked a minute ago may not now -- treat every failure as "reconnect and retry
-once" rather than as fatal.
+Open the controller lazily. Only passive observations may opt into a reconnect
+and retry after sleep or a path change. A profile or Vader lighting read can
+select a slot. Never replay it, a write or an operation with failed readback.
 """
 from PySide6.QtCore import QObject, QThread, Signal, Slot
 
@@ -26,6 +25,7 @@ from flydigi import (blobs, charger, device, ds5_session, effects, gpa6, gpa6_ba
 # The one piece of user-facing text this file needs. It lives with the model
 # because a label that only existed in a QML page would leave the status line
 # naming a wire field.
+from .models.profile import LegacyResetResult
 from .models.settings import SETTING_LABELS, describe_setting
 from .apex6 import Backend as Apex6Backend
 
@@ -55,11 +55,10 @@ class DeviceWorker(QObject):
     lighting_loaded = Signal(bytes, str, int)  # legacy lighting, UID, slot (-1 for global)
     lighting_written = Signal(int, bool, bytes, str, int)
     lighting_write_failed = Signal(bytes, str, int)
-    lighting_reset = Signal(str, int)  # UID, logical slot (-1 for all)
     macro_recording_ready = Signal(object)  # original request, after pairing the input reader
     macro_recorded = Signal(object, object, str)  # request, steps or None, error
     active_changed = Signal(int)
-    profiles_reset = Signal()            # all four slots are factory again
+    profile_reset_finished = Signal(object, object)  # LegacyReset, LegacyResetResult or None
     devices_changed = Signal(list)       # every device attached, probed
     scan_finished = Signal()             # also unblock discovery after a failed scan
     vader_snapshot_finished = Signal(str, str)  # original UUID, result
@@ -77,10 +76,12 @@ class DeviceWorker(QObject):
     apex6_reload_required = Signal(str, int)  # original UUID and requested slot
     profile_write_refused = Signal(str)  # stale request; the current pad is still connected
     profile_load_failed = Signal(int)
-    dock_state = Signal(dict)            # one dock's whole state
-    dock_switch = Signal(str, str, bool)  # selector, switch name, did it land
-    dock_progress = Signal(float)        # 0..1 through a lighting upload
-    dock_finished = Signal(bool)
+    dock_state = Signal(object, dict)
+    dock_switch = Signal(object, bool)
+    dock_progress = Signal(object, float)
+    dock_finished = Signal(object, bool)
+    dock_failed = Signal(object, str)
+    dock_status = Signal(object, str)
     status = Signal(str)
     failed = Signal(str)
 
@@ -180,7 +181,7 @@ class DeviceWorker(QObject):
                 pass
             self._ctrl = None
 
-    def _attempt(self, work, what, *, retry=True):
+    def _attempt(self, work, what, *, retry=False):
         """Reconnect once for reads. Avoid replaying a partially completed write."""
         for attempt in (1, 2):
             try:
@@ -435,25 +436,28 @@ class DeviceWorker(QObject):
     # switch moves, and holding one would be holding a node another process
     # might want for no benefit.
 
-    def _with_dock(self, selector, work, what):
+    def _with_dock(self, request, work, what):
         try:
-            with registry.open_dock(selector) as dock:
-                charger.require(dock)
+            kind, _, uid = request.selector.partition(":")
+            if kind != "uid" or not uid:
+                raise device.DeviceNotFound("Select a dock with a verified UID")
+            with registry.open_dock(request.selector) as dock, dock.claim():
+                registry.verify_legacy(dock, kind=registry.KIND_DOCK, expected_uid=uid)
                 return work(dock)
         except (OSError, device.DeviceNotFound, device.DeviceBusy,
                 charger.ProtocolError, charger.WrongDock) as exc:
-            self.failed.emit(f"{what}: {exc}")
+            self.dock_failed.emit(request, f"{what}: {exc}")
             return None
         except Exception as exc:              # a bug here, not a sulking dock
-            self.failed.emit(f"{what}: {exc!r}")
+            self.dock_failed.emit(request, f"{what}: {exc!r}")
             return None
 
-    @Slot(str)
-    def load_dock(self, selector):
+    @Slot(object)
+    def load_dock(self, request):
         """Everything one dock will say: heartbeat, uid, name, lighting, status."""
         def work(dock):
             state = {
-                "selector": selector,
+                "selector": request.selector,
                 "info": charger.read_info(dock),
                 "uid": charger.read_uid(dock),
                 "nickname": charger.read_nickname(dock),
@@ -469,38 +473,14 @@ class DeviceWorker(QObject):
             state["status"] = charger.read_status(dock)
             return state
 
-        state = self._with_dock(selector, work, "reading the charging dock")
+        state = self._with_dock(request, work, "reading the charging dock")
         if state is not None:
-            self.dock_state.emit(state)
+            self.dock_state.emit(request, state)
 
-    @Slot(str, str, bool)
-    def set_dock_switch(self, selector, name, value):
-        """One of the four switches, then the heartbeat back -- and only that.
-
-        **Not read back, unlike the pad's**, and the difference is in the
-        protocol rather than in how much is trusted. Command 19 covers every
-        one of the pad's settings and its ack echoes the value without the
-        sub-id, so nothing in a reply says *which* setting moved -- and an
-        unsupported one acks and changes nothing, measured. A re-read of
-        command 3 is the only way to know, and it happens to be exactly that
-        page's own state, so it costs one exchange and disturbs nothing.
-
-        Each of the dock's four switches is its own command, and
-        `charger._set_flag` already raises when the dock does not answer that
-        command. So pass and fail are known at the point of writing, and the
-        page can be optimistic and be put back if it was wrong. What is not
-        known is whether the dock can acknowledge a command and ignore it; the
-        pad does that for a setting it lacks, and nothing here has been seen to.
-        If one ever is, `charger.read_info` is one exchange and carries all four.
-
-        Nothing else, and that is the change. It used to call `load_dock`, so
-        confirming one bit also fetched the uid, the nickname, a forty-two
-        packet read of the LED config and a wait for an unsolicited status
-        frame -- none of which a switch can change. It cost about a second a
-        toggle, and the lighting it dragged back landed on the page and put an
-        effect somebody had chosen but not applied back to whatever the dock was
-        still playing.
-        """
+    @Slot(object)
+    def set_dock_switch(self, request):
+        """Each switch has its own command and acknowledgement."""
+        name, value = request.name, request.value
         setter = {
             "sleep_when_charging": charger.set_sleep_when_charging,
             "led_sync": charger.set_led_sync,
@@ -508,21 +488,21 @@ class DeviceWorker(QObject):
             "show_animation_when_charging": charger.set_show_animation_when_charging,
         }.get(name)
         if setter is None:
-            self.failed.emit(f"no such dock setting: {name}")
+            self.dock_failed.emit(request, f"no such dock setting: {name}")
+            self.dock_switch.emit(request, False)
             return
-        if self._with_dock(selector, lambda dock: setter(dock, value),
+        if self._with_dock(request, lambda dock: setter(dock, value),
                            f"changing {name.replace('_', ' ')}") is None:
             # Said rather than left implied: the page moved the switch the
             # moment it was clicked, and a failure it is not told about leaves
             # it showing a state the dock never took.
-            self.dock_switch.emit(selector, name, False)
+            self.dock_switch.emit(request, False)
             return
-        self.status.emit(f"Dock: {name.replace('_', ' ')} "
-                         f"{'on' if value else 'off'}")
-        self.dock_switch.emit(selector, name, True)
+        self.dock_status.emit(request, f"Dock: {name.replace('_', ' ')} {'on' if value else 'off'}")
+        self.dock_switch.emit(request, True)
 
-    @Slot(str, dict)
-    def write_dock_lighting(self, selector, wanted):
+    @Slot(object, dict)
+    def write_dock_lighting(self, request, wanted):
         """Generate an effect's frames and upload the lot. Seconds, not milliseconds.
 
         Deliberately not through `_attempt`: this is 487 packets and a few
@@ -541,7 +521,7 @@ class DeviceWorker(QObject):
         # holds the decoded source images and `charger.generate` leaves a custom
         # config's frames exactly as it finds them.
         blob = wanted.get("frames")
-        self.status.emit("Computing the dock's frames…")
+        self.dock_status.emit(request, "Computing the dock's frames…")
 
         def work(dock):
             # Unpacked in here rather than above, so that a blob of the wrong
@@ -552,15 +532,15 @@ class DeviceWorker(QObject):
                 config.frames = charger.unpack_frames(bytes(blob))
                 config.use_colour_count = 0
             charger.generate(config)
-            self.status.emit(f"Uploading {len(config.frames)} frame(s) to the dock…")
+            self.dock_status.emit(request, f"Uploading {len(config.frames)} frame(s) to the dock…")
             return charger.write_led_config(
-                dock, config, progress=self.dock_progress.emit)
+                dock, config, progress=lambda fraction: self.dock_progress.emit(request, fraction))
 
-        packs = self._with_dock(selector, work, "writing the dock's lighting")
-        self.dock_finished.emit(packs is not None)
+        packs = self._with_dock(request, work, "writing the dock's lighting")
         if packs is not None:
-            self.status.emit(f"Dock lighting: {len(config.frames)} frame(s) in "
-                             f"{packs} packet(s)")
+            self.dock_status.emit(
+                request, f"Dock lighting: {len(config.frames)} frame(s) in {packs} packet(s)")
+        self.dock_finished.emit(request, packs is not None)
 
     @Slot()
     def refresh_info(self):
@@ -572,7 +552,7 @@ class DeviceWorker(QObject):
                 raise blobs.ProtocolError("no reply -- press a button to wake the pad")
             return info
 
-        info = self._attempt(work, "reading device info")
+        info = self._attempt(work, "reading device info", retry=True)
         if info:
             self.info_changed.emit(info)
 
@@ -618,71 +598,41 @@ class DeviceWorker(QObject):
         """Read the current native profile without selecting a slot."""
         self._apex6("load_current_profile", request)
 
-    @Slot(int)
-    def reset_profile(self, cfg_id):
-        """Restore one profile by writing the factory bytes into it.
-
-        Not the firmware's reset -- command 175 ignores the slot it is given and
-        resets all four, which is `reset_all_profiles` below. A single slot is
-        restored the way Space Station does it, by writing a factory config and
-        committing, and that needs this model's factory bytes: refused on a pad
-        whose profile nobody has dumped.
-        """
-        self.status.emit(f"Restoring profile {cfg_id + 1} to factory…")
-
-        def work(ctrl):
-            with ctrl.claim():
-                restored, saved = mapping.reset_config(ctrl, cfg_id)
-                effects.engage_stored(ctrl, restored, self._code)
-                return restored, saved
-
-        result = self._attempt(work, f"restoring profile {cfg_id + 1}", retry=False)
-        if result is None:
+    @Slot(object)
+    def reset_profile(self, request):
+        """Command 175 always resets all slots. A single slot needs factory bytes."""
+        if not self._profile_target_matches(request.uid):
+            self.profile_reset_finished.emit(request, None)
             return
-        config, saved = result
-        self.profile_loaded.emit(cfg_id, mapping.pack_config(config), config.title)
-        self.active_changed.emit(cfg_id)
-        if self._code == "f5":
-            self.lighting_reset.emit(self._uid, cfg_id)
-            self.load_lighting(cfg_id)
-        self.status.emit(
-            f"Profile {cfg_id + 1} restored to factory — it is called "
-            f"{config.title!r} again"
-            + ("" if saved else ", but the save was not acknowledged"))
-
-    @Slot()
-    def reset_all_profiles(self):
-        """Command 175: every profile back to factory. All four, always.
-
-        The slot argument is inert -- measured, with the four slots named and
-        175 sent at one of them, and all four coming back factory. So there is
-        nothing to aim it at and nothing to say about scope except the truth.
-
-        Everything the app holds for every slot is stale afterwards, which is
-        why this emits `profiles_reset` rather than one `profile_loaded`.
-        """
-        self.status.emit("Restoring every profile to factory…")
+        scope = "every profile" if request.all_slots else f"profile {request.cfg_id + 1}"
+        self.status.emit(f"Restoring {scope} to factory…")
 
         def work(ctrl):
             with ctrl.claim():
-                if not mapping.reset_all_configs(ctrl):
-                    return None
-                status = mapping.read_status(ctrl)
-                active = status["active"] if status else 0
-                config = mapping.read_config(ctrl, active)
+                registry.verify_legacy(ctrl, expected_uid=request.uid)
+                if request.all_slots:
+                    if not mapping.reset_all_configs(ctrl):
+                        raise blobs.ProtocolError("No reset acknowledgement. Reload and verify the profiles.")
+                    status = mapping.read_status(ctrl)
+                    if status is None:
+                        raise blobs.ProtocolError("Active profile unavailable after reset")
+                    slot = status["active"]
+                    config = mapping.read_config(ctrl, status["raw_active"])
+                    saved = True
+                else:
+                    slot = request.cfg_id
+                    config, saved = mapping.reset_config(ctrl, slot)
                 effects.engage_stored(ctrl, config, self._code)
-                return active, config
+                return LegacyResetResult(slot, mapping.pack_config(config), saved)
 
-        result = self._attempt(work, "restoring every profile", retry=False)
+        result = self._attempt(work, f"restoring {scope}")
+        self.profile_reset_finished.emit(request, result)
         if result is None:
             return
-        active, config = result
         if self._code == "f5":
-            self.lighting_reset.emit(self._uid, -1)
-        self.profiles_reset.emit()
-        self.profile_loaded.emit(active, mapping.pack_config(config), config.title)
-        self.active_changed.emit(active)
-        self.status.emit("Every profile restored to factory")
+            self.load_lighting(result.cfg_id)
+        self.status.emit(f"Restored {scope} to factory"
+                         + ("" if result.saved else ", but the save was not acknowledged"))
 
     @Slot(int)
     def copy_to_switch(self, cfg_id):
@@ -750,10 +700,10 @@ class DeviceWorker(QObject):
         """
         if self._apex6("refresh_transport"):
             return
-        state = self._attempt(motion.read_transport, "reading the transport state")
+        state = self._attempt(motion.read_transport, "reading the transport state", retry=True)
         if state:
             self.transport_changed.emit(state)
-        versions = self._attempt(motion.read_versions, "reading the firmware version")
+        versions = self._attempt(motion.read_versions, "reading the firmware version", retry=True)
         if versions:
             self.versions_changed.emit(dict(versions, code=self._code))
 
@@ -784,7 +734,7 @@ class DeviceWorker(QObject):
         """Which profile the pad is actually on. Cheap and side-effect free."""
         if self._apex6("refresh_status"):
             return
-        status = self._attempt(mapping.read_status, "reading controller status")
+        status = self._attempt(mapping.read_status, "reading controller status", retry=True)
         if status:
             self.active_changed.emit(status["active"])
 
@@ -1060,7 +1010,7 @@ class DeviceWorker(QObject):
     def refresh_settings(self):
         if self._apex6("refresh_settings"):
             return
-        block = self._attempt(settings.read_status, "reading the device settings")
+        block = self._attempt(settings.read_status, "reading the device settings", retry=True)
         if block:
             self._settings_read(block)
 
@@ -1101,7 +1051,7 @@ class DeviceWorker(QObject):
         with everything but four bits thrown away, and this page and the device
         settings page would then take turns asking for it.
         """
-        block = self._attempt(settings.read_status, "reading the screen state")
+        block = self._attempt(settings.read_status, "reading the screen state", retry=True)
         if block:
             self._settings_read(block)
 
@@ -1132,10 +1082,8 @@ class DeviceWorker(QObject):
     def upload_screen(self, frames, interval, restore, selector, code):
         """Put a picture on the screen, over Space Station's own serial route.
 
-        Not routed through `_attempt`, and deliberately: that retries once, and
-        retrying something that takes six minutes and has already switched the
-        pad into upgrade mode is a decision for a person. A failure here leaves
-        the pad reachable on its tty, so the honest thing is to say so and stop.
+        Handing off to the serial port can leave the pad in upgrade mode.
+        Report that state and leave recovery to an explicit user action.
         """
         if not selector or selector != self._selector or code != self._code:
             self.profile_write_refused.emit("The controller changed before screen upload.")

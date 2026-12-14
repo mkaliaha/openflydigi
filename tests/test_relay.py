@@ -8,14 +8,19 @@
 
     python3 tests/test_relay.py
 """
+import json
 import os
+from pathlib import Path
+import queue
+import runpy
 import sys
+import tempfile
+import threading
+import time
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-import json                                        # noqa: E402
-import tempfile                                     # noqa: E402
-from unittest.mock import Mock                      # noqa: E402
 
 from flydigi import ds5, ds5_session, evdev, mock, registry, relay  # noqa: E402
 
@@ -286,6 +291,21 @@ def link_tests(results):
     results.append(check("a returning pad is masked again", link.connected and mask.hide.called))
     link.close(restore=False)
 
+    bus = FakeBus()
+    mask = Mock()
+    link = FakeLink(bus, want_motion=True, mask=mask)
+    link.open()
+    mask.restore.side_effect = OSError("mask restore failed")
+    failure = None
+    try:
+        link.close(restore=False)
+    except OSError as exc:
+        failure = exc
+    results.append(check("a mask restoration failure still releases both handles",
+                         failure is mask.restore.side_effect
+                         and bus.closed == ["/dev/input/event9", "/dev/hidraw7"]
+                         and not link.connected and link.ctrl is None and not link.motion_on))
+
     # Motion is re-enabled by the reopen, not left to the caller to remember.
     bus = FakeBus()
     link = FakeLink(bus, want_motion=True)
@@ -302,6 +322,54 @@ def link_tests(results):
     link.poll()
     results.append(check("motion is enabled again on reconnect",
                          link.motion_on and link.connected))
+
+
+def feedback_tests(results):
+    """Run the actual worker while all device and kernel interfaces are fake."""
+    script = Path(__file__).resolve().parents[1] / "tools/flydigi-ds5-usbip"
+    serve = runpy.run_path(str(script))["serve_pad"]
+    args = SimpleNamespace(dump=False, no_motion=True, gain=1.0, gate=0,
+                           crossover=120, curve=1.0, motors=True, verify=False)
+    failure = relay.DeviceBusy("claim failed")
+    pad = Mock(lock=threading.RLock(), generation=1, drops=0, motion_on=False)
+    pad.open.return_value = (True, None)
+    pad.poll.return_value = False
+    pad.fds.return_value = []
+    pad.reader.fileno.return_value = -1
+    device = SimpleNamespace(stalls=None, first_iso=None)
+    server = Mock(failed=None)
+    deadline = time.monotonic() + 2.0
+
+    def poll(_readers, _writers, _errors, timeout):
+        if time.monotonic() > deadline or hook.called:
+            raise KeyboardInterrupt
+        time.sleep(timeout)
+        return [], [], []
+
+    with patch.object(relay, "PadLink", return_value=pad), \
+            patch.object(relay, "build_state"), \
+            patch.object(relay.effects, "rumble", side_effect=failure), \
+            patch("select.select", side_effect=poll), \
+            patch.object(threading, "excepthook") as hook:
+        error = None
+        try:
+            serve(args, None, None, None, server, device, None, queue.Queue(), queue.Queue(), [0])
+        except RuntimeError as exc:
+            error = exc
+        results.append(check("a feedback failure reaches the USB/IP owner",
+                             error is not None and error.__cause__ is failure and not hook.called))
+        results.append(check("the owner closes the link after the worker stops",
+                             pad.close.call_count == 1))
+
+    bus = FakeBus()
+    link = FakeLink(bus, want_motion=True)
+    link.open()
+    with patch.object(relay.motion, "disable", side_effect=failure), \
+            patch.object(relay.effects, "rumble", side_effect=failure) as rumble, \
+            patch.object(relay.effects, "normal", side_effect=[failure, True]) as normal:
+        link.close()
+        results.append(check("busy cleanup attempts every output and releases both handles",
+                             rumble.called and normal.call_count == 2 and len(bus.closed) == 2))
 
 
 def main():
@@ -447,6 +515,7 @@ def main():
                          relay.translate(ds5.TriggerEffect("right", 1, b"\x05")) is not None))
 
     link_tests(results)
+    feedback_tests(results)
     open_ctrl_tests(results)
 
     print(f"\n{sum(results)}/{len(results)} passed")

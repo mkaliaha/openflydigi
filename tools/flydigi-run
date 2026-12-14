@@ -53,13 +53,9 @@ def apply_config(name, session):
 
 
 def reset(ctrl):
-    try:
-        if effects.clear_all(ctrl):
-            log(f"triggers reset on {ctrl.path}")
-        else:
-            log(f"trigger reset unacknowledged on {ctrl.path}")
-    except (OSError, registry.DeviceBusy) as exc:
-        log(f"reset skipped: {exc}")
+    result = effects.reset_triggers(ctrl)
+    status = "triggers reset" if result.confirmed else "trigger reset unacknowledged"
+    log(f"{status} on {ctrl.path}: {result.summary()}")
 
 
 def main():

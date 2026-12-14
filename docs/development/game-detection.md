@@ -149,7 +149,10 @@ Helpers receive SIGINT when the game exits and are killed only after a
 five-second grace period so they can reset the triggers. On game exit,
 helper failure or shutdown with a pending reset, the engine
 clears triggers on **all attached adaptive-trigger pads**, even after a
-single-pad route.
+single-pad route. A partially acknowledged preset has the same cleanup
+obligation. The engine attempts both sides on each eligible pad and
+reports missing acknowledgements by side. Whether command 81 in Normal
+mode cancels a command 82 vibration bind on hardware is still unmeasured.
 
 ### Automatic-mode policy
 
@@ -175,9 +178,14 @@ reset GAME
 route GAME ROUTE
 ```
 
-`reset` removes the whole game entry, including both auto and route overrides.
+`reset` clears the Auto and route overrides while preserving unknown fields.
 The daemon notices an atomic preference-file replacement and resets its scan so
 enabling Auto for an already running game takes effect on the next poll.
+Disabling Auto during play stops the helper or preset on that poll, before
+any more bindings or reassertions. A route change stops the old helper and
+attempts cleanup before the new route starts. Changing only the primary pad
+takes effect on the next single-pad route and leaves the running helper on
+its original controller.
 
 ### Monitor configurations
 
@@ -253,10 +261,12 @@ during detection, and all three helpers opening an Apex 5 on a mixed mock bus.
 A vibration bind is live controller state and is lost when a pad leaves the USB
 bus. The engine checks hidraw node metadata on each pass. Unchanged nodes
 with acknowledged binds or incompatible models need no further HID queries.
-A node recreated under the same name gets a fresh probe. The engine records
-the MAC or, if missing, reads the UID from the open controller. Without either
-identifier, a successful bind cannot be cached across polls. Each newly
-connected or returning pad receives the active bind independently. The daemon marks
+A node recreated under the same name gets a fresh probe. Before applying or
+clearing a bind, the engine claims the controller and reads its full UID.
+It skips the pad if the UID is unavailable or if a UID or MAC observed during
+discovery no longer matches. It tracks bindings by the verified UID even when
+the receiver reports no MAC. Each newly connected or returning pad receives
+the active bind independently. The daemon marks
 a pad bound only after every configured side it attempted acknowledges command
 82. It skips sides without vibration parameters. A pad with
 no attempted sides is not marked bound. A no-ACK result remains unbound and is
@@ -345,3 +355,13 @@ engine’s next single-pad route. **Automatic** clears the setting. An explicit
 `--device` takes precedence. The desktop picker stores its own last controller.
 [xHaptics Auto](xhaptics.md#automatic-playback) reads enabled games by
 controller UUID independently of either selection.
+
+### Shared game preferences
+
+The desktop and `flydigi-auto` update individual fields of
+`$XDG_CONFIG_HOME/flydigi/games.json` under a sidecar lock. A game reset
+clears its route and Auto override. Other fields, including unknown fields,
+survive. A missing file uses the usual defaults. When an existing file
+cannot be read or validated, Apex 5 Auto pauses and edits fail without
+replacing the file. Check the reported error and repair or restore the
+file. The daemon checks for a replacement on the next poll.

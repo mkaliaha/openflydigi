@@ -22,7 +22,8 @@ import json
 import os
 import sys
 import tempfile
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -118,8 +119,134 @@ def check_game_detection():
               not scanner.is_running(game) and scanner.candidate() == (None, None))
 
 
+def check_active_routes():
+    """Drive one poll per row with no games or helpers running."""
+    title = dict(id=1, modName="DSX", modDownLoadUrl="fake", isVibration=True)
+    args = SimpleNamespace(device=None, interval=1, reassert=1)
+
+    def simulate(rows, *, failures=None):
+        trace = []
+        tick = 0
+
+        def step(_interval):
+            nonlocal tick
+            trace.append("poll")
+            tick += 1
+
+        def bind(ctrl, _game):
+            trace.append("bind")
+            if isinstance(failures, Exception):
+                raise failures
+            return [("left", True), ("right", failures is None)]
+
+        def start(_game, _argv):
+            driver.running = True
+            trace.append("start")
+            return True
+
+        def stop():
+            if driver.running:
+                trace.append("stop")
+            driver.running = False
+
+        driver = Mock(running=False)
+        driver.start.side_effect = start
+        driver.stop.side_effect = stop
+        driver.died.return_value = False
+        stopped = Mock()
+        stopped.wait.side_effect = step
+        stopped.is_set.side_effect = lambda: tick == len(rows)
+        scanner = Mock()
+        scanner.candidate.side_effect = lambda: (
+            (None, None) if rows[tick] is None else (title, 41))
+        scanner.is_running.side_effect = lambda _game: rows[tick] is not None
+        original_prefs = prefs.Prefs
+
+        previous = None
+
+        def load():
+            nonlocal previous
+            if rows[tick] is None:
+                return previous
+            enabled, route = rows[tick]
+            config = original_prefs(os.path.join(tempdir, "games.json"))
+            config.set_auto(title, enabled)
+            config.set_route(title, route)
+            loaded = tick
+            config.changed = lambda: tick != loaded
+            previous = config
+            return config
+
+        with tempfile.TemporaryDirectory() as tempdir, \
+                patch.object(prefs, "Prefs", side_effect=load), \
+                patch.object(engine, "Scanner", return_value=scanner), \
+                patch.object(engine, "Driver", return_value=driver), \
+                patch.object(games, "process_index", return_value={}), \
+                patch.object(engine, "_catalog_stamp", return_value=None), \
+                patch.object(engine.time, "monotonic", side_effect=lambda: tick), \
+                patch.object(engine.effects, "apply_game", side_effect=bind), \
+                patch.object(engine, "clear_triggers", side_effect=lambda: trace.append("clear")):
+            engine.watch(args, stopped)
+        return trace
+
+    preset, helper = (True, "vibration"), (True, "bespoke")
+    for label, rows, expected in (
+            ("disabling an active preset suppresses even a due reassertion",
+             [preset, (False, "vibration")], ["bind", "bind", "poll", "clear", "poll"]),
+            ("disabling a helper stops it before the end of the poll",
+             [helper, (False, "bespoke")], ["start", "poll", "stop", "clear", "poll"]),
+            ("a helper is stopped and cleaned up before a preset",
+             [helper, preset], ["start", "poll", "stop", "clear", "bind", "bind", "poll", "clear"]),
+            ("a preset is cleaned up before a helper starts",
+             [preset, helper], ["bind", "bind", "poll", "clear", "start", "poll", "stop", "clear"]),
+            ("an unchanged route keeps the same driver",
+             [helper, helper], ["start", "poll", "poll", "stop", "clear"])):
+        trace = simulate(rows)
+        check(label, trace == expected, str(trace))
+    for failure in (False, OSError("second side disconnected")):
+        trace = simulate([preset, None], failures=failure)
+        check("a partial bind is cleaned up at game exit, even with no full bind",
+              trace == ["bind", "bind", "poll", "clear", "poll"], str(trace))
+
+
+def check_unconfirmed_cleanup():
+    for result, detail in ((False, "no-ack"), (engine.device.DeviceBusy("claimed"), "claimed")):
+        with patch.object(engine.effects, "normal", side_effect=[result, True] * 2) as normal, \
+                patch.object(engine, "log") as log:
+            engine.clear_triggers()
+        check("both sides of both pads tried even on a failed first side",
+              [c.args[1] for c in normal.call_args_list] == [1, 2, 1, 2])
+        messages = [c.args[0] for c in log.call_args_list]
+        check("a failed trigger reset identifies each side and never claims success",
+              len(messages) == 2 and all(detail in m and "left=" in m and "right=ok" in m
+                                         and "triggers reset on" not in m for m in messages),
+              str(messages))
+
+
+def check_binding_identity(game):
+    desk, couch = registry.list_pads(deep=True)[:2]
+    for problem, entry, live_uid in (
+            ("another pad's UID", dict(couch, uid=desk["uid"]), couch["uid"]),
+            ("another pad's MAC", dict(couch, uid=None, mac=desk["mac"]), couch["uid"]),
+            ("no live UID", dict(desk, uid=None), None)):
+        attempted = set()
+        with patch.object(registry, "drivable_pads", return_value=[entry]), \
+                patch.object(identity, "read_uid", return_value=live_uid), \
+                patch.object(engine.effects, "apply_game", return_value=[("left", True)]) as bind, \
+                patch.object(engine.effects, "reset_triggers") as reset, \
+                patch.object(engine, "log"):
+            applied, bound = engine._apply_bindings(game, [entry], attempted)
+            engine.clear_triggers()
+        check(f"fan-out refuses a bind with {problem}",
+              not bind.called and not attempted and not applied and not bound)
+        check(f"fan-out refuses a reset with {problem}", not reset.called)
+
+
 def run(game):
     check_game_detection()
+    check_active_routes()
+    check_unconfirmed_cleanup()
+    check_binding_identity(game)
 
     check("the pad is present when any pad is", engine.pad_present())
 
@@ -176,16 +303,20 @@ def run(game):
     spec["devices"].append({"code": "f5", "dialect": "gpa6"})
     native = mock.instance(registry.nodes()[-1])
     bound = {}
+    attempted = set()
     check("initial refresh records acknowledged pad identities",
-          engine.refresh_bindings(game, bound), str(bound))
+          engine.refresh_bindings(game, bound, attempted=attempted), str(bound))
     check("a shallow native Vader probe caches an ineligible node without opening its editor",
           bound.get(engine._node_key(native.path), False) is None
           and list(native.history) == [(1, b"")], str(bound))
-    desk_id = "mac:02:00:00:01"
+    desk_id = "uid:" + pads["Desk"].uid
     couch_id = "uid:" + pads["Couch"].uid
-    check("the zero-MAC pad is recorded by UID alongside the MAC of the other pad",
+    check("both pads are recorded by live UID regardless of MAC availability",
           set(filter(None, bound.values())) == {desk_id, couch_id},
           str(bound))
+    check("cleanup remembers the same live UIDs for attempted binds",
+          attempted == {(pads["Desk"].path, desk_id), (pads["Couch"].path, couch_id)},
+          str(attempted))
 
     spec["devices"][1]["present"] = False
     engine.refresh_bindings(game, bound)

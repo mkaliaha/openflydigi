@@ -57,6 +57,13 @@ podman run --rm -v "$PWD:/src:Z" -w /src registry.fedoraproject.org/fedora:45 \
     bash -ec 'ci/fedora-deps qml && ci/run-suite qml'
 ~~~
 
+Register each new Python test script in [ci/test-suites](../../ci/test-suites).
+Run `python3 ci/test-suites.py` to check assignment and references to
+top-level `test_*` functions in each custom `main`. Keep unittest classes
+on their existing runners. CI also runs `python -B ci/check-runtime.py`
+on Python 3.9 for backend imports and packaged help. The Steam launch
+wrapper uses a literal game name and has no help option.
+
 The Python suites get private XDG directories. Each Qt suite first loads the
 required PySide6 bindings, QtTest, Kirigami, FormCard and KDE desktop style.
 The backend runner invokes the scripts directly so their custom assertions run.

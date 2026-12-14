@@ -1199,6 +1199,21 @@ class LegacyProfileWrite:
     active: int
 
 
+@dataclass(frozen=True, eq=False)
+class LegacyReset:
+    cfg_id: int
+    uid: str
+    revision: int
+    all_slots: bool
+
+
+@dataclass(frozen=True)
+class LegacyResetResult:
+    cfg_id: int
+    blob: bytes
+    saved: bool
+
+
 @QmlElement
 class ProfileModel(QObject):
     """The open profile, and the edits held against it.
@@ -1220,8 +1235,7 @@ class ProfileModel(QObject):
     apex6WriteRequested = Signal(int, bytes, bytes, bool, str)  # native package and source UUID
     loadRequested = Signal(int)
     loadCurrentRequested = Signal(object)
-    resetRequested = Signal(int)         # cfg_id -- write the factory blob
-    resetAllRequested = Signal()         # command 175, which hits all four
+    resetRequested = Signal(object)      # LegacyReset
     switchCopyRequested = Signal(int)    # cfg_id -- command 171
     restoreFailed = Signal(str)
     saveRefused = Signal(str)
@@ -1232,12 +1246,14 @@ class ProfileModel(QObject):
         self._cfg_id = -1
         self._current_read = None
         self._reload_required = False
+        self._reload_revision = None
         self._reading_slot = None
         self._staged = {}
         self._saved = True
         self._generation = 0
         self._dirty = False
         self._legacy_pending = None
+        self._reset_pending = None
         self._native_pending = None
         self._mapping_before_migration = None
         self._uid = ""
@@ -1313,11 +1329,13 @@ class ProfileModel(QObject):
         """A new controller has its own active slot, cache and pending reads."""
         self._current_read = None
         self._reload_required = False
+        self._reload_revision = None
         self._reading_slot = None
         self._staged = {}
         self._uid = uid
         self._replace(None)
         self._legacy_pending = None
+        self._reset_pending = None
         self._native_pending = None
         self.writingChanged.emit()
         self._native_buttons.clear()
@@ -1505,7 +1523,8 @@ class ProfileModel(QObject):
 
     @Property(bool, notify=writingChanged)
     def writing(self):
-        return self._native_pending is not None or self._legacy_pending is not None
+        return (self._native_pending is not None or self._legacy_pending is not None
+                or self._reset_pending is not None)
 
     @Slot(int, bytes)
     def apex6WriteFailed(self, slot, blob):
@@ -1660,7 +1679,7 @@ class ProfileModel(QObject):
         while reporting success.
         """
         return (self._cfg_id >= 0 and self._cfg_id == self._slots.active
-                and (not self.apex6 or (self.loaded and not self.reloadRequired)))
+                and not self.reloadRequired and (not self.apex6 or self.loaded))
 
     @Property(bool, notify=cfgIdChanged)
     def canApply(self):
@@ -1713,6 +1732,10 @@ class ProfileModel(QObject):
                     "Update or discard the draft on the Macros page before applying." if self._native_macros.draftDirty else
                     "Unapplied edits. Applied changes may persist without saving." if self.dirty else
                     "Applied changes may persist without saving. Save commits the active profile.")
+        if self._reset_pending is not None:
+            return "Restoring factory settings…"
+        if self.reloadRequired:
+            return "Reset outcome unknown. Reload from the controller before editing."
         if self._edited is None:
             return "Reading this profile from the pad…"
         if self._legacy_pending is not None:
@@ -1739,7 +1762,7 @@ class ProfileModel(QObject):
 
     @Slot(int)
     def select(self, cfg_id):
-        if self.reloadRequired:
+        if self.reloadRequired or self._reset_pending is not None:
             return
         self._load(cfg_id, current=False)
 
@@ -1763,6 +1786,7 @@ class ProfileModel(QObject):
             return
         self._cfg_id = cfg_id
         self._legacy_pending = None
+        self._reset_pending = None
         self._native_pending = None
         self.writingChanged.emit()
         self._slots.setCurrent(cfg_id)
@@ -1816,6 +1840,20 @@ class ProfileModel(QObject):
         read, and `setActive` opens it. Falling back to slot 0 here would read
         the wrong profile and switch the pad away from the one in use.
         """
+        if self._reset_pending is not None:
+            return
+        if self.reloadRequired and not self.apex6:
+            # Keep the draft and verified baseline until a replacement arrives.
+            if self._cfg_id >= 0:
+                if self._reading_slot is None:
+                    self._reload_revision = self.generation
+                    self._request_slot()
+            else:
+                # A reset of all slots before the first status reply has no
+                # open draft. Let the fresh status select the actual slot.
+                self._reload_required = False
+                self.cfgIdChanged.emit()
+            return
         self._slots.forget()
         target = self._cfg_id if self._cfg_id >= 0 else self._slots.active
         if target >= 0:
@@ -1823,7 +1861,12 @@ class ProfileModel(QObject):
 
     @Slot(int, bytes, str)
     def profileLoaded(self, cfg_id, blob, title):
+        if self._reset_pending is not None:
+            return
         if self.reloadRequired and cfg_id == self._cfg_id:
+            if not self.apex6 and (self._reading_slot != cfg_id or self._reload_revision != self.generation):
+                self._finish_read(cfg_id)
+                return
             self._slots.forget()
             self._reload_required = False
             self.cfgIdChanged.emit()
@@ -1856,7 +1899,7 @@ class ProfileModel(QObject):
         # already loaded on the pad, so reading it switches nothing -- whereas
         # opening slot 0 by default would switch the pad away from the profile
         # in use and back again, for nothing.
-        if self._cfg_id < 0 and cfg_id >= 0:
+        if self._cfg_id < 0 and cfg_id >= 0 and self._reset_pending is None:
             self._load(cfg_id, current=self.apex6)
 
     # -- editing -----------------------------------------------------------
@@ -1970,7 +2013,7 @@ class ProfileModel(QObject):
         """
         if self.apex6 or self._cfg_id < 0 or self._edited is None:
             return
-        self.resetRequested.emit(self._cfg_id)
+        self._request_reset(all_slots=False)
 
     @Slot()
     def resetAllProfiles(self):
@@ -1982,7 +2025,51 @@ class ProfileModel(QObject):
         per-profile item wired to this and loses the other three.
         """
         if not self.apex6:
-            self.resetAllRequested.emit()
+            self._request_reset(all_slots=True)
+
+    def _request_reset(self, *, all_slots):
+        if self.writing or self.reloadRequired or self._reading_slot is not None:
+            return
+        request = LegacyReset(self._cfg_id, self._uid, self.generation, all_slots)
+        self._reset_pending = request
+        self.writingChanged.emit()
+        self.dirtyChanged.emit()
+        self.resetRequested.emit(request)
+
+    def finishReset(self, request, result):
+        """Install the returned slot once. Edits made during reset stay local."""
+        if request is not self._reset_pending:
+            return False
+        self._reset_pending = None
+        if result is None:
+            self.requireReload(request.cfg_id)
+            self.dirtyChanged.emit()
+            self.writingChanged.emit()
+            return False
+        slot, blob = result.cfg_id, result.blob
+        if request.all_slots:
+            self._slots.setCount(self._slots.count)
+            self._staged.clear()
+        actual = mapping.unpack_config(blob, slot)
+        self._slots.setStored(slot, blob, actual.title)
+        if result.saved:
+            self._staged.pop(slot, None)
+        else:
+            self._staged[slot] = mapping.profile_contents(actual)
+        self._saved = result.saved
+        if self.generation == request.revision:
+            self._cfg_id = slot
+            self._slots.setCurrent(slot)
+            self.cfgIdChanged.emit()
+            self._open(blob)
+        else:
+            if slot == self._cfg_id and actual.proto_version == self.config.proto_version:
+                self.edited().data_version = actual.data_version
+            else:
+                self.requireReload(self._cfg_id)
+            self.markChanged()
+        self.writingChanged.emit()
+        return True
 
     @Slot()
     def copyToSwitch(self):
@@ -1992,7 +2079,7 @@ class ProfileModel(QObject):
         constraint behind it: 171 commits whatever the pad is *running*, so a
         slot id that was not the open one would copy the wrong profile.
         """
-        if self.apex6 or self._cfg_id < 0 or self._edited is None or self.writing:
+        if self.apex6 or self._cfg_id < 0 or self._edited is None or self.writing or self.reloadRequired:
             return
         if self.dirty:
             self.saveRefused.emit("Apply your edits before copying the running profile.")
