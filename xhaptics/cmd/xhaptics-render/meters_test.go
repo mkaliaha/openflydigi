@@ -15,7 +15,9 @@ import (
 
 func TestMeterWindows(t *testing.T) {
 	var out bytes.Buffer
-	m := newMeters(&out)
+	t.Setenv("OPENFLYDIGI_XHAPTICS_EVENTS", "")
+	t.Setenv("OPENFLYDIGI_XHAPTICS_STATS", "1")
+	m := newMeters(&out, nil)
 	now := time.Now()
 	frames := []xhaptics.RoutedMotorFrame{
 		{Enabled: xhaptics.LeftGrip, Grips: xhaptics.GripMotorFrame{Left: -.5, Right: 1}, Trigger: 1},

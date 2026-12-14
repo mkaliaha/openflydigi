@@ -20,7 +20,7 @@ the live command cannot drift apart.
 """
 import collections
 import time
-from typing import NamedTuple, Optional
+from typing import Callable, NamedTuple, Optional
 
 from . import device, identity
 from .device import (
@@ -279,7 +279,7 @@ class TriggerReset(NamedTuple):
         return f"left={self.left or 'ok'}, right={self.right or 'ok'}"
 
 
-def reset_triggers(ctrl) -> TriggerReset:
+def reset_triggers(ctrl, *, guard: Optional[Callable[[], None]] = None) -> TriggerReset:
     """Collect both acknowledgements independently on the same handle.
 
     An acknowledgement is evidence for command 81 only. Whether Normal
@@ -287,6 +287,8 @@ def reset_triggers(ctrl) -> TriggerReset:
     """
     def attempt(side: int) -> Optional[str]:
         try:
+            if guard:
+                guard()
             return None if normal(ctrl, side) else "no-ack"
         except (device.DeviceBusy, OSError) as exc:
             return str(exc) or type(exc).__name__
@@ -500,6 +502,45 @@ def engage_stored(ctrl, config, code=None, wait=0.5, *, guard=None):
     return results
 
 
+class GripBinding(NamedTuple):
+    name: str
+    side: int
+    values: Optional[tuple[int, int, int, bytes]]
+
+
+def vibration_bindings(game: dict) -> tuple[GripBinding, ...]:
+    """Decode both sides of a catalog preset before dispatching either side."""
+    def byte(key: str) -> int:
+        value = game.get(key)
+        if value is None:
+            return 0
+        if type(value) is not int or not 0 <= value <= 255:
+            raise ValueError(f"{key} must be a byte")
+        return value
+
+    bindings = []
+    for name, side, suffix in (("left", SIDE_LEFT, ""), ("right", SIDE_RIGHT, "Right")):
+        field = "vibParams" + suffix
+        raw = game.get(field)
+        if raw is None or raw == "":
+            raw = game.get("vibParams")
+        if raw is None or raw == "":
+            bindings.append(GripBinding(name, side, None))
+            continue
+        if not isinstance(raw, str):
+            raise ValueError(f"{field} must be a comma-separated list")
+        # Catalog presets can include a fifth value. Only four go on the wire.
+        try:
+            params = bytes([int(value) for value in raw.split(",")][:4])
+        except (ValueError, OverflowError) as exc:
+            raise ValueError(f"{field} contains an invalid vibration parameter") from exc
+        if len(params) != 4:
+            raise ValueError(f"{field} needs four vibration parameters")
+        values = byte("vibType"), byte("vibFilter" + suffix), byte("pwmScal" + suffix), params
+        bindings.append(GripBinding(name, side, values))
+    return tuple(bindings)
+
+
 def apply_game(ctrl, game, *, guard=None):
     """Apply a game's Tier-1 vibration binding from its gamelist entry.
 
@@ -507,25 +548,11 @@ def apply_game(ctrl, game, *, guard=None):
     Returns a list of (side_name, ok) tuples.
     """
     results = []
-    sides = (
-        ("left", SIDE_LEFT, "vibParams", "vibFilter", "pwmScal"),
-        ("right", SIDE_RIGHT, "vibParamsRight", "vibFilterRight", "pwmScalRight"),
-    )
-    for name, side_id, pkey, fkey, skey in sides:
-        raw = game.get(pkey) or game.get("vibParams") or ""
-        if not raw:
+    for name, side, values in vibration_bindings(game):
+        if values is None:
             results.append((name, None))
             continue
-        params = [int(x) for x in raw.split(",")]
         if guard is not None:
             guard()
-        ok = bind_grip(
-            ctrl,
-            side_id,
-            game.get("vibType") or 0,
-            game.get(fkey) or 0,
-            game.get(skey) or 0,
-            params,
-        )
-        results.append((name, ok))
+        results.append((name, bind_grip(ctrl, side, *values)))
     return results

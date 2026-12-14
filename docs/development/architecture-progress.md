@@ -20,8 +20,8 @@ before closing each phase.
 | 3 | Verified | Separate native codecs, issues, planning, execution and package storage. Compare byte-exact proposals, recovery, conflict and rollback paths. |
 | 4 | Verified | Plain edit sessions, scoped jobs, Qt coordinators, editor projections and discard behavior. Run pure, Qt, Kirigami and static checks. |
 | 5 | Verified | Verify locked preferences, reviewed packages, raw macro choice, screen handover and dock catalog and updates. |
-| 6 | In progress | Exercise Auto, relay and renderer ownership, control events, failure and timing contracts. Compare synthetic streams and run Go checks. |
-| 7 | Pending | Consolidate host setup and packaging, smoke-test installed trees, remove retired paths, enforce imports and types, prove all three extension exercises. |
+| 6 | Verified | Exercise Auto, relay and renderer ownership, control events, failure and timing contracts. Compare synthetic streams and run Go checks. |
+| 7 | In progress | Consolidate host setup and packaging, smoke-test installed trees, remove retired paths, enforce imports and types, prove all three extension exercises. |
 
 ## Verification scope
 
@@ -273,3 +273,52 @@ peaked at 32 ticks normally and 120 during a 104 ms interruption with 12
 missed deadlines, 88 dropped ticks and one resync. A relay burst of 4,096
 edges reached 4,097 input events and over 2,100 pending trigger changes.
 Repeat the same workloads after extraction and check cleanup.
+
+- [Engine registration](../../flydigi/runtime/engines.py) and supervision
+  are separate. A test engine leased one output, failed, restarted at
+  second 6 and stopped at second 7. A second pad stayed available throughout.
+  Covered per-UUID sessions, one-sided binds, cleanup after failure, changed
+  routes, stale catalogs and logging failure during shutdown.
+- The [playback workload](../../tests/test_playback_workload.py) matched
+  the pre-extraction outcomes. Normal playback sent 300 ticks, idled 100
+  and missed none. The interruption sent 292 and idled 97. Both queue
+  peaks, misses, drops and resync counts matched. All runs stopped cleanly.
+  Horizon returned the same seven acknowledgements. With a child closing
+  stdout then failing, the due packet played and the five queued packets
+  were discarded.
+- Go sent 400 packets in both paced runs, with no pending packets, resets,
+  drops or deadlines missed. Mean render time went from 180.161 to 182.787
+  microseconds, maximum from 417.179 to 400.586 and maximum queue wait from
+  14.467 to 15.780. Tests include vet, race detection and voice inference.
+- Three [relay trials](../../tests/bench_relay.py) each delivered 240 input
+  reports, 960 audio blocks and the same six normal trigger transitions
+  (digest `5fe1950da8`). No normal gap exceeded 8 ms. With 4,096 extra
+  alternating edges the backlog fell from 2,111–2,436 to 32. Overload
+  processing in the callbacks rose from about 2.8 to 4.37–4.71 ms. The
+  largest gaps fell from 19.0–19.4 to 8.47–8.81 ms, still **one gap over
+  8 ms** per burst. All six workers stopped. These are synthetic results,
+  not a guarantee of physical timing.
+
+Review reproduced and fixed additional failures in the integrated tree.
+A malformed second trigger can no longer leave the first one bound.
+A lost logging destination cannot interrupt Auto or relay cleanup. A slow
+DSP call cannot revive an expired level or deliver a native tick after
+disconnect. A synchronous stop, target change or shutdown cancels desktop
+startup. Conflicting capture records cannot reclassify a failed exit.
+A closed Horizon acknowledgment pipe still requires a complete last record.
+Apex 6 reads the Auto grant before its preset and treats selector aliases
+as one pad. Duplicate grants are rejected without changing the file.
+
+Phase 6 passed through `a115af5`. Verified 64 backend scripts, 11 Qt
+model scripts including 935 custom checks, 483 shell cases, 184 QML cases,
+40 generated types and 120 constant properties, zero-warning qmllint,
+mypy on 58 files, Python 3.9, REUSE, actionlint, version selection, audio,
+voice and staging. Reran the backend and affected Qt cases after review.
+Physical trigger restoration, relay reconnect feel, live game and audio
+behavior still require separate device acceptance.
+
+### Phase 7
+
+Check the installed command graph, split source installation and probes,
+remove the remaining import exceptions and exercise a new device build
+and mapping action. The third exercise ran during the supervisor change.

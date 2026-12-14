@@ -112,7 +112,7 @@ func TestPipeWireReplay(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	cmd, err := recorder(ctx, serial)
+	cmd, _, err := recorder(ctx, serial)
 	if err != nil {
 		t.Fatal(err)
 	}

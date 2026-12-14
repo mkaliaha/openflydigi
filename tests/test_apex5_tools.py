@@ -77,6 +77,16 @@ class Apex5ToolsTests(unittest.TestCase):
         self.assertEqual(code, 0, output)
         opened.assert_not_called()
 
+    def test_wrapper_skips_invalid_preset_without_claim_or_reset(self):
+        (self.root / "gamelist.json").write_text(json.dumps({"data": [{
+            "id": 1, "enGameName": "Test", "isVibration": True, "vibParams": "1,2,3,4",
+            "vibParamsRight": "bad"}]}))
+        with patch.object(registry, "open_capable_pad") as opened:
+            code, output = self.run_tool("flydigi-run", "Test", "--", sys.executable, "-c", "pass")
+        self.assertEqual(code, 0, output)
+        self.assertIn("invalid preset", output)
+        opened.assert_not_called()
+
     def test_wrapper_resets_original_pad_after_bus_changes(self):
         # A sleeping Apex appears ahead of the selected pad while the game runs.
         self.devices.insert(0, {"kind": "pad", "code": "k5", "present": False})

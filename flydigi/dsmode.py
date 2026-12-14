@@ -27,7 +27,7 @@ USB devices, which is a local privilege-escalation primitive -- one of those
 devices is a keyboard. A user-driven switch costs one authentication and grants
 nothing lasting.
 """
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import errno
 import fcntl
 import os
@@ -117,8 +117,9 @@ def attached(server, args, log, *, native=False):
     """Attach while privileged, then bind the physical UUID before serving USB."""
     if not usbip.module_loaded() and not usbip.load_module():
         raise RuntimeError("vhci-hcd is not loaded and modprobe could not load it")
-    port = server.attach(serve=False)
-    try:
+    with ExitStack() as cleanup:
+        cleanup.callback(server.detach)
+        port = server.attach(serve=False)
         log(f"virtual DualSense attached on vhci port {port}")
         hide = getattr(args, 'hide_physical', False)
         with pad_mask.mask_session(hide, log) as mask:
@@ -128,17 +129,16 @@ def attached(server, args, log, *, native=False):
             with ds5_session.claim(selector, native=native, motors=args.motors,
                                    logged=args.desktop_log, hide_physical=hide,
                                    fusion_triggers=getattr(args, "fusion_triggers", False)) as publish:
-                if mask:
-                    mask.changed = publish
-                server.device.features = feature_reports(selector)
-                server.start()
-                try:
-                    yield selector, publish, mask
-                finally:
+                # Once the UUID is ours, keep it through callback-thread
+                # termination, socket shutdown and physical mask restoration.
+                with ExitStack() as session:
                     if mask:
-                        mask.restore()
-    finally:
-        server.detach()
+                        session.callback(mask.restore)
+                        mask.changed = publish
+                    session.callback(cleanup.close)
+                    server.device.features = feature_reports(selector)
+                    server.start()
+                    yield selector, publish, mask
 
 
 def relay_argv(haptics=True, motors=True, quiet=True, extra=(), device=None,

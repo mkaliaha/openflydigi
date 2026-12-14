@@ -11,8 +11,8 @@ import sys
 import time
 import wave
 
-from ... import (device, ds5_session, gpa6, identity, registry, waveform, xhaptics,
-                 xhaptics_diagnostics)
+from ... import device, ds5_session, gpa6, identity, registry, waveform, xhaptics
+from ...runtime.playback import control
 from ...drivers import bus
 from .session import Invocation
 
@@ -72,8 +72,8 @@ def forza(job: Invocation) -> int:
     playback = dict(path=ctrl.path, game=args.game, stream=f"UDP {args.port}")
     selector = "uid:" + uid
     with ds5_session.claim(selector, native=True, playback=playback) as publish, \
-            xhaptics_diagnostics.record(selector, args.diagnostics, args.game, playback["stream"],
-                                       preset=args.preset) as log:
+            control(selector, args.diagnostics, args.game, playback["stream"],
+                    preset=args.preset) as monitor:
         with ctrl.claim():
             info = identity.require_apex6_info(ctrl)
             if protocol.uid() != args.device[4:].lower():
@@ -83,7 +83,7 @@ def forza(job: Invocation) -> int:
         playback.update(features={k: info[k] for k in ("trigger_haptic", "haptic_grip")}, preset=args.preset)
         publish()
         return xhaptics_racing.play(ctrl, args.device[4:].lower(), command, experimental=args.experimental,
-                                   grips=info["haptic_grip"], diagnostics=log, synchronize=True)
+                                   grips=info["haptic_grip"], control=monitor, synchronize=True)
 
 
 def fusion(job: Invocation) -> int:
@@ -104,8 +104,8 @@ def fusion(job: Invocation) -> int:
     ctrl, uid = job.device.handle, job.device.uid
     playback = dict(path=ctrl.path, game=args.profile or "default", stream=args.stream)
     with ds5_session.claim("uid:" + uid, native=True, playback=playback) as publish, \
-            xhaptics_diagnostics.record("uid:" + uid, getattr(args, "diagnostics", None),
-                                       playback["game"], args.stream) as log, \
+            control("uid:" + uid, getattr(args, "diagnostics", None),
+                    playback["game"], args.stream) as monitor, \
             waveform.rumble_reader(ctrl, experimental=args.experimental, expected_uid=uid) as (fd, info):
         playback["features"] = {k: info[k] for k in ("trigger_haptic", "haptic_grip")}
         publish()
@@ -119,7 +119,7 @@ def fusion(job: Invocation) -> int:
                 raise identity.WrongDevice("no supported Fusion outputs selected")
             return xhaptics.play(ctrl, uid, command, fd, experimental=args.experimental,
                                  trigger_profile=(args.triggers or "auto") if triggers else None,
-                                 grips=grips, diagnostics=log)
+                                 grips=grips, control=monitor)
         return subprocess.run(command, pass_fds=(fd,)).returncode
 
 

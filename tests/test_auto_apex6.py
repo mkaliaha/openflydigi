@@ -14,7 +14,8 @@ import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from flydigi import auto_apex6 as auto, ds5_session, xhaptics_desktop as desktop, xhaptics_diagnostics as diag
+from flydigi import auto_apex6 as auto, ds5_session, xhaptics_desktop as desktop
+from flydigi.runtime.auto_playback import Session
 
 PAD = "uid:" + "ab" * 16
 SECOND = "uid:" + "cd" * 16
@@ -50,12 +51,37 @@ class AutoTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             desktop.set_auto(PAD, "default", True)
 
-    def test_listing_escaped_labels_and_missing_renderer(self):
-        result = subprocess.CompletedProcess([], 0, '52\t"Example"\t"Example"\t"menu\\tgame"\n')
-        with patch.object(desktop, "RENDERER", Path(sys.executable)), patch.object(subprocess, "run", return_value=result):
-            self.assertEqual(desktop.streams(), [{"serial": "52", "label": "Example · menu\tgame · #52"}])
-        with patch.object(desktop, "RENDERER", Path("/no/such/renderer")), self.assertRaisesRegex(ValueError, "make -C"):
-            desktop.streams()
+    def test_switching_selector_case_edits_one_uuid_and_preserves_other_routes(self):
+        with desktop.profiles.editing():
+            path = desktop.profiles.directory()
+            (path / "auto.json").write_text(json.dumps({PAD.upper(): ["42", "future"], SECOND: ["Example"]}))
+            (path / "racing.json").write_text(json.dumps({
+                PAD.upper(): {"3230": "enhanced"}, SECOND: {"3230": "balanced"}}))
+            self.assertEqual(desktop.automatic()[PAD], ["42", "future"])
+            self.assertEqual(desktop.racing_modes()[PAD]["3230"], "enhanced")
+            desktop.set_auto(PAD, "42", False)
+            desktop.set_auto(SECOND.upper(), "Example2", True)
+            desktop.set_racing_mode(PAD.upper(), "3230", "audio")
+            self.assertEqual(desktop.automatic(), {PAD: ["future"], SECOND: ["Example", "Example2"]})
+            self.assertEqual(desktop.racing_modes(), {PAD: {"3230": "audio"}, SECOND: {"3230": "balanced"}})
+
+    def test_ambiguous_routes_fail_closed_without_overwriting_preferences(self):
+        with desktop.profiles.editing():
+            for name, value, read, modify in (
+                ("auto.json", '["42"]', desktop.automatic, lambda: desktop.set_auto(PAD, "42", False)),
+                ("racing.json", '{"3230":"enhanced"}', desktop.racing_modes,
+                 lambda: desktop.set_racing_mode(PAD, "3230", "audio")),
+            ):
+                path = desktop.profiles.directory() / name
+                for alias in (PAD, PAD.upper()):
+                    contents = f'{{"{PAD}": {value}, "{alias}": {value}}}'
+                    path.write_text(contents)
+                    with self.subTest(name=name, alias=alias):
+                        with self.assertRaises(ValueError):
+                            read()
+                        with self.assertRaises(ValueError):
+                            modify()
+                        self.assertEqual(path.read_text(), contents)
 
     def test_native_client_pid_and_running_outputs_only(self):
         client = {"type": "PipeWire:Interface:Client", "id": 8, "info": {"props": {"application.process.id": 13}}}
@@ -86,51 +112,11 @@ class AutoTests(unittest.TestCase):
         self.assertEqual(auto.matching_streams({123: (GAME, 0)}, nodes), {})
         self.assertEqual(auto.matching_streams({}, nodes), {})
 
-    def test_stream_closes_before_game_or_while_game_keeps_running(self):
-        alive = {10: (GAME, 2), 11: (GAME, 0)}
-        wrapper = {11: (GAME, 0)}
-        for exits in (True, False):
-            with self.subTest(exits=exits), patch.object(diag, "Scanner") as scanner, \
-                    patch.object(desktop, "titles", return_value=([dict(GAME, label="Example")], [])), \
-                    patch.object(desktop, "playback_nodes", return_value=[]), \
-                    patch.object(auto.time, "monotonic", return_value=10) as clock, \
-                    patch.object(auto.time, "sleep") as sleep, patch("sys.stderr"):
-                sleep.side_effect = lambda dt: setattr(clock, "return_value", clock.return_value + dt)
-                refresh = scanner.return_value.refresh
-                refresh.side_effect = [alive] * 12 + [wrapper if exits else alive]
-                with diag.record(PAD, "Auto", "42", "34") as log:
-                    log.receive(b'XH_STATS {"input":0.5,"gripPeak":0,"triggerPeak":0,"voice":false}')
-                    log.receive(b"xhaptics-render: pw-record: exit status 1")
-                    log.result = log.renderer_result(1)
-                self.assertEqual(clock.return_value, 13)
-                data = diag.latest(PAD)
-                self.assertEqual(data["status"], "Stopped" if exits else "Failed")
-                self.assertIn("Game exited" if exits else "still running", data["log"])
-
-    def test_capture_errors_are_not_game_exits(self):
-        with patch.object(desktop, "titles", return_value=([dict(GAME, label="Example")], [])), \
-                patch.object(diag, "game_exited") as check, patch("sys.stderr"):
-            for mode in ("Manual", "Auto"):
-                with diag.record(PAD, mode, "42", "34") as log:
-                    log.receive(b"xhaptics-render: pw-record: exit status 1")
-                    self.assertEqual(log.renderer_result(1), 1)  # No audio received.
-                    log.last_sample = 1
-                    with patch.object(desktop, "playback_nodes", return_value=[{"object.serial": 34}]):
-                        self.assertEqual(log.renderer_result(1), 1)
-                    with patch.object(desktop, "playback_nodes", side_effect=OSError("offline")):
-                        self.assertEqual(log.renderer_result(1), 1)
-                    with patch.object(desktop, "playback_nodes", return_value=[]):
-                        if mode == "Manual":
-                            self.assertEqual(log.renderer_result(1), 1)
-                        log.capture_ended = False
-                        self.assertEqual(log.renderer_result(1), 1)
-            check.assert_not_called()
-
     def test_detector_allows_shutdown_grace_and_skips_wrapper_only_matches(self):
         desktop.set_auto(PAD, "42", True)
         engine = auto.Engine()
         proc = Mock(poll=Mock(return_value=None))
-        engine.players[PAD] = "42", "1", proc
+        engine.sessions.players[PAD] = Session("42", "audio", "1", proc)
         with patch.object(desktop, "titles", return_value=([GAME], [])), \
                 patch.object(auto, "Scanner") as scanner, patch.object(desktop, "playback_nodes", return_value=[]):
             refresh = scanner.return_value.refresh
@@ -140,7 +126,22 @@ class AutoTests(unittest.TestCase):
             refresh.return_value = {11: (GAME, 0)}
             engine.tick()
             proc.terminate.assert_called_once()
-            self.assertFalse(engine.missing_since)
+            self.assertFalse(engine.sessions.players)
+
+    def test_new_horizon_grant_cannot_start_before_its_selected_mode(self):
+        # The desktop writes the preset first, then enables automatic playback.
+        # Publish both changes immediately before the engine sees that grant.
+
+        def publish_grant():
+            desktop.set_racing_mode(PAD, "3230", "enhanced")
+            return {PAD: ["3230"]}
+
+        engine = auto.Engine()
+        self.assertEqual(desktop.automatic(), {})
+        with patch.object(desktop, "automatic", side_effect=publish_grant), \
+                patch.object(engine, "candidates", return_value={}) as candidates:
+            engine.tick()
+        candidates.assert_called_once_with({PAD: {"3230": "enhanced"}})
 
     def test_horizon_udp_uses_one_listener_and_follows_game_without_audio(self):
         game = dict(key="3230", process="ForzaHorizon6", racingReady=True)
@@ -167,20 +168,95 @@ class AutoTests(unittest.TestCase):
             self.assertEqual(argv[-8:], ["--game", "3230", "--preset", "enhanced", "--duration", "0s",
                                          "--diagnostics", "Auto"])
             engine.tick()
-            self.assertEqual(set(engine.players), {PAD})
+            self.assertEqual(set(engine.sessions.players), {PAD})
             launch.assert_called_once()
             proc.terminate.assert_not_called()
             proc.poll.return_value = 1  # Disconnected first pad is in retry backoff.
             engine.tick()
-            self.assertEqual(set(engine.players), {SECOND})
-            self.assertEqual(engine.players[SECOND][1], "balanced")
+            self.assertEqual(set(engine.sessions.players), {SECOND})
+            self.assertEqual(engine.sessions.players[SECOND].source, "balanced")
             proc.poll.return_value = None
             matches.return_value = {}
             engine.tick()
             proc.terminate.assert_called_once()
-            self.assertFalse(engine.players)
+            self.assertFalse(engine.sessions.players)
             nodes.assert_not_called()
             audible.assert_not_called()
+
+    def test_catalog_failure_preserves_eligible_listener_but_cannot_restore_permission(self):
+        game = dict(key="3230", process="ForzaHorizon6", racingReady=True)
+        desktop.set_racing_mode(PAD, game["key"], "enhanced")
+        desktop.set_auto(PAD, game["key"], True)
+        desktop.set_auto(SECOND, "42", True)
+        engine = auto.Engine()
+        with patch.object(desktop, "titles", return_value=([game], [])) as titles, \
+                patch.object(auto, "Scanner") as scanner, patch.object(subprocess, "Popen") as launch:
+            scanner.return_value.refresh.return_value = {10: (game, 2)}
+            proc = launch.return_value
+            proc.poll.return_value = None
+            engine.tick()
+            titles.side_effect = ValueError("unreadable catalog")
+            with patch.object(sys, "stdout", Mock(write=Mock(side_effect=ValueError))):
+                engine.tick()
+            proc.terminate.assert_not_called()
+            self.assertIn(PAD, engine.sessions.players)
+            desktop.set_auto(PAD, game["key"], False)
+            engine.tick()
+            proc.terminate.assert_called_once()
+            launch.assert_called_once()
+            self.assertFalse(engine.sessions.players)
+
+    def test_one_failed_launch_and_missing_audio_tool_preserve_another_uuid(self):
+        for selector in (PAD, SECOND):
+            desktop.set_auto(selector, "42", True)
+        engine = auto.Engine()
+        surviving = Mock(poll=Mock(return_value=None))
+        with patch.object(engine, "candidates", return_value={("42", "audio"): ["1", "2"]}), \
+                patch.object(auto, "audible", return_value=True) as probe, \
+                patch.object(subprocess, "Popen", side_effect=[OSError("busy"), surviving]) as launch:
+            engine.tick()
+            self.assertEqual(launch.call_count, 2)
+            self.assertEqual(set(engine.sessions.players), {SECOND})
+            probe.side_effect = OSError("no recorder")
+            engine.tick()
+            self.assertEqual(engine.sessions.players[SECOND].process, surviving)
+            self.assertEqual(launch.call_count, 2)
+            surviving.terminate.assert_not_called()
+            engine.sessions.close()
+            surviving.terminate.assert_called_once()
+
+    def test_stop_during_audio_probe_prevents_late_start(self):
+        desktop.set_auto(PAD, "42", True)
+        stopping = Mock(return_value=False)
+        engine = auto.Engine(stopping)
+
+        def stop(_):
+            stopping.return_value = True
+            return True
+
+        with patch.object(engine, "candidates", return_value={("42", "audio"): ["1"]}), \
+                patch.object(auto, "audible", side_effect=stop), \
+                patch.object(subprocess, "Popen") as launch:
+            engine.tick()
+            launch.assert_not_called()
+
+    def test_clean_exit_on_persistent_source_observes_retry_delay(self):
+        desktop.set_auto(PAD, "42", True)
+        engine = auto.Engine()
+        with patch.object(engine, "candidates", return_value={("42", "audio"): ["1"]}), \
+                patch.object(auto.time, "monotonic", return_value=0) as now, \
+                patch.object(engine.sessions.output, "audible", return_value={"1"}), \
+                patch.object(subprocess, "Popen", return_value=Mock(poll=Mock(return_value=0))) as launch:
+            engine.tick()
+            now.return_value = 1
+            engine.tick()
+            now.return_value = 5
+            engine.tick()
+            launch.assert_called_once()
+            now.return_value = 6
+            engine.tick()
+            self.assertEqual(launch.call_count, 2)
+            engine.sessions.close()
 
     def test_silence_recreation_worker_exit_reconnect_and_game_exit(self):
         engine = auto.Engine()
@@ -196,8 +272,8 @@ class AutoTests(unittest.TestCase):
                 engine.tick()
                 launch.assert_not_called()
             engine.tick()
-            first = engine.players[PAD][2]
-            self.assertEqual(engine.players[PAD][:2], ("42", "2"))
+            first = engine.sessions.players[PAD].process
+            self.assertEqual((engine.sessions.players[PAD].game, engine.sessions.players[PAD].source), ("42", "2"))
             self.assertIn(PAD, launch.call_args.args[0])
             self.assertIn("--watch", launch.call_args.args[0])
             argv = launch.call_args.args[0]
@@ -208,21 +284,21 @@ class AutoTests(unittest.TestCase):
             audible.side_effect = lambda serial: serial == "1"
             engine.tick()
             first.terminate.assert_called_once()
-            self.assertEqual(engine.players[PAD][1], "1")
+            self.assertEqual(engine.sessions.players[PAD].source, "1")
             candidates.return_value = {("42", "audio"): ["3"]}
             audible.side_effect = lambda _: True
             engine.tick()
-            self.assertEqual(engine.players[PAD][1], "3")
-            engine.players[PAD][2].poll.return_value = 1
+            self.assertEqual(engine.sessions.players[PAD].source, "3")
+            engine.sessions.players[PAD].process.poll.return_value = 1
             engine.tick()
-            self.assertFalse(engine.players)
-            engine.retry[PAD] = 0
+            self.assertFalse(engine.sessions.players)
+            engine.sessions.retry[PAD] = 0
             engine.tick()
-            last = engine.players[PAD][2]
+            last = engine.sessions.players[PAD].process
             candidates.return_value = {}
             engine.tick()
             last.terminate.assert_called_once()
-            self.assertFalse(engine.players)
+            self.assertFalse(engine.sessions.players)
 
 
 if __name__ == "__main__":

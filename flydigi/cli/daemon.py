@@ -6,8 +6,8 @@
 import argparse
 
 from .common import Effect, register, resolve, run
-from flydigi.auto_engines import ENGINES
-from flydigi.auto_mode import stop_on_signal, supervise
+from flydigi.runtime.engines import ENGINES
+from flydigi.runtime.supervisor import stop_on_signal, supervise
 
 
 def command(argv, context):

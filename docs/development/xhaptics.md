@@ -680,6 +680,52 @@ The Python owner paces reports independently. This gives the desktop and
 daemon their existing Python entry points with a single optional Go binary.
 Monitor capture latency and missed voice windows during sustained playback.
 
+### Renderer listing and control records
+
+Set `OPENFLYDIGI_XHAPTICS_EVENTS=1` in the renderer's environment to
+request version 1. With `-list`, stdout contains one JSON object. The
+`streams` array is empty when there are no playback nodes.
+
+```json
+{
+  "version": 1,
+  "streams": [{
+    "object.serial": 42,
+    "media.class": "Stream/Output/Audio",
+    "application.name": "Game",
+    "node.name": "play",
+    "media.name": "audio"
+  }]
+}
+```
+
+During playback, read stderr in complete lines. Each control record starts
+with `XH_EVENT ` followed by a JSON object with `version` and `event`.
+Ignore empty lines and keep ordinary messages for the human log.
+
+| Event | Additional fields | Meaning |
+|---|---|---|
+| `startup` | None | The renderer has started. Capture and output are still pending. |
+| `capture_ready` | `serial` | The selected PipeWire stream delivered its first complete 512-frame hop. A silent hop counts. |
+| `waiting` | None | The Horizon listener has bound its port and finished setup. |
+| `levels` | `input`, `gripPeak`, `triggerPeak`, `voice` | Peak amplitudes over a reporting window and whether speech filtering is enabled. |
+| `failure` | `code`, `message` | `capture_ended` means an established capture closed unexpectedly. Other errors use `renderer`. |
+| `exit` | `status` | Intended process exit code. Check the actual process status too. |
+
+The [Python reader](../../flydigi/runtime/playback.py) decides whether an
+established Auto capture ended because the game exited. A missing executable
+or a truncated first hop cannot establish capture. The [meter writer](../../xhaptics/cmd/xhaptics-render/meters.go)
+formats records off the audio loop. It can drop a level report when its
+queue is full. The binary channels keep their separate timing contracts.
+Fusion uses 101-byte records with one mask per eight 1 ms ticks. Horizon
+sends 25-byte records and waits for one acknowledgement per record in
+`-motor-ack` mode, including a mode change followed by a waveform.
+
+Without the new environment variable, `-list` still writes tab-separated
+rows and `OPENFLYDIGI_XHAPTICS_STATS=1` still requests `XH_STATS` lines.
+[The decoder](../../flydigi/codecs/renderer.py) accepts those formats
+from an older renderer as well.
+
 ## Desktop handoff
 
 The [xHaptics page](../../gui/qml/pages/XHapticsPage.qml) appears for Apex 6
@@ -764,6 +810,23 @@ select a racing preset. UDP Auto listens when the game executable appears,
 including while the game is silent, and releases the port when the game exits.
 
 ### Verification
+
+The following checks use synthetic input, a simulated controller and a
+[shared set of motor records](../../xhaptics/cmd/xhaptics-render/testdata/playback.json).
+The Python test uses a simulated clock at the packet deadlines and injects
+a 104 ms pause. The optional Go measurement paces 300 hops at 48 kHz. It
+counts packets delivered at least 8 ms after the producing
+hop was due, including host scheduling delay. Repeat on the same host to
+compare changes.
+
+```sh
+python3 tests/test_playback_workload.py
+(
+  cd xhaptics
+  XHAPTICS_TEST_PACED=1 OPENFLYDIGI_XHAPTICS_EVENTS=1 OPENFLYDIGI_XHAPTICS_STATS=1 \
+    go test -count=1 -v -run 'TestPlaybackGolden|TestPacedPlayback' ./cmd/xhaptics-render
+)
+```
 
 Run `python3 tests/test_apex6_xhaptics_gui.py` for the offscreen editor and
 launcher lifecycle, `python3 tests/test_auto_apex6.py` for simulated detection
@@ -871,7 +934,7 @@ ordinary rumble alone with live game audio and rumble together. Forza Data Out u
 - [x] Build the [Apex 6 xHaptics page](#desktop-handoff) with manual playback, live tuning, profile management and per-game Auto preferences.
 - [x] Match the running game to its audio streams. Handle multiple streams, silent streams and stream recreation.
 - [ ] Use a native [PipeWire stream](https://docs.pipewire.org/page_streams.html) for graph timestamps and discontinuity flags. Keep the bounded queue and 512-frame hops. Keep locks, inference, HID access and logging off the real-time callback.
-- [x] Register Apex 6 with the [daemon](../../flydigi/auto_engines.py) to detect games, load profiles and start or stop playback.
+- [x] Register Apex 6 with the [daemon](../../flydigi/runtime/engines.py) to detect games, load profiles and start or stop playback.
 - [x] Coordinate device ownership with the DualSense relay and recover sessions after disconnects.
 - [x] Start manual desktop playback on an Apex 6 Pro and confirm grip and trigger feedback in Onimusha.
 - [x] Retest the corrected Balanced grip and Punch trigger mix in Onimusha on the Pro. Verify packet delivery and settings restoration. [Three-minute Manual retest](../research/xhaptics.md#onimusha-audio-preset-retest-on-the-apex-6-pro)

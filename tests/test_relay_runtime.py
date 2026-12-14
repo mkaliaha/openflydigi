@@ -1,0 +1,449 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+
+"""DualSense lifecycle tests with fake handles, clocks and local notifications."""
+from contextlib import contextmanager, nullcontext
+from pathlib import Path
+import select
+import sys
+import threading
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from flydigi import ds5, ds5_apex6, dsmode, relay, uhid, usbip
+from flydigi.runtime import uhid_relay, usbip_relay
+from flydigi.runtime.legacy_relay import LegacyInput
+from flydigi.runtime.legacy_feedback import Inbox, LegacyFeedback, MAX_EDGES, MAX_LATENCY
+from flydigi.runtime.relay_workers import RelayWorker, Wakeup
+
+
+class HandleTests(unittest.TestCase):
+    def test_interrupted_publication_cannot_leak_an_input_reader(self):
+        for failure in (KeyboardInterrupt(), RuntimeError("publish")):
+            reader = Mock()
+            link = relay.PadLink(want_ctrl=False, identified=Mock(side_effect=failure))
+            link.entry, link.uid, link.usb_root = {}, "9a" * 13, "stub"
+            with patch.object(link, "_open_reader", return_value=(reader, "mock", None)), \
+                    patch.object(link, "_verify_input_peer"), \
+                    patch.object(relay.evdev, "usb_device_of_hidraw", return_value="stub"):
+                with self.assertRaises(type(failure)):
+                    link.open()
+                link.close()
+                reader.close.assert_called_once()
+
+    def test_closed_log_cannot_skip_cleanup_of_other_outputs(self):
+        link = relay.PadLink(log=Mock(side_effect=BrokenPipeError))
+        link._motion_requested = link.has_triggers = True
+        ctrl = link.ctrl = Mock()
+        with patch.object(relay.motion, "disable", return_value=False), \
+                patch.object(relay.effects, "rumble") as rumble, \
+                patch.object(relay.effects, "reset_triggers") as reset:
+            link.close()
+        rumble.assert_called_once_with(ctrl, 0, 0, wait=0.0)
+        reset.assert_called_once_with(ctrl)
+        ctrl.close.assert_called_once()
+
+    def test_motion_enable_needs_cleanup_even_without_an_ack(self):
+        for failure in (None, KeyboardInterrupt()):
+            reader, ctrl = Mock(), Mock()
+            link = relay.PadLink()
+            with patch.object(link, "_open_reader", return_value=(reader, "mock", None)), \
+                    patch.object(link, "_open_ctrl", return_value=(ctrl, None)), \
+                    patch.object(relay.motion, "enable", side_effect=failure, return_value=False), \
+                    patch.object(relay.motion, "disable") as disable, \
+                    patch.object(relay.effects, "rumble"):
+                if failure:
+                    with self.assertRaises(KeyboardInterrupt):
+                        link.open()
+                else:
+                    self.assertTrue(link.open()[0])
+                self.assertFalse(link.motion_on)
+                link.close()
+                disable.assert_called_once_with(ctrl)
+                reader.close.assert_called_once()
+                ctrl.close.assert_called_once()
+
+    def test_uhid_creation_and_destruction_release_the_fd_on_short_write(self):
+        for starting in (True, False):
+            with patch.object(uhid.os, "open", return_value=77), \
+                    patch.object(uhid.os, "close") as close, \
+                    patch.object(uhid.os, "write", return_value=1 if starting else uhid.EVENT_SIZE) as write:
+                with self.assertRaises(uhid.UHIDError):
+                    device = uhid.Device("mock", 1, 2, bytes(4))
+                    write.return_value = 1
+                    device.destroy()
+                close.assert_called_once_with(77)
+
+
+class WorkerTests(unittest.TestCase):
+    def test_return_and_base_exception_wake_a_blocking_owner(self):
+        for failure in (None, SystemExit("child exited")):
+            with Wakeup() as wake, patch.object(threading, "excepthook") as hook:
+                worker = RelayWorker("test", Mock(side_effect=failure))
+                worker.on_exit = wake.notify
+                try:
+                    worker.start()
+                    self.assertEqual(select.select([wake.fd], [], [], 1.0)[0], [wake.fd])
+                    self.assertTrue(worker.done.is_set())
+                    with self.assertRaises(RuntimeError) as caught:
+                        worker.check()
+                    self.assertIs(caught.exception.__cause__, worker.failed)
+                    if failure:
+                        self.assertIs(worker.failed, failure)
+                finally:
+                    worker.close()
+                hook.assert_not_called()
+                with self.assertRaises(RuntimeError):
+                    worker.start()
+
+    def test_usb_server_unblocks_before_join_and_closes_sockets_last(self):
+        server = usbip.Server(Mock())
+        reading, unblock = threading.Event(), threading.Event()
+        lifecycle = []
+
+        def receive():
+            reading.set()
+            if not unblock.wait(1):
+                raise AssertionError("detach did not interrupt the read")
+            lifecycle.append("interrupted")
+            raise usbip.UsbIpError("closed")
+
+        server._sock = Mock()
+        server._sock.shutdown.side_effect = lambda _: unblock.set()
+        server._sock.close.side_effect = lambda: lifecycle.append("closed")
+        with patch.object(server, "_one_pdu", side_effect=receive):
+            server.start()
+            try:
+                self.assertTrue(reading.wait(1))
+            finally:
+                server.detach()
+        self.assertIsNone(server.failed)
+        self.assertEqual(lifecycle, ["interrupted", "closed"])
+        self.assertTrue(server.worker.done.is_set())
+
+    def test_detach_and_unmask_are_inside_uuid_claim_even_on_start_failure(self):
+        for fail in (True, False):
+            events = []
+
+            @contextmanager
+            def claim(*args, **kwargs):
+                events.append("claim")
+                try:
+                    yield Mock()
+                finally:
+                    events.append("unlock")
+
+            args = SimpleNamespace(device="uid:" + "13" * 13, motors=False, desktop_log=False,
+                                   hide_physical=True, stay_root=False)
+            server, mask = Mock(), Mock()
+            server.detach.side_effect = lambda: events.append("detach")
+            server.start.side_effect = RuntimeError("start") if fail else None
+            mask.restore.side_effect = lambda: events.append("restore")
+            with patch.object(dsmode.usbip, "module_loaded", return_value=True), \
+                    patch.object(dsmode.pad_mask, "mask_session", return_value=nullcontext(mask)), \
+                    patch.object(dsmode, "drop_privileges"), \
+                    patch.object(dsmode.ds5_session, "claim", claim):
+                with self.assertRaisesRegex(RuntimeError, "start" if fail else "body"):
+                    with dsmode.attached(server, args, lambda _: None):
+                        raise RuntimeError("body")
+            self.assertEqual(events, ["claim", "detach", "restore", "unlock"])
+
+    def test_native_feedback_failure_wakes_owner_after_cleanup(self):
+        failure = RuntimeError("failed")
+        feedback = ds5_apex6.Feedback("ae" * 16)
+        with Wakeup() as wake, patch.object(feedback, "step", side_effect=failure), \
+                patch.object(feedback, "_disconnect") as cleanup:
+            feedback.worker.on_exit = wake.notify
+            try:
+                feedback.start()
+                self.assertEqual(select.select([wake.fd], [], [], 1)[0], [wake.fd])
+                cleanup.assert_called_once()
+                self.assertIs(feedback.failed, failure)
+            finally:
+                feedback.close()
+
+    def test_native_disconnect_or_stop_during_feed_prevents_tick(self):
+        for stop in (False, True):
+            with self.subTest(stop=stop):
+                feedback = ds5_apex6.Feedback("ae" * 16)
+                feedback.set_connected(True, "fake")
+                feedback.accepting = True
+                session = feedback.session = Mock()
+                feedback.session_epoch = feedback.epoch
+                feedback.on_output(output(motors=(80, 60)))
+                feedback.on_haptics(bytes(8), [(0, 8, 0, 0)])
+                retire = feedback.worker.cancelled.set if stop else lambda: feedback.set_connected(False)
+                session.feed.side_effect = lambda *args, **kwargs: retire()
+                feedback.step()
+                session.tick.assert_not_called()
+
+    def test_native_stop_during_start_skips_physical_mask_and_restores_output(self):
+        handle, session = Mock(), Mock()
+        feedback = ds5_apex6.Feedback("ae" * 16, open_pad=lambda _: handle)
+        feedback.mask = Mock()
+        feedback.set_connected(True, "fake")
+        session.start.side_effect = feedback.worker.cancelled.set
+        session.info = {"haptic_grip": True, "trigger_haptic": True}
+        with patch.object(ds5_apex6, "DualSenseSession", return_value=session):
+            feedback.step()
+        feedback.mask.hide.assert_not_called()
+        session.stop.assert_called_once()
+        handle.close.assert_called_once()
+
+    def test_native_feedback_does_not_start_if_input_went_away_during_open(self):
+        handle = Mock()
+
+        def unplug(_selector):
+            feedback.set_connected(False)
+            return handle
+
+        feedback = ds5_apex6.Feedback("ae" * 16, open_pad=unplug)
+        feedback.set_connected(True, "fake")
+        with patch.object(ds5_apex6, "DualSenseSession") as session:
+            feedback.step()
+            session.assert_not_called()
+            handle.close.assert_called_once()
+
+
+class TransportTests(unittest.TestCase):
+    def setUp(self):
+        self.args = SimpleNamespace(quiet=True, dump=False, no_motion=True, haptics=False, motors=False,
+                                    experimental_apex6=False, verify=False)
+        self.pad = Mock(motion_on=False, lock=threading.RLock(), generation=1, broken=False)
+        self.pad.open.return_value = (True, None)
+        self.pad.poll.return_value = False
+        self.pad.fds.return_value = []
+        self.pad.reader.fileno.return_value = -1
+        for patcher in (patch.object(relay, "PadLink", return_value=self.pad), patch.object(relay, "build_state")):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_motion_battery_release_and_status_survive_transport_extraction(self):
+        self.pad.motion_on = True
+        self.pad.ctrl.fd = 17
+        self.pad.read_motion.side_effect = [
+            ("motion", (1, 2, 3), (4, 5, 6)),
+            ("info", dict(battery_level=3, charging=False, connect_type="wired"))]
+        self.args.gyro_scale, self.args.accel_scale = 3, 5
+        self.pad.drops, self.pad.connected, self.args.verify = 1, True, True
+        source = LegacyInput(self.pad, self.args)
+        emitted = []
+        source.read([17], emit=emitted.append)
+        source.read([17], emit=emitted.append)
+        self.assertEqual(len(emitted), 1)
+        self.assertEqual((source.state.gyro, source.state.accel), ([3, 6, 9], [20, 25, 30]))
+        self.assertEqual(source.state.battery_charge, 6)
+        self.pad.request_info.assert_called_once()
+        inbox = Inbox()
+        inbox.on_output(output(motors=(40, 90)))
+        self.pad.poll.return_value = True
+        self.pad.connected = False
+        self.assertTrue(source.poll(inbox))
+        self.assertEqual(source.state.gyro, [0, 0, 0])
+        self.assertEqual(inbox.take_levels().hid, (0, 0))
+        device = SimpleNamespace(stalls=None, haptic_urbs=100)
+        logs = []
+        with patch.object(usbip_relay.time, "monotonic", side_effect=[0, 10.1]):
+            reports = usbip_relay.Reports(source, inbox, LegacyFeedback(self.pad, inbox),
+                                          device, None, logs.append)
+            reports.tick(10.099)
+        self.assertEqual(dsmode.parse_status(logs[0]), dict(
+            reports=0, evdev=0, motion=1, out=1, iso_urbs=100, pad=0, drops=1, loopback=0))
+
+    def test_virtual_creation_failure_still_releases_input_and_control(self):
+        with patch.object(uhid, "Device", side_effect=uhid.UHIDError("create failed")):
+            with self.assertRaisesRegex(uhid.UHIDError, "create failed"):
+                uhid_relay.serve_pad(self.args, None, None, None, lambda _: None)
+        self.pad.close.assert_called_once()
+
+    def test_usb_server_failure_prevents_opening_any_physical_handle(self):
+        @contextmanager
+        def attached(server, *args, **kwargs):
+            with patch.object(server, "_one_pdu", side_effect=usbip.UsbIpError("lost transport")):
+                server.start()
+                try:
+                    self.assertTrue(server.worker.done.wait(1))
+                    yield None, None, None
+                finally:
+                    server.detach()
+
+        with patch.object(dsmode, "attached", attached), self.assertRaisesRegex(RuntimeError, "lost transport"):
+            usbip_relay.serve(self.args, lambda _: None)
+        self.pad.open.assert_not_called()
+
+    def test_uhid_initial_report_and_worker_failure_drain_before_physical_close(self):
+        events = []
+        device = Mock(fd=73)
+        device.poll.return_value = [(0, output(motors=(40, 80)))]
+        device.send_input.side_effect = lambda _: events.append("initial")
+        self.pad.close.side_effect = lambda: events.append("release")
+
+        @contextmanager
+        def virtual(_selector):
+            try:
+                yield device
+            finally:
+                events.append("destroy")
+
+        select_fd = select.select
+
+        def poll(readers, *args):
+            if not device.poll.called:
+                return [device.fd], [], []
+            ready = select_fd([readers[-1]], [], [], 1.0)
+            if not ready[0]:
+                raise AssertionError("feedback failure did not wake the owner")
+            return ready
+
+        def fail(*args, **kwargs):
+            events.append("feedback")
+            raise relay.DeviceBusy("claim failed")
+
+        with patch.object(uhid_relay, "_virtual", virtual), patch.object(select, "select", poll), \
+                patch.object(relay.effects, "rumble", side_effect=fail):
+            with self.assertRaisesRegex(RuntimeError, "claim failed"):
+                uhid_relay.serve_pad(self.args, None, None, None, lambda _: None)
+        self.assertEqual(events, ["initial", "feedback", "destroy", "release"])
+
+
+def output(*, motors=None, left=None, right=None):
+    data = bytearray(48)
+    data[0] = 2
+    if motors:
+        data[1] |= ds5.FLAG0_MOTOR
+        data[3:5] = bytes(reversed(motors))
+    for trigger, offset, flag in ((right, 11, ds5.FLAG0_RIGHT_TRIGGER), (left, 22, ds5.FLAG0_LEFT_TRIGGER)):
+        if trigger:
+            data[1] |= flag
+            data[offset:offset + len(trigger)] = bytes(trigger)
+    return bytes(data)
+
+
+class LegacyFeedbackTests(unittest.TestCase):
+    def setUp(self):
+        self.now = 1.0
+        self.inbox = Inbox(meter=True, clock=lambda: self.now)
+        self.pad = relay.PadLink()
+        self.pad.has_triggers = True
+        self.pad.ctrl = Mock()
+        self.audio = Mock()
+        self.audio.update.return_value = (64, 80)
+        self.feedback = LegacyFeedback(self.pad, self.inbox, audio=self.audio)
+        patcher = patch.object(relay.effects, "rumble")
+        self.rumble = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def edges(self):
+        return [tuple(call.args[0][6:10]) for call in self.pad.ctrl.send.call_args_list]
+
+    def test_fifo_edges_keep_original_left_motor_before_latest_level(self):
+        for _ in range(2):
+            self.inbox.on_output(output(motors=(10, 20), right=(1, 25, 30), left=(38, 240, 3)))
+        self.inbox.on_output(output(motors=(40, 90), right=(5,)))
+        self.inbox.on_haptics(bytes(8), ())
+        self.feedback.step()
+        self.assertEqual(self.edges(), [(2, 1, 25, 30), (1, 1, 30, 10), (2, 0, 0, 0)])
+        self.rumble.assert_called_once_with(self.pad.ctrl, 64, 90, wait=0.0)
+        self.feedback.step()
+        self.rumble.assert_called_once()
+        self.assertEqual(len(self.edges()), 3)
+        self.now += MAX_LATENCY
+        self.feedback.step()
+        self.rumble.assert_called_with(self.pad.ctrl, 40, 90, wait=0.0)
+
+    def test_pressure_keeps_the_release_before_rearming_and_ignores_unknown(self):
+        self.inbox.on_output(output(left=(1, 23, 45)))
+        for i in range(4096):
+            self.inbox.on_output(output(right=(1, 12, 55) if i % 2 else (5,)))
+        for i in range(100):
+            self.inbox.on_output(output(left=(0xff, i), right=(0xff, i)))
+        self.feedback.step()
+        self.assertEqual(self.inbox.peak_edges, MAX_EDGES)
+        self.assertGreater(self.inbox.dropped_edges, 4000)
+        self.assertEqual(self.edges(), [(1, 1, 23, 45), (2, 0, 0, 0), (2, 1, 12, 55)])
+
+    def test_pcm_is_bounded_and_expires_without_a_new_sample(self):
+        for i in range(120):
+            self.inbox.on_haptics(bytes([i]) * 8, ())
+        self.assertEqual(self.inbox.peak_audio, 8)
+        self.assertEqual(self.inbox.dropped_audio, 119)
+        self.now += MAX_LATENCY + 0.001
+        self.feedback.step()
+        self.audio.update.assert_not_called()
+        self.assertEqual(self.inbox.meter_blocks(), [])
+        self.rumble.assert_called_once_with(self.pad.ctrl, 0, 0, wait=0.0)
+
+    def test_legacy_reconnect_reapplies_only_final_triggers_and_releases_old_levels(self):
+        self.inbox.on_output(output(motors=(20, 50), left=(1, 23, 45), right=(1, 9, 8)))
+        self.feedback.step()
+        self.pad.ctrl = None
+        self.inbox.disconnect()
+        self.inbox.on_output(output(right=(1, 40, 20)))
+        self.feedback.step()
+        self.inbox.on_output(output(right=(1, 30, 55)))
+        self.inbox.on_output(output(right=(5,)))
+        self.pad.generation += 1
+        self.pad.ctrl = Mock()
+        self.feedback.step()
+        self.assertEqual(self.edges(), [(1, 1, 23, 45), (2, 0, 0, 0)])
+        self.rumble.assert_called_with(self.pad.ctrl, 0, 0, wait=0.0)
+
+    def test_slow_dsp_cannot_revive_expired_pcm_or_superseded_hid(self):
+        def slow(block):
+            self.now += MAX_LATENCY + 0.001
+            self.inbox.on_output(output(motors=(0, 0)))
+            self.inbox.on_haptics(bytes([77]) * 8, ())
+            return 77, 95
+
+        self.inbox.on_output(output(motors=(120, 30)))
+        self.inbox.on_haptics(bytes(8), ())
+        self.audio.update.side_effect = slow
+        self.feedback.step()
+        self.rumble.assert_called_once_with(self.pad.ctrl, 0, 0, wait=0.0)
+        self.audio.update.side_effect = None
+        self.feedback.step()
+        self.audio.update.assert_called_with(bytes([77]) * 8)
+        self.rumble.assert_called_with(self.pad.ctrl, 64, 80, wait=0.0)
+
+    def test_motor_release_during_trigger_write_supersedes_the_pending_level(self):
+        def release(payload, wait):
+            self.inbox.on_output(output(motors=(0, 0)))
+
+        self.pad.ctrl.send.side_effect = release
+        self.inbox.on_output(output(left=(1,), motors=(150, 100)))
+        self.feedback.step()
+        self.rumble.assert_called_once_with(self.pad.ctrl, 0, 0, wait=0.0)
+
+    def test_device_loss_or_cancellation_during_a_write_cancels_the_batch(self):
+        for stop in (True, False):
+            with self.subTest(stop=stop):
+                def retire(payload, wait):
+                    if stop:
+                        self.feedback.worker.cancelled.set()
+                    else:
+                        self.pad.generation += 1
+
+                self.pad.ctrl = Mock()
+                self.pad.ctrl.send.side_effect = retire
+                self.inbox = Inbox()
+                self.feedback = LegacyFeedback(self.pad, self.inbox)
+                self.inbox.on_output(output(motors=(99, 50), left=(1,), right=(1,)))
+                self.feedback.step()
+                self.pad.ctrl.send.assert_called_once()
+                self.rumble.assert_not_called()
+
+    def test_unavailable_force_triggers_never_disable_rumble(self):
+        self.pad.has_triggers = False
+        self.inbox.on_output(output(motors=(44, 2), left=(2,), right=(5,)))
+        self.feedback.step()
+        self.pad.ctrl.send.assert_not_called()
+        self.rumble.assert_called_once_with(self.pad.ctrl, 44, 2, wait=0.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

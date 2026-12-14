@@ -7,30 +7,20 @@ from contextlib import contextmanager
 import json
 import logging
 from logging.handlers import RotatingFileHandler
-import math
 import os
 from pathlib import Path
-import select
-import subprocess
 import sys
-import threading
 import time
 
-from . import ds5_session, games, xhaptics_desktop
-from .auto_apex5 import Scanner
+from . import ds5_session, games
 
 
-def game_exited(process):
-    """Proton can close audio before the executable exits. Ignore launcher wrappers."""
-    scanner = Scanner(games.process_index([dict(processGameName=process)]))
-    deadline = time.monotonic() + xhaptics_desktop.GAME_EXIT_GRACE
-    while True:
-        if not any(confidence for _, confidence in scanner.refresh().values()):
-            return True
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            return False
-        time.sleep(min(.25, remaining))
+def report(line: str) -> None:
+    try:
+        print(line, file=sys.stderr, flush=True)
+    except (OSError, ValueError):
+        # A detached terminal cannot change the playback outcome.
+        pass
 
 
 def directory():
@@ -70,11 +60,7 @@ class Recorder:
         self.lines = deque(maxlen=100)
         self.session = None
         self.result = 0
-        self.process = None
-        self.capture_ended = False
         self.last_sample = 0
-        self.done = threading.Event()
-        self.thread = None
         label = label or game
         self.data = dict(mode=mode, controller=selector.lower(), game=label, gameKey=game,
                          stream=stream, status="Running", startedAt=time.time())
@@ -107,97 +93,29 @@ class Recorder:
         except OSError as exc:
             if "error" not in self.data:
                 self.data["error"] = str(exc)
-                print(f"xHaptics diagnostics: {exc}", file=sys.stderr)
+                report(f"xHaptics diagnostics: {exc}")
 
-    def receive(self, raw):
-        line = raw.decode(errors="replace").rstrip()
-        if line.startswith("XH_STATS "):
-            try:
-                sample = json.loads(line[9:])
-                levels = {key: float(sample[key]) for key in ("input", "gripPeak", "triggerPeak")}
-                if not all(math.isfinite(v) for v in levels.values()) or type(sample["voice"]) is not bool:
-                    raise ValueError
-            except (ValueError, KeyError, TypeError, OverflowError):
-                self.event("Invalid renderer level report")
-                return
-            if self.data.get("voice") != sample["voice"]:
-                self.event("Speech filter " + ("on" if sample["voice"] else "off"))
-            self.last_sample = time.monotonic()
-            self.data.update(levels, voice=sample["voice"])
-        elif line:
-            if line.startswith(("xhaptics-render: pw-record:", "xhaptics-render: playback stream ended")):
-                self.capture_ended = True
-            self.event(line)
-            print(line, file=sys.stderr)
+    def sample(self, levels):
+        if self.data.get("voice") != levels.voice:
+            self.event("Speech filter " + ("on" if levels.voice else "off"))
+        self.last_sample = time.monotonic()
+        self.data.update(input=levels.input, gripPeak=levels.grip_peak,
+                         triggerPeak=levels.trigger_peak, voice=levels.voice)
 
-    def monitor(self, pipe):
-        # Drain renderer stderr and publish independently of HID packet deadlines.
-        pending = b""
-        deadline = time.monotonic() + 1
-        while True:
-            if time.monotonic() >= deadline:
-                self.publish()
-                deadline = time.monotonic() + 1
-            if not select.select([pipe], [], [], max(0, deadline - time.monotonic()))[0]:
-                if self.done.is_set():
-                    break
-                continue
-            chunk = os.read(pipe.fileno(), 8192)
-            if not chunk:
-                break
-            *lines, pending = (pending + chunk).split(b"\n")
-            for line in lines:
-                self.receive(line)
-            pending = pending[-4096:]
-        if pending:
-            self.receive(pending)
-
-    def start(self, session, pipe):
+    def attach(self, session):
         self.session = session
         self.event(f"Outputs · grips={session.stream_grips} triggers={session.stream_triggers}")
-        self.thread = threading.Thread(target=self.monitor, args=(pipe,), daemon=True)
-        self.thread.start()
-
-    def finish(self, summary):
-        self.done.set()
-        if self.thread and self.thread.ident is not None:
-            self.thread.join()
-        self.event(summary)
-
-    def renderer_result(self, result):
-        """A lost capture is a normal exit only if both stream and game went away."""
-        if not (result == 1 and self.capture_ended and self.process and self.last_sample):
-            return result
-        try:
-            nodes = xhaptics_desktop.playback_nodes(running_only=False)
-            if any(str(n["object.serial"]) == self.data["stream"] for n in nodes):
-                return result
-            if game_exited(self.process):
-                self.event("Game exited after audio stream closed")
-                return 0
-            self.event("Audio stream disappeared while the game was still running")
-        except (OSError, ValueError, subprocess.SubprocessError) as exc:
-            self.event(f"Could not verify game exit: {exc}")
-        return result
 
 
 @contextmanager
-def record(selector, mode, game, stream, *, preset=None):
+def record(selector, mode, game, stream, *, preset=None, label=None):
     if not mode or not ds5_session.full_selector(selector):
         yield None
         return
-    title = None
     try:
-        titles, _ = xhaptics_desktop.titles()
-        title = next((t for t in titles if t["key"] == game), None)
-    except (OSError, ValueError, TypeError, KeyError):
-        pass
-    try:
-        log = Recorder(selector, mode, game, stream, label=title["label"] if title else None, preset=preset)
-        if mode == "Auto" and title:
-            log.process = title.get("process")
+        log = Recorder(selector, mode, game, stream, label=label, preset=preset)
     except OSError as exc:
-        print(f"xHaptics diagnostics unavailable: {exc}", file=sys.stderr)
+        report(f"xHaptics diagnostics unavailable: {exc}")
         yield None
         return
     try:

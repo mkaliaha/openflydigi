@@ -11,7 +11,6 @@
 import json
 import os
 from pathlib import Path
-import queue
 import sys
 import tempfile
 import threading
@@ -325,17 +324,17 @@ def link_tests(results):
 
 def feedback_tests(results):
     """Run the actual worker while all device and kernel interfaces are fake."""
-    from flydigi.cli.ds5_usbip import serve_pad as serve
+    from contextlib import nullcontext
+    from flydigi.runtime import usbip_relay
     args = SimpleNamespace(dump=False, no_motion=True, gain=1.0, gate=0,
+                           quiet=True, haptics=False, experimental_apex6=False,
                            crossover=120, curve=1.0, motors=True, verify=False)
     failure = relay.DeviceBusy("claim failed")
-    pad = Mock(lock=threading.RLock(), generation=1, drops=0, motion_on=False)
+    pad = Mock(lock=threading.RLock(), generation=1, drops=0, motion_on=False, broken=False)
     pad.open.return_value = (True, None)
     pad.poll.return_value = False
     pad.fds.return_value = []
     pad.reader.fileno.return_value = -1
-    device = SimpleNamespace(stalls=None, first_iso=None)
-    server = Mock(failed=None)
     deadline = time.monotonic() + 2.0
 
     def poll(_readers, _writers, _errors, timeout):
@@ -344,14 +343,15 @@ def feedback_tests(results):
         time.sleep(timeout)
         return [], [], []
 
-    with patch.object(relay, "PadLink", return_value=pad), \
+    with patch.object(usbip_relay.dsmode, "attached", return_value=nullcontext((None, None, None))), \
+            patch.object(relay, "PadLink", return_value=pad), \
             patch.object(relay, "build_state"), \
             patch.object(relay.effects, "rumble", side_effect=failure), \
             patch("select.select", side_effect=poll), \
             patch.object(threading, "excepthook") as hook:
         error = None
         try:
-            serve(args, None, None, None, server, device, None, queue.Queue(), queue.Queue(), [0])
+            usbip_relay.serve(args, lambda _: None)
         except RuntimeError as exc:
             error = exc
         results.append(check("a feedback failure reaches the USB/IP owner",

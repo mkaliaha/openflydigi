@@ -83,7 +83,9 @@ The Apex 5 engine owns its game list, preferences, process scanner, trigger
 bindings and per-game helpers.
 
 The [Apex 6 engine](../../flydigi/auto_apex6.py) reads the [xHaptics Auto preferences](xhaptics.md#automatic-playback).
-With no games enabled it skips process, device and audio scans. For audio it matches running
+With no games enabled it skips process, device and audio scans. A failed
+catalog reload retains the last readable list, while the engine still checks
+current permissions and running processes on each poll. For audio it matches running
 executables, including Proton command lines, to running PipeWire playback nodes by
 process ID or executable name. A short targeted capture checks for audible audio.
 A silent stream cannot start playback. During a quiet scene the current stream
@@ -103,7 +105,9 @@ with the stream still present remain failures.
 
 The detector keeps looking for a matching audible replacement on the same
 controller UUID. If the launcher fails with its original stream still active,
-it waits five seconds before retrying. Disabling Auto, exiting the game or
+it waits five seconds before retrying. This delay also applies to a launch
+failure or an unexpected clean exit with the same source. An unavailable
+audio probe leaves other controllers and an active UDP listener alone. Disabling Auto, exiting the game or
 stopping detection releases the controller.
 
 ```bash
@@ -114,10 +118,13 @@ To plug in another engine, add a named `Engine` to the registry. Its command
 factory returns the argument vector for its executable, which starts in the
 runtime root. Each engine loads its own catalog and configuration, chooses its
 devices, and releases its helpers and devices on SIGTERM. Helpers stay in the
-engine's process group. [Engine registry](../../flydigi/auto_engines.py)
+engine's process group. [Engine registry](../../flydigi/runtime/engines.py)
 
-The supervisor retries an exited engine independently after five seconds.
-On shutdown it signals all engines and allows up to 15 seconds for cleanup.
+The [supervisor](../../flydigi/runtime/supervisor.py) cleans up the process
+group and retries an exited engine independently after five seconds. On
+shutdown it signals all engines and allows up to 15 seconds for cleanup.
+A [test engine](../../tests/test_auto_sessions.py) exercises registration,
+restart and per-controller ownership using a simulated clock.
 
 All registered engines start by default. Repeat `--engine` to select a subset.
 The following options belong to the Apex 5 engine.
@@ -129,10 +136,10 @@ The following options belong to the Apex 5 engine.
 | `--device` | saved primary pad, then first compatible Apex 5 | Pad used by single-pad monitor, telemetry, and bespoke routes. A selector may be a node path, UID or UID prefix, MAC address, or nickname. |
 
 The explicit selector overrides `primary_pad` in the [preferences file](#automatic-mode-policy).
-When neither selector is set, the helper tries pads in node order until one
-passes the `adaptive_triggers` check on its open handle. An explicit or saved
-selector pins the helper to that pad. An unavailable or incompatible selection
-makes the helper exit. The vibration route ignores `--device` and applies command 82
+When neither selector is set, the engine tries pads in node order until one
+passes the `adaptive_triggers` check on its open handle. The engine passes
+the full verified UID to the helper, including for a nickname or path.
+An unavailable or incompatible selection leaves Auto waiting for that pad. The vibration route ignores `--device` and applies command 82
 independently to every compatible pad. Each controller then drives its
 triggers from its own rumble signal.
 
@@ -151,7 +158,8 @@ helper failure or shutdown with a pending reset, the engine
 clears triggers on **all attached adaptive-trigger pads**, even after a
 single-pad route. A partially acknowledged preset has the same cleanup
 obligation. The engine attempts both sides on each eligible pad and
-reports missing acknowledgements by side. Whether command 81 in Normal
+reports missing acknowledgements by side. Disconnected or unconfirmed
+attempted controllers remain visible in the cleanup log. Whether command 81 in Normal
 mode cancels a command 82 vibration bind on hardware is still unmeasured.
 
 ### Automatic-mode policy

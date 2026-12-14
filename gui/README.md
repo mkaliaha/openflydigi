@@ -427,6 +427,13 @@ current target and its drafts.
 Only controllers eligible for the Apex 5 single-pad helpers appear as new
 choices. [xHaptics Auto](../docs/development/xhaptics.md#automatic-playback)
 has its own per-controller configuration.
+
+The [playback status model](models/playback_status.py) consumes complete
+[helper events](../docs/development/xhaptics.md#renderer-listing-and-control-records).
+A successful process launch does not confirm capture. A matching stream
+serial or a ready Horizon listener triggers device refresh. Older helpers
+can still report readiness in human-readable lines. Ignore late events
+during stop and retirement.
 `App.device.error` feeds a single `Kirigami.InlineMessage` on `pageStack`.
 Transient updates use `showPassiveNotification`.
 

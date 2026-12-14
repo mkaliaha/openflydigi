@@ -22,21 +22,22 @@ DAEMON = ROOT / "tools/flydigid"
 THIS = Path(__file__).resolve()
 sys.path.insert(0, str(ROOT))
 
-from flydigi import auto_engines, auto_mode, games, prefs
+from flydigi import games, prefs
+from flydigi.runtime import engines, supervisor
 
 
 def with_second_engine():
     # An independent executable with no Apex 5 options or game data.
-    auto_engines.ENGINES["second"] = auto_engines.Engine(
+    engines.ENGINES["second"] = engines.Engine(
         lambda _args: [sys.executable, str(THIS), "second"])
-    auto_mode.RESTART_DELAY = 0.1
-    auto_mode.STOP_TIMEOUT = 0.5
+    supervisor.RESTART_DELAY = 0.1
+    supervisor.STOP_TIMEOUT = 0.5
     sys.argv = [str(DAEMON), *sys.argv[2:]]
     runpy.run_path(str(DAEMON), run_name="__main__")
 
 
 def second_engine():
-    with auto_mode.stop_on_signal() as stopped:
+    with supervisor.stop_on_signal() as stopped:
         config = Path(os.environ["XDG_CONFIG_HOME"]) / "second-engine.txt"
         setting = config.read_text()
         if setting == "stuck":
@@ -55,15 +56,16 @@ def second_engine():
 def apex5_with_private_ports():
     """Run the regular engine and helpers without claiming a game's UDP port."""
     from flydigi import auto_apex5
-    driver_argv = auto_apex5.driver_argv
+    from flydigi.runtime import auto_output
+    driver_argv = auto_output.driver_argv
 
-    def private_port(game, route, pad=None):
-        argv = driver_argv(game, route, pad)
+    def private_port(game, route):
+        argv = driver_argv(game, route)
         if route in ("telemetry", "bespoke"):
             argv += ["--port", "0"]
         return argv
 
-    auto_apex5.driver_argv = private_port
+    auto_output.driver_argv = private_port
     sys.argv.pop(1)
     auto_apex5.main()
 
@@ -178,7 +180,8 @@ class AutoModeTests(unittest.TestCase):
 
         self.write_catalog([first, added])
         self.await_log("game list reloaded")
-        invalid_updates = (b'{', b'{"data":{}}', b'{"data":[{"processGameNames":"bad"}]}')
+        invalid_updates = (b'{', b'{"data":{}}', b'{"data":[{"processGameNames":"bad"}]}',
+                           json.dumps({"data": [dict(first, vibParamsRight=[1, 2])]}).encode())
         for count, invalid in enumerate(invalid_updates, 1):
             games.write_download(self.catalog, invalid)
             self.await_log("keeping previous game list", count=count)

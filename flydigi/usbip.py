@@ -40,6 +40,8 @@ import struct
 import subprocess
 import threading
 
+from .runtime.relay_workers import RelayWorker
+
 VHCI_SYSFS = "/sys/devices/platform/vhci_hcd.0"
 
 # modprobe spells it with a dash, sysfs and lsmod with an underscore. Both names
@@ -228,9 +230,7 @@ class Server:
         self._send_lock = threading.Lock()
         self._parked = {}  # seqnum -> (ep, length)
         self._parked_lock = threading.Lock()
-        self._stop = threading.Event()
-        self._thread = None
-        self.error = None
+        self.worker = RelayWorker("USB/IP server", self._serve, unblock=self._shutdown)
 
     # -- attach / detach ----------------------------------------------------
 
@@ -272,24 +272,33 @@ class Server:
             raise
 
         if serve:
-            self.start()
+            try:
+                self.start()
+            except BaseException:
+                self.detach()
+                raise
         return self.port
 
     def start(self):
         """Begin answering URBs. Needs no privilege -- the socket is already ours."""
-        if self._thread is not None:
-            return
-        self._thread = threading.Thread(target=self._serve, daemon=True)
-        self._thread.start()
+        if not self.worker.started:
+            self.worker.start()
 
-    def detach(self):
-        """Disconnect our socket. The kernel releases only its associated port."""
-        self._stop.set()
+    def _shutdown(self):
         if self._sock is not None:
             try:
                 self._sock.shutdown(socket.SHUT_RDWR)
             except OSError:
                 pass
+
+    def detach(self):
+        """Stop the callback producer before releasing its socket and port."""
+        try:
+            self.worker.close()
+        finally:
+            self._close_sockets()
+
+    def _close_sockets(self):
         for sock in (self._sock, self._kernel_fd):
             if sock is not None:
                 try:
@@ -366,25 +375,17 @@ class Server:
 
     def _serve(self):
         try:
-            while not self._stop.is_set():
+            while not self.worker.cancelled.is_set():
                 self._one_pdu()
-        except BaseException as exc:  # noqa: BLE001 - recorded, then re-raised
-            if not self._stop.is_set():
-                # Without this the thread dies, the device silently never
-                # enumerates, and the caller keeps happily pushing reports into
-                # a socket nobody is reading.
-                self.error = exc
+        except (OSError, UsbIpError):
+            # shutdown() deliberately interrupts a blocked receive or send.
+            if not self.worker.cancelled.is_set():
                 raise
 
     @property
     def failed(self):
         """The exception that killed the serve thread, or None."""
-        if self.error is not None:
-            return self.error
-        if self._thread is not None and not self._thread.is_alive() \
-                and not self._stop.is_set():
-            return UsbIpError("serve thread exited without an exception")
-        return None
+        return self.worker.failed
 
     def _one_pdu(self):
         header = _read_exactly(self._sock, _BASIC.size)

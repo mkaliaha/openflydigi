@@ -4,11 +4,10 @@
 """Horizon Data Out waveform delivery for Apex 6 controllers."""
 import os
 import select
-import subprocess
-import sys
 import time
 
 from . import gpa6, identity
+from .runtime.playback import Control, child
 from .waveform import GripSession
 
 
@@ -78,29 +77,54 @@ class RacingSession(GripSession):
         self.driving = True
 
 
-def play(ctrl, uid, command, *, experimental, grips, diagnostics=None, synchronize=False):
+STALL_TIMEOUT = 1.0
+
+
+def _records(fd):
+    """Preserve markers across short reads and bound time to a complete record."""
+    partial = b""
+    deadline = time.monotonic() + STALL_TIMEOUT
+    while True:
+        wait = deadline - time.monotonic()
+        if wait <= 0 or not select.select([fd], [], [], wait)[0]:
+            raise OSError("racing renderer stalled")
+        chunk = os.read(fd, RECORD_SIZE * 1024)
+        if not chunk:
+            if partial:
+                raise ValueError("truncated racing waveform")
+            return
+        data = partial + chunk
+        end = len(data) // RECORD_SIZE * RECORD_SIZE
+        partial = data[end:]
+        if end:
+            yield data[:end]
+            deadline = time.monotonic() + STALL_TIMEOUT
+
+
+def _acknowledge(fd, count):
+    # At most 1024 bytes per batch. Do not block on a wedged renderer.
+    if not select.select([], [fd], [], STALL_TIMEOUT)[1]:
+        raise OSError("racing renderer stopped accepting acknowledgements")
+    if os.write(fd, b"\x01" * count) != count:
+        raise OSError("incomplete racing renderer acknowledgement")
+
+
+def play(ctrl, uid, command, *, experimental, grips, control=None, synchronize=False):
     session = RacingSession(ctrl, experimental=experimental, expected_uid=uid,
                             stream_triggers=True, stream_grips=grips)
     if not grips:
         command = [*command, "-rotary-grips"]
     if synchronize:
         command = [*command, "-motor-ack"]
-    with subprocess.Popen(command, stdin=subprocess.PIPE if synchronize else None,
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE if diagnostics else None) as worker:
-        try:
-            if diagnostics:
-                diagnostics.start(session, worker.stderr)
-            fd = worker.stdout.fileno()
+    control = control or Control()
+    try:
+        with child(command, session, control, stdin=synchronize) as worker:
             next_check = time.monotonic() + 1
-            while True:
-                if not select.select([fd], [], [], 1)[0]:
-                    raise OSError("racing renderer stalled")
+            if synchronize:
+                os.set_blocking(worker.stdin.fileno(), False)
+            records = _records(worker.stdout.fileno())
+            for data in records:
                 # A tick can contain both a setup marker and a waveform.
-                data = os.read(fd, RECORD_SIZE * 1024)
-                if not data:
-                    break
-                if len(data) % RECORD_SIZE:
-                    raise ValueError("truncated racing waveform")
                 was_driving = session.driving
                 for start in range(0, len(data), RECORD_SIZE):
                     record = data[start:start + RECORD_SIZE]
@@ -113,40 +137,22 @@ def play(ctrl, uid, command, *, experimental, grips, diagnostics=None, synchroni
                     # Clock the Go mixer from completed controller writes. A
                     # slow write delays the next decision in Flydigi's loop.
                     try:
-                        worker.stdin.write(b"\x01" * (len(data) // RECORD_SIZE))
-                        worker.stdin.flush()
+                        _acknowledge(worker.stdin.fileno(), len(data) // RECORD_SIZE)
                     except BrokenPipeError:
-                        break  # The worker may finish its duration during a HID write.
+                        # A timed renderer may exit during a HID write. Disarm
+                        # immediately and verify EOF, including any partial frame.
+                        session.stop()
+                        if next(records, None) is not None:
+                            raise ValueError("unexpected racing waveform after ACK channel closed")
+                        break
                 if was_driving != session.driving:
-                    print("Playing Horizon Data Out" if session.driving else "Waiting for Horizon Data Out",
-                          file=sys.stderr, flush=True)
+                    control.driving = session.driving
                 now = time.monotonic()
                 if now >= next_check:
                     ctrl.check_connected()  # Also release a disconnected pad while waiting in a menu.
                     next_check = now + 1
+            session.stop()
             result = worker.wait(timeout=2)
-            if diagnostics:
-                diagnostics.result = result
-            return result
-        except subprocess.TimeoutExpired as exc:
-            raise OSError("racing renderer did not exit") from exc
-        finally:
-            try:
-                session.stop()
-            finally:
-                if worker.stdin:
-                    try:
-                        worker.stdin.close()
-                    except BrokenPipeError:
-                        pass
-                if worker.poll() is None:
-                    worker.terminate()
-                    try:
-                        worker.wait(timeout=2)
-                    except subprocess.TimeoutExpired:
-                        worker.kill()
-                        worker.wait()
-                summary = f"Horizon packets={session.sent} dropped={session.dropped}"
-                print(summary, file=sys.stderr)
-                if diagnostics:
-                    diagnostics.finish(summary)
+    finally:
+        control.finish(f"Horizon packets={session.sent} dropped={session.dropped}")
+    return control.complete(result)

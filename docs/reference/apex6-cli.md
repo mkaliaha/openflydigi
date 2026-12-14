@@ -517,6 +517,16 @@ Add [`--watch`](../development/xhaptics.md#reload-settings-during-playback)
 to reload edits during playback. Use `--no-voice` to skip speech filtering.
 Add `--diagnostics Manual` to save [session statistics and rotating logs](../development/xhaptics.md#diagnostics).
 See [Fusion playback](../development/xhaptics.md#play-live-fusion) for manual renderer options.
+
+The helper waits up to 15 seconds for the first complete Fusion record and
+2 seconds for subsequent records. A stalled producer releases the output
+and fails the session. Horizon uses its own one-second stall limit and
+acknowledges each complete record after handling it. Diagnostics are
+optional. An Auto capture failure can count as a normal game exit only
+after successful capture and confirmation that both stream and game exited.
+See [renderer compatibility](../development/xhaptics.md#renderer-listing-and-control-records).
+
+
 `fusion-play` defaults to [live triggers](../development/xhaptics.md#play-live-triggers)
 and any available linear grips. All playback modes read the selected pad’s
 gamepad input node. Controller activity wakes audio-driven grips and starts

@@ -60,6 +60,15 @@ func listStreams(dst io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if eventsEnabled() {
+		if nodes == nil {
+			nodes = []playback{}
+		}
+		return json.NewEncoder(dst).Encode(struct {
+			Version int        `json:"version"`
+			Streams []playback `json:"streams"`
+		}{eventVersion, nodes})
+	}
 	for _, p := range nodes {
 		if _, err := fmt.Fprintf(dst, "%d\t%q\t%q\t%q\n", p.Serial, p.App, p.Name, p.Media); err != nil {
 			return err
@@ -68,10 +77,10 @@ func listStreams(dst io.Writer) error {
 	return nil
 }
 
-func recorder(ctx context.Context, serial uint64) (*exec.Cmd, error) {
+func recorder(ctx context.Context, serial uint64) (*exec.Cmd, *playback, error) {
 	nodes, err := streams(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var target playback
 	for _, p := range nodes {
@@ -81,19 +90,18 @@ func recorder(ctx context.Context, serial uint64) (*exec.Cmd, error) {
 		}
 	}
 	if target.Serial == 0 {
-		return nil, fmt.Errorf("no playback stream with serial %d, refresh -list", serial)
+		return nil, nil, fmt.Errorf("no playback stream with serial %d, refresh -list", serial)
 	}
 	// Never fall back to the microphone or follow another node on disconnect.
 	cmd := exec.CommandContext(ctx, "pw-record", "--target", fmt.Sprint(serial),
 		"-P", `{ node.name = "openflydigi.xhaptics" node.dont-fallback = true node.dont-reconnect = true stream.capture.sink = true }`,
 		"--latency", "256", "--rate", "48000", "--channels", "2", "--channel-map", "FL,FR", "--format", "f32", "--raw", "-")
 	cmd.Stderr = os.Stderr
-	fmt.Fprintf(os.Stderr, "Capturing %q (serial %d)\n", target.App, serial)
-	return cmd, nil
+	return cmd, &target, nil
 }
 
 func capture(ctx context.Context, serial uint64, grip *liveGrip, preview *pressurePreview, dst io.Writer) error {
-	cmd, err := recorder(ctx, serial)
+	cmd, source, err := recorder(ctx, serial)
 	if err != nil {
 		return err
 	}
@@ -104,6 +112,7 @@ func capture(ctx context.Context, serial uint64, grip *liveGrip, preview *pressu
 	if err := cmd.Start(); err != nil {
 		return err
 	}
+	grip.capture = source
 	stats, err := live(grip, pipe, dst, preview)
 	if err != nil {
 		cmd.Process.Kill()
@@ -114,10 +123,14 @@ func capture(ctx context.Context, serial uint64, grip *liveGrip, preview *pressu
 		return err
 	}
 	if ctx.Err() == nil {
+		ended := fmt.Errorf("playback stream ended")
 		if waitErr != nil {
-			return fmt.Errorf("pw-record: %w", waitErr)
+			ended = fmt.Errorf("pw-record: %w", waitErr)
 		}
-		return fmt.Errorf("playback stream ended")
+		if stats.hops > 0 {
+			return captureEnded{ended}
+		}
+		return ended
 	}
 	if stats.hops == 0 {
 		return fmt.Errorf("no complete audio hops received")
@@ -211,9 +224,8 @@ func processHops(grip *liveGrip, q <-chan audioHop, dst io.Writer, preview *pres
 	var next uint64
 	var phase int
 	var last time.Time
-	var meter *meters
-	if os.Getenv("OPENFLYDIGI_XHAPTICS_STATS") == "1" {
-		meter = newMeters(os.Stderr)
+	meter := newMeters(os.Stderr, grip.capture)
+	if meter != nil {
 		defer meter.close()
 	}
 	for h := range q {

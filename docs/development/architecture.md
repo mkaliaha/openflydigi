@@ -168,3 +168,30 @@ tracks a batch separately from its last published snapshot. A failed
 publication discards that batch. The caller receives the IDs of all changed
 games, including concurrent edits, or a request to refresh every row when
 recovering from an invalid document.
+
+## Live sessions
+
+[Process matching](../../flydigi/runtime/processes.py) supplies observations.
+The Apex 5 [session](../../flydigi/runtime/auto.py) remembers attempted outputs
+and cleanup, including partial binds. The [adapter](../../flydigi/runtime/auto_output.py)
+verifies identity and capability again before cleanup. Apex 6
+[playback](../../flydigi/runtime/auto_playback.py) reconciles each UUID
+independently. Add foreground engines to the [registry](../../flydigi/runtime/engines.py).
+The [supervisor](../../flydigi/runtime/supervisor.py) owns a process group per
+engine, terminates it on shutdown and delays a restart after failure.
+
+[UHID](../../flydigi/runtime/uhid_relay.py) and [USB/IP](../../flydigi/runtime/usbip_relay.py)
+own transport resources and hold the session lock until cleanup finishes.
+[Workers](../../flydigi/runtime/relay_workers.py) signal failures to the
+owner. [Legacy feedback](../../flydigi/runtime/legacy_feedback.py) coalesces
+motor levels, expires PCM after 40 ms and preserves ordered trigger edges
+up to a limit of 32. On overload retain the last release and final valid
+state per side. Legacy reconnect can reapply effects. Native output needs
+fresh reports for the newly verified handle.
+
+The [renderer protocol](../../flydigi/codecs/renderer.py) separates versioned
+events from binary audio. A [control reader](../../flydigi/runtime/playback.py)
+handles diagnostics and classifies exits. Keep JSON and log writes off
+the packet path. Fusion has an 8 ms schedule and Horizon acknowledges
+each complete record. See [xHaptics](xhaptics.md) for compatibility and
+replay checks.

@@ -36,6 +36,7 @@ import struct
 import time
 
 from .effects import common_effect_payload
+from .runtime.processes import command_names, has_executable_mapped
 
 SIDE_LEFT = 1
 SIDE_RIGHT = 2
@@ -62,60 +63,6 @@ def load_config(path):
     return json.loads(raw)
 
 
-def _exe_names(pid):
-    names = set()
-    try:
-        with open(f"/proc/{pid}/cmdline", "rb") as fh:
-            parts = fh.read().split(b"\0")
-    except OSError:
-        return names
-    for raw in parts:
-        if not raw:
-            continue
-        token = raw.decode("utf-8", "replace").replace("\\", "/")
-        base = os.path.basename(token).strip().lower()
-        if base:
-            names.add(base)
-    return names
-
-
-def _maps_exe_base(pid, exe_name):
-    """Lowest mapping of `exe_name` in this process, or None.
-
-    This doubles as the module base: Wine maps the PE at its image base, so the
-    lowest mapping of the executable is what Module32Next would report.
-    """
-    best = None
-    try:
-        with open(f"/proc/{pid}/maps") as fh:
-            for line in fh:
-                parts = line.split(None, 5)
-                if len(parts) < 6:
-                    continue
-                if os.path.basename(parts[5].strip()).lower() != exe_name:
-                    continue
-                start = int(parts[0].split("-")[0], 16)
-                if best is None or start < best:
-                    best = start
-    except OSError:
-        return None
-    return best
-
-
-def has_executable_mapped(pid, exe_name):
-    """Whether this process really is the game rather than a wrapper around it.
-
-    The public form of the check `find_process` makes, so the daemon can rank
-    candidates by the same rule instead of carrying its own idea of what counts
-    as the game. Reading another process's maps needs PTRACE_MODE_READ, which a
-    container does not get for host processes -- so this only ever answers
-    truthfully from the host, and that is why the daemon lives there.
-    """
-    if not exe_name.endswith(".exe"):
-        exe_name += ".exe"
-    return _maps_exe_base(pid, exe_name.lower()) is not None
-
-
 def find_process(process_name):
     """Find a running game by its configured process name.
 
@@ -133,9 +80,9 @@ def find_process(process_name):
     for entry in os.listdir("/proc"):
         if not entry.isdigit():
             continue
-        if not (_exe_names(entry) & wanted):
+        if not (command_names(entry) & wanted):
             continue
-        if _maps_exe_base(entry, exe_name) is not None:
+        if has_executable_mapped(entry, exe_name):
             return int(entry)
         if fallback is None:
             fallback = int(entry)

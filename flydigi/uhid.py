@@ -164,17 +164,6 @@ class Device:
         self.feature_reports = dict(feature_reports or {})
         if len(report_descriptor) > _RD_MAX:
             raise ValueError("report descriptor too large")
-        try:
-            self.fd = os.open(UHID_DEVICE, os.O_RDWR)
-        except FileNotFoundError as exc:
-            raise UHIDError(
-                "/dev/uhid missing -- the uhid module is not loaded"
-            ) from exc
-        except PermissionError as exc:
-            raise UHIDError(
-                "/dev/uhid not writable -- needs a udev rule or group membership"
-            ) from exc
-
         event = _Event()
         event.type = UHID_CREATE2
         create = event.u.create2
@@ -188,7 +177,23 @@ class Device:
         create.version = version
         create.country = country
         ctypes.memmove(create.rd_data, report_descriptor, len(report_descriptor))
-        self._write(event)
+        try:
+            self.fd = os.open(UHID_DEVICE, os.O_RDWR)
+        except FileNotFoundError as exc:
+            raise UHIDError(
+                "/dev/uhid missing -- the uhid module is not loaded"
+            ) from exc
+        except PermissionError as exc:
+            raise UHIDError(
+                "/dev/uhid not writable -- needs a udev rule or group membership"
+            ) from exc
+
+        try:
+            self._write(event)
+        except BaseException:
+            os.close(self.fd)
+            self.fd = None
+            raise
 
         self.name = name
         self._started = False
@@ -209,14 +214,18 @@ class Device:
         ctypes.memmove(event.u.input2.data, bytes(data), len(data))
         self._write(event)
 
-    def poll(self, timeout=0.0):
+    def poll(self, timeout=0.0, *, max_events=None):
         """Yield (rtype, data) for each output report the kernel hands us.
 
         Also tracks START/STOP/OPEN/CLOSE so callers can tell whether anything
         is actually listening, and answers GET/SET_REPORT so readers do not
         block waiting for a reply we never send.
         """
-        while True:
+        # A busy game must not indefinitely starve physical input or a
+        # completed feedback worker. Count feature requests as well as output.
+        count = 0
+        while max_events is None or count < max_events:
+            count += 1
             ready, _, _ = select.select([self.fd], [], [], timeout)
             if not ready:
                 return
@@ -283,8 +292,9 @@ class Device:
             self._write(event)
         except OSError:
             pass
-        os.close(self.fd)
-        self.fd = None
+        finally:
+            os.close(self.fd)
+            self.fd = None
 
     def __enter__(self):
         return self

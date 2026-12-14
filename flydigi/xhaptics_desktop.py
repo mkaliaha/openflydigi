@@ -2,14 +2,16 @@
 # SPDX-License-Identifier: MIT
 
 """Shared desktop and automatic xHaptics playback commands and preferences."""
-import ast
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 
-from .auto_apex5 import candidate_names
+from .codecs import renderer
+from .runtime.processes import candidate_names, executable
+from .storage import files
+from .storage.preferences import MAX_PREFERENCES_SIZE
 from . import ds5_session, games, xhaptics_games, xhaptics_presets, xhaptics_profiles as profiles
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,7 +23,7 @@ def command(selector, game, source, grips, triggers, *, automatic=False):
     """Launch a PipeWire serial or one of Horizon's two named UDP presets."""
     if not ds5_session.full_selector(selector) or not (grips or triggers):
         raise ValueError("Select an Apex 6 with a supported output")
-    launcher = [sys.executable, str(ROOT / "tools/flydigi-apex6"), "--device", selector, "--experimental"]
+    launcher = [sys.executable, str(ROOT / "tools/flydigi-apex6"), "--device", selector.lower(), "--experimental"]
     mode = "Auto" if automatic else "Manual"
     if source in xhaptics_games.RACING_PRESETS:
         if game not in xhaptics_games.HORIZON_GAMES or not triggers:
@@ -61,10 +63,6 @@ def playback_nodes(*, running_only=True):
             yield {**clients.get(str(props.get("client.id")), {}), **props}
 
 
-def executable(name):
-    return os.path.basename(name.replace("\\", "/")).lower().removesuffix(".exe")
-
-
 def stream_names(props):
     return {executable(str(props.get(k, ""))) for k in
             ("application.process.binary", "application.name", "node.name")}
@@ -81,8 +79,8 @@ def _game_streams(process):
             if not pid.isdecimal() or wanted not in candidate_names(pid):
                 continue
         serial = str(props["object.serial"])
-        labels = dict.fromkeys(str(props.get(k) or "") for k in ("application.name", "node.name", "media.name"))
-        rows.append(dict(serial=serial, label=" · ".join([*filter(None, labels), "#" + serial])))
+        labels = [str(props.get(k) or "") for k in ("application.name", "node.name", "media.name")]
+        rows.append(renderer.stream_row(serial, labels))
     return rows
 
 
@@ -91,17 +89,11 @@ def streams(process=None):
         raise ValueError("Missing renderer. Run make -C xhaptics")
     if process is not None:
         return _game_streams(process) if executable(process) else []
-    result = subprocess.run([RENDERER, "-list"], capture_output=True, text=True, timeout=5)
+    result = subprocess.run([RENDERER, "-list"], capture_output=True, text=True, timeout=5,
+                            env={**os.environ, renderer.EVENTS: "1"})
     if result.returncode:
         raise ValueError(result.stderr.strip() or "Cannot list PipeWire playback streams")
-    rows = []
-    for line in result.stdout.splitlines():
-        # The renderer uses Go %q, including \xNN escapes for control characters.
-        serial, *fields = line.split("\t")
-        if serial.isdecimal() and len(fields) == 3:
-            labels = dict.fromkeys(ast.literal_eval(s) for s in fields)
-            rows.append(dict(serial=serial, label=" · ".join([*filter(None, labels), "#" + serial])))
-    return rows
+    return renderer.listing(result.stdout)
 
 
 def _racing_ready(path):
@@ -125,29 +117,44 @@ def titles():
     return custom + sorted(catalog, key=lambda g: g["label"].casefold()), inventory["saved"]
 
 
-def automatic():
-    path = profiles.directory() / "auto.json"
-    if not path.exists():
+def _routes(name):
+    """Use the same case-insensitive UUID as the relay and playback lease.
+
+    Ambiguous grants must stop Auto. Choosing either spelling could override
+    the user's decision to disable a controller or its UDP listener.
+    """
+    path = profiles.directory() / name
+    try:
+        raw = files.read(path, maximum=MAX_PREFERENCES_SIZE, label=name)
+    except FileNotFoundError:
         return {}
-    data = json.loads(path.read_bytes())
-    if not isinstance(data, dict) or not all(ds5_session.full_selector(k) and isinstance(v, list)
-                                            and all(isinstance(s, str) for s in v)
-                                            for k, v in data.items()):
+    data = files.decode(raw, maximum=MAX_PREFERENCES_SIZE, label=name)
+    if not isinstance(data, dict) or not all(ds5_session.full_selector(k) for k in data):
+        raise ValueError(f"Invalid xHaptics {name}")
+    routes = {selector.lower(): route for selector, route in data.items()}
+    if len(routes) != len(data):
+        raise ValueError(f"Duplicate controller UUID in xHaptics {name}")
+    return routes
+
+
+def _write_routes(name, routes):
+    raw = files.encode(routes, maximum=MAX_PREFERENCES_SIZE, label=name)
+    games.write_download(profiles.directory() / name, raw)
+
+
+def automatic():
+    data = _routes("auto.json")
+    if not all(isinstance(v, list) and all(isinstance(s, str) for s in v) for v in data.values()):
         raise ValueError("Invalid xHaptics auto.json")
     return data
 
 
 def racing_modes():
-    path = profiles.directory() / "racing.json"
-    if not path.exists():
-        return {}
-    data = json.loads(path.read_bytes())
-    if not isinstance(data, dict) or not all(
-        ds5_session.full_selector(selector) and isinstance(routes, dict)
-        and all(key in xhaptics_games.HORIZON_GAMES and mode in ("audio", *xhaptics_games.RACING_PRESETS)
-                for key, mode in routes.items())
-        for selector, routes in data.items()
-    ):
+    data = _routes("racing.json")
+    if not all(isinstance(routes, dict)
+               and all(key in xhaptics_games.HORIZON_GAMES and mode in ("audio", *xhaptics_games.RACING_PRESETS)
+                       for key, mode in routes.items())
+               for routes in data.values()):
         raise ValueError("Invalid xHaptics racing.json")
     return data
 
@@ -158,14 +165,15 @@ def set_racing_mode(selector, game, mode):
             or mode not in ("audio", *xhaptics_games.RACING_PRESETS)):
         raise ValueError("Invalid Horizon controller, game or preset")
     data = racing_modes()
-    data.setdefault(selector, {})[game] = mode
-    games.write_download(profiles.directory() / "racing.json", json.dumps(data, indent=2).encode())
+    data.setdefault(selector.lower(), {})[game] = mode
+    _write_routes("racing.json", data)
 
 
 def set_auto(selector, key, enabled):
     """Call under profiles.editing(). A snapshot cannot grant playback permission."""
     if not ds5_session.full_selector(selector) or key == "default":
         raise ValueError("Select a controller and game first")
+    selector = selector.lower()
     data = automatic()
     keys = set(data.get(selector, []))
     if enabled:
@@ -176,4 +184,4 @@ def set_auto(selector, key, enabled):
         data[selector] = sorted(keys)
     else:
         data.pop(selector, None)
-    games.write_download(profiles.directory() / "auto.json", json.dumps(data, indent=2).encode())
+    _write_routes("auto.json", data)

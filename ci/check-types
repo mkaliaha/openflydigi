@@ -6,9 +6,13 @@ set -euo pipefail
 # Follow calls into the pre-migration code without requiring an annotation
 # campaign in modules which have not moved yet.
 mypy --follow-imports=silent --check-untyped-defs --disallow-untyped-defs \
-    gui/navigation_policy.py gui/models/mapping_editor.py \
+    gui/models/playback_status.py gui/navigation_policy.py gui/models/mapping_editor.py \
     gui/jobs/base.py gui/jobs/reports.py gui/jobs/requests.py \
     flydigi/domain flydigi/application flydigi/storage \
+    flydigi/codecs/renderer.py flydigi/runtime/processes.py flydigi/runtime/playback.py \
+    flydigi/runtime/engines.py flydigi/runtime/supervisor.py \
+    flydigi/runtime/auto.py flydigi/runtime/auto_output.py flydigi/auto_apex5.py flydigi/runtime/relay_workers.py \
+    flydigi/runtime/auto_playback.py flydigi/auto_apex6.py flydigi/runtime/legacy_feedback.py \
     flydigi/codecs/cd2.py flydigi/codecs/dock_picture.py flydigi/drivers/screens.py flydigi/drivers/dock.py flydigi/drivers/restore.py \
     flydigi/drivers/access.py flydigi/drivers/settings.py flydigi/drivers/legacy_sessions.py \
     flydigi/host/commands.py flydigi/cli/common.py flydigi/cli/apex6/session.py

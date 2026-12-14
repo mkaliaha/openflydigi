@@ -26,94 +26,102 @@ import (
 )
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "forza-monitor" {
-		if err := forzaMonitor(os.Args[2:]); err != nil && !errors.Is(err, flag.ErrHelp) {
-			fail(err)
-		}
-		return
+	var events lifecycle
+	err := run(os.Args[1:], &events)
+	if status := events.finish(err); status != 0 {
+		os.Exit(status)
 	}
-	checkVoice := flag.Bool("check-voice", false, "check speech filtering and ONNX Runtime, then exit")
-	list := flag.Bool("list", false, "list PipeWire playback stream serials and exit")
-	stream := flag.String("stream", "", "PipeWire playback serial or silence for a timed Fusion test")
-	fusionPath := flag.String("fusion", "", "Fusion preset for live grip mixing (requires -rumble-fd)")
-	noGrips := flag.Bool("no-grips", false, "render trigger Fusion without linear grips")
-	triggerPath := flag.String("trigger-profile", "", "trigger HPSS preset or auto for live Fusion (writes XH01 packets instead of stereo)")
-	rumbleFD := flag.Int("rumble-fd", -1, "inherited nonblocking hidraw reader for -fusion")
-	duration := flag.Duration("duration", 0, "live capture time limit (e.g. 10s, default until interrupted)")
-	floatPCM := flag.Bool("f32", false, "read stereo f32le instead of s16le from stdin")
-	gamePath := flag.String("game-profile", "", "load the full game profile JSON and its DSP modules")
-	dspDir := flag.String("dsp-dir", "", "module directory for a standalone -game-profile file")
+}
+
+func run(args []string, events *lifecycle) error {
+	if len(args) > 0 && args[0] == "forza-monitor" {
+		events.start()
+		return forzaMonitor(args[1:])
+	}
+	flags := flag.NewFlagSet("xhaptics-render", flag.ContinueOnError)
+	checkVoice := flags.Bool("check-voice", false, "check speech filtering and ONNX Runtime, then exit")
+	list := flags.Bool("list", false, "list PipeWire playback stream serials and exit")
+	stream := flags.String("stream", "", "PipeWire playback serial or silence for a timed Fusion test")
+	fusionPath := flags.String("fusion", "", "Fusion preset for live grip mixing (requires -rumble-fd)")
+	noGrips := flags.Bool("no-grips", false, "render trigger Fusion without linear grips")
+	triggerPath := flags.String("trigger-profile", "", "trigger HPSS preset or auto for live Fusion (writes XH01 packets instead of stereo)")
+	rumbleFD := flags.Int("rumble-fd", -1, "inherited nonblocking hidraw reader for -fusion")
+	duration := flags.Duration("duration", 0, "live capture time limit (e.g. 10s, default until interrupted)")
+	floatPCM := flags.Bool("f32", false, "read stereo f32le instead of s16le from stdin")
+	gamePath := flags.String("game-profile", "", "load the full game profile JSON and its DSP modules")
+	dspDir := flags.String("dsp-dir", "", "module directory for a standalone -game-profile file")
 	var settings []string
-	flag.Func("settings", "optional user settings layer for -game-profile (repeat in priority order)", func(path string) error {
+	flags.Func("settings", "optional user settings layer for -game-profile (repeat in priority order)", func(path string) error {
 		if path == "" {
 			return fmt.Errorf("missing settings path")
 		}
 		settings = append(settings, path)
 		return nil
 	})
-	watch := flag.Bool("watch", false, "reload a live -game-profile and its presets on changes")
-	noVoice := flag.Bool("no-voice", false, "ignore the game profile voice filter")
-	profilePath := flag.String("profile", "", "path to a stereo grip HPSS preset JSON file")
-	voicePath := flag.String("voice", "", "optional voice_vad preset JSON (requires the voice build and ONNX Runtime)")
-	gainPath := flag.String("auto-gain", "", "optional auto_gain preset JSON for stereo input normalization")
-	routingPath := flag.String("routing-profile", "", "game profile JSON supplying the optional runtime pressure settings")
-	controls := flag.Bool("controls-stdin", false, "read LT/RT/activity triples for live grip Fusion and write XH01 packets")
-	dynamic := flag.Bool("pressure-stdin", false, "read live LT/RT byte pairs from stdin with -stream and -routing-profile")
-	left := flag.Int("lt", 0, "held left trigger pressure (0–255) for the routing preview")
-	right := flag.Int("rt", 0, "held right trigger pressure (0–255) for the routing preview")
-	flag.Usage = func() {
+	watch := flags.Bool("watch", false, "reload a live -game-profile and its presets on changes")
+	noVoice := flags.Bool("no-voice", false, "ignore the game profile voice filter")
+	profilePath := flags.String("profile", "", "path to a stereo grip HPSS preset JSON file")
+	voicePath := flags.String("voice", "", "optional voice_vad preset JSON (requires the voice build and ONNX Runtime)")
+	gainPath := flags.String("auto-gain", "", "optional auto_gain preset JSON for stereo input normalization")
+	routingPath := flags.String("routing-profile", "", "game profile JSON supplying the optional runtime pressure settings")
+	controls := flags.Bool("controls-stdin", false, "read LT/RT/activity triples for live grip Fusion and write XH01 packets")
+	dynamic := flags.Bool("pressure-stdin", false, "read live LT/RT byte pairs from stdin with -stream and -routing-profile")
+	left := flags.Int("lt", 0, "held left trigger pressure (0–255) for the routing preview")
+	right := flags.Int("rt", 0, "held right trigger pressure (0–255) for the routing preview")
+	flags.Usage = func() {
 		fmt.Fprintln(os.Stderr, "Usage: xhaptics-render -profile FILE [options] < stereo-48000.s16le > grips-1000.f32le")
 		fmt.Fprintln(os.Stderr, "       xhaptics-render -game-profile FILE [-no-voice] [options]")
 		fmt.Fprintln(os.Stderr, "       xhaptics-render -list")
 		fmt.Fprintln(os.Stderr, "       xhaptics-render forza-monitor [-port 5300] [-duration 10s]")
 		fmt.Fprintln(os.Stderr, "       xhaptics-render -profile FILE -stream SERIAL [-duration 10s] > grips-1000.f32le")
-		flag.PrintDefaults()
+		flags.PrintDefaults()
 	}
-	flag.Parse()
-	if *checkVoice && flag.NFlag() == 1 && flag.NArg() == 0 {
+	if err := flags.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return err
+		}
+		events.start()
+		return usageError{err}
+	}
+	if *checkVoice && flags.NFlag() == 1 && flags.NArg() == 0 {
 		detector, err := models.Open()
 		if err != nil {
-			fail(err)
+			return err
 		}
-		if err := detector.Close(); err != nil {
-			fail(err)
-		}
-		return
+		return detector.Close()
 	}
-	if *list && flag.NFlag() == 1 && flag.NArg() == 0 {
-		if err := listStreams(os.Stdout); err != nil {
-			fail(err)
-		}
-		return
+	if *list && flags.NFlag() == 1 && flags.NArg() == 0 {
+		return listStreams(os.Stdout)
 	}
+	events.start()
 	unified := *gamePath != ""
 	if len(settings) != 0 && !unified {
-		fail(fmt.Errorf("-settings requires -game-profile"))
+		return fmt.Errorf("-settings requires -game-profile")
 	}
 	if *watch && (!unified || *stream == "") {
-		fail(fmt.Errorf("-watch requires -game-profile and -stream"))
+		return fmt.Errorf("-watch requires -game-profile and -stream")
 	}
 	if !unified && *dspDir != "" {
-		fail(fmt.Errorf("-dsp-dir requires -game-profile"))
+		return fmt.Errorf("-dsp-dir requires -game-profile")
 	}
 	if unified && (*profilePath != "" || *gainPath != "" || *fusionPath != "" || *routingPath != "") {
-		fail(fmt.Errorf("-game-profile replaces -profile, -auto-gain, -fusion and -routing-profile"))
+		return fmt.Errorf("-game-profile replaces -profile, -auto-gain, -fusion and -routing-profile")
 	}
 	if *noVoice && (!unified || *voicePath != "") {
-		fail(fmt.Errorf("-no-voice needs -game-profile without -voice"))
+		return fmt.Errorf("-no-voice needs -game-profile without -voice")
 	}
 	withRumble := *fusionPath != "" || (unified && *rumbleFD != -1)
 	serial, parseErr := strconv.ParseUint(*stream, 10, 64)
 	silence := *stream == "silence" && withRumble && *duration > 0
 	if (withRumble && (*rumbleFD < 3 || *stream == "")) || (!withRumble && *rumbleFD != -1) {
-		fail(fmt.Errorf("Fusion needs -fusion FILE or -game-profile FILE, -rumble-fd FD and -stream SERIAL (or -stream silence -duration TIME)"))
+		return fmt.Errorf("Fusion needs -fusion FILE or -game-profile FILE, -rumble-fd FD and -stream SERIAL (or -stream silence -duration TIME)")
 	}
 	invalidLive := *stream != "" && (!silence && (parseErr != nil || serial == 0) || *floatPCM)
 	if *triggerPath != "" && !withRumble {
-		fail(fmt.Errorf("-trigger-profile requires live Fusion with -rumble-fd"))
+		return fmt.Errorf("-trigger-profile requires live Fusion with -rumble-fd")
 	}
 	if *noGrips && *triggerPath == "" {
-		fail(fmt.Errorf("-no-grips requires -trigger-profile"))
+		return fmt.Errorf("-no-grips requires -trigger-profile")
 	}
 	if (*triggerPath != "" || *controls) && *routingPath == "" && *fusionPath != "" {
 		*routingPath = filepath.Join(filepath.Dir(*fusionPath), "..", "..", "game_profiles", "default.json")
@@ -121,9 +129,9 @@ func main() {
 	if *noGrips {
 		*profilePath = ""
 	}
-	if *checkVoice || *list || (!unified && !*noGrips && *profilePath == "") || flag.NArg() != 0 || invalidLive || *duration < 0 || (*stream == "" && *duration != 0) {
-		flag.Usage()
-		os.Exit(2)
+	if *checkVoice || *list || (!unified && !*noGrips && *profilePath == "") || flags.NArg() != 0 || invalidLive || *duration < 0 || (*stream == "" && *duration != 0) {
+		flags.Usage()
+		return usageError{fmt.Errorf("invalid renderer arguments")}
 	}
 	// Standalone previews model trigger ducking even without trigger audio.
 	channels := gripChannels | triggerChannels
@@ -142,16 +150,16 @@ func main() {
 			noGrips: *noGrips, noVoice: *noVoice, live: *stream != "", left: *left, right: *right, channels: channels, log: os.Stderr}
 		settings, err := loader.load()
 		if err != nil {
-			fail(err)
+			return err
 		}
 		preview, files = settings.preview, settings.files
 		if err := settings.apply(&grip, preview); err != nil {
-			fail(err)
+			return err
 		}
 	} else {
 		profile, err := loadProfile(*profilePath, *gainPath)
 		if err != nil {
-			fail(err)
+			return err
 		}
 
 		if *fusionPath != "" {
@@ -160,32 +168,32 @@ func main() {
 			grip.audio, err = xhaptics.NewStereoGrip(profile)
 		}
 		if err != nil {
-			fail(err)
+			return err
 		}
 		preview, err = loadPressurePreview(*routingPath, *left, *right, channels)
 		if err != nil {
-			fail(err)
+			return err
 		}
 		if *triggerPath != "" {
 			if grip.fusion == nil || preview == nil {
-				fail(fmt.Errorf("-trigger-profile requires -fusion and -routing-profile"))
+				return fmt.Errorf("-trigger-profile requires -fusion and -routing-profile")
 			}
 			grip.trigger, err = loadTrigger(*triggerPath, *routingPath)
 			if err != nil {
-				fail(err)
+				return err
 			}
 		}
 	}
 	if *controls {
 		if *noGrips || !withRumble || preview == nil || *dynamic || *left != 0 || *right != 0 {
-			fail(fmt.Errorf("-controls-stdin needs live grip Fusion without other pressure options"))
+			return fmt.Errorf("-controls-stdin needs live grip Fusion without other pressure options")
 		}
 		preview.controls = new(liveControls)
 		go preview.controls.read(os.Stdin)
 	}
 	if *dynamic {
 		if *stream == "" || preview == nil || *left != 0 || *right != 0 {
-			fail(fmt.Errorf("-pressure-stdin needs -stream and -routing-profile without fixed pressure"))
+			return fmt.Errorf("-pressure-stdin needs -stream and -routing-profile without fixed pressure")
 		}
 		preview.pressure = new(atomic.Uint32)
 		go readPressure(os.Stdin, preview.pressure)
@@ -193,11 +201,11 @@ func main() {
 	if !unified && *voicePath != "" {
 		var voice xhaptics.VoiceProfile
 		if err = readPreset(*voicePath, &voice); err != nil {
-			fail(err)
+			return err
 		}
 		grip.voice, err = openVoice(voice, *stream != "")
 		if err != nil {
-			fail(err)
+			return err
 		}
 	}
 	if *stream == "" {
@@ -225,7 +233,9 @@ func main() {
 		}
 	}
 	if grip.voice != nil {
-		err = errors.Join(err, grip.voice.Close())
+		if closeErr := grip.voice.Close(); closeErr != nil {
+			err = errors.Join(err, closeErr)
+		}
 		if *stream != "" {
 			s := grip.voice.Stats()
 			if *noGrips {
@@ -237,14 +247,7 @@ func main() {
 			fmt.Fprintf(os.Stderr, "voice windows=%d missed=%d attenuated hops grip=%d trigger=%d\n", s.Submitted, s.Missed, s.GripHops, s.TriggerHops)
 		}
 	}
-	if err != nil {
-		fail(err)
-	}
-}
-
-func fail(err error) {
-	fmt.Fprintln(os.Stderr, "xhaptics-render:", err)
-	os.Exit(1)
+	return err
 }
 
 func openVoice(p xhaptics.VoiceProfile, live bool) (*xhaptics.VoiceFilter, error) {

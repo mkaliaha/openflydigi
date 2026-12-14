@@ -73,7 +73,6 @@ func forzaMonitor(args []string) error {
 		defer file.Close()
 		trace = file
 	}
-	fmt.Fprintln(os.Stderr, "Waiting for Horizon Data Out on", conn.LocalAddr())
 	var last time.Time
 	var fresh bool
 	var update func(forza.Frame, time.Duration)
@@ -94,6 +93,10 @@ func forzaMonitor(args []string) error {
 		cancelRead := context.AfterFunc(ctx, func() { input.Close() })
 		defer cancelRead()
 		ack = input
+	}
+	fmt.Fprintln(os.Stderr, "Waiting for Horizon Data Out on", conn.LocalAddr())
+	if eventsEnabled() {
+		writeEvent(os.Stderr, controlEvent{Event: "waiting"})
 	}
 	err = forza.ReceiveWithOutput(ctx, conn, trace, update, func(s forza.Snapshot) func() error {
 		if mixer != nil {
