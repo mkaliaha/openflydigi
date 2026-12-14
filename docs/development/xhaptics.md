@@ -301,8 +301,14 @@ the AppImage include ONNX Runtime. For other native packages, see the
 [distribution-specific runtime names](../guides/setup.md#optional-packages).
 
 For a source checkout, run `make -C xhaptics voice` to write
-`bin/xhaptics-render` with Silero VAD. Both builds use the same output
-path. The voice build requires a C compiler for cgo, curl and sha256sum.
+`bin/xhaptics-render` with Silero VAD. Running plain `make -C xhaptics`
+replaces that binary with a build without speech filtering. If Diagnostics
+shows **Speech filter off** despite an enabled setting, check the renderer
+used by the session. Manual uses the checkout binary. Auto uses the
+[installed helper's copy](#physical-auto-test). Restart playback after
+rebuilding and reinstall the helper for Auto.
+
+The voice build requires a C compiler for cgo, curl and sha256sum.
 It fetches the [pinned public model](../research/xhaptics.md#voice-activity-detection),
 verifies it and embeds it. A verified copy under `xhaptics/models/`
 can be reused offline. Include the [third-party notices](../../NOTICE)
@@ -625,60 +631,32 @@ also offers independent presets for game-supplied effects. The Pro passed both s
 [trigger pressure and grip attenuation](../research/xhaptics.md#apex-6-pro-trigger-pressure-and-grip-attenuation).
 [FH6 with live audio and rumble](../research/xhaptics.md#fh6-combined-trigger-and-grip-playback) also passed on the Pro.
 
-## Experimental grip delivery
+## Grip delivery and timing
 
-A temporary Python harness fed the renderer’s 1 kHz pairs directly to
-[`GripSession.feed_motor`](../../flydigi/waveform.py) on an Apex 6 Pro over
-the dongle. It read both trigger axes from the same physical USB device.
-During a 45-second Final Fantasy XIV flight with the balanced preset, both
-triggers were held above the default mixing threshold for about 34 seconds.
-The highest absolute grip level was 0.0174. Only 29 of 45,076 received
-stereo pairs exceeded 0.004 on either side.
+The [HID session](../../flydigi/waveform.py) verifies identity and slot on
+open. During playback it watches the descriptor for hangups and handles
+failed writes. Before cleanup it verifies the UUID and reads fresh motor
+settings. Blocking status reads can take longer than five 8 ms packets.
 
-The renderer reported no dropped hops. The HID session sent 4,861 reports,
-dropped 7,361 sample pairs and filled 1,200 missing pairs with neutral
-output. Investigate packet pacing separately from signal strength before
-integrating live delivery. Motor RAM matched the pre-test snapshot after
-shutdown. That check cannot confirm the firmware’s runtime mode or which
-samples were felt. The tester could not confirm distinct vibration.
-The preview CLI itself still writes only to stdout.
+| Apex 6 Pro receiver check | Result |
+|---|---|
+| 12 idle probes | Median UUID read 5.94 ms, active slot 35.58 ms, combined 41.94 ms. |
+| 45-second mock session | A fixed delay matching the combined probe yielded 4,865 reports. Without periodic status reads, all 5,625 reports went out. |
+| Final Fantasy XIV, 45 seconds with periodic checks | 4,861 reports, 7,361 dropped pairs and 1,200 neutral replacements. The renderer dropped no hops. Both triggers were above the mixing threshold for about 34 seconds. Peak grip level was 0.0174 and only 29 of 45,076 pairs exceeded 0.004. Vibration was inconclusive. |
+| Diablo IV, 28 seconds with in-game vibration disabled | Balanced separation and Responsive gain produced 3,501 reports, 14 dropped pairs and no underruns. Both grips reached full scale. 20,556 of 28,043 pairs exceeded 0.004. Gain ranged from −2.66 to +13 dB and ended at +1.61 dB. The tester felt vibration. |
 
-Twelve read-only checks on the same dongle outside playback measured a
-median of 5.94 ms for the UUID and 35.58 ms for the active slot. The pair
-took 41.94 ms at the median, longer than five 8 ms packet intervals.
-Replaying that fixed delay on the mock session clock for 45 seconds gave
-4,865 reports versus 5,625 without delay. The observed 4,861 reports are
-consistent with blocking checks dominating the timing loss.
+Both physical checks fed grip samples directly to the HID session. Motor RAM
+matched the initial snapshot after each run. See [sustained Fusion pacing](../research/xhaptics.md#apex-6-pro-sustained-fusion-pacing)
+for the separate 15-minute test.
 
-The current session verifies identity and slot on open. During playback it
-checks the open descriptor for hangups and handles failed writes. It verifies
-the UUID before cleanup and reads fresh motor settings. The 45-second mock
-test now sends all 5,625 reports with no status commands.
+## Renderer and controller responsibilities
 
-A follow-up 28-second Diablo IV combat test used the physical dongle,
-Balanced grip separation and Responsive automatic gain. In-game vibration
-was disabled. The harness sent 3,501 reports with 14 dropped stereo pairs
-and no underruns. The renderer reported no dropped hops or resets. Gain
-ranged from −2.66 to +13 dB and ended at +1.61 dB. Both grips reached
-full scale, and 20,556 of 28,043 pairs exceeded 0.004 on either side.
-The tester felt vibration. Motor RAM matched the pre-test snapshot after
-shutdown. This short run did not test sustained pacing or Fusion.
-
-## Linux reimplementation design
-
-The [feature checklist](#xhaptics-feature-checklist) tracks the renderer,
-live playback and desktop integration.
-
-Use **Go for the game-audio DSP worker and Python for profiles, supervision
-and the existing HID session**. Go's real and complex number types keep the
-signal path readable, and the measured stereo grip path fits the hop budget.
-Run one long-lived Go process per active audio session. Pass a configuration
-on session start or change. Every `fusion-play` configuration uses the same
-101-byte [eight-tick records](#play-live-triggers). The channel mask identifies
-the active outputs. `fusion-preview` writes raw stereo grip samples to stdout.
-The Python owner paces reports independently. This gives the desktop and
-daemon their existing Python entry points with a single optional Go binary.
-Monitor capture latency and missed voice windows during sustained playback.
+One Go process per active audio session handles capture, DSP and mixing.
+Python loads profiles, supervises the process and paces the controller
+reports. `fusion-play` sends 101-byte [eight-tick records](#play-live-triggers)
+with a channel mask for the active outputs. `fusion-preview` writes raw
+stereo grip samples to stdout. Monitor capture latency and missed voice
+windows during sustained playback.
 
 ### Renderer listing and control records
 
@@ -721,16 +699,19 @@ Fusion uses 101-byte records with one mask per eight 1 ms ticks. Horizon
 sends 25-byte records and waits for one acknowledgement per record in
 `-motor-ack` mode, including a mode change followed by a waveform.
 
-Without the new environment variable, `-list` still writes tab-separated
-rows and `OPENFLYDIGI_XHAPTICS_STATS=1` still requests `XH_STATS` lines.
+Without `OPENFLYDIGI_XHAPTICS_EVENTS=1`, `-list` writes tab-separated
+rows and `OPENFLYDIGI_XHAPTICS_STATS=1` requests `XH_STATS` lines.
 [The decoder](../../flydigi/codecs/renderer.py) accepts those formats
 from an older renderer as well.
 
 ## Desktop handoff
 
 The [xHaptics page](../../gui/qml/pages/XHapticsPage.qml) appears for Apex 6
-controllers reporting haptic triggers or linear grips. The two capabilities
-are independent. The Vibration and Triggers pages edit GPA6 settings.
+controllers reporting haptic triggers or linear grips. When xHaptics or
+DualSense holds the controller, the desktop uses its session identity to
+keep both pages visible even if the device cannot answer a probe. Stop the
+active session before starting the other or editing controller settings.
+The Vibration and Triggers pages edit GPA6 settings.
 The Apex 5 Games page keeps its own IDs, preferences and routes.
 
 ### Manual playback
@@ -801,7 +782,8 @@ A native package supplies the helper and renderer together. With an AppImage,
 choose **Setup → Host helper → Install** on first use and **Reinstall** after
 replacing the image. From a checkout, build the renderer before installing the
 helper and reinstall the helper after rebuilding. [Host helper setup](../guides/setup.md#host-helper)
-Installed-game discovery is deferred.
+In `auto.json` and `racing.json`, UUIDs are case-insensitive. Duplicate
+entries for the same controller suspend Auto until corrected.
 
 The Horizon playback choice is stored per controller UUID and game in
 `racing.json` beside `auto.json`. New selections default to Balanced.
@@ -873,73 +855,15 @@ they can be restored afterwards.
    Restore the original preferences. For detection failures before a session
    starts, inspect `journalctl --user -u flydigid.service -b`.
 
-## xHaptics feature checklist
+## Coverage and limits
 
-This tracks the Linux implementation against [Flydigi 5.0.2.12](../research/xhaptics.md).
-A check covers only the work named on that line. The combined FH6 tests compared
-ordinary rumble alone with live game audio and rumble together. Forza Data Out uses a separate telemetry engine.
+| Area | Evidence | Limits |
+|---|---|---|
+| Audio profiles | [Reference playback](../research/xhaptics.md#single-config-game-playback) covers 39 game configs and 15 grip/trigger preset pairs. [Live reload](../research/xhaptics.md#profile-and-live-reload-checks) keeps the last valid mix after an invalid edit. | Comparisons use the 5.0.2.12 engine and matching presets. |
+| Speech filtering | [Offline tests](../research/xhaptics.md#linux-voice-filter-checks) cover independent trigger and grip attenuation. On the Pro, [synthetic speech](../research/xhaptics.md#synthetic-speech-effects-and-rumble) felt softer with Strict enabled and rumble pulses stayed clear. | A controlled comparison with in-game dialogue alone and over effects remains open. |
+| Controller output | Pro checks cover [pressure and attenuation](../research/xhaptics.md#apex-6-pro-trigger-pressure-and-grip-attenuation), [sleep and wake](../research/xhaptics.md#apex-6-pro-grip-sleep-and-wake), [underrun recovery](../research/xhaptics.md#apex-6-pro-grip-recovery-after-an-underrun) and [interruption](../research/xhaptics.md#apex-6-pro-combined-playback-interruption). | Base Apex 6 trigger playback and ordinary rotary rumble still need hardware tests. |
+| Game feedback | The Pro played [rumble-only](../research/xhaptics.md#fh6-rumble-only-fusion) and [combined audio and rumble](../research/xhaptics.md#fh6-combined-trigger-and-grip-playback) in Horizon 6. [Horizon telemetry](../research/xhaptics.md#fh6-desktop-manual-and-auto-on-the-apex-6-pro) uses a separate engine. | See [model and firmware coverage](../../PROGRESS.md#apex-6-game-audio-synthesis) for the tested combinations. |
 
-### Grip playback
-
-- [x] Implement stereo HPSS grip synthesis, automatic gain and the default grip limiter.
-- [x] Capture a [manually selected PipeWire stream](#preview-a-live-game) and live controller rumble.
-- [x] Mix grip Fusion with audio and implement source handover using the default gains and timing.
-- [x] Verify [normal exit and Ctrl+C recovery](../research/xhaptics.md#apex-6-pro-fusion-playback) on the Pro.
-- [x] Verify [live grip Fusion in FH6](../research/xhaptics.md#forza-horizon-6-grip-playback) on the Pro in two 60-second runs.
-- [x] Compare [grip handover timing and onset delay](../research/xhaptics.md#synthetic-grip-handover-timing) through both engines with the same synthetic audio and rumble sequence.
-- [x] Measure the delay from synthetic rumble reports to corresponding [waveform writes on the Pro](../research/xhaptics.md#apex-6-pro-waveform-writes).
-
-### Trigger Fusion and voice filtering
-
-- [x] Synthesize the trigger waveform from game audio and mix in Fusion using the profile’s left and right rumble weights.
-- [x] Match trigger shaping, limiting and handover against native reference fixtures.
-- [x] Carry the trigger waveform, selector and channel enables alongside both grips in the live player.
-- [x] Verify LT pressure response with both grips playing and vibration stopping on normal exit on the Pro.
-- [x] Verify RT pressure response with LT released and both grips playing on the Pro.
-- [x] Verify that [Ctrl+C stops combined trigger and grip playback](../research/xhaptics.md#apex-6-pro-combined-playback-interruption) on the Pro and leaves readable settings unchanged.
-- [x] Verify [FH6 rumble-only Fusion](../research/xhaptics.md#fh6-rumble-only-fusion) with triggers and grips enabled on the Pro.
-- [x] Verify [combined trigger and grip playback with live FH6 audio and rumble](../research/xhaptics.md#fh6-combined-trigger-and-grip-playback) on the Pro.
-- [x] Implement [voice activity detection](#voice-filtering) and independent grip and trigger attenuation.
-- [x] Check [synthesized speech and effects](../research/xhaptics.md#linux-voice-filter-checks) offline and replay speech through the live renderer.
-- [x] Compare [synthetic speech, clicks and rumble](../research/xhaptics.md#synthetic-speech-effects-and-rumble) with filtering off and Strict on the Pro. Speech felt softer and rumble pulses stayed clear.
-- Game dialogue alone and over effects is **probably fine** based on the synthetic Pro test above. A game dialogue scene has yet to be compared with filtering off and on.
-
-### Live routing and hardware
-
-- [x] Verify pressure curves, grip attenuation and inactivity logic against [reference inputs](../research/xhaptics.md#trigger-pressure-and-grip-activity).
-- [x] Feed trigger travel from the selected pad into live trigger playback.
-- [x] Track controller activity in combined and grip-only playback. Verify sleep and wake with simulated input.
-- [x] Verify [grip sleep and wake on the Pro](../research/xhaptics.md#apex-6-pro-grip-sleep-and-wake) with a three-second hold.
-- [x] Verify grip attenuation and recovery during separate LT and RT pulls on the Pro.
-- [x] Select supported outputs by default and allow independent trigger and grip overrides.
-- [x] Compare palm feedback during trigger-only Fusion with ordinary rumble before and after streaming on the Pro.
-- [x] Verify that [RT binding stops during grip-only Fusion and resumes after normal exit](../research/xhaptics.md#rt-binding-during-grip-only-fusion) on the Pro.
-- [x] Verify [grip recovery after an induced underrun](../research/xhaptics.md#apex-6-pro-grip-recovery-after-an-underrun) on the Pro with RT held.
-- [x] Measure [long-session pacing and late packets on the Pro](../research/xhaptics.md#apex-6-pro-sustained-fusion-pacing) over 15 minutes with synthetic inputs.
-- [x] Verify [Mode 0 restoration and replay replies](../research/apex6.md#native-engine-restoration-investigation) for the tested Pro 9.0.8.6 profile.
-- [x] Compare base Apex 6 trigger-only setup, stop and replay selection with the native engine. Preserve DualSense rotary output.
-- [ ] Confirm base Apex 6 trigger playback and rotary rumble if hardware becomes available.
-
-### Game profiles and settings
-
-- [x] [Check versioned game packages](#check-for-game-specific-tuning) and resolve single-config module references.
-- [x] Verify that the 5.0.2.12 engine uses the [single-config audio packages](game-detection.md#apex-6-xhaptics-catalog). Resolve all 39 published game configs in Manual and Auto.
-- [x] Replay all 15 HPSS grip/trigger pairs against Windows with identical inputs, including the +3 dB grip audio gain and the per-hop trigger gain. Check independent per-game overrides in Manual and Auto. [Offline results](../research/xhaptics.md#single-config-game-playback)
-- [x] Load [independent grip and trigger presets, mix gains and handover times](#load-a-game-profile) at startup.
-- [x] [Apply configuration changes between audio blocks](#reload-settings-during-playback) and keep the last valid mix after an invalid edit.
-- [x] Support [global defaults, per-game overrides, custom games and saved profiles](#save-and-restore-settings). Test persistence, reset and recovery.
-
-### Capture, automation and desktop
-
-- [x] Build the [Apex 6 xHaptics page](#desktop-handoff) with manual playback, live tuning, profile management and per-game Auto preferences.
-- [x] Match the running game to its audio streams. Handle multiple streams, silent streams and stream recreation.
-- [ ] Use a native [PipeWire stream](https://docs.pipewire.org/page_streams.html) for graph timestamps and discontinuity flags. Keep the bounded queue and 512-frame hops. Keep locks, inference, HID access and logging off the real-time callback.
-- [x] Register Apex 6 with the [daemon](../../flydigi/runtime/engines.py) to detect games, load profiles and start or stop playback.
-- [x] Coordinate device ownership with the DualSense relay and recover sessions after disconnects.
-- [x] Start manual desktop playback on an Apex 6 Pro and confirm grip and trigger feedback in Onimusha.
-- [x] Retest the corrected Balanced grip and Punch trigger mix in Onimusha on the Pro. Verify packet delivery and settings restoration. [Three-minute Manual retest](../research/xhaptics.md#onimusha-audio-preset-retest-on-the-apex-6-pro)
-- [x] Verify [automatic playback, ownership and reconnect](../research/xhaptics.md#onimusha-auto-playback-on-the-apex-6-pro) on the Apex 6 Pro.
-- [x] Check for game exit after an established Auto stream disappears.
-- [x] Recheck **Stopped** on normal Onimusha exit with the updated helper.
-- [ ] Discover installed catalog games for the desktop game picker.
-- [ ] Add live waveform monitoring to the desktop app.
+The desktop matches running processes and streams. It does not scan for
+installed games or display live waveforms. The capture path lacks native
+PipeWire graph timestamps and discontinuity flags.

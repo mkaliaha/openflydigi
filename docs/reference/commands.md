@@ -18,20 +18,7 @@ for active-slot configuration and restorable backups. Use
 private, read-only snapshot of the active slot. Choose a new file.
 The Apex 6 CLI and backup format do not support Vader 5 Pro.
 
-See the [migration notes](../development/architecture-changes.md) for updated
-legacy selector and remap checks and the effects of reading a slot.
-
-For scripts using `flydigi-settings`, check the exit code even if the
-controller reported settings on stdout. An unconfirmed write returns 1.
-Invalid arguments such as `sleep 61` return 2. Use `sleep never` or a value
-from 0 to 60 minutes. After lost readback, check `show` before deciding
-whether to send another command.
-
-`flydigi-screen` power and status bar switches and `flydigi-charger`
-switches also return 1 on an unconfirmed readback. Check the exit code
-of `flydigi-mapping` for unreadable slots in `list` and unconfirmed
-`apply`, `--save`, `reset`, `reset-all` or `to-switch`. For legacy profiles,
-see [selection, Save and Switch copy](../guides/controllers.md#back-up-and-edit-an-apex-5-profile).
+## Commands
 
 | Command | Purpose |
 |---|---|
@@ -39,7 +26,7 @@ see [selection, Save and Switch copy](../guides/controllers.md#back-up-and-edit-
 | `tools/fetch-configs` | Fetch the current upstream game list and optional configs/mods |
 | `tools/flydigi-devices` | List and inspect devices. Export active Vader GPA6 diagnostics. Set nicknames on Apex 5, legacy Vader 5 Pro and CD2. |
 | [`tools/flydigi-vader5`](vader5-cli.md) | Experimental Vader GPA6 settings, slot selection, portable profiles, backups, preview, Apply, Save and restore. |
-| `tools/flydigi-mapping` | Profiles, backup/restore, remapping, macros, gyro mapping, single-slot reset, all-slot reset, and Switch-bank copy |
+| [`tools/flydigi-mapping`](#legacy-profiles) | Legacy profiles, backup and restore, remapping, macros, gyro mapping, slot resets and Switch-bank copy |
 | `tools/flydigi-settings` | Read and write device settings |
 | `tools/flydigi-screen` | Inspect the Apex 5 screen, convert and preview images, and upload content to a wired Apex 5 or an explicitly selected Apex 6 |
 | `tools/flydigi-charger` | Read and configure the CD2 dock |
@@ -55,6 +42,31 @@ see [selection, Save and Switch copy](../guides/controllers.md#back-up-and-edit-
 | `tools/xhaptics-profiles` | [Manage local Apex 6 audio mixes](../development/xhaptics.md#save-and-restore-settings), per-game overrides and named profiles |
 | `tools/flydigi_cmd.py` | Ungated manual vendor-command bench tool; raw node selection only |
 
-Developer generators, simulators, and hardware probes also live under `tools/`.
-Their help text is the authoritative command reference; they are not part of
-the normal setup path.
+Developer generators, simulators and hardware probes also live under `tools/`.
+Check each tool's help before use. Some probes open the first available pad.
+
+## Legacy profiles
+
+**Reading a slot can activate it and discard unsaved changes.** On Apex 5 and
+legacy Vader 5 Pro, `flydigi-mapping` verifies the controller identity before
+selecting a slot. It checks the model's button names and macro syntax first.
+Checking the live layout and remaining macro space requires a profile read.
+Browsing tries to restore the previous selection. See [selection, Save and
+Switch copy](../guides/controllers.md#back-up-and-edit-an-apex-5-profile).
+
+| What the file contains | Back up slot 0 | Restore behavior |
+|---|---|---|
+| Profile with any inline macros | `flydigi-mapping backup 0 profile.bin` | The CLI keeps any separate recordings on the destination. Imported bindings can refer to missing recordings. |
+| Profile and separate macro store | `flydigi-mapping backup 0 packed.bin --packed` | Restoring the packed file replaces the slot's entire macro store. Review the prompt or explicitly approve replacement with `--replace-macros`. |
+
+## Exit status for scripts
+
+Check the exit status even when a command prints a reply. After an
+unconfirmed write, inspect the controller before issuing the command again.
+
+| Command | Result |
+|---|---|
+| `flydigi-settings` | An unconfirmed write returns 1. Invalid arguments return 2. Sleep accepts `never` or 0–60 minutes, with 0 disabling the timeout. |
+| `flydigi-screen` and `flydigi-charger` | Power, status bar and dock switches return 1 if readback fails to confirm the setting. |
+| `flydigi-mapping` | An unreadable slot in `list` or an unconfirmed Apply, Save, reset or Switch copy returns 1. Check both the source and destination of an interrupted copy. |
+| `flydigi-apex6` | Interrupting a configuration command returns 130. The controller may already have received Save. |

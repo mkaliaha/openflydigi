@@ -1,10 +1,11 @@
 # Vader 5 Pro GPA6 command reference
 
-**Experimental, tested in [firmware emulation](../research/vader5.md) only.**
+**Experimental.** The configuration commands have [firmware emulation](../research/vader5.md)
+coverage. Physical configuration and persistence on Linux still need testing.
 Use `flydigi-vader5` for DeviceType 130 with controller firmware 7.2.2.8
 and formats 22/110/10. For 7.1.x.x use the
-[legacy Vader tools](../guides/controllers.md#vader-5-pro). Physical USB
-and receiver operation, playback and persistence still need verification.
+[legacy Vader tools](../guides/controllers.md#vader-5-pro). See the
+[wireless input warning](../research/vader5.md#wireless-input) for RF 1.0.4.8.
 
 ## Read and back up
 

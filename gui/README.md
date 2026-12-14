@@ -11,9 +11,8 @@ The desktop app uses PySide6, Qt Quick and KDE Kirigami. Start with
 
 ## Runtime
 
-The RPM, DEB and AppImage ship a launcher and supply the desktop dependencies.
-Open **OpenFlydigi** from the application menu or launch the AppImage.
-The commands below are for running the desktop from a checkout. [Source installation](../docs/guides/from-source.md)
+Run commands at the checkout root. For installation and device
+permissions, see [running from source](../docs/guides/from-source.md).
 
 Install matching distribution packages for PySide6, Kirigami 6, Kirigami
 Addons (FormCard) and the KDE Qt Quick Controls desktop style. Use one
@@ -21,8 +20,6 @@ environment for all four, either the host or a Distrobox. A box keeps
 development packages off the host. Mixing a PyPI wheel's bundled Qt with
 system Kirigami can break plugin loading, even at the same Qt version.
 See [requirements.txt](requirements.txt) for the ABI details.
-
-Run from the checkout root in the chosen environment.
 
 ```bash
 python3 -m gui
@@ -45,10 +42,9 @@ re-enters the box. The launcher changes into the checkout and runs
 `python3 -m gui` in a login shell. Reinstall after moving the checkout,
 renaming the box or changing where the GUI runs.
 
-The application and organisation identifiers and desktop file ID are
-`openflydigi`. The display name is OpenFlydigi and the theme icon is
-`input-gaming`. Installation removes the old `flydigi-apex5.desktop` entry
-(`flydigi.host.environment.STALE_DESKTOP`) to avoid duplicate launchers.
+The application, organisation and desktop file IDs are `openflydigi`.
+The display name is OpenFlydigi and the theme icon is `input-gaming`.
+Installation removes `flydigi-apex5.desktop` to avoid duplicate launchers.
 
 ## Import direction
 
@@ -70,8 +66,7 @@ scene graph and avoids repainting a JavaScript Canvas texture on each
 slider step.
 
 `main.py` creates a `QApplication` for the QtWidgets tray
-(`QSystemTrayIcon` and `QMenu`). A Plasma Flatpak would also need session
-bus access to `org.kde.StatusNotifierWatcher` and the host helper.
+(`QSystemTrayIcon` and `QMenu`).
 Set `QQuickStyle.setStyle("org.kde.desktop")` before creating the first
 `QQuickWindow`. The shell and QML tests use the same style.
 
@@ -141,362 +136,148 @@ as nearby Python work. A single sample cannot identify the cause. See
 
 ### Discovery and polling
 
-QML creates `App`. Tests can call `start(False)` to wire the worker, install
-a fake controller, then call `beginPolling()`. Normal startup begins polling
-automatically.
+QML creates `App` and starts polling. Tests can call `start(False)` to
+connect the worker, install a fake controller, then call `beginPolling()`.
+[Selection](coordinators/selection.py) restores the UUID and waits for
+the worker to acknowledge it before requesting device info.
 
-1. Discovery runs immediately and every 10 seconds. The worker acknowledges
-   the selected UUID before the first device info request.
-2. The info timer polls every 30 seconds while connected and every 2 seconds
-   while searching. Without a selected pad it requests discovery. Screen
-   uploads pause both timers. Hiding the window in the tray or minimizing it
-   also pauses both timers. Showing the window refreshes discovery and the
-   selected pad. The timers share one outstanding scan. A manual refresh
-   during discovery queues one follow-up scan. Running relays and game
-   detection continue independently.
-3. The selection coordinator publishes connection and generation changes.
-   The editing coordinator requests the settings, profile and lighting
-   needed for that selection. A reconnect keeps local drafts and verifies
-   the device again. A confirmed **Reload from pad** replaces reviewed
-   drafts only after the relevant reads succeed.
-4. While **Controller** is visible, the window checks the running slot
-   every two seconds. A legacy status poll uses 161 and never requests
-   a mapping or lighting transfer. A mismatch disables writes and offers
-   **Reload from pad**. The worker checks the slot again before writing
-   even when the most recent poll matched.
-   The GPA6 editor uses [Gpa6Pad](../flydigi/drivers/gpa6_pad.py) to
-   check A1 and verify the full UUID. A clean editor follows a shortcut
-   with one complete read. A dirty editor stays locked until a full read
-   on the original slot matches. Preserve drafts on conflicts.
-   A1 alone cannot confirm lighting or motors. A lost write acknowledgement
-   requires explicit Reload even if no editor has pending changes.
+| Poll | When | What it reads |
+|---|---|---|
+| Discovery | At startup and every 10 seconds | Devices and running sessions. The timers share one scan. A manual refresh during a scan queues one follow-up. |
+| Pad info | Every 30 seconds when connected, every 2 seconds when searching | The selected pad or a discovery scan if none is selected. Manual xHaptics playback suspends pad reads. |
+| Running profile | Every 2 seconds on Controller while connected | Legacy status 161 or GPA6 A1. See [slot changes and recovery](../docs/development/desktop.md). |
+
+Screen uploads and hidden or minimized windows pause background HID polling.
+Showing the window refreshes discovery and the selected controller. Relays
+and game detection run independently.
+
+The picker remembers the last explicit, unique controller choice in
+`desktop/lastPad` in QSettings. Startup can use the only available pad
+without replacing that preference. When the current pad is missing, the
+picker allows selection of another device even if it is the only one listed.
+Opening the dock leaves the pad session intact.
+
+**Devices → Game daemon controller** sets `primary_pad` in
+`flydigi/games.json` for eligible Apex 5 helpers. It shares preferences
+with Games. [xHaptics Auto](../docs/development/xhaptics.md#automatic-playback)
+uses its own per-controller configuration.
 
 ### Worker lifecycle
 
-`DeviceWorker` lives on the GUI thread. Its slots capture frozen request
-data. They assign a sequence number and the current target generation
-before submitting to [OrderedQueue](jobs/queue.py) on the HID thread.
-Keep GUI models and QML out of queue tasks. Device handles belong to
-[DeviceExecutor](jobs/executor.py). The feature modules in `jobs/` invoke
-application operations and publish typed reports. Use the same job for
-progress, failure and completion. A cancelled recording cannot publish a
-new ready state.
+1. [DeviceWorker](worker.py) runs on the GUI thread. Its slots freeze
+   request data, assign a sequence number and capture the target generation.
+2. [OrderedQueue](jobs/queue.py) runs on the HID thread.
+   [DeviceExecutor](jobs/executor.py) owns the handles. Tasks call
+   application operations and publish typed reports. Keep QML and GUI
+   models out of queue tasks.
+3. Match progress, failure and completion to the original submission.
+   Recheck ownership after signals return. Returning to the same UUID or
+   submitting equal bytes does not revive a retired request.
+4. Replacing the controller retires its generation. A disconnect preserves
+   unsent edits for that controller. Verify the new handle and baseline
+   before resuming writes, even when only the device node changed.
+5. Check cancellation before dispatch, including after waiting for a claim.
+   Once a mutation starts, finish verification and any required rollback.
+   Only passive reads can opt into a reconnect attempt. Reading a legacy
+   profile can select a slot.
 
-A replacement selection retires the previous generation. Returning to the
-same UID or submitting the same bytes creates a fresh identity. The GUI
-checks ownership when receiving results. The HID thread revokes eligibility
-immediately on a disconnected handle and checks cancellation before the
-first irreversible operation. Recovery for effects already attempted must
-still finish. Tests can connect a queue synchronously for individual traces.
-Use `DeviceThread` to exercise actual cross-thread delivery and shutdown.
+The desktop coalesces immediate settings and submits them to the
+[shared settings operation](../flydigi/application/settings.py). Legacy
+profile writes send a frozen [LegacyProfileWrite](jobs/requests.py) and
+return it on success or failure. A factory reset stays pending through
+readback. See [desktop save behavior](../docs/development/desktop.md)
+for bank checks, recovery and draft retention.
 
-Immediate controller settings use the [shared operation](../flydigi/application/settings.py).
-Keep coalescing and presentation on the GUI side. Each connection owns a
-retirement event. Replacing the selection cancels a waiting write, including
-one delayed acquiring the claim. Only a matching reply can update the
-selection. A failed verification must never replay the edit.
+Recording and vibration tests use independent stop events. The
+[recorder](../flydigi/macros.py) checks the selected controller and slot
+before capture, while polling and after Stop. A switch away and back
+between polls can escape detection. Reject late readiness or results for
+a cancelled recording.
 
-[Gpa6Controller](coordinators/gpa6.py) owns the shortcut, reload, switch,
-write and verification decisions for both GPA6 adapters. The
-[Gpa6Profile](models/gpa6_profile.py) owns the draft and XMUL editors.
-[Layout rules](models/gpa6_layouts.py) provide the input labels, allowed
-actions, mapping conversions and optional haptic editor.
-
-Both adapters pass the same [Gpa6Job](jobs/requests.py) to the
-[worker dispatcher](../flydigi/runtime/gpa6_jobs.py) for polls, reads, switches, profile,
-lighting and global edits. A live review includes global settings,
-lighting, mapping and motor records. Global settings write immediately.
-Both settings views queue one field at a time against the latest verified
-readback. Once there is a profile review, refreshing settings reads all four
-blocks and preserves drafts. The value displayed to the user and the
-baseline for the next write must come from the same observation. A
-foreground read or write excludes another transaction. The [restricted receiver](models/vader5.py) opens
-a fresh handle and rechecks the firmware and UUID on each device job.
-Lighting and profile writes preserve each other’s drafts. Only an explicit
-slot selection can switch profiles.
-The [profile library](models/profile_catalog.py) shows the format for
-the selected controller. [Local file tasks](jobs/library.py) preserve
-both on-disk directories and use the matching decoder. Opening a full
-Vader recovery file through Controller can also restore global settings.
-
-Recording and vibration testing use independent stop events. For both
-families, the [recorder](../flydigi/macros.py) checks the selected controller
-and running profile before capture, while polling and after Stop. A change
-between polls can go undetected if the original target returns before the
-next check. Losing or replacing the selected pad cancels pending requests
-and discards late replies. Opening the dock keeps a write to the same pad
-in progress and accepts its verified result, preserving drafts for other
-settings. A new node
-for the same UUID triggers an active-slot read even if no offline scan
-occurred. With a draft, the read must match the reviewed bytes and source
-metadata before editing can resume. **Check again** repeats a failed read
-or checks whether the original profile has returned after a conflict.
-An unconfirmed write still requires a reload. Both backup paths check the displayed
-slot when a baseline exists. This controller remains unavailable to the
-relay and daemon.
-[Configuration limits and replay results](../docs/research/vader5.md#guarded-configuration)
-
-On Apex 5 and legacy Vader 5 Pro, Apply and Save send a frozen `LegacyProfileWrite`.
-The worker returns that same object on success or failure. Only the matching
-reply can finish the pending write. After verification the submitted bytes
-and the acknowledged version tag become the baseline. Edits made while
-waiting remain available for the next Apply. Profile selection coalesces
-rapid clicks behind one outstanding read because each read selects a slot.
-These jobs use [shared legacy operations](../flydigi/application/legacy_profiles.py).
-On startup and Reload, `read_editor` resolves the active raw bank on the
-worker and returns mapping and lighting in a single snapshot. Only an
-explicit picker click asks it to select a destination. Later status checks
-guard the selected bank, including after the trigger settling delay and
-before replaying each side. The desktop requires an already active,
-reviewed source for Switch copy. A CLI copy explicitly selects it.
-
-While a Vader write or slot switch is in progress, the app blocks quit
-and controller changes until verification or rollback finishes. Direct
-shutdown waits for the worker’s completion event before stopping the
-thread, even if the GUI can no longer receive the result.
-
-Shutdown signals cancellation before waiting for file, recording or
-controller work. The queue drains dispatched work, including any owed
-rollback, and closes the handle on the owning thread before exit.
-`DeviceThread.stop()` keeps waiting after the initial ten-second deadline
-if necessary. Shutdown also joins setup and relay stop requests. Closing
-the window alone leaves independently running relays active.
+Shutdown requests cancellation, drains dispatched work and closes each
+handle on the owning thread. `DeviceThread.stop()` continues waiting after
+the initial ten-second timeout. Shutdown also waits for pending file,
+setup and relay stop requests. Independently running relays can outlive
+the desktop.
 
 ## Apex 6 routing
 
-The worker opens `k6` explicitly and checks the selected UUID. It routes
-profile operations through [the GPA6 job adapter](jobs/gpa6_profile.py)
-and rejects GPA6 handles in the legacy `_attempt` path. Keep
-`identity.SUPPORTED` limited to the legacy devices.
-Do not retry GPA6 writes automatically or redirect an edit to a different
-pad or slot after reconnecting.
+The worker opens `k6` explicitly and verifies the selected UUID.
+`identity.SUPPORTED` covers legacy devices. The legacy `_attempt` path
+rejects GPA6 handles.
 
-`Gpa6Controller` compares immutable [snapshots](../flydigi/domain/gpa6_profile.py).
-Both editors work on private copies of [Gpa6Config](../flydigi/codecs/gpa6/profiles.py)
-with the selected controller’s loader rules. Only the
-matching worker reply can advance the baseline with verified bytes.
-After an unconfirmed Save the worker rejects queued mutations for the
-same UUID until it reads the full active profile. Legacy submodels never
-receive GPA6 data. Mapping changes refresh the editors together so layer
-and macro choices stay current. `TargetFields` supplies typed outputs and
-each Qt model provides its own notifications.
+| Task | Entry point |
+|---|---|
+| Extend the nine shared Apex and Vader sections | The [GPA6 editor guide](../docs/development/gpa6-desktop.md) covers mappings, macros, motion, feedback and lighting. |
+| Handle a profile or settings write | The [transaction guide](../docs/development/gpa6-session.md) traces the review, worker job, verification and recovery. |
+| Import, export or restore | The [profile library guide](../docs/development/gpa6-desktop.md#profile-library) describes the two formats and when to invalidate approvals. |
+| Upload a screen | Show Screen only when `App.screen.reportedPanel` is true on Apex 6. Both screen families send the submitting UID and immutable frames to [upload_screen](../flydigi/application/screens.py). |
+| Test vibration | [Gpa6Live](coordinators/gpa6_live.py) exposes the shared controls. A test lasts ten seconds or until Stop. |
 
-The selected UUID owns the editor session. An explicit switch drains the
-old handle's worker replies and clears its editors. A disconnect cancels
-outstanding reads and retains unsent drafts for the same controller.
-`Gpa6Controller` coalesces current-profile reads and hands the worker an
-identity token. The result carries the slot, mapping and lighting together.
-Only the matching request can install that snapshot. Picking another slot
-or controller retires the request, even on a later return to the same UUID.
+### xHaptics and DualSense
 
-### Buttons and analog controls
+The [relay coordinator](coordinators/relays.py) keeps a DualSense model per selector
+and route. The [xHaptics model](models/xhaptics.py) owns manual playback
+independently of the QML page. [Playback status](models/playback_status.py)
+waits for the requested stream serial or a ready Horizon listener before
+refreshing discovery. It accepts [helper events](../docs/development/xhaptics.md#renderer-listing-and-control-records)
+and older text messages. Ignore late output during shutdown.
 
-`Gpa6ButtonsModel` backs the Buttons page. It supports layers,
-up to five activators per button, typed output parameters and profile-wide
-press timings. Unknown activators and targets remain readable and unchanged
-until an explicit button reset.
-The GPA6 button table lacks Home and LT/RT sources. The Apex picker omits
-C/Z because the Apex has no physical C/Z buttons. Stored entries stay intact.
-Turbo intervals use 10 ms steps. Create macros in the selected layer before
-binding them to a button.
-
-`Gpa6AnalogModel` supplies Sticks and Triggers with exact response coordinates,
-stick flags/presets, and zone editing for each side/layer. Response points apply
-across all layers. The plot uses the stored points directly and is labelled as a
-preview. Unknown response records disable only response editing. Unsupported
-zones remain readable until explicitly cleared.
-
-### Macros
-
-`Gpa6MacrosModel` edits XMUL definitions by layer and ID, independently of
-button/zone bindings. It stages a complete draft so changing both halves of a
-press/release pair is possible before backend validation. **Update macro** copies
-only changed fields into the current mapping. Unsupported stored bodies can be
-renamed or given a repeat gap without rebuilding their bytes. Deletion uses the
-backend's same-layer reference cleanup. Copying creates an unbound definition.
-Drafts count as profile edits for reconnect, survive page navigation and block
-the profile footer’s Apply/Save actions until updated or discarded. Lighting
-can still save the active slot without the draft. Selection cannot silently abandon a
-draft. Explicit reload, profile selection and controller changes discard it.
-
-On Apex 6 and GPA6 Vader, wait for **Stop** or **Stop recording** before
-playing the sequence. Recording ends at 32 steps or 30 seconds, whichever
-comes first. A press and a release count as two steps. The editor keeps
-the first 32 steps in an unbound draft and flags the limit. Check the last
-presses and releases before choosing **Update macro**, especially if you
-ended on a chord. Changing pads or reloading the profile cancels the recording.
-
-### Vibration and triggers
-
-`Apex6HapticsModel` and its three `Apex6FeedbackModel` children adapt the GPA6
-`HapticConfig` without duplicating its codecs or transition rules. Grip controls
-apply to both motors, with strength tables selected by the captured capability
-flag. Trigger binding/strength and scenes remain independent per side. Scenes
-offer three travel levels and frequency for the four repeating presets. Returning
-to Normal from a scene resets response/Base zones through the backend. All GPA6
-editors refresh together. Mapping and motor bytes enter the staged package before
-any notification, so a view never sees half an edit. Unsupported/non-restorable
-motor records disable their own controls. Zero trigger feedback strength is shown
-explicitly, with a level-1 action that preserves the current mode.
-
-### Gyro and firmware-dependent mappings
-
-`Gpa6GyroModel` uses the XMUL mapping's motion methods for targets,
-hold/toggle activation, primary and secondary keys (including LT/RT), inversion,
-mouse radius and exact response coordinates. Settings apply across all layers.
-Opening the editor preserves absent records, both supported layouts, reserved
-bytes and additional activation slots. Mixed activation modes remain explicit.
-Gyro and Tilt use the same physical sources as Buttons plus both triggers.
-An imported C or Z activation on Apex remains visible as unavailable until
-the user replaces it. Both choices are available on Vader 5 Pro.
-Choosing an activation mode updates every active slot. Off and the current
-target keep the curve and axes. Switching to another enabled target restores
-the default curve and axes, except that the right stick retains horizontal
-Roll. Unknown records or missing IMU capability disable editing. Unordered
-curves disable only curve editing.
-`Gpa6CurveEditor.qml` is shared by the analog and gyro views, retaining their
-model bindings and wheel-scroll behavior. Storage tests cover mouse output, radius
-and nonlinear curves. Physical behavior still needs verification.
-
-`Gpa6MotionMappingModel` adds **Tilt to stick** on Gyro and **Stick to
-mouse** on Sticks. The gate is the device's reported mapping protocol
-(`codecs.gpa6.blocks.supports_mapping_features`), which allows protocol 110 even
-when the loaded profile still uses XMUL 1.9. The backend prepares a 1.10
-mapping for these edits. See [XMUL firmware requirements](../docs/protocol/gpa6.md#xmul-110-on-pro-firmware-9086).
-
-### Write transactions
-
-Both GPA6 profile adapters submit [EditorWrite](../flydigi/application/gpa6_profiles.py)
-through the family driver. [Gpa6WriteDialog](qml/components/Gpa6WriteDialog.qml)
-uses a single-use navigation review for Apply and Save. Invalidate the
-review on an editor revision or target change, including a shortcut away
-and back. The worker verifies a local recovery copy before any change.
-See [recovery files](../docs/guides/controllers.md#gpa6-recovery-files).
-
-**Apply can persist on Apex 6.** Back up the active slot before testing
-writes. See [desktop save behavior](../docs/development/desktop.md).
-
-The profile editor submits mapping and supported motor changes against
-the last known package. The backend checks the UUID, slot and prior
-state, rejects unsupported motor changes before writing, and stops
-only the trigger effects being replaced. It verifies each step.
-Persistent motor commands use GPA6 area 0. Area 1 is for streaming.
-
-On failure, the backend reverses journaled steps only when the current
-state still matches the expected bytes. A save failure leaves verified
-RAM in place because the flash result may be unknown. The app allows one
-pending GPA6 profile write, keeps edits on failure and ignores replies
-for a different pad. Acknowledgements carry the submitted bytes so later
-edits remain dirty.
-
-`LightingModel` uses shared colour controls with GPA6 effect parameters.
-Lighting submits only its own changes. **Save** queues the whole active slot.
-On protocol 110 a lighting save can also migrate the stored XMUL 1.9 mapping
-to 1.10. Apex 6 Pro 9.0.8.6 retains the unchanged 1.9 layout.
-`Gpa6Controller.written()` merges the verified profile with the submitted
-draft. A conversion leaves unsent mapping or motor edits dirty.
-Save verifies the entire previously reviewed profile before committing it.
-Simultaneous changes to the same domain keep the draft and require a reload.
-
-### Available pages
-
-The [xHaptics page](../docs/development/xhaptics.md#desktop-handoff) manages
-host audio settings, manual playback and per-game Auto. The app owns the
-launcher independently of the QML page and profile slots. The selected pad
-must report haptic triggers or linear grips. Run
-`python3 tests/test_apex6_xhaptics_gui.py` for the offscreen editor tests.
-
-The Apex 6 sidebar includes Controller, Device, Buttons, Macros, Sticks,
-Gyro, Vibration, Triggers, Lighting, xHaptics on supported pads and DualSense. Screen also requires
-`App.screen.reportedPanel`.
-
-On Apex 6 the Triggers page exposes scenes, response curves and zones
-independently of the legacy force-effect capability flag. Apex profile packages use `storage.apex6.Library`.
-Both screen families call `application.screens.upload_screen` with the submitting
-UID and immutable frames. The driver validates the USB handover under a claim.
-The Vibration page shares the CLI’s `drivers.feedback.VibrationTest` backend.
-The worker ends the test after ten seconds or when the user presses Stop.
+A busy pad can stop reporting its model and actuator flags.
+[Discovery](../flydigi/ds5_session.py) associates a running session with its
+full identity. The [inventory](../flydigi/runtime/inventory.py) uses that
+identity to keep both pages visible for a selected Apex 6 or Pro. The app can still
+stop its own playback or the selected relay. If an external player owns
+xHaptics, the page shows diagnostics and leaves playback under its control.
+Starting another session or writing settings requires a fresh, eligible
+target. See the [offscreen session tests](../tests/test_apex6_xhaptics_gui.py).
 
 ## The QML shell
 
-`qml/Main.qml` defines a `Kirigami.ApplicationWindow` with a persistent
-drawer. `pageFor()` creates pages with `Component.PreferSynchronous`.
-`openSection()` pushes the first page and replaces it on navigation.
-`releaseSection()` destroys the outgoing page after a short delay. Store persistent edits in a model.
+[Main.qml](qml/Main.qml) uses a persistent drawer and replaces pages
+on navigation. `releaseSection()` delays destruction of the outgoing page.
+Store persistent edits in models. Cast `pageStack.currentItem` to
+`Kirigami.Page` before reading its title.
 
 ### Navigation
 
-Register each section once in [SECTIONS](navigation_policy.py). A stable
-key selects the page. Display text and drawer indices can change without
-changing the route. `Selection.visible` uses capabilities to filter the
-drawer. `next_section` keeps a visible route across pad changes and otherwise
-returns the device home. Devices and Setup are always reachable.
+Register each section once in [SECTIONS](navigation_policy.py).
+Use its stable key for navigation. `Selection.visible` filters by device
+kind and features. `next_section` keeps a visible route across pad changes
+and returns home when the route disappears or the device kind changes.
+Devices and Setup remain available.
 
-[Navigation](navigation.py) supplies the selected controller to one
-[Gpa6Page](qml/pages/Gpa6Page.qml) for each of the nine GPA6 sections.
-Register a shared editor once in [the view bindings](coordinators/gpa6_views.py).
-Use a concrete component for an optional capability such as trigger scenes
-or a full-device backup. Shared mapping controls depend on
-[public editor contracts](models/mapping_editor.py). Replacing a controller
-retires its page even when the section key stays the same. Devices keeps
-its open library and retires any prompts for the previous controller.
+[Navigation](navigation.py) supplies the selected controller to each
+[Gpa6Page](qml/pages/Gpa6Page.qml). Changing controllers replaces the
+page even if its key stays the same. Devices may keep the library open
+but must retire old approvals. Before destructive actions, finish pending
+input and obtain a review. Execute only if the review number, draft
+revision and destination selector still match.
 
-For a destructive action, finish pending text input, cancel deferred
-immediate controls and ask navigation for a review. Execute only through
-a matching review number, current draft revision and destination selector.
-Cancelling or superseding a review invalidates it. Hiding the window keeps
-the session alive. Explicit quit, including from the tray, follows the
-same review rules as closing the window.
+### Status and empty states
 
-### Status and controls
-
-The Controller page shows the legacy takeover switch only when the backend
-reports `third_party_available`. The legacy driver checks the model and
-firmware again under the claim before changing the setting. Apex 6 exposes
-its GPA6 setting on the Device page.
-
-The drawer header combines battery, connection, active profile and the
-device picker. The picker shows a menu only when more than one device is listed.
-The picker saves the last explicitly selected, uniquely identified controller
-in `desktop/lastPad` in OpenFlydigi’s QSettings. A startup fallback to the
-only connected controller leaves this value intact. Hotplug preserves the
-current target and its drafts.
-
-**Devices → Game daemon controller** writes `primary_pad` in
-`flydigi/games.json` through the same preferences object as the Games page.
-Only controllers eligible for the Apex 5 single-pad helpers appear as new
-choices. [xHaptics Auto](../docs/development/xhaptics.md#automatic-playback)
-has its own per-controller configuration.
-
-The [playback status model](models/playback_status.py) consumes complete
-[helper events](../docs/development/xhaptics.md#renderer-listing-and-control-records).
-A successful process launch does not confirm capture. A matching stream
-serial or a ready Horizon listener triggers device refresh. Older helpers
-can still report readiness in human-readable lines. Ignore late events
-during stop and retirement.
-`App.device.error` feeds a single `Kirigami.InlineMessage` on `pageStack`.
-Transient updates use `showPassiveNotification`.
-
-Use [FirmwareNotice](qml/components/FirmwareNotice.qml) beside the relevant
-controls for a device quirk with a known workaround. Bind `applies` to the
-page’s current model state, describe what the user sees in `symptom` and
-give the recovery steps in `workaround`. The notice only displays text.
-Keep command dispatch and safety checks in the existing operation paths.
-For example, the [Dock page](qml/pages/DockPage.qml) names the affected
-pad in its message because the CD2 cannot identify the seated controller.
-The selected pad in the desktop may be a different device.
-
-The legacy Buttons page groups rows by the `cluster` role. The six
-`KEY_CLUSTERS` groups in `models/profile.py` cover face buttons, D-pad,
-shoulders and triggers, sticks, system buttons and paddles. Apex 5 has 23
-keys. Vader 5 Pro adds C/Z for a total of 25. This layout avoids reproducing
-Flydigi's interface artwork.
-
-Kirigami's `FormTextFieldDelegate` can evaluate `i18ndc(...)` in
-`TextMetrics` even for a hidden label. Install `i18n.py` in every engine
-to prevent missing-function errors. The shim exposes callable JavaScript
-functions including KUIT variants such as `xi18nc`. It substitutes
-`%1`, `%2` and subsequent arguments without translating strings.
+- `App.device.error` feeds the `Kirigami.InlineMessage` on `pageStack`.
+  Use `showPassiveNotification` for transient updates. Explain failed
+  reads and sleeping pads in the visible page.
+- Place `PlaceholderMessage` inside the `ListView` of a
+  `Kirigami.ScrollablePage`. Kirigami reparents the scrolling area and can
+  hide siblings. Check ancestor visibility in tests.
+- Bind the legacy Buttons list only for a loaded profile. The
+  [cluster role](models/legacy_controls.py) groups 23 Apex 5 keys or 25
+  Vader keys including C/Z. `GameFilterModel.total` distinguishes a missing
+  catalog from an empty search result.
+- Offer legacy takeover on Controller only with `third_party_available`.
+  Recheck model and firmware under the claim. Apex 6 exposes the GPA6
+  setting on Device.
+- Use [FirmwareNotice](qml/components/FirmwareNotice.qml) for known quirks
+  with a workaround. Bind `applies` to the current model, describe the
+  `symptom` and supply the `workaround`. Keep device actions in the normal
+  operation paths. The [Dock page](qml/pages/DockPage.qml) names the
+  affected model because the CD2 cannot identify the seated pad.
+- Install [i18n.py](i18n.py) in every engine. Kirigami can call
+  `i18ndc(...)` from `TextMetrics` even for a hidden label. The shim
+  supplies JavaScript functions including KUIT variants and substitutes
+  numbered arguments without translating strings.
 
 ## Models
 
@@ -508,12 +289,12 @@ module with a `@QmlElement` must define `QML_IMPORT_NAME = "OpenFlydigi"` and
 |---|---|
 | `device.py`, `devices.py` | `DeviceModel` shows connection, battery, status and errors. `DevicesModel` tracks discovery and the separate pad and dock selections behind one picker. |
 | `dock.py`, `dock_image.py` | Project the CD2 session, edit the crop and trim, and sample LED colours once per frame and framing revision. |
-| `dsmode.py` | `DsModeModel` tracks DualSense mode for a pad. |
+| `dsmode.py`, `xhaptics.py`, `playback_status.py` | Track DualSense sessions, manual playback, Auto settings and capture readiness. |
 | `games.py` | `GameListModel` resolves each game's route. `GameFilterModel` is a `QSortFilterProxyModel` with search text, route filter and total. |
 | `lighting.py` | `LightingModel` and `ColourListModel` stage effect parameters and colours. Legacy effects use up to five colours. |
 | `profile.py`, `profile_list.py`, `profile_files.py` | Project the edit session and slot contents. Queue scoped profile imports and exports on a separate thread pool. |
 | `legacy_controls.py`, `legacy_feedback.py` | Edit buttons, turbo, motion, sticks, triggers and vibration. |
-| `profile_common.py`, `gpa6_*.py`, `apex6_haptics.py` | Key labels, curve helpers and the [GPA6 editors](#apex-6-routing). |
+| `profile_common.py`, `gpa6_*.py`, `apex6_haptics.py`, `vader5.py` | Key labels, curve helpers and the [GPA6 editors](../docs/development/gpa6-desktop.md). |
 | `profile_catalog.py`, `library.py`, `vader5_library.py` | One QML library, local package collections and device-bound backup and restore reviews. |
 | `macros.py` | `MacroModel` and `MacroStepsModel` track legacy macros, recording and selected steps. |
 | `imaging.py`, `screen_draft.py`, `screen_encoding.py`, `screen.py` | Decode bounded source frames, edit a panel draft and publish the latest complete encode. A drag invalidates upload until the final framing has been encoded. |
@@ -529,37 +310,36 @@ module with a `@QmlElement` must define `QML_IMPORT_NAME = "OpenFlydigi"` and
   at the QML boundary.
 - `ProfileModel` binds the selected driver to one editor. `LegacyDraft`
   tracks the packed profile and any separate macro store. `Gpa6Profile`
-  includes pending macro edits and tracks lighting separately. Both expose
-  cached draft state. `saveNeeded` tracks whether a loaded profile still
-  lacks an explicit save acknowledgement.
-- `canApply` and `canSaveToFlash` require the open slot to match the
-  active slot. A legacy verification read would select an inactive slot,
-  and command 166 commits the running profile without a slot ID.
+  tracks the mapping, pending macro edits, motors and lighting.
 
 ## Tests
 
+Run the [Qt suites](../docs/development/testing.md#pull-request-checks)
+in the GUI environment. These commands check the bindings, Kirigami,
+FormCard, desktop style and QtTest and provide isolated writable XDG
+directories. The suites use mock controllers and run offscreen.
+
 ```bash
-python3 tests/test_models.py           # headless, no engine
-python3 tests/test_apex6_gui.py         # GPA6 worker/model integration and failures
-python3 tests/test_apex6_firmware_gui.py # firmware compatibility and migration
-python3 tests/test_apex6_analog_gui.py  # response/zone fixtures and profile lifecycle
-python3 tests/test_apex6_macros_gui.py  # macro fixtures, drafts, bindings and transactions
-python3 tests/test_apex6_haptics_gui.py # feedback fixtures, transitions and motor transactions
-python3 tests/test_apex6_xhaptics_gui.py # xHaptics editor, playback and Auto settings
-python3 tests/test_apex6_gyro_gui.py    # gyro fixtures, activation/curve controls and transactions
-python3 tests/test_shell.py            # window smoke test, the way main.py loads it
-python3 tests/test_qml.py              # QtQuickTest: real clicks on real delegates
-python3 tests/test_qml.py -functions   # list the cases
+ci/run-suite models
+ci/run-suite shell
+ci/run-suite qml
 ```
 
-The [PR suite runners](../docs/development/testing.md#pull-request-checks)
-check the Qt and KDE dependencies before launching these tests.
-Run the individual scripts in the GUI environment. They skip with exit code 0 when
-PySide6 is missing. The window and QML suites also need Kirigami,
-Kirigami Addons and the KDE desktop style. QtQuickTest needs the QtTest QML
-module. Neither a physical display nor a controller is required.
+For focused checks, run individual scripts. Some exit successfully with
+a skip message if PySide6 is missing. See [the full inventory](../ci/test-suites)
+for per-editor and firmware cases.
 
-The window suites default to `QT_QPA_PLATFORM=offscreen`,
+```bash
+python3 tests/test_models.py               # model contracts without a QML engine
+python3 tests/test_apex6_gui.py            # controller selection and GPA6 jobs
+python3 tests/test_apex6_xhaptics_gui.py   # playback, relay ownership and Auto
+python3 tests/test_gpa6_session_gui.py     # drafts, verification and recovery
+python3 tests/test_shell.py                # complete window and navigation
+python3 tests/test_qml.py                  # real events on QML controls
+python3 tests/test_qml.py -functions       # list QtQuickTest cases
+```
+
+Individual window tests default to `QT_QPA_PLATFORM=offscreen`,
 `QT_QUICK_BACKEND=software` and `QSG_RENDER_LOOP=basic`. Unset conflicting
 overrides before comparing runs. Give Qt a writable `XDG_CACHE_HOME` for
 preview images and a writable `XDG_RUNTIME_DIR`. For an isolated run in
@@ -587,8 +367,9 @@ Verify both the page movement and the unchanged model value.
 ### Adding tests
 
 Register new scripts in [the suite inventory](../ci/test-suites). Run
-`python3 ci/test-suites.py` to check registration. Register new functions in the `main()` tuples in `test_models.py` and
-`test_shell.py`. QtQuickTest discovers files under `tests/qml/` automatically.
+`python3 ci/test-suites.py` to check registration. Register new functions
+in the `main()` tuples in `test_models.py` and `test_shell.py`. QtQuickTest
+discovers files under `tests/qml/` automatically.
 
 - Wait for a model property with a notify signal or the matching fixture
   read counter. Finish asynchronous reads before ending the case.
@@ -616,9 +397,6 @@ reads. `Fixture` adds per-family read counters, `seedGames`, `testImage`, and
 `shell()`, the real window built through the same path as `main.py`. `Setup` is
 the QtQuickTest entry point, and its `qmlEngineAvailable()` installs the import
 paths and the i18n shim.
-
-Desktop apply/save semantics and additional QML behavior are documented in
-[Desktop implementation notes](../docs/development/desktop.md).
 
 ## Static checking
 
@@ -656,20 +434,3 @@ The repository root's `pyproject.toml` describes `gui/` to `pyside6-project`
 classes and, on Python 3.11 or newer, the project file list against `gui/`.
 The optional `pyside6-project` command is unnecessary for launching the
 app, running tests or using the static checks above.
-
-## Legacy operation lifetime
-
-Save from either editor checks both mapping and lighting, including a
-separate macro transfer when present. Both views consume the verified
-result. Preserve newer drafts on either page.
-Only passive worker reads opt into a reconnect attempt. A profile read can
-activate a slot. The desktop does not retry it or a mutation following
-failed readback. A factory reset owns a pending request through readback.
-A successful reply advances the verified slot and keeps later draft edits.
-An uncertain reset, profile write, lighting Save or Switch source blocks
-subsequent legacy writes on that UID. A new read must verify both profile
-and lighting before releasing the block. The raw hardware bank is part of
-the review even when the profiles in two banks contain identical bytes.
-The dock uses independent requests for reads, switch changes and
-lighting uploads. A late completion or error cannot update another dock
-or disconnect a controller.

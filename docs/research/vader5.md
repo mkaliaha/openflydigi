@@ -2,12 +2,30 @@
 
 [Issue #13](https://github.com/mkaliaha/openflydigi/issues/13) · [Device guide](../guides/controllers.md#vader-5-pro) · [Legacy firmware boundary](../protocol/profiles.md#vader-5-pro-firmware-boundary) · [GPA6 reference](../protocol/gpa6.md)
 
-On December 13, 2026, we replayed the Apex 6 configuration fixtures against
-Vader 5 Pro **DeviceType 130, main 7.2.2.8**. We had no physical Vader.
-The most important result for an editor is that **a matching RAM read can
-describe a profile the controller did not activate**. The desktop and
-[CLI](../reference/vader5-cli.md) now check proposed mappings before applying
+On Vader 5 Pro **DeviceType 130, main 7.2.2.8**, a mapping can read back
+byte for byte and still fail to activate. The desktop and
+[CLI](../reference/vader5-cli.md) check proposed mappings before applying
 them. [Backup, restore and editing](#guarded-configuration) are experimental.
+The configuration tests below use firmware replay.
+
+## Wireless input
+
+In [a Windows 11 hardware test](https://github.com/mkaliaha/openflydigi/issues/13#issuecomment-7683096150),
+a controller on 7.2.2.8 with RF 1.0.4.8 and receiver 0.4.8.5 reported
+configuration versions `22/110/10`, matching the emulator. Over 2.4 GHz,
+the button mask briefly cleared 42 times during held inputs. A game can
+interpret each drop as a release followed by another press.
+
+Of 193,015 wireless motion reports in two idle captures, 1,452 failed
+the checksum. A total of 1,274 reports had a zeroed tail, including 15
+that passed the checksum. The wired capture showed zero such reports out
+of 41,143. Lowering the USB report rate to 500 or 125 Hz did not resolve
+the wireless problem.
+
+[RF firmware replay](https://github.com/mkaliaha/openflydigi/issues/13#issuecomment-7683838797)
+reproduced an overwrite of the controller's shared transmit buffer.
+This could explain the malformed reports. The exact timing on physical
+hardware remains unconfirmed.
 
 ## Which Space Station supports it?
 
@@ -451,17 +469,21 @@ the global settings shared by all profiles.
   CRC16 zero. Both switched back byte-for-byte in the replay. The editor
   keeps the recovery copy and verifies the active destination in both cases.
   It never retries or reverses A2.
-- `openflydigi.vader5.backup.v1` contains raw blocks 1, 4, 5 and 6, the
+- [Full backups](../../flydigi/storage/gpa6_packages.py) use
+  `openflydigi.gpa6.backup.v2` with scope `vader-backup`. They contain
+  raw blocks 1, 4, 5 and 6, the
   full padded UUID, mock flag, slot, device type, firmware tuple, feature mask,
   format versions and capture timestamp. A SHA-256 over the canonical JSON
   detects accidental changes. Restore requires matching source fields except
   the timestamp. A diagnostic snapshot remains useful for an unsupported
   profile and cannot be used for restore.
-- `openflydigi.vader5.profile.v1` is the [portable library format](../reference/vader5-cli.md#switch-slots-and-copy-a-profile).
+- The [portable library format](../reference/vader5-cli.md#switch-slots-and-copy-a-profile)
+  is `openflydigi.gpa6.profile.v2` with scope `vader-profile`.
   It includes the source metadata, a name and blocks 4, 5 and 6. A copy
   preserves the destination globals, slot and all motor bytes outside the
   two trigger records. The target must match firmware, device type,
-  formats, feature mask and mock status. Full recovery rules stay unchanged.
+  formats, feature mask and mock status. The reader also accepts
+  `openflydigi.vader5.backup.v1` and `openflydigi.vader5.profile.v1`.
 - A mapping edit converts 1.8 or 1.9 to 1.10. Other edits and restore keep
   the stored layout. The backup reader refuses the known non-restorable
   older layouts above and unsafe 1.10 bindings. A4 returned status 4 for
@@ -585,8 +607,8 @@ selection of all four slots.
 
 ## Remaining work for issue 13
 
-1. Confirm receiver and wired report delivery, UID padding and reconnect on
-   a contributor's 130/7.2.2.8. The image dispatcher accepts the 32-byte
+1. Confirm receiver and wired report delivery, UID padding and reconnect
+   on Linux with DeviceType 130 and firmware 7.2.2.8. The image dispatcher accepts the 32-byte
    command with checksum at byte 31. Compact web request bytes followed by
    zeros failed direct dispatch. USB or receiver framing before dispatch is
    unresolved. The simulated unnumbered receiver covers the Linux adapter.

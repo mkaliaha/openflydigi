@@ -221,8 +221,9 @@ tools/flydigi-devices show --device Couch
 
 `list` prints a stable key, node, display label, firmware, and battery state.
 `show` prints the model, UID, selector and any reported address or nickname.
-Use the full `uid:…` selector for Apex 6 and Apex 6 Pro. The registry does
-not read or set nicknames on those models.
+Use the full `uid:…` selector for Apex 6, Apex 6 Pro and Vader 5 Pro on
+GPA6. Keep trailing zeros. Pass `--device` once. The registry does not
+read or set nicknames on Apex 6 models.
 
 The standard registry selector accepts a hidraw path, UID or UID prefix, MAC
 address, or exact nickname. It is supported by the day-to-day multi-device
@@ -253,8 +254,7 @@ attached, these two commands use node order and have no `--device` option.
   editor waiting for that controller to return. Docks have their own selection.
 - **Devices → Game daemon controller** selects the Apex 5 used by monitor,
   Forza telemetry and DSX. Choose **Automatic** to use the first available
-  Apex 5. Existing daemon preferences are preserved. Vibration presets
-  still apply to every compatible pad.
+  Apex 5. Vibration presets apply to every compatible pad.
 - **xHaptics → Auto on this controller** remembers the game and controller
   together. [Automatic playback](../development/xhaptics.md#automatic-playback)
   works independently of both selectors.
@@ -278,9 +278,16 @@ and choose **xHaptics → Downloads → Download shared presets**. The renderer
 is included. To choose a game or enable Auto, see [playback setup](gaming.md#apex-6-xhaptics).
 For audio capture and speech filtering, see [optional packages](#optional-packages).
 
-To check speech filtering from a terminal, run `xhaptics-render -check-voice`
-with a native package, or `~/Applications/OpenFlydigi.AppImage xhaptics-render -check-voice`
-with an AppImage saved at that path.
+**xHaptics → Audio** reports whether speech filtering is available.
+If **Filter speech** is on but the log says `Speech filter off`, check
+the renderer that started playback. Adjust the AppImage path as needed.
+
+| How playback starts | Check speech support |
+|---|---|
+| RPM or DEB, manual or Auto | `xhaptics-render -check-voice` |
+| AppImage, manual | `~/Applications/OpenFlydigi.AppImage xhaptics-render -check-voice` |
+| Checkout, manual | `bin/xhaptics-render -check-voice` |
+| AppImage or checkout, installed Auto service | `~/.local/lib/openflydigi/current/bin/xhaptics-render -check-voice` |
 
 ### Build the renderer from a checkout
 
@@ -292,24 +299,22 @@ or newer on your PATH. Auto also needs `python3-gobject-base` for the host helpe
 sudo dnf install make golang pipewire-utils python3-gobject-base
 ~~~
 
-From the checkout root, build the renderer.
+Choose one build from the checkout root. Both replace `bin/xhaptics-render`.
 
-~~~bash
-make -C xhaptics
-~~~
+- **With [speech filtering](../development/xhaptics.md#voice-filtering)**,
+  run `make -C xhaptics voice`. This requires a C compiler, curl, sha256sum
+  and ONNX Runtime. If the runtime is outside the library search path,
+  link its shared library as `bin/libonnxruntime.so.1`. Verify with
+  `bin/xhaptics-render -check-voice`.
+- **Without speech filtering**, run `make -C xhaptics`.
 
 For audio playback, start some audio and check that
 `bin/xhaptics-render -list` shows its PipeWire stream. Horizon UDP uses
 the game's Data Out setting and the shared racing samples.
 
-For a source build with [speech filtering](../development/xhaptics.md#voice-filtering),
-use `make -C xhaptics voice` in place of `make -C xhaptics`. Both builds write
-the same file. If you use a local ONNX Runtime, link its shared library as
-`bin/libonnxruntime.so.1` and run `bin/xhaptics-render -check-voice`.
-
-Next, [download the presets and try playback](gaming.md#apex-6-xhaptics).
-Manual playback uses the checkout. Auto runs the copy installed by the
-[host helper](#host-helper).
+Restart manual playback to use the new binary. For the installed Auto
+service, choose **Setup → Host helper → Reinstall** after a rebuild.
+[Download the presets and try playback](gaming.md#apex-6-xhaptics).
 
 ## Host helper
 
@@ -327,10 +332,8 @@ For automatic game detection, open **Setup → Host helper**.
 
 **Detect games at login** controls future sessions. [Game detection and per-game settings](gaming.md#optional-game-detection)
 
-For AppImage and source installs, the helper's
-renderer is `~/.local/lib/openflydigi/current/bin/xhaptics-render`. Run that copy
-with `-list` while audio is playing or `-check-voice` to check speech filtering.
-With a native package, run the installed `xhaptics-render` with the same options.
+To check audio capture, run the [installed renderer](#apex-6-xhaptics)
+with `-list` while game audio is playing.
 
 The desktop can start DualSense emulation directly from a checkout. When
 D-Bus reports that the helper is missing, native and Distrobox sessions
@@ -354,9 +357,12 @@ time to restore its controller and release its USB port. Other controllers
 keep their sessions. Attaching a virtual USB device still uses the existing
 authentication prompt.
 
-In the desktop app, turn on **Setup → Desktop → Keep OpenFlydigi in the system
-tray** to hide the window when you close it. Click the icon to reopen it. The
-tray menu can stop game auto mode, stop DualSense emulation for one controller,
+Turn on **Setup → Desktop → Keep OpenFlydigi in the system tray** to hide
+the window when you close it. Hiding keeps drafts and active relays. Click
+the icon to reopen the app. Quitting waits for pending writes and can take
+longer while a setup authorization is open.
+
+The tray menu can stop game auto mode, stop DualSense emulation for one controller,
 or stop everything and quit. It covers both USB and legacy HID-only relays.
 If a stop fails, the window reopens with the details so you can retry. These
 actions preserve your game detection preference for the next login.

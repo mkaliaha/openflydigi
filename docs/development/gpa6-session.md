@@ -3,85 +3,75 @@ SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 SPDX-License-Identifier: MIT
 -->
 
-# GPA6 desktop session
+# GPA6 desktop transactions
 
-Follow-up to the [desktop migration](gpa6-desktop.md). At `d6ab4b7`
-both pages produced the same immutable edit. Each then converted it to
-another request, queued a different task and reconstructed the edit.
-Apex also kept a second draft for lighting. Neither difference follows
-from the wire format.
+[Desktop editors](gpa6-desktop.md) share one live review per controller.
+The [snapshot](../../flydigi/domain/gpa6_profile.py) identifies the full
+UUID, active slot, firmware, formats and source bytes. Immutable snapshots
+cross the worker boundary. The editors modify private copies.
 
-| Phase | Verification | State |
-|---|---|---|
-| Baseline | Replay the same seven actions through the selected desktop controller twice on each mock | Recorded |
-| GPA6 jobs | Archived index passed 23 queue and dispatch tests plus 11 write tests | Verified |
-| Paired firmware evidence | Local archived replay of four pinned images and both GPA6 configuration paths | Verified |
-| Session and lighting | 27 paired tests across three endpoints, including mixed drafts, late edits and lost replies | Verified |
-| Retire old routes | Migrated direct worker and Qt tests. 434 model tests and 936 checks passed. Fixed and retested two shell and two Qt Quick cases. | Verified |
-| Global settings | Both A0 routes use `Gpa6Job` with cancellation through dispatch. Verified both sleep controls and 77 typed sources. | Verified |
-| Recheck A4 staging | Paired firmware A3 reads preserved a staged write on both builds. 53 archived guard and queue tests passed. | Verified |
-| Live global settings | Retain RAM 1 in the live review and keep it out of portable packages. 205 archived tests and paired driver replay with real A0, A2, A4 and A7 handlers. | Verified |
-| GPA6 mock comparison | Compared raw replies, active bytes and storage with both GPA6 images. Tested 483 mappings on each and 448 additional gyro cases on Vader. | Verified |
-| Legacy transfer review | Ran the real UID, bank and data handlers on both legacy images. Qualified packet guards, replacement peers, lost acknowledgements and retry refusal. | Verified |
-| Settings review | Reproduced two overlapping foreground requests and stale independent reads. Added paired tests for both orderings and verified serialized edits and failure handling. | Verified |
-| Integration | Four local firmware images, 70 backend scripts, 466 model tests plus 936 checks, two live-control tests and 544 shell checks, 184 Qt Quick passes. Go audio, voice, staged launch, typing, Python 3.9, QML lint and packaging checks passed. | Verified |
+## What a write can change
 
-The baseline counts each reached Python source line once per fixture
-after startup, excluding mocks. Pro 150 and GPA6 Vader shared 522 GUI
-lines. Another 538 ran only on Pro and 174 only on Vader (42.3% shared).
-The sequence followed a controller shortcut, reloaded, switched slot,
-edited a button and saved, then edited lighting and saved. Both runs
-asserted the slot, dirty state and one A7 per Save. Coverage of this
-sequence helps locate divergent behavior. It cannot measure whole-project
-duplication or prove firmware behavior.
+A live review covers four RAM blocks. Portable profiles contain lighting
+(4), mapping (5) and motors (6). Keep global settings (1) in the live
+review because Save and slot selection can persist them.
 
-## Follow-up measurement
+| Action | Submission |
+|---|---|
+| Change a device setting | One immediate A0 field against the latest verified settings. Once the profile is open, refresh all four blocks together. |
+| Apply lighting | RAM 4 only. Keep the reviewed mapping and motor bytes. |
+| Apply profile | Mapping and supported motor changes. Keep the reviewed lighting. |
+| Save from either editor | Submit only that editor's changes, then request A7 on the whole active slot. This can persist previously applied changes from other editors. |
+| Select another slot | Verify a backup of the outgoing state, recheck all four blocks, send A2 once and verify the destination and global settings. |
+| Restore a package | Reopen the reviewed file under the claim and recompute the plan, including conversions and warnings. Recheck the file after writing the recovery copy. |
 
-At `4030bb5` each controller produced identical results on two runs of
-the same seven actions. The figures count distinct executed Python
-lines in the union of both traces. Startup, shutdown, mocks and QML are
-excluded. Each row has its own denominator.
+[EditorWrite](../../flydigi/application/gpa6_profiles.py) enforces the
+submission scope. A Save can require conversion of an unchanged XMUL 1.9
+mapping to 1.10, even from Lighting. The Pro 9.0.8.6 loader allows an
+unchanged 1.9 layout. Use the [firmware rules](../../flydigi/codecs/gpa6/rules.py)
+to decide which layout to send.
 
-| Scope | Shared | Pro only | Vader only | Baseline overlap | Current overlap |
-|---|---:|---:|---:|---:|---:|
-| GUI | 703 | 243 | 58 | 42.3% | 70.0% |
-| GUI excluding Reload | 693 | 160 | 58 | 49.3% | 76.1% |
-| GUI and backend | 1,801 | 568 | 441 | 52.3% | 64.1% |
+## From confirmation to readback
 
-The two Saves together rose from 51.3% to 73.8% (503 common GUI lines out of 682). The
-largest remaining differences include the cached Apex handle, device
-telemetry and slot list, receiver qualification, legacy projections and
-recovery formats. These are integration choices and compatibility
-constraints. The trace gives no reason to infer a firmware difference
-from any of those counts.
+1. [Gpa6WriteDialog](../../gui/qml/components/Gpa6WriteDialog.qml) obtains
+   a single-use review. Check the controller, connection generation, slot,
+   editor, action and draft revisions again after signals return. Leaving
+   and returning to the same slot invalidates the old approval.
+2. [Gpa6Controller](../../gui/coordinators/gpa6.py) submits one foreground
+   [job](../../flydigi/runtime/gpa6_sessions.py) at a time. A foreground
+   request supersedes a background probe. The [queue task](../../gui/jobs/gpa6_profile.py)
+   returns the original job on success or failure.
+3. The [dispatcher](../../flydigi/runtime/gpa6_jobs.py) checks driver,
+   handle, UUID and operation. Apex uses the selected handle. Vader opens
+   and qualifies its restricted receiver for each job.
+4. [Gpa6Pad](../../flydigi/drivers/gpa6_pad.py) compares live data with the
+   review under the claim. Publish and verify the required
+   [recovery copy](../guides/controllers.md#gpa6-recovery-files) before
+   mutation. Recheck cancellation before dispatch. After dispatch, finish
+   verification or rollback even if the request has retired.
+5. [The writer](../../flydigi/drivers/gpa6_write.py) verifies the planned
+   changes. A failed operation can reverse journaled steps only while the
+   observed state matches the expected bytes. An uncertain Save leaves
+   verified RAM intact.
+6. Only a matching reply can advance the baseline. Merge the readback
+   against the submitted draft and preserve later edits, including edits
+   in another domain. A conflicting change requires a fresh review.
 
-## What the images establish
+An uncertain mutation blocks further writes for that UUID across all slots,
+including after reconnect. A successful explicit Reload verifies global
+settings too. A status poll or a background read cannot release this guard.
+See [editor recovery states](desktop.md#common-gpa6-editor-rules).
 
-- [Both GPA6 images](../../tools/firmware_acceptance/gpa6_profiles.py)
-  can persist RAM 1 during a slot change or Save. With the previous Pro
-  driver an external Quick Switch change reached storage at Save. A
-  stale sleep edit could also overwrite a newer value. The revised
-  drivers stop both before dispatch. A change during staged A4 triggers
-  Abort. The three portable domains stay unchanged.
-- [Direct comparisons](../../tools/firmware_acceptance/parity.py) check
-  the two mock controllers against the configuration handlers. The
-  [mapping results](../research/vader5.md) justify loader and playback
-  rules for particular builds. Motor record acceptance alone cannot
-  qualify hardware effects. No hardware permissions were widened.
-- The [legacy images](../protocol/profiles.md#legacy-transfer-destinations)
-  use the currently active bank for incoming data. A newly connected
-  controller can accept a packet even without its header. The checks
-  narrow the remaining race between observation and transmission.
+## Evidence and limits
 
-Use the [local acceptance run](testing.md#local-firmware-acceptance) to
-repeat these experiments. Pro configuration replay seeds RAM and supplies
-identity and format responses. The Vader GPA6 replay boots the dispatcher.
-The two legacy images run UID handlers against synthetic chip serials.
-No run measures USB timing, actual flash durability or actuator behavior.
+[Paired replay](../../tools/firmware_acceptance/gpa6_profiles.py) exercises
+Apex 6 Pro 9.0.8.6 with seeded RAM and Vader 5 Pro 7.2.2.8 from the
+dispatcher boot. Both can save global settings with the active profile.
+Both preserve staged A4 data across A3 reads, allowing a final check before
+commit. A hardware change can still occur after that check.
 
-## Extension constraints
-
-Keep driver qualification, firmware layouts, verified capabilities and
-recovery formats at the edge. A selected handle must keep its original
-UUID and selection lifetime. The restricted receiver must be requalified
-on the claimed path. Neither route may retry an uncertain mutation.
+[Mock comparisons](../../tools/firmware_acceptance/parity.py) check replies,
+active bytes and storage. Use [local firmware acceptance](testing.md#local-firmware-acceptance)
+to repeat them. USB timing, flash durability and physical motor behavior
+require hardware tests. See the [GPA6 protocol](../protocol/gpa6.md) for
+packet details and [model coverage](../../PROGRESS.md) for physical results.

@@ -39,10 +39,11 @@ The GUI, CLI and detector share the downloaded game list and configs under
 `$XDG_DATA_HOME/openflydigi/` (normally `~/.local/share/openflydigi/`).
 A checkout falls back to its local game list and configs when the shared
 path is missing. `install-unit` copies only missing files into the shared
-directory. Source installs keep mod archives under `mods/` in the checkout. The native packages use the shared data directory. The downloads belong to Flydigi.
-On a fresh clone, fetch the data before running the full [test suite](../development/testing.md#tests)
-or using the daemon, `flydigi-auto`, `flydigi-run`, the Forza route, or the
-populated Games page. Review the [third-party mod warning](../reference/third-party-mods.md#security-and-compatibility-warning)
+directory. Source installs keep mod archives under `mods/` in the checkout.
+Native packages use the shared data directory. The downloads belong to Flydigi.
+Fetch the Apex 5 data for the Games page, game detection, `flydigi-auto`,
+`flydigi-run`, the Forza route or [downloaded-data integration checks](../development/testing.md#downloaded-game-data).
+Review the [third-party mod warning](../reference/third-party-mods.md#security-and-compatibility-warning)
 before using `--all-mods`.
 
 ~~~bash
@@ -71,6 +72,19 @@ may change whenever the data is refreshed.
 
 ## Apex 6 xHaptics
 
+On the selected Apex 6 or Pro, **xHaptics** and **DualSense** stay visible
+while either session is active. Only one can run on that pad. Before
+switching modes or editing the controller, stop the active session and
+wait for the app to read the pad again.
+
+| Running session | How to stop it |
+|---|---|
+| Manual playback started in this window | **xHaptics → Stop** |
+| Auto | Turn off **Auto on this controller** for the game, or exit the game. |
+| USB DualSense | Turn off **DualSense → Present as a DualSense (experimental)**. |
+
+### Start playback
+
 1. RPM, DEB and AppImage releases include the renderer. If running from a
    checkout, [build it first](setup.md#build-the-renderer-from-a-checkout).
    Select the controller and open **xHaptics → Downloads**. Choose **Download shared presets**
@@ -81,9 +95,9 @@ may change whenever the data is refreshed.
    **Data Out** at `127.0.0.1:5300`. One listener can use that port at a time.
 3. Press **Start** and drive. Active effects fade in menus. Driving resumes feedback.
    For **Audio and rumble** or another audio game, start game audio, choose
-   its PipeWire stream and press **Start**. The base Apex 6 plays audio haptics
-   on the triggers. The Pro also supports linear grip output. You can adjust the audio mix live.
-   Press **Stop** before configuring the controller. [Diagnostics](../development/xhaptics.md#diagnostics)
+   its PipeWire stream and press **Start**. Select trigger output on either
+   model or linear grip output on the Pro. Adjust the audio mix live.
+   [Diagnostics](../development/xhaptics.md#diagnostics)
    shows levels, packet counters and the latest session log.
 4. Stop manual playback. Select a game with an executable and turn on **Auto on
    this controller**. [Turn on game detection in Setup](#optional-game-detection).
@@ -93,17 +107,29 @@ may change whenever the data is refreshed.
    Try a scene with effects and squeeze each trigger. Quiet scenes can show
    input activity with no motor output.
 
-For an audio game, select its title in **xHaptics**. Choose **Grips → Audio
-preset** and **Triggers → Audio preset** independently. Onimusha defaults
-to `hpss-balanced` for grips and `hpss-punch` for triggers. **Audio gain**
+### Audio mix and speech filtering
+
+Select a game in **xHaptics**. Choose **Triggers → Audio preset** and, on
+the Pro, **Grips → Audio preset** independently. Onimusha defaults to
+`hpss-balanced` for grips and `hpss-punch` for triggers. **Audio gain**
 adjusts feedback from sounds such as footsteps. **Fusion gain** adjusts the
 game-rumble contribution on the same tab. Manual and Auto use the saved
 choices for that game.
+
+**Audio → Filter speech** reduces the audio contribution during dialogue.
+Game rumble bypasses the filter. If Diagnostics shows `Speech filter off`
+with the switch enabled, [check the renderer used by that session](setup.md#apex-6-xhaptics)
+and restart playback after fixing the build or runtime.
+
+### If Auto does not start
 
 Auto waits while manual playback or DualSense owns the pad. If the game is
 still running when the pad becomes available, UDP Auto can start immediately.
 If nothing starts, check the [installed renderer](setup.md#host-helper) and
 run `journalctl --user -u flydigid.service -b` for detection errors.
+An unreadable catalog update keeps the last usable list. Duplicate
+controller UUIDs in [`auto.json` or `racing.json`](../development/xhaptics.md#automatic-playback)
+pause Auto until corrected. UUID matching ignores letter case.
 
 ## Apex 5 per-game routes
 
@@ -120,12 +146,15 @@ with the vibration route, enable its preset with the full title.
 tools/flydigi-auto on "DEATH STRANDING 2 : ON THE BEACH"
 ~~~
 
-The running detector picks up the change. To run it manually with the
-service stopped, start `tools/flydigid` in a separate terminal.
+Enabling or disabling Auto or changing a game’s route takes effect on the
+next poll. The detector stops the previous helper before starting another.
+If the [preferences file](../development/game-detection.md#shared-game-preferences)
+is unreadable or damaged, Apex 5 Auto pauses until it can read the file.
 
 Monitor, Forza telemetry and DSX each drive one Apex 5. Choose it under
-**Devices → Game daemon controller**. **Automatic** uses the first available
-Apex 5. An explicit `--device` takes precedence. If the saved controller is
+**Devices → Game daemon controller**. Changing this choice affects the
+next route. **Automatic** uses the first available Apex 5. An explicit
+`--device` takes precedence. If the saved controller is
 missing or incompatible, the helper reports the problem. Vibration presets
 apply to every attached compatible pad. The [desktop picker and xHaptics
 Auto](setup.md#which-controller-does-the-app-use) have independent selections.
@@ -220,7 +249,8 @@ The Apex 5 translates DualSense effects into native force-trigger commands.
 On USB/IP, `--motors` converts haptic audio to low- and high-frequency levels
 for its two rotary grip motors. The uhid relay supports HID rumble and triggers.
 If the Apex 5 sleeps, the virtual pad stays attached. On reconnect, the relay
-reapplies the last trigger effect for each side.
+reapplies the last trigger effect for each side. A fatal USB/IP feedback
+error ends the session. Check the reported error before restarting it.
 
 ## Apex 6 and Apex 6 Pro virtual DualSense
 

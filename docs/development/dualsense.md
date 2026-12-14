@@ -13,8 +13,10 @@ on and leaves audio metering off. The [CLI](#usbip-options) defaults both
 options to off. See the [Apex 5 commands](../guides/gaming.md#apex-5-virtual-dualsense)
 or [Apex 6 and Pro commands](../guides/gaming.md#apex-6-and-apex-6-pro-virtual-dualsense).
 
-The relay plays the game's DualSense output. The [xHaptics renderer](xhaptics.md)
-generates grip samples separately from a stereo recording or a live game stream.
+The relay plays the game's DualSense output. [xHaptics](xhaptics.md) can
+generate feedback from game audio, rumble or Horizon telemetry. They share
+an exclusive lock per Apex 6 controller. Both pages stay visible while the
+pad is busy. Stop the active session before starting the other.
 
 ## Playback by model
 
@@ -214,6 +216,17 @@ explicitly accepts `--device`.
 Across all three models the virtual pad stays attached while the physical pad
 is away. The relay releases held inputs and looks for the same UUID. The
 [model table](#playback-by-model) gives trigger behavior on return.
+
+On Apex 5, the [feedback worker](../../flydigi/runtime/legacy_feedback.py)
+keeps HID rumble separate from PCM and expires audio after 40 ms. It keeps
+up to 32 ordered trigger changes. On overload it preserves the last release
+and final valid state for each side. A fatal worker failure ends the relay.
+
+The [synthetic relay benchmark](../../tests/bench_relay.py) delivered 240
+input reports and 960 audio blocks per trial. In three trials, normal input
+gaps stayed within 8 ms. A burst of 4,096 alternating trigger changes
+produced one longer gap per trial (8.47–8.81 ms). These timings depend on
+host scheduling. See [test instructions](testing.md#architecture-checks).
 
 The relay writes a per-run log to
 `$XDG_STATE_HOME/flydigi/ds5-relay-<uuid>.log` when the desktop starts it.

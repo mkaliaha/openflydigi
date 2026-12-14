@@ -25,138 +25,68 @@ on the base model remains unverified.
 
 ## Desktop routing
 
-The [GPA6 job adapter](../../gui/jobs/gpa6_profile.py) connects the profile
-driver to the desktop worker. [Apex telemetry](../../gui/apex6.py) supplies
-status updates.
-The legacy allowlist (`identity.SUPPORTED`) contains only `k5` and `f5`.
-Legacy operations reject GPA6 handles, and the reconnect loop never replays
-GPA6 writes.
+The [GPA6 job adapter](../../gui/jobs/gpa6_profile.py) connects the
+[profile driver](../../flydigi/drivers/apex_profiles.py) to the desktop worker.
+[Apex telemetry](../../gui/apex6.py) supplies background status on the selected
+handle. Reconnect reads the running slot. A mismatch blocks Apply and keeps
+the original draft available for review. The desktop selection and the
+Apex 5 game daemon preference are independent.
 
-The Controller page selects one of four resident slots. Its **Apex 6 profile
-library** backs up the active slot, imports and exports files, and restores
-saved profiles. Package names are local. The legacy rename, reset, Switch copy
-and binary backup controls are hidden for GPA6.
-
-The Device page exposes sleep, quick-switch, stick centre auto-adjust, local
-mapping/Turbo, 8–12-bit resolution, 125/250/500/1000 Hz stored report rate,
-XInput Home and third-party permission. Legacy-only debounce/sensitivity/display
-controls are hidden. Settings use verified GPA6 readback, with failed writes
-restoring the model's optimistic controls.
-
-Lighting reuses the page, sliders and colour list with GPA6 Off, Solid,
-Breathing, Gradient, Streaming and Default modes, 0–100 brightness/speed,
-up to eight colours where supported, and the vibration-response flag. Loads
-retain exact original bytes until an edit. Writes carry the full UUID, slot and
-previous blob; a changed slot, UUID or lighting block refuses the write. A late
-acknowledgement confirms only the submitted bytes, preserving newer edits.
-Applying may persist without A7, which both GPA6 footers explain.
-
-Reconnect reads follow the actual active slot without reselecting a cached one.
-Unsent lighting edits are retained; an active-slot mismatch disables Apply.
-Explicit Reload discards those edits. Selecting another device clears caches,
-settings and pending profile reads; returning to Apex 5 restores its pages and
-protocol. Selecting a GPA6 controller does not redirect the legacy daemon preference.
-
-`tests/test_apex6_gui.py` covers these flows and failure cases against the GPA6
-mock controller. The shell suite checks sidebar gating and protocol switching;
-`tests/qml/tst_apex6.qml` exercises all three pages and fails on QML warnings.
-The [desktop test inventory](../../gui/README.md#tests) also covers the GPA6 profile editors.
-
-[Two-pad desktop acceptance](../research/apex6.md#two-pad-desktop-acceptance)
+See [desktop controls](../guides/apex6.md#desktop-profiles-and-settings),
+[shared GPA6 editors](gpa6-desktop.md) and [switching and recovery](desktop.md#switching-and-recovery).
+The [desktop tests](../../tests/test_apex6_gui.py) cover stale replies and
+failed writes. [Two-pad hardware checks](../research/apex6.md#two-pad-desktop-acceptance)
+cover an Apex 5 and an Apex 6 Pro.
 
 ## Restorable profile packages and library
 
-[ProfileConfig](../../flydigi/codecs/gpa6/profiles.py) combines mapping RAM 5,
-lighting RAM 4 and motor RAM 6. Freeze with `freeze()` before sharing a
-reviewed value. The [package adapter](../../flydigi/storage/apex6.py) owns
-`pack_config`, `unpack_config` and the local library. Both callers use the
-[profile driver](../../flydigi/drivers/apex_profiles.py) for `read_config`,
-`write_config`, bounded edits and explicit slot selection. A verified
-result describes the destination even when the file came from another slot.
+The [package codec](../../flydigi/storage/gpa6_packages.py) stores a name,
+source metadata, a scope, hexadecimal RAM blocks and a SHA-256 digest of
+the document body. The source includes the controller UUID, SKU, slot,
+firmware, formats, feature bits, capture time and mock status. Keep files
+private. The digest checks integrity. It cannot authenticate the source.
 
-The versioned `openflydigi.apex6.profile.v1` JSON package includes a local name,
-source SKU/UUID/slot, firmware/format/capability metadata, and exact raw bytes
-with per-block lengths and SHA-256 checksums. Import validates the complete
-bounded file, rejects duplicate JSON keys, checks the XMUL/LGHT structures and
-motor layout, and preserves unknown mapping sections and reserved bytes. These
-checks detect corruption; they are not a signature or a firmware compatibility
-guarantee. The format is OpenFlydigi-specific. Vendor browser JSON exports,
-legacy binary backups and diagnostic `snapshot.v1` files are not accepted.
+| Apex file | Schema and scope | Restore behavior |
+|---|---|---|
+| Portable profile | `openflydigi.gpa6.profile.v2`, `apex-profile` | Restores lighting (4), mapping (5) and motors (6) on a compatible active slot. Keeps global settings. |
+| Full backup | `openflydigi.gpa6.backup.v2`, `apex-backup` | Also contains global settings (1). Restoring those settings requires the original controller, firmware, formats, capabilities and active slot. |
 
-The inspected vendor local-profile workflow stores mapping/lighting in named
-local entries, supports import/export, captures a destination backup and
-compensates failed writes. Its source is retained in the pinned web router
-captures. Our packages additionally retain motor RAM so saved trigger scenes
-and bindings are not silently omitted. No new wire codec is introduced here.
-Global settings, all-slot flash images, screen assets and the browser's separate
-remembered gyro curves are outside this profile package.
+The reader accepts `openflydigi.apex6.profile.v1` with its per-block lengths
+and digests. A re-export keeps v1 when the source lacks the mock flag. The
+Vader reader uses [separate scopes](../research/vader5.md#guarded-configuration).
+Screen assets, diagnostic snapshots, browser exports and legacy binary files
+are outside these formats.
 
-`Library` provides list/get/add/import/export/remove with opaque random entry
-IDs and immutable named files. Invalid entries are listed with an error without
-hiding the others. The library uses
-`$XDG_DATA_HOME/openflydigi/apex6/profiles` or, when unset,
-`~/.local/share/openflydigi/apex6/profiles`.
-CLI `backup FILE`, `restore FILE` and `library` expose the backend. Offline
-operations need no device. Exports never replace an existing file. Every CLI
-restore that changes a profile publishes a fresh recovery entry before the
-first hardware mutation; failed publication prevents the write. The path is
-printed immediately, including on a later failure. Backend callers can provide
-the same persistence through the `before_write` callback.
+The [Apex library](../../flydigi/storage/apex6.py) stores named entries under
+`$XDG_DATA_HOME/openflydigi/apex6/profiles` or
+`~/.local/share/openflydigi/apex6/profiles`. Library commands operate on
+portable profiles even when a recovery entry contains all four blocks.
+Use [`restore PATH --full`](../reference/apex6-cli.md#back-up-and-restore)
+with the original file to recover globals. The [recovery directory](../guides/controllers.md#gpa6-recovery-files)
+depends on the operation.
 
-Restore uses the current active slot, optionally guarded by `--slot 0..3`, and
-never implicitly selects the package's source slot. The source UUID records
-provenance. Compatible controllers can
-share packages if the SKU and profile capability bits match. Format versions
-must match except for one supported upgrade from `22/19/10` to `25/110/10`.
-Protocol 110 converts stored XMUL 1.9 to [1.10](../protocol/gpa6.md#xmul-110-on-pro-firmware-9086)
-on write. The reverse conversion is unsupported. Every changed
-trigger record must be reproducible by the supported area-0 command. Motor
-bytes outside the two trigger records must already match the destination:
-RAM 6 is never sent through A4, and no unsupported persistent grip command is
-invented. Noncanonical unused trigger bytes are refused when a transition would
-erase them. An unchanged opaque record can still be archived and restored as a
-no-op.
+Restore targets the active slot. Use `--from-slot 1..4` to check it. The
+older Apex `--slot 0..3` spelling is zero-based. Portable transfer requires
+matching SKU and profile capability bits. Format versions must match except
+for the verified upgrade from `22/19/10` to `25/110/10`. When the destination
+requires [XMUL 1.10](../protocol/gpa6.md#xmul-110-on-pro-firmware-9086),
+the planner converts 1.9 before writing. There is no reverse conversion.
 
-All transitions are planned before the first write. Mapping changes temporarily
-disable active trigger modes; mapping and lighting are written before the saved
-trigger modes are reinstated. UUID, slot, formats and all four RAM blocks,
-including the unchanged globals, are checked between steps. Reverse rollback
-requires the full state to match the attempted operation's exact before/after
-state, preventing a partial cross-domain rollback over another writer's edit.
-If a commit or motor acknowledgment is lost, restore reads back the controller
-state before proceeding. After a reply timeout, backup and restore can attempt
-a read-only capture or consistency check up to three times. Within each
-attempt, the protocol can send an unanswered A3 RAM request up to three times,
-for a total of nine sends if that request times out every time. A malformed
-reply or firmware refusal ends the read immediately. Mutating operations use
-their own retry rules. The controller applies each write separately.
-Explicit A7 save is outside rollback. A lost save acknowledgment leaves the
-save outcome uncertain. Applied changes may already persist before an explicit save.
+The [transaction](gpa6-session.md) verifies a recovery copy before
+mutation. Changed trigger records must be reproducible with area 0 commands.
+Motor bytes outside the two trigger records must already match. RAM 6 never
+uses A4. A transition that would erase unknown bytes is refused. Save (A7)
+is outside rollback. A missing reply leaves persistence uncertain.
 
-Thirty focused tests include 395 complete mapping profiles generated by
-the independent pinned vendor encoders from the gyro, macro, zone and vibration
-fixtures. Each is packaged, restored to a fake pad and recaptured byte for byte.
-Other cases cover malformed/corrupt input, legacy refusal, opaque preservation,
-compatibility, no-op behavior, recovery publication failure, every write step
-failing before/after application, lost real protocol ACKs, interruption,
-UUID/slot/format changes, concurrent edits in every domain, save uncertainty,
-library operations and CLI opt-in/recovery behavior. Read-timeout cases cover
-recovery, bounded exhaustion, rollback after an applied step and identity changes
-during a retry. See `tests/test_apex6_backup.py` and
-`tests/test_apex6_firmware.py` for restore and migration checks.
-
-Seven hardware cases passed on the same Pro SKU 150, firmware 9.0.6.8, over its
-receiver: no-op library round trip, rich mapping (including macro/gyro/layer/zone
-data), lighting, motor modes, a combined package with explicit save and slot
-reselection, cross-slot reuse, and real CLI restore with automatic recovery
-files. Each changed profile was restored exactly. Initial and final snapshots
-of all four slots match, including their global block views; the original
-active slot was restored. These checks verify storage and recovery.
-A UUID timeout before cleanup left the combined candidate intact. A guarded
-restore confirmed that candidate, saved the original and verified all four
-RAM blocks. Local evidence and recovery packages are under
-`work/apex6-backups-20261108/readback/` and `readback-2/`, including
-`readback-2/results.json`.
+- [Backup tests](../../tests/test_apex6_backup.py) cover exact recapture,
+  malformed inputs, interrupted writes, stale slots and lost replies.
+  [Firmware tests](../../tests/test_apex6_firmware.py) cover format changes.
+- On a Pro (SKU 150, 9.0.6.8) over its receiver, seven cases covered a
+  library round trip, mapping, lighting, motor modes, Save and reselection,
+  cross-slot reuse and CLI restore with automatic recovery. A UUID timeout
+  left one combined edit on the pad until a guarded restore completed.
+  All four slots, global settings and the active slot matched the baseline
+  after recovery.
 
 ## GPA6 vibration and trigger scenes
 
