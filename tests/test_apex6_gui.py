@@ -3013,6 +3013,22 @@ class QueuedProfileTests(MockBusTests):
 
 
 class LightingWriteTests(MockBusTests):
+    def test_applied_legacy_lighting_still_offers_save_after_combined_reload(self):
+        self.open_lighting("k5")
+        self.light.brightness = 11
+        self.light.write(False)
+        until(lambda: not self.light.writing)
+        self.assertFalse(self.light.dirty)
+        self.assertTrue(self.light.saveNeeded)
+        revision = self.light.revision
+        self.app.reload()
+        until(lambda: self.light.revision != revision and self.light.canWrite)
+        self.assertEqual(self.light.brightness, 11)
+        self.assertTrue(self.light.saveNeeded)
+        self.light.write(True)
+        until(lambda: not self.light.writing)
+        self.assertFalse(self.light.saveNeeded)
+
     def test_quick_switch_during_lighting_reload_retains_draft_and_blocks_both_writes(self):
         self.open_lighting("k5")
         profile = self.app.profile
@@ -3206,7 +3222,7 @@ class LightingWriteTests(MockBusTests):
         self.app.reload()
         until(lambda: profile.canApply and self.light.canWrite)
         self.assertEqual((profile.title, self.light.brightness), (title, brightness))
-        self.assertFalse(profile.dirty or self.light.dirty or self.light.reloadPending)
+        self.assertFalse(profile.dirty or self.light.dirty)
 
     def test_lost_lighting_save_blocks_queued_profile_save_until_both_reads_succeed(self):
         self.open_lighting("k5")

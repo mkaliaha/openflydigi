@@ -28,7 +28,7 @@ Kirigami.ScrollablePage {
             objectName: "resetAllAction"
             text: "Reset all to default"
             icon.name: "edit-undo"
-            enabled: App.profile.loaded && !App.switchingPad
+            enabled: App.profile.loaded && !App.switchingPad && !App.profile.reloadRequired
             onTriggered: App.profile.resetAll()
         }
     ]
@@ -107,6 +107,7 @@ Kirigami.ScrollablePage {
             required property string special
 
             objectName: "keyRow_" + key
+            enabled: !App.profile.reloadRequired
             width: ListView.view.width
             hoverEnabled: true
             highlighted: false

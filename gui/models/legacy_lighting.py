@@ -50,6 +50,7 @@ class LegacyLightingDraft:
     has_speed = has_brightness = True
 
     def __init__(self, blob: bytes | None = None, slot: int = 0) -> None:
+        self.verified = blob
         self.current = lighting.LedConfig(blob, slot) if blob is not None else None
         self.mode = 0
         # The first frame of a breathing animation is often black.
@@ -97,6 +98,9 @@ class LegacyLightingDraft:
                 candidate = self.current.copy()
                 candidate.apply_effect(EFFECTS[mode - 1][1], colours)
                 self.current = candidate
+            elif field == "mode":
+                self.current.restore_effect(self.verified)
+                colours = [self._first_lit()]
             self.mode, self.colours = mode, colours
         else:
             return False

@@ -91,10 +91,13 @@ class Backup:
             source = candidate.macro_store.blob
             if len(source) > len(current.blob):
                 raise ValueError("This backup has a larger macro store than the controller.")
-            # Extend an SDK transfer to the firmware layout using erased
-            # bytes. Preserve all offsets, unused records and unknown fields.
+            # Old single-slot resets erased the entire 81-packet store after
+            # its version. Keep empty_copy's zero count when expanding those
+            # backups: 7.1.5.4 returns zero after Save even if sent 0xffff.
             candidate.macro_store = current.empty_copy()
-            candidate.macro_store.blob[:len(source)] = source
+            erased_reset = len(source) < len(current.blob) and all(b == 0xff for b in source[2:])
+            if not erased_reset:
+                candidate.macro_store.blob[:len(source)] = source
             # Firmware enforces tighter bounds than SDK-sized stores do.
             candidate.validate_macros()
         candidate.adopt_metadata(target)

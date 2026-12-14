@@ -6,10 +6,13 @@ from __future__ import annotations
 
 from pathlib import Path
 import struct
+from unittest.mock import patch
 
+from flydigi import factory_config
 from flydigi.application import legacy_profiles as profiles
 from flydigi.application.legacy_import import Backup
 from flydigi.codecs import legacy
+from flydigi.codecs.legacy import macros
 from flydigi.codecs.legacy.macros import MACRO_WHILE_HELD
 from flydigi.domain.controls import MACRO_PRESS, MACRO_RELEASE
 from flydigi.mock.pad import blank_blob
@@ -68,6 +71,28 @@ class FirmwarePad(LegacyPad):
         return output
 
 
+def _restore_reset_backup(pad: FirmwarePad) -> None:
+    reset = profiles.reset_profile(pad.port, SLOT, factory_config)
+    pad.check(reset.saved, "single-slot reset failed")
+    factory = legacy.unpack_config(reset.profile, SLOT)
+    # 56a49f966 serialized a fresh 81-packet store immediately after reset.
+    # Checked byte-for-byte against that writer with the same tag and version.
+    version = factory.macro_store.version
+    with patch.object(macros, "MACRO_STORE_BYTES", 81 * legacy.PKG_SIZE):
+        factory.macro_store = legacy.MacroStore(cfg_id=SLOT)
+    factory.macro_store.version = version
+    backup = Backup(legacy.pack_config(factory))
+    pad.record(16, ((1, 128), (45, 0), (55, 256), (112, 0)))
+    before = profiles.read_editor(pad.port).baseline
+    pad.check(len(backup.data) == 2460 and before.draft().macro("c") is not None, "expected backup and onboard C")
+    restored = backup.review(before.packed, SLOT).resolve()
+    pad.commands.clear()
+    result = profiles.save_editor(pad.port, before, profile=restored)
+    pad.check(result.saved and pad.commands.count(166) == 1, "expected one confirmed Save")
+    live = pad.reload_saved(result, restored)
+    pad.check(not legacy.unpack_config(live).macros(), "recording survived reset backup restore")
+
+
 def run(image: Path) -> None:
     pad = FirmwarePad(image)
     pad.record(18, ((0, 16), (79, 0), (121, 32), (173, 0)))  # M1 → A then B
@@ -110,6 +135,7 @@ def run(image: Path) -> None:
     pad.reload_saved(pad.apply(live, restored, save=True), original.packed)
     pad.check(not any(pad.playback(19, 2, 28)), "M2 survived restore")
     pad.check(pad.playback(18, 0, 122) == [16] * 79 + [0] * 42 + [32], "M1 playback after restore")
+    _restore_reset_backup(pad)
     print("Vader 7.1.5.4: two onboard recordings, stale Save refusal, 4-packet Apply, "
-          "Save-only, reload, M2 repeat and packed restore with original M1 playback passed")
+          "Save-only, reload, M2 repeat, packed restore with M1 and older reset backup passed")
     FirmwarePad(image).verify_transfers(FirmwarePad(image))

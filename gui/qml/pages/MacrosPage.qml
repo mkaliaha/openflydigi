@@ -28,7 +28,7 @@ Kirigami.ScrollablePage {
     objectName: "macrosPage"
     title: "Macros"
 
-    readonly property bool blocked: App.device.thirdParty || App.profile.macroWarning !== ""
+    readonly property bool blocked: App.device.thirdParty || App.profile.macroWarning !== "" || App.profile.reloadRequired
 
     actions: [
         Kirigami.Action {
@@ -289,6 +289,7 @@ Kirigami.ScrollablePage {
             Kirigami.Action {
                 objectName: "buildCreateAction"
                 text: "Create"
+                enabled: !page.blocked
                 icon.name: "list-add"
                 onTriggered: {
                     App.profile.macros.build(buildKeyPicker.currentIndex);
@@ -355,7 +356,7 @@ Kirigami.ScrollablePage {
                 objectName: "stepAddAction"
                 text: "Add a tap"
                 icon.name: "list-add"
-                enabled: App.profile.macros.canAddStep
+                enabled: !page.blocked && App.profile.macros.canAddStep
                          && App.profile.macros.stepEditor.count + 2 <= App.profile.macros.stepsPerMacro
                 onTriggered: App.profile.macros.addStep(-1)
             },
@@ -363,7 +364,7 @@ Kirigami.ScrollablePage {
                 objectName: "stepBalanceAction"
                 text: "Add missing releases"
                 icon.name: "edit-clear-all"
-                enabled: App.profile.macros.stepEditor.warning !== ""
+                enabled: !page.blocked && App.profile.macros.stepEditor.warning !== ""
                 onTriggered: App.profile.macros.balance()
             },
             Kirigami.Action {
@@ -384,6 +385,7 @@ Kirigami.ScrollablePage {
         onClosed: App.profile.macros.endEdit()
 
         ColumnLayout {
+            enabled: !page.blocked
             spacing: Kirigami.Units.smallSpacing
 
             Kirigami.InlineMessage {

@@ -230,7 +230,7 @@ class LegacyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, patch.object(legacy_profiles, "export", save):
             path = Path(folder) / "backup.bin"
             self.editor.title = "Local"
-            self.editor.backup(str(path))
+            self.editor.backup(str(path), self.editor.backupRevision())
             self.wait()
             self.assertEqual(self.original, path.read_bytes())
         self.assertEqual(len(workers), 1)

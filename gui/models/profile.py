@@ -800,7 +800,7 @@ class ProfileModel(QObject):
                 self.saveRefused.emit("Profile save unconfirmed. Reload the controller before writing.")
             result = None
         if result is not None:
-            packed, title = self._legacy.confirm(request.blob, request.raw, result)
+            packed, title = self._legacy.confirm(request.raw, result)
             self._slots.setStored(request.cfg_id, packed, title)
             self._publish_dirty()
         else:
@@ -943,8 +943,17 @@ class ProfileModel(QObject):
             self._file_request = self._macro_review = None
             self.filesChanged.emit()
 
-    @Slot(str)
-    def backup(self, where):
+    @Slot(result=int)
+    def backupRevision(self):
+        # Selection, opening a bank and confirming new bytes all advance
+        # this revision, including a reconnect while the picker is open.
+        return self._legacy.session.revision
+
+    @Slot(str, int)
+    def backup(self, where, revision):
+        if revision != self.backupRevision():
+            self.restoreFailed.emit("The profile changed. Choose Back up again.")
+            return
         self._transfer(where, restore=False)
 
     @Slot(str)
@@ -954,6 +963,8 @@ class ProfileModel(QObject):
     def _transfer(self, where, *, restore):
         if (self.config is None or self.writing or self.fileBusy or self.macroReviewId
                 or self._reading_slot is not None or self.refreshing or (restore and self.reloadRequired)):
+            if not restore:
+                self.restoreFailed.emit("The profile is unavailable. Try backing up again when it is ready.")
             return
         # Both backup and Keep refer to the controller's last verified bytes.
         # An unsubmitted local draft guards against losing newer edits.

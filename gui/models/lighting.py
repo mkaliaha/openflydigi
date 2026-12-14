@@ -354,7 +354,6 @@ class LightingModel(LightingEditor):
         super().__init__(parent, allow_sync=allow_sync)
         self._draft = LegacyLightingDraft()
         self._local = EditSession(byte_domain=4)
-        self._reload_revision = None
         self.edited.connect(self._mark)
         self.backendChanged.connect(self.writeStateChanged)
         self._info = ""
@@ -435,16 +434,7 @@ class LightingModel(LightingEditor):
             self._session.verified_bytes(committed.lighting, saved=True)
             self.dirtyChanged.emit()
 
-    @property
-    def reloadPending(self):
-        return self._reload_revision == self._session.revision
-
-    def cancelReload(self):
-        """A failed reload retires the user's approval to replace this draft."""
-        self._reload_revision = None
-
     def cancelSelection(self):
-        self.cancelReload()
         self.invalidatePicker()
         if not self._integrated:
             self._local.select(self._local.uid, retain=True)
@@ -453,15 +443,10 @@ class LightingModel(LightingEditor):
     def clearProfile(self):
         self._clear(Gpa6LightingDraft(None, allow_sync=self._allow_sync))
 
-    def clear(self, *, reloading=False):
-        if reloading and not self.profileLighting and self.loaded:
-            # Keep the draft and palettes until the replacement arrives.
-            self._reload_revision = self._session.revision
-            return
+    def clear(self):
         self._clear(LegacyLightingDraft())
 
     def _clear(self, draft):
-        self._reload_revision = None
         self._local.select("")
         self._draft = draft
         self._info = ""
@@ -474,7 +459,6 @@ class LightingModel(LightingEditor):
         if self._local.uid != uid or self.profileLighting:
             self._local.select(uid)
             self._local.active = active
-        self._reload_revision = None
         raw = bytes(blob)
         displayed = legacy.logical_slot(slot) if slot >= 0 else slot
         self._local.opened(raw, displayed, slot, contents=raw)
@@ -514,7 +498,6 @@ class LightingModel(LightingEditor):
         self.dirtyChanged.emit()
 
     def replaceProfile(self, blob):
-        self._reload_revision = None
         self._info = ("Lighting belongs to this profile. Applied changes may persist without an explicit save."
                       if blob is not None else "")
         super().replaceProfile(blob)
@@ -559,6 +542,7 @@ class LightingModel(LightingEditor):
         if self._finish(blob, uid, slot) is None:
             return False
         self._local.verified_bytes(bytes(blob), saved=bool(saved))
+        self._draft.verified = self._local.baseline
         self.dirtyChanged.emit()
         self.backendChanged.emit()
         return True

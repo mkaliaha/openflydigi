@@ -227,7 +227,7 @@ TestCase {
     function test_reviewed_import_preserves_the_local_file_url() {
         let url = Fixture.profileFile();
         let original = App.profile.title;
-        App.profile.backup(url.toString());
+        App.profile.backup(url.toString(), App.profile.backupRevision());
         tryCompare(App.profile, "fileBusy", false);
         App.profile.title = "Local";
         let picker = App.navigation.prepare("import");
