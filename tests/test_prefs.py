@@ -11,11 +11,14 @@ Use --real-data to check the downloaded catalog and its expected counts.
 
     python3 tests/test_prefs.py
 """
+import fcntl
 import json
+import multiprocessing
 import os
 from pathlib import Path
 import re
 import shlex
+import subprocess
 import sys
 import tempfile
 from unittest.mock import patch
@@ -23,6 +26,7 @@ from unittest.mock import patch
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from flydigi import games, prefs, setup  # noqa: E402
+from flydigi.storage import files, preferences as store
 from tests import game_data
 
 
@@ -34,13 +38,142 @@ def check(name, ok, detail=""):
 def _pyside_here():
     """Whether this interpreter could start the UI. Not imported -- asked of a
     subprocess, because the backend's test run must stay Qt-free."""
-    import subprocess
     try:
         subprocess.run([sys.executable, "-c", "import PySide6"],
                        capture_output=True, timeout=60, check=True)
     except Exception:
         return False
     return True
+
+
+def _write_first(path, game, locked, release):
+    settings = prefs.Prefs(path)
+    settings.set_auto(game, False)
+    read = store.read
+
+    def suspend_after_read(file):
+        data = read(file)
+        locked.set()
+        if not release.wait(10):
+            raise TimeoutError("second writer never arrived")
+        return data
+
+    with patch.object(store, "read", suspend_after_read):
+        settings.save()
+
+
+def _write_second(path, game, contended):
+    settings = prefs.Prefs(path)
+    settings.set_route(game, "vibration")
+    flock = fcntl.flock
+
+    def observe_lock(file, operation):
+        try:
+            flock(file, operation | fcntl.LOCK_NB)
+        except BlockingIOError:
+            contended.set()
+        else:
+            raise AssertionError("second writer did not contend on the first writer’s lock")
+        flock(file, operation)
+
+    with patch.object(fcntl, "flock", observe_lock):
+        settings.save()
+
+
+def _concurrent_updates(path, game):
+    """Stop the first process after read until the second tries the same lock."""
+    ctx = multiprocessing.get_context("spawn")
+    locked, release, contended = ctx.Event(), ctx.Event(), ctx.Event()
+    first = ctx.Process(target=_write_first, args=(path, game, locked, release))
+    second = ctx.Process(target=_write_second, args=(path, game, contended))
+    first.start()
+    try:
+        if not locked.wait(10):
+            return False
+        second.start()
+        if not contended.wait(10):
+            return False
+        release.set()
+        first.join(10)
+        second.join(10)
+        return first.exitcode == second.exitcode == 0
+    finally:
+        release.set()
+        for child in (first, second):
+            if child.is_alive():
+                child.terminate()
+                child.join()
+
+
+def _exercise_storage(game):
+    results = []
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp, "games.json")
+        key = prefs.key(game)
+        path.write_text(json.dumps({"games": {key: {"future": {"field": 1}}}, "other": 2}))
+        merged = _concurrent_updates(path, game)
+        data = json.loads(path.read_bytes())
+        results.append(check("serialized writers merge independent fields on the same game",
+                             merged and data["other"] == 2 and data["games"][key] ==
+                             {"future": {"field": 1}, "auto": False, "route": "vibration"}))
+
+        loaded = prefs.Prefs(path)
+        old = path.read_bytes()
+        loaded.set_auto(game, True)
+        with patch.object(os, "fsync", side_effect=KeyboardInterrupt):
+            try:
+                loaded.save()
+            except KeyboardInterrupt:
+                pass
+        results.append(check("interrupted sync neither publishes nor retains the attempted edit",
+                             path.read_bytes() == old and not loaded.auto(game)
+                             and set(os.listdir(tmp)) == {"games.json", "games.json.lock"}))
+
+        path.write_text("{}")
+        with patch.object(store, "MAX_PREFERENCES_SIZE", 128):
+            loaded = prefs.Prefs(path)
+            loaded.set_primary_pad("🎮" * 20)
+            try:
+                loaded.save()
+            except OSError:
+                pass
+            results.append(check("oversized encoded updates preserve preferences and the prior snapshot",
+                                 path.read_text() == "{}" and loaded.primary_pad() is None))
+            path.write_text(" " * 127 + "{}")
+            results.append(check("oversized input stops Auto", prefs.Prefs(path).error is not None))
+
+        malformed = ['{"other": NaN}', '{"other": 1e9999}', '{"other": "\\ud800"}',
+                     '{"other": {"a": 1, "a": 2}}', '{"other":' + "[" * 550 + "]" * 550 + "}"]
+        for invalid in malformed:
+            path.write_text(invalid)
+            settings = prefs.Prefs(path)
+            settings.set_auto(game, True)
+            try:
+                settings.save()
+            except OSError:
+                pass
+            results.append(check("invalid JSON pauses Auto and prevents overwrite " + invalid[:28],
+                                 settings.error and not settings.auto(game) and path.read_text() == invalid))
+
+        for pipe in ("games.json", "games.json.lock"):
+            with tempfile.TemporaryDirectory() as folder:
+                os.mkfifo(Path(folder, pipe))
+                completed = subprocess.run([sys.executable, "-B", "-c", """
+from flydigi import prefs
+import sys
+settings = prefs.Prefs(sys.argv[1])
+settings.set_primary_pad("uid:new")
+try:
+    settings.save()
+except OSError:
+    assert settings.primary_pad() is None
+else:
+    raise AssertionError("accepted FIFO")
+""", str(Path(folder, "games.json"))], cwd=Path(__file__).resolve().parents[1],
+                        capture_output=True, timeout=5)
+                results.append(check("no blocking on a FIFO at " + pipe,
+                                     completed.returncode == 0, completed.stderr))
+    return results
 
 
 def main():
@@ -222,16 +355,16 @@ def main():
         results.append(check("a later save does not retry an abandoned update",
                              not prefs.Prefs(path).auto(game)))
         # Race an atomic replacement between reading the bytes and the first poll.
-        original_read = Path.read_bytes
+        original_read = files.read
 
-        def swap_during_load(file):
-            before = original_read(file)
+        def swap_during_load(file, **kwargs):
+            before = original_read(file, **kwargs)
             replacement = file.with_suffix(".replacement")
             replacement.write_text("{}")
             os.replace(replacement, file)
             return before
 
-        with patch.object(Path, "read_bytes", swap_during_load):
+        with patch.object(files, "read", swap_during_load):
             old_view = prefs.Prefs(path)
         results.append(check("a replacement during initial load forces a reload",
                              old_view.is_explicit(game) and old_view.changed()))
@@ -246,6 +379,8 @@ def main():
                 pass
             results.append(check("invalid preferences stay intact " + invalid,
                                  Path(path).read_text() == invalid))
+
+    results.extend(_exercise_storage(game))
 
     # Setup: the rule comparison ignores comments, which is why the checklist
     # stopped reporting the live rules as stale over an added SPDX header.

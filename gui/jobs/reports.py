@@ -15,9 +15,11 @@ from typing import TYPE_CHECKING, Protocol
 from flydigi.domain.native import EditResult, Snapshot
 
 if TYPE_CHECKING:
+    from flydigi.application.restore import Preview
     from flydigi.application.legacy_profiles import ResetResult, SwitchCopy, WriteResult
     from .requests import ProfileWrite
-    from flydigi.domain.dock import DockRequest, SwitchRequest
+    from flydigi.application.dock import Observation as DockObservation
+    from flydigi.domain.dock import DockRequest, DockLights, SwitchRequest
     from .requests import LegacyProfileWrite, LegacyReset, LegacySwitchCopy
     from .requests import SettingsReply
     from .requests import VaderRequest
@@ -257,7 +259,7 @@ class VaderSnapshotFinished:
 @dataclass(frozen=True)
 class VaderConfigFinished:
     request: VaderRequest
-    observed: Snapshot | list | None
+    observed: Snapshot | Preview | list | None
     message: str
     reload: bool
 
@@ -378,10 +380,21 @@ class ProfileLoadFailed:
 @dataclass(frozen=True)
 class DockState:
     request: DockRequest
-    state: dict
+    state: DockObservation
 
     def notify(self, port: DeviceWorker) -> None:
-        port.dock_state.emit(self.request, self.state)
+        state = self.state
+        lights = state.lights
+        port.dock_state.emit(self.request, {
+            "selector": self.request.selector,
+            "uid": state.uid,
+            "nickname": state.nickname,
+            "info": dict(state.switches, device_type=state.device_type, firmware=state.firmware,
+                         chip_type=state.chip_type),
+            "lighting": dict(mode=lights.mode, period=lights.period, direction=lights.direction,
+                             brightness=lights.brightness, colours=lights.colours),
+            "status": None if state.docked is None else dict(docked=state.docked, battery=state.battery),
+        })
 
 
 @dataclass(frozen=True)
@@ -406,9 +419,10 @@ class DockProgress:
 class DockFinished:
     request: DockRequest
     complete: bool
+    observed: DockLights | None = None
 
     def notify(self, port: DeviceWorker) -> None:
-        port.dock_finished.emit(self.request, self.complete)
+        port.dock_finished.emit(self.request, self.complete, self.observed)
 
 
 @dataclass(frozen=True)

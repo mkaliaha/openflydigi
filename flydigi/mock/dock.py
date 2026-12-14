@@ -33,6 +33,8 @@ close-with-system on, power display off.
 import contextlib
 
 from .. import charger
+from ..domain import cd2
+from ..codecs import cd2 as lighting
 
 UID = bytes.fromhex("1960f0f1f2cdab52efe7bc0658")
 FIRMWARE = (0x00, 0x39)          # -> "0.0.3.9"
@@ -83,17 +85,13 @@ class FakeDock:
         self.claims = 0
         self.bad_checksums = 0
         self.unanswered = []
-        self.settings = {
-            charger.CMD_SLEEP_WHEN_CHARGING: True,
-            charger.CMD_LED_SYNC: True,
-            charger.CMD_CLOSE_WITH_SYSTEM: True,
-            charger.CMD_SHOW_ANIMATION: False,
-        }
+        # Emulate the four wire commands independently of the editor catalog.
+        self.settings = {17: True, 18: True, 19: True, 25: False}
         # The header a dock ships with, and the frame memory behind it. The
         # blob is kept separately from the header because that is how the
         # hardware behaves: a config write does not clear the frames, which is
         # how a short write shows up as the previous animation in fragments.
-        self.led = charger.LedConfig(mode=charger.MODE_PULSE, brightness=50,
+        self.led = lighting.LedConfig(mode=cd2.MODE_PULSE, brightness=50,
                                      period=2, colours=[(0, 116, 255)])
         self.led_blob = b""
         self.packs = []
@@ -163,10 +161,10 @@ class FakeDock:
         body[2] = self.device_type          # -> data[6]
         body[11] = 0x01                     # -> data[15], chip type
         body[12], body[13] = self.firmware  # -> data[16], data[17]
-        body[14] = int(self.settings[charger.CMD_SLEEP_WHEN_CHARGING])
-        body[15] = int(self.settings[charger.CMD_LED_SYNC])
-        body[16] = int(self.settings[charger.CMD_CLOSE_WITH_SYSTEM])
-        body[17] = int(self.settings[charger.CMD_SHOW_ANIMATION])
+        body[14] = int(self.settings[17])
+        body[15] = int(self.settings[18])
+        body[16] = int(self.settings[19])
+        body[17] = int(self.settings[25])
         return self._reply(charger.CMD_HEARTBEAT, body) + self._status()
 
     def _status(self):
@@ -243,7 +241,7 @@ class FakeDock:
     def _commit(self):
         blob = b"".join(pack for _, pack in sorted(self.packs))
         self.led_blob = blob
-        self.led = charger.LedConfig(
+        self.led = lighting.LedConfig(
             mode=blob[3], brightness=blob[2], period=blob[1],
             direction=blob[4],
             colours=[tuple(blob[6 + i * 3:9 + i * 3]) for i in range(blob[5])],
@@ -265,9 +263,9 @@ class FakeDock:
         out = []
         for _ in range(self.frame_count):
             frame = [tuple(self.led_blob[start + i * 3:start + i * 3 + 3])
-                     for i in range(charger.LED_COUNT)]
+                     for i in range(cd2.LED_COUNT)]
             out.append(frame)
-            start += charger.LED_COUNT * 3
+            start += cd2.LED_COUNT * 3
         return out
 
 

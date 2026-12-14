@@ -29,6 +29,8 @@ from unittest.mock import patch
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from flydigi import charger, device, registry  # noqa: E402
+from flydigi.domain import cd2  # noqa: E402
+from flydigi.codecs import cd2 as lighting, dock_picture  # noqa: E402
 from flydigi.drivers import bus  # noqa: E402
 from fake_dock import FakeDock       # noqa: E402
 
@@ -55,7 +57,7 @@ def test_a_command_is_the_packet_flydigi_builds():
     check("report id is 0 and not the pad's 3", packet[0] == 0)
 
     # A switch write: one payload byte, so length 3 and the checksum one along.
-    flag = charger.build(charger.CMD_LED_SYNC, b"\x01")
+    flag = charger.build(18, b"\x01")
     check("switch write bytes", bytes(flag[:7]) == bytes.fromhex("005aa512030116"),
           bytes(flag[:7]).hex(" "))
     check("checksum sits at 3 + length", flag[3 + flag[4]] == flag[6])
@@ -136,15 +138,15 @@ def test_the_led_read_uses_a_different_field_order_from_the_write():
     """Flydigi transpose them, and getting it backwards is silent."""
     dock = FakeDock()
     config = charger.read_led_config(dock)
-    check("mode", config.mode == charger.MODE_PULSE, config.mode)
+    check("mode", config.mode == cd2.MODE_PULSE, config.mode)
     check("brightness", config.brightness == 50, config.brightness)
     check("period", config.period == 2, config.period)
     check("colours", config.colours == [(0, 116, 255)], config.colours)
 
-    written = charger.serialise(config)
+    written = lighting.serialise(config)
     check("a write puts frame count first", written[0] == 0, written[0])
     check("then period, then brightness, then mode",
-          (written[1], written[2], written[3]) == (2, 50, charger.MODE_PULSE),
+          (written[1], written[2], written[3]) == (2, 50, cd2.MODE_PULSE),
           written[:6].hex(" "))
 
 
@@ -173,14 +175,14 @@ def test_a_dock_that_says_nothing_raises():
 # --------------------------------------------------------------------------
 
 def test_every_generator_fills_162_leds():
-    for mode, name in charger.MODE_NAMES.items():
-        if mode in (charger.MODE_DEFAULT, charger.MODE_CUSTOM):
+    for mode, name in cd2.MODE_NAMES.items():
+        if mode in (cd2.MODE_DEFAULT, cd2.MODE_CUSTOM):
             continue
-        config = charger.LedConfig(mode=mode)
-        charger.generate(config)
+        config = lighting.LedConfig(mode=mode)
+        lighting.generate(config)
         check(f"{name} produces frames", config.frames, name)
         widths = {len(frame) for frame in config.frames}
-        check(f"{name} frames are 162 LEDs", widths == {charger.LED_COUNT},
+        check(f"{name} frames are 162 LEDs", widths == {cd2.LED_COUNT},
               widths)
         bad = [c for frame in config.frames for c in frame
                if len(c) != 3 or not all(0 <= v <= 255 for v in c)]
@@ -188,14 +190,14 @@ def test_every_generator_fills_162_leds():
 
 
 def test_frame_counts_match_the_reference():
-    counts = {charger.MODE_CLOSE: 1, charger.MODE_SOLID: 1,
-              charger.MODE_GRADIENT: 50, charger.MODE_RAINBOW: 50,
-              charger.MODE_WAVE_GRADIENT: 50, charger.MODE_DIAGONAL_FLOW: 50,
-              charger.MODE_PULSE: 50}
+    counts = {cd2.MODE_CLOSE: 1, cd2.MODE_SOLID: 1,
+              cd2.MODE_GRADIENT: 50, cd2.MODE_RAINBOW: 50,
+              cd2.MODE_WAVE_GRADIENT: 50, cd2.MODE_DIAGONAL_FLOW: 50,
+              cd2.MODE_PULSE: 50}
     for mode, want in counts.items():
-        config = charger.LedConfig(mode=mode)
-        charger.generate(config)
-        check(f"{charger.MODE_NAMES[mode]} has {want} frames",
+        config = lighting.LedConfig(mode=mode)
+        lighting.generate(config)
+        check(f"{cd2.MODE_NAMES[mode]} has {want} frames",
               len(config.frames) == want, len(config.frames))
 
 
@@ -205,18 +207,18 @@ def test_breath_length_follows_its_colour_and_black_does_not_crash():
     emptied array is a no-op where popping index 0 would raise."""
     for colour, want in (((0, 116, 255), 40), ((255, 255, 255), 40),
                          ((3, 3, 3), 6), ((1, 0, 0), 2), ((0, 0, 0), 1)):
-        config = charger.LedConfig(mode=charger.MODE_BREATH, colours=[colour])
-        charger.generate(config)
+        config = lighting.LedConfig(mode=cd2.MODE_BREATH, colours=[colour])
+        lighting.generate(config)
         check(f"breath {colour} is {want} frames",
               len(config.frames) == want, len(config.frames))
-    empty = charger.LedConfig(mode=charger.MODE_BREATH, colours=[])
-    charger.generate(empty)
+    empty = lighting.LedConfig(mode=cd2.MODE_BREATH, colours=[])
+    lighting.generate(empty)
     check("breath with no colour makes nothing", empty.frames == [])
 
 
 def test_breath_starts_at_the_colour_reaches_black_and_comes_back():
-    config = charger.LedConfig(mode=charger.MODE_BREATH, colours=[(255, 0, 0)])
-    charger.generate(config)
+    config = lighting.LedConfig(mode=cd2.MODE_BREATH, colours=[(255, 0, 0)])
+    lighting.generate(config)
     frames = config.frames
     check("starts at the colour", frames[0][0] == (255, 0, 0), frames[0][0])
     darkest = min(range(len(frames)), key=lambda i: sum(frames[i][0]))
@@ -228,42 +230,42 @@ def test_breath_starts_at_the_colour_reaches_black_and_comes_back():
 
 
 def test_close_is_black_and_solid_is_one_colour():
-    close = charger.LedConfig(mode=charger.MODE_CLOSE)
-    charger.generate(close)
+    close = lighting.LedConfig(mode=cd2.MODE_CLOSE)
+    lighting.generate(close)
     check("close is one black frame",
           set(close.frames[0]) == {(0, 0, 0)}, set(close.frames[0]))
-    solid = charger.LedConfig(mode=charger.MODE_SOLID, colours=[(1, 2, 3)])
-    charger.generate(solid)
+    solid = lighting.LedConfig(mode=cd2.MODE_SOLID, colours=[(1, 2, 3)])
+    lighting.generate(solid)
     check("solid is one flat frame",
           set(solid.frames[0]) == {(1, 2, 3)}, set(solid.frames[0]))
-    bare = charger.LedConfig(mode=charger.MODE_SOLID, colours=[])
-    charger.generate(bare)
+    bare = lighting.LedConfig(mode=cd2.MODE_SOLID, colours=[])
+    lighting.generate(bare)
     check("solid with no colour falls back to Flydigi's #212225",
-          set(bare.frames[0]) == {charger.FALLBACK_COLOUR})
+          set(bare.frames[0]) == {cd2.FALLBACK_COLOUR})
 
 
 def test_direction_changes_rainbow_and_wave_and_nothing_else():
     def first_frame(mode, direction):
-        config = charger.LedConfig(mode=mode, direction=direction)
-        charger.generate(config)
+        config = lighting.LedConfig(mode=mode, direction=direction)
+        lighting.generate(config)
         return config.frames[0]
 
-    for mode in (charger.MODE_RAINBOW, charger.MODE_WAVE_GRADIENT):
-        left = first_frame(mode, charger.DIR_LEFT)
-        right = first_frame(mode, charger.DIR_RIGHT)
-        check(f"{charger.MODE_NAMES[mode]} reads direction", left != right)
-    for mode in (charger.MODE_PULSE, charger.MODE_BREATH,
-                 charger.MODE_GRADIENT, charger.MODE_DIAGONAL_FLOW):
-        left = first_frame(mode, charger.DIR_LEFT)
-        right = first_frame(mode, charger.DIR_RIGHT)
-        check(f"{charger.MODE_NAMES[mode]} ignores direction", left == right)
+    for mode in (cd2.MODE_RAINBOW, cd2.MODE_WAVE_GRADIENT):
+        left = first_frame(mode, cd2.DIR_LEFT)
+        right = first_frame(mode, cd2.DIR_RIGHT)
+        check(f"{cd2.MODE_NAMES[mode]} reads direction", left != right)
+    for mode in (cd2.MODE_PULSE, cd2.MODE_BREATH,
+                 cd2.MODE_GRADIENT, cd2.MODE_DIAGONAL_FLOW):
+        left = first_frame(mode, cd2.DIR_LEFT)
+        right = first_frame(mode, cd2.DIR_RIGHT)
+        check(f"{cd2.MODE_NAMES[mode]} ignores direction", left == right)
 
 
 def test_the_geometric_effects_are_centred_on_the_lattice():
     """Pulse is a radial wave, so the LED nearest the centre and the one
     furthest from it cannot be in step for every frame."""
-    config = charger.LedConfig(mode=charger.MODE_PULSE, colours=[(255, 0, 0)])
-    charger.generate(config)
+    config = lighting.LedConfig(mode=cd2.MODE_PULSE, colours=[(255, 0, 0)])
+    lighting.generate(config)
     centre = [frame[114][0] for frame in config.frames]
     corner = [frame[0][0] for frame in config.frames]
     check("centre and edge are out of phase", centre != corner)
@@ -271,18 +273,18 @@ def test_the_geometric_effects_are_centred_on_the_lattice():
 
 
 def test_the_mode_that_needs_a_file_is_refused_rather_than_faked():
-    config = charger.LedConfig(mode=charger.MODE_DEFAULT)
+    config = lighting.LedConfig(mode=cd2.MODE_DEFAULT)
     try:
-        charger.generate(config)
+        lighting.generate(config)
         check("default is refused", False)
-    except charger.ProtocolError as exc:
+    except lighting.LightingError as exc:
         check("default is refused", "Space Station" in str(exc), exc)
 
 
 def test_custom_keeps_the_frames_it_was_given():
-    frames = [[(9, 8, 7)] * charger.LED_COUNT]
-    config = charger.LedConfig(mode=charger.MODE_CUSTOM, frames=frames)
-    charger.generate(config)
+    frames = [[(9, 8, 7)] * cd2.LED_COUNT]
+    config = lighting.LedConfig(mode=cd2.MODE_CUSTOM, frames=frames)
+    lighting.generate(config)
     check("custom is left alone", config.frames == frames)
 
 
@@ -292,17 +294,17 @@ def test_custom_keeps_the_frames_it_was_given():
 
 def test_a_write_arrives_whole_and_parses_back():
     dock = FakeDock()
-    config = charger.LedConfig(mode=charger.MODE_BREATH, brightness=80,
+    config = lighting.LedConfig(mode=cd2.MODE_BREATH, brightness=80,
                               period=4, colours=[(255, 0, 0)])
-    charger.generate(config)
-    packs = charger.write_led_config(dock, config)
+    lighting.generate(config)
+    packs = charger.write_led_config(dock, lighting.serialise(config))
 
-    blob = charger.serialise(config)
+    blob = lighting.serialise(config)
     check("every pack arrived", packs == len(dock.packs), (packs, len(dock.packs)))
     check("the bytes reassemble exactly", dock.led_blob == blob)
     check("the dock read back the header the write meant",
           (dock.led.mode, dock.led.brightness, dock.led.period)
-          == (charger.MODE_BREATH, 80, 4),
+          == (cd2.MODE_BREATH, 80, 4),
           (dock.led.mode, dock.led.brightness, dock.led.period))
     check("the frame count on the wire matches the frames sent",
           dock.frame_count == len(config.frames),
@@ -315,14 +317,14 @@ def test_the_advertised_pack_count_is_the_one_actually_sent():
     """Flydigi advertise `len // 50 + 1` while sending `ceil(len / 50)`, so a
     blob that divides by 50 exactly promises the dock one pack more than it
     gets. Four custom frames is 1950 bytes and hits it."""
-    frames = [[(1, 2, 3)] * charger.LED_COUNT for _ in range(4)]
-    config = charger.LedConfig(mode=charger.MODE_CUSTOM, frames=frames)
-    blob = charger.serialise(config)
+    frames = [[(1, 2, 3)] * cd2.LED_COUNT for _ in range(4)]
+    config = lighting.LedConfig(mode=cd2.MODE_CUSTOM, frames=frames)
+    blob = lighting.serialise(config)
     check("the awkward size is reachable", len(blob) == 1950, len(blob))
     check("Flydigi would advertise 40", len(blob) // 50 + 1 == 40)
 
     dock = FakeDock()
-    packs = charger.write_led_config(dock, config)
+    packs = charger.write_led_config(dock, lighting.serialise(config))
     check("we advertise 39", packs == 39, packs)
     check("and send 39", len(dock.packs) == 39, len(dock.packs))
     check("so the dock sees the count it was promised",
@@ -337,29 +339,29 @@ def test_a_frame_of_the_wrong_length_is_refused_before_it_reaches_the_dock():
     the dock walks its own frame memory at offsets that are not multiples of
     three and plays noise. A sampler that produced 161 colours would do exactly
     that, silently, so `serialise` refuses instead of masking."""
-    short = charger.LedConfig(mode=charger.MODE_CUSTOM,
-                              frames=[[(1, 2, 3)] * (charger.LED_COUNT - 1)])
+    short = lighting.LedConfig(mode=cd2.MODE_CUSTOM,
+                              frames=[[(1, 2, 3)] * (cd2.LED_COUNT - 1)])
     try:
-        charger.serialise(short)
+        lighting.serialise(short)
         check("a short frame is refused", False)
-    except charger.ProtocolError as exc:
+    except lighting.LightingError as exc:
         check("a short frame is refused", True)
         check("and says how many LEDs the dock has", "162" in str(exc), str(exc))
 
-    too_many = charger.LedConfig(
-        mode=charger.MODE_CUSTOM,
-        frames=[[(0, 0, 0)] * charger.LED_COUNT] * (charger.MAX_FRAMES + 1))
+    too_many = lighting.LedConfig(
+        mode=cd2.MODE_CUSTOM,
+        frames=[[(0, 0, 0)] * cd2.LED_COUNT] * (cd2.MAX_FRAMES + 1))
     try:
-        charger.serialise(too_many)
+        lighting.serialise(too_many)
         check("a 256th frame is refused", False)
-    except charger.ProtocolError as exc:
+    except lighting.LightingError as exc:
         check("a 256th frame is refused", True)
         check("and says the count is one byte", "one byte" in str(exc), str(exc))
 
-    ceiling = charger.LedConfig(
-        mode=charger.MODE_CUSTOM,
-        frames=[[(0, 0, 0)] * charger.LED_COUNT] * charger.MAX_FRAMES)
-    check("and 255 is not", len(charger.serialise(ceiling)) == 6 + 255 * 486)
+    ceiling = lighting.LedConfig(
+        mode=cd2.MODE_CUSTOM,
+        frames=[[(0, 0, 0)] * cd2.LED_COUNT] * cd2.MAX_FRAMES)
+    check("and 255 is not", len(lighting.serialise(ceiling)) == 6 + 255 * 486)
 
 
 def test_the_sampler_reads_the_pixel_space_station_reads():
@@ -368,7 +370,7 @@ def test_the_sampler_reads_the_pixel_space_station_reads():
     Each pixel of the synthetic canvas carries its own position, so a sample
     that came from the wrong place says where it came from instead of merely
     failing."""
-    width, height = charger.CROP_WIDTH, charger.CROP_HEIGHT
+    width, height = dock_picture.CROP_WIDTH, dock_picture.CROP_HEIGHT
     canvas = bytearray(width * height * 3)
     for y in range(height):
         for x in range(width):
@@ -379,16 +381,16 @@ def test_the_sampler_reads_the_pixel_space_station_reads():
             canvas[index + 1] = y >> 1
             canvas[index + 2] = (x & 1) << 1 | (y & 1)
 
-    frame = charger.sample_frame(bytes(canvas))
-    check("one colour per LED", len(frame) == charger.LED_COUNT, len(frame))
+    frame = dock_picture.sample_frame(bytes(canvas))
+    check("one colour per LED", len(frame) == cd2.LED_COUNT, len(frame))
     decoded = [(r * 2 + (b >> 1), g * 2 + (b & 1)) for r, g, b in frame]
-    check("every LED read its own pixel", decoded == list(charger.LED_PIXELS),
+    check("every LED read its own pixel", decoded == list(dock_picture.LED_PIXELS),
           str(decoded[:3]))
-    check("the first LED is theirs", charger.LED_PIXELS[0] == (48, 32))
-    check("and the last", charger.LED_PIXELS[-1] == (186, 270))
+    check("the first LED is theirs", dock_picture.LED_PIXELS[0] == (48, 32))
+    check("and the last", dock_picture.LED_PIXELS[-1] == (186, 270))
 
     try:
-        charger.sample_frame(bytes(canvas)[:-3])
+        dock_picture.sample_frame(bytes(canvas)[:-3])
         check("a buffer of the wrong size is refused", False)
     except ValueError as exc:
         check("a buffer of the wrong size is refused", True)
@@ -402,17 +404,17 @@ def test_the_two_grids_are_the_panel_the_dock_has():
     and an SVG -- and the only thing tying them together is that both are this
     panel. If they ever stop agreeing about how many LEDs sit in each row, one
     of them was transcribed wrong."""
-    for name, points in (("sampler", charger.LED_PIXELS),
-                         ("preview", charger.wedge_centres())):
+    for name, points in (("sampler", dock_picture.LED_PIXELS),
+                         ("preview", dock_picture.wedge_centres())):
         check(f"{name}: one point per LED",
-              len(points) == charger.LED_COUNT, len(points))
+              len(points) == cd2.LED_COUNT, len(points))
         rows = {}
         for _x, y in points:
             rows[y] = rows.get(y, 0) + 1
-        check(f"{name}: 16 rows", len(rows) == len(charger.ROW_LENGTHS), len(rows))
+        check(f"{name}: 16 rows", len(rows) == len(cd2.ROW_LENGTHS), len(rows))
         counts = tuple(rows[y] for y in sorted(rows))
         check(f"{name}: rows taper as the dock's do",
-              counts == charger.ROW_LENGTHS, counts)
+              counts == cd2.ROW_LENGTHS, counts)
         check(f"{name}: in row-major order",
               points == tuple(sorted(points, key=lambda p: (p[1], p[0])))
               if isinstance(points, tuple)
@@ -421,48 +423,48 @@ def test_the_two_grids_are_the_panel_the_dock_has():
     # The sampler's table is transcribed, and the point of transcribing it is
     # that it is *not* a lattice. Said out loud so a future tidy-up that
     # replaces it with a formula fails here rather than on the dock.
-    pitches = {b[0] - a[0] for a, b in zip(charger.LED_PIXELS, charger.LED_PIXELS[1:])
+    pitches = {b[0] - a[0] for a, b in zip(dock_picture.LED_PIXELS, dock_picture.LED_PIXELS[1:])
                if a[1] == b[1]}
     check("the sampler's column pitch is irregular", pitches == {18, 20}, pitches)
 
 
 def test_a_picture_becomes_the_config_space_station_sends():
-    frames = [[(9, 8, 7)] * charger.LED_COUNT for _ in range(3)]
-    packed = charger.pack_frames(frames)
+    frames = [[(9, 8, 7)] * cd2.LED_COUNT for _ in range(3)]
+    packed = lighting.pack_frames(frames)
     check("packing is three bytes a colour",
-          len(packed) == 3 * charger.LED_COUNT * 3, len(packed))
-    check("and unpacking gives them back", charger.unpack_frames(packed) == frames)
+          len(packed) == 3 * cd2.LED_COUNT * 3, len(packed))
+    check("and unpacking gives them back", lighting.unpack_frames(packed) == frames)
     try:
-        charger.unpack_frames(packed[:-1])
+        lighting.unpack_frames(packed[:-1])
         check("a partial frame is refused", False)
     except ValueError:
         check("a partial frame is refused", True)
 
-    config = charger.image_config(frames, period=12)
-    check("the mode is custom", config.mode == charger.MODE_CUSTOM)
+    config = lighting.image_config(frames, period=12)
+    check("the mode is custom", config.mode == cd2.MODE_CUSTOM)
     check("full brightness, as theirs sends", config.brightness == 100)
     check("no palette", config.colours == [])
     check("and a colour count of zero", config.colour_count == 0)
-    check("no direction", config.direction == charger.DIR_NONE)
+    check("no direction", config.direction == cd2.DIR_NONE)
     check("the period is the caller's", config.period == 12)
 
     dock = FakeDock()
-    charger.write_led_config(dock, config)
+    charger.write_led_config(dock, lighting.serialise(config))
     check("the dock got the frames unchanged", dock.frames == frames)
     check("and the count it was told", dock.frame_count == 3, dock.frame_count)
     # `generate` must leave a custom config alone rather than overwrite it with
     # a computed effect, which is what every other mode gets.
     check("generating a custom config keeps the picture",
-          charger.generate(config).frames == frames)
+          lighting.generate(config).frames == frames)
 
 
 def test_a_short_final_pack_is_sent_short_rather_than_padded():
     dock = FakeDock()
-    config = charger.LedConfig(mode=charger.MODE_CLOSE)
-    charger.generate(config)
-    charger.write_led_config(dock, config)
-    blob = charger.serialise(config)
-    tail = len(blob) % charger.PACK_BYTES
+    config = lighting.LedConfig(mode=cd2.MODE_CLOSE)
+    lighting.generate(config)
+    charger.write_led_config(dock, lighting.serialise(config))
+    blob = lighting.serialise(config)
+    tail = len(blob) % cd2.PACK_BYTES
     check("this blob has a short tail", tail not in (0,), tail)
     check("and the last pack carries exactly that many bytes",
           len(dock.packs[-1][1]) == tail, len(dock.packs[-1][1]))
@@ -470,9 +472,9 @@ def test_a_short_final_pack_is_sent_short_rather_than_padded():
 
 def test_a_write_is_held_for_the_whole_stream():
     dock = FakeDock()
-    config = charger.LedConfig(mode=charger.MODE_CLOSE)
-    charger.generate(config)
-    charger.write_led_config(dock, config)
+    config = lighting.LedConfig(mode=cd2.MODE_CLOSE)
+    lighting.generate(config)
+    charger.write_led_config(dock, lighting.serialise(config))
     check("the stream is claimed once, not per packet", dock.claims == 1,
           dock.claims)
 
@@ -485,10 +487,10 @@ def test_a_dock_that_stops_acking_mid_stream_says_so():
             return super().send(buf, wait=wait, until=until)
 
     dock = Flaky()
-    config = charger.LedConfig(mode=charger.MODE_PULSE)
-    charger.generate(config)
+    config = lighting.LedConfig(mode=cd2.MODE_PULSE)
+    lighting.generate(config)
     try:
-        charger.write_led_config(dock, config)
+        charger.write_led_config(dock, lighting.serialise(config))
         check("a stalled write raises", False)
     except charger.ProtocolError as exc:
         check("a stalled write raises", "pack 3" in str(exc), exc)
@@ -498,16 +500,10 @@ def test_a_dock_that_stops_acking_mid_stream_says_so():
 
 def test_each_switch_writes_and_reads_back():
     dock = FakeDock()
-    for setter, key, cmd in (
-            (charger.set_sleep_when_charging, "sleep_when_charging",
-             charger.CMD_SLEEP_WHEN_CHARGING),
-            (charger.set_led_sync, "led_sync", charger.CMD_LED_SYNC),
-            (charger.set_close_with_system, "close_with_system",
-             charger.CMD_CLOSE_WITH_SYSTEM),
-            (charger.set_show_animation_when_charging,
-             "show_animation_when_charging", charger.CMD_SHOW_ANIMATION)):
+    for key, cmd in (("sleep_when_charging", 17), ("led_sync", 18), ("close_with_system", 19),
+                     ("show_animation_when_charging", 25)):
         for value in (False, True, False):
-            setter(dock, value)
+            charger.set_switch(dock, cd2.SwitchChange(key, value))
             check(f"{key} -> {value}",
                   charger.read_info(dock)[key] is value)
             check(f"{key} reached command {cmd}", dock.settings[cmd] is value)
@@ -517,8 +513,8 @@ def test_the_two_mutually_exclusive_switches_are_not_enforced_here():
     """Space Station's UI forces one off when the other goes on. Nothing in
     the SDK does, so this does not either -- a caller with a UI can."""
     dock = FakeDock()
-    charger.set_sleep_when_charging(dock, True)
-    charger.set_show_animation_when_charging(dock, True)
+    charger.set_switch(dock, cd2.SwitchChange("sleep_when_charging", True))
+    charger.set_switch(dock, cd2.SwitchChange("show_animation_when_charging", True))
     info = charger.read_info(dock)
     check("both can be on at the wire level",
           info["sleep_when_charging"] and info["show_animation_when_charging"])

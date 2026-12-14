@@ -12,12 +12,12 @@ one, so nothing here says "the dock". Which dock this is showing comes from
 plays what it is given, so choosing an effect computes fifty frames of 162 LEDs
 here and uploads about 24 kB in 487 packets, which takes a few seconds. That is
 why writing has a busy state and a progress signal, where the pad's lighting
-needs neither. `flydigi/charger.py` owns the arithmetic.
+needs neither. `flydigi/codecs/cd2.py` owns the arithmetic.
 
 `custom` is the mode with a picture behind it, and most of this file is that
 half: a source image framed on a 334x304 canvas, one pixel per LED out of it,
 and the result played back on the wedge before any of it goes to the dock.
-`flydigi/charger.py` owns the sampler and the geometry; Qt does the decoding,
+`flydigi/codecs/dock_picture.py` owns the sampler and the geometry; Qt does the decoding,
 because a zero-dependency backend has no business reading a GIF.
 
 One of Flydigi's ten modes is still missing, and stays missing: `default` needs
@@ -32,6 +32,8 @@ from PySide6.QtCore import (Property, QAbstractListModel, QModelIndex, QObject,
 from PySide6.QtQml import QmlElement
 
 from flydigi import charger
+from flydigi.codecs import cd2 as lighting, dock_picture
+from flydigi.domain import cd2
 from flydigi.domain.dock import DockLights, DockSelection, DockSession
 
 from .dock_image import (IMAGE_FIT_MODES, INTERVAL_MAX_MS, INTERVAL_MIN_MS, PERIOD_MS,
@@ -42,54 +44,12 @@ from .imaging import ZOOM_MAX, ZOOM_MIN
 QML_IMPORT_NAME = "Apex5"
 QML_IMPORT_MAJOR_VERSION = 1
 
-# Space Station's dropdown order, minus the two that cannot be computed, plus
-# `solid` -- which is in the firmware's enum, absent from their dropdown, works,
-# and is an obvious thing to want. Same list as `tools/flydigi-charger`.
-MODES = [
-    ("Off", charger.MODE_CLOSE),
-    ("Solid", charger.MODE_SOLID),
-    ("Breath", charger.MODE_BREATH),
-    ("Diagonal flow", charger.MODE_DIAGONAL_FLOW),
-    ("Gradient", charger.MODE_GRADIENT),
-    ("Wave gradient", charger.MODE_WAVE_GRADIENT),
-    ("Rainbow", charger.MODE_RAINBOW),
-    ("Pulse", charger.MODE_PULSE),
-    ("Picture", charger.MODE_CUSTOM),
-]
+MODES = tuple((effect.label, effect.mode) for effect in cd2.EFFECTS)
 MODE_NAMES = [name for name, _id in MODES]
-
-DIRECTIONS = [("Right", charger.DIR_RIGHT), ("Left", charger.DIR_LEFT),
-              ("Down", charger.DIR_DOWN), ("Up", charger.DIR_UP)]
+DIRECTIONS = tuple((name.capitalize(), value) for name, value in cd2.DIRECTIONS.items())
 DIRECTION_NAMES = [name for name, _id in DIRECTIONS]
-
-# How many colours each mode's generator actually reads, and which read a
-# direction. Straight off the generators, so the page can grey out a control
-# that would do nothing rather than accept a setting the dock ignores.
-USES_COLOUR = {charger.MODE_SOLID: 1, charger.MODE_BREATH: 1,
-               charger.MODE_PULSE: 1, charger.MODE_DIAGONAL_FLOW: 2,
-               charger.MODE_WAVE_GRADIENT: 2}
-USES_DIRECTION = (charger.MODE_RAINBOW, charger.MODE_WAVE_GRADIENT)
-
-# The switches, in the order the page shows them, with what each actually does
-# and Flydigi's own name for it kept alongside -- their labels are what Space
-# Station shows and what a search finds, and "Intelligent start" says nothing
-# whatever about turning two devices' lighting off.
-SWITCHES = [
-    ("sleep_when_charging", "Sleep while docked",
-     "both the pad and the dock go dark while a pad sits in it "
-     "— Flydigi call this “Intelligent start”"),
-    ("led_sync", "Lighting sync",
-     "keep the dock's lighting in step with the pad's"),
-    ("close_with_system", "Close when shut down",
-     "go dark when the host powers off"),
-    ("show_animation_when_charging", "Power display",
-     "play the charge animation while a pad is docked"),
-]
-
-# The two that sleep-while-docked overrides. Named here rather than in the page
-# so the CLI and the app agree about what conflicts with what.
-DIMMED_BY_SLEEP = ("led_sync", "show_animation_when_charging")
-SWITCH_LABELS = {name: label for name, label, _note in SWITCHES}
+SWITCHES = tuple((item.name, item.label, item.help) for item in cd2.SWITCHES)
+SWITCH_LABELS = {item.name: item.label for item in cd2.SWITCHES}
 
 
 def from_hex(text):
@@ -189,7 +149,7 @@ class DockColoursModel(QAbstractListModel):
         self.countChanged.emit()
 
 
-INITIAL_LIGHTS = DockLights(charger.MODE_PULSE, 50, 2, charger.DIR_NONE, (charger.BLUE,))
+INITIAL_LIGHTS = cd2.EFFECT_BY_MODE[cd2.MODE_PULSE].preset
 
 
 @QmlElement
@@ -276,15 +236,15 @@ class DockModel(QObject):
 
     def _relit(self):
         """The lighting config moved: its mode, colours, period or direction."""
-        self._period_range = charger.MODE_PERIOD_RANGE.get(
-            self.session.draft.mode, charger.PERIOD_RANGE_FALLBACK)
+        effect = cd2.EFFECT_BY_MODE.get(self.session.draft.mode)
+        self._period_range = (1, effect.maximum if effect else 1)
         self._mode_index = next(
             (i for i, (_name, mode) in enumerate(MODES) if mode == self.session.draft.mode),
             -1)
         self._direction_index = next(
             (i for i, (_name, value) in enumerate(DIRECTIONS)
              if value == self.session.draft.direction), 0)
-        self._colours_used = USES_COLOUR.get(self.session.draft.mode, 0)
+        self._colours_used = effect.swatches if effect else 0
         # Before the signal, so a handler that reads the swatches sees the
         # colour it has just set rather than the one before it.
         self._swatches.refresh()
@@ -362,16 +322,17 @@ class DockModel(QObject):
         if request is not self.session.read:
             return
         self.session.read = None
-        self.stateReceived(state)
+        self.stateReceived(state, request=request)
 
-    def stateReceived(self, state):
+    def stateReceived(self, state, *, request=None):
         """One whole read: heartbeat, uid, nickname and the LED header."""
         if state.get("selector") and state["selector"] != self.session.selector:
             # A reply for a dock that is no longer on screen. Dropped rather
             # than shown: the read was started before the picker moved.
             return
         self._present = True
-        self._error = ""
+        if request is None or not request.recovering:
+            self._error = ""
         self._info = dict(state.get("info") or {})
         self.session.switches_read({key: bool(self._info.get(key)) for key in SWITCH_LABELS})
         self._uid = state.get("uid") or ""
@@ -384,7 +345,7 @@ class DockModel(QObject):
                 int(lighting.get("brightness", fallback.brightness)),
                 int(lighting.get("period", fallback.period)),
                 int(lighting.get("direction", fallback.direction)),
-                tuple(tuple(c) for c in lighting.get("colours") or fallback.colours)))
+                tuple(tuple(c) for c in lighting.get("colours", fallback.colours))), request)
         status = state.get("status")
         if status is None:
             self._docked, self._dock_battery = None, -1
@@ -413,14 +374,16 @@ class DockModel(QObject):
             self._progress = float(fraction)
             self.busyChanged.emit()
 
-    @Slot(object, bool)
-    def writeFinished(self, request, ok):
-        if not self.session.finish_upload(request, ok):
+    @Slot(object, bool, object)
+    def writeFinished(self, request, ok, observed=None):
+        if not self.session.finish_upload(request, ok, observed):
             return
         self._progress = 0.0
         self.busyChanged.emit()
-        if ok:
-            # The acknowledgement does not report the resulting LED header.
+        if observed is not None:
+            self._relit()
+        elif ok:
+            # An acknowledgement alone cannot confirm the applied header.
             self.reload()
 
     # -- the switches ------------------------------------------------------
@@ -456,6 +419,11 @@ class DockModel(QObject):
     def switchFinished(self, request, ok):
         if self.session.current(request):
             self._emit_switch(self.session.complete_switch(request, ok))
+            if not ok:
+                # A missing acknowledgement can follow a successful change.
+                # Recover the actual levels once, without retrying the setter
+                # or silently dismissing its error.
+                self.refreshRequested.emit(self.session.refresh(recovering=True))
             self._restated()
 
     @Property(bool, notify=changed)
@@ -554,9 +522,9 @@ class DockModel(QObject):
         mode = MODES[index][1]
         if mode == self.session.draft.mode:
             return
-        period, colours, direction = charger.MODE_DEFAULTS.get(mode, (1, (), charger.DIR_NONE))
-        self.session.draft = replace(self.session.draft, mode=mode, period=period,
-                                     direction=direction, colours=tuple(colours) or self.session.draft.colours)
+        preset = cd2.EFFECT_BY_MODE[mode].preset
+        self.session.draft = replace(preset, brightness=self.session.draft.brightness,
+                                     colours=preset.colours or self.session.draft.colours)
         self._relit()
 
     # `constant`, not notified, for the two lists below: they are module
@@ -575,8 +543,8 @@ class DockModel(QObject):
 
     @brightness.setter
     def brightness(self, value):
-        value = max(charger.BRIGHTNESS_MIN,
-                    min(charger.BRIGHTNESS_MAX, int(value)))
+        value = max(cd2.BRIGHTNESS_MIN,
+                    min(cd2.BRIGHTNESS_MAX, int(value)))
         if value != self.session.draft.brightness:
             self.session.draft = replace(self.session.draft, brightness=value)
             self._relit()
@@ -611,7 +579,7 @@ class DockModel(QObject):
         it, and a slider that silently did nothing would be worse than no
         slider.
         """
-        return self.session.draft.mode == charger.MODE_CUSTOM
+        return self.session.draft.mode == cd2.MODE_CUSTOM
 
     @Property(int, notify=lightingChanged)
     def coloursUsed(self):
@@ -634,7 +602,8 @@ class DockModel(QObject):
 
     @Property(bool, notify=lightingChanged)
     def usesDirection(self):
-        return self.session.draft.mode in USES_DIRECTION
+        effect = cd2.EFFECT_BY_MODE.get(self.session.draft.mode)
+        return effect is not None and effect.directional
 
     @Property(DockColoursModel, constant=True)
     def colours(self):
@@ -791,11 +760,11 @@ class DockModel(QObject):
 
     @Property(int, constant=True)
     def holeWidth(self):
-        return charger.CROP_WIDTH
+        return dock_picture.CROP_WIDTH
 
     @Property(int, constant=True)
     def holeHeight(self):
-        return charger.CROP_HEIGHT
+        return dock_picture.CROP_HEIGHT
 
     # The framing block, all of it on `framingChanged`: this is what a drag
     # moves, and the only part of the model a drag is allowed to cost anything.
@@ -987,25 +956,25 @@ class DockModel(QObject):
     def wedgeCentres(self):
         """[x0, y0, x1, y1, …] for the preview, flat so nothing is unpacked."""
         flat = []
-        for x, y in charger.wedge_centres():
+        for x, y in dock_picture.wedge_centres():
             flat += [x, y]
         return flat
 
     @Property(str, constant=True)
     def wedgeOutline(self):
-        return charger.WEDGE_OUTLINE
+        return dock_picture.WEDGE_OUTLINE
 
     @Property(int, constant=True)
     def wedgeViewWidth(self):
-        return charger.WEDGE_VIEW[0]
+        return dock_picture.WEDGE_VIEW[0]
 
     @Property(int, constant=True)
     def wedgeViewHeight(self):
-        return charger.WEDGE_VIEW[1]
+        return dock_picture.WEDGE_VIEW[1]
 
     @Property(float, constant=True)
     def wedgeRadius(self):
-        return charger.WEDGE_RADIUS
+        return dock_picture.WEDGE_RADIUS
 
     # what it will cost
 
@@ -1017,8 +986,8 @@ class DockModel(QObject):
         """Packets, counted the way `charger.write_led_config` counts them."""
         if not self._frame_count:
             return 0
-        blob = 6 + self._frame_count * charger.LED_COUNT * 3
-        return math.ceil(blob / charger.PACK_BYTES)
+        blob = 6 + self._frame_count * cd2.LED_COUNT * 3
+        return math.ceil(blob / cd2.PACK_BYTES)
 
     @Property(str, notify=imageChanged)
     def imageEstimate(self):
@@ -1064,14 +1033,14 @@ class DockModel(QObject):
         if self.busy or not self.session.selector:
             return
         draft = self.session.draft
-        if draft.mode == charger.MODE_CUSTOM:
+        if draft.mode == cd2.MODE_CUSTOM:
             if not self.canApplyImage:
                 return
             period = (1 if self.frameCount == 1
-                      else max(1, charger.js_round(self.picture.interval / PERIOD_MS)))
-            wanted = DockLights(draft.mode, 100, period, charger.DIR_NONE, (), self.picture.pack())
+                      else max(1, lighting.js_round(self.picture.interval / PERIOD_MS)))
+            wanted = DockLights(draft.mode, 100, period, cd2.DIR_NONE, (), self.picture.pack())
         else:
-            wanted = replace(draft, colours=draft.colours[:max(1, self.coloursUsed)])
+            wanted = replace(draft, colours=draft.colours[:self.coloursUsed])
         request = self.session.start_upload()
         self._progress = 0.0
         self.busyChanged.emit()

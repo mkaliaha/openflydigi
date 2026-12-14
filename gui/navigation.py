@@ -155,6 +155,8 @@ class Navigation(QObject):
             return "Wait for the screen upload to finish before quitting."
         if app.library.restoring:
             return "Wait for the profile restore to finish."
+        if app.profile.macroReviewId:
+            return "Choose whether to keep or clear the current macros, or cancel the import."
         if app.vader5.writing:
             return "Wait for the Vader 5 Pro write to finish."
         if app.vader5.busy and (intent == Intent.PAD or self.needsDiscard):

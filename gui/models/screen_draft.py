@@ -9,7 +9,7 @@ import os
 
 from PySide6.QtCore import QUrl
 
-from flydigi import screen
+from flydigi.codecs import panel
 from .imaging import CropFrame
 from .screen_encoding import unlink_all
 
@@ -18,10 +18,7 @@ from .screen_encoding import unlink_all
 # the dock's near-square proportions, because a 2:1 window is the shape most
 # photographs have the least of -- there is nearly always something above and
 # below worth choosing between.
-STAGE_WIDTH, STAGE_HEIGHT = screen.WIDTH * 2, screen.HEIGHT * 2
-
-# The frame count and index are one byte each on the wire.
-MAX_FRAMES = 255
+STAGE_WIDTH, STAGE_HEIGHT = panel.WIDTH * 2, panel.HEIGHT * 2
 
 # Measured on a wired Apex 5: ~19 exchanges a second, 466 writes and its share
 # of the erases per frame. Used for the estimate, which exists because a
@@ -51,7 +48,7 @@ class ScreenDraft:
     """Keep immutable outputs paired with the framing that produced them."""
 
     def __init__(self):
-        self.frame = CropFrame(screen.WIDTH, screen.HEIGHT, STAGE_WIDTH, STAGE_HEIGHT)
+        self.frame = CropFrame(panel.WIDTH, panel.HEIGHT, STAGE_WIDTH, STAGE_HEIGHT)
         self.interval = DEFAULT_INTERVAL_MS
         self.preview_files = ()
         self.replace()

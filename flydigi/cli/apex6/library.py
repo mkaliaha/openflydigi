@@ -7,7 +7,8 @@ import json
 import os
 import sys
 
-from ...codecs.gpa6 import rules
+from ...application.restore import preview
+from ...drivers import restore as restores
 from ...drivers import apex_profiles
 from ...storage import apex6
 from .session import Invocation
@@ -67,20 +68,23 @@ def backup(job: Invocation) -> int:
 def restore(job: Invocation) -> int:
     args = job.args
     profile_library = apex6.Library(args.directory)
-    profile_to_restore = (apex6.load_config(args.input) if args.command == "restore"
-                          else profile_library.get(args.id))
+    path = args.input if args.command == "restore" else profile_library.path(args.id)
+    package = apex6.load_package(path)
     ctrl, uid = job.device.handle, job.device.uid
+    current = apex_profiles.read_config(ctrl, expected_uid=uid)
+    if args.slot is not None and current.cfg_id != args.slot:
+        raise ValueError("active slot differs from requested restore slot")
+    review = preview(package, current.freeze(), save=args.save)
     recovery = []
 
     def backup_before(config):
-        if rules.from_info(config.source).measured:
-            for warning in profile_to_restore.playback_warnings():
-                print(warning, file=sys.stderr)
-        entry_id = profile_library.add(config, name=f"Before restore — profile {config.cfg_id + 1}")
+        for issue in review.issues:
+            print(issue.message, file=sys.stderr)
+        entry_id = profile_library.publish_recovery(config)
         recovery.append(entry_id)
-        print(f"Recovery profile: {profile_library.directory / (entry_id + '.json')}", file=sys.stderr, flush=True)
-    result = apex_profiles.write_config(ctrl, profile_to_restore, save=args.save,
-        expected_uid=uid, expected_slot=args.slot, publish_recovery=backup_before, restore=True)
-    print(json.dumps({"restored_slot": result.cfg_id, "name": result.name,
+        print(f"Recovery profile: {profile_library.path(entry_id)}", file=sys.stderr, flush=True)
+
+    result = restores.apex(ctrl, review, load=apex6.load_package, publish_recovery=backup_before)
+    print(json.dumps({"restored_slot": result.slot, "name": result.name,
                       "recovery_ids": recovery, "saved": args.save}, indent=2, ensure_ascii=False))
     return 0

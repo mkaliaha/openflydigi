@@ -8,32 +8,15 @@ from dataclasses import dataclass
 from threading import Event
 import time
 
-from flydigi import gpa6_screen, identity, macros, screen_ota
-from flydigi.domain.devices import Driver, Operation
-from flydigi.drivers.access import verify_handle
+from flydigi import identity, macros
+from flydigi.application.screens import Picture, upload_screen
+from flydigi.domain.devices import Driver
+from flydigi.drivers.screens import ScreenTransport
 from flydigi.drivers import feedback
 
 from . import reports
 from .base import Task
 from .executor import DeviceExecutor
-
-
-def upload_legacy_screen(io, frames, interval, restore):
-    frames = screen_ota.validate_frames(frames, interval)
-    ctrl = io._controller()
-    if not io._uid or io._selector != "uid:" + io._uid:
-        raise identity.WrongDevice("The selected controller changed before screen upload.")
-    with ctrl.claim(timeout=0):
-        verify_handle(ctrl, expected_uid=io._uid, driver=Driver.LEGACY, operation=Operation.SCREEN)
-        screen_ota.enter_upgrade_mode(ctrl, check_cancelled=io.check_cancelled)
-    io._drop()
-    time.sleep(screen_ota.SWITCH_SETTLE)
-    port = screen_ota.wait_for_port()
-    io.publish(reports.Status(f"Writing {len(frames)} frame(s) over {port}…"))
-    with screen_ota.open_bootloader(port) as link:
-        screen_ota.upload(link, frames, interval_ms=interval,
-                          restore_default=restore,
-                          progress=lambda sent, total: io.publish(reports.ScreenProgress(sent, total)))
 
 
 @dataclass(frozen=True)
@@ -117,15 +100,17 @@ class UploadScreen(Task):
             io.publish(reports.ProfileWriteRefused("The controller changed before screen upload."))
             io.publish(reports.ScreenFinished(False))
             return
-        io.publish(reports.Status("Switching the screen into upgrade mode…"))
         try:
-            if code == "k6":
-                ctrl = io._native_target(selector)
-                gpa6_screen.upload_picture(ctrl, frames, interval, restore,
-                                           lambda sent, total: io.publish(reports.ScreenProgress(sent, total)), expected_uid=selector[4:],
-                                           check_cancelled=io.check_cancelled)
-            else:
-                upload_legacy_screen(io, frames, interval, restore)
+            driver = Driver.APEX6 if code == "k6" else Driver.LEGACY
+            picture = Picture(driver, frames, interval, restore)
+            ctrl = io._controller()
+            if not io._uid or selector != "uid:" + io._uid:
+                raise identity.WrongDevice("The selected controller changed before screen upload.")
+            io.publish(reports.Status("Switching the screen into upgrade mode…"))
+            transport = ScreenTransport(ctrl, check_cancelled=io.check_cancelled,
+                found=lambda path: io.publish(reports.Status(f"Writing {len(frames)} frame(s) over {path}…")))
+            upload_screen(picture, io._uid, transport,
+                          lambda sent, total: io.publish(reports.ScreenProgress(sent, total)))
         except Exception as exc:
             io._drop()
             io.publish(reports.PadUnavailable())

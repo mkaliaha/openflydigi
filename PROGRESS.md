@@ -593,8 +593,8 @@ These constraints should remain true through future changes:
   the tool is explicitly documented as an ungated bench tool.
 - Command 175 is always described as an all-profile reset.
 - Both Apex generations check for a wired connection before entering the screen
-  bootloader. On Apex 5, `--i-know` skips this check and can strand a wireless
-  pad until it is power-cycled. The Apex 6 serial route rejects the override.
+  bootloader. Apex 5 still accepts `--i-know` for script compatibility and
+  enforces the cable check. The Apex 6 serial route rejects the option.
 - An existing screen bootloader requires [explicit CLI recovery](docs/guides/screen.md#safety-requirements).
   Confirm the tty because the shared USB IDs cannot identify a controller.
 - Firmware update for controller program chips is not implemented.

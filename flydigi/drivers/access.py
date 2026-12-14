@@ -4,13 +4,17 @@
 """Verify operation-specific evidence on a claimed handle, without reopening it."""
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, ContextManager, Protocol
 
 from .. import charger, device, gpa6, identity
 from . import vader5
 from ..domain.devices import (
     Driver, Observation, Operation, Probe, ResolvedTarget, driver_for, support, valid_uid,
 )
+
+
+class Handle(Protocol):
+    def claim(self, timeout: float = ...) -> ContextManager[Any]: ...
 
 
 def layout(ctrl: Any) -> tuple[int, int, tuple[int, ...]] | None:

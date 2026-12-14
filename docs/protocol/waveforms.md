@@ -48,7 +48,7 @@ do not infer it from Apex 5's misleading `OffScreen` name or measured behavior.
 These flags are documentation only. OpenFlydigi has no Apex 6 controls for
 them and uploads do not depend on them.
 
-`flydigi/gpa6_screen.py` exposes `upload_picture` using the shared frame
+`application.screens.upload_screen` uses the shared panel
 codec and `screen_ota` transport. `tools/flydigi-screen show/animate/send` accept
 `--experimental-apex6` with an explicit device selector and wired identity
 check. The handoff from HID to serial is bound to the physical USB port and
@@ -97,6 +97,14 @@ confirmed the normal animation was back. An independent profile read matched
 the original controller UUID, active slot, and mapping, lighting and motor
 checksums. The local acceptance record in `work/desktop-screen-20261202/`
 is excluded from the repository.
+
+On December 14, 2026 a wired Pro (SKU 150, firmware 9.0.8.6) completed a
+handover-only test. On the same chipset port where Apex 5 discovery timed
+out, the wired HID disappeared after 0.16 s and the screen tty appeared
+after 0.82 s on the original USB path. The driver matched it after the
+five-second settle. This test stopped before opening the serial port.
+After a power cycle the UUID, active slot, format versions, global settings,
+mapping, lighting and motor bytes matched the original read-only backup.
 
 The captured official page maps both SKU 149 and 150 to
 [this stock animation](https://space_station.flydigi.com/assets/default_screen_image_149-CKZaevgU.bin),

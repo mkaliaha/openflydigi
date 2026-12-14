@@ -166,6 +166,17 @@ class DockSessionTests(unittest.TestCase):
             self.assertIsNot(request.selection, latest.selection)
             self.assertEqual(request.selector, latest.selector)
 
+    def test_confirmed_transfer_supersedes_only_the_lighting_part_of_an_older_read(self):
+        session = self.session
+        previous = session.refresh()
+        session.draft = newer = replace(self.initial, brightness=89)
+        request = session.start_upload()
+        session.finish_upload(request, True, newer)
+        session.lighting_read(self.initial, previous)
+        self.assertEqual(session.draft, newer)
+        session.lighting_read(self.initial, session.refresh())
+        self.assertEqual(session.draft, self.initial)
+
     def test_ack_and_read_preserve_a_revert(self):
         session = self.session
         session.draft = sent = replace(self.initial, brightness=80)

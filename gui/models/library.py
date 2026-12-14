@@ -4,7 +4,8 @@
 """The portable Apex 6 library is available even before a controller connects."""
 from dataclasses import dataclass
 
-from ..jobs.requests import LibraryRequest, description
+from flydigi.application.restore import preview
+from ..jobs.requests import LibraryRequest
 
 from PySide6.QtCore import QObject, Property, QUrl, Signal, Slot
 from PySide6.QtQml import QmlElement
@@ -95,7 +96,7 @@ class ProfileLibraryModel(LibraryModel):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._issues = {}
+        self._packages = {}
         self._review = None
         self._review_id = 0
         self._active = None
@@ -110,11 +111,11 @@ class ProfileLibraryModel(LibraryModel):
         return self._active is not None
 
     def _rows(self, entries):
-        self._issues = {}
+        self._packages = {}
         rows = []
         for entry in entries:
             row = dict(entry)
-            self._issues[row["id"]] = tuple(row.pop("playback_issues", ()))
+            self._packages[row["id"]] = row.pop("package", None)
             rows.append(row)
         return rows
 
@@ -128,25 +129,28 @@ class ProfileLibraryModel(LibraryModel):
             return None
         return snapshot
 
-    @Slot(str, int, str, bool, result=int)
-    def reviewRestore(self, selector, slot, entry, measured):
+    @Slot(str, int, str, result=int)
+    def reviewRestore(self, selector, slot, entry):
         self._review = None
-        current = next((e for e in self._entries if e["id"] == entry), None)
-        if self._busy or not current or "blocks" not in current:
+        package = self._packages.get(entry)
+        if self._busy or package is None:
             return 0
         destination = self._destination(selector, slot)
         if destination is None:
             self._message = "The selected controller changed or is busy. Reload the profile before restoring."
             self.changed.emit()
             return 0
-        warnings = self._issues[entry] if measured else ()
+        try:
+            reviewed = preview(package, destination)
+        except ValueError as exc:
+            self._message = f"Incompatible backup or profile changed before restore. {exc}"
+            self.changed.emit()
+            return 0
         self._review_id += 1
-        request = LibraryRequest(
-            action="restore", selector=selector, slot=slot, entry=entry, destination=destination,
-            description=description({k: current[k] for k in ("name", "source", "blocks")}),
-            issues=tuple(issue.identity for issue in warnings))
+        request = LibraryRequest(action="restore", selector=selector, slot=slot, entry=entry, preview=reviewed)
         self._review = RestoreReview(request, self._profile.generation, self._lighting.revision)
-        self._review_text = "\n".join(issue.message for issue in warnings)
+        notes = ["The mapping will be converted to the destination format."] if reviewed.converted else []
+        self._review_text = "\n".join(notes + [issue.message for issue in reviewed.issues])
         return self._review_id
 
     @Slot(int, result=str)
@@ -166,7 +170,8 @@ class ProfileLibraryModel(LibraryModel):
             return False
         request = self._review.request
         return (self._same_revision(self._review)
-                and self._destination(request.selector, request.slot) is request.destination)
+                and self._packages.get(request.entry) == request.preview.package
+                and self._destination(request.selector, request.slot) is request.preview.plan.before)
 
     @Slot(int)
     def restore(self, review_id):
@@ -186,7 +191,7 @@ class ProfileLibraryModel(LibraryModel):
         if review is None or (selector, snapshot.slot) != (review.request.selector, review.request.slot):
             return
         profile, lights = self._profile, self._lighting
-        if profile.reviewedSnapshot is not review.request.destination:
+        if profile.reviewedSnapshot is not review.request.preview.plan.before:
             return
         if not self._same_revision(review) or profile.dirty or lights.dirty:
             profile.requireReload(snapshot.slot)

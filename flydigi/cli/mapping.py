@@ -31,7 +31,7 @@ import sys
 import tempfile
 
 from .. import device, factory_config, identity, macros as macro_recorder, registry
-from ..application import legacy_profiles as profiles
+from ..application import legacy_import, legacy_profiles as profiles
 from ..codecs import legacy
 from ..codecs.legacy import keys as buttons, macros as macro_codec, motion as gyro
 from ..domain import controls
@@ -343,11 +343,7 @@ def load_backup(path):
         blob = stream.read(legacy.PROFILE_BYTES + 1)
     if len(blob) != legacy.PROFILE_BYTES:
         raise ValueError(f"{path} must contain a {legacy.PROFILE_BYTES}-byte raw profile")
-    backup = legacy.MappingConfig(blob)
-    if backup.proto_version not in (0x0301, legacy.PROTO_V32):
-        raise ValueError(f"{path} has an unsupported profile format")
-    backup.validate_macros()
-    return blob
+    return legacy_import.Backup(blob)
 
 
 @contextmanager
@@ -583,20 +579,11 @@ def map_gyro(job):
 
 def restore(job):
     args = job.args
-    blob = load_backup(args.path)
+    backup = load_backup(args.path)
     snapshot = job.read()
-    config = snapshot.draft()
-    new = config.copy()
-    if len(blob) != len(config.blob):
-        raise ValueError(f"{args.path} is {len(blob)} bytes, "
-                         f"pad expects {len(config.blob)}")
-    # A CLI backup contains only the mapping profile. Keep the copy
-    # of the live v3.2 store for the before/after comparison.
-    new.blob[:] = blob
-    if new.proto_version != config.proto_version:
-        raise ValueError("This profile uses a different format from the controller.")
-
-    return job.commit(snapshot, new)
+    review = backup.review(snapshot.packed, snapshot.raw)
+    draft = review.resolve(legacy_import.MacroChoice.KEEP if review.needs_choice else None)
+    return job.commit(snapshot, legacy.unpack_config(draft, snapshot.raw))
 
 
 def command(argv, context):

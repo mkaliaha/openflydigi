@@ -11,11 +11,12 @@ import sys
 from .common import Effect, register, resolve, run
 from flydigi import device, identity, registry
 from flydigi.application import vader5_edit
+from flydigi.application.restore import preview
 from flydigi.application.settings import SettingChange, set_settings
 from flydigi.codecs.gpa6.blocks import lighting_config
-from flydigi.domain.vader5 import check_compatible, inspect_mapping
+from flydigi.domain.vader5 import Config, inspect_mapping
 from flydigi.domain.vader5_profile import Profile
-from flydigi.drivers import vader5
+from flydigi.drivers import restore as restores, vader5
 from flydigi.drivers.settings import VaderSettings
 from flydigi.storage import vader5 as recovery, vader5_library
 
@@ -65,6 +66,12 @@ def write_effect(args):
     return Effect.SAVE if args.save else Effect.WRITE
 
 
+def package_loader(args):
+    if args.profile_only:
+        return partial(vader5_library.load_package, allow_backup=True)
+    return recovery.load_package
+
+
 def command(argv, context):
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -75,8 +82,7 @@ def command(argv, context):
     # Decode external inputs before claiming a device.
     prepared = None
     if args.command == "restore":
-        prepared = (vader5_library.load_config(args.file, allow_backup=True) if args.profile_only
-                    else recovery.load_config(args.file))
+        prepared = package_loader(args)(args.file)
     elif args.command == "apply":
         prepared = recovery.load_changes(args.file)
     elif args.command == "show" and args.preview is not None:
@@ -136,26 +142,30 @@ def apply(args, ctrl, current, changes):
 
 
 def restore(args, ctrl, current, entry):
-    wanted = entry.for_destination(current) if args.profile_only else entry
-    check_compatible(current, wanted)
-    write(args, ctrl, current, wanted)
+    review = preview(entry, current.freeze(), save=args.save)
+    write(args, ctrl, current, Config.thaw(review.plan.wanted), review=review)
 
 
 def save(args, ctrl, current, prepared):
     write(args, ctrl, current, current)
 
 
-def write(args, ctrl, current, wanted, *, changes=None):
+def write(args, ctrl, current, wanted, *, changes=None, review=None):
     if current.blocks() == wanted.blocks() and not args.save:
+        if review is not None:
+            review.verify(package_loader(args)(review.package.path), current.freeze())
         print("Already matches. No changes sent.")
         return
     uid = current.source["uid"]
     path = args.recovery or recovery.recovery_path()
     publish = partial(recovery.publish_recovery, path)
-    for issue in wanted.playback_issues():
+    issues = review.issues if review is not None else wanted.playback_issues()
+    for issue in issues:
         print(issue.message, file=sys.stderr)
     print(f"Backing up {uid} slot {args.slot} to {path} before writing.", file=sys.stderr)
-    if changes is not None and set(changes) == {"settings"} and changes["settings"]:
+    if review is not None:
+        restores.vader(ctrl, review, load=package_loader(args), publish_recovery=publish)
+    elif changes is not None and set(changes) == {"settings"} and changes["settings"]:
         requests = tuple(SettingChange(uid, name, value)
                          for name, value in changes["settings"].items())
         port = VaderSettings(ctrl, current, publish_recovery=publish, save=args.save)

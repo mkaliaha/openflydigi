@@ -7,11 +7,14 @@
 from PySide6.QtCore import Property, QObject, QUrl, Signal, Slot
 from PySide6.QtQml import QmlElement
 
-from flydigi import gpa6, gpa6_screen, screen, screen_ota
+from flydigi.codecs import panel
+from flydigi import gpa6, screen
+from flydigi.application.screens import APEX6_MAX_FRAMES, LEGACY_MAX_FRAMES as MAX_FRAMES, OtaError, Picture
+from flydigi.domain.devices import Driver
 
 from .imaging import ZOOM_MAX, ZOOM_MIN, decode_image
 from .screen_encoding import Encoded, ScreenEncoder
-from .screen_draft import (DEFAULT_INTERVAL_MS, MAX_FRAMES, STAGE_HEIGHT, STAGE_WIDTH,
+from .screen_draft import (DEFAULT_INTERVAL_MS, STAGE_HEIGHT, STAGE_WIDTH,
                            ScreenDraft, estimate_text)
 
 # See gui/models/device.py for what these two names do.
@@ -92,7 +95,7 @@ class ScreenModel(QObject):
         path = url.toLocalFile() if isinstance(url, QUrl) else str(url)
         if not path:
             return False
-        maximum = gpa6_screen.MAX_FRAMES if self._native else MAX_FRAMES
+        maximum = APEX6_MAX_FRAMES if self._native else MAX_FRAMES
         try:
             image = decode_image(path, self.draft.frame, maximum, overflow=(
                 f"Apex 6 supports up to {maximum} frames." if self._native else ""))
@@ -122,11 +125,11 @@ class ScreenModel(QObject):
         path = url.toLocalFile()
         try:
             with open(path, "rb") as stream:
-                data = stream.read(gpa6_screen.MAX_FRAMES * screen.FRAME_LEN + 1)
-            if len(data) > gpa6_screen.MAX_FRAMES * screen.FRAME_LEN:
-                raise ValueError(f"Apex 6 supports up to {gpa6_screen.MAX_FRAMES} frames.")
-            frames = gpa6_screen.validate_frames(screen.split_frames(data))
-        except (OSError, ValueError, screen.ScreenError, screen_ota.OtaError) as exc:
+                data = stream.read(APEX6_MAX_FRAMES * panel.FRAME_LEN + 1)
+            if len(data) > APEX6_MAX_FRAMES * panel.FRAME_LEN:
+                raise ValueError(f"Apex 6 supports up to {APEX6_MAX_FRAMES} frames.")
+            frames = Picture(Driver.APEX6, panel.split_frames(data)).frames
+        except (OSError, ValueError, panel.ScreenError, OtaError) as exc:
             return self._file_error(str(exc))
         self.draft.replace(path, stock=True)
         self._message = ""
@@ -190,11 +193,11 @@ class ScreenModel(QObject):
 
     @Property(int, constant=True)
     def holeWidth(self):
-        return screen.WIDTH
+        return panel.WIDTH
 
     @Property(int, constant=True)
     def holeHeight(self):
-        return screen.HEIGHT
+        return panel.HEIGHT
 
     @Property(str, notify=changed)
     def imageSource(self):
@@ -392,8 +395,8 @@ class ScreenModel(QObject):
         """
         if self._native and not self._has_panel:
             return "This controller does not report a screen."
-        if self._native and len(self.draft.frames) > gpa6_screen.MAX_FRAMES:
-            return f"Apex 6 supports up to {gpa6_screen.MAX_FRAMES} frames."
+        if self._native and len(self.draft.frames) > APEX6_MAX_FRAMES:
+            return f"Apex 6 supports up to {APEX6_MAX_FRAMES} frames."
         if self.draft.stock and not self._native:
             return "Select an Apex 6 to restore this stock image."
         if self.draft.frames and not self._busy and not self.wired:
@@ -414,8 +417,9 @@ class ScreenModel(QObject):
         if not self._busy:
             return ""
         if not self._total:
-            return "Switching the screen into upgrade mode…"
-        return f"{self._done} of {self._total} packets"
+            return ("Waiting for the screen bootloader… If this step times out, "
+                    "reconnect the USB cable to the same port.")
+        return f"{self._done} of {self._total} packets — leave the controller plugged in."
 
     @Property(bool, notify=changed)
     def alwaysOn(self):

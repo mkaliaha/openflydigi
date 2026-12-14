@@ -85,9 +85,11 @@ backups and vendor browser exports; those files are refused here.
 
 The library stores immutable entries in `$XDG_DATA_HOME/openflydigi/apex6/profiles`
 (default `~/.local/share/openflydigi/apex6/profiles`). Use
-`library --directory DIR ...` to choose another location. Every CLI restore that
-changes data first saves the destination profile as a recovery entry, printing
-its path even if a later write fails. `restore --directory DIR` controls that
+`library --directory DIR ...` to choose another location. Before a restore
+changes RAM or sends an explicit Save, the CLI saves the destination as a new
+recovery entry, verifies the saved bytes and prints its path. Keep the input
+file in place until the command finishes. If the file changes during
+preparation, rerun the command only after checking the new contents. `restore --directory DIR` controls that
 recovery location. Imports and exports preserve raw bytes; existing export files
 are never overwritten. Offline list/show/import/export/remove need no controller.
 

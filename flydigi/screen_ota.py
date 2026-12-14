@@ -10,7 +10,7 @@ every field, and never changes the display, because on this pad the panel is
 driven by a separate Freq chip that the main chip does not forward to. Space
 Station's older `upload_pic2screen` branches `deviceCode == "k5"` to here.
 The newer Apex 6 engine also uses this transport, with GPA6-specific upgrade
-entry in `gpa6_screen.py` and `strict=True` for its newer packet/ACK behavior.
+entry in `drivers/screens.py` and `Driver.APEX6` for its newer packet/ACK behavior.
 
 The shape of it, traced through all four of their layers:
 
@@ -36,13 +36,15 @@ That is the argument for this one operation. It does not extend to flashing
 anything else, and `enter_upgrade_mode` deliberately takes no chip argument.
 """
 import glob
-import math
 import os
 import select
 import struct
 import time
 
-from . import blobs, screen
+from . import blobs
+from .application.screens import OtaError
+from .domain.devices import Driver
+from .codecs import panel
 
 CMD_SWITCH_USB = 31
 CHIP_SCREEN = 4
@@ -86,10 +88,6 @@ LENGTH_FIELD = {
     OP_WRITE: 64,
     OP_PIC_RESET: 8,
 }
-
-
-class OtaError(Exception):
-    pass
 
 
 # -- the checksum ---------------------------------------------------------
@@ -138,7 +136,7 @@ def checksum(data):
 # -- getting the pad into upgrade mode ------------------------------------
 
 
-def enter_upgrade_mode(ctrl, wait=0.5, *, check_cancelled=None):
+def enter_upgrade_mode(ctrl, wait=0.5, *, before_dispatch=None):
     """HID command 31 for the **screen chip only**. A bootloader tty appears.
 
     Takes no chip argument on purpose. Command 31 is a one-way door for chips we
@@ -146,16 +144,16 @@ def enter_upgrade_mode(ctrl, wait=0.5, *, check_cancelled=None):
     so this function can reach exactly the screen.
 
     Returns True if the pad acknowledged. A False return is not conclusive: the
-    measured Apex 5 can add the tty without sending an ACK, while its HID nodes
-    remain enumerated. The decisive check is whether the serial port appears.
+    wired Apex 5 can stop answering immediately. Wait for the serial device
+    on the original USB port. A wireless receiver can reuse the same HID IDs.
     """
     # The Apex 5 screen has a separate USB identity. Never let an existing
     # bootloader satisfy the wait for a newly switched controller.
     if find_ports():
         raise OtaError("screen bootloader already connected. Disconnect it or recover "
                        "the intended screen with flydigi-screen and an explicit --port")
-    if check_cancelled is not None:
-        check_cancelled()
+    if before_dispatch is not None:
+        before_dispatch()
     payload = bytes([CHIP_SCREEN])
     try:
         replies = [r[1:] for r in ctrl.send(blobs.build(CMD_SWITCH_USB, payload), wait=wait)
@@ -163,14 +161,6 @@ def enter_upgrade_mode(ctrl, wait=0.5, *, check_cancelled=None):
     except OSError:
         return False
     return any(body[2] == CMD_SWITCH_USB for body in replies)
-
-
-def find_port(vid=USB_VID, pid=USB_PID):
-    """Return the only matching bootloader. A tty cannot report the pad UUID."""
-    ports = find_ports(vid=vid, pid=pid)
-    if len(ports) > 1:
-        raise OtaError("multiple screen bootloaders found. Recover with an explicit --port")
-    return ports[0] if ports else None
 
 
 def find_ports(*, usb_root=None, vid=USB_VID, pid=USB_PID):
@@ -193,30 +183,50 @@ def find_ports(*, usb_root=None, vid=USB_VID, pid=USB_PID):
     return found
 
 
-def open_bootloader(port):
+def open_bootloader(port, *, usb_root=None):
     """Verify a detected or explicitly selected tty again on the open descriptor."""
     from . import evdev
     port = os.path.realpath(port)
-    if port not in find_ports():
-        raise OtaError("port is not an FFAA:5555 screen bootloader")
+    ports = find_ports(usb_root=usb_root)
+    if port not in ports:
+        raise OtaError("port is not the selected FFAA:5555 screen bootloader")
+    if usb_root is not None and len(ports) != 1:
+        raise OtaError("multiple screen bootloaders on the selected USB port")
     root = evdev.usb_device(f"/sys/class/tty/{os.path.basename(port)}/device")
-    if root is None:
-        raise OtaError("cannot identify the bootloader's USB device")
+    if root is None or (usb_root is not None and root != usb_root):
+        raise OtaError("cannot identify the selected bootloader's USB device")
     return OtaLink(port, usb_root=root)
 
 
-def wait_for_port(timeout=PORT_TIMEOUT, poll=0.5, vid=USB_VID, pid=USB_PID):
+def wait_for_port(usb_root, *, legacy=False, timeout=PORT_TIMEOUT):
+    """Require the selected USB device throughout automatic discovery."""
+    if not usb_root:
+        raise OtaError("automatic screen handover needs a USB root")
     deadline = time.monotonic() + timeout
     while True:
-        port = find_port(vid, pid)
-        if port:
-            return port
+        # Use a single scan. A tty can appear between independent root
+        # and global scans. Apex 5 refuses any competing bootloader.
+        candidates = find_ports() if legacy else find_ports(usb_root=usb_root)
+        if len(candidates) > 1:
+            raise OtaError("multiple screen bootloaders. Recover with an explicit --port")
+        if candidates:
+            path = candidates[0]
+            if legacy:
+                from . import evdev
+                root = evdev.usb_device(f"/sys/class/tty/{os.path.basename(path)}/device")
+                if not root:
+                    raise OtaError("Cannot verify the screen bootloader's USB path")
+                if root != usb_root:
+                    raise OtaError(f"Screen bootloader {path} appeared on a different USB port. "
+                                   "Verify the intended tty and recover with an explicit --port")
+            return path
         if time.monotonic() >= deadline:
-            raise OtaError(
-                f"no {vid:04x}:{pid:04x} serial device appeared within {timeout:g}s. "
-                "The pad may not have switched -- power-cycle it at its own switch "
-                "and check it comes back as a gamepad.")
-        time.sleep(poll)
+            options = "--port" if legacy else "--experimental-apex6 --port"
+            raise OtaError("No screen bootloader appeared. No image data was sent. "
+                           "Unplug the USB cable and reconnect it to the same port. "
+                           f"If the bootloader appears, verify the tty and recover with {options}. "
+                           "Otherwise power-cycle the pad and try another USB port.")
+        time.sleep(0.5 if legacy else 0.25)
 
 
 # -- the link -------------------------------------------------------------
@@ -242,9 +252,11 @@ class OtaLink:
             fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             if usb_root is not None:
                 from . import evdev
-                node = os.fstat(self.fd).st_rdev
+                info = os.fstat(self.fd)
+                node = info.st_rdev
                 root = evdev.usb_device(f"/sys/dev/char/{os.major(node)}:{os.minor(node)}/device")
-                if root != usb_root or os.path.realpath(path) not in find_ports(usb_root=root):
+                if (root != usb_root or os.path.realpath(path) not in find_ports(usb_root=root)
+                        or not os.path.samestat(info, os.stat(path))):
                     raise OtaError("screen bootloader changed before opening its serial port")
             self._configure(termios, fcntl)
         except BaseException:
@@ -369,28 +381,6 @@ def frame_rate(interval_ms):
     return max(1, min(255, int(round(interval_ms / 10.0))))
 
 
-def validate_frames(frames, interval_ms=100, *, max_frames=255):
-    """Freeze and validate picture resources before any device mutation."""
-    if isinstance(frames, (bytes, bytearray, memoryview)):
-        raise OtaError("provide a sequence of encoded screen frames")
-    result = []
-    for frame in frames:
-        if len(result) >= max_frames:
-            raise OtaError(f"screen upload supports at most {max_frames} frames")
-        if not isinstance(frame, (bytes, bytearray, memoryview)):
-            raise OtaError("screen frames must be encoded bytes")
-        frame = bytes(frame)
-        if len(frame) != screen.FRAME_LEN or frame[:4] != screen.frame_header():
-            raise OtaError("screen frames must be 160x80 RGB565 LVGL images")
-        result.append(frame)
-    if not result:
-        raise OtaError("nothing to upload")
-    if (isinstance(interval_ms, bool) or not isinstance(interval_ms, (int, float))
-            or not math.isfinite(interval_ms) or interval_ms <= 0):
-        raise OtaError("frame interval must be finite and positive")
-    return tuple(result)
-
-
 def _exchange_checked(link, opcode, payload, *, retries=3):
     """5.0.1.4 acknowledgement checks and bounded identical-command retries."""
     length = 3 + len(payload) if opcode == OP_WRITE else LENGTH_FIELD[opcode]
@@ -435,17 +425,18 @@ def _exchange_checked(link, opcode, payload, *, retries=3):
     raise OtaError(f"no matching screen acknowledgement for opcode {opcode} after {retries + 1} attempts")
 
 
-def upload(link, frames, interval_ms=100, restore_default=False, progress=None, *, strict=False):
+def transfer(link, picture, progress=None):
     """Write a picture set over an open link. Returns the base address used.
 
     The sequence is `OtaNewUpdater`'s, flattened from its 300 ms timer into
     straight line code -- every step here waits for the reply that step's state
     transition waited for.
     """
-    frames = validate_frames(frames, interval_ms, max_frames=150 if strict else 255)
-    if strict and not 1 <= interval_ms <= 2500:
-        raise OtaError("Apex 6 frame interval must be 1..2500 ms")
-    data = screen.join_frames(frames)
+    strict = picture.driver is Driver.APEX6
+    frames = picture.frames
+    interval_ms = picture.interval_ms
+    restore_default = picture.restore_default
+    data = panel.join_frames(frames)
 
     def exchange(opcode, payload=b"", expect=None):
         if strict:
@@ -508,21 +499,3 @@ def upload(link, frames, interval_ms=100, restore_default=False, progress=None, 
     if got != OP_PIC_RESET:
         raise OtaError(f"the pad did not confirm the reset (got {got})")
     return base
-
-
-def upload_picture(ctrl, frames, interval_ms=100, restore_default=False,
-                   progress=None, settle=SWITCH_SETTLE, port=None):
-    """The whole thing: switch the pad, find the port, write, let it reboot.
-
-    The measured Apex 5 keeps its HID nodes while adding the bootloader tty, but
-    the upload eventually reboots the pad, so callers must not retain `ctrl`
-    after this operation. Pass `port` to skip the switch when the screen chip is
-    already in upgrade mode after a failed attempt.
-    """
-    frames = validate_frames(frames, interval_ms)
-    if port is None:
-        enter_upgrade_mode(ctrl)
-        time.sleep(settle)
-        port = wait_for_port()
-    with open_bootloader(port) as link:
-        return upload(link, frames, interval_ms, restore_default, progress)

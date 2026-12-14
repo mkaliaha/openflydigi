@@ -24,51 +24,18 @@ either: it uploads a file its installer ships, and this repository does not
 have it. See flydigi/charger.py.
 """
 import argparse
+from dataclasses import replace
 import sys
 
 from .common import Effect, register, resolve, run
 from flydigi import charger, device, registry
+from flydigi.domain import cd2
+from flydigi.application import dock as operations
+from flydigi.drivers.dock import CD2
 
-SWITCHES = {
-    "sleep-when-charging": (
-        charger.set_sleep_when_charging, "sleep_when_charging",
-        "both devices go dark while a pad is docked, which overrides "
-        "lighting-sync and power-display; Flydigi call it \"Intelligent start\""),
-    "lighting-sync": (
-        charger.set_led_sync, "led_sync",
-        "keep the dock's lighting in step with the pad's"),
-    "close-with-system": (
-        charger.set_close_with_system, "close_with_system",
-        "go dark when the host shuts down"),
-    "power-display": (
-        charger.set_show_animation_when_charging,
-        "show_animation_when_charging",
-        'Flydigi call this "Power Display"'),
-}
-
-# Space Station's dropdown order, minus `default` -- which needs a file we do
-# not have -- and minus `custom`, which needs frames from somewhere. `solid` is
-# in the firmware's enum and absent from their dropdown; it works and is
-# offered here, since "one colour, not moving" is an obvious thing to want.
-MODES = {
-    "close": charger.MODE_CLOSE,
-    "solid": charger.MODE_SOLID,
-    "breath": charger.MODE_BREATH,
-    "diagonal-flow": charger.MODE_DIAGONAL_FLOW,
-    "gradient": charger.MODE_GRADIENT,
-    "wave-gradient": charger.MODE_WAVE_GRADIENT,
-    "rainbow": charger.MODE_RAINBOW,
-    "pulse": charger.MODE_PULSE,
-}
-
-DIRECTIONS = {"right": charger.DIR_RIGHT, "left": charger.DIR_LEFT,
-              "down": charger.DIR_DOWN, "up": charger.DIR_UP}
-
-# Which modes actually read the fields, so the tool can say when one is inert
-# rather than silently accepting it. Straight off the generators.
-USES_COLOUR = {"solid": 1, "breath": 1, "pulse": 1,
-               "diagonal-flow": 2, "wave-gradient": 2}
-USES_DIRECTION = ("rainbow", "wave-gradient")
+SWITCHES = {switch.cli: switch for switch in cd2.SWITCHES}
+MODES = {effect.name: effect for effect in cd2.EFFECTS if effect.mode != cd2.MODE_CUSTOM}
+USES_DIRECTION = tuple(sorted(effect.name for effect in cd2.EFFECTS if effect.directional))
 
 
 def parse_colour(text):
@@ -78,35 +45,35 @@ def parse_colour(text):
     return tuple(int(value[i:i + 2], 16) for i in (0, 2, 4))
 
 
-def show(dock):
-    info = charger.read_info(dock)
-    print(f"dock          {dock.path}")
-    print(f"  firmware    {info['firmware'] or 'not reported'}")
-    print(f"  device type {info['device_type']}  chip {info['chip_type']}")
-    print(f"  uid         {charger.read_uid(dock)}")
-    print(f"  nickname    {charger.read_nickname(dock) or '(none set)'}")
+def show(port):
+    state = port.inspect()
+    print(f"dock          {port.dock.path}")
+    print(f"  firmware    {state.firmware or 'not reported'}")
+    print(f"  device type {state.device_type}  chip {state.chip_type}")
+    print(f"  uid         {state.uid}")
+    print(f"  nickname    {state.nickname or '(none set)'}")
     print("  switches")
-    for name, (_, key, note) in SWITCHES.items():
-        print(f"    {name:<22} {'on' if info[key] else 'off':<4} -- {note}")
+    for key, value in state.switches:
+        item = cd2.SWITCH_BY_NAME[key]
+        print(f"    {item.cli:<22} {'on' if value else 'off':<4} -- {item.help}")
 
-    config = charger.read_led_config(dock)
+    config = state.lights
     colours = " ".join(f"#{r:02x}{g:02x}{b:02x}" for r, g, b in config.colours)
     print("  lighting")
-    print(f"    mode                 {charger.MODE_NAMES.get(config.mode, config.mode)}")
+    print(f"    mode                 {cd2.MODE_NAMES.get(config.mode, config.mode)}")
     print(f"    brightness           {config.brightness}")
     print(f"    frame interval       {config.period}")
-    print(f"    direction            {charger.DIR_NAMES.get(config.direction, config.direction)}")
+    print(f"    direction            {cd2.DIR_NAMES.get(config.direction, config.direction)}")
     print(f"    colours              {colours or '(none)'}")
     # The header is all a read returns. The frames are write-only, so what the
     # dock is actually playing cannot be read back off it.
     print("    frames               not readable -- command 20 answers the header only")
 
-    status = charger.read_status(dock)
-    if status is None:
+    if state.docked is None:
         print("  no status report in the last second")
-    elif status["docked"]:
+    elif state.docked:
         print(f"  a controller is docked, battery "
-              f"{charger.describe_battery(status['battery'])}")
+              f"{charger.describe_battery(state.battery)}")
     else:
         print("  nothing docked")
     return 0
@@ -131,12 +98,12 @@ def listing(args):
     return 0
 
 
-def light(dock, args):
-    mode = MODES[args.mode]
-    config = charger.LedConfig(mode=mode)
+def light(port, args):
+    effect = MODES[args.mode]
+    config = effect.preset
 
     if args.colour:
-        wanted = USES_COLOUR.get(args.mode, 0)
+        wanted = effect.swatches
         if wanted == 0:
             print(f"{args.mode} ignores colour -- its generator does not read "
                   f"one", file=sys.stderr)
@@ -145,35 +112,36 @@ def light(dock, args):
             print(f"{args.mode} uses {wanted} colour(s); {len(args.colour)} given",
                   file=sys.stderr)
             return 2
-        config.colours = [parse_colour(c) for c in args.colour]
+        config = replace(config, colours=tuple(parse_colour(c) for c in args.colour))
     if args.direction:
         if args.mode not in USES_DIRECTION:
             print(f"{args.mode} ignores direction -- only "
                   f"{' and '.join(USES_DIRECTION)} read it", file=sys.stderr)
             return 2
-        config.direction = DIRECTIONS[args.direction]
+        config = replace(config, direction=cd2.DIRECTIONS[args.direction])
     if args.brightness is not None:
-        low, high = charger.BRIGHTNESS_MIN, charger.BRIGHTNESS_MAX
+        low, high = cd2.BRIGHTNESS_MIN, cd2.BRIGHTNESS_MAX
         if not low <= args.brightness <= high:
             print(f"brightness is {low}..{high}", file=sys.stderr)
             return 2
-        config.brightness = args.brightness
+        config = replace(config, brightness=args.brightness)
     if args.interval is not None:
-        low, high = charger.MODE_PERIOD_RANGE.get(
-            mode, charger.PERIOD_RANGE_FALLBACK)
+        low, high = 1, effect.maximum
         if not low <= args.interval <= high:
             print(f"{args.mode}'s frame interval is {low}..{high} in Space "
                   f"Station", file=sys.stderr)
             return 2
-        config.period = args.interval
+        config = replace(config, period=args.interval)
 
-    charger.generate(config)
-    packs = charger.write_led_config(dock, config)
-    print(f"{args.mode}: {len(config.frames)} frames, {packs} packets")
-    after = charger.read_led_config(dock)
+    result = operations.upload(port, config)
+    print(f"{args.mode}: {result.frames} frames, {result.packets} packets")
+    after = result.observed
     print(f"dock now reports mode "
-          f"{charger.MODE_NAMES.get(after.mode, after.mode)}, "
+          f"{cd2.MODE_NAMES.get(after.mode, after.mode)}, "
           f"brightness {after.brightness}, interval {after.period}")
+    if not result.header_confirmed:
+        print("lighting unconfirmed by dock readback", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -201,11 +169,11 @@ def command(argv, context):
     lit.add_argument("--brightness", type=int, metavar="1-100")
     lit.add_argument("--interval", type=int, metavar="N",
                      help="frame interval; bigger is slower")
-    lit.add_argument("--direction", choices=sorted(DIRECTIONS))
+    lit.add_argument("--direction", choices=sorted(cd2.DIRECTIONS))
 
     register(lit, light, Effect.WRITE)
-    for name, (_, _, note) in SWITCHES.items():
-        switch = sub.add_parser(name, help=note)
+    for item in cd2.SWITCHES:
+        switch = sub.add_parser(item.cli, help=item.help)
         switch.add_argument("value", choices=("on", "off"))
         register(switch, toggle, Effect.WRITE)
 
@@ -219,9 +187,8 @@ def command(argv, context):
         if effect is Effect.INSPECT:
             return args.handler(args)
         dock, selected = registry.open_verified_legacy(selector(args), kind=registry.KIND_DOCK)
-        with dock, dock.claim():
-            registry.verify_legacy(dock, kind=registry.KIND_DOCK, expected_uid=selected["uid"])
-            return args.handler(dock, args)
+        with dock:
+            return args.handler(CD2(dock, expected_uid=selected["uid"]), args)
     except ValueError as exc:
         print(f"bad value: {exc}", file=sys.stderr)
         return 2
@@ -232,17 +199,17 @@ def selector(args):
 
 
 def inspect(args):
-    with registry.open_dock(selector(args)) as dock:
-        charger.require(dock)
-        return show(dock)
+    dock, selected = registry.open_verified_legacy(selector(args), kind=registry.KIND_DOCK)
+    with dock:
+        return show(CD2(dock, expected_uid=selected["uid"]))
 
 
-def toggle(dock, args):
-    setter, field, _ = SWITCHES[args.cmd]
-    setter(dock, args.value == "on")
-    state = "on" if charger.read_info(dock)[field] else "off"
+def toggle(port, args):
+    change = cd2.SwitchChange(SWITCHES[args.cmd].name, args.value == "on")
+    result = operations.set_switch(port, change)
+    state = "on" if result.value else "off"
     print(f"{args.cmd} is {state}")
-    if state != args.value:
+    if not result.confirmed:
         print(f"{args.cmd} unconfirmed by dock readback", file=sys.stderr)
         return 1
     return 0

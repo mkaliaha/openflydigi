@@ -412,8 +412,12 @@ about other old-protocol models are reference transcriptions.
 
 ## The CD2 charging dock
 
-**Implemented and measured.** `flydigi/charger.py` and `tools/flydigi-charger` implement the CD2
-path. Measurements below used firmware **0.0.3.9**, charger type 0.
+**Implemented and measured.** Measurements below used firmware **0.0.3.9**, charger type 0.
+The desktop and CLI use the [CD2 catalog](../../flydigi/domain/cd2.py),
+[frame codec](../../flydigi/codecs/cd2.py) and [picture sampler](../../flydigi/codecs/dock_picture.py).
+The [driver](../../flydigi/drivers/dock.py) checks the selected UID under the claim before
+dispatch and after readback. The [transport](../../flydigi/charger.py) owns the packet stream.
+The driver changes were tested with simulated docks.
 
 The Vader 4's older dock is a different, unmeasured device. This section does not describe it and
 it must not be assumed to speak the `cd2` protocol —
@@ -544,7 +548,7 @@ lattice around whichever preview circle sits nearest the middle of a 450x420 box
 `point_115`, index 114, at 47.56% / 50.48%, i.e. (214.02, 212.016) — with a horizontal pitch of
 width/20 and a vertical pitch of that times √3/2. This synthetic grid is transcribed from the
 reference rather than derived from the dock geometry. Three LED-position sets are therefore in use:
-`charger.LED_PIXELS` is where a picture is sampled from, `charger.wedge_centres` is where the
+`dock_picture.LED_PIXELS` is where a picture is sampled from, `dock_picture.wedge_centres` is where the
 preview draws its circles, and this is a synthetic grid these two effects were written against.
 
 **`Default` cannot be computed and is refused rather than approximated.** Space Station does not
@@ -560,7 +564,7 @@ frames[] 7}`, `FramedLedColor {brightness 1, colors[] 2}`, `Color {red 1, green 
 
 ### Picture and GIF sampling
 
-**Implementation status.** `charger.LED_PIXELS` and `charger.sample_frame` implement backend
+**Implementation status.** `dock_picture.LED_PIXELS` and `dock_picture.sample_frame` implement backend
 sampling; `gui/models/dock.py` implements framing and decoding; the Dock page exposes the
 **Picture** section. It uses
 **no `SwitchUsb`, no firmware console and no command 31** — mode `custom` down the ordinary config
@@ -573,7 +577,7 @@ decodes with Qt and supplies 334x304 RGB888 frames.
 `$e` reads `data[y * width * 4 + x * 4]` out of the 334x304 crop canvas for each entry of a
 `useState([{x: 48, y: 32}, …])` literal — nearest pixel, no averaging, no gamma, and `data[h+3]`
 is never touched, so alpha is dropped and a transparent pixel is whatever was under it. That table
-is transcribed into `charger.LED_PIXELS` rather than generated, because it is not a lattice: the
+is transcribed into `dock_picture.LED_PIXELS` rather than generated, because it is not a lattice: the
 column pitch alternates 18/20, the rows are centred alternately on 167 and 168, and row 2 is 2px
 off mirror-symmetric. It is also inset — only the middle 276x238 of the canvas is ever read, so
 about the outer 9% of what the user framed reaches no LED at all.
@@ -581,7 +585,7 @@ about the outer 9% of what the user framed reaches no LED at all.
 **The preview wedge is a second, unrelated grid**, and the two must not be confused.
 `useLedEffectRenderer`'s SVG is a 450x420 box holding one outline path and 162 circles of radius
 7.5, and *that* one is a clean lattice — `cy = 60 + 19·row`, `cx = 225 + 22·(col − (n−1)/2)`
-reproduces every centre in their file exactly, which is why `charger.wedge_centres` computes it
+reproduces every centre in their file exactly, which is why `dock_picture.wedge_centres` computes it
 and a test checks the computation against the file. The two grids agree about topology and order
 and disagree about margins: the wedge fills 73.3% x 67.9% of its box where the sampler fills
 82.6% x 78.3% of its canvas. Deriving one from the other would move every sample inward by about
@@ -593,8 +597,8 @@ Reference constraints verified against the bundle:
     `var p = Math.min(n.tracks[0].frameCount, f); p = n.tracks[0].frameCount;` — `var`, not
     `const`, so the cap is silently overwritten on the next statement and every frame is decoded.
     200 bounds the *trim bar* only: the initial selection, its maximum width, and the toast. The
-    wire's own ceiling is 255, the frame count being one byte, and `charger.MAX_FRAMES` and
-    `charger.SAFE_FRAMES` are those two numbers kept apart.
+    wire's own ceiling is 255, the frame count being one byte, and `cd2.MAX_FRAMES` and
+    `cd2.SAFE_FRAMES` are those two numbers kept apart.
   * **The in-modal and on-page previews use different timing.** The in-modal GIF preview ticks at
     `setInterval(fn, Y)` — the authored interval. The *on-page wireframe* preview, in
     `useLedEffectRenderer`, ticks at `20 * period`. Since the page writes
@@ -646,7 +650,7 @@ animation at the speed of its pause.
 **Hardware status: exercised as an end-to-end picture path.** A real animation was uploaded and its
 pace and sampled output were compared with Space Station's output as described above. Automated
 tests separately verify the sampler pixels, the 162-LED wedge geometry, and conversion from a
-picture to the transmitted config (`tests/test_charger.py` and `tests/test_models.py`).
+picture to the transmitted config (`tests/test_charger.py`, `tests/test_cd2.py` and `tests/test_models.py`).
 
 ### Dock settings and unsolicited status
 

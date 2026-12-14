@@ -13,10 +13,13 @@ last gave us. The widget code needed a `_loading` guard because setting a
 widget fired its own change signal straight back into the config; nothing here
 writes back on refresh, so the guard is gone.
 """
+from dataclasses import replace
+
 from ..jobs.requests import LegacyProfileWrite, LegacyReset, LegacySwitchCopy, ProfileWrite
 
 from PySide6.QtCore import Property, QObject, QUrl, Signal, Slot
 from PySide6.QtQml import QmlElement
+from flydigi.application.legacy_import import MacroChoice
 from flydigi.codecs import legacy
 from flydigi.codecs.gpa6 import blocks, migration, rules
 from flydigi.codecs.gpa6.profiles import ProfileConfig
@@ -89,6 +92,8 @@ class ProfileModel(QObject):
         self._files = ProfileFiles(self)
         self._files.finished.connect(self._finish_file)
         self._file_request = None
+        self._macro_review = None
+        self._review_id = 0
         self._edited = None
         self._current_read = None
         self._reload_revision = None
@@ -799,6 +804,8 @@ class ProfileModel(QObject):
         moving -- `finishWrite` is exactly that case.
         """
         self._slots.setDirtySlot(self._session.slot if self._recompute_dirty() else -1)
+        if self._macro_review is not None and not self._matches_import(self._macro_review):
+            self._retire_file()
         self.editsChanged.emit()
         self.dirtyChanged.emit()
 
@@ -819,7 +826,7 @@ class ProfileModel(QObject):
     @Slot(bool)
     def write(self, save):
         if (self._edited is None or self._session.slot < 0 or self.writing or self._restoring
-                or self.reloadRequired or self.fileBusy):
+                or self.reloadRequired or self.fileBusy or self.macroReviewId):
             return
         if self.apex6 and self._native_macros.draftDirty:
             self.saveRefused.emit("Update or discard the draft on the Macros page before applying.")
@@ -865,12 +872,12 @@ class ProfileModel(QObject):
                 self.saveRefused.emit("Profile save unconfirmed. Reload the controller before writing.")
             result = None
         if result is not None:
-            submitted = legacy.unpack_config(result.verified or request.blob, request.cfg_id)
+            submitted = legacy.unpack_config(result.verified or request.blob, request.raw)
             # 166 changes the version in the live profile. Advance the
             # baseline and the draft tag without replacing newer edits.
             if result.data_version is not None:
                 submitted.data_version = result.data_version
-                self.edited().data_version = result.data_version
+            self.edited().adopt_metadata(submitted)
             packed = legacy.pack_config(submitted)
             self._session.verified_bytes(packed, saved=result.saved, contents=legacy.profile_contents(submitted))
             self._slots.setStored(request.cfg_id, packed, submitted.title)
@@ -904,7 +911,7 @@ class ProfileModel(QObject):
             self._request_reset(all_slots=True)
 
     def _request_reset(self, *, all_slots):
-        if self.writing or self.reloadRequired or self.fileBusy or self._reading_slot is not None:
+        if self.writing or self.reloadRequired or self.fileBusy or self.macroReviewId or self._reading_slot is not None:
             return
         request = LegacyReset(self._session.slot, self._session.uid, self.generation, all_slots)
         self._session.submit(request)
@@ -939,7 +946,7 @@ class ProfileModel(QObject):
         else:
             if result.raw == self.config.cfg_id and actual.proto_version == self.config.proto_version:
                 self._session.verified_bytes(blob, saved=True)
-                self.edited().data_version = actual.data_version
+                self.edited().adopt_metadata(actual)
             else:
                 self.requireReload(self._session.slot)
             self.markChanged()
@@ -955,7 +962,7 @@ class ProfileModel(QObject):
         slot id that was not the open one would copy the wrong profile.
         """
         if (self.apex6 or self._session.slot < 0 or self._edited is None or self.writing
-                or self.reloadRequired or self.fileBusy):
+                or self.reloadRequired or self.fileBusy or self.macroReviewId):
             return
         if self.config.cfg_id != self._session.slot:
             self.saveRefused.emit("Open the XInput profile before copying to Switch.")
@@ -994,15 +1001,19 @@ class ProfileModel(QObject):
     def fileBusy(self):
         return self._file_request is not None
 
+    @Property(int, notify=filesChanged)
+    def macroReviewId(self):
+        return self._review_id if self._macro_review is not None else 0
+
     def closeFiles(self):
         self._files.close()
         # The model may already have been destroyed by the QML engine.
         # Do not publish changes from a retired editor during teardown.
-        self._file_request = None
+        self._file_request = self._macro_review = None
 
     def _retire_file(self):
-        if self.fileBusy:
-            self._file_request = None
+        if self.fileBusy or self._macro_review is not None:
+            self._file_request = self._macro_review = None
             self.filesChanged.emit()
 
     @Slot(str)
@@ -1014,19 +1025,47 @@ class ProfileModel(QObject):
         self._transfer(where, restore=True)
 
     def _transfer(self, where, *, restore):
-        if (self.config is None or self.writing or self.fileBusy
+        if (self.config is None or self.writing or self.fileBusy or self.macroReviewId
                 or self._reading_slot is not None or (restore and self.reloadRequired)):
             return
-        # Export reviewed bytes including the separate macro store. Restore
-        # adapts a backup to this exact draft and can never write the pad.
-        packed = self._snapshot() if restore else self._session.baseline
-        if packed is None:
+        # Both backup and Keep refer to the controller's last verified bytes.
+        # An unsubmitted local draft guards against losing newer edits.
+        if self._session.baseline is None:
             return
         request = FileRequest(local_path(where), restore, self._session.uid, self.config.cfg_id,
-                              self.generation, packed)
+                              self.generation, self._session.baseline, self._snapshot())
+        self._submit_file(request)
+
+    def _submit_file(self, request):
         if self._files.submit(request):
             self._file_request = request
             self.filesChanged.emit()
+
+    def _matches_import(self, request):
+        return (self.config is not None and not self.reloadRequired and not self.writing
+                and self._reading_slot is None and request.uid == self._session.uid
+                and request.bank == self.config.cfg_id and request.revision == self.generation
+                and request.baseline == self._session.baseline and request.draft == self._snapshot())
+
+    @Slot(int)
+    def cancelMacroImport(self, review_id):
+        if review_id and review_id == self.macroReviewId:
+            self._retire_file()
+
+    @Slot(int, str)
+    def resolveMacroImport(self, review_id, action):
+        request = self._macro_review
+        if request is None or review_id != self.macroReviewId:
+            return
+        if not self._matches_import(request):
+            self._retire_file()
+            return
+        try:
+            choice = MacroChoice(action)
+        except ValueError:
+            return
+        self._macro_review = None
+        self._submit_file(replace(request, choice=choice))
 
     @Slot(object)
     def _finish_file(self, result):
@@ -1038,8 +1077,11 @@ class ProfileModel(QObject):
             if result.error:
                 self.restoreFailed.emit(result.error)
             elif request.restore:
-                if request.revision != self.generation or request.packed != self._snapshot():
+                if not self._matches_import(request):
                     self.restoreFailed.emit("The profile changed during restore. Newer edits were kept.")
+                elif result.review is not None:
+                    self._review_id += 1
+                    self._macro_review = replace(request, review=result.review)
                 else:
                     self._replace(legacy.unpack_config(result.data, request.bank))
                     self.titleChanged.emit()

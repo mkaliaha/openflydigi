@@ -615,8 +615,19 @@ def test_vader_recording_edit_and_backup():
             fh.write(initial[:840])
         profile.restore(path)
         await_file_job(profile)
-        check("a bare profile clears macros without changing transfer size",
-              macros.count == 0 and len(profile.config.macro_page) == 1660)
+        check("a bare profile awaits a choice with the current draft intact",
+              profile.macroReviewId and macros.count == 1)
+        profile.resolveMacroImport(profile.macroReviewId, "keep")
+        await_file_job(profile)
+        check("Keep preserves the controller's last verified recordings",
+              macros.count == 2 and profile.config.macro_page == saved[840:])
+        profile.restore(path)
+        await_file_job(profile)
+        profile.resolveMacroImport(profile.macroReviewId, "clear")
+        await_file_job(profile)
+        check("Clear removes macros in the draft without changing transfer size",
+              macros.count == 0 and len(profile.config.macro_page) == 1660 and profile.dirty
+              and profile.slots.stored(0) == saved)
 
 
 def test_restore_obeys_the_target_playback_limit_before_replacing_a_draft():
@@ -3005,7 +3016,8 @@ def test_a_picture_is_applied_as_frames_rather_than_as_a_mode():
     Two hundred frames as nested lists is ninety-seven thousand Python integers
     through a queued signal; as `bytes` it is one QByteArray.
     """
-    from flydigi import charger
+    from flydigi.domain import cd2
+    from flydigi.codecs import cd2 as lighting
 
     model, _loaded = dock_model_with("gif")
     model.setTrim(0, 2)
@@ -3016,19 +3028,19 @@ def test_a_picture_is_applied_as_frames_rather_than_as_a_mode():
     model.apply()
     check("it asked for this dock", wanted and wanted[0][0].selector == "uid:aa", str(wanted))
     sent = wanted[0][1]
-    check("the mode is custom", sent.mode == charger.MODE_CUSTOM, sent.mode)
+    check("the mode is custom", sent.mode == cd2.MODE_CUSTOM, sent.mode)
     check("the frames are one flat bytes", isinstance(sent.frames, bytes),
           type(sent.frames).__name__)
     check("three frames of 162 colours", len(sent.frames) == 3 * 162 * 3,
           len(sent.frames))
     check("and they unpack into what the dock takes",
-          len(charger.unpack_frames(sent.frames)) == 3)
+          len(lighting.unpack_frames(sent.frames)) == 3)
     check("full brightness, as Space Station sends", sent.brightness == 100,
           sent.brightness)
     check("the period is the frame time in the dock's own 20 ms units",
           sent.period == 6, sent.period)
     check("and no palette goes with it", sent.colours == (), sent.colours)
-    check("nor a direction", sent.direction == charger.DIR_NONE,
+    check("nor a direction", sent.direction == cd2.DIR_NONE,
           sent.direction)
 
     # Space Station rounds with `Math.round`, which sends halves up; Python's
@@ -3273,8 +3285,6 @@ def test_a_picture_is_encoded_as_it_is_loaded():
     That is what lets the page state a frame count and a time estimate up
     front, and an upload is far too long to start before knowing either.
     """
-    from flydigi import screen
-
     model, loaded = screen_model_with(1)
     check("the still loaded", loaded)
     check("one frame", model.frameCount == 1, model.frameCount)
@@ -3296,7 +3306,7 @@ def test_native_screen_limits_and_stock_resource():
     from unittest.mock import patch
     from PySide6.QtCore import QUrl
     from gui.models import imaging
-    from flydigi import screen
+    from flydigi.codecs import panel
 
     model, _ = screen_model_with(4)
     native = {"device_type": 150, "screen": True, "connect_type": "dongle"}
@@ -3304,6 +3314,10 @@ def test_native_screen_limits_and_stock_resource():
     check("receiver cannot start a native upload", not model.canUpload and "cable" in model.uploadBlocked)
     model.infoReceived(dict(native, connect_type="wired"))
     check("wired native panel can upload", model.nativePanel and model.canUpload)
+    model.upload()
+    check("native screen explains reconnect only on handover timeout",
+          model.busy and "times out" in model.progressText and "reconnect" in model.progressText)
+    model.uploadFinished(False)
     model.interval = 2550
     check("native interval caps at 2500 ms", model.interval == 2500)
     model.interval = 15
@@ -3315,7 +3329,7 @@ def test_native_screen_limits_and_stock_resource():
         check("oversized animation is refused before encoding", not model.open(model.source)
               and not model.canUpload and "150" in model.message)
     with tempfile.TemporaryDirectory() as folder:
-        raw = screen.frame_header() + bytes(screen.FRAME_LEN - 4)
+        raw = panel.frame_header() + bytes(panel.FRAME_LEN - 4)
         file = Path(folder) / "stock.bin"
         file.write_bytes(raw * 2)
         check("stock resource opens", model.openStock(QUrl.fromLocalFile(str(file))))
@@ -3331,7 +3345,7 @@ def test_native_screen_limits_and_stock_resource():
 
 def test_the_frames_handed_over_are_ones_the_pad_would_accept():
     """A malformed frame would only surface minutes into an upload."""
-    from flydigi import screen
+    from flydigi.codecs import panel
 
     model, _ = screen_model_with(4)
     sent = {}
@@ -3342,9 +3356,9 @@ def test_the_frames_handed_over_are_ones_the_pad_would_accept():
 
     check("every frame went", len(sent.get("frames", [])) == 4)
     check("each is a whole frame",
-          all(len(f) == screen.FRAME_LEN for f in sent["frames"]))
+          all(len(f) == panel.FRAME_LEN for f in sent["frames"]))
     check("each carries the header",
-          all(f[:4] == screen.frame_header() for f in sent["frames"]))
+          all(f[:4] == panel.frame_header() for f in sent["frames"]))
     check("the interval went with them", sent["interval"] == 120)
     check("and it is not a factory restore", sent["restore"] is False)
 
@@ -3363,10 +3377,13 @@ def test_an_upload_in_flight_locks_everything_that_would_disturb_it():
     model.upload()
     check("busy after", model.busy)
     check("and cannot be started again", not model.canUpload)
-    check("the progress line says something", bool(model.progressText))
+    check("the Apex 5 explains recovery if handover times out",
+          "times out" in model.progressText and "reconnect" in model.progressText)
 
     model.progressReceived(50, 200)
     check("progress is a fraction", abs(model.progress - 0.25) < 1e-6, model.progress)
+    check("only leave-connected guidance during a write",
+          "leave the controller plugged in" in model.progressText and "reconnect" not in model.progressText)
     check("and is spelled out too", "50 of 200" in model.progressText,
           model.progressText)
 
@@ -3382,7 +3399,7 @@ def test_changing_the_fit_changes_the_pixels():
     different up. A preview that showed the same bytes for each would be lying
     about what the pad is going to hold.
     """
-    from flydigi import screen
+    from flydigi.codecs import panel
 
     model, _ = screen_model_with(1)
     encoded = {}
@@ -3400,9 +3417,9 @@ def test_changing_the_fit_changes_the_pixels():
     check("three fits, three different images", len(set(encoded.values())) == 3,
           str(sorted(len(v) for v in encoded.values())))
     # Letterboxing a tall picture into a wide panel leaves the corners black.
-    _w, _h, rgb = screen.decode_frame(encoded[1])
+    _w, _h, rgb = panel.decode_frame(encoded[1])
     check("fit leaves a black corner", rgb[:3] == b"\x00\x00\x00", rgb[:3].hex())
-    _w, _h, filled = screen.decode_frame(encoded[0])
+    _w, _h, filled = panel.decode_frame(encoded[0])
     check("fill does not", filled[:3] != b"\x00\x00\x00", filled[:3].hex())
 
 
@@ -4217,7 +4234,7 @@ def test_a_framing_is_encoded_somewhere_other_than_the_gui_thread():
     from PySide6.QtCore import QStandardPaths, QThread
     from PySide6.QtGui import QImage
 
-    from flydigi import screen as backend
+    from flydigi.codecs import panel as backend
     from gui.models.imaging import CropFrame
     from gui.models.screen_draft import STAGE_HEIGHT, STAGE_WIDTH
     from gui.models.screen_encoding import EncodeWorker, unlink_all
@@ -4270,13 +4287,13 @@ def test_a_framing_is_encoded_somewhere_other_than_the_gui_thread():
 
 def test_partial_screen_encoding_cannot_reach_an_upload():
     from unittest.mock import patch
-    from flydigi import screen
+    from flydigi.codecs import panel
 
     model, _ = screen_model_with(2)
     model.infoReceived({"connect_type": "wired"})
     uploads = []
     model.uploadRequested.connect(lambda *args: uploads.append(args))
-    original = screen.encode_frame
+    original = panel.encode_frame
     calls = []
 
     def interrupted(frame):
@@ -4285,7 +4302,7 @@ def test_partial_screen_encoding_cannot_reach_an_upload():
             raise ValueError("second frame failed")
         return original(frame)
 
-    with patch.object(screen, "encode_frame", interrupted):
+    with patch.object(panel, "encode_frame", interrupted):
         model.framingSettled()
         screen_settled(model)
     model.upload()
@@ -4649,11 +4666,8 @@ def test_a_switch_write_does_not_throw_away_an_unapplied_effect():
 def test_a_switch_the_dock_refuses_goes_back():
     """A page that moves the moment it is clicked has to be able to move back.
 
-    Nothing reads the switches back: each one is its own command and the write
-    raises unless the dock answers that command, so pass and fail are known
-    where the write is made. What that buys has to be paid for here -- a
-    failure the page is not told about leaves a switch showing a state the dock
-    never took.
+    Until a fresh read lands, an unconfirmed change is displayed at
+    the previous level. Another choice remains possible if that read fails.
     """
     model = models.DockModel()
     switches = []
@@ -4872,6 +4886,31 @@ def test_fetch_ownership_lasts_until_thread_exit():
         check("shutdown joins even a slow fetch", fetch.joined and not app.fetchingGames)
 
 
+def test_dock_reappearance_retires_pending_writes_and_requires_a_fresh_read():
+    shelf = dock_entry(6, "Shelf")
+    for missing in ([], [shelf, dict(shelf, path="/dev/hidraw7")], [dict(shelf, error="busy")]):
+        devices, _ = devices_model()
+        model = models.DockModel()
+        devices.dockSelected.connect(model.setSelector)
+        reads, switches = [], []
+        model.refreshRequested.connect(reads.append)
+        model.switchRequested.connect(switches.append)
+        devices.devicesReceived([shelf])
+        selector = model.selector
+        model.readFinished(reads[-1], dict(dock_state(), selector=selector))
+        model.ledSync = True
+        model.ledSync = False
+        devices.devicesReceived(missing)
+        check("losing a unique usable dock retires its session but remembers the selection",
+              not model.present and not model.selector and devices.dock == selector)
+        devices.devicesReceived([shelf])
+        model.switchFinished(switches[0], True)
+        check("reappearance starts a fresh read and never replays the old intent",
+              len(reads) == 2 and not model.present and len(switches) == 1)
+        model.readFinished(reads[-1], dict(dock_state(), selector=selector))
+        check("the new dock state can land", model.present and not model.ledSync)
+
+
 def test_dock_requests_belong_to_one_selection():
     model = models.DockModel()
     reads, switches, uploads = [], [], []
@@ -4900,7 +4939,7 @@ def test_dock_requests_belong_to_one_selection():
     model.writeFinished(uploads[0], True)
     model.switchFinished(switches[0], False)
     check("old progress, errors and completion cannot finish a fresh request",
-          model.busy and model.progress == 0 and not model.error and model.ledSync and len(reads) == 3)
+          model.busy and model.progress == 0 and not model.error and model.ledSync and len(reads) == 4)
     model.progressReceived(uploads[-1], 0.25)
     model.switchFinished(switches[-1], False)
     check("the new requests still receive replies", model.progress == 0.25 and not model.ledSync)
@@ -4937,6 +4976,121 @@ def test_dock_reports_observe_the_latest_intent_and_picture():
             model.openImage(path)
         check("the first notification already samples the new picture",
               first_colour == ["#ff0000", "#00ff00"], str(first_colour))
+
+
+def test_dock_read_in_flight_cannot_undo_a_confirmed_upload():
+    model = models.DockModel()
+    reads, uploads, changes = [], [], []
+    model.refreshRequested.connect(reads.append)
+    model.lightingRequested.connect(lambda request, lights: uploads.append((request, lights)))
+    model.switchRequested.connect(changes.append)
+    model.setSelector("uid:aa")
+    model.readFinished(reads.pop(), dock_state("Pulse", 40))
+    model.reload()
+    model.brightness = 71
+    model.apply()
+    request, header = uploads.pop()
+    model.writeFinished(request, True, header)
+    model.readFinished(reads.pop(), dock_state("Pulse", 40, sleep=False))
+    check("an old LED header cannot rewind a newer upload",
+          model.brightness == 71 and not model.lightingDirty)
+    check("the same refresh can still update unrelated switches", not model.sleepWhenCharging)
+    model.ledSync = False
+    model.ledSync = True
+    model.ledSync = True
+    model.switchFinished(changes[0], True)
+    model.ledSync = True
+    check("a confirmed or pending value is not sent twice", len(changes) == 1)
+
+
+def test_dock_desktop_and_cli_send_the_same_complete_transfer():
+    from io import StringIO
+    from unittest.mock import patch
+    from flydigi import registry
+    from flydigi.cli import charger
+    from flydigi.cli.common import Context
+    from flydigi.mock.dock import FakeDock
+    from gui.worker import DeviceWorker
+
+    desktop, cli = FakeDock(), FakeDock()
+    model, worker = models.DockModel(), DeviceWorker()
+    model.selectionChanged.connect(worker.select_dock)
+    model.refreshRequested.connect(worker.load_dock)
+    model.lightingRequested.connect(worker.write_dock_lighting)
+    model.switchRequested.connect(worker.set_dock_switch)
+    worker.dock_state.connect(model.readFinished)
+    worker.dock_finished.connect(model.writeFinished)
+    worker.dock_switch.connect(model.switchFinished)
+    worker.dock_failed.connect(model.failed)
+    with patch.object(registry, "open_dock", return_value=desktop):
+        model.setSelector("uid:" + desktop.uid.hex())
+        model.modeIndex = models.MODE_NAMES.index("Wave gradient")
+        model.setColour(0, "#fb0953")
+        model.setColour(1, "#a17817")
+        model.directionIndex = models.DIRECTION_NAMES.index("Down")
+        model.brightness = 88
+        model.apply()
+        model.ledSync = False
+        check("both desktop actions are confirmed by readback",
+              not (model.busy or model.error or model.ledSync or model.lightingDirty), model.error)
+        with patch.object(desktop, "_switch", return_value=desktop._reply(18)):
+            model.ledSync = True
+            check("an ACK without a matching heartbeat restores the switch",
+                  not model.ledSync and "unconfirmed" in model.error)
+        model.brightness = 33
+        with patch.object(desktop, "_commit"):
+            model.apply()
+        check("an ACK without a matching header preserves the dock draft",
+              model.lightingDirty and model.brightness == 33 and "unconfirmed" in model.error)
+
+    context = Context(stdout=StringIO(), stderr=StringIO())
+    with patch.object(registry, "open_verified_legacy", return_value=(cli, {"uid": cli.uid.hex()})):
+        light = charger.main(["light", "wave-gradient", "--colour", "fb0953", "--colour", "a17817",
+                              "--brightness", "88", "--direction", "down"], context)
+        switch = charger.main(["lighting-sync", "off"], context)
+    check("CLI and desktop agree on the uploaded bytes and switch state",
+          light == switch == 0 and cli.led_blob and desktop.led_blob == cli.led_blob
+          and desktop.settings == cli.settings, context.stderr.getvalue())
+
+
+def test_dock_lost_switch_ack_triggers_one_read_without_replaying_the_write():
+    from unittest.mock import patch
+    from flydigi.mock.dock import FakeDock
+    from gui.worker import DeviceWorker
+
+    dock = FakeDock()
+    model = models.DockModel()
+    worker = DeviceWorker()
+    model.selectionChanged.connect(worker.select_dock)
+    model.refreshRequested.connect(worker.load_dock)
+    model.switchRequested.connect(worker.set_dock_switch)
+    worker.dock_state.connect(model.readFinished)
+    worker.dock_switch.connect(model.switchFinished)
+    worker.dock_failed.connect(model.failed)
+
+    def lose_ack(command, data):
+        dock.settings[command] = bool(data[0])
+        return []
+
+    with patch("flydigi.registry.open_dock", return_value=dock) as opens:
+        model.setSelector("uid:" + dock.uid.hex())
+        model.brightness = 71
+        with patch.object(dock, "_switch", side_effect=lose_ack) as send:
+            model.ledSync = False
+        check("a lost acknowledgement triggers one passive refresh and no setter retry",
+              opens.call_count == 3 and send.call_count == 1 and not dock.settings[18]
+              and not model.ledSync and model.lightingDirty and model.brightness == 71
+              and "did not acknowledge" in model.error)
+        # If both reads time out, the displayed level is provisional. The
+        # user's next explicit choice must reach the dock even if identical.
+        with patch.object(dock, "_switch", side_effect=lose_ack), \
+                patch("flydigi.registry.open_dock", side_effect=[dock, OSError("read timed out")]):
+            model.ledSync = True
+        check("a failed refresh reports the uncertainty", "read timed out" in model.error
+              and not model.ledSync and dock.settings[18])
+        model.ledSync = False
+        check("a subsequent explicit choice can replace the uncertain level",
+              not dock.settings[18] and not model.error)
 
 
 def test_dock_switch_coalesces_until_the_first_reply():
@@ -4982,7 +5136,7 @@ def test_dock_errors_never_disconnect_a_pad():
     model.switchRequested.connect(worker.set_dock_switch)
     worker.dock_switch.connect(model.switchFinished)
     with patch("flydigi.registry.open_dock", return_value=dock), \
-         patch("flydigi.charger.set_led_sync") as setter:
+         patch("flydigi.charger.set_switch") as setter:
         model.ledSync = True
         check("a replaced dock cannot receive a queued write",
               not setter.called and not model.ledSync and "UID changed" in model.error)
@@ -5084,9 +5238,13 @@ def main():
                  test_factory_reset_rechecks_the_target_before_writing,
                  test_switch_copy_refuses_a_later_selection_before_opening,
                  test_dock_errors_never_disconnect_a_pad,
+                 test_dock_reappearance_retires_pending_writes_and_requires_a_fresh_read,
                  test_dock_requests_belong_to_one_selection,
                  test_dock_reports_observe_the_latest_intent_and_picture,
+                 test_dock_lost_switch_ack_triggers_one_read_without_replaying_the_write,
                  test_dock_switch_coalesces_until_the_first_reply,
+                 test_dock_read_in_flight_cannot_undo_a_confirmed_upload,
+                 test_dock_desktop_and_cli_send_the_same_complete_transfer,
                  test_worker_reconnects_only_for_passive_reads,
                  test_settings_coalesce_and_only_the_matching_request_can_settle_an_edit,
                  test_fetch_ownership_lasts_until_thread_exit,

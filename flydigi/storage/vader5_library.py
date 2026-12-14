@@ -10,6 +10,7 @@ from typing import Any
 import uuid
 
 from ..codecs.gpa6.blocks import RAM_BLOCKS
+from ..domain.native import Package, RestoreScope
 from ..domain.vader5 import Config
 from ..domain.vader5_profile import Profile
 from . import packages, vader5
@@ -23,12 +24,12 @@ def export_config(path: Path | str, profile: Profile) -> None:
     blocks = {DOMAINS[ram]: raw.hex() for ram, raw in profile.blocks().items()}
     doc = {"schema": SCHEMA, "source": profile.source, "name": profile.name, "blocks": blocks}
     doc["sha256"] = packages.digest(doc)
-    packages.publish(path, doc)
+    packages.publish_bytes(path, packages.encode(doc))
 
 
-def load_config(path: Path | str, *, allow_backup: bool = False) -> Profile:
+def unpack_config(raw: bytes | str, *, allow_backup: bool = False) -> Profile:
     """Only explicit imports can extract a portable profile from a full backup."""
-    doc = packages.decode(packages.read(path), label="Vader profile")
+    doc = packages.decode(raw, label="Vader profile")
     if allow_backup and isinstance(doc, dict) and doc.get("schema") == vader5.SCHEMA:
         return Profile.from_config(vader5.from_document(doc))
     if (not isinstance(doc, dict) or doc.get("schema") != SCHEMA or
@@ -41,6 +42,15 @@ def load_config(path: Path | str, *, allow_backup: bool = False) -> Profile:
         return Profile(blocks, doc["source"], doc["name"])
     except (TypeError, KeyError, RecursionError, UnicodeError) as exc:
         raise ValueError("Malformed Vader profile package.") from exc
+
+
+def load_config(path: Path | str, *, allow_backup: bool = False) -> Profile:
+    return unpack_config(packages.read(path), allow_backup=allow_backup)
+
+
+def load_package(path: Path | str, *, allow_backup: bool = False) -> Package:
+    return packages.capture(path, RestoreScope.VADER_PROFILE,
+                            lambda raw: unpack_config(raw, allow_backup=allow_backup).freeze())
 
 
 class Library(packages.Library):

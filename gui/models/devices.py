@@ -174,6 +174,7 @@ class DevicesModel(QAbstractListModel):
         self._snapshot_pending = ""
         self._snapshot_message = ""
         self._dock = ""
+        self._available_dock = ""
         self._prefs = settings if settings is not None else prefs.Prefs()
         self._desktop = desktop if desktop is not None else QSettings("openflydigi", "openflydigi")
         saved = self._desktop.value("desktop/lastPad", "", type=str)
@@ -404,17 +405,27 @@ class DevicesModel(QAbstractListModel):
         The daemon has no dock preference. Opening the window with only a
         dock attached should load the dock page as soon as discovery ends.
         """
-        if self._row_for(self._dock, registry.KIND_DOCK) >= 0:
-            return
-        row = self._row_for_kind(registry.KIND_DOCK)
-        if row < 0:
-            return
-        selector = self._rows[row][self.SelectorRole]
-        if not selector or selector == self._dock:
-            return
-        self._dock = selector
-        self.dockChanged.emit()
-        self.dockSelected.emit(selector)
+        wanted = self._dock
+        if not any(row[self.KindRole] == registry.KIND_DOCK and row[self.SelectorRole] == wanted
+                   for row in self._rows):
+            first = self._row_for_kind(registry.KIND_DOCK)
+            if first >= 0:
+                wanted = self._rows[first][self.SelectorRole]
+        self._set_dock(wanted)
+
+    def _set_dock(self, wanted, *, explicit=False):
+        """Keep the pick through an unplug, never its authorization to write."""
+        row = self._row_for(wanted, registry.KIND_DOCK)
+        available = ""
+        if row >= 0 and support(observation(self._entries[row]), Operation.SETTING).available:
+            available = wanted
+        changed = wanted != self._dock
+        self._dock = wanted
+        if explicit or available != self._available_dock:
+            self._available_dock = available
+            self.dockSelected.emit(available)
+        if changed:
+            self.dockChanged.emit()
 
     def _row_for(self, selector, kind):
         selector = selector.strip()
@@ -689,9 +700,7 @@ class DevicesModel(QAbstractListModel):
         self._current = row
         decoded = self._rows[row]
         if decoded[self.KindRole] == registry.KIND_DOCK:
-            self._dock = decoded[self.SelectorRole]
-            self.dockChanged.emit()
-            self.dockSelected.emit(self._dock)
+            self._set_dock(decoded[self.SelectorRole], explicit=True)
         else:
             self._set_pad(row, explicit=True)
         self.relayTargetChanged.emit()

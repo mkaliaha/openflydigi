@@ -541,6 +541,57 @@ def test_a_changed_macro_is_applied_and_a_remap_is_not(qt_app):
     app_object.shutdown()
 
 
+def test_legacy_macro_import(qt_app):
+    from flydigi.codecs import legacy
+    from flydigi.domain import controls
+
+    with isolated_pad_bus("f5"), tempfile.NamedTemporaryFile() as raw:
+        pad = mock.instance("mock:pad0")
+        config = legacy.MappingConfig(pad.blobs[0], 0, legacy.MacroStore(pad.macro_blobs[0]))
+        config.set_macro("m1", [{"delay": 0, "key": "a", "event": controls.MACRO_PRESS},
+                                {"delay": 80, "key": "a", "event": controls.MACRO_RELEASE}])
+        pad.macro_blobs[0][:] = config.macro_page
+        app, engine, window = load_shell(qt_app)
+        try:
+            pump(qt_app)
+            profile = app.profile
+            raw.write(profile.config.blob)
+            raw.flush()
+            dialog = window.findChild(QObject, "macroImportDialog")
+            keep = window.findChild(QObject, "keepCurrentMacros")
+            clear = window.findChild(QObject, "clearCurrentMacros")
+
+            def request():
+                review = app.navigation.prepare("import")
+                app.navigation.requestImport(review, QUrl.fromLocalFile(raw.name))
+                pump(qt_app, 20)
+
+            request()
+            check("bare legacy import presents two explicit macro choices",
+                  dialog.property("visible") and keep.property("enabled") and clear.property("enabled")
+                  and profile.macros.count == 1 and not profile.dirty)
+            QMetaObject.invokeMethod(dialog, "close")
+            pump(qt_app, 20)
+            check("dismissing the choice preserves the draft and expires both actions",
+                  not profile.macroReviewId and not profile.dirty
+                  and not keep.property("enabled") and not clear.property("enabled"))
+            request()
+            QMetaObject.invokeMethod(keep, "trigger")
+            pump(qt_app, 20)
+            check("Keep preserves the current controller recording",
+                  not profile.dirty and profile.macros.count == 1 and not dialog.property("visible"),
+                  str((profile.dirty, profile.macros.count, dialog.property("visible"), profile.macroReviewId)))
+            request()
+            QMetaObject.invokeMethod(clear, "trigger")
+            pump(qt_app, 20)
+            check("Clear affects the draft alone until Apply",
+                  profile.dirty and profile.macros.count == 0 and not dialog.property("visible")
+                  and pad.macro_blobs[0] == config.macro_page and not pad.saved,
+                  str((profile.dirty, profile.macros.count, dialog.property("visible"), profile.macroReviewId)))
+        finally:
+            app.shutdown()
+
+
 def test_vader_reload_keeps_lighting_on_the_macro_slot(qt_app):
     from flydigi import lighting
 
@@ -2822,7 +2873,7 @@ def main():
                      test_a_changed_macro_is_applied_and_a_remap_is_not,
                      test_an_unexpected_worker_error_is_reported,
                      test_shutdown_drains_and_closes_on_the_handle_owner,
-                     test_vader_reload_keeps_lighting_on_the_macro_slot,
+                     test_legacy_macro_import, test_vader_reload_keeps_lighting_on_the_macro_slot,
                      test_a_vader_is_refused_before_anything_is_written,
                      test_slow_discovery_does_not_queue_timer_scans,
                      test_a_pad_that_arrives_late_is_found_and_read,

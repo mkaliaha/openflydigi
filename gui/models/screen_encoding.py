@@ -13,7 +13,7 @@ from uuid import uuid4
 from PySide6.QtCore import QCoreApplication, QObject, QStandardPaths, QThread, Signal, Slot
 from PySide6.QtGui import QImage
 
-from flydigi import screen
+from flydigi.codecs import panel
 from .imaging import rgb_bytes
 
 
@@ -80,7 +80,7 @@ class EncodeWorker(QThread):
             if self._cancelled.is_set():
                 return
             self._frames.append(
-                screen.encode_frame(rgb_bytes(self._frame.render(image))))
+                panel.encode_frame(rgb_bytes(self._frame.render(image))))
         self._previews()
 
     def _previews(self):
@@ -93,7 +93,7 @@ class EncodeWorker(QThread):
         for index, frame in enumerate(self._frames):
             if self._cancelled.is_set():
                 return
-            width, height, rgb = screen.decode_frame(frame)
+            width, height, rgb = panel.decode_frame(frame)
             image = QImage(rgb, width, height, width * 3, QImage.Format_RGB888).copy()
             path = os.path.join(
                 self._folder, f"{self._prefix}-{index}.png")

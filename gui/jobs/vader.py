@@ -8,10 +8,12 @@ from dataclasses import dataclass
 from functools import partial
 
 from flydigi import gpa6, identity, registry, vader5_live
+from flydigi.application.restore import preview
 from flydigi.application.settings import set_setting
 from flydigi.storage import vader5 as vader_packages, vader5_library
 from flydigi.domain import vader5 as vader_config
-from flydigi.drivers import vader5
+from flydigi.domain.native import RestoreScope
+from flydigi.drivers import restore, vader5
 from flydigi.drivers.settings import VaderSettings
 
 from .requests import VaderRequest
@@ -31,15 +33,13 @@ def _vader_config(io, request):
     try:
         baseline = vader_config.Config.thaw(request.baseline) if request.baseline else None
         candidate = vader_config.Config.thaw(request.candidate) if request.candidate else None
-        if action == "preview":
-            wanted = vader_packages.load_config(request.filename)
-            vader_config.check_compatible(baseline, wanted)
-            result, message = wanted, ""
-        elif action == "library-preview":
-            profile = vader5_library.Library().get(request.filename)
-            message = (f"{profile.name}\nCaptured {profile.source['captured_at']} "
-                       f"from profile {profile.cfg_id + 1} on {profile.source['uid']}.")
-            result = profile.for_destination(baseline)
+        if action in ("preview", "library-preview"):
+            if action == "preview":
+                package = vader_packages.load_package(request.filename)
+            else:
+                package = vader5_library.load_package(vader5_library.Library().path(request.filename))
+            result = preview(package, request.baseline)
+            message = ""
         elif action == "poll":
             # A local shortcut can remap the active slot without switching.
             # Use A1 as a hint and confirm changes with a complete read.
@@ -93,7 +93,16 @@ def _vader_config(io, request):
                     result = vader5.switch_slot(ctrl, request.slot, **options)
                     message = f"Selected profile {result.cfg_id + 1}."
                 else:
-                    if action == "setting":
+                    if action == "restore":
+                        review = request.preview
+                        if (review is None or review.plan.before != request.baseline
+                                or review.plan.before.uid != request.uid or review.plan.save):
+                            raise ValueError("Restore destination or scope changed. Review the current profile.")
+                        load = (vader5_library.load_package if review.package.scope is RestoreScope.VADER_PROFILE
+                                else vader_packages.load_package)
+                        result = restore.vader(ctrl, review, load=load, publish_recovery=publish,
+                                               cancelled=request.cancelled, dispatched=request.dispatched)
+                    elif action == "setting":
                         port = VaderSettings(ctrl, baseline, publish_recovery=publish,
                                              save=request.save, cancelled=request.cancelled,
                                              dispatched=request.dispatched)

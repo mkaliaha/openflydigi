@@ -718,12 +718,21 @@ upgrade entry. The GUI takes the first 255 and warns when the decoder
 reports more. Apex 6 uploads accept at most 150. See [screen safety](docs/guides/screen.md#safety-requirements)
 for the shared bootloader ID and device selection limits.
 
-**Measured behavior: command 31 adds the screen tty without removing the HID nodes.** With the
-bootloader tty active during an upload, the pad's `37d7:2501` hidraw nodes remained enumerated and
-`find_device` continued to resolve them. Command 31 therefore adds a CDC interface beside the
-gamepad rather than replacing the device with a bootloader. This validation covered node presence,
-not continued input-report delivery. The upload worker drops its HID handle for the reboot after a
-successful upload, not because command 31 immediately removes those nodes.
+**Apex 5 USB handover.** On firmware 7.0.4.5, the wired `37d7:2501`
+device disappeared and `ffaa:5555` took over its physical USB path. A
+wireless receiver can reappear with the same `37d7:2501` IDs on a different
+path. The original observation of HID nodes during an upload did not
+establish which device owned them.
+
+On Fedora 45 with kernel 7.3.8, a CPU-connected AMD controller
+(`1022:15b7`) through a Realtek hub (`0bda:5411`) logged a USB reset and
+a descriptor change. HID disappeared at 1.38 s, the tty appeared at 1.61 s
+and the application matched it on the first scan after settling. Two direct
+ports on an AMD chipset controller (`1022:43fc`) missed the usual discovery
+window. Reconnecting the cable on the original port could expose the tty.
+The observations do not isolate the hub, host controller or software as
+the cause. These tests stopped before opening the serial device. See
+[recovery](docs/guides/screen.md#safety-requirements).
 
 Wait five seconds after command 31, then look for the CDC tty.
 
@@ -780,7 +789,7 @@ second intervals, then opens it at **921600 8N1, no parity, no handshake, DTR an
 one that runs.)
 
 On Linux the port lookup is the only part that does not transfer: Space Station runs a WMI query against
-`Win32_PnPEntity`; `screen_ota.find_port` walks `/sys/class/tty/ttyACM*` and
+`Win32_PnPEntity`; `screen_ota.find_ports` walks `/sys/class/tty/ttyACM*` and
 `ttyUSB*` and reads the `idVendor`/`idProduct` files under each node's `device/../`. The pad binds
 `cdc_acm`, so it lands on `ttyACM*`; `screen_ota.wait_for_port` polls until it appears.
 

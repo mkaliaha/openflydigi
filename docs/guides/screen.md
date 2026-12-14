@@ -15,9 +15,18 @@ that will never arrive.
 
 **Disconnect other screen bootloaders first.** Apex 5 uploads refuse to
 send command 31 if any `ffaa:5555` tty is present. The uploader then waits
-for a single matching tty. Keep other devices out of upgrade mode until
-the upload finishes. The Apex 5 screen has a separate USB identity, so this
-check cannot bind a newly appearing tty to the controller UUID.
+for a single matching tty at the selected USB device path. A tty on another
+path stops the operation before any serial packets are sent.
+
+**If the bootloader does not appear automatically**, wait for the timeout.
+Unplug the Apex 5 USB cable and reconnect it to the same port. If the screen
+bootloader appears, verify the tty and use explicit recovery below. If the
+ordinary controller returns, try another USB port or hub. On one system a
+CPU-connected path through a hub switched automatically when two chipset
+ports did not switch within the normal wait.
+
+**Keep the cable connected throughout writing and synchronization.** The
+reconnect advice applies only to a timeout before the transfer starts.
 
 For recovery, use `--port PATH` instead of `--device`. Both Apex generations
 share the bootloader IDs. Verify the intended tty and choose the matching
@@ -28,11 +37,9 @@ The GUI enables upload only for a wired connection and repeats the connection
 check immediately before command 31. The second check covers a cable removed
 after the action was enabled.
 
-When it needs to send command 31, the CLI applies the same refusal. `--i-know`
-bypasses it for serial `show`, `animate`, and `send`; use that flag only for
-protocol recovery or development with the consequences understood. `--port`
-means the pad is already switched and therefore skips both the check and
-command 31.
+The CLI makes the same connection check. Apex 5 accepts the old
+`--i-know` option for compatibility, but it no longer bypasses that check.
+The explicit `--port` recovery path skips both the check and command 31.
 
 If a pad was switched while wireless, power-cycle it with its physical switch
 and reconnect by cable.
@@ -91,7 +98,7 @@ check and command 31.
 | `--port PATH` | Use an already-switched bootloader tty. This skips the connection check and command 31. |
 | `--restore-default` | Serial only: mark the supplied frames as the factory/default image. It does not locate the stock resource; pass `default_screen_image_<deviceType>.bin` explicitly. Ignored by `--via hid`. |
 | `--dialect` | HID command envelope. Choose `new` (default), `a5` or `bare`. |
-| `--i-know` | Bypass the serial wired-connection refusal. |
+| `--i-know` | Legacy compatibility option. The cable check still applies. |
 
 `show` and `animate` additionally accept `--mode` set to `fill`, `fit` or `stretch`. Pillow uses
 Lanczos resampling; `flydigi.screen.fit` provides a dependency-free box-down /
@@ -99,22 +106,24 @@ nearest-up implementation for backend callers.
 
 ## Serial upload path
 
-For a fresh upload the Apex 5 CLI and GUI run the following sequence using
-`flydigi/screen_ota.py`. Explicit CLI recovery with `--port` skips steps 1–4.
+Both clients use `application.screens.upload_screen` and
+`drivers.screens.ScreenTransport`. Explicit CLI recovery with `--port`
+skips steps 1–4.
 
-1. Check that the pad is wired (unless the CLI override is set).
+1. Validate the full picture. Claim the selected pad and check its identity,
+   screen support, wired connection and USB path before dispatch.
 2. Send command 31 to put the screen chip into upgrade mode.
 3. Wait 5 seconds for the bootloader tty to initialize.
-4. Find the matching `ttyACM*` or `ttyUSB*` by vendor/product in sysfs, for up
-   to 30 seconds.
+4. Look for one `ttyACM*` or `ttyUSB*` with the screen IDs and expected USB
+   path in sysfs for up to 30 seconds.
 5. Open the port with DTR and RTS asserted and exchange bootloader packets with
    an 18-second reply timeout.
 6. Synchronize resources and restart.
 
-Command 31 may succeed without an acknowledgement, so a missing ACK is not
-itself failure. On the measured Apex 5 the bootloader tty appeared alongside
-the existing HID interfaces rather than replacing them; appearance of the tty
-is the decisive event.
+The screen can switch even if command 31 receives no acknowledgement.
+The wired HID device can disappear as the serial device takes its place.
+A wireless receiver may appear with the same HID IDs. See the
+[measured handover](../../PROTOCOL.md#8-the-screen).
 
 The tty normally appears as `root:dialout`. Before uploading, open **Setup**
 and check the screen upload status for your pad. RPM and DEB install the rules.

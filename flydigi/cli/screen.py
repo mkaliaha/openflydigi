@@ -29,6 +29,10 @@ upload requires that no other screen bootloader is already connected. `--via hid
 picture family instead, which on an Apex 5 acknowledges every packet and
 changes nothing. Apex 6 also uses serial upload, through its explicit route.
 
+If the bootloader is not detected, wait for the timeout, then unplug and
+reconnect the USB cable to the same port. Leave the cable connected throughout
+writing and synchronization.
+
 After a successful upload the screen syncs for about 15 seconds and the pad
 **reboots itself**; do not cut power during that. If an upload fails, the pad is
 possibly still in upgrade mode. Retry with --port PATH instead of --device,
@@ -44,10 +48,14 @@ flash a program image.
 import argparse
 from contextlib import contextmanager
 import sys
-import time
 
 from .common import Effect, register, resolve, run
-from flydigi import device, gpa6_screen, identity, motion, registry, screen, screen_ota, settings
+from flydigi.codecs import panel
+from flydigi import device, gpa6, identity, registry, screen, settings
+from flydigi.application.screens import (APEX6_MAX_FRAMES, LEGACY_MAX_FRAMES,
+                                         OtaError, Picture, upload_screen)
+from flydigi.domain.devices import Driver, RecoveryPort
+from flydigi.drivers.screens import ScreenTransport
 from flydigi.application.settings import SettingChange, set_setting
 from flydigi.drivers.settings import LegacySettings
 
@@ -83,14 +91,14 @@ def parse_colour(text):
 def to_screen(page, mode):
     """One image page, resampled to 160x80 with Pillow.
 
-    `screen.fit` does the same thing in pure Python, and the backend keeps it so
+    `panel.fit` does the same thing in pure Python, and the backend keeps it so
     that a caller with no imaging library is not stuck. Here Pillow is already a
     dependency, so use it: Lanczos over a phone photo is both better looking and
     a great deal faster than averaging eleven million source pixels one at a
     time in a Python loop.
     """
     Image, ImageOps, _ = need_pillow("reading images")
-    size = (screen.WIDTH, screen.HEIGHT)
+    size = (panel.WIDTH, panel.HEIGHT)
     rgb = page.convert("RGB")
     if mode == "stretch":
         return rgb.resize(size, Image.LANCZOS)
@@ -110,7 +118,7 @@ def frames_from_image(path, mode, limit=None):
     with Image.open(path) as source:
         for page in ImageSequence.Iterator(source):
             fitted = to_screen(page, mode)
-            frames.append(screen.encode_frame(fitted.tobytes()))
+            frames.append(panel.encode_frame(fitted.tobytes()))
             durations.append(page.info.get("duration") or 0)
             if limit and len(frames) >= limit:
                 break
@@ -147,21 +155,21 @@ def do_check(args):
     """
     data = open(args.file, "rb").read()
     try:
-        frames = screen.split_frames(data)
+        frames = panel.split_frames(data)
     except screen.ScreenError as exc:
         sys.exit(f"error: {exc}")
     bad = 0
     for index, frame in enumerate(frames):
         try:
-            width, height, rgb = screen.decode_frame(frame)
+            width, height, rgb = panel.decode_frame(frame)
         except screen.ScreenError as exc:
             print(f"  frame {index}: {exc}")
             bad += 1
             continue
-        if (width, height) != (screen.WIDTH, screen.HEIGHT):
+        if (width, height) != (panel.WIDTH, panel.HEIGHT):
             print(f"  frame {index}: {width}x{height}, not the Apex 5's screen")
             bad += 1
-        if screen.encode_frame(rgb, width, height) != frame:
+        if panel.encode_frame(rgb, width, height) != frame:
             print(f"  frame {index}: does not survive a round trip")
             bad += 1
     print(f"{len(frames)} frame(s), {len(data)} bytes: "
@@ -171,11 +179,11 @@ def do_check(args):
 
 def do_preview(args):
     Image, _, _ = need_pillow("preview")
-    frames = screen.split_frames(open(args.file, "rb").read())
+    frames = panel.split_frames(open(args.file, "rb").read())
     chosen = frames if args.frame is None else [frames[args.frame]]
-    sheet = Image.new("RGB", (screen.WIDTH, screen.HEIGHT * len(chosen)))
+    sheet = Image.new("RGB", (panel.WIDTH, panel.HEIGHT * len(chosen)))
     for row, frame in enumerate(chosen):
-        width, height, rgb = screen.decode_frame(frame)
+        width, height, rgb = panel.decode_frame(frame)
         sheet.paste(Image.frombytes("RGB", (width, height), rgb), (0, row * height))
     sheet.save(args.out)
     print(f"wrote {args.out} ({len(chosen)} frame(s))")
@@ -185,9 +193,9 @@ def do_preview(args):
 def do_convert(args):
     frames, interval = frames_from_image(args.image, args.mode)
     with open(args.out, "wb") as fh:
-        fh.write(screen.join_frames(frames))
+        fh.write(panel.join_frames(frames))
     print(f"wrote {args.out}: {len(frames)} frame(s), "
-          f"{len(frames) * screen.FRAME_LEN} bytes, interval {interval} ms")
+          f"{len(frames) * panel.FRAME_LEN} bytes, interval {interval} ms")
     return 0
 
 
@@ -277,39 +285,42 @@ def do_test(args):
 
 
 def upload(args, frames, interval):
-    if getattr(args, "experimental_apex6", False):
-        return upload_apex6(args, frames, interval)
-    frames = screen_ota.validate_frames(frames, interval)
-    print(f"{len(frames)} frame(s), {len(frames) * screen.FRAME_LEN} bytes, "
+    native = args.experimental_apex6
+    if native and (args.via != "serial" or args.i_know):
+        raise ValueError("Apex 6 requires serial upload over a verified wired connection")
+    if args.port is not None and (args.device is not None or args.via != "serial"):
+        raise ValueError("recovery --port requires serial upload without --device")
+    if native and not args.device and not args.port:
+        raise ValueError("Apex 6 requires either --device SELECTOR or an explicit recovery --port")
+    picture = Picture(Driver.APEX6 if native else Driver.LEGACY, frames, interval, args.restore_default)
+    print(f"{len(picture.frames)} frame(s), {len(picture.frames) * panel.FRAME_LEN} bytes, "
           f"{interval} ms per frame")
     if args.via == "hid":
-        return upload_over_hid(args, frames, interval)
-    return upload_over_serial(args, frames, interval)
-
-
-def upload_apex6(args, frames, interval):
-    """Shared image preparation with UUID-bound GPA6 entry and serial upload."""
-    if args.via != "serial" or args.i_know:
-        raise ValueError("Apex 6 requires serial upload over a verified wired connection")
-    if (args.device is None) == (args.port is None) or args.device == "" or args.port == "":
-        raise ValueError("Apex 6 requires either --device SELECTOR or an explicit recovery --port")
-    frames = gpa6_screen.validate_frames(frames, interval)
-    print(f"{len(frames)} frame(s), {len(frames) * screen.FRAME_LEN} bytes, {interval} ms per frame")
-    print("This replaces the stored screen image; image read-back/automatic rollback is unavailable.")
-    ctrl = None
-    try:
-        uid = None
-        if args.device:
+        return upload_over_hid(args, picture.frames, interval)
+    if args.port is not None:
+        base = upload_screen(picture, RecoveryPort(args.port), ScreenTransport(), report_progress)
+    else:
+        if native:
+            print("This replaces the stored screen image. Image readback and rollback are unavailable.")
             ctrl, target = registry.open_apex6(args.device)
             uid = target.uid
-        base = gpa6_screen.upload_picture(ctrl, frames, interval,
-            restore_default=args.restore_default, progress=report_progress,
-            expected_uid=uid, port=args.port)
-    finally:
-        if ctrl is not None:
+        else:
+            if args.i_know:
+                print("--i-know no longer bypasses wired connection checks.", file=sys.stderr)
+            ctrl, selected = registry.open_verified_legacy(args.device, capability="screen")
+            uid = selected["uid"]
+        try:
+            print("switching the screen chip into upgrade mode (command 31)")
+            transport = ScreenTransport(ctrl, found=lambda port: print(f"found it on {port}"))
+            base = upload_screen(picture, uid, transport, report_progress)
+        finally:
             ctrl.close()
-    print(f"Picture reset acknowledged at {base:#010x}. Allow the screen to sync and the controller "
-          "to restart before disconnecting it (about 15 seconds on Apex 5).")
+    if native:
+        print(f"Picture reset acknowledged at {base:#010x}. Allow the screen to sync and the controller "
+              "to restart before disconnecting it (about 15 seconds on Apex 5).")
+    else:
+        print(f"written at {base:#010x}. The screen syncs for about 15 seconds and "
+              "then reboots itself -- do not turn the pad off until it does.")
     return 0
 
 
@@ -332,67 +343,13 @@ def upload_over_hid(args, frames, interval):
     return 0
 
 
-def upload_over_serial(args, frames, interval):
-    """Space Station's own route: command 31, then UART OTA to the screen chip."""
-    port = args.port
-    if port is not None and args.device is not None:
-        raise ValueError("recovery --port cannot also select a controller with --device")
-    if port is None:
-        with open_pad(args) as pad:
-            # The one check worth an exchange before a six-minute upload. Measured
-            # on the dongle: the pad takes command 31 and switches over, and
-            # nothing appears on the PC -- the dongle does not relay the
-            # bootloader's CDC device and has no idea there is one. What is left is
-            # a pad in upgrade mode, a timeout for a diagnosis, and the power
-            # switch for a fix.
-            if not args.i_know:
-                info = motion.read_info(pad)
-                if info is None:
-                    sys.exit("error: the pad did not answer a device-info request, "
-                             "so whether it is wired could not be established. "
-                             "Pass --i-know to send command 31 anyway.")
-                if info.get("connect_type") != "wired":
-                    sys.exit("error: the pad is on the dongle. It will take command "
-                             "31 and switch its screen chip into upgrade mode, and "
-                             "then nothing reaches the PC -- the dongle does not "
-                             "relay the bootloader's serial device. That strands "
-                             "the pad until you power-cycle it at its own switch. "
-                             "Plug it in, or pass --i-know to do it anyway.")
-            print("switching the screen chip into upgrade mode (command 31) -- a "
-                  "bootloader serial interface should appear alongside the pad")
-            try:
-                screen_ota.enter_upgrade_mode(pad)
-            except device.DeviceNotFound as exc:
-                sys.exit(f"error: {exc}")
-        time.sleep(screen_ota.SWITCH_SETTLE)
-        try:
-            port = screen_ota.wait_for_port()
-        except screen_ota.OtaError as exc:
-            sys.exit(f"error: {exc}")
-        print(f"found it on {port}")
-    try:
-        with screen_ota.open_bootloader(port) as link:
-            base = screen_ota.upload(link, frames, interval_ms=interval,
-                                     restore_default=args.restore_default,
-                                     progress=report_progress)
-    except (screen_ota.OtaError, OSError) as exc:
-        print()
-        print(f"error: {exc}")
-        print(f"the pad may still be in upgrade mode -- retry with --port {port}, "
-              "or power-cycle it at its own switch")
-        return 1
-    print(f"written at {base:#010x}. The screen syncs for about 15 seconds and "
-          "then reboots itself -- do not turn the pad off until it does.")
-    return 0
-
-
 def do_show(args):
     frames, _interval = frames_from_image(args.image, args.mode, limit=1)
     return upload(args, frames, 100)
 
 
 def do_animate(args):
-    limit = gpa6_screen.MAX_FRAMES + 1 if args.experimental_apex6 else 256
+    limit = (APEX6_MAX_FRAMES if args.experimental_apex6 else LEGACY_MAX_FRAMES) + 1
     frames, interval = frames_from_image(args.image, args.mode, limit=limit)
     if args.interval is not None:
         interval = args.interval
@@ -402,7 +359,11 @@ def do_animate(args):
 def do_send(args):
     """Upload a .bin as it stands -- Flydigi's own default images included."""
     with open(args.file, "rb") as stream:
-        frames = screen.split_frames(stream.read())
+        maximum = APEX6_MAX_FRAMES if args.experimental_apex6 else LEGACY_MAX_FRAMES
+        data = stream.read(maximum * panel.FRAME_LEN + 1)
+        if len(data) > maximum * panel.FRAME_LEN:
+            raise OtaError(f"screen upload supports at most {maximum} frames")
+        frames = panel.split_frames(data)
     return upload(args, frames, 100 if args.interval is None else args.interval)
 
 
@@ -419,6 +380,8 @@ def command(argv, context):
     pad.add_argument("--wait", type=float, default=0.5,
                      help="seconds to wait for each reply (default 0.5)")
     registry.add_device_argument(pad)
+    recovery_help = ("If bootloader detection times out, unplug and reconnect the USB cable "
+                     "to the same port. Keep it connected during writing and synchronization.")
     sending = argparse.ArgumentParser(add_help=False, parents=[pad])
     sending.add_argument("--via", choices=("serial", "hid"), default="serial",
                          help="serial is Space Station's own route and the one "
@@ -426,10 +389,7 @@ def command(argv, context):
     sending.add_argument("--port", help="skip the mode switch; the pad is already "
                                         "in upgrade mode on this tty")
     sending.add_argument("--i-know", action="store_true",
-                         help="send command 31 without checking for a cable. "
-                              "Measured on the dongle: the pad switches to "
-                              "upgrade mode and nothing reaches the PC, so this "
-                              "strands it until it is power-cycled")
+                         help="legacy compatibility flag, wired verification still applies")
     sending.add_argument("--restore-default", action="store_true",
                          help="tell the screen chip this is the factory image")
     sending.add_argument("--experimental-apex6", action="store_true",
@@ -481,19 +441,19 @@ def command(argv, context):
                    help="Flydigi's own byte layout, which disagrees with itself")
     register(p, do_test, Effect.WRITE)
 
-    p = sub.add_parser("show", parents=[sending], help="upload one image")
+    p = sub.add_parser("show", parents=[sending], epilog=recovery_help, help="upload one image")
     p.add_argument("image")
     p.add_argument("--mode", choices=("fill", "fit", "stretch"), default="fill")
     register(p, do_show, Effect.WRITE)
 
-    p = sub.add_parser("animate", parents=[sending],
+    p = sub.add_parser("animate", parents=[sending], epilog=recovery_help,
                        help="upload every frame of a GIF")
     p.add_argument("image")
     p.add_argument("--mode", choices=("fill", "fit", "stretch"), default="fill")
     p.add_argument("--interval", type=int, help="milliseconds per frame")
     register(p, do_animate, Effect.WRITE)
 
-    p = sub.add_parser("send", parents=[sending], help="upload a .bin unchanged")
+    p = sub.add_parser("send", parents=[sending], epilog=recovery_help, help="upload a .bin unchanged")
     p.add_argument("file")
     p.add_argument("--interval", type=int, help="milliseconds per frame")
     register(p, do_send, Effect.WRITE)
@@ -502,12 +462,13 @@ def command(argv, context):
     resolve(parser, args)
     try:
         return args.handler(args)
-    except (ValueError, OSError, settings.SettingsError, screen.ScreenError, screen_ota.OtaError,
+    except (ValueError, OSError, settings.SettingsError, screen.ScreenError, OtaError, gpa6.ProtocolError,
             identity.WrongDevice, device.DeviceNotFound, device.DeviceBusy) as exc:
         print(f"error: {exc}", file=sys.stderr)
-        if getattr(args, "experimental_apex6", False):
-            print("If the screen is already in upgrade mode, retry the complete image with "
-                  "--experimental-apex6 --port /dev/ttyACM…; otherwise reconnect by cable.", file=sys.stderr)
+        if getattr(args, "via", "") == "serial" and not isinstance(exc, ValueError):
+            flag = "--experimental-apex6 " if args.experimental_apex6 else ""
+            print(f"If already in upgrade mode, verify the intended port and retry the complete image "
+                  f"with {flag}--port /dev/ttyACM… or power-cycle the controller.", file=sys.stderr)
         return 1
 
 

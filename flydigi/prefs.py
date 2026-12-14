@@ -218,7 +218,7 @@ class Prefs:
         changes, self._changes = self._changes, []
         try:
             self.data = store.update(Path(self.path), changes)
-        except OSError:
+        except BaseException:
             self.data = deepcopy(self._published)
             raise
         previous, current = self._published["games"], self.data["games"]

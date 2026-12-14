@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from . import effects, identity
 from .codecs import legacy
-from .codecs.legacy.macros import MACRO_STORE_DATA_BYTES
 from .drivers import legacy_profiles as transfers
 from .application.legacy_profiles import ProfileWriteRefused, WriteResult
 
@@ -83,14 +82,9 @@ def write_profile(ctrl, cfg_id, new, old, *, code, save, expected_active, expect
             raise ProfileWriteRefused("The requested Switch bank is not active.")
         live = _verify(ctrl, raw, old, code, expected_uid,
                        "Profile changed on the pad. Reload before applying edits.")
-        if new.macro_store is not None and new.macro_store.firmware_layout:
-            # 172 includes four bytes past the firmware's storage buffer.
-            # Never diff against or write back an old copy of that padding.
-            new.macro_store.version = live.macro_store.version
-            end = MACRO_STORE_DATA_BYTES
-            new.macro_store.blob[end:] = live.macro_store.blob[end:]
-        # A backup's tag identifies its source, not the current slot.
-        new.data_version = live.data_version
+        # Import tags and a previous read's transfer padding never belong
+        # in a diff against the controller's current bytes.
+        new.adopt_metadata(live)
         # A refusal before this point leaves the edit retryable. Once a
         # transfer starts, even a missing first reply can mean changed RAM.
         if check_cancelled is not None:

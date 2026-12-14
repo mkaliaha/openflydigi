@@ -63,7 +63,7 @@ class DeviceWorker(QObject):
     dock_state = Signal(object, dict)
     dock_switch = Signal(object, bool)
     dock_progress = Signal(object, float)
-    dock_finished = Signal(object, bool)
+    dock_finished = Signal(object, bool, object)
     dock_failed = Signal(object, str)
     dock_status = Signal(object, str)
     status = Signal(str)
