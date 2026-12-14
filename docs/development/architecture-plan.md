@@ -1,8 +1,8 @@
 # Architecture plan for OpenFlydigi
 
 **Proposed on 14 December 2026** for `research/13-vader5-gpa6` at
-`4d28e2c`. [The review](architecture-review.md) describes the original
-behavior. The [implementation record](architecture-progress.md) tracks
+`4d28e2c`. The same starting tree is available at `ae4c5ca`.
+[The review](architecture-review.md) describes the original behavior. The [implementation record](architecture-progress.md) tracks
 verified phases and design changes. See [current architecture](architecture.md),
 [desktop behavior](desktop.md) and [unreleased changes](architecture-changes.md)
 for the implemented interfaces and compatibility decisions.

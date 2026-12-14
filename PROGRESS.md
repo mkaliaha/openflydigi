@@ -71,6 +71,10 @@ The legacy trigger motor block has no editor.
 
 #### Issue #13 desktop and firmware review
 
+The IDs in this review refer to the original research history. The
+six commits in `354edec..ae4c5ca` contain the same changes. Use `ae4c5ca`
+to inspect the complete Vader tree before the architecture migration.
+
 The 2026-12-13 review of `63d0729` led to the following fixes, verified
 with firmware replay and mock desktop tests.
 
