@@ -35,8 +35,9 @@ isolated mock bus. [Legacy operation tests](../../tests/test_legacy_profiles.py)
 simulate replacements and lost replies between individual packets.
 
 Staging runs for packaging, shipped runtime or launcher changes, udev rules,
-license files, project metadata and CI changes. It builds `bin/xhaptics-render`
-in the checkout and installs the tree under a temporary directory. The RPM, DEB
+license files, project metadata and CI changes. The staging check builds its
+renderer and installs the tree in temporary directories, preserving any local
+voice-enabled build. The RPM, DEB
 and AppImage builds, Arch VM tests and artifact uploads run on release tags
 such as `v1.2.3` and `v1.2.3-beta.1`. To test packages for an open pull
 request on demand, use [Build PR packages](distribution.md#build-pr-packages).

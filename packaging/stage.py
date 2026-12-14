@@ -15,7 +15,7 @@ from flydigi.host import templates
 from flydigi.host import commands as inventory
 
 
-def stage(dest):
+def stage(dest, *, renderer_source=None):
     if dest == Path("/"):
         raise ValueError("specify a staging directory")
     runtime = templates.PACKAGE_ROOT
@@ -44,7 +44,7 @@ def stage(dest):
     write(dest / templates.PACKAGE_LAUNCHER.lstrip("/"),
           f'#!/bin/sh\ncd {runtime} || exit 1\nexec /usr/bin/python3 -m gui "$@"\n', 0o755)
     renderer = Path("bin") / inventory.RENDERER
-    shutil.copyfile(SOURCE / renderer, tree / renderer)
+    shutil.copyfile(renderer_source or SOURCE / renderer, tree / renderer)
     (tree / renderer).chmod(0o755)
     (commands / inventory.RENDERER).symlink_to(os.path.relpath(runtime / renderer, "/usr/bin"))
 
@@ -63,4 +63,6 @@ def stage(dest):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("destdir", type=Path)
-    stage(parser.parse_args().destdir.resolve())
+    parser.add_argument("--renderer", type=Path, help="use a separately built xhaptics-render")
+    args = parser.parse_args()
+    stage(args.destdir.resolve(), renderer_source=args.renderer)

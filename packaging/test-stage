@@ -5,7 +5,7 @@ set -euo pipefail
 
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
-python3 packaging/stage.py "$stage"
+python3 packaging/stage.py "$stage" "$@"
 
 runtime=/usr/libexec/openflydigi
 tree=$stage$runtime

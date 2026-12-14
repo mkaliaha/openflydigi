@@ -24,8 +24,9 @@ case "$1" in
     audio) make -C xhaptics test ;;
     voice) make -C xhaptics test-voice ;;
     stage)
-        make -C xhaptics build
-        packaging/test-stage
+        # Leave a developer's voice-enabled renderer intact.
+        make -C xhaptics build RENDERER="$scratch/xhaptics-render"
+        packaging/test-stage --renderer "$scratch/xhaptics-render"
         ;;
     *) echo "Unknown suite: $1" >&2; exit 2 ;;
 esac
