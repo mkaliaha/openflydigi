@@ -1,0 +1,384 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Real editor projections with controlled, hardware-free completions."""
+from collections import deque
+import os
+from pathlib import Path
+import sys
+import tempfile
+from threading import Event, get_ident
+from time import monotonic
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+try:
+    from PySide6.QtCore import QCoreApplication, QEvent, QObject, QStandardPaths, QUrl, Signal
+    from PySide6.QtGui import QImage
+except ImportError:
+    print("PySide6 not installed -- skipping model tests")
+    sys.exit(0)
+
+from test_apex6_gui import MockBusTests, mock, until
+from flydigi.domain.sessions import EditSession
+from flydigi.drivers import apex_profiles, vader5
+from flydigi.mock.pad import FakePad
+from flydigi.mock.apex6 import FakeApex6, FakeVader5
+from flydigi.storage import legacy_profiles
+from gui.models.profile import ProfileModel
+from gui.models.screen import ScreenModel
+from gui.models.vader5 import Vader5Model
+
+
+class ScreenTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QCoreApplication.instance() or QCoreApplication([])
+
+    def test_teardown_owns_previews_on_both_sides_of_queued_delivery(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(
+                QStandardPaths, "writableLocation", return_value=folder):
+            path = Path(folder, "input.png")
+            source = QImage(10, 10, QImage.Format_RGB888)
+            source.fill(0x204080)
+            self.assertTrue(source.save(str(path)))
+            for delivered in (False, True):
+                with self.subTest(delivered=delivered):
+                    model = ScreenModel()
+                    self.assertTrue(model.open(QUrl.fromLocalFile(str(path))))
+                    self.assertTrue(model.encoder.current.wait(5000))
+                    previews = list(path.parent.glob("screen-preview-*.png"))
+                    self.assertEqual(len(previews), 1)
+                    if delivered:
+                        self.app.processEvents()
+                        self.assertTrue(model.previewSource)
+                    else:
+                        self.assertFalse(model.previewSource)
+                    # Destruction can overtake a worker's queued result. No
+                    # event pump is guaranteed after aboutToQuit, either.
+                    model.deleteLater()
+                    self.app.sendPostedEvents(model, QEvent.Type.DeferredDelete)
+                    self.assertFalse(previews[0].exists())
+
+
+class LegacyTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QCoreApplication.instance() or QCoreApplication([])
+
+    def setUp(self):
+        self.editor = ProfileModel()
+        self.editor.setSlotCount(4)
+        self.editor.clear("A")
+        self.editor.setActive(0)
+        self.original = bytes(FakePad().blobs[0])
+        self.editor.profileLoaded(0, self.original, "")
+        self.addCleanup(self.editor.closeFiles)
+        self.errors = []
+        self.editor.restoreFailed.connect(self.errors.append)
+
+    def wait(self):
+        end = monotonic() + 3
+        while self.editor.fileBusy and monotonic() < end:
+            self.app.processEvents()
+        self.assertFalse(self.editor.fileBusy)
+
+    def test_failed_ordinary_reload_keeps_legacy_draft(self):
+        self.editor.title = "Important"
+        self.editor.forget()
+        self.editor.loadFailed(0)
+        self.assertEqual(self.editor.title, "Important")
+        self.assertTrue(self.editor.reloadRequired and self.editor.dirty)
+        self.assertFalse(self.editor.canApply)
+        self.editor.forget()
+        self.editor.profileLoaded(0, self.original, "")
+        self.assertFalse(self.editor.reloadRequired or self.editor.dirty)
+
+    def test_later_edit_invalidates_reviewed_legacy_reload(self):
+        self.editor.title = "Reviewed"
+        self.editor.forget()
+        self.editor.title = "Later"
+        self.editor.profileLoaded(0, self.original, "")
+        self.assertEqual(self.editor.title, "Later")
+        self.assertTrue(self.editor.dirty and self.editor.reloadRequired)
+
+    def test_backup_runs_off_thread_and_publishes_reviewed_bytes_only(self):
+        owner = get_ident()
+        workers, deliveries = [], []
+        self.editor.filesChanged.connect(lambda: deliveries.append(get_ident()))
+        export = legacy_profiles.export
+
+        def save(path, data):
+            workers.append(get_ident())
+            export(path, data)
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(legacy_profiles, "export", save):
+            path = Path(folder) / "backup.bin"
+            self.editor.title = "Local"
+            self.editor.backup(str(path))
+            self.wait()
+            self.assertEqual(self.original, path.read_bytes())
+        self.assertEqual(len(workers), 1)
+        self.assertNotEqual(workers[0], owner)
+        self.assertEqual([owner, owner], deliveries)
+
+    def test_late_restore_never_drops_a_newer_edit(self):
+        release = Event()
+        with patch.object(legacy_profiles, "load", lambda _: release.wait(2) and self.original):
+            self.editor.restore("path")
+            self.assertTrue(self.editor.fileBusy)
+            self.editor.title = "Later"
+            release.set()
+            self.wait()
+        self.assertEqual("Later", self.editor.title)
+        self.assertTrue(self.editor.dirty)
+        self.assertIn("Newer edits", self.errors[0])
+
+    def test_identical_request_after_round_trip_ignores_stale_failure(self):
+        with patch.object(legacy_profiles, "load", side_effect=[OSError("obsolete"), self.original]):
+            self.editor.restore("path")
+            self.editor.clear("B")
+            self.editor.clear("A")
+            self.editor.setActive(0)
+            self.editor.profileLoaded(0, self.original, "")
+            self.editor.restore("path")
+            self.wait()
+        self.assertEqual([], self.errors)
+
+    def test_engine_teardown_drains_before_application_shutdown(self):
+        import shiboken6
+        with patch.object(legacy_profiles, "load", return_value=self.original):
+            self.editor.restore("path")
+            shiboken6.delete(self.editor)
+            self.assertTrue(self.editor._files._queue.closed)
+            self.editor.closeFiles()
+        self.assertEqual([], self.errors)
+
+    def test_shutdown_drains_and_suppresses_results(self):
+        running, done = Event(), Event()
+
+        def run(path):
+            running.set()
+            done.set()
+            raise ValueError("late")
+
+        with patch.object(legacy_profiles, "load", run):
+            self.editor.restore("path")
+            self.assertTrue(running.wait(2))
+            self.editor.closeFiles()
+            self.assertTrue(done.is_set())
+            self.app.processEvents()
+            self.editor.restore("path")
+        self.assertFalse(self.editor.fileBusy)
+        self.assertEqual([], self.errors)
+
+
+class Devices(QObject):
+    relayTargetChanged = Signal()
+    currentVader5Gpa6 = True
+
+    def __init__(self, pad):
+        super().__init__()
+        self.pad = "uid:" + pad.uid
+        self.target = (pad.path, pad.uid)
+
+    def vader5_target(self):
+        return self.target
+
+
+class NativeTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QCoreApplication.instance() or QCoreApplication([])
+
+    def setUp(self):
+        self.pad = FakeVader5()
+        self.devices = Devices(self.pad)
+        self.editor = Vader5Model(self.devices)
+        self.devices.relayTargetChanged.emit()
+        self.editor.reload(self.editor.revision)
+        self.original = vader5.read_config(self.pad, expected_uid=self.pad.uid)
+        self.editor.finished(self.editor._pending, self.original.freeze(), "")
+
+    def test_apex_revert_during_write_matches_qt_free_transition(self):
+        profile = ProfileModel()
+        self.addCleanup(profile.closeFiles)
+        profile.modelCode = "k6"
+        profile.setSlotCount(4)
+        profile.setActive(0)
+        before = apex_profiles.read_config(FakeApex6())
+        profile.profileLoaded(0, before.freeze(), "Profile 1")
+        profile.nativeButtons.addAction()
+        profile.write(False)
+        request = profile._native_pending
+        profile.setNativeMapping(before.mapping.copy())
+        profile.apex6Written(request, request.candidate)
+        session = EditSession()
+        session.opened(before.freeze(), 0, 0)
+        session.edited(request.candidate)
+        session.submit(request)
+        session.edited(before.freeze())
+        job = session.finish(request)
+        session.verified_native(request.candidate, submitted=job.candidate, written=(5, 6))
+        self.assertEqual(profile._snapshot(), session.draft)
+        self.assertEqual(profile.slots.stored(0), session.baseline)
+        self.assertTrue(profile.dirty and session.dirty)
+
+    def test_vader_late_read_keeps_newer_unfinished_macro(self):
+        self.editor.macros.create(7)
+        self.editor.macros.name = "First"
+        self.editor.reload(self.editor.revision)
+        request = self.editor._pending
+        self.editor.macros.name = "Later"
+        self.editor.finished(request, self.original.freeze(), "")
+        self.assertEqual(self.editor.macros.name, "Later")
+        self.assertTrue(self.editor.reloadRequired and self.editor.dirty)
+
+    def test_vader_conflicting_probe_cannot_be_its_own_new_baseline(self):
+        self.editor.buttons.addAction()
+        self.editor.revalidate()
+        draft = self.editor.nativeConfig.blocks()
+        external = self.original.copy()
+        external.mapping.set_activators("m1", [dict(type="simple", target="a")])
+        self.editor.finished(self.editor._checking, external.freeze(), "")
+        self.editor.refreshOnConnect()
+        self.editor.finished(self.editor._pending, external.freeze(), "")
+        self.assertTrue(self.editor.verifyRequired and self.editor.dirty)
+        self.assertFalse(self.editor.editable)
+        self.assertEqual(self.editor.nativeConfig.blocks(), draft)
+
+    def test_vader_full_read_adopts_clean_domain_independently(self):
+        self.editor.setLight("mode", 1)
+        self.editor.revalidate()
+        external = self.original.copy()
+        external.mapping.set_activators("m1", [dict(type="simple", target="a")])
+        self.editor.finished(self.editor._checking, external.freeze(), "")
+        self.assertTrue(self.editor.editable and self.editor.lightingDirty)
+        self.assertFalse(self.editor.profileDirty)
+        self.assertEqual(self.editor.nativeConfig.mapping.blob, external.mapping.blob)
+
+
+class ReloadTests(MockBusTests):
+    def setUp(self):
+        super().setUp()
+        self.configure(("k6",), (True,))
+        self.launch()
+        self.profile, self.lights = self.app.profile, self.app.lighting
+
+    def test_native_recovery_cannot_drop_later_lighting_edits(self):
+        self.lights.effect = 2
+        self.profile.requireReload(0)
+        self.profile.reloadActive(0)
+        self.lights.effect = 3
+        until(lambda: self.profile._current_read is None)
+        self.assertTrue(self.profile.reloadRequired and self.lights.dirty)
+        self.assertFalse(self.profile.canApply or self.lights.canWrite)
+        self.assertEqual(self.lights.effect, 3)
+        self.app.reload()
+        until(lambda: self.profile.canApply and self.lights.canWrite)
+        self.assertFalse(self.profile.reloadRequired or self.lights.dirty)
+
+    def test_reverting_lights_during_reload_is_still_a_newer_edit(self):
+        original = self.lights.effect
+        self.lights.effect = 2
+        self.profile.requireReload(0)
+        self.profile.reloadActive(0)
+        self.lights.effect = original
+        self.assertFalse(self.lights.dirty)
+        until(lambda: self.profile._current_read is None)
+        self.assertTrue(self.profile.reloadRequired)
+        self.assertEqual(self.lights.effect, original)
+        self.assertFalse(self.profile.canApply or self.lights.canWrite)
+
+    def test_reload_does_not_clear_dirty_lights_on_intermediate_slot_status(self):
+        self.lights.effect = 3
+        self.app.editing.native_refresh_pending = self.app.draftRevision, False
+        self.app.editing.active_changed(1)
+        self.assertTrue(self.lights.loaded and self.lights.dirty)
+        self.assertFalse(self.lights.canWrite)
+        request = self.profile._current_read
+        self.app.editing.current_profile_loaded(request, None)
+        self.assertTrue(self.profile.reloadRequired and self.lights.dirty)
+        self.assertEqual(self.lights.effect, 3)
+
+
+class RestoreTests(MockBusTests):
+    def setUp(self):
+        super().setUp()
+        env = patch.dict(os.environ, XDG_DATA_HOME=str(self.bus.parent))
+        env.start()
+        self.addCleanup(env.stop)
+        self.configure(("k6",), (True,))
+        self.launch()
+        self.pad = mock.instance("mock:pad0")
+        self.profile, self.lights = self.app.profile, self.app.lighting
+        self.library, self.nav = self.app.library, self.app.navigation
+        self.original = self.pad.ram(5)
+        self.library.backup(self.app.devices.pad, 0, "Desk")
+        until(lambda: not self.library.busy)
+        self.profile.nativeButtons.addAction()
+        self.profile.write(False)
+        until(lambda: not self.profile.writing)
+        self.updated = self.pad.ram(5)
+        self.assertNotEqual(self.original, self.updated)
+        self.pad.history = deque()
+        entry = self.library.entries[0]["id"]
+        self.review = self.library.reviewRestore(self.app.devices.pad, 0, entry,
+                                                self.profile.nativePlaybackLimits)
+        self.number = self.nav.reviewRestore(self.review)
+        self.assertTrue(self.number)
+
+    def test_dismissed_review_cannot_be_rearmed(self):
+        self.nav.cancel(self.number)
+        self.assertFalse(self.nav.reviewRestore(self.review))
+        self.library.restore(self.review)
+        self.assertFalse(self.library.busy)
+        self.assertEqual(self.pad.ram(5), self.updated)
+
+    def test_external_change_invalidates_review_even_on_same_slot(self):
+        current = apex_profiles.read_config(self.pad)
+        current.mapping.set_activators("m1", [dict(type="simple", target="a")])
+        external = bytes(current.mapping.blob)
+        self.assertNotIn(external, (self.original, self.updated))
+        self.pad.configs[0][5] = external
+        self.nav.proceed(self.number)
+        until(lambda: not self.library.busy)
+        self.assertIn("profile changed before restore", self.library.message)
+        self.assertEqual(self.pad.ram(5), external)
+        self.assertFalse({0xa4, 0xa7, 0x53}.intersection(cmd for cmd, _ in self.pad.history))
+
+    def test_restore_blocks_save_and_preserves_a_newer_lighting_draft(self):
+        entered, release = Event(), Event()
+        dispatch = apex_profiles.write_config
+
+        def delayed(*args, **kwargs):
+            if kwargs.get("restore"):
+                entered.set()
+                release.wait(5)
+            return dispatch(*args, **kwargs)
+
+        with patch.object(apex_profiles, "write_config", delayed):
+            self.nav.proceed(self.number)
+            try:
+                self.assertTrue(entered.wait(2))
+                self.assertTrue(self.library.restoring)
+                self.assertFalse(self.profile.canApply or self.lights.canWrite)
+                self.profile.write(True)
+                self.lights.effect = 3
+                self.lights.write(True)
+                self.assertFalse(self.profile.writing or self.lights.writing)
+            finally:
+                release.set()
+            until(lambda: not self.library.busy)
+        self.assertEqual(self.pad.ram(5), self.original)
+        self.assertFalse(any(cmd == 0xa7 for cmd, _ in self.pad.history))
+        self.assertTrue(self.lights.dirty and self.profile.reloadRequired)
+        self.assertEqual(self.lights.effect, 3)
+        self.assertFalse(self.profile.canApply or self.lights.canWrite)
+
+
+if __name__ == "__main__":
+    unittest.main()

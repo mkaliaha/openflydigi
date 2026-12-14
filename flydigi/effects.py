@@ -500,9 +500,10 @@ def engage_stored(ctrl, config, code=None, wait=0.5, *, guard=None):
     return results
 
 
-def apply_game(ctrl, game):
+def apply_game(ctrl, game, *, guard=None):
     """Apply a game's Tier-1 vibration binding from its gamelist entry.
 
+    The optional guard rechecks ownership before sending each side.
     Returns a list of (side_name, ok) tuples.
     """
     results = []
@@ -516,6 +517,8 @@ def apply_game(ctrl, game):
             results.append((name, None))
             continue
         params = [int(x) for x in raw.split(",")]
+        if guard is not None:
+            guard()
         ok = bind_grip(
             ctrl,
             side_id,

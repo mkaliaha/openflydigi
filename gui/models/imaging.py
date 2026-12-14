@@ -12,8 +12,13 @@ Both also have to let someone *choose* which part of a picture goes there,
 which is `CropFrame` below: the same drag-and-zoom against two different
 windows.
 """
-from PySide6.QtCore import QRectF, Qt
-from PySide6.QtGui import QImage, QPainter
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+
+from PySide6.QtCore import QRectF, Qt, QSize
+from PySide6.QtGui import QImage, QPainter, QImageReader
 
 
 def rgb_bytes(image):
@@ -99,6 +104,13 @@ class CropFrame:
         self.fit = FIT_FILL
         self.zoom = ZOOM_MIN
         self.pan = (0.0, 0.0)
+
+    def snapshot(self):
+        """Freeze the current crop for a render independent of later gestures."""
+        copy = CropFrame(self.target_width, self.target_height, self.stage_width, self.stage_height)
+        copy.natural, copy.fit = self.natural, self.fit
+        copy.zoom, copy.pan = self.zoom, self.pan
+        return copy
 
     # -- geometry ----------------------------------------------------------
 
@@ -246,3 +258,43 @@ def decode_limit(target_width, target_height, width, height):
     if scale >= 1.0:
         return (width, height)
     return (max(1, round(width * scale)), max(1, round(height * scale)))
+
+
+@dataclass(frozen=True)
+class DecodedImage:
+    """Shared, read-only source for the stage, preview and device encoder."""
+
+    frames: tuple[QImage, ...]
+    delays: tuple[int, ...]
+    total: int
+
+
+def decode_image(path: str, crop: CropFrame, maximum: int, *, overflow: str = "") -> DecodedImage:
+    """Scale to the reachable crop and cap frame count before retaining images.
+
+    Legacy panels and docks allow taking the first frames. Native panels
+    reject overflow, including animations whose count was unknown on open.
+    """
+    reader = QImageReader(path)
+    reader.setAutoTransform(True)
+    size = reader.size()
+    limit = crop.decode_limit(size.width(), size.height())
+    if limit != (size.width(), size.height()):
+        reader.setScaledSize(QSize(*limit))
+    count = reader.imageCount()
+    if overflow and count > maximum:
+        raise ValueError(overflow)
+    frames, delays = [], []
+    while len(frames) < maximum:
+        image = reader.read()
+        if image.isNull():
+            break
+        frames.append(image)
+        delays.append(reader.nextImageDelay())
+        if not reader.supportsAnimation():
+            break
+    if not frames:
+        raise ValueError(f"Qt could not read {os.path.basename(path)}")
+    if overflow and len(frames) == maximum and reader.canRead():
+        raise ValueError(overflow)
+    return DecodedImage(tuple(frames), tuple(delays), max(count, reader.imageCount(), len(frames)))

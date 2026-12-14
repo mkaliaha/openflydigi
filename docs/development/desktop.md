@@ -7,6 +7,22 @@ DeviceType 130 uses its [own editor](../guides/controllers.md#vader-5-pro).
 [Compare GPA6 desktop controls](../guides/controllers.md#apex-6-and-vader-5-pro-in-the-desktop-app)
 or check [support by model](../../PROGRESS.md).
 
+## Editing and leaving a page
+
+Finishing an edit before a confirmation includes pending keyboard input.
+Cancelling the prompt preserves the draft. A dialog cannot authorize a
+different device, destination or revision after the prompt opens.
+Switching to the dock leaves the controller session intact. Hiding in the
+tray leaves drafts available when the window is shown again.
+
+On a failed refresh, the desktop keeps the draft and explains whether it
+needs verification or an explicit reload. A successful write can arrive
+after another edit. Its readback advances the baseline and keeps later
+changes, including a change back to the value shown before the write.
+The dock follows the same rule for lighting. Each dock switch shows the
+latest intent while awaiting acknowledgement. A failed switch restores
+the last confirmed value without replacing the lighting draft.
+
 ## Vader 5 Pro on GPA6
 
 The [Vader model](../../gui/models/vader5.py) owns the selected controller’s

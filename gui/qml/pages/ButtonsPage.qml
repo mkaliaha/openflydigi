@@ -67,7 +67,7 @@ Kirigami.ScrollablePage {
         header: Loader {
             width: keyList.width
             active: App.profile.apex6 && App.profile.loaded
-            sourceComponent: Apex6ButtonsEditor {}
+            sourceComponent: NativeFeature { sectionId: "buttons" }
         }
         currentIndex: -1
         reuseItems: true

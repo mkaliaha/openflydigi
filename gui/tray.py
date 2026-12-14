@@ -141,6 +141,7 @@ class DesktopTray(QObject):
         if (event.type() == QEvent.Type.Close and not self._quitting and
                 self.icon.isVisible() and self.icon.isSystemTrayAvailable()):
             event.ignore()
+            self.window.finishNumberEdit()
             self.window.hide()
             return True
         return False
@@ -205,24 +206,11 @@ class DesktopTray(QObject):
     def _request_quit(self):
         if self._busy:
             return
-        self.window.finishNumberEdit()
-        if self.app.screen.busy:
-            self._show_window()
-            self.app.device.error = "Wait for the screen upload to finish before quitting."
-        elif self.app.vader5.writing:
-            self._show_window()
-            self.app.device.error = "Wait for the Vader 5 Pro write to finish before quitting."
-        elif self.app.needsDiscard:
-            # Ask before stopping services. Cancelling leaves the game alone.
-            self._show_window()
-            self.app.confirmTrayQuitRequested.emit()
-        else:
-            self._quit_confirmed(self.app.draftRevision)
+        self.app.navigation.requestTrayQuit(self._show_window)
 
     @Slot(int)
     def _quit_confirmed(self, revision):
-        if (not self._busy and revision == self.app.draftRevision
-                and not self.app.screen.busy and not self.app.vader5.writing):
+        if not self._busy and self.app.navigation.trayReviewValid(revision):
             self._quit_revision = revision
             self._stop("quit")
 
@@ -256,8 +244,7 @@ class DesktopTray(QObject):
         if target == "quit" and not error:
             # Stopping background services can take long enough for a new
             # draft to arrive, including the result of a macro recording.
-            if (self.app.screen.busy or self.app.vader5.writing
-                    or (self.app.needsDiscard and self._quit_revision != self.app.draftRevision)):
+            if not self.app.navigation.trayReviewValid(self._quit_revision):
                 self._request_quit()
                 return
             self._quitting = True

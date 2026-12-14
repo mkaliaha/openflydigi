@@ -2,12 +2,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 """Apex 6 desktop adapter. No legacy commands or Qt dependencies live here."""
-from dataclasses import dataclass
+from .jobs.requests import ProfileWrite
+
+from .jobs import reports
 
 from flydigi import gpa6
 from flydigi.codecs.gpa6 import blocks
 from flydigi.codecs.gpa6.profiles import ProfileConfig
-from flydigi.domain.native import Snapshot
+from flydigi.domain.devices import OperationCancelled
 from flydigi.drivers import apex_profiles
 
 
@@ -32,14 +34,6 @@ def settings_state(raw):
     return state
 
 
-@dataclass(frozen=True, eq=False)
-class ProfileWrite:
-    """One exact submission. Conversion belongs to the writer's plan."""
-    baseline: Snapshot
-    candidate: Snapshot
-    save: bool
-
-
 class Backend:
     """Worker-side adapter bound to a full UUID for the life of the handle."""
     def __init__(self, worker, ctrl, verified_uid=None):
@@ -56,18 +50,18 @@ class Backend:
     def refresh_info(self):
         info = self.protocol.info()
         info["battery_steps"] = 10
-        self.worker.info_changed.emit(info)
+        self.worker.publish(reports.InfoChanged(info))
         self.refresh_status()
 
     def refresh_status(self):
-        self.worker.active_changed.emit(self.protocol.slot())
+        self.worker.publish(reports.ActiveChanged(self.protocol.slot()))
 
     def refresh_transport(self):
         info = self.protocol.info()
         version = info["firmware"][0]
-        self.worker.versions_changed.emit({
+        self.worker.publish(reports.VersionsChanged({
             "main": ".".join(str((version >> shift) & 15) for shift in (12, 8, 4, 0)),
-            "third_party_available": False})
+            "third_party_available": False}))
         # Settings refresh supplies takeover permission. There is no native
         # equivalent of the legacy holder string, so do not guess one.
 
@@ -77,22 +71,25 @@ class Backend:
             previous = self.protocol.slot()
             try:
                 if previous != slot:
-                    apex_profiles.select_slot(self.ctrl, slot, expected_uid=self.uid, expected_slot=previous)
+                    apex_profiles.select_slot(self.ctrl, slot, expected_uid=self.uid, expected_slot=previous,
+                                              check_cancelled=self.worker.check_cancelled)
                 config = apex_profiles.read_config(self.ctrl, expected_uid=self.uid)
                 if config.cfg_id != slot:
                     raise gpa6.ReloadRequired("Active profile changed during read")
+            except OperationCancelled:
+                raise
             except Exception as exc:
                 if previous == slot or (isinstance(exc, gpa6.CommandRejected) and exc.command == 0xa2):
                     raise
                 raise gpa6.ReloadRequired(f"Profile switch unconfirmed. Reload the active profile. {exc}") from exc
-        self.worker.profile_loaded.emit(slot, config.freeze(), config.name)
-        self.worker.active_changed.emit(slot)
-        self.worker.apex6_lighting_loaded.emit(config.lighting, self.uid, slot)
-        self.worker.status.emit(f"Profile {slot + 1} read")
+        self.worker.publish(reports.ProfileLoaded(slot, config.freeze(), config.name))
+        self.worker.publish(reports.ActiveChanged(slot))
+        self.worker.publish(reports.Apex6LightingLoaded(config.lighting, self.uid, slot))
+        self.worker.publish(reports.Status(f"Profile {slot + 1} read"))
 
     def load_current_profile(self, request):
         config = apex_profiles.read_config(self.ctrl, expected_uid=self.uid)
-        self.worker.apex6_current_profile_loaded.emit(request, config.freeze())
+        self.worker.publish(reports.Apex6CurrentProfileLoaded(request, config.freeze()))
 
     def write_profile(self, request: ProfileWrite):
         old = ProfileConfig.thaw(request.baseline)
@@ -103,9 +100,10 @@ class Backend:
         if config.cfg_id != slot or config.source != old.source or config.lighting != old.lighting:
             raise gpa6.ProtocolError("This editor only changes the current profile's mappings and feedback")
         self._check(uid, slot)
-        verified = apex_profiles.write_config(self.ctrl, config, save=request.save, expected_uid=self.uid,
-                                            expected_slot=slot, expected_config=old)
-        self.worker.apex6_profile_written.emit(request, verified.freeze())
+        verified = apex_profiles.write_config(
+            self.ctrl, config, save=request.save, expected_uid=self.uid,
+            expected_slot=slot, expected_config=old, check_cancelled=self.worker.check_cancelled)
+        self.worker.publish(reports.Apex6ProfileWritten(request, verified.freeze()))
 
     def load_lighting(self):
         with self.ctrl.claim(timeout=0):
@@ -114,7 +112,7 @@ class Backend:
             data = self.protocol.read_ram(4, expected=fingerprint)
             blocks.lighting_config(data)
             self._check(slot=fingerprint[0])
-        self.worker.apex6_lighting_loaded.emit(data, self.uid, fingerprint[0])
+        self.worker.publish(reports.Apex6LightingLoaded(data, self.uid, fingerprint[0]))
 
     def write_lighting(self, blob, previous, save, uid, slot):
         def edit(current):
@@ -124,7 +122,8 @@ class Backend:
 
         if uid != self.uid:
             raise gpa6.ProtocolError("Controller changed. Reload before writing.")
-        result = apex_profiles.edit_ram(self.ctrl, 4, edit, save=save, expected_uid=uid, expected_slot=slot)
-        self.worker.apex6_lighting_written.emit(result, uid)
-        self.worker.status.emit("Lighting verified" + (" and profile save acknowledged" if result.save_acknowledged else
-                                "; the controller may retain applied changes without saving"))
+        result = apex_profiles.edit_ram(self.ctrl, 4, edit, save=save, expected_uid=uid, expected_slot=slot,
+                                       check_cancelled=self.worker.check_cancelled)
+        self.worker.publish(reports.Apex6LightingWritten(result, uid))
+        self.worker.publish(reports.Status("Lighting verified" + (" and profile save acknowledged" if result.save_acknowledged else
+                                "; the controller may retain applied changes without saving")))

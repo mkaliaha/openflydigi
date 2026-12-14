@@ -8,6 +8,7 @@ from PySide6.QtCore import QObject, Property, Signal, Slot
 from PySide6.QtQml import QmlElement
 
 from flydigi.codecs.gpa6 import actions, blocks, macros, playback, wire
+from .mapping_editor import MappingEditor
 from .apex6_target import TargetFields, TARGET_LABELS, FIELD_LABELS
 
 QML_IMPORT_NAME = "Apex5"
@@ -21,10 +22,11 @@ MODE_NAMES = ["Once on press", "Loop while held · stop immediately",
 class Apex6MacrosModel(QObject):
     changed = Signal()
 
-    def __init__(self, profile, *, check_mapping=None):
+    def __init__(self, profile: MappingEditor, *, check_mapping=None):
         super().__init__(profile)
         self._profile = profile
         self._targets = TargetFields(self, profile)
+        self.changed.connect(self._targets.fieldsChanged)
         self._check_mapping = check_mapping
         self._layer = 0
         self._id = -1
@@ -421,7 +423,18 @@ class Apex6MacrosModel(QObject):
             self._step = value
             self.changed.emit()
 
-    def _entry(self):
+    @Property(TargetFields, constant=True)
+    def targetFields(self):
+        return self._targets
+
+    def reject_target(self, message):
+        self._error = message
+        self.changed.emit()
+
+    def target_context(self):
+        return self._read()
+
+    def target_entry(self):
         if self._draft is None or self._step not in range(self.stepCount):
             return None
         step = self._draft["steps"][self._step]
@@ -431,8 +444,8 @@ class Apex6MacrosModel(QObject):
                 macros.KEY_ALIASES.get(step["key"], step["key"])))
         return dict(step, target=target)
 
-    def _change_entry(self, **changes):
-        if not self.editable or self._entry() is None:
+    def change_target_entry(self, **changes):
+        if not self.editable or self.target_entry() is None:
             return
         step = self._draft["steps"][self._step]
         if "target" in changes:
@@ -442,22 +455,22 @@ class Apex6MacrosModel(QObject):
 
     @Property(int, notify=changed)
     def delay(self):
-        entry = self._entry()
+        entry = self.target_entry()
         return entry["delay"] if entry else 0
 
     @delay.setter
     def delay(self, value):
-        self._change_entry(delay=value)
+        self.change_target_entry(delay=value)
 
     @Property(int, notify=changed)
     def event(self):
-        entry = self._entry()
+        entry = self.target_entry()
         return {1: 0, 0: 1}.get(entry["event"], -1) if entry else -1
 
     @event.setter
     def event(self, value):
         if value in (0, 1):
-            self._change_entry(event=1 - value)
+            self.change_target_entry(event=1 - value)
 
     @Property("QStringList", constant=True)
     def targetNames(self):
@@ -465,7 +478,7 @@ class Apex6MacrosModel(QObject):
 
     @Property(int, notify=changed)
     def target(self):
-        entry = self._entry()
+        entry = self.target_entry()
         kind = entry["target"]["type"] if entry else None
         return macros.TARGET_TYPES.index(kind) if kind in macros.TARGET_TYPES else -1
 

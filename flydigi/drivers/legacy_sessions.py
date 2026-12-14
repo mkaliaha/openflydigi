@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from threading import Event
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 from .. import identity, lighting, profile_write
 from ..codecs import legacy
@@ -22,7 +22,9 @@ from .access import verify_handle
 class LegacyProfiles:
     """A caller-owned handle bound to the identity selected before queuing."""
 
-    def __init__(self, ctrl: Any, uid: str, *, dispatched: Event | None = None) -> None:
+    def __init__(self, ctrl: Any, uid: str, *, dispatched: Event | None = None,
+                 check_cancelled: Callable[[], None] | None = None) -> None:
+        self.check_cancelled = check_cancelled
         self.ctrl = ctrl
         self.uid = uid
         self.dispatched = dispatched
@@ -32,16 +34,26 @@ class LegacyProfiles:
         with self.ctrl.claim():
             target = verify_handle(self.ctrl, expected_uid=self.uid, driver=Driver.LEGACY,
                                    operation=operation)
-            yield _Session(self.ctrl, target, self.dispatched)
+            if self.check_cancelled is not None:
+                self.check_cancelled()
+            yield _Session(self.ctrl, target, self.dispatched, self.check_cancelled)
 
 
 class _Session:
-    def __init__(self, ctrl: Any, target: ResolvedTarget, dispatched: Event | None = None) -> None:
+    def __init__(self, ctrl: Any, target: ResolvedTarget, dispatched: Event | None = None,
+                 check_cancelled: Callable[[], None] | None = None) -> None:
+        self.check_cancelled = check_cancelled
         self.ctrl = ctrl
         self.dispatched = dispatched
         self.target = target
         self.code = target.observation.code or ""
         self.adaptive = identity.can(self.code, "adaptive_triggers")
+
+    def _dispatch(self) -> None:
+        if self.check_cancelled is not None:
+            self.check_cancelled()
+            # Switch restoration is mandatory once normalization has begun.
+            self.check_cancelled = None
 
     def _identity(self) -> None:
         if identity.read_uid(self.ctrl) != self.target.uid:
@@ -60,6 +72,8 @@ class _Session:
 
     def select(self, slot: int) -> legacy.MappingConfig:
         self._identity()
+        if self.check_cancelled is not None:
+            self.check_cancelled()
         config = packets.select_and_read(self.ctrl, slot)
         self._record_selection(slot, config)
         return config
@@ -81,9 +95,11 @@ class _Session:
             # Late readback, not the reviewed transfer, supplies this padding.
             new = new.copy()
             new.macro_store.blob[MACRO_STORE_DATA_BYTES:] = old.macro_store.blob[MACRO_STORE_DATA_BYTES:]
+        self._dispatch()
         return packets.write_config(self.ctrl, slot, new, old=old)
 
     def commit_switch(self, destination: int, version: int) -> bool:
+        self._dispatch()
         return packets.save_switch_config(self.ctrl, destination, version)
 
     def version_after(self, current: int) -> int:
@@ -91,6 +107,7 @@ class _Session:
 
     def activate(self, slot: int) -> bool:
         self._identity()
+        self._dispatch()
         if not packets.apply_config(self.ctrl, slot):
             return False
         self._selected(slot)
@@ -108,15 +125,16 @@ class _Session:
         return profile_write.write_profile(
             self.ctrl, edit.slot, new, old, code=self.code, save=edit.save,
             expected_active=edit.active, expected_raw=edit.raw, expected_uid=self.target.uid,
-            dispatched=self.dispatched)
+            dispatched=self.dispatched, check_cancelled=self._dispatch)
 
     def reset_slot(self, slot: int, factory: Factory) -> tuple[legacy.MappingConfig, bool]:
         config, saved = packets.reset_config(self.ctrl, slot, factory=factory,
-                                            expected_uid=self.target.uid)
+                                            expected_uid=self.target.uid, check_cancelled=self._dispatch)
         self._record_selection(slot, config)
         return config, saved
 
     def reset_all(self) -> None:
+        self._dispatch()
         if not packets.reset_all_configs(self.ctrl):
             raise legacy.ProtocolError("No reset acknowledgement. Reload and verify the profiles.")
         self._identity()
@@ -167,6 +185,7 @@ class _Session:
         if active >= 0:
             self.require(active)
         transfer = max(raw, 0)
+        self._dispatch()
         if self.dispatched is not None:
             self.dispatched.set()
         sent = lighting.write_config(self.ctrl, lighting.LedConfig(data, transfer),

@@ -102,6 +102,14 @@ def _decode(ram_id, data, versions):
     return result
 
 
+def snapshot_at(path: str, *, expected_uid: str) -> dict:
+    """Open only the discovered pad node, then use the restricted diagnostic reader."""
+    if path not in bus.find_nodes(device.FAMILY_PAD):
+        raise device.DeviceNotFound("Selected Vader 5 Pro interface is unavailable")
+    with bus.open_pad(path) as ctrl:
+        return snapshot(ctrl, expected_uid=expected_uid)
+
+
 def snapshot(ctrl, *, expected_uid):
     """Capture only active RAM. Never change slots, apply, save or restore."""
     with ctrl.claim(timeout=0):

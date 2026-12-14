@@ -345,25 +345,13 @@ class SetupModel(QObject):
         if error:
             self.failed.emit(error)
 
-    def wait(self, msecs=5000):
-        """For shutdown: dropping a running QThread is a qFatal.
+    def wait(self, msecs=None):
+        """Join both handles on shutdown, including a result awaiting delivery.
 
-        Both handles, because `_finished` runs the moment `done` reaches this
-        thread's event loop and the worker has one statement to go after
-        emitting it. A window closed inside that gap used to find `_thread`
-        already None, wait on nothing, and then destroy a QThread that had not
-        returned from `run()`.
-
-        **A handle is dropped only when its thread has really finished.** The
-        wait is bounded, and a bounded wait can time out with the thread still
-        running -- `installRules` is behind a polkit prompt whose subprocess
-        timeout is five minutes, against five seconds here. Clearing the handle
-        anyway would drop the last reference to a running QThread, since these
-        are unparented, which is precisely the qFatal this exists to prevent.
-        A worker still going is kept instead, and the process takes it with it.
-        `gui/models/screen.py`'s encode worker is held on the same terms.
+        Probes and installer actions have their own timeouts. A caller that
+        needs a bounded wait retains outstanding handles for a later join.
         """
         for name in ("_thread", "_previous"):
             thread = getattr(self, name)
-            if thread is not None and thread.wait(msecs):
+            if thread is not None and (thread.wait() if msecs is None else thread.wait(msecs)):
                 setattr(self, name, None)

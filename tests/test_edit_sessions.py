@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+
+"""Hardware-free, Qt-free editor event traces."""
+from dataclasses import replace
+from pathlib import Path
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from flydigi.domain.dock import DockLights, DockSelection, DockSession
+from flydigi.domain.native import Snapshot
+from flydigi.domain.sessions import EditSession, Recovery, Review
+
+
+class Profile:
+    cfg_id = 0
+    source = {"uid": "A"}
+
+    def blocks(self):
+        return {4: b"led", 5: b"map", 6: b"motors"}
+
+
+def native(mapping=b"map", motors=b"motors", light=b"led"):
+    return replace(Snapshot.capture(Profile()), values=((4, light), (5, mapping), (6, motors)))
+
+
+class SessionTests(unittest.TestCase):
+    def setUp(self):
+        self.editor = EditSession()
+        self.editor.select("A")
+        self.editor.opened(native(), 0, 0)
+
+    def test_round_trip_supersedes_equal_request(self):
+        editor = self.editor
+        old = editor.submit([1])
+        editor.select("B")
+        editor.select("A")
+        editor.opened(native(), 0, 0)
+        new = editor.submit([1])
+        self.assertNotEqual(old.serial, new.serial)
+        self.assertIsNone(editor.finish(old.token))
+        self.assertIs(new, editor.finish(new.token))
+        self.assertIsNone(editor.finish(new.token))
+
+    def test_reconnect_keeps_draft_but_revokes_authority(self):
+        editor = self.editor
+        editor.edited(native(b"mine"))
+        editor.submit(object())
+        editor.select("A", retain=True)
+        self.assertEqual(editor.draft, native(b"mine"))
+        self.assertTrue(editor.dirty)
+        self.assertIsNone(editor.pending)
+        self.assertEqual(editor.recovery, Recovery.VERIFY)
+        self.assertEqual(editor.active, -1)
+
+    def test_failed_reload_cannot_downgrade_uncertain_mutation(self):
+        self.editor.failed(dispatched=True)
+        self.editor.failed(conflict=True)
+        self.editor.failed()
+        self.assertEqual(self.editor.recovery, Recovery.RELOAD)
+        self.editor.opened(native(), 0, 0)
+        self.assertEqual(self.editor.recovery, Recovery.NORMAL)
+
+    def test_late_write_after_revert_keeps_newer_draft(self):
+        editor = self.editor
+        submitted = native(b"submitted", b"vibration")
+        editor.edited(submitted)
+        job = editor.submit(object())
+        editor.edited(native(b"map", b"vibration"))
+        editor.finish(job.token)
+        editor.verified_native(native(b"normalized", b"actual"), submitted=job.candidate, written=(5, 6))
+        self.assertEqual(editor.draft, native(b"map", b"actual"))
+        self.assertEqual(editor.baseline, native(b"normalized", b"actual"))
+        self.assertEqual(editor.dirty_domains, {5})
+
+    def test_incidental_change_adopts_clean_and_locks_conflicting_domain(self):
+        editor = self.editor
+        editor.edited(native(b"mine"))
+        observed = native(b"external", b"new", b"applied")
+        merge = editor.verified_native(observed, submitted=editor.draft, written=(4,))
+        self.assertEqual(merge.conflicting, {5})
+        self.assertEqual(editor.draft, native(b"mine", b"new", b"applied"))
+        self.assertEqual(editor.baseline, observed)
+        self.assertEqual(editor.recovery, Recovery.CONFLICT)
+
+    def test_uncommitted_macro_is_a_real_edit(self):
+        self.editor.edited(native(), child_dirty=True)
+        self.assertTrue(self.editor.dirty)
+        self.editor.verified_native(native(b"external"))
+        self.assertEqual(self.editor.recovery, Recovery.CONFLICT)
+        self.assertEqual(self.editor.draft, native())
+
+    def test_incidental_normalization_keeps_local_domain_without_conflict(self):
+        self.editor.edited(native(b"draft"))
+        self.editor.verified_native(native(b"normalized"), before=native())
+        self.assertEqual(self.editor.recovery, Recovery.NORMAL)
+        self.assertEqual(self.editor.dirty_domains, {5})
+
+    def test_other_slot_write_is_never_accepted(self):
+        with self.assertRaises(ValueError):
+            self.editor.verified_native(replace(native(), slot=1))
+        self.assertEqual(self.editor.baseline, native())
+
+    def test_repeated_conflicting_probe_cannot_unlock_a_draft(self):
+        editor = self.editor
+        editor.edited(native(b"draft"))
+        probe = editor.submit(object(), background=True)
+        self.assertIsNone(editor.request)
+        self.assertIs(editor.finish(probe.token), probe)
+        self.assertEqual(editor.review_external(native(b"changed"), verification=False), Review.CONFLICT)
+        self.assertEqual(editor.review_external(native(b"changed"), verification=True), Review.CONFLICT)
+        self.assertEqual(editor.baseline, native())
+        self.assertEqual(editor.recovery, Recovery.CONFLICT)
+        self.assertEqual(editor.review_external(native(), verification=True), Review.KEEP)
+        self.assertEqual(editor.recovery, Recovery.NORMAL)
+
+    def test_clean_domain_can_be_adopted_on_full_read(self):
+        editor = self.editor
+        editor.edited(native(b"draft"))
+        self.assertEqual(editor.review_external(native(light=b"changed"), verification=False), Review.MERGE)
+
+    def test_stage_ledger_uses_raw_bank_and_content(self):
+        editor = self.editor
+        editor.opened(b"one", 0, 4)
+        editor.edited(b"two")
+        editor.verified_bytes(b"two", saved=False, contents=b"same")
+        self.assertFalse(editor.saved or editor.dirty)
+        editor.opened(b"two", 0, 0, contents=b"same")
+        self.assertTrue(editor.saved)
+        editor.opened(b"another tag", 0, 4, contents=b"same")
+        self.assertFalse(editor.saved)
+        editor.opened(b"external", 0, 4, contents=b"different")
+        self.assertTrue(editor.saved)
+
+
+class DockSessionTests(unittest.TestCase):
+    def setUp(self):
+        self.initial = DockLights(1, 50, 2, 0, ((0, 0, 255),))
+        self.session = DockSession(DockSelection("A"), self.initial)
+        self.session.lighting_read(self.initial)
+
+    def test_old_status_and_duplicate_completion_cannot_replace_newer_intent(self):
+        session = self.session
+        session.refresh()
+        first = session.toggle("led_sync", True)
+        self.assertIsNone(session.toggle("led_sync", False))
+        second = session.complete_switch(first, True)
+        self.assertFalse(session.switch("led_sync"))
+        self.assertTrue(second.previous)
+        self.assertIsNone(session.complete_switch(first, False))
+        session.complete_switch(second, False)
+        session.switches_read({"led_sync": False})
+        self.assertTrue(session.switch("led_sync"))
+        session.refresh()
+        session.switches_read({"led_sync": False})
+        self.assertFalse(session.switch("led_sync"))
+
+    def test_reselection_claims_a_new_owner_even_for_the_same_uid(self):
+        old = self.session
+        latest = DockSession(DockSelection(old.selector), self.initial)
+        for request in (old.refresh(), old.start_upload(), old.toggle("led_sync", True)):
+            self.assertIs(request.selection, old.selection)
+            self.assertIsNot(request.selection, latest.selection)
+            self.assertEqual(request.selector, latest.selector)
+
+    def test_ack_and_read_preserve_a_revert(self):
+        session = self.session
+        session.draft = sent = replace(self.initial, brightness=80)
+        request = session.start_upload()
+        session.draft = self.initial
+        session.finish_upload(request, True)
+        session.lighting_read(sent)
+        self.assertEqual(session.draft, self.initial)
+        self.assertEqual(session.observed, sent)
+        self.assertTrue(session.dirty)
+        self.assertFalse(DockSession(DockSelection("A"), self.initial).finish_upload(request, True))
+
+
+if __name__ == "__main__":
+    unittest.main()

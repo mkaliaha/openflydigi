@@ -8,6 +8,7 @@ from PySide6.QtQml import QmlElement
 
 from flydigi.codecs.gpa6 import wire
 from flydigi.domain import controls
+from .mapping_editor import MappingEditor
 from .apex6_buttons import SOURCES
 from .apex6_target import BUTTON_LABELS
 from .profile_common import curve_nodes, move_coordinate, resize_midpoints
@@ -28,7 +29,7 @@ def activation_keys(sources):
 class Apex6GyroModel(QObject):
     changed = Signal()
 
-    def __init__(self, profile, *, sources=None):
+    def __init__(self, profile: MappingEditor, *, sources=None):
         super().__init__(profile)
         self._profile = profile
         self._keys = activation_keys(sources)

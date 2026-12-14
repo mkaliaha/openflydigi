@@ -24,8 +24,7 @@ k5, and `usable` is what hides them rather than a hard-coded list.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from threading import Event
+from ..jobs.requests import SettingsTarget, SettingsRequest, SettingsReply
 
 from PySide6.QtCore import Property, QObject, Signal, Slot
 from PySide6.QtQml import QmlElement
@@ -98,31 +97,6 @@ def describe_setting(name, state):
         # have. Silence here would read as success.
         return f"{label}: not supported on this pad"
     return f"{label}: {'on' if state.get(name) else 'off'}"
-
-
-@dataclass(frozen=True, eq=False)
-class SettingsTarget:
-    """A connection generation. Even A → B → A retires the first target."""
-    uid: str
-    driver: Driver
-    retired: Event = field(default_factory=Event)
-
-
-@dataclass(frozen=True, eq=False)
-class SettingsRequest:
-    target: SettingsTarget
-    sequence: int
-    name: str = ""  # Page field, empty for an explicit refresh.
-    change: SettingChange | None = None
-
-
-@dataclass(frozen=True)
-class SettingsReply:
-    request: SettingsRequest
-    observed: dict | None = None
-    confirmed: bool = False
-    error: str = ""
-    disconnected: bool = False
 
 
 @QmlElement

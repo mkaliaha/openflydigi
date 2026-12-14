@@ -8,27 +8,25 @@ import QtQuick.Controls as Controls
 import QtQuick.Dialogs as Dialogs
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
-import org.kde.kirigamiaddons.formcard as FormCard
 import Apex5
 import "../components"
 
 Kirigami.ScrollablePage {
     id: root
-    required property string section
-    objectName: "vader" + section + "Page"
-    title: section
-    readonly property Vader5Model pad: App.vader5
-    readonly property var globals: pad.settings
-    readonly property var light: pad.light
+    required property string sectionId
+    required property string label
+    required property Vader5Model pad
+    objectName: "vader" + label + "Page"
+    title: label
     readonly property bool restoring: pad.restoreInfo !== ""
     readonly property bool ready: pad.canReload
-    readonly property bool isLighting: section === "Lighting"
-    readonly property bool isController: section === "Controller"
+    readonly property bool isLighting: sectionId === "lighting"
+    readonly property bool isController: sectionId === "controller"
     readonly property bool pending: isLighting ? pad.lightingDirty : pad.profileDirty
     readonly property bool unfinishedMacro: !isLighting && pad.macros.draftDirty
     readonly property bool repairing: !isLighting && pad.mappingIssue !== ""
     readonly property EditorSpinBox numberInput: Window.window?.activeFocusItem?.parent as EditorSpinBox
-    readonly property bool typingProfile: section !== "Macros" && numberInput?.pending === true
+    readonly property bool typingProfile: sectionId !== "macros" && numberInput?.pending === true
     readonly property bool canWrite: pad.editable && !unfinishedMacro && !repairing && !numberInput?.invalid
     // A background read can replace the entire profile while a combo or
     // slider has the grab. Cancel gestures before publishing the new data.
@@ -49,12 +47,12 @@ Kirigami.ScrollablePage {
         function onChanged() { root.replacing = false }
     }
     readonly property string editError: {
-        switch (section) {
-        case "Buttons": return pad.buttons.error
-        case "Sticks": return pad.sticks.error || pad.mouse.error
-        case "Triggers": return pad.triggers.error
-        case "Macros": return pad.macros.error
-        case "Gyro": return pad.gyro.error || pad.tilt.error
+        switch (sectionId) {
+        case "buttons": return pad.buttons.error
+        case "sticks": return pad.sticks.error || pad.mouse.error
+        case "triggers": return pad.triggers.error
+        case "macros": return pad.macros.error
+        case "gyro": return pad.gyro.error || pad.tilt.error
         default: return ""
         }
     }
@@ -79,7 +77,14 @@ Kirigami.ScrollablePage {
         id: confirm
         property int revision
         property string action
+        property int review
+        onClosed: App.navigation.cancel(review)
         function request(operation: string) {
+            if (operation === "reload") {
+                review = App.navigation.requestVaderReload()
+                if (!review)
+                    return
+            }
             // Keep focus until clicked, so a rejected edit cannot open a
             // confirmation for the previous value.
             if (operation !== "reload" && (root.numberInput?.commitEdit() === false || !root.canWrite
@@ -93,7 +98,7 @@ Kirigami.ScrollablePage {
              : action === "save" ? "Queue a save for profile " + root.pad.slot + "?"
              : root.isLighting ? "Apply lighting to profile " + root.pad.slot + "?"
              : "Apply to profile " + root.pad.slot + "?"
-        subtitle: action === "reload" ? "Unapplied changes and any macro draft will be lost."
+        subtitle: action === "reload" ? App.navigation.warning
             : App.devices.pad + "\nThe app will create a recovery backup first. "
               + (root.isLighting && root.pad.profileDirty ? "Other edits will stay in the profile editor. "
                  : !root.isLighting && root.pad.lightingDirty ? "Lighting edits will stay in the lighting editor. " : "")
@@ -103,12 +108,13 @@ Kirigami.ScrollablePage {
         standardButtons: Kirigami.Dialog.Cancel
         customFooterActions: Kirigami.Action {
             objectName: "vaderConfirmWrite"
-            enabled: (confirm.action === "reload" ? root.ready : root.canWrite)
-                && confirm.revision === root.pad.revision
+            enabled: confirm.action === "reload"
+                ? confirm.review > 0 && confirm.review === App.navigation.validReview
+                : root.canWrite && confirm.revision === root.pad.revision
             text: confirm.action === "reload" ? "Discard and reload" : confirm.action === "save" ? "Queue save" : "Apply"
             onTriggered: {
                 if (confirm.action === "reload")
-                    root.pad.reload(confirm.revision)
+                    App.navigation.proceed(confirm.review)
                 else if (root.isLighting)
                     root.pad.writeLighting(confirm.revision, confirm.action === "save")
                 else
@@ -119,7 +125,7 @@ Kirigami.ScrollablePage {
     }
 
     footer: Controls.ToolBar {
-        visible: root.pad.loaded && !root.restoring && root.section !== "Device"
+        visible: root.pad.loaded && !root.restoring && root.sectionId !== "device"
         position: Controls.ToolBar.Footer
         contentItem: ColumnLayout {
             spacing: Kirigami.Units.smallSpacing
@@ -175,7 +181,7 @@ Kirigami.ScrollablePage {
         spacing: Kirigami.Units.largeSpacing
         Kirigami.InlineMessage {
             Layout.fillWidth: true
-            visible: root.isController || root.section === "Device" || !root.pad.loaded
+            visible: root.isController || root.sectionId === "device" || !root.pad.loaded
             type: Kirigami.MessageType.Warning
             text: "Experimental GPA6 support for firmware 7.2.2.8. Tested in emulation only. "
                 + "Back up before editing. Apply can persist and a matching read-back does not guarantee playback."
@@ -201,7 +207,7 @@ Kirigami.ScrollablePage {
         }
         Kirigami.InlineMessage {
             Layout.fillWidth: true
-            visible: root.repairing && !root.pad.reloadRequired && root.section !== "Device"
+            visible: root.repairing && !root.pad.reloadRequired && root.sectionId !== "device"
             type: Kirigami.MessageType.Warning
             text: root.pad.mappingIssue
         }
@@ -226,10 +232,8 @@ Kirigami.ScrollablePage {
                 onClicked: {
                     if (root.pad.verifyRequired)
                         root.pad.refreshOnConnect()
-                    else if (root.pad.dirty)
-                        confirm.request("reload")
                     else
-                        root.pad.reload(root.pad.revision)
+                        confirm.request("reload")
                 }
             }
             Controls.Button {
@@ -280,18 +284,34 @@ Kirigami.ScrollablePage {
                     onClicked: root.pad.cancelRestore()
                 }
                 Controls.Button {
+                    id: restoreButton
                     objectName: "vaderConfirmRestore"
+                    property int review
+                    function reviewPreview(revision: int) {
+                        if (visible && root.pad.revision === revision)
+                            review = App.navigation.prepare("vader-restore")
+                    }
+                    onVisibleChanged: {
+                        // Let the same preview notification reach the draft
+                        // coordinator before capturing its revision.
+                        if (visible)
+                            Qt.callLater(restoreButton.reviewPreview, root.pad.revision)
+                        else
+                            App.navigation.cancel(review)
+                    }
                     text: root.pad.restoreProfileOnly ? "Restore profile" : "Restore profile and settings"
-                    onClicked: root.pad.restore(root.pad.revision)
+                    enabled: review > 0 && review === App.navigation.validReview
+                    onClicked: App.navigation.proceed(review)
                 }
             }
         }
         Loader {
             Layout.fillWidth: true
             enabled: !root.replacing && !root.numberInput?.invalid
-            active: root.pad.loaded && !root.restoring && (root.section === "Macros" || root.section === "Vibration")
+            active: root.pad.loaded && !root.restoring && (root.sectionId === "macros" || root.sectionId === "vibration")
             sourceComponent: VaderLiveControls {
-                action: root.section === "Macros" ? "record" : "vibration"
+                pad: root.pad
+                action: root.sectionId === "macros" ? "record" : "vibration"
             }
         }
         Loader {
@@ -299,284 +319,7 @@ Kirigami.ScrollablePage {
             Layout.fillWidth: true
             enabled: root.pad.editable && !root.replacing
             active: root.pad.loaded && !root.restoring
-            sourceComponent: ({
-                "Controller": controller, "Device": settings, "Buttons": buttons, "Macros": macros,
-                "Sticks": sticks, "Triggers": triggers, "Gyro": gyro, "Vibration": vibration, "Lighting": lighting
-            })[root.section] ?? null
-        }
-    }
-
-    Component {
-        id: controller
-        ColumnLayout {
-            VaderLibraryDialog { id: library }
-            Kirigami.PromptDialog {
-                id: switchPrompt
-                objectName: "vaderSwitchPrompt"
-                property int revision
-                property int destination
-                function request(slot: int) {
-                    if (slot === root.pad.slot)
-                        return
-                    destination = slot
-                    revision = root.pad.revision
-                    open()
-                }
-                title: "Switch to profile " + destination + "?"
-                subtitle: "Switching can save pending changes on the controller to profile " + root.pad.slot
-                    + " even without Save. A recovery backup will be created before switching."
-                    + (root.pad.dirty ? "\nUnapplied profile edits, lighting changes and any macro draft will be discarded." : "")
-                standardButtons: Kirigami.Dialog.Cancel
-                customFooterActions: Kirigami.Action {
-                    objectName: "vaderSwitchConfirm"
-                    text: root.pad.dirty ? "Discard and switch" : "Switch profile"
-                    enabled: root.pad.editable && root.pad.revision === switchPrompt.revision
-                    onTriggered: {
-                        root.pad.switchSlot(switchPrompt.revision, switchPrompt.destination)
-                        switchPrompt.close()
-                    }
-                }
-            }
-            FormCard.FormHeader { title: "Profiles" }
-            FormCard.FormCard {
-                Repeater {
-                    objectName: "vaderProfileSlots"
-                    model: 4
-                    Controls.RadioDelegate {
-                        id: slotRow
-                        required property int index
-                        objectName: "vaderSlot" + (index + 1)
-                        Layout.fillWidth: true
-                        autoExclusive: false
-                        checkable: false
-                        checked: root.pad.slot === index + 1
-                        text: "Profile " + (index + 1) + (checked ? " · Active" : "")
-                        onClicked: switchPrompt.request(slotRow.index + 1)
-                    }
-                }
-            }
-            FormCard.FormCard {
-                FormCard.FormButtonDelegate {
-                    objectName: "openVaderLibrary"
-                    text: "Vader 5 Pro profile library…"
-                    description: "Import, export or copy a profile without changing controller settings."
-                    icon.name: "folder-open"
-                    onClicked: library.open()
-                }
-            }
-        }
-    }
-
-    Component { id: buttons; Apex6ButtonsEditor { editor: root.pad.buttons; visible: true } }
-    Component { id: macros; Apex6MacrosEditor { editor: root.pad.macros } }
-    Component { id: triggers; Apex6AnalogEditor { editor: root.pad.triggers } }
-    Component {
-        id: sticks
-        ColumnLayout {
-            Apex6AnalogEditor { Layout.fillWidth: true; editor: root.pad.sticks }
-            Apex6MotionMappingEditor { Layout.fillWidth: true; editor: root.pad.mouse }
-        }
-    }
-    Component {
-        id: gyro
-        ColumnLayout {
-            Apex6GyroEditor { Layout.fillWidth: true; editor: root.pad.gyro }
-            Apex6MotionMappingEditor { Layout.fillWidth: true; editor: root.pad.tilt }
-        }
-    }
-
-    // Keep immediate settings on the confirmed value until the controller
-    // replies. A failed write may never change the value in the model.
-    component SettingCombo: FormComboBox {
-        id: row
-        required property string setting
-        required property list<int> options
-        readonly property int confirmed: options.indexOf(root.globals[setting])
-        Binding on currentIndex { value: row.confirmed; restoreMode: Binding.RestoreNone }
-        onActivated: index => {
-            root.pad.writeSetting(setting, options[index])
-            currentIndex = confirmed
-        }
-    }
-
-    Component {
-        id: settings
-        FormCard.FormCard {
-            FormCard.FormTextDelegate {
-                text: "Controller-wide settings"
-                description: "Changes take effect immediately for every profile. A recovery copy is saved before each write."
-            }
-            FormCard.AbstractFormDelegate {
-                background: null
-                contentItem: RowLayout {
-                    Controls.Label { text: "Sleep after (minutes)"; Layout.fillWidth: true; wrapMode: Text.WordWrap }
-                    EditorSpinBox {
-                        objectName: "vaderSleep"
-                        immediate: true
-                        from: 0
-                        to: 255
-                        Binding on value { value: root.globals.sleep_time ?? 0; restoreMode: Binding.RestoreNone }
-                        onValueModified: {
-                            root.pad.writeSetting("sleep_time", value)
-                            value = root.globals.sleep_time ?? 0
-                        }
-                    }
-                }
-            }
-            SettingCombo {
-                objectName: "vaderReportRate"
-                text: "USB report rate"
-                setting: "usb_report_rate_hz"
-                options: [125, 250, 500, 1000]
-                model: ["125 Hz", "250 Hz", "500 Hz", "1000 Hz"]
-            }
-            SettingCombo {
-                objectName: "vaderStickResolution"
-                text: "Stick resolution"
-                setting: "stick_resolution"
-                options: [8, 9, 10, 11, 12]
-                model: ["8 bits", "9 bits", "10 bits", "11 bits", "12 bits"]
-            }
-            ModelSwitch {
-                objectName: "vaderLocalMapping"
-                text: "Local mapping and Turbo"
-                description: "For a local remap, hold Turbo, the extra button and the target together. "
-                    + "Omitting the target can prevent the profile from loading."
-                value: root.globals.local_mapping === true
-                onMoved: wanted => root.pad.writeSetting("local_mapping", wanted)
-            }
-            ModelSwitch {
-                text: "Switch profiles from the pad"
-                value: root.globals.quick_switch === true
-                onMoved: wanted => root.pad.writeSetting("quick_switch", wanted)
-            }
-            ModelSwitch {
-                text: "Stick centre auto-adjust"
-                value: root.globals.stick_center_auto_adjust === true
-                onMoved: wanted => root.pad.writeSetting("stick_center_auto_adjust", wanted)
-            }
-            ModelSwitch {
-                text: "Allow third-party control"
-                value: root.globals.allow_third_party === true
-                onMoved: wanted => root.pad.writeSetting("allow_third_party", wanted)
-            }
-            ModelSwitch {
-                text: "XInput Home button"
-                value: root.globals.xinput_home === true
-                onMoved: wanted => root.pad.writeSetting("xinput_home", wanted)
-            }
-        }
-    }
-
-    Component {
-        id: vibration
-        ColumnLayout {
-            Repeater {
-                objectName: "vaderVibrationRows"
-                model: ["grips", "left", "right"]
-                FormCard.FormCard {
-                    id: motor
-                    required property string modelData
-                    required property int index
-                    readonly property var feedback: root.pad.vibration[modelData] ?? ({})
-                    ModelSwitch {
-                        text: ["Rotary grips", "Left trigger", "Right trigger"][motor.index]
-                        value: motor.feedback.enabled === true
-                        onMoved: wanted => root.pad.setVibration(motor.modelData, "enabled", wanted)
-                    }
-                    SliderRow {
-                        objectName: "vaderLevel" + motor.index
-                        label: "Strength"
-                        description: motor.index === 0 ? "Changing strength enables both grips."
-                            : motor.feedback.strengthZero ? "The stored trigger strength is zero." : ""
-                        from: 1
-                        to: 5
-                        value: motor.feedback.level ?? 1
-                        onMoved: level => root.pad.setVibration(motor.modelData, "level", level)
-                    }
-                    FormCard.FormButtonDelegate {
-                        objectName: "vaderRestoreStrength" + motor.index
-                        visible: motor.feedback.strengthZero === true
-                        text: "Restore strength to level 1"
-                        description: "Keep the current trigger mode."
-                        onClicked: root.pad.setVibration(motor.modelData, "level", 1)
-                    }
-                }
-            }
-        }
-    }
-
-    Dialogs.ColorDialog {
-        id: colour
-        property int revision
-        property int index
-        function choose(row: int) {
-            revision = root.pad.revision
-            index = row
-            selectedColor = root.light.colours[row] ?? "#ffffff"
-            open()
-        }
-        title: "Lighting colour"
-        onAccepted: root.pad.setColour(revision, index, selectedColor.toString())
-    }
-
-    Component {
-        id: lighting
-        FormCard.FormCard {
-            id: lights
-            readonly property var colours: root.light.colours ?? []
-            FormComboBox {
-                objectName: "vaderLightMode"
-                text: "Effect"
-                model: root.pad.lightModes
-                currentIndex: root.light.mode ?? 0
-                onActivated: index => root.pad.setLight("mode", index)
-            }
-            SliderRow {
-                objectName: "vaderBrightness"
-                visible: root.light.mode > 0
-                label: "Brightness"
-                to: 100
-                value: root.light.brightness ?? 0
-                onMoved: n => root.pad.setLight("brightness", n)
-            }
-            SliderRow {
-                objectName: "vaderSpeed"
-                visible: root.light.mode > 1
-                label: "Speed"
-                to: 100
-                value: root.light.speed ?? 0
-                onMoved: n => root.pad.setLight("speed", n)
-            }
-            FormCard.AbstractFormDelegate {
-                visible: root.light.mode > 0 && root.light.mode < 4
-                background: null
-                contentItem: Flow {
-                    spacing: Kirigami.Units.smallSpacing
-                    Repeater {
-                        model: lights.colours
-                        Controls.Button {
-                            id: swatch
-                            required property int index
-                            required property string modelData
-                            text: modelData
-                            icon.name: "color-fill"
-                            icon.color: modelData
-                            onClicked: colour.choose(swatch.index)
-                        }
-                    }
-                    Controls.Button {
-                        text: "Add colour…"
-                        visible: root.light.mode !== 1 && lights.colours.length < 8
-                        onClicked: colour.choose(lights.colours.length)
-                    }
-                    Controls.Button {
-                        text: "Remove last"
-                        visible: lights.colours.length > 1
-                        onClicked: root.pad.setColour(root.pad.revision, lights.colours.length - 1, "")
-                    }
-                }
-            }
+            sourceComponent: NativeFeature { sectionId: root.sectionId }
         }
     }
 }

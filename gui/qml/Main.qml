@@ -34,78 +34,28 @@ Kirigami.ApplicationWindow {
     minimumWidth: Kirigami.Units.gridUnit * 30
     minimumHeight: Kirigami.Units.gridUnit * 24
 
-    // `kinds` is which sort of device a section belongs to, or null for one
-    // that belongs to the installation rather than to a device. The sidebar
-    // shows the sections of whichever device the picker is on -- see
-    // `sectionVisible` -- so choosing a dock does not leave Buttons and
-    // Macros on offer for a pad nobody is looking at.
-    //
-    // Legacy pad capabilities come from identity.CAPABILITIES. The native
-    // Apex 6 reports its screen capability directly.
-    readonly property var sections: [
-        // Every Flydigi device attached, and which pad and dock the rest of the
-        // window is showing. First because it is the answer to "what am I
-        // looking at", which is a question that did not exist while there
-        // could only be one of everything.
-        {name: "Devices", icon: "network-card", url: "pages/DevicesPage.qml",
-         kinds: null},
-        {name: "Controller", icon: "input-gaming", url: "pages/ControllerPage.qml",
-         kinds: ["pad"]},
-        // Next to Controller because the two are the same scope: what the pad
-        // itself holds, as opposed to what one of its four profiles does.
-        {name: "Device", icon: "preferences-system", url: "pages/DeviceSettingsPage.qml",
-         kinds: ["pad"]},
-        {name: "Buttons", icon: "input-keyboard", url: "pages/ButtonsPage.qml",
-         kinds: ["pad"]},
-        {name: "Macros", icon: "media-record", url: "pages/MacrosPage.qml",
-         kinds: ["pad"]},
-        {name: "Sticks", icon: "input-gamepad-symbolic", url: "pages/SticksPage.qml",
-         kinds: ["pad"]},
-        // Beside Sticks because that is what it drives, and the two are read
-        // together: a gyro mapping lands on a stick that already has a curve.
-        {name: "Gyro", icon: "gnumeric-object-arrow", url: "pages/GyroPage.qml",
-         kinds: ["pad"]},
-        {name: "Vibration", icon: "media-playback-start", url: "pages/VibrationPage.qml",
-         kinds: ["pad"]},
-        {name: "Triggers", icon: "input-gamepad", url: "pages/TriggersPage.qml",
-         kinds: ["pad"], needs: "adaptive_triggers"},
-        {name: "Lighting", icon: "color-management", url: "pages/LightingPage.qml",
-         kinds: ["pad"]},
-        {name: "Screen", icon: "video-display", url: "pages/ScreenPage.qml",
-         kinds: ["pad"], needs: "screen"},
-        // A pad section, not a global one: what it does is write a game's preset
-        // into a controller and choose that game's route.
-        {name: "Games", icon: "applications-games", url: "pages/GamesPage.qml",
-         kinds: ["pad"], needs: "adaptive_triggers"},
-        {name: "xHaptics", icon: "audio-volume-high", url: "pages/XHapticsPage.qml",
-         kinds: ["pad"]},
-        {name: "DualSense", icon: "input-gaming-symbolic", url: "pages/DualSensePage.qml",
-         kinds: ["pad"]},
-        // The charging dock's own pages. `kinds` is what keeps them and the pad's
-        // apart: a sidebar offering Buttons and Macros while a dock is
-        // selected would be offering to edit something that is not on screen.
-        {name: "Dock", icon: "battery-full-charging", url: "pages/DockPage.qml",
-         kinds: ["dock"]},
-        // Neither device's: udev rules, the daemon's unit and the menu entry
-        // belong to the installation.
-        {name: "Setup", icon: "configure", url: "pages/SetupPage.qml",
-         kinds: null}
-    ]
+    readonly property var sections: App.navigation.sections
+    property string sectionId: ""
+    property string currentPage: ""
+    property string shownKind: ""
+    // Kept as a property of the window so shell tests can inspect the loaded page.
+    readonly property bool showingVaderPage: currentPage === "Vader5Page"
+
+    function followSelection() {
+        const next = App.navigation.nextSection(sectionId, shownKind)
+        shownKind = App.navigation.kind
+        navigate(next)
+    }
+    onSectionsChanged: if (sectionId !== "") followSelection()
 
     readonly property bool showing: visible && visibility !== Window.Minimized
     onShowingChanged: {
-        if (!showing && App.vader5.liveAction)
-            App.vader5.stopLive()
+        if (!showing)
+            App.navigation.leavePage()
         App.setWindowVisible(showing)
     }
 
-    readonly property string discardWarning: [
-        App.profile.dirty || App.lighting.dirty || App.vader5.dirty
-            ? "Unapplied profile edits, lighting changes and any macro draft will be discarded." : "",
-        App.stagedChanges
-            ? "Changes applied only in memory may be lost when the controller sleeps. Save them first to keep them." : ""
-    ].filter(line => line.length > 0).join(" ")
-    property int closeRevision: -1
+    property int closeReview: 0
 
     function finishNumberEdit() {
         const field = activeFocusItem?.parent as EditorSpinBox
@@ -113,18 +63,19 @@ Kirigami.ApplicationWindow {
     }
 
     onClosing: (event) => {
-        if (App.screen.busy) {
+        if (closeReview) {
+            event.accepted = App.navigation.confirmClose(closeReview)
+            return
+        }
+        const review = App.navigation.prepare("close")
+        if (!review) {
             event.accepted = false
-            root.showPassiveNotification("The screen upload is still running. Keep the app open until it finishes.")
-        } else if (App.vader5.writing) {
+            root.showPassiveNotification(App.device.error)
+        } else if (App.navigation.requiresConfirmation) {
             event.accepted = false
-            root.showPassiveNotification("Wait for the Vader 5 Pro write to finish before quitting.")
+            quitPrompt.request(false)
         } else {
-            finishNumberEdit()
-            if (App.needsDiscard && closeRevision !== App.draftRevision) {
-                event.accepted = false
-                quitPrompt.request(false)
-            }
+            event.accepted = App.navigation.confirmClose(review)
         }
     }
 
@@ -132,109 +83,37 @@ Kirigami.ApplicationWindow {
         id: quitPrompt
         objectName: "quitDiscardDialog"
         property bool tray
-        property int revision
+        property int review
         function request(fromTray: bool) {
             tray = fromTray
-            revision = App.draftRevision
+            review = App.navigation.validReview
             open()
         }
         title: tray ? "Stop everything and quit?" : "Quit with unsaved changes?"
-        subtitle: root.discardWarning
+        subtitle: App.navigation.warning
         standardButtons: Kirigami.Dialog.Cancel
+        onClosed: App.navigation.cancel(review)
         customFooterActions: Kirigami.Action {
             objectName: "confirmQuitDiscard"
             text: quitPrompt.tray ? "Discard, stop and quit" : "Discard and quit"
-            enabled: !App.vader5.busy && !App.profile.writing && !App.lighting.writing
-                && !App.screen.busy && !App.vader5.writing && quitPrompt.revision === App.draftRevision
+            enabled: quitPrompt.review > 0 && quitPrompt.review === App.navigation.validReview
             onTriggered: {
-                quitPrompt.close()
                 if (quitPrompt.tray) {
-                    App.trayQuitConfirmed(quitPrompt.revision)
+                    App.navigation.confirmTrayQuit(quitPrompt.review)
                 } else {
-                    root.closeRevision = quitPrompt.revision
+                    root.closeReview = quitPrompt.review
                     root.close()
-                    root.closeRevision = -1
+                    root.closeReview = 0
                 }
+                quitPrompt.close()
             }
         }
     }
 
-    property int currentSection: -1
-    readonly property var nativeEditors: [
-        "Controller", "Device", "Buttons", "Macros", "Sticks", "Gyro", "Vibration", "Triggers", "Lighting"
-    ]
-
-    function indexOfSection(name) {
-        for (let i = 0; i < sections.length; ++i)
-            if (sections[i].name === name)
-                return i
-        return -1
-    }
-
-    // Whether a section belongs to the device the picker is on. Sections are
-    // hidden so each action keeps its index when switching device kinds.
-    function sectionVisible(index) {
-        const section = sections[index]
-        const kinds = section.kinds
-        if (kinds && kinds.indexOf(App.devices.currentKind) < 0)
-            return false
-        // A shared Triggers page can be replaced before the new profile
-        // loads or the cached capability bindings update. Decide using the
-        // selected row, even across a GPA6/legacy transition.
-        if (section.name === "Triggers")
-            return App.devices.currentVader5Gpa6 || App.devices.currentCode === "k6"
-                   || App.devices.capabilities[section.needs] === true
-        if (vader5Gpa6 && kinds)
-            return nativeEditors.indexOf(section.name) >= 0
-        if (section.name === "xHaptics")
-            return selectedCode === "k6" && (capabilities.trigger_haptic === true
-                   || capabilities.haptic_grip === true || App.xhaptics.running)
-        if (section.name === "DualSense")
-            return supportsDualSense
-        if (App.profile.apex6 && section.name === "Screen")
-            return App.screen.nativePanel
-        if (App.profile.apex6 && kinds && kinds.indexOf("pad") >= 0)
-            // Native Triggers uses scenes and response/zones through GPA6.
-            return nativeEditors.indexOf(section.name) >= 0
-        // `needs` is hardware, where `kinds` is which sort of device. A Vader
-        // is a pad and gets the pad's pages, but it has no screen and no force
-        // triggers -- so a Screen page for a panel it does not have, or the six
-        // trigger effects it cannot play, would be the window offering to
-        // configure something that is not there.
-        return !section.needs || capabilities[section.needs] === true
-    }
-
-    // Which kind of device the window last moved itself to. Picking a dock in
-    // the header opens the Dock page and picking a pad brings you back, which
-    // is what "one picker, one device" has to mean when the two kinds have
-    // different pages -- but only when the *kind* changes. Choosing the other
-    // pad while editing its lighting should not throw you back to Controller.
-    property string shownKind: ""
-
-    readonly property string deviceKind: App.devices.currentKind
-    readonly property bool vader5Gpa6: App.devices.currentVader5Gpa6
-    readonly property bool nativeProfile: App.profile.apex6
-    readonly property string selectedCode: App.devices.currentCode
-    readonly property var capabilities: App.devices.capabilities
-    readonly property bool supportsDualSense: capabilities.dualsense_relay === true
-    onSupportsDualSenseChanged: leaveHiddenPadPage()
-    onSelectedCodeChanged: leaveHiddenPadPage()
-    onNativeProfileChanged: leaveHiddenPadPage()
-    // Same section name, different model and write transaction. Replace the
-    // current page even when the sidebar index stays the same.
-    onVader5Gpa6Changed: {
-        if (currentSection >= 0)
-            openSection(sectionVisible(currentSection) ? currentSection : deviceHome())
-    }
     Connections {
-        target: App.vader5
-        function onTargetChanged() {
-            App.vader5.refreshOnConnect()
-        }
-        function onOpenRequested() {
-            if (root.vader5Gpa6)
-                root.openSection(root.indexOfSection("Controller"))
-        }
+        target: App.navigation
+        function onFinishInput() { root.finishNumberEdit() }
+        function onControllerRequested() { root.navigate("controller") }
     }
     Connections {
         target: App
@@ -245,6 +124,7 @@ Kirigami.ApplicationWindow {
             switchPad.selector = selector
             switchPad.configure = configure
             switchPad.revision = App.draftRevision
+            switchPad.review = App.navigation.validReview
             switchPad.open()
         }
     }
@@ -254,34 +134,20 @@ Kirigami.ApplicationWindow {
         property string selector
         property bool configure
         property int revision
+        property int review
+        onClosed: App.navigation.cancel(review)
         title: "Switch controllers with unsaved changes?"
-        subtitle: "Switch to " + selector + "? " + root.discardWarning
+        subtitle: "Switch to " + selector + "? " + App.navigation.warning
         standardButtons: Kirigami.Dialog.Cancel
         customFooterActions: Kirigami.Action {
             objectName: "confirmSwitchPad"
             text: "Discard and switch"
-            enabled: !App.vader5.busy && !App.profile.writing && !App.lighting.writing
-                && switchPad.revision === App.draftRevision
+            enabled: switchPad.review > 0 && switchPad.review === App.navigation.validReview
             onTriggered: {
                 App.confirmPad(switchPad.selector, switchPad.configure, switchPad.revision)
                 switchPad.close()
             }
         }
-    }
-
-    function deviceHome() {
-        return indexOfSection(deviceKind === "dock" ? "Dock" : "Controller")
-    }
-    function leaveHiddenPadPage() {
-        if (currentSection >= 0 && !sectionVisible(currentSection))
-            openSection(deviceHome())
-    }
-
-    onDeviceKindChanged: {
-        if (deviceKind === shownKind)
-            return
-        shownKind = deviceKind
-        openSection(deviceHome())
     }
 
     // The window's own view of what it is showing. `pageStack` is a Kirigami
@@ -344,16 +210,14 @@ Kirigami.ApplicationWindow {
     // which is a thing a person does occasionally, against a cost that was
     // being paid on every notification, which is a thing the pad does
     // constantly.
-    property bool showingVaderPage: false
-
-    function pageFor(index, vader) {
-        const url = Qt.resolvedUrl(vader ? "pages/Vader5Page.qml" : sections[index].url)
+    function pageFor(section) {
+        const url = Qt.resolvedUrl("pages/" + section.page + ".qml")
         const component = Qt.createComponent(url, Component.PreferSynchronous)
         if (component.status === Component.Error) {
             console.error("cannot load " + url + ": " + component.errorString())
             return null
         }
-        return component.createObject(pageStack, vader ? {section: sections[index].name} : {})
+        return component.createObject(pageStack, App.navigation.pageProperties(section.key))
     }
 
     // Drop a page the window has navigated away from.
@@ -367,18 +231,21 @@ Kirigami.ApplicationWindow {
         page.destroy(1000)
     }
 
-    function openSection(index) {
-        const vader = vader5Gpa6 && nativeEditors.indexOf(sections[index].name) >= 0
-        if (index === currentSection && vader === showingVaderPage)
+    // Expose the sidebar by index for callers that inspect the entire drawer.
+    function openSection(index) { navigate(sections[index].key) }
+
+    function navigate(key) {
+        const section = sections.find(item => item.key === key)
+        if (!section || (key === sectionId && section.page === currentPage))
             return
-        const page = pageFor(index, vader)
+        finishNumberEdit()
+        const page = pageFor(section)
         if (!page)
             return
-        if (App.vader5.liveAction)
-            App.vader5.stopLive()
+        App.navigation.leavePage()
         const leaving = pageStack.currentItem
-        currentSection = index
-        showingVaderPage = vader
+        sectionId = key
+        currentPage = section.page
         // replace() on an empty stack has nothing to replace and drops the
         // page on the floor -- it still gets created, just never shown.
         if (pageStack.depth === 0)
@@ -401,7 +268,6 @@ Kirigami.ApplicationWindow {
         // be visible from every section.
         header: DeviceStatus {
             objectName: "deviceStatus"
-            onAboutToReload: root.finishNumberEdit()
         }
 
         // One action per entry in `sections`, built from the list rather than
@@ -425,10 +291,10 @@ Kirigami.ApplicationWindow {
                 objectName: "section" + root.sections[section].name
                 text: root.sections[section].name
                 icon.name: root.sections[section].icon
-                visible: root.sectionVisible(section)
+                visible: root.sections[section].visible
                 checkable: true
-                checked: root.currentSection === section
-                onTriggered: root.openSection(section)
+                checked: root.sectionId === root.sections[section].key
+                onTriggered: root.navigate(root.sections[section].key)
             }
         }
 
@@ -436,7 +302,8 @@ Kirigami.ApplicationWindow {
         // Kirigami 6.13's drawer menu button during startup.
         actions: {
             const built = []
-            for (let i = 0; i < root.sections.length; ++i)
+            // Allocate once. Availability changes update the existing actions.
+            for (let i = 0; i < App.navigation.sectionCount; ++i)
                 built.push(sectionAction.createObject(navigationDrawer, {section: i}))
             return built
         }
@@ -486,8 +353,8 @@ Kirigami.ApplicationWindow {
     Binding {
         target: App.dsmode
         property: "polling"
-        value: root.showing && !root.vader5Gpa6 && (root.currentSection === root.indexOfSection("Controller")
-                                || root.currentSection === root.indexOfSection("DualSense"))
+        value: root.showing && App.navigation.pollController
+               && (root.sectionId === "controller" || root.sectionId === "dualsense")
     }
 
     // Progress messages are transient by nature, so they pass through rather
@@ -505,7 +372,8 @@ Kirigami.ApplicationWindow {
         // because it answers "what is attached", but the pad is what the app is
         // for, and a desk with one of everything should not have to click past
         // an inventory of it on every launch.
-        openSection(deviceHome())
+        App.navigation.activate()
+        followSelection()
         // Opening the device is deliberately not something App's constructor
         // does -- see gui/app.py. This is a no-op if a test already started it.
         //

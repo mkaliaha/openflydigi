@@ -6,6 +6,7 @@
 import zlib
 
 from .. import gpa6
+from ..domain.devices import OperationCancelled
 from ..codecs.gpa6.blocks import global_field
 from ..codecs.gpa6.motors import MotorConfig, SIDES
 
@@ -53,6 +54,10 @@ def save_slot(protocol, slot, *, verify=None, expected_mapping=None):
         if verify is not None:
             verify()
         protocol.save_slot(slot, expected_mapping=expected_mapping)
+    except OperationCancelled:
+        # A standalone Save can be cancelled before A7. No flash command
+        # was sent, so a missing-acknowledgement warning would be misleading.
+        raise
     except Exception as exc:
         error = SaveTimeout if isinstance(exc, gpa6.ReplyTimeout) else SaveUnconfirmed
         raise error(f"Save unconfirmed. Reload and verify after reconnect. {exc}") from exc

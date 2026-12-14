@@ -38,14 +38,7 @@ Kirigami.ScrollablePage {
             Layout.fillWidth: true
             active: App.profile.apex6 && App.profile.loaded
             visible: active
-            sourceComponent: Apex6AnalogEditor { editor: App.profile.nativeSticks }
-        }
-
-        Loader {
-            Layout.fillWidth: true
-            active: App.profile.nativeMouse.available
-            visible: active
-            sourceComponent: Apex6MotionMappingEditor { editor: App.profile.nativeMouse }
+            sourceComponent: NativeFeature { sectionId: "sticks" }
         }
 
         FormCard.FormHeader {

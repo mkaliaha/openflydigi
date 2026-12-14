@@ -148,7 +148,7 @@ UNGATED_BY_DESIGN = {
         "selection is not permission, by design",
 }
 
-OPENS_A_PAD = ("registry.open_pad(", "device.Controller(", " Controller()",
+OPENS_A_PAD = ("registry.open_pad(", "bus.open_pad(", "device.Controller(", " Controller()",
                "Controller(self.path)", "registry.open_device(")
 
 
@@ -186,12 +186,11 @@ def test_everything_that_opens_a_pad_to_write_takes_the_guard():
                 if ("identity.require" in body or "models.require" in body
                         or "registry.verify_legacy(" in body):
                     continue
-                # The inventory CLI passes its only raw handle to the
-                # restricted native reader. Nickname writes re-open through
-                # the checked legacy path after the confirmation.
-                if (rel == "flydigi/cli/devices.py" and body.count("registry.open_pad(") == 1
-                        and "vader5.snapshot(ctrl, expected_uid=" in body
-                        and "registry.open_verified_legacy(" in body):
+                # Dedicated diagnostic reader never exposes its handle.
+                # A normal legacy identity request is invalid on this build.
+                if (rel == "flydigi/drivers/vader5.py" and body.count("bus.open_pad(") == 1
+                        and "return snapshot(ctrl, expected_uid=expected_uid)" in body
+                        and "identity.identify(ReadOnly(ctrl))" in body):
                     continue
                 # GPA6 Vader must refuse the legacy identity.require gate.
                 # Both the initial read and a write re-identify the open

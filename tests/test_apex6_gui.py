@@ -49,9 +49,13 @@ from flydigi.drivers.settings import ApexSettings, LegacySettings, VaderSettings
 from flydigi.mock.apex6 import FakeApex6, FakeVader5
 from gui.app import App
 from gui.models.lighting import LightingModel
-from gui.models.profile import LegacyReset, ProfileModel
+from gui.models.profile import ProfileModel
+from gui.jobs.requests import LegacyReset
 from gui.models.apex6_buttons import SOURCES
-from gui.worker import DeviceWorker
+from gui.worker import DeviceThread, DeviceWorker
+from gui.jobs import reports
+from gui.jobs.base import Completion, Progress
+from gui.jobs.live import upload_legacy_screen
 from tests.qml_harness import TestPad
 
 QT = QCoreApplication.instance() or QCoreApplication([])
@@ -99,9 +103,354 @@ class MockBusTests(unittest.TestCase):
 
     def select(self, row, pad):
         self.app.devices.select(row)
-        until(lambda: self.app.thread.worker._ctrl is pad and self.app.device.connected
+        until(lambda: self.app.thread.worker.executor._ctrl is pad and self.app.device.connected
               and self.app.settings.loaded and self.app.profile.loaded
               and self.app.settings.apex6 == (getattr(pad, "dialect", None) == "gpa6"))
+
+
+class DeviceQueueTests(unittest.TestCase):
+    def delayed(self):
+        # Hold the queued values, not mutable model objects, and explicitly
+        # choose delivery order. The production queue is serialized.
+        port = DeviceWorker()
+        port.submitted.disconnect(port._queue.execute)
+        self.submissions = []
+        port.submitted.connect(self.submissions.append)
+        return port
+
+    def test_selection_reentered_during_completion_cannot_receive_old_reports(self):
+        for stop in (False, True):
+            with self.subTest(stop=stop):
+                port = self.delayed()
+                port.load_profile(0)
+                job, = self.submissions
+                events = []
+                port.profile_loaded.connect(
+                    lambda *_: port.request_stop() if stop else port.select_pad("uid:" + "b" * 26))
+                port.active_changed.connect(events.append)
+                port.failed.connect(events.append)
+                port.pad_unavailable.connect(lambda: events.append("unavailable"))
+                port._complete(Completion(job, (
+                    reports.PadUnavailable(), reports.ProfileLoaded(0, b"old", ""),
+                    reports.ActiveChanged(0), reports.Failed("old failure"))))
+                self.assertEqual(events, [])
+                self.assertNotIn(job.sequence, port._pending)
+
+    def test_selection_reentered_during_screen_failure_releases_its_guard_once(self):
+        port = self.delayed()
+        port.upload_screen([], 100, False, "uid:" + "a" * 26, "k5")
+        job, = self.submissions
+        events = []
+        port.failed.connect(lambda *_: port.select_pad("uid:" + "b" * 26))
+        port.screen_finished.connect(events.append)
+        port.pad_unavailable.connect(lambda: events.append("unavailable"))
+        port._complete(Completion(job, (
+            reports.PadUnavailable(), reports.Failed("old failure"), reports.ScreenFinished(False))))
+        self.assertEqual(events, [False])
+
+    def test_cached_handle_must_still_qualify_for_takeover_and_each_trigger_binding(self):
+        from flydigi.mock.pad import FakePad
+
+        for action, model, swap, expected in (("binding", 128, "before", []),
+                                               ("binding", 128, "during", [82]),
+                                               ("binding", 130, "", []),
+                                               ("binding", 128, "", [82, 82]),
+                                               ("takeover", 128, "before", []),
+                                               ("takeover", 128, "", [17]),
+                                               ("takeover", 130, "", [17])):
+            with self.subTest(action=action, model=model, swap=swap):
+                port = DeviceWorker()
+                pad = FakePad(device_type=model)
+                port.select_pad("uid:" + pad.uid)
+                port.set_pad_ready(True)
+                port.executor._ctrl, port.executor._uid = pad, pad.uid
+                if swap == "before":
+                    pad.uid = "cc" * 13
+                sent = []
+                send = pad.send
+
+                def trace(report, **kwargs):
+                    result = send(report, **kwargs)
+                    if report[3] in (17, 82):
+                        sent.append(report[3])
+                        if swap == "during":
+                            pad.uid = "cc" * 13
+                    return result
+
+                with patch.object(pad, "send", trace):
+                    if action == "binding":
+                        port.apply_vibration({"vibParams": "16,16,16,16"})
+                    else:
+                        port.set_third_party(True)
+                self.assertEqual(sent, expected)
+
+    def test_return_to_same_controller_cannot_transfer_identical_lighting_authority(self):
+        port = self.delayed()
+        uid = "af" * 16
+        selector = "uid:" + uid
+        port.select_pad(selector)
+        port.set_pad_ready(True)
+        args = (b"new", b"old", True, uid, 0)
+        port.write_apex6_lighting(*args)
+        old = self.submissions[-1]
+        port.select_pad("uid:" + "bc" * 16)
+        port.select_pad(selector)
+        port.set_pad_ready(True)
+        port.write_apex6_lighting(*args)
+        new = self.submissions[-1]
+        self.assertNotEqual(old.target.generation, new.target.generation)
+        self.assertFalse(old.eligible())
+        self.assertTrue(new.eligible())
+        events = []
+        port.status.connect(events.append)
+        port.failed.connect(events.append)
+        port.lighting_write_failed.connect(lambda *_: events.append("failed"))
+        port._progress(Progress(old, reports.Status("old progress")))
+        port._complete(Completion(old, (reports.Failed("old failure"),)))
+        self.assertEqual(events, [])
+        port._complete(Completion(new, (reports.LightingWriteFailed(b"new", uid, 0),)))
+        port._complete(Completion(new, (reports.Failed("duplicate"),)))
+        self.assertEqual(events, ["failed"])
+
+    def test_late_identical_read_cannot_supersede_the_later_submission(self):
+        port = self.delayed()
+        port.load_profile(0)
+        port.load_profile(0)
+        old, new = self.submissions
+        self.assertNotEqual(old.sequence, new.sequence)
+        events = []
+        port.profile_loaded.connect(lambda _, data, __: events.append(data))
+        port.failed.connect(events.append)
+        port._complete(Completion(new, (reports.ProfileLoaded(0, b"latest", ""),)))
+        port._complete(Completion(old, (reports.ProfileLoaded(0, b"old", ""), reports.Failed("late"))))
+        self.assertEqual(events, [b"latest"])
+
+    def test_device_loss_on_io_thread_revokes_queued_write_before_gui_receives_failure(self):
+        # The GUI has not yet handled the disconnected signal, so the queue
+        # itself must invalidate old authority. A reconnect is a new owner.
+        port = self.delayed()
+        port.refresh_info()
+        port.set_third_party(True)
+        read, write = self.submissions
+        queue = port._queue
+        queue.completed.disconnect(port._complete)
+        with patch.object(port.executor, "_controller", side_effect=OSError("unplugged")), \
+                patch("flydigi.motion.set_raw_data") as setter:
+            queue.execute(read)
+            self.assertFalse(write.eligible())
+            queue.execute(write)
+            setter.assert_not_called()
+        port.set_pad_ready(False)
+        port.set_pad_ready(True)
+        port.set_third_party(True)
+        self.assertTrue(self.submissions[-1].eligible())
+
+    def test_dock_upload_checks_ownership_after_encoding_and_drains_after_start(self):
+        from flydigi import charger
+        from flydigi.mock.dock import FakeDock
+        from gui.models.dock import DockModel
+
+        for event in ("replace", "retire", "reselect", "after start"):
+            with self.subTest(event=event):
+                port = DeviceWorker()
+                dock = FakeDock()
+                selector = "uid:" + dock.uid.hex()
+                model = DockModel()
+                model.selectionChanged.connect(port.select_dock)
+                model.lightingRequested.connect(port.write_dock_lighting)
+                model.setSelector(selector)
+                encode = charger.serialise
+
+                def during_encoding(config):
+                    result = encode(config)
+                    if event == "replace":
+                        dock.uid = b"\xcc" * 13
+                    if event == "retire":
+                        model.setSelector("")
+                    return result
+
+                def reselect():
+                    if model.busy:
+                        model.setSelector("")
+                        model.setSelector(selector)
+
+                if event == "reselect":
+                    model.busyChanged.connect(reselect)
+                if event == "after start":
+                    port.dock_progress.connect(lambda *_: model.setSelector(""))
+                with patch("flydigi.registry.open_dock", return_value=dock), \
+                        patch.object(charger, "serialise", during_encoding):
+                    model.apply()
+                if event == "after start":
+                    self.assertTrue(dock.packs)
+                    self.assertEqual(len(dock.packs), dock.advertised_packs)
+                else:
+                    self.assertIsNone(dock.advertised_packs)
+
+    def test_removing_a_dock_revokes_its_pending_switch(self):
+        from flydigi.domain.dock import DockSelection, SwitchRequest
+        first = DockSelection("uid:" + "ab" * 13)
+        port = self.delayed()
+        port.select_dock(first)
+        change = SwitchRequest(first, "led_sync", False, True)
+        port.set_dock_switch(change)
+        queued, = self.submissions
+        port.select_dock(DockSelection(""))
+        self.assertFalse(queued.eligible())
+        port.select_dock(DockSelection("uid:" + "cd" * 13))
+        port.set_dock_switch(change)
+        self.assertEqual(self.submissions, [queued])
+        port.select_dock(DockSelection(first.selector))
+        port.set_dock_switch(change)
+        self.assertEqual(self.submissions, [queued])
+        with patch("flydigi.registry.open_dock") as opened:
+            port._queue.execute(queued)
+            opened.assert_not_called()
+
+    def test_shutdown_skips_queued_operations_and_closes_on_the_handle_thread(self):
+        thread = DeviceThread()
+        self.addCleanup(thread.stop)
+        port = thread.worker
+        port.set_pad_ready(True)
+        opened, release = threading.Event(), threading.Event()
+        threads = []
+        pad = TestPad()
+
+        def wait_for_read(ctrl):
+            threads.append(threading.get_ident())
+            opened.set()
+            release.wait(5)
+            return {"device_type": 128}
+
+        def close():
+            threads.append(threading.get_ident())
+
+        port.executor._ctrl = pad
+        with patch("flydigi.motion.read_info", side_effect=wait_for_read), \
+                patch.object(pad, "close", side_effect=close), \
+                patch("flydigi.motion.set_raw_data") as write:
+            port.refresh_info()
+            self.assertTrue(opened.wait(2))
+            port.set_third_party(True)
+            port.request_stop()
+            release.set()
+            self.assertTrue(thread.stop())
+            write.assert_not_called()
+        self.assertEqual(len(threads), 2)
+        self.assertEqual(threads[0], threads[1])
+        self.assertNotEqual(threads[0], threading.get_ident())
+
+    def test_retirement_while_waiting_for_legacy_identity_prevents_selection(self):
+        from flydigi.drivers.access import verify_handle
+
+        port = self.delayed()
+        pad = TestPad()
+        port.executor._ctrl, port.executor._uid = pad, pad.uid
+        port.load_profile(1)
+        job, = self.submissions
+
+        def retire(*args, **kwargs):
+            result = verify_handle(*args, **kwargs)
+            job.target.retired.set()
+            return result
+
+        with patch("flydigi.drivers.legacy_sessions.verify_handle", retire), \
+                patch.object(legacy_profiles, "select_and_read", wraps=legacy_profiles.select_and_read) as read:
+            port._queue.execute(job)
+        read.assert_not_called()
+
+    def test_last_identity_read_can_still_cancel_a2_or_standalone_a7(self):
+        from flydigi.drivers.native import ApexEditor
+
+        for action in ("select", "save"):
+            with self.subTest(action=action):
+                port = self.delayed()
+                pad = FakeApex6()
+                port.executor._ctrl, port.executor._uid = pad, pad.uid
+                if action == "select":
+                    port.load_profile(1)
+                else:
+                    before = pad.ram(4)
+                    port.write_apex6_lighting(before, before, True, pad.uid, pad.slot)
+                job, = self.submissions
+                original = ApexEditor.check_destination
+
+                def retire(editor, *args, **kwargs):
+                    state = original(editor, *args, **kwargs)
+                    job.target.retired.set()
+                    return state
+
+                with patch.object(ApexEditor, "check_destination", retire):
+                    port._queue.execute(job)
+                self.assertTrue(job.target.retired.is_set())
+                self.assertFalse({0xa2, 0xa4, 0xa7}.intersection(cmd for cmd, _ in pad.history))
+                self.assertNotIn(pad.uid, port.executor._unverified_profiles)
+
+    def test_retirement_after_a4_begin_aborts_without_committing_the_draft(self):
+        port = self.delayed()
+        pad = FakeApex6()
+        port.executor._ctrl, port.executor._uid = pad, pad.uid
+        before = pad.ram(4)
+        after = blocks.encode_lighting({"base": dict(mode=5, config=dict(brightness=25, speed=40))})
+        port.write_apex6_lighting(after, before, True, pad.uid, pad.slot)
+        job, = self.submissions
+        send = pad.send
+
+        def retire(report, **kwargs):
+            reply = send(report, **kwargs)
+            if report[3] == 0xa4 and report[5] == 0:
+                job.target.retired.set()
+            return reply
+
+        with patch.object(pad, "send", retire):
+            port._queue.execute(job)
+        self.assertEqual([body[0] for cmd, body in pad.history if cmd == 0xa4 and body[0] != 1], [0, 3])
+        self.assertNotIn(0xa7, [cmd for cmd, _ in pad.history])
+        self.assertEqual(pad.ram(4), before)
+
+    def test_retirement_after_commit_does_not_cancel_rollback_of_a_lost_reply(self):
+        port = self.delayed()
+        pad = FakeApex6()
+        port.executor._ctrl, port.executor._uid = pad, pad.uid
+        before = pad.ram(4)
+        after = blocks.encode_lighting({"base": dict(mode=5, config=dict(brightness=25, speed=40))})
+        port.write_apex6_lighting(after, before, True, pad.uid, pad.slot)
+        job, = self.submissions
+        send = pad.send
+
+        def interrupt(report, **kwargs):
+            reply = send(report, **kwargs)
+            if report[3] == 0xa4 and report[5] == 2 and not job.target.retired.is_set():
+                job.target.retired.set()
+                raise gpa6.ReplyTimeout("lost commit")
+            return reply
+
+        with patch.object(pad, "send", interrupt):
+            port._queue.execute(job)
+        self.assertEqual(sum(cmd == 0xa4 and body[0] == 2 for cmd, body in pad.history), 2)
+        self.assertNotIn(0xa7, [cmd for cmd, _ in pad.history])
+        self.assertEqual(pad.ram(4), before)
+
+    def test_worker_progress_and_completion_run_on_the_gui_thread(self):
+        thread = DeviceThread()
+        self.addCleanup(thread.stop)
+        port = thread.worker
+        port.set_pad_ready(True)
+        observed, sent = [], []
+        port.status.connect(lambda message: observed.append((message, threading.get_ident())))
+        port.active_changed.connect(lambda slot: observed.append((slot, threading.get_ident())))
+
+        def reply(task, io):
+            sent.append(threading.get_ident())
+            io.publish(reports.Status("progress"))
+            io.publish(reports.ActiveChanged(2))
+
+        with patch("gui.jobs.controller.ReadStatus.run", reply):
+            port.refresh_status()
+            until(lambda: len(observed) == 2)
+        gui = threading.get_ident()
+        self.assertNotEqual(sent, [gui])
+        self.assertEqual(observed, [("progress", gui), (2, gui)])
 
 
 class SettingsParityTests(MockBusTests):
@@ -178,7 +527,7 @@ class SettingsParityTests(MockBusTests):
         from contextlib import contextmanager
         from flydigi.application.settings import SettingChange
         from flydigi.domain.devices import Driver
-        from gui.models.settings import SettingsRequest, SettingsTarget
+        from gui.jobs.requests import SettingsRequest, SettingsTarget
 
         worker = DeviceWorker()
         for pad, driver in ((TestPad(), Driver.LEGACY), (FakeApex6(), Driver.APEX6)):
@@ -194,7 +543,7 @@ class SettingsParityTests(MockBusTests):
 
                 change = SettingChange(pad.uid, "quick_switch", False)
                 request = SettingsRequest(target, 1, change.name, change)
-                with patch.object(worker, "_controller", return_value=pad), \
+                with patch.object(worker.executor, "_controller", return_value=pad), \
                         patch.object(pad, "claim", retire_on_claim):
                     worker.settings_job(request)
                 if driver is Driver.LEGACY:
@@ -924,7 +1273,7 @@ class VaderGpa6Tests(MockBusTests):
         self.vader.history = deque()
 
         def poll():
-            self.app._poll_pad()
+            self.app.selection.poll_pad()
             until(lambda: not editor._checking)
 
         revision = editor.revision
@@ -1065,10 +1414,32 @@ class VaderGpa6Tests(MockBusTests):
         self.vader.history = deque()
         self.editor.writeProfile(self.editor.revision, True)
         request = self.editor._pending
+        self.assertTrue(request.dispatched.wait(3))
         self.app.shutdown()
         self.assertIsNone(self.app.thread)
         self.assertFalse(self.editor.writing or request.cancelled.is_set())
         self.assertEqual([cmd for cmd, _ in self.vader.history].count(0xa7), 1)
+
+    def test_shutdown_cancels_a_queued_save_without_sending_a7(self):
+        self.open_editor()
+        self.vader.history = deque()
+        port = self.app.thread.worker
+        blocked = threading.Event()
+
+        def occupied(task, io):
+            blocked.set()
+            io.stopping.wait(3)
+
+        with patch("gui.jobs.devices.ScanRelays.run", occupied):
+            port.refresh_sessions()
+            self.assertTrue(blocked.wait(3))
+            self.editor.writeProfile(self.editor.revision, True)
+            request = self.editor._pending
+            self.app.shutdown()
+        self.assertIsNone(self.app.thread)
+        self.assertTrue(request.done.is_set() and request.cancelled.is_set())
+        self.assertFalse(self.editor.writing or request.dispatched.is_set())
+        self.assertNotIn(0xa7, [cmd for cmd, _ in self.vader.history])
 
     def test_shutdown_waits_past_the_normal_thread_timeout_for_a_restore(self):
         self.open_editor()
@@ -1129,7 +1500,7 @@ class VaderGpa6Tests(MockBusTests):
         macros.newId = 7
         before = editor.nativeConfig.blocks()
         pair = [dict(key="x", delay=0, event=1), dict(key="x", delay=50, event=0)]
-        with patch("gui.worker.vader5_live.record", return_value=pair) as capture:
+        with patch("flydigi.vader5_live.record", return_value=pair) as capture:
             editor.startLive(editor.revision, "record")
             self.assertFalse(editor.busy)
             self.assertIn("already used", editor.message)
@@ -1149,7 +1520,7 @@ class VaderGpa6Tests(MockBusTests):
         self.open_editor()
         editor = self.editor
         steps = [dict(key="a", delay=0, event=1), dict(key="a", delay=20, event=0)]
-        with patch("gui.worker.vader5_live.record", return_value=steps):
+        with patch("flydigi.vader5_live.record", return_value=steps):
             editor.startLive(editor.revision, "record")
             until(lambda: not editor.busy)
         self.assertIn("Review the recorded draft", editor.message)
@@ -1163,7 +1534,7 @@ class VaderGpa6Tests(MockBusTests):
         before = editor.nativeConfig.blocks()
         pair = [dict(key="x", delay=0, event=1), dict(key="x", delay=50, event=0)]
         for steps in ([], pair * 17, [dict(key="home", delay=0, event=1)]):
-            with self.subTest(steps=len(steps)), patch("gui.worker.vader5_live.record", return_value=steps):
+            with self.subTest(steps=len(steps)), patch("flydigi.vader5_live.record", return_value=steps):
                 editor.startLive(editor.revision, "record")
                 until(lambda: not editor.busy)
                 self.assertFalse(editor.dirty)
@@ -1184,7 +1555,7 @@ class VaderGpa6Tests(MockBusTests):
 
         states = []
         editor.changed.connect(lambda: states.append(editor.recording))
-        with patch("gui.worker.vader5_live.record", side_effect=delayed):
+        with patch("flydigi.vader5_live.record", side_effect=delayed):
             editor.startLive(editor.revision, "record")
             request = editor._pending
             until(started.is_set)
@@ -1218,7 +1589,7 @@ class VaderGpa6Tests(MockBusTests):
             stopped.set()
             return steps
 
-        with patch("gui.worker.vader5_live.record", side_effect=run):
+        with patch("flydigi.vader5_live.record", side_effect=run):
             editor.startLive(editor.revision, "record")
             until(lambda: started.is_set() and editor.recording)
             self.assertEqual(editor.liveAction, "record")
@@ -1236,7 +1607,7 @@ class VaderGpa6Tests(MockBusTests):
             self.assertEqual(editor.nativeConfig.mapping.macros()[0]["steps"], steps)
         started.clear()
         stopped.clear()
-        with patch("gui.worker.vader5_live.test_vibration", side_effect=run):
+        with patch("flydigi.vader5_live.test_vibration", side_effect=run):
             editor.startLive(editor.revision, "vibration")
             until(started.is_set)
             self.picker.select(0)
@@ -1258,7 +1629,7 @@ class VaderGpa6Tests(MockBusTests):
         self.assertEqual(data["schema"], "openflydigi.vader5.snapshot.v1")
         self.assertEqual((data["uid"], data["active_slot"]), (self.vader.uid, 2))
         self.assertEqual(self.picker.pad, "uid:" + self.apex.uid)
-        self.assertIs(self.app.thread.worker._ctrl, self.apex)
+        self.assertIs(self.app.thread.worker.executor._ctrl, self.apex)
         self.assertTrue(self.app.lighting.dirty)
         self.assertTrue(self.app.padReady)
 
@@ -1289,18 +1660,18 @@ class VaderGpa6Tests(MockBusTests):
             self.assertEqual(self.picker.pad, original)
             self.assertTrue(self.editor.lightingDirty)
             self.app.confirmPad(selector, False, self.app.draftRevision)
-            until(lambda: not self.app._pending_selections)
+            until(lambda: not self.app.selection.pending_selections)
             self.assertEqual(self.picker.pad, selector)
             self.assertTrue(self.app.dsmode.running)
             self.assertFalse(self.app.padReady or self.editor.loaded or self.app.dsmode.canStart)
-            self.assertEqual(self.app.thread.worker._selector, "")
+            self.assertEqual(self.app.thread.worker.executor._selector, "")
             self.assertEqual(self.desktop.value("desktop/lastPad"), original)
 
     def test_no_legacy_editor_or_relay_after_selecting_or_reconnecting(self):
         legacy = mock.instance("mock:pad2")
         self.select(2, legacy)
         self.picker.select(1)
-        until(lambda: self.app.thread.worker._ctrl is None and not self.app.profile.loaded)
+        until(lambda: self.app.thread.worker.executor._ctrl is None and not self.app.profile.loaded)
         self.assertTrue(self.picker.currentVader5Gpa6)
         self.assertEqual(self.picker.capabilities, {})
         self.assertEqual(self.picker.relay_target(), ("", "", False))
@@ -1313,7 +1684,7 @@ class VaderGpa6Tests(MockBusTests):
         self.assertFalse(self.output.exists())
         self.picker.devicesReceived(list(reversed(devices)))
         self.assertTrue(self.picker.currentVader5Gpa6)
-        self.assertEqual(self.app.thread.worker._selector, "")
+        self.assertEqual(self.app.thread.worker.executor._selector, "")
         self.assertEqual({cmd for cmd, _ in self.vader.history}, {1, 4, 7})
 
     def test_dialog_cannot_follow_a_reused_node(self):
@@ -1396,7 +1767,7 @@ class PickerStartupTests(MockBusTests):
         self.assertEqual([(r.request.name, r.confirmed) for r in replies], [("sleep_minutes", True)])
         # Check the handle and the device bytes independently of the picker's
         # cached row and the settings model's optimistic value.
-        self.assertEqual(worker._ctrl.uid, legacy.uid)
+        self.assertEqual(worker.executor._ctrl.uid, legacy.uid)
         self.assertFalse(self.app.settings.apex6)
         self.assertFalse(self.app.profile.apex6)
         self.assertEqual(settings.read_status(legacy)["sleep_minutes"], 23)
@@ -1416,7 +1787,7 @@ class PickerStartupTests(MockBusTests):
         self.select(1, native)
         self.app.shutdown()
         self.launch()
-        self.assertIs(self.app.thread.worker._ctrl, native)
+        self.assertIs(self.app.thread.worker.executor._ctrl, native)
         self.assertTrue(self.app.settings.apex6)
         self.assertEqual(self.app.devices.currentIndex, 1)
         self.assertEqual(prefs.Prefs().primary_pad(), "uid:" + legacy.uid)
@@ -1443,7 +1814,7 @@ class PickerStartupTests(MockBusTests):
         saved.set_primary_pad("uid:" + legacy.uid)
         saved.save()
         self.launch()
-        self.assertIs(self.app.thread.worker._ctrl, native)
+        self.assertIs(self.app.thread.worker.executor._ctrl, native)
         self.assertEqual(self.app.devices.daemonPadIndex, 1)
         self.assertFalse(self.desktop.contains("desktop/lastPad"))
         self.assertEqual(prefs.Prefs().primary_pad(), "uid:" + legacy.uid)
@@ -1457,7 +1828,7 @@ class PickerStartupTests(MockBusTests):
         self.app.shutdown()
         self.configure(("k5", "k6"), (False, True))
         self.launch()
-        self.assertIs(self.app.thread.worker._ctrl, native)
+        self.assertIs(self.app.thread.worker.executor._ctrl, native)
         self.assertEqual(self.desktop.value("desktop/lastPad"), "uid:" + legacy.uid)
         self.assertEqual(prefs.Prefs().primary_pad(), "uid:" + legacy.uid)
         self.select(0, native)
@@ -1465,7 +1836,7 @@ class PickerStartupTests(MockBusTests):
         self.app.shutdown()
         self.configure(("k5", "k6"), (True, True))
         self.launch()
-        self.assertIs(self.app.thread.worker._ctrl, native)
+        self.assertIs(self.app.thread.worker.executor._ctrl, native)
 
     def test_base_apex6_can_start_its_native_relay(self):
         self.configure(("k6",), (True,))
@@ -1514,7 +1885,7 @@ class PickerStartupTests(MockBusTests):
                 self.assertTrue(first.fusionTriggers)
                 self.assertFalse(second.fusionTriggers)
                 self.assertFalse(second.hidePhysical)
-                until(lambda: self.app.thread.worker._selector == "")
+                until(lambda: self.app.thread.worker.executor._selector == "")
                 self.assertFalse(self.app.padReady)
                 with patch.object(host_client, "stop_relay", return_value=True) as stop:
                     first.setRunning(False)
@@ -1551,7 +1922,7 @@ class PickerStartupTests(MockBusTests):
         self.app.devices.select(1)
         self.app.settings.sleepMinutes = 23
         self.wait_for_queued_write()
-        until(lambda: self.app.thread.worker._ctrl is second and self.app.settings.loaded)
+        until(lambda: self.app.thread.worker.executor._ctrl is second and self.app.settings.loaded)
         self.assertEqual((first.sleep_minutes, second.sleep_minutes), before)
 
     def check_reused_node(self, code, read_settings):
@@ -1570,7 +1941,7 @@ class PickerStartupTests(MockBusTests):
             self.app.devices.select(1)
             until(lambda: "changed while opening" in self.app.device.error)
             self.assertEqual(self.app.devices.pad, "uid:" + second.uid)
-            self.assertIsNone(self.app.thread.worker._ctrl)
+            self.assertIsNone(self.app.thread.worker.executor._ctrl)
             self.assertFalse(self.app.padReady)
             self.assertFalse(self.app.settings.loaded)
             self.assertFalse(self.app.profile.loaded)
@@ -1593,13 +1964,13 @@ class PickerStartupTests(MockBusTests):
         picker = self.app.devices
         worker = self.app.thread.worker
         self.assertEqual(picker.entry(picker.currentIndex)["uid"], legacy.uid)
-        self.assertEqual(worker._ctrl.uid, legacy.uid)
+        self.assertEqual(worker.executor._ctrl.uid, legacy.uid)
 
         self.configure(codes, (True, True))
         picker.refresh()
         until(lambda: picker.count == 2)
         self.assertEqual(picker.entry(picker.currentIndex)["uid"], legacy.uid)
-        self.assertEqual(worker._ctrl.uid, legacy.uid)
+        self.assertEqual(worker.executor._ctrl.uid, legacy.uid)
 
         self.configure(codes, (True, False))
         picker.refresh()
@@ -1617,7 +1988,7 @@ class PickerStartupTests(MockBusTests):
         picker.refresh()
         until(lambda: picker.count == 2 and self.app.device.connected and self.app.settings.loaded)
         self.assertEqual(picker.entry(picker.currentIndex)["uid"], legacy.uid)
-        self.assertEqual(worker._ctrl.uid, legacy.uid)
+        self.assertEqual(worker.executor._ctrl.uid, legacy.uid)
 
 
 class DesktopBacklogTests(MockBusTests):
@@ -1673,6 +2044,13 @@ class DesktopBacklogTests(MockBusTests):
         self.pad.versions = (25, 110, 10)
         self.pad.history.clear()
         self.restore(entry)
+        self.assertIn("profile changed before restore", self.completed())
+        self.assertFalse({0xa4, 0x53, 0xa7}.intersection(cmd for cmd, _ in self.pad.history))
+        # A fresh review on the updated firmware still needs the actual
+        # destination's warning identities, even for this older capture.
+        self.app.reload()
+        until(lambda: self.app.profile.nativePlaybackLimits and self.app.profile.canApply)
+        self.restore(entry)
         self.assertIn("Review the current playback warnings", self.completed())
         self.assertFalse({0xa4, 0x53, 0xa7}.intersection(cmd for cmd, _ in self.pad.history))
         review = self.library.reviewRestore(self.selector, 0, entry, True)
@@ -1721,6 +2099,8 @@ class DesktopBacklogTests(MockBusTests):
         profile, settings = self.app.profile, self.app.settings
         until(lambda: settings.loaded)
         previous = settings.quickSwitch
+        self.library.reviewRestore(self.selector, 0, entry, False)
+        approved = self.library._review.request
         profile.nativeButtons.addAction()
         self.pad.history = deque()
         self.pad.faults[0xa7] = deque(["drop"])
@@ -1730,9 +2110,9 @@ class DesktopBacklogTests(MockBusTests):
         # Simulate previously approved jobs already waiting on the worker.
         profile.write(True)
         settings.quickSwitch = not previous
-        self.restore(entry)
+        self.app.thread.worker.profile_library(approved)
         profile.loadRequested.emit(2)
-        until(lambda: not self.library.busy and not profile.writing)
+        until(lambda: not profile.writing and "Reload" in self.library.message)
         self.assertIn("Reload", self.library.message)
         until(lambda: failed_settings and failed_reads)
         self.assertEqual(settings.quickSwitch, previous)
@@ -1762,14 +2142,14 @@ class DesktopBacklogTests(MockBusTests):
 
     def test_delayed_screen_upload_cannot_follow_picker(self):
         self.select(1, mock.instance("mock:pad1"))
-        with patch("gui.worker.gpa6_screen.upload_picture") as upload:
+        with patch("flydigi.gpa6_screen.upload_picture") as upload:
             self.app.requestScreenUpload.emit([], 100, False, self.selector, "k6")
             until(lambda: "changed before screen" in self.app.device.error)
             upload.assert_not_called()
 
     def test_vibration_can_be_stopped_while_worker_owns_pad(self):
         started = threading.Event()
-        with patch("gui.worker.feedback.VibrationTest") as test:
+        with patch("flydigi.drivers.feedback.VibrationTest") as test:
             test.return_value.__enter__.return_value.tick.side_effect = started.set
             self.app.startVibrationTest()
             until(started.is_set)
@@ -1785,7 +2165,7 @@ class QueuedProfileTests(MockBusTests):
         self.launch()
         self.worker = self.app.thread.worker
         self.first = mock.instance("mock:pad0")
-        self.assertIs(self.worker._ctrl, self.first)
+        self.assertIs(self.worker.executor._ctrl, self.first)
 
     def hold_apply(self, save):
         profile = self.app.profile
@@ -1886,7 +2266,7 @@ class QueuedProfileTests(MockBusTests):
         profile.title = original
         # The undo matches the old baseline until the first write completes.
         self.assertFalse(profile.dirty)
-        self.app._read_the_rest(keep_edits=True)
+        self.app.editing.read_the_rest(keep_edits=True)
         self.assertTrue(profile.writing)
         signal.emit(*request)
         until(lambda: not profile.writing)
@@ -2067,8 +2447,8 @@ class QueuedProfileTests(MockBusTests):
         other = mock.instance("mock:pad1")
         self.select(1, other)
         until(lambda: lights.canWrite)
-        self.app._apex6_reload_required(pad.uid, profile.cfgId)
-        self.app._apex6_reload_required(other.uid, profile.cfgId + 1)
+        self.app.editing.apex6_reload_required(pad.uid, profile.cfgId)
+        self.app.editing.apex6_reload_required(other.uid, profile.cfgId + 1)
         self.assertTrue(profile.canApply and lights.canWrite)
 
     def test_first_explicit_reload_after_native_conflict_reads_the_pad(self):
@@ -2098,7 +2478,7 @@ class QueuedProfileTests(MockBusTests):
         self.worker.profile_write_refused.connect(refusals.append)
         self.app.profile.title = "Bench"
         with patch.object(legacy_profiles, "write_config", switch_after_write), \
-                patch("gui.worker.effects.engage_stored") as engage:
+                patch("flydigi.effects.engage_stored") as engage:
             self.app.profile.write(True)
             until(lambda: refusals)
             engage.assert_not_called()
@@ -2157,7 +2537,7 @@ class LightingWriteTests(MockBusTests):
         pad.active = 6
         pad.blobs[6][layout.OFF_DATA_VERSION:layout.OFF_DATA_VERSION + 2] = b"\x57\x13"
         worker, light = DeviceWorker(), LightingModel()
-        worker._ctrl, worker._code, worker._uid = pad, "f5", pad.uid
+        worker.executor._ctrl, worker.executor._code, worker.executor._uid = pad, "f5", pad.uid
         worker.lighting_loaded.connect(light.configLoaded)
         light.writeRequested.connect(worker.write_lighting)
         worker.lighting_write_failed.connect(light.writeFailed)
@@ -2250,6 +2630,24 @@ class LightingWriteTests(MockBusTests):
         self.assertEqual(profile.slots.stored(0), before)
         self.assertTrue(profile.reloadRequired and profile.dirty and self.light.dirty)
         self.assertIn("unconfirmed", self.app.device.error)
+
+    def test_retry_after_failed_reload_replaces_both_reviewed_drafts(self):
+        self.open_lighting("k5")
+        profile = self.app.profile
+        title, brightness = profile.title, self.light.brightness
+        profile.title = "Local"
+        self.light.brightness = 33
+        with patch.object(legacy_profiles, "select_and_read",
+                          side_effect=profiles.ProfileWriteRefused("profile unavailable")), \
+                patch.object(profiles, "read_lighting",
+                             side_effect=profiles.ProfileWriteRefused("lighting unavailable")):
+            self.app.reload()
+            until(lambda: profile.reloadRequired)
+        self.assertTrue(profile.dirty and self.light.dirty)
+        self.app.reload()
+        until(lambda: profile.canApply and self.light.canWrite)
+        self.assertEqual((profile.title, self.light.brightness), (title, brightness))
+        self.assertFalse(profile.dirty or self.light.dirty or self.light.reloadPending)
 
     def test_lost_lighting_save_blocks_queued_profile_save_until_both_reads_succeed(self):
         self.open_lighting("k5")
@@ -2413,7 +2811,7 @@ class FoundationTests(unittest.TestCase):
         self.app = App()
         self.app.start(False)
         self.worker = self.app.thread.worker
-        self.worker._controller = lambda: self.pad
+        self.worker.executor._controller = lambda: self.pad
         self.errors = []
         self.worker.failed.connect(self.errors.append)
         self.app.settings.failed.connect(lambda message, _: self.errors.append(message))
@@ -2434,7 +2832,7 @@ class FoundationTests(unittest.TestCase):
         reset = LegacyReset(0, self.pad.uid, 0, True)
         from flydigi.application.settings import SettingChange
         from flydigi.domain.devices import Driver
-        from gui.models.settings import SettingsRequest, SettingsTarget
+        from gui.jobs.requests import SettingsRequest, SettingsTarget
         target = SettingsTarget("01" * 13, Driver.LEGACY)
         change = SettingChange(target.uid, "quick_switch", False)
         for operation in (lambda: self.worker.reset_profile(reset),
@@ -2483,7 +2881,7 @@ class FoundationTests(unittest.TestCase):
         self.assertEqual(sum(cmd == 0xa0 for cmd, _ in self.pad.history), 1)
 
     def test_setting_connection_failure_restores_optimistic_control(self):
-        self.worker._drop()
+        self.worker.executor._drop()
         self.pad.present = False
         self.app.settings.quickSwitch = False
         until(lambda: bool(self.errors))
@@ -2592,7 +2990,7 @@ class FoundationTests(unittest.TestCase):
         self.assertTrue(model.dirty)
 
     def test_delayed_status_preserves_edits_made_after_refresh_request(self):
-        backend = self.worker._apex6_backend
+        backend = self.worker.executor._apex6_backend
         refresh = backend.refresh_status
         entered, release = threading.Event(), threading.Event()
 
@@ -2607,7 +3005,7 @@ class FoundationTests(unittest.TestCase):
                 release.clear()
                 try:
                     if automatic:
-                        self.app._read_the_rest(keep_edits=True)
+                        self.app.editing.read_the_rest(keep_edits=True)
                     else:
                         self.app.reload()
                     until(entered.is_set)
@@ -2618,7 +3016,7 @@ class FoundationTests(unittest.TestCase):
                     self.assertTrue(self.app.profile.dirty and self.app.lighting.dirty)
                 finally:
                     release.set()
-                until(lambda: self.app._native_refresh_pending is None)
+                until(lambda: self.app.editing.native_refresh_pending is None)
                 self.assertEqual(self.app.profile._snapshot(), edited)
                 self.assertTrue(self.app.profile.dirty and self.app.lighting.dirty)
                 self.assertEqual(self.app.lighting.speed, 77 if automatic else 88)
@@ -2630,7 +3028,7 @@ class FoundationTests(unittest.TestCase):
         model = self.app.lighting
         model.effect = 2
         model.speed = 88
-        self.app._read_the_rest(keep_edits=True)
+        self.app.editing.read_the_rest(keep_edits=True)
         self.app.requestInfo.emit()
         until(lambda: self.app.device.connected)
         self.assertTrue(model.dirty)
@@ -2653,7 +3051,7 @@ class FoundationTests(unittest.TestCase):
         stale = apex_profiles.read_config(self.pad)
         stale.lighting = blocks.encode_lighting({
             "base": dict(mode=4, config=dict(speed=77, brightness=23))})
-        self.app._current_profile_loaded(requests[0], stale)
+        self.app.editing.current_profile_loaded(requests[0], stale)
         self.assertTrue(profile.dirty and profile.nativeButtons.actionNames)
         self.assertNotEqual(lights.effect, 4)
 
@@ -2666,7 +3064,7 @@ class FoundationTests(unittest.TestCase):
         profile.cancelSelection()
         profile.reloadActive(0)
         self.assertEqual(len(requests), 2)
-        self.app._current_profile_loaded(requests[0], stale)
+        self.app.editing.current_profile_loaded(requests[0], stale)
         self.assertFalse(profile.loaded)
         until(lambda: profile.loaded)
         self.assertEqual(profile.nativeConfig.source["uid"], self.pad.uid)
@@ -2674,7 +3072,7 @@ class FoundationTests(unittest.TestCase):
     def test_reconnect_reads_the_current_slot_instead_of_reselecting_cached_slot(self):
         self.pad.change_profile(3)
         self.pad.history.clear()
-        self.app._read_the_rest(keep_edits=True)
+        self.app.editing.read_the_rest(keep_edits=True)
         until(lambda: self.app.profile.cfgId == 3 and self.app.profile.loaded)
         self.assertEqual(self.pad.slot, 3)
         self.assertFalse(any(cmd == 0xa2 for cmd, _ in self.pad.history))
@@ -2683,7 +3081,7 @@ class FoundationTests(unittest.TestCase):
         self.pad.configs[3][4] = blocks.encode_lighting({
             "base": {"mode": 4, "config": {"brightness": 27, "speed": 50}},
             "vibration": False})
-        backend = self.worker._apex6_backend
+        backend = self.worker.executor._apex6_backend
         refresh_status = backend.refresh_status
 
         def switch_after_status():
@@ -2692,7 +3090,7 @@ class FoundationTests(unittest.TestCase):
 
         with patch.object(backend, "refresh_status", side_effect=switch_after_status):
             self.pad.history.clear()
-            self.app._read_the_rest(keep_edits=True)
+            self.app.editing.read_the_rest(keep_edits=True)
             until(lambda: self.app.lighting.brightness == 27 or
                   any(cmd == 0xa2 for cmd, _ in self.pad.history))
         self.assertFalse(any(cmd == 0xa2 for cmd, _ in self.pad.history))
@@ -2705,7 +3103,7 @@ class FoundationTests(unittest.TestCase):
     def test_dirty_reconnect_to_other_slot_preserves_edit_but_disables_apply(self):
         self.app.lighting.effect = 2
         self.pad.change_profile(3)
-        self.app._read_the_rest(keep_edits=True)
+        self.app.editing.read_the_rest(keep_edits=True)
         until(lambda: self.app.profile.slots.active == 3)
         self.assertEqual(self.app.profile.cfgId, 0)
         self.assertTrue(self.app.lighting.dirty)
@@ -2749,7 +3147,7 @@ class FoundationTests(unittest.TestCase):
         self.assertEqual(profile.nativeConfig.mapping.blob, self.pad.ram(5))
         self.assertTrue(profile.dirty and lights.dirty)
         self.assertIn("Reload", profile.hint)
-        self.app._active_changed(self.pad.slot)
+        self.app.editing.active_changed(self.pad.slot)
         self.assertFalse(profile.canApply or lights.canWrite)
         lights.write(True)
         profile.write(True)
@@ -2768,7 +3166,7 @@ class FoundationTests(unittest.TestCase):
         until(lambda: profile.reloadRequired and profile._reading_slot is None)
         self.assertEqual(self.pad.slot, 2)
         self.assertEqual(profile.slots.active, -1)
-        self.app._active_changed(2)
+        self.app.editing.active_changed(2)
         self.assertFalse(profile.loaded or profile.canApply or self.app.lighting.canWrite)
         profile.select(3)
         self.assertIsNone(profile._reading_slot)
@@ -2805,10 +3203,10 @@ class FoundationTests(unittest.TestCase):
     def test_switching_protocols_clears_cached_native_state(self):
         self.app.lighting.effect = 2
         legacy = TestPad()
-        self.worker._drop()
-        self.worker._controller = lambda: legacy
-        self.worker._code, self.worker._uid = "k5", legacy.uid
-        self.app._backend_changed("k5", legacy.uid)
+        self.worker.executor._drop()
+        self.worker.executor._controller = lambda: legacy
+        self.worker.executor._code, self.worker.executor._uid = "k5", legacy.uid
+        self.app.selection.backend_changed("k5", legacy.uid)
         self.app.reload()
         until(lambda: self.app.profile.loaded and self.app.lighting.loaded and self.app.settings.loaded)
         self.assertFalse(self.app.profile.apex6)
@@ -2900,7 +3298,7 @@ class FoundationTests(unittest.TestCase):
 
     def test_connection_failure_releases_pending_profile_write(self):
         self.app.profile.nativeButtons.addAction()
-        self.worker._drop()
+        self.worker.executor._drop()
         self.pad.present = False
         self.app.profile.write(False)
         until(lambda: not self.app.profile.writing)
@@ -2911,7 +3309,7 @@ class FoundationTests(unittest.TestCase):
         self.app.profile.nativeButtons.addAction()
         edited = self.app.profile._snapshot()
         self.pad.change_profile(3)
-        self.app._read_the_rest(keep_edits=True)
+        self.app.editing.read_the_rest(keep_edits=True)
         until(lambda: self.app.profile.slots.active == 3)
         self.assertEqual(self.app.profile._snapshot(), edited)
         self.assertFalse(self.app.profile.canSaveToFlash)
@@ -3194,6 +3592,7 @@ class ValueTests(unittest.TestCase):
         worker = DeviceWorker()
         pad = TestPad(device_type=150)
         worker.select_pad("uid:" + pad.uid)
+        worker.set_pad_ready(True)
         errors = []
         worker.failed.connect(errors.append)
         with patch.object(registry, "find", return_value={"path": pad.path, "uid": pad.uid}), \
@@ -3201,7 +3600,7 @@ class ValueTests(unittest.TestCase):
             worker.load_profile(0)
         self.assertTrue(errors)
         self.assertEqual(pad.asked, [1])
-        self.assertIsNone(worker._ctrl)
+        self.assertIsNone(worker.executor._ctrl)
 
     def test_gui_native_selection_leaves_daemon_preference_alone(self):
         from flydigi import prefs, registry
@@ -3249,28 +3648,38 @@ class ValueTests(unittest.TestCase):
             self.assertEqual(model.hasSpeed, mode in (2, 3, 4, 5))
 
     def test_legacy_screen_refuses_an_existing_bootloader(self):
-        worker = DeviceWorker()
-        worker._controller = lambda: pad
+        from flydigi import device, screen
         pad = TestPad()
-        with patch("gui.worker.motion.read_info", return_value={"device_type": 128, "connect_type": "wired"}), \
-                patch("gui.worker.screen_ota.find_ports", return_value=["/dev/ttyACM8"]), \
-                patch("gui.worker.screen_ota.OtaLink") as link:
+        worker = DeviceWorker()
+        io = worker.executor
+        io._controller = lambda: pad
+        io._uid, io._selector = pad.uid, "uid:" + pad.uid
+        frames = (screen.frame_header() + bytes(screen.FRAME_LEN - 4),)
+        with patch("flydigi.screen_ota.find_ports", return_value=["/dev/ttyACM8"]), \
+                patch("flydigi.screen_ota.OtaLink") as link:
+            with self.assertRaisesRegex(screen_ota.OtaError, "nothing to upload"):
+                upload_legacy_screen(io, [], 100, False)
+            self.assertEqual(pad.asked, [])
             with self.assertRaisesRegex(screen_ota.OtaError, "--port"):
-                worker._upload_legacy_screen([], 100, False)
+                upload_legacy_screen(io, frames, 100, False)
+            pad.uid = "cc" * 13
+            with self.assertRaisesRegex(device.DeviceNotFound, "UID changed"):
+                upload_legacy_screen(io, frames, 100, False)
             link.assert_not_called()
+            self.assertNotIn(31, pad.asked)
 
     def test_legacy_worker_cannot_write_native_data_and_native_worker_cannot_send_legacy_screen(self):
         worker = DeviceWorker()
         pad = TestPad()
-        worker._controller = lambda: pad
+        worker.executor._controller = lambda: pad
         failures = []
         worker.failed.connect(failures.append)
         worker.write_apex6_lighting(b"", b"", True, "ff" * 16, 0)
         self.assertTrue(failures)
         self.assertFalse(pad.asked)
         native = FakeApex6()
-        worker._controller = lambda: native
-        with patch("gui.worker.screen_ota.find_port", return_value=None):
+        worker.executor._controller = lambda: native
+        with patch("flydigi.screen_ota.find_port", return_value=None):
             worker.upload_screen([], 100, False, "uid:" + native.uid, "k6")
         self.assertFalse(any(cmd == 31 for cmd, _ in native.history))
 

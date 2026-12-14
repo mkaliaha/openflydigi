@@ -2,13 +2,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import QtQuick
+import Apex5
 import QtQuick.Layouts
 import QtQuick.Controls as Controls
 import org.kde.kirigami as Kirigami
 
 RowLayout {
     id: root
-    required property var editor
+    required property TargetFields editor
     required property int fieldIndex
     readonly property var spec: editor.fields[fieldIndex]
     visible: spec.visible

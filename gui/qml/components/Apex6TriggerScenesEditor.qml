@@ -8,12 +8,14 @@ import org.kde.kirigamiaddons.formcard as FormCard
 import Apex5
 
 ColumnLayout {
+    id: root
+    required property Apex6HapticsModel editor
     spacing: Kirigami.Units.largeSpacing
     Kirigami.InlineMessage {
         objectName: "nativeSceneError"
         Layout.fillWidth: true
-        visible: App.profile.nativeHaptics.error !== ""
-        text: App.profile.nativeHaptics.error
+        visible: root.editor.error !== ""
+        text: root.editor.error
         type: Kirigami.MessageType.Error
     }
     FormCard.FormCard {
@@ -27,7 +29,7 @@ ColumnLayout {
         }
     }
     FormCard.FormHeader { title: "Left trigger scene" }
-    Apex6TriggerScene { editor: App.profile.nativeHaptics.left; sideName: "left" }
+    Apex6TriggerScene { editor: root.editor.left; sideName: "left" }
     FormCard.FormHeader { title: "Right trigger scene" }
-    Apex6TriggerScene { editor: App.profile.nativeHaptics.right; sideName: "right" }
+    Apex6TriggerScene { editor: root.editor.right; sideName: "right" }
 }

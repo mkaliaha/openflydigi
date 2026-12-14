@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Routing and discard decisions require no Qt or controller."""
+from dataclasses import replace
+from pathlib import Path
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from gui.navigation_policy import BY_KEY, SECTIONS, Draft, Intent, Review, Selection
+
+
+class NavigationTests(unittest.TestCase):
+    def setUp(self):
+        self.apex = Selection("pad", "k6", False, {"dualsense_relay": True}, False, False)
+        self.vader = Selection("pad", "f5", True, {}, False, False)
+        self.dock = Selection("dock", "f5", False, {}, False, False)
+        self.draft = Draft("uid:first", 1, 42, 0, 0, "k5", False, False, False, False, False, False)
+
+    def test_routes_use_stable_identifiers_across_editor_families(self):
+        self.assertEqual(len(BY_KEY), len(SECTIONS))
+        self.assertEqual(self.vader.next_section("buttons", "pad"), "buttons")
+        self.assertNotEqual(self.vader.page(BY_KEY["buttons"]), self.apex.page(BY_KEY["buttons"]))
+        self.assertTrue(BY_KEY["buttons"].feature)
+        self.assertEqual(self.vader.next_section("dualsense", "pad"), "controller")
+        self.assertEqual(self.dock.next_section("macros", "pad"), "dock")
+        self.assertEqual(self.apex.next_section("dock", "dock"), "controller")
+        self.assertEqual([s.key for s in SECTIONS if self.dock.visible(s)], ["devices", "dock", "setup"])
+        self.assertEqual([s.key for s in SECTIONS if self.vader.visible(s)],
+                         ["devices", "controller", "device", "buttons", "macros", "sticks",
+                          "gyro", "vibration", "triggers", "lighting", "setup"])
+
+    def test_frontmost_controller_capabilities_drive_navigation(self):
+        legacy = replace(self.vader, vader=False)
+        self.assertFalse(legacy.visible(BY_KEY["triggers"]))
+        self.assertTrue(self.vader.visible(BY_KEY["triggers"]))
+        self.assertTrue(self.apex.visible(BY_KEY["triggers"]))
+        self.assertFalse(self.apex.visible(BY_KEY["screen"]))
+        self.assertTrue(replace(self.apex, panel=True).visible(BY_KEY["screen"]))
+        self.assertFalse(self.apex.visible(BY_KEY["xhaptics"]))
+        self.assertTrue(replace(self.apex, playing=True).visible(BY_KEY["xhaptics"]))
+
+    def test_confirmations_bind_source_generation_revision_and_original_slot(self):
+        review = Review(10, self.draft, Intent.PAD, "uid:next")
+        self.assertTrue(review.matches(10, self.draft))
+        self.assertFalse(review.matches(11, self.draft))
+        for change in (dict(selector="uid:next"), dict(generation=3), dict(revision=43),
+                       dict(slot=2), dict(vader_revision=1), dict(lighting_staged=True)):
+            self.assertFalse(review.matches(10, replace(self.draft, **change)))
+
+    def test_only_discarded_domains_need_confirmation(self):
+        lights = replace(self.draft, lighting_dirty=True)
+        self.assertFalse(lights.losses(Intent.SLOT).needs_confirmation)  # Apex 5 lighting is global.
+        self.assertTrue(lights.losses(Intent.RELOAD).needs_confirmation)
+        for code in ("f5", "k6"):
+            self.assertTrue(replace(lights, code=code).losses(Intent.SLOT).needs_confirmation)
+        staged = replace(self.draft, profile_staged=True)
+        self.assertFalse(staged.losses(Intent.RELOAD).needs_confirmation)
+        self.assertTrue(staged.losses(Intent.SLOT).staged)
+        for intent in (Intent.CLOSE, Intent.TRAY, Intent.PAD):
+            self.assertTrue(staged.losses(intent).needs_confirmation)
+            self.assertTrue(lights.losses(intent).needs_confirmation)
+            self.assertTrue(replace(self.draft, vader_dirty=True).losses(intent).needs_confirmation)
+
+
+if __name__ == "__main__":
+    unittest.main()

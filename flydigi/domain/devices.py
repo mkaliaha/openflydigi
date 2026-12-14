@@ -18,6 +18,10 @@ class Driver(Enum):
     DOCK = "cd2"
 
 
+class OperationCancelled(RuntimeError):
+    """The owner retired before the first active mutation was dispatched."""
+
+
 class Operation(Enum):
     INSPECT = "inspect"
     SETTING = "setting"

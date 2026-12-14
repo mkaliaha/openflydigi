@@ -37,7 +37,7 @@ def _wait_for_port(root):
 
 
 def upload_picture(ctrl, frames, interval_ms=100, restore_default=False,
-                   progress=None, *, expected_uid=None, port=None):
+                   progress=None, *, expected_uid=None, port=None, check_cancelled=None):
     """Validate, switch one wired Apex 6, then upload picture resources.
 
 The caller owns/closes ctrl and must discard it after the controller restarts.
@@ -72,6 +72,8 @@ No automatic fallback to a different controller or arbitrary tty is allowed.
             raise screen_ota.OtaError("Apex 6 screen uploads require a wired USB connection")
         # The native engine sends this once without awaiting an ACK. The new
         # serial interface, on this physical port, is the decisive observation.
+        if check_cancelled is not None:
+            check_cancelled()
         protocol.write(screen_ota.CMD_SWITCH_USB, bytes([screen_ota.CHIP_SCREEN]))
         time.sleep(screen_ota.SWITCH_SETTLE)
         port = _wait_for_port(root)

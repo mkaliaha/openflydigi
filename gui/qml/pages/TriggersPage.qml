@@ -46,7 +46,7 @@ Kirigami.ScrollablePage {
             Layout.fillWidth: true
             active: App.profile.apex6 && App.profile.loaded
             visible: active
-            sourceComponent: Apex6TriggerScenesEditor {}
+            sourceComponent: Apex6TriggerScenesEditor { editor: App.profile.nativeHaptics }
         }
 
         FormCard.FormHeader {
@@ -58,7 +58,7 @@ Kirigami.ScrollablePage {
             Layout.fillWidth: true
             active: App.profile.apex6 && App.profile.loaded
             visible: active
-            sourceComponent: Apex6AnalogEditor { editor: App.profile.nativeTriggers }
+            sourceComponent: NativeFeature { sectionId: "triggers" }
         }
 
         FormCard.FormHeader {

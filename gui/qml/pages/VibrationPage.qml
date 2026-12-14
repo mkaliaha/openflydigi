@@ -37,7 +37,7 @@ Kirigami.ScrollablePage {
             Layout.fillWidth: true
             active: App.profile.apex6 && App.profile.loaded
             visible: active
-            sourceComponent: Apex6VibrationEditor {}
+            sourceComponent: Apex6VibrationEditor { editor: App.profile.nativeHaptics }
         }
 
         FormCard.FormCard {

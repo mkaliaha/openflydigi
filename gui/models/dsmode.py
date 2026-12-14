@@ -43,19 +43,18 @@ class StopThread(QThread):
     shutdown -- unlike anything that lives as long as the relay does.
     """
 
-    done = Signal(bool, str)
-
     def __init__(self, selector, parent):
         super().__init__(parent)
         self.selector = selector
+        self.outcome = False, "Relay stop did not complete."
 
     def run(self):
         try:
             ok = host_client.stop_relay(self.selector)
-        except (host_client.HelperError, ValueError) as exc:
-            self.done.emit(False, str(exc))
+        except (host_client.HelperError, OSError, ValueError) as exc:
+            self.outcome = False, str(exc)
         else:
-            self.done.emit(ok, "")
+            self.outcome = ok, ""
 
 
 @QmlElement
@@ -291,11 +290,16 @@ class DsModeModel(QObject):
         self._detail = "Stopping…"
         self.statsChanged.emit()
         self._stopper = StopThread(self.selector, self)
-        self._stopper.done.connect(self._stopped)
+        self._stopper.finished.connect(self._stopped)
         self._stopper.start()
         self.busyChanged.emit()
 
-    def _stopped(self, ok, error):
+    @Slot()
+    def _stopped(self):
+        if self._stopper is None or self.sender() is not self._stopper:
+            return
+        ok, error = self._stopper.outcome
+        self._stopper.deleteLater()
         self._stopper = None
         self._repoll()
         self.busyChanged.emit()
@@ -418,7 +422,7 @@ class DsModeModel(QObject):
 
     # -- shutdown ----------------------------------------------------------
 
-    def wait(self, msecs=5000):
+    def wait(self, msecs=None):
         """For shutdown: dropping a running QThread is a qFatal.
 
         Only the stop thread can be running here, and it finishes on its own.
@@ -435,5 +439,7 @@ class DsModeModel(QObject):
             # QTimer. Nothing to stop in that case, and refusing to notice it
             # would turn a clean quit into a traceback.
             pass
-        if self._stopper is not None and self._stopper.wait(msecs):
+        thread = self._stopper
+        if thread is not None and (thread.wait() if msecs is None else thread.wait(msecs)):
+            thread.deleteLater()
             self._stopper = None

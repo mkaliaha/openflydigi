@@ -23,23 +23,20 @@ because a zero-dependency backend has no business reading a GIF.
 One of Flydigi's ten modes is still missing, and stays missing: `default` needs
 a file their installer ships and this repository does not have.
 """
-from dataclasses import dataclass
+from dataclasses import replace
 import math
 import os
 
 from PySide6.QtCore import (Property, QAbstractListModel, QModelIndex, QObject,
-                            QRectF, QSize, QStandardPaths, Qt, QUrl, Signal,
-                            Slot)
-from PySide6.QtGui import QImage, QImageReader, QPainter
+                            Qt, QUrl, Signal, Slot)
 from PySide6.QtQml import QmlElement
 
 from flydigi import charger
+from flydigi.domain.dock import DockLights, DockSelection, DockSession
 
-from gui.models import imaging
-# The three fit modes are imported rather than referred to through `imaging`
-# because `IMAGE_FIT_MODES` below is a list indexed by them.
-from .imaging import (FIT_FILL, FIT_INSIDE, FIT_STRETCH,  # noqa: F401
-                      ZOOM_MAX, ZOOM_MIN, CropFrame, rgb_bytes)
+from .dock_image import (IMAGE_FIT_MODES, INTERVAL_MAX_MS, INTERVAL_MIN_MS, PERIOD_MS,
+                         STAGE_HEIGHT, STAGE_WIDTH, DockImage, to_hex)
+from .imaging import ZOOM_MAX, ZOOM_MIN
 
 # See gui/models/device.py for what these two names do.
 QML_IMPORT_NAME = "Apex5"
@@ -93,89 +90,6 @@ SWITCHES = [
 # so the CLI and the app agree about what conflicts with what.
 DIMMED_BY_SLEEP = ("led_sync", "show_animation_when_charging")
 SWITCH_LABELS = {name: label for name, label, _note in SWITCHES}
-
-
-# -- framing a picture -----------------------------------------------------
-#
-# Space Station's DIY page lays the source image out on a 640x320 stage with the
-# 334x304 crop window cut out of the middle of it, and lets you drag the image
-# under that window and zoom it. Every number here is theirs; the gesture itself
-# is `imaging.CropFrame`, which the Screen page drives against its own window.
-
-STAGE_WIDTH, STAGE_HEIGHT = 640, 320
-
-# **This page has a fit control and Space Station has none.** Theirs fits width
-# for a portrait image and height for everything else, which is filling for most
-# pictures and under-covers slightly for any landscape between square and
-# 334:304 -- a square photo lands 304px wide in a 334px window. That gap turns
-# out to reach nothing: the sampler's own columns run 30..306, the bare margin is
-# at most 15px a side, and no LED has ever been in it at any aspect ratio. So
-# filling here is their branch with a harmless gap closed, and the two other
-# modes are offered because letterboxing is a reasonable thing to want rather
-# than because anything was broken.
-IMAGE_FIT_MODES = ["Fill the panel", "Fit inside", "Stretch"]
-
-# **One period unit is 20 ms, measured on the dock.** This is the number Space
-# Station gets wrong: their writer sends `round(ms / 10)` while their own
-# on-page preview replays at `20 x period`, so one of the two had to be wrong
-# about the firmware and it is the writer. An animation authored at 100 ms a
-# frame and uploaded their way plays at 200 on the hardware here -- observed
-# directly, the dock running at half the speed this page was previewing.
-#
-# So this divides by 20 where they divide by 10, and the preview and the dock
-# then agree. A still still goes up with their `period: 1`, which is what it is
-# for. Nothing about the *computed* effects changes: their periods are Space
-# Station's own slider values, uploaded unaltered, and they already play at
-# whatever the dock does with them.
-PERIOD_MS = 20
-DEFAULT_INTERVAL_MS = 100
-INTERVAL_MIN_MS = PERIOD_MS                  # one unit
-INTERVAL_MAX_MS = 255 * PERIOD_MS            # `period` is one byte
-
-# The trim bar's filmstrip, drawn at twice Space Station's 590x36 so it stays
-# sharp. One image rather than a thumbnail per frame: 200 files to draw a strip
-# 3px per frame wide would be absurd.
-FILMSTRIP_WIDTH, FILMSTRIP_HEIGHT = 1180, 72
-
-
-def decode_limit(width, height):
-    """`imaging.decode_limit` against this window. See it for the reasoning."""
-    return imaging.decode_limit(charger.CROP_WIDTH, charger.CROP_HEIGHT,
-                                width, height)
-
-
-def _mean_delay(delays):
-    """One frame interval for the whole animation, as Space Station takes it.
-
-    The wire has a single period for an animation, so per-frame timing is
-    thrown away by both applications. Theirs divides the last frame's end
-    timestamp by the frame count, which is the mean whenever a GIF's frames run
-    back to back -- and taking the mean rather than the longest delay matters
-    for the ordinary GIF that holds its final frame: that one would otherwise
-    play the whole thing at the speed of its pause.
-    """
-    usable = [d for d in delays if d > 0]
-    if not usable:
-        return DEFAULT_INTERVAL_MS
-    mean = charger.js_round(sum(usable) / len(usable))
-    return max(INTERVAL_MIN_MS, min(INTERVAL_MAX_MS, mean))
-
-
-def _load_note(total, read):
-    """What to say about a file with more frames than can be used."""
-    if total > read:
-        return (f"{total} frames in the file and {read} read — the frame count "
-                f"is one byte on the wire, so {charger.MAX_FRAMES} is the "
-                f"ceiling. The bar starts on the first {charger.SAFE_FRAMES}.")
-    if read > charger.SAFE_FRAMES:
-        return (f"{read} frames, and the bar starts on the first "
-                f"{charger.SAFE_FRAMES} — as many as Space Station will send "
-                f"at once, and the most this dock has been given.")
-    return ""
-
-
-def to_hex(colour):
-    return "#{:02x}{:02x}{:02x}".format(*colour)
 
 
 def from_hex(text):
@@ -275,18 +189,7 @@ class DockColoursModel(QAbstractListModel):
         self.countChanged.emit()
 
 
-@dataclass(frozen=True, eq=False)
-class DockRequest:
-    """One queued operation. Returning to the same UID creates a new request."""
-
-    selector: str
-
-
-@dataclass(frozen=True, eq=False)
-class SwitchRequest(DockRequest):
-    name: str
-    previous: bool
-    value: bool
+INITIAL_LIGHTS = DockLights(charger.MODE_PULSE, 50, 2, charger.DIR_NONE, (charger.BLUE,))
 
 
 @QmlElement
@@ -314,55 +217,25 @@ class DockModel(QObject):
     # Requests out. The selector rides along on every one of them: the page
     # binds to whichever dock is chosen, and a write must not land on the dock
     # that happened to be selected when the worker last looked.
+    selectionChanged = Signal(object)
     refreshRequested = Signal(object)
     switchRequested = Signal(object)
-    lightingRequested = Signal(object, dict)
+    lightingRequested = Signal(object, object)
     status = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._selector = ""
+        self.session = DockSession(DockSelection(""), INITIAL_LIGHTS)
         self._present = False
         self._info = {}
         self._uid = ""
         self._nickname = ""
-        self._mode = charger.MODE_PULSE
-        self._brightness = 50
-        self._period = 2
-        self._direction = charger.DIR_NONE
-        self._colours = [charger.BLUE]
-        # The lighting the dock last reported, or None before it has answered
-        # for the selected dock. What `lightingDirty` is measured against, and
-        # what lets a re-read leave an unapplied edit alone -- see
-        # `stateReceived`.
-        self._stored_lighting = None
-        self._lighting_dirty = False
-        self._pending_switches = {}
-        self._read = None
-        self._upload = None
         self._docked = None
         self._dock_battery = -1
         self._progress = 0.0
         self._error = ""
-        # -- the picture
-        self._source = ""              # the file it came from
-        self._images = []              # every decoded source frame
-        self._frame = CropFrame(charger.CROP_WIDTH, charger.CROP_HEIGHT,
-                                STAGE_WIDTH, STAGE_HEIGHT)
-        self._trim = (0, 0)            # inclusive, into `_images`
-        self._interval = DEFAULT_INTERVAL_MS
-        self._preview_frame = 0
-        # Sampling one frame costs about half a millisecond, so frames are taken
-        # on demand and remembered rather than all recomputed whenever the
-        # picture moves under the window. `_framing` counts the moves, and the
-        # two caches record which move they were filled at -- see `_sample`.
-        self._framing = 0
-        self._sampled = {}             # frame index -> 162 colours
-        self._hexed = {}               # the same frames, ready for the wedge
-        self._sampled_at = 0
-        self._filmstrip = ""
-        self._filmstrip_serial = 0
-        self._image_message = ""
+        self.picture = DockImage()
+        self.destroyed.connect(self.picture.close)
         self._swatches = DockColoursModel(self)
         # Everything below this line is derived state, and the four calls at the
         # end of this constructor are what derive it: `_restated` for the
@@ -375,7 +248,7 @@ class DockModel(QObject):
         self._restated()
         self._relit()
         self._repictured()
-        self._reframed()
+        self._reframed(moved=False)
 
     # -- deriving once, where the state moves ------------------------------
     #
@@ -401,25 +274,17 @@ class DockModel(QObject):
         self._docked_state = self._describe_docked()
         self.changed.emit()
 
-    def _lighting_snapshot(self):
-        """The five fields Apply sends, as something comparable."""
-        return {"mode": self._mode, "brightness": self._brightness,
-                "period": self._period, "direction": self._direction,
-                "colours": [tuple(c) for c in self._colours]}
-
     def _relit(self):
         """The lighting config moved: its mode, colours, period or direction."""
-        self._lighting_dirty = (self._stored_lighting is not None
-                                and self._lighting_snapshot() != self._stored_lighting)
         self._period_range = charger.MODE_PERIOD_RANGE.get(
-            self._mode, charger.PERIOD_RANGE_FALLBACK)
+            self.session.draft.mode, charger.PERIOD_RANGE_FALLBACK)
         self._mode_index = next(
-            (i for i, (_name, mode) in enumerate(MODES) if mode == self._mode),
+            (i for i, (_name, mode) in enumerate(MODES) if mode == self.session.draft.mode),
             -1)
         self._direction_index = next(
             (i for i, (_name, value) in enumerate(DIRECTIONS)
-             if value == self._direction), 0)
-        self._colours_used = USES_COLOUR.get(self._mode, 0)
+             if value == self.session.draft.direction), 0)
+        self._colours_used = USES_COLOUR.get(self.session.draft.mode, 0)
         # Before the signal, so a handler that reads the swatches sees the
         # colour it has just set rather than the one before it.
         self._swatches.refresh()
@@ -427,47 +292,29 @@ class DockModel(QObject):
 
     def _repictured(self):
         """The file, the trim or the frame time moved."""
-        self._image_name = os.path.basename(self._source) if self._source else ""
-        self._source_url = (QUrl.fromLocalFile(self._source).toString()
-                            if self._source else "")
-        self._filmstrip_url = (QUrl.fromLocalFile(self._filmstrip).toString()
-                               if self._filmstrip else "")
-        first = self._images[0] if self._images else None
+        self._image_name = os.path.basename(self.picture.source) if self.picture.source else ""
+        self._source_url = (QUrl.fromLocalFile(self.picture.source).toString()
+                            if self.picture.source else "")
+        self._filmstrip_url = (QUrl.fromLocalFile(self.picture.filmstrip).toString()
+                               if self.picture.filmstrip else "")
+        first = self.picture.images[0] if self.picture.images else None
         self._source_size = (first.width(), first.height()) if first else (0, 0)
-        self._frame_count = (self._trim[1] - self._trim[0] + 1
-                             if self._images else 0)
+        self._frame_count = (self.picture.trim[1] - self.picture.trim[0] + 1
+                             if self.picture.images else 0)
         self._packets = self._count_packets()
         self._estimate = self._describe_upload()
         self.imageChanged.emit()
 
-    def _reframed(self):
-        """The picture moved under the window: the stage follows, the LEDs wait.
-
-        **Two halves, and only one of them can afford to run per pointer move.**
-        Following the pointer is four numbers -- where the picture sits and how
-        big it is drawn -- and the stage needs them on every event or the drag
-        comes unstuck from the cursor. Re-reading what the *window* sees is a
-        334x304 canvas repainted and 162 colours sampled off it, measured at
-        0.868 ms a frame -- and this call used to do that as well, on every one
-        of those same events.
-
-        So it emits `framingChanged` and nothing else. The sampled frames are
-        not recomputed here, only moved out of date by `_framing`;
-        `framingSettled` -- which `CropStage.qml` calls when the drag is
-        released or the zoom slider let go -- is what asks for them again.
-
-        Nothing can be handed a sample taken under an older framing, because
-        `_sample` drops the caches whenever `_framing` has moved past what they
-        were filled at, and every call in this file that moves `self._frame`
-        ends here.
-        """
-        self._framing += 1
-        x, y = self._frame.pan
-        width, height = self._frame.rendered_size()
+    def _reframed(self, *, moved=True):
+        """Refresh stage geometry immediately and sample on the next preview read."""
+        if moved:
+            self.picture.reframe()
+        x, y = self.picture.frame.pan
+        width, height = self.picture.frame.rendered_size()
         self._draw = (x, y, width, height)
         self._rendered_size = [width, height]
-        self._can_pan = bool(self._images) and self._frame.can_pan()
-        self._zoom_text = self._frame.zoom_label()
+        self._can_pan = bool(self.picture.images) and self.picture.frame.can_pan()
+        self._zoom_text = self.picture.frame.zoom_label()
         self.framingChanged.emit()
 
     # -- which dock --------------------------------------------------------
@@ -482,28 +329,23 @@ class DockModel(QObject):
         person acts on.
         """
         selector = str(selector or "")
-        if selector == self._selector:
+        if selector == self.session.selector:
             return
-        self._selector = selector
+        self.session = DockSession(DockSelection(selector), INITIAL_LIGHTS)
+        self.selectionChanged.emit(self.session.selection)
         self._present = False
-        self._pending_switches.clear()
-        self._read = self._upload = None
         self._progress = 0.0
         self._error = self._nickname = self._uid = ""
         self._info = {}
         self._docked, self._dock_battery = None, -1
         self.busyChanged.emit()
-        # A different dock is a different device: what is on screen belongs to
-        # the one being left, so the next reply lands whole.
-        self._stored_lighting = None
-        self._lighting_dirty = False
         self._restated()
         self._relit()
         self.reload()
 
     @Property(str, notify=changed)
     def selector(self):
-        return self._selector
+        return self.session.selector
 
     @Property(bool, notify=changed)
     def present(self):
@@ -512,63 +354,37 @@ class DockModel(QObject):
 
     @Slot()
     def reload(self):
-        if self._selector:
-            self._read = DockRequest(self._selector)
-            self.refreshRequested.emit(self._read)
-
-    # -- what came back ----------------------------------------------------
+        if self.session.selector:
+            self.refreshRequested.emit(self.session.refresh())
 
     @Slot(object, dict)
     def readFinished(self, request, state):
-        if request is not self._read:
+        if request is not self.session.read:
             return
-        self._read = None
+        self.session.read = None
         self.stateReceived(state)
 
     def stateReceived(self, state):
         """One whole read: heartbeat, uid, nickname and the LED header."""
-        if state.get("selector") and state["selector"] != self._selector:
+        if state.get("selector") and state["selector"] != self.session.selector:
             # A reply for a dock that is no longer on screen. Dropped rather
             # than shown: the read was started before the picker moved.
             return
         self._present = True
         self._error = ""
-        pending = {name: self._info[name] for name in self._pending_switches}
         self._info = dict(state.get("info") or {})
-        self._info.update(pending)
+        self.session.switches_read({key: bool(self._info.get(key)) for key in SWITCH_LABELS})
         self._uid = state.get("uid") or ""
         self._nickname = state.get("nickname") or ""
         lighting = state.get("lighting") or {}
         if lighting:
-            colours = lighting.get("colours")
-            fresh = {
-                "mode": int(lighting.get("mode", self._mode)),
-                "brightness": int(lighting.get("brightness", self._brightness)),
-                "period": int(lighting.get("period", self._period)),
-                "direction": int(lighting.get("direction", self._direction)),
-                "colours": ([tuple(c) for c in colours] if colours
-                            else [tuple(c) for c in self._colours]),
-            }
-            # **An unapplied edit survives a read it did not ask for.**
-            # `ProfileModel` draws the same line for the same reason: a re-read
-            # nobody asked for must not cost unsaved work.
-            #
-            # The bug that made this necessary is fixed at its source -- a
-            # switch write no longer reads the whole dock back, so it no longer
-            # arrives carrying a lighting block at all. This stays because the
-            # invariant is worth stating and `refreshRequested` is a public
-            # path: anything wired to it later inherits the guarantee instead of
-            # rediscovering the bug. A *different* dock is not a re-read and is
-            # handled by `setSelector`, which drops the stored copy so the first
-            # reply for the new one always lands whole.
-            keep = self._lighting_dirty
-            self._stored_lighting = fresh
-            if not keep:
-                self._mode = fresh["mode"]
-                self._brightness = fresh["brightness"]
-                self._period = fresh["period"]
-                self._direction = fresh["direction"]
-                self._colours = [tuple(c) for c in fresh["colours"]]
+            fallback = self.session.observed or INITIAL_LIGHTS
+            self.session.lighting_read(DockLights(
+                int(lighting.get("mode", fallback.mode)),
+                int(lighting.get("brightness", fallback.brightness)),
+                int(lighting.get("period", fallback.period)),
+                int(lighting.get("direction", fallback.direction)),
+                tuple(tuple(c) for c in lighting.get("colours") or fallback.colours)))
         status = state.get("status")
         if status is None:
             self._docked, self._dock_battery = None, -1
@@ -578,35 +394,29 @@ class DockModel(QObject):
         self._restated()
         self._relit()
 
-    def _current(self, request):
-        return request is not None and (
-            request is self._read or request is self._upload
-            or request in self._pending_switches.values())
-
     @Slot(object, str)
     def failed(self, request, message):
-        if self._current(request):
-            if request is self._read:
-                self._read = None
+        if self.session.current(request):
+            if request is self.session.read:
+                self.session.read = None
             self._error = str(message or "")
             self._restated()
 
     @Slot(object, str)
     def reportStatus(self, request, message):
-        if self._current(request):
+        if self.session.current(request):
             self.status.emit(message)
 
     @Slot(object, float)
     def progressReceived(self, request, fraction):
-        if request is self._upload:
+        if request is self.session.upload:
             self._progress = float(fraction)
             self.busyChanged.emit()
 
     @Slot(object, bool)
     def writeFinished(self, request, ok):
-        if request is not self._upload:
+        if not self.session.finish_upload(request, ok):
             return
-        self._upload = None
         self._progress = 0.0
         self.busyChanged.emit()
         if ok:
@@ -627,42 +437,30 @@ class DockModel(QObject):
     @Slot(str, result=bool)
     def switchValue(self, name):
         """For a caller that has the wire name in hand -- a test, not a binding."""
-        return bool(self._info.get(name))
+        return self.session.switch(name)
 
     @Slot(str, bool)
     def setSwitch(self, name, value):
         """Show the latest intent, with at most one write in flight per switch."""
-        if not self._selector or name not in SWITCH_LABELS:
+        if not self.session.selector or name not in SWITCH_LABELS:
             return
-        previous = self.switchValue(name)
-        self._info[name] = bool(value)
-        if name not in self._pending_switches:
-            self._submit_switch(name, previous, bool(value))
+        self._emit_switch(self.session.toggle(name, bool(value)))
         self._restated()
 
-    def _submit_switch(self, name, previous, value):
-        request = SwitchRequest(self._selector, name, previous, value)
-        self._pending_switches[name] = request
-        self._error = ""
-        self.switchRequested.emit(request)
+    def _emit_switch(self, request):
+        if request is not None:
+            self._error = ""
+            self.switchRequested.emit(request)
 
     @Slot(object, bool)
     def switchFinished(self, request, ok):
-        name = request.name
-        if self._pending_switches.get(name) is not request:
-            return
-        del self._pending_switches[name]
-        confirmed = request.value if ok else request.previous
-        wanted = self.switchValue(name)
-        if wanted != request.value and wanted != confirmed:
-            self._submit_switch(name, confirmed, wanted)
-        else:
-            self._info[name] = confirmed
-        self._restated()
+        if self.session.current(request):
+            self._emit_switch(self.session.complete_switch(request, ok))
+            self._restated()
 
     @Property(bool, notify=changed)
     def sleepWhenCharging(self):
-        return bool(self._info.get("sleep_when_charging"))
+        return self.session.switch("sleep_when_charging")
 
     @sleepWhenCharging.setter
     def sleepWhenCharging(self, value):
@@ -670,7 +468,7 @@ class DockModel(QObject):
 
     @Property(bool, notify=changed)
     def ledSync(self):
-        return bool(self._info.get("led_sync"))
+        return self.session.switch("led_sync")
 
     @ledSync.setter
     def ledSync(self, value):
@@ -678,7 +476,7 @@ class DockModel(QObject):
 
     @Property(bool, notify=changed)
     def closeWithSystem(self):
-        return bool(self._info.get("close_with_system"))
+        return self.session.switch("close_with_system")
 
     @closeWithSystem.setter
     def closeWithSystem(self, value):
@@ -686,7 +484,7 @@ class DockModel(QObject):
 
     @Property(bool, notify=changed)
     def showAnimationWhenCharging(self):
-        return bool(self._info.get("show_animation_when_charging"))
+        return self.session.switch("show_animation_when_charging")
 
     @showAnimationWhenCharging.setter
     def showAnimationWhenCharging(self, value):
@@ -754,18 +552,11 @@ class DockModel(QObject):
         if not 0 <= index < len(MODES):
             return
         mode = MODES[index][1]
-        if mode == self._mode:
+        if mode == self.session.draft.mode:
             return
-        self._mode = mode
-        # Every mode has its own defaults in Space Station -- a period, a
-        # colour list, a direction -- and jumping between them without taking
-        # those defaults leaves a rainbow running at a breath's frame interval.
-        period, colours, direction = charger.MODE_DEFAULTS.get(
-            mode, (1, (), charger.DIR_NONE))
-        self._period = period
-        self._direction = direction
-        if colours:
-            self._colours = [tuple(c) for c in colours]
+        period, colours, direction = charger.MODE_DEFAULTS.get(mode, (1, (), charger.DIR_NONE))
+        self.session.draft = replace(self.session.draft, mode=mode, period=period,
+                                     direction=direction, colours=tuple(colours) or self.session.draft.colours)
         self._relit()
 
     # `constant`, not notified, for the two lists below: they are module
@@ -780,27 +571,27 @@ class DockModel(QObject):
 
     @Property(int, notify=lightingChanged)
     def brightness(self):
-        return self._brightness
+        return self.session.draft.brightness
 
     @brightness.setter
     def brightness(self, value):
         value = max(charger.BRIGHTNESS_MIN,
                     min(charger.BRIGHTNESS_MAX, int(value)))
-        if value != self._brightness:
-            self._brightness = value
+        if value != self.session.draft.brightness:
+            self.session.draft = replace(self.session.draft, brightness=value)
             self._relit()
 
     @Property(int, notify=lightingChanged)
     def period(self):
         """Flydigi's "frame interval": bigger is slower."""
-        return self._period
+        return self.session.draft.period
 
     @period.setter
     def period(self, value):
         low, high = self._period_range
         value = max(low, min(high, int(value)))
-        if value != self._period:
-            self._period = value
+        if value != self.session.draft.period:
+            self.session.draft = replace(self.session.draft, period=value)
             self._relit()
 
     @Property(int, notify=lightingChanged)
@@ -820,7 +611,7 @@ class DockModel(QObject):
         it, and a slider that silently did nothing would be worse than no
         slider.
         """
-        return self._mode == charger.MODE_CUSTOM
+        return self.session.draft.mode == charger.MODE_CUSTOM
 
     @Property(int, notify=lightingChanged)
     def coloursUsed(self):
@@ -839,11 +630,11 @@ class DockModel(QObject):
         an unapplied edit has to survive a read nobody asked for -- and because
         a boolean that decides that is worth being able to assert about.
         """
-        return self._lighting_dirty
+        return self.session.dirty
 
     @Property(bool, notify=lightingChanged)
     def usesDirection(self):
-        return self._mode in USES_DIRECTION
+        return self.session.draft.mode in USES_DIRECTION
 
     @Property(DockColoursModel, constant=True)
     def colours(self):
@@ -863,7 +654,7 @@ class DockModel(QObject):
         it in -- it is what a dock reporting fewer colours than its mode reads
         would leave behind.
         """
-        return [self._colours[i] if i < len(self._colours) else (0, 0, 0)
+        return [self.session.draft.colours[i] if i < len(self.session.draft.colours) else (0, 0, 0)
                 for i in range(self._colours_used)]
 
     @Property(list, constant=True)
@@ -877,8 +668,8 @@ class DockModel(QObject):
     @directionIndex.setter
     def directionIndex(self, index):
         index = int(index)
-        if 0 <= index < len(DIRECTIONS) and DIRECTIONS[index][1] != self._direction:
-            self._direction = DIRECTIONS[index][1]
+        if 0 <= index < len(DIRECTIONS) and DIRECTIONS[index][1] != self.session.draft.direction:
+            self.session.draft = replace(self.session.draft, direction=DIRECTIONS[index][1])
             self._relit()
 
     @Slot(int, str)
@@ -890,16 +681,19 @@ class DockModel(QObject):
         # fallback black until some unrelated lighting edit came past. Reachable
         # only from a dock that reports fewer colours than its mode reads, which
         # is why it survived this long.
-        grew = len(self._colours) <= index
-        while len(self._colours) <= index:
-            self._colours.append(colour)
-        if grew or self._colours[index] != colour:
-            self._colours[index] = colour
+        colours = list(self.session.draft.colours)
+        if not 0 <= index < self._colours_used:
+            return
+        while len(colours) <= index:
+            colours.append(colour)
+        colours[index] = colour
+        if tuple(colours) != self.session.draft.colours:
+            self.session.draft = replace(self.session.draft, colours=tuple(colours))
             self._relit()
 
     @Property(bool, notify=busyChanged)
     def busy(self):
-        return self._upload is not None
+        return self.session.upload is not None
 
     @Property(float, notify=busyChanged)
     def progress(self):
@@ -926,141 +720,26 @@ class DockModel(QObject):
         path = url.toLocalFile() if isinstance(url, QUrl) else str(url)
         if not path:
             return False
-        reader = QImageReader(path)
-        # Matches `autoTransform: true` on the page's own Image. Without the
-        # pair, a photo with an EXIF rotation is framed upright and sampled
-        # sideways.
-        reader.setAutoTransform(True)
-        # What is *kept* is bounded, which is the part that matters for a long
-        # animation. Not the peak: `QImageReader.supportsOption(ScaledSize)` is
-        # false for Qt's GIF and PNG handlers, so those decode each frame at
-        # full size and scale it afterwards -- one frame's worth of peak, and a
-        # 200-frame 1080p GIF still takes a noticeable second to open.
-        stated = reader.size()
-        limit = decode_limit(stated.width(), stated.height())
-        if limit != (stated.width(), stated.height()):
-            reader.setScaledSize(QSize(*limit))
-        frames, delays = [], []
-        while len(frames) < charger.MAX_FRAMES:
-            image = reader.read()
-            if image.isNull():
-                break
-            frames.append(image)
-            delays.append(reader.nextImageDelay())
-            if not reader.supportsAnimation():
-                break
-        if not frames:
-            self.clearImage()
-            self._image_message = f"Qt could not read {os.path.basename(path)}"
-            self._repictured()
-            return False
-
-        total = max(reader.imageCount(), len(frames))
-        self._source = path
-        self._images = frames
-        self._frame.set_natural(frames[0].width(), frames[0].height())
-        self._interval = _mean_delay(delays)
-        # Space Station's own opening trim, and the reason it is not simply
-        # every frame: their bar will not select more than 200 at a time.
-        self._trim = (0, min(len(frames), charger.SAFE_FRAMES) - 1)
-        self._preview_frame = 0
-        self._image_message = _load_note(total, len(frames))
-        self._write_filmstrip()
-        # `_reframed` is what makes the last picture's samples unreachable, and
-        # it has to run: `set_natural` above moved the framing.
-        self._repictured()
-        self._reframed()
-        self.previewChanged.emit()
-        self._relit()
-        return True
+        loaded = self.picture.open(path)
+        self._new_picture()
+        return loaded
 
     @Slot()
     def clearImage(self):
-        self._source = ""
-        self._images = []
-        self._frame.set_natural(0, 0)
-        # Dropped here as well as being made unreachable by `_reframed` below.
-        # `_sample` is what empties these when the framing has moved, and with
-        # no picture left nothing will ever call it again -- so a two-hundred
-        # frame animation's samples would sit in memory for the session.
-        self._sampled = {}
-        self._hexed = {}
-        self._trim = (0, 0)
-        self._preview_frame = 0
-        self._image_message = ""
-        self._clear_filmstrip()
+        self.picture.clear()
+        self._new_picture()
+
+    def _new_picture(self):
         self._repictured()
-        self._reframed()
+        self._reframed(moved=False)
         self.previewChanged.emit()
         self._relit()
-
-    def _render(self, index):
-        """One source frame, framed onto the 334x304 crop canvas."""
-        if not 0 <= index < len(self._images):
-            return self._frame.render(None)
-        return self._frame.render(self._images[index])
-
-    def _sample(self, index):
-        """One frame's 162 colours, computed once per framing.
-
-        **The cache is keyed on the framing rather than cleared by hand.**
-        Sampling is the expensive thing this model does, so frames are taken on
-        demand and kept: an animation costs one sample per frame the first time
-        round the loop and nothing on the way round again. What makes that safe
-        is that every path which moves the picture goes through `_reframed`,
-        which moves `_framing` on -- so a cache filled under an older framing is
-        dropped here, on the way to the first read that would have used it.
-        There is no invalidation to forget and none to get out of order.
-        """
-        if self._sampled_at != self._framing:
-            self._sampled = {}
-            self._hexed = {}
-            self._sampled_at = self._framing
-        if index not in self._sampled:
-            self._sampled[index] = charger.sample_frame(
-                rgb_bytes(self._render(index)))
-        return self._sampled[index]
-
-    def _write_filmstrip(self):
-        """Every source frame in one strip, for the trim bar to sit on.
-
-        One file rather than a thumbnail apiece: at two hundred frames the strip
-        gives each of them three pixels, and writing two hundred files to draw
-        that would be silly.
-        """
-        self._clear_filmstrip()
-        if not self._images:
-            return
-        folder = QStandardPaths.writableLocation(QStandardPaths.CacheLocation)
-        os.makedirs(folder, exist_ok=True)
-        strip = QImage(FILMSTRIP_WIDTH, FILMSTRIP_HEIGHT, QImage.Format_RGB888)
-        strip.fill(Qt.black)
-        painter = QPainter(strip)
-        painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
-        step = FILMSTRIP_WIDTH / len(self._images)
-        for index, image in enumerate(self._images):
-            painter.drawImage(QRectF(index * step, 0, step, FILMSTRIP_HEIGHT),
-                              image)
-        painter.end()
-        # The serial is in the name, not a query string: Qt caches an Image by
-        # its URL, and a new picture must not show the last one's strip.
-        self._filmstrip_serial += 1
-        path = os.path.join(folder, f"dock-filmstrip-{self._filmstrip_serial}.png")
-        self._filmstrip = path if strip.save(path, "PNG") else ""
-
-    def _clear_filmstrip(self):
-        if self._filmstrip:
-            try:
-                os.unlink(self._filmstrip)
-            except OSError:
-                pass
-        self._filmstrip = ""
 
     # what the page binds to
 
     @Property(bool, notify=imageChanged)
     def hasImage(self):
-        return bool(self._images)
+        return bool(self.picture.images)
 
     @Property(str, notify=imageChanged)
     def imageName(self):
@@ -1086,7 +765,7 @@ class DockModel(QObject):
 
     @Property(str, notify=imageChanged)
     def imageMessage(self):
-        return self._image_message
+        return self.picture.image_message
 
     @Property(str, notify=imageChanged)
     def filmstripSource(self):
@@ -1104,11 +783,11 @@ class DockModel(QObject):
 
     @Property(int, constant=True)
     def holeX(self):
-        return self._frame.hole_x
+        return self.picture.frame.hole_x
 
     @Property(int, constant=True)
     def holeY(self):
-        return self._frame.hole_y
+        return self.picture.frame.hole_y
 
     @Property(int, constant=True)
     def holeWidth(self):
@@ -1152,15 +831,15 @@ class DockModel(QObject):
 
     @Slot(float, float)
     def panBy(self, dx, dy):
-        if not self._images:
+        if not self.picture.images:
             return
-        before = self._frame.pan
-        self._frame.pan_by(dx, dy)
+        before = self.picture.frame.pan
+        self.picture.frame.pan_by(dx, dy)
         # A drag already against an edge moves nothing, and there is a lot of
         # that: the clamp eats every event once a picture is as far over as it
         # goes. Saying so anyway would throw the sampled frames away for a
         # framing that did not change.
-        if self._frame.pan != before:
+        if self.picture.frame.pan != before:
             self._reframed()
 
     @Slot()
@@ -1171,23 +850,23 @@ class DockModel(QObject):
         `_reframed` re-sampled on every pointer event instead. It no longer
         does, so this is where a drag's one resample happens -- telling the
         preview its colours have moved is enough, since `frameColours` samples
-        on demand and `_sample` will find its cache out of date.
+        on demand and `DockImage.sample` will find its cache out of date.
 
         Quiet when the framing has not moved since the last sample was taken,
         which is a press that never became a drag, and a zoom slider pressed and
         released on the value it was already showing.
         """
-        if self._sampled_at == self._framing:
+        if self.picture.sampled:
             return
         self.previewChanged.emit()
 
     @Property(int, notify=framingChanged)
     def zoom(self):
-        return self._frame.zoom
+        return self.picture.frame.zoom
 
     @zoom.setter
     def zoom(self, value):
-        if self._frame.set_zoom(value):
+        if self.picture.frame.set_zoom(value):
             self._reframed()
 
     @Property(int, constant=True)
@@ -1204,11 +883,11 @@ class DockModel(QObject):
 
     @Property(int, notify=framingChanged)
     def imageFitMode(self):
-        return self._frame.fit
+        return self.picture.frame.fit
 
     @imageFitMode.setter
     def imageFitMode(self, index):
-        if self._frame.set_fit(index):
+        if self.picture.frame.set_fit(index):
             self._reframed()
             # A combo box has no drag behind it: this framing is the final one
             # the moment it is picked, so the wedge is asked for its colours now
@@ -1224,40 +903,19 @@ class DockModel(QObject):
 
     @Property(int, notify=imageChanged)
     def sourceFrameCount(self):
-        return len(self._images)
+        return len(self.picture.images)
 
     @Property(int, notify=imageChanged)
     def trimMin(self):
-        return self._trim[0]
+        return self.picture.trim[0]
 
     @Property(int, notify=imageChanged)
     def trimMax(self):
-        return self._trim[1]
+        return self.picture.trim[1]
 
     @Slot(int, int)
     def setTrim(self, low, high):
-        """Both ends at once, so a drag cannot cross itself mid-update.
-
-        Bounded at one frame and at `charger.SAFE_FRAMES`, which is Space
-        Station's own ceiling. When the span has to give it is the end that did
-        *not* move that gives, so the handle under the pointer stays under it.
-        """
-        if not self._images:
-            return
-        last = len(self._images) - 1
-        low = max(0, min(last, int(low)))
-        high = max(0, min(last, int(high)))
-        if high < low:
-            low, high = high, low
-        if high - low + 1 > charger.SAFE_FRAMES:
-            if low != self._trim[0]:
-                high = low + charger.SAFE_FRAMES - 1
-            else:
-                low = high - charger.SAFE_FRAMES + 1
-        if (low, high) != self._trim:
-            self._trim = (low, high)
-            if not 0 <= self._preview_frame < high - low + 1:
-                self._preview_frame = 0
+        if self.picture.set_trim(low, high):
             self._repictured()
             # The first selected frame may be a different frame now, so what the
             # wedge is showing has changed even though the cursor has not.
@@ -1274,13 +932,13 @@ class DockModel(QObject):
 
     @Property(int, notify=imageChanged)
     def intervalMs(self):
-        return self._interval
+        return self.picture.interval
 
     @intervalMs.setter
     def intervalMs(self, value):
         value = max(INTERVAL_MIN_MS, min(INTERVAL_MAX_MS, int(value)))
-        if value != self._interval:
-            self._interval = value
+        if value != self.picture.interval:
+            self.picture.interval = value
             self._repictured()
 
     @Property(int, constant=True)
@@ -1301,7 +959,7 @@ class DockModel(QObject):
     @Property(int, notify=previewChanged)
     def previewFrame(self):
         """Which trimmed frame the wedge is showing. Not a source index."""
-        return self._preview_frame
+        return self.picture.preview_frame
 
     @previewFrame.setter
     def previewFrame(self, index):
@@ -1310,8 +968,8 @@ class DockModel(QObject):
             index %= self.frameCount
         else:
             index = 0
-        if index != self._preview_frame:
-            self._preview_frame = index
+        if index != self.picture.preview_frame:
+            self.picture.preview_frame = index
             self.previewChanged.emit()
 
     @Property(list, notify=previewChanged)
@@ -1323,17 +981,7 @@ class DockModel(QObject):
         the frames it walks are the same handful over and over. Handed out by
         reference, and read-only in the same way the samples are.
         """
-        if not self._images or not self._frame_count:
-            return []
-        index = self._trim[0] + self._preview_frame
-        # First, and not merely for the colours: this is the call that drops
-        # both caches when the picture has moved since the frame was taken.
-        colours = self._sample(index)
-        hexed = self._hexed.get(index)
-        if hexed is None:
-            hexed = [to_hex(colour) for colour in colours]
-            self._hexed[index] = hexed
-        return hexed
+        return self.picture.colours()
 
     @Property(list, constant=True)
     def wedgeCentres(self):
@@ -1396,7 +1044,7 @@ class DockModel(QObject):
 
     @Property(bool, notify=imageChanged)
     def canApplyImage(self):
-        return bool(self._images) and self._frame_count > 0
+        return bool(self.picture.images) and self._frame_count > 0
 
     @Slot()
     def apply(self):
@@ -1413,31 +1061,19 @@ class DockModel(QObject):
         value Qt cannot marshal makes a cross-thread call vanish with no error
         at all.
         """
-        if self.busy or not self._selector:
+        if self.busy or not self.session.selector:
             return
-        wanted = {
-            "mode": self._mode,
-            "brightness": self._brightness,
-            "period": self._period,
-            "direction": self._direction,
-            "colours": [list(c) for c in self._colours[:max(1, self.coloursUsed)]],
-        }
-        if self._mode == charger.MODE_CUSTOM:
+        draft = self.session.draft
+        if draft.mode == charger.MODE_CUSTOM:
             if not self.canApplyImage:
                 return
-            frames = [self._sample(self._trim[0] + offset)
-                      for offset in range(self.frameCount)]
-            wanted["frames"] = charger.pack_frames(frames)
-            # Flydigi's own numbers for a picture, and there is no control for
-            # either on their page: full brightness, and a period in
-            # centiseconds -- 1 for a still.
-            wanted["brightness"] = 100
-            wanted["period"] = (
-                1 if len(frames) == 1
-                else max(1, charger.js_round(self._interval / PERIOD_MS)))
-            wanted["direction"] = charger.DIR_NONE
-            wanted["colours"] = []
-        self._upload = DockRequest(self._selector)
+            period = (1 if self.frameCount == 1
+                      else max(1, charger.js_round(self.picture.interval / PERIOD_MS)))
+            wanted = DockLights(draft.mode, 100, period, charger.DIR_NONE, (), self.picture.pack())
+        else:
+            wanted = replace(draft, colours=draft.colours[:max(1, self.coloursUsed)])
+        request = self.session.start_upload()
         self._progress = 0.0
         self.busyChanged.emit()
-        self.lightingRequested.emit(self._upload, wanted)
+        if request is self.session.upload:
+            self.lightingRequested.emit(request, wanted)

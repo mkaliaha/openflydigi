@@ -361,7 +361,7 @@ class AnalogWorkerTests(unittest.TestCase):
         self.pad = FakeApex6()
         self.app = App()
         self.app.start(False)
-        self.app.thread.worker._controller = lambda: self.pad
+        self.app.thread.worker.executor._controller = lambda: self.pad
         self.errors = []
         self.app.thread.worker.failed.connect(self.errors.append)
         self.app.reload()
@@ -405,7 +405,7 @@ class AnalogWorkerTests(unittest.TestCase):
         profile.nativeTriggers.addZone()
         edited = profile._snapshot()
         self.pad.change_profile(3)
-        self.app._read_the_rest(keep_edits=True)
+        self.app.editing.read_the_rest(keep_edits=True)
         until(lambda: profile.slots.active == 3)
         self.assertEqual(profile._snapshot(), edited)
         self.assertFalse(profile.canSaveToFlash)

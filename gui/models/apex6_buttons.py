@@ -9,6 +9,7 @@ from PySide6.QtQml import QmlElement
 
 from flydigi.codecs.gpa6 import actions, blocks, playback, wire
 
+from .mapping_editor import MappingEditor
 from .apex6_target import TargetFields, BUTTON_LABELS, TARGET_LABELS
 
 QML_IMPORT_NAME = "Apex5"
@@ -25,12 +26,13 @@ ACTIVATOR_LABELS = ["While held", "Single press", "Long press", "Double press",
 class Apex6ButtonsModel(QObject):
     changed = Signal()
 
-    def __init__(self, profile, *, sources=None):
+    def __init__(self, profile: MappingEditor, *, sources=None):
         super().__init__(profile)
         self._profile = profile
         self._sources = list(sources) if sources is not None else SOURCES
         self._labels = sources if sources is not None else BUTTON_LABELS
         self._targets = TargetFields(self, profile)
+        self.changed.connect(self._targets.fieldsChanged)
         self._layer = 0
         self._source = 0
         self._action = 0
@@ -185,7 +187,18 @@ class Apex6ButtonsModel(QObject):
             self._action = value
             self.changed.emit()
 
-    def _entry(self):
+    @Property(TargetFields, constant=True)
+    def targetFields(self):
+        return self._targets
+
+    def reject_target(self, message):
+        self._error = message
+        self.changed.emit()
+
+    def target_context(self):
+        return self._read()
+
+    def target_entry(self):
         entries = self._read()["activators"] or []
         return entries[self._action] if self._action in range(len(entries)) else None
 
@@ -205,7 +218,7 @@ class Apex6ButtonsModel(QObject):
 
     @Slot()
     def removeAction(self):
-        if self.editable and self._entry() is not None:
+        if self.editable and self.target_entry() is not None:
             entries = deepcopy(self._read()["activators"])
             del entries[self._action]
             # A zero-action override prevents the entire 1.10 profile from loading.
@@ -216,8 +229,8 @@ class Apex6ButtonsModel(QObject):
         if self.layerExists:
             self._set_entries(None)
 
-    def _change_entry(self, **changes):
-        if self.editable and self._entry() is not None:
+    def change_target_entry(self, **changes):
+        if self.editable and self.target_entry() is not None:
             entries = deepcopy(self._read()["activators"])
             entries[self._action].update(changes)
             self._set_entries(entries)
@@ -228,14 +241,14 @@ class Apex6ButtonsModel(QObject):
 
     @Property(int, notify=changed)
     def activator(self):
-        entry = self._entry()
+        entry = self.target_entry()
         kind = entry["type"] if entry else None
         return actions.ACTIVATORS.index(kind) if kind in actions.ACTIVATORS else -1
 
     @activator.setter
     def activator(self, value):
         if value in range(len(actions.ACTIVATORS)):
-            self._change_entry(type=actions.ACTIVATORS[value])
+            self.change_target_entry(type=actions.ACTIVATORS[value])
 
     @Property("QStringList", constant=True)
     def targetNames(self):

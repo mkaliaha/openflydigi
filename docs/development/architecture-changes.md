@@ -47,6 +47,22 @@ Existing backup locations, command names and slot numbering remain in use.
   Save, reset and Switch copy also return 1 for unconfirmed operations.
   Scripts should inspect the controller before issuing another command.
 
+## Desktop
+
+- Confirmations expire when the selected device, slot, reviewed file or
+  draft changes. A dismissed restore requires a fresh review. While a
+  restore is running, both profile and lighting saves wait for verification.
+- After an interrupted operation, use **Reload from pad** to resolve an
+  uncertain write. A failed reload keeps local drafts. A later successful
+  read can replace the reviewed drafts while protecting newer edits.
+- Dock switches show the latest choice while the previous request settles.
+  A refusal restores the last confirmed state. Refreshing the dock keeps
+  unrelated lighting edits. An unfinished screen crop and a partial image
+  encode both disable upload.
+- Quitting waits for work already dispatched to finish or roll back. A
+  pending setup authorization may delay shutdown. Hiding the window keeps
+  its drafts and leaves independently running relays active.
+
 ## Games and feedback
 
 - A running Apex 5 route now responds to Auto being disabled or the route

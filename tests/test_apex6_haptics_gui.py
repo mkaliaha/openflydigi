@@ -19,7 +19,7 @@ from flydigi.codecs.gpa6.profiles import ProfileConfig
 from flydigi.codecs import legacy as legacy_codec
 from flydigi.mock.apex6 import FakeApex6
 from gui.app import App
-from gui.apex6 import ProfileWrite
+from gui.jobs.requests import ProfileWrite
 from gui.models.profile import ProfileModel
 from tests.qml_harness import TestPad
 
@@ -187,7 +187,7 @@ class FeedbackWorkerTests(unittest.TestCase):
         self.app = App()
         self.app.start(False)
         self.worker = self.app.thread.worker
-        self.worker._controller = lambda: self.pad
+        self.worker.executor._controller = lambda: self.pad
         self.errors = []
         self.worker.failed.connect(self.errors.append)
         self.app.reload()
@@ -283,7 +283,7 @@ class FeedbackWorkerTests(unittest.TestCase):
         self.editor.right.enabled = True
         before = self.profile._snapshot()
         self.pad.change_profile(3)
-        self.app._read_the_rest(keep_edits=True)
+        self.app.editing.read_the_rest(keep_edits=True)
         until(lambda: self.profile.slots.active == 3)
         self.assertEqual(self.profile._snapshot(), before)
         self.assertFalse(self.profile.canSaveToFlash)

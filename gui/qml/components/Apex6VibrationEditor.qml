@@ -8,12 +8,14 @@ import org.kde.kirigamiaddons.formcard as FormCard
 import Apex5
 
 ColumnLayout {
+    id: root
+    required property Apex6HapticsModel editor
     spacing: Kirigami.Units.largeSpacing
     Kirigami.InlineMessage {
         objectName: "nativeVibrationError"
         Layout.fillWidth: true
-        visible: App.profile.nativeHaptics.error !== ""
-        text: App.profile.nativeHaptics.error
+        visible: root.editor.error !== ""
+        text: root.editor.error
         type: Kirigami.MessageType.Error
     }
     Component.onDestruction: App.stopVibrationTest()
@@ -31,9 +33,9 @@ ColumnLayout {
         }
     }
     FormCard.FormHeader { title: "Grip motors" }
-    Apex6FeedbackSide { editor: App.profile.nativeHaptics.grips; sideName: "grips" }
+    Apex6FeedbackSide { editor: root.editor.grips; sideName: "grips" }
     FormCard.FormHeader { title: "Left trigger" }
-    Apex6FeedbackSide { editor: App.profile.nativeHaptics.left; sideName: "left" }
+    Apex6FeedbackSide { editor: root.editor.left; sideName: "left" }
     FormCard.FormHeader { title: "Right trigger" }
-    Apex6FeedbackSide { editor: App.profile.nativeHaptics.right; sideName: "right" }
+    Apex6FeedbackSide { editor: root.editor.right; sideName: "right" }
 }

@@ -96,6 +96,23 @@ offers no atomic compare-and-write across domains.
 
 ## Desktop development
 
+[EditSession](../../flydigi/domain/sessions.py) tracks verified domains,
+local revisions, pending operations and recovery for controller editors.
+Changes in an untouched domain can be adopted independently. Conflicting
+changes retain the draft and require review. Treat the whole mapping blob
+as one domain. Its variable-length sections can move during conversion.
+[DockSession](../../flydigi/domain/dock.py) tracks confirmed switch values,
+one pending request per switch and the lighting draft independently.
+
+[App](../../gui/app.py) assembles the views and
+[coordinators](../../gui/coordinators). The [job queue](../../gui/jobs)
+owns device operations and handle lifetime. The GUI filters progress and
+completion by generation and operation. Only matching returned bytes can
+advance a verified baseline. Controller and dock selections are independent.
+A passive poll cannot release an uncertain write. A pending staged write can
+be aborted on retirement. Once a mutation has been dispatched, verification
+and any required rollback continue on its original target.
+
 Development setup, QML architecture, type generation, and static checks are in
 [gui/README.md](../../gui/README.md). The current `pyproject.toml` is PySide tooling
 metadata, not a complete installable-package definition. Keep its explicit file list
