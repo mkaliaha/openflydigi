@@ -57,13 +57,22 @@ class MacroModelTests(unittest.TestCase):
             editor.removeStep()
         for step in steps:
             editor.addStep()
-            editor.delay, editor.event = step["delay"], 1 - step["event"]
+            editor.delay, editor.stepEvent = step["delay"], 1 - step["event"]
             target = actions.decode_target(actions.encode_target(gpa6_macros.step_target(step)))
             editor.target = gpa6_macros.TARGET_TYPES.index(target["type"])
             for i, (field, _, _) in enumerate(targets.CATALOG[target["type"]].fields):
                 choices = editor._targets._choices(field)
                 value = [v for v, _ in choices].index(target[field]) if choices else target[field]
                 editor.setField(i, value)
+
+    def test_macro_steps_leave_qt_event_dispatch_available(self):
+        # PySide 6.8 looks up QObject.event while attaching the editor's first child.
+        self.assertTrue(callable(self.editor.event))
+        self.editor.create(3)
+        self.editor.addStep()
+        self.editor.stepEvent = 1
+        self.assertEqual(self.editor.stepEvent, 1)
+        self.assertEqual(self.editor.target_entry()["event"], 0)
 
     def test_gui_edits_match_all_43_complete_vendor_profiles(self):
         for case in CASES:

@@ -471,12 +471,12 @@ class Gpa6MacrosModel(QObject):
         self.change_target_entry(delay=value)
 
     @Property(int, notify=changed)
-    def event(self):
+    def stepEvent(self):
         entry = self.target_entry()
         return {1: 0, 0: 1}.get(entry["event"], -1) if entry else -1
 
-    @event.setter
-    def event(self, value):
+    @stepEvent.setter
+    def stepEvent(self, value):
         if value in (0, 1):
             self.change_target_entry(event=1 - value)
 

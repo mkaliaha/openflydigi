@@ -202,8 +202,8 @@ ColumnLayout {
             text: "Event"
             model: ["Press", "Release"]
             enabled: root.editor.stepCount > 0
-            Binding on currentIndex { value: root.editor.event; restoreMode: Binding.RestoreNone }
-            onActivated: (index) => root.editor.event = index
+            Binding on currentIndex { value: root.editor.stepEvent; restoreMode: Binding.RestoreNone }
+            onActivated: (index) => root.editor.stepEvent = index
         }
         FormCard.AbstractFormDelegate {
             enabled: root.editor.stepCount > 0
