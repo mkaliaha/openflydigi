@@ -29,6 +29,10 @@ suite. Run `python3 ci/test-suites.py` when adding tests. The backend job
 also runs `ci/check-types` with mypy and checks dependency boundaries in
 `tests/test_architecture.py`. Use `python3.9 -B ci/check-runtime.py` for
 minimum-version imports and command help without Qt.
+[Command checks](../../tests/test_cli.py) walk all parser leaves without
+opening hardware. They also launch commands outside the checkout with an
+isolated mock bus. [Legacy operation tests](../../tests/test_legacy_profiles.py)
+simulate replacements and lost replies between individual packets.
 
 Staging runs for packaging, shipped runtime or launcher changes, udev rules,
 license files, project metadata and CI changes. It builds `bin/xhaptics-render`

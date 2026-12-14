@@ -32,12 +32,15 @@ caught by writing a name and reading it back.
 """
 import contextlib
 
-from .. import device, identity, lighting, mapping, motion, screen, settings
-from ..codecs.legacy import framing
+from .. import device, identity, lighting, motion, screen, settings
+from ..codecs import legacy
+from ..codecs.legacy import framing, layout
+from ..codecs.legacy import keys as legacy_keys
+from ..codecs.legacy import macros as macro_codec
 
 PROTO_V31 = 0x0301
 # 770. A Vader 5's factory profile carries this, an Apex 5's carries 769, and
-# the difference is where the macros live -- see `mapping.MacroStore`. Both are
+# the difference is where the macros live -- see `legacy.MacroStore`. Both are
 # 840-byte configs: `MappingConfigParserV32` adds no bytes at all.
 PROTO_V32 = 0x0302
 # **77, not 84, and the two are different numbers that both look like one.**
@@ -78,29 +81,29 @@ UNVERIFIED = frozenset((identity.CMD_WRITE_NICKNAME,))
 # never covers the slot id. Flydigi's own builder writes it that way and the pad
 # answers it, so a fake that insisted on the arithmetic would refuse the one
 # frame Space Station is known to get an ACK for.
-SLOT_PAST_THE_CHECKSUM = frozenset((mapping.CMD_SAVE_SWITCH,))
+SLOT_PAST_THE_CHECKSUM = frozenset((layout.CMD_SAVE_SWITCH,))
 
 
 def blank_blob(title="Profile", proto=PROTO_V31):
     """A config with every key at its default, laid out like the real thing."""
     blob = bytearray(b"\xff" * BLOB_LEN)
-    blob[mapping.OFF_PROTO_VERSION] = proto & 0xFF
-    blob[mapping.OFF_PROTO_VERSION + 1] = proto >> 8
-    blob[mapping.OFF_PACKAGE_COUNT] = PACKAGE_COUNT
-    for slot in range(mapping.KEY_SLOTS):
-        offset = mapping.OFF_KEY_TABLE + slot * mapping.KEY_ENTRY
-        blob[offset : offset + mapping.KEY_ENTRY] = bytes([mapping.TARGET_IDENTITY, 0, 0])
+    blob[layout.OFF_PROTO_VERSION] = proto & 0xFF
+    blob[layout.OFF_PROTO_VERSION + 1] = proto >> 8
+    blob[layout.OFF_PACKAGE_COUNT] = PACKAGE_COUNT
+    for slot in range(layout.KEY_SLOTS):
+        offset = layout.OFF_KEY_TABLE + slot * layout.KEY_ENTRY
+        blob[offset : offset + layout.KEY_ENTRY] = bytes([legacy_keys.TARGET_IDENTITY, 0, 0])
     # The curve blocks carry what a real Apex 5 ships with, not 0xFF -- read off
     # the hardware, see docs/protocol/profiles.md. It matters: each is the identity line on
     # its own scale (sticks run to 127, triggers to 255), so an accessor tested
     # against these is tested against a shape the pad would really hand it,
     # rather than against a fill byte that happens to parse.
     for side in range(2):
-        core = mapping.OFF_JOYSTICK_CURVE + side * mapping.CURVE_ENTRY
+        core = layout.OFF_JOYSTICK_CURVE + side * layout.CURVE_ENTRY
         blob[core : core + 7] = bytes([0, 0, 63, 63, 127, 127, 127])
-        travel = mapping.OFF_TRIGGER_CURVE + side * mapping.CURVE_ENTRY
+        travel = layout.OFF_TRIGGER_CURVE + side * layout.CURVE_ENTRY
         blob[travel : travel + 7] = bytes([0, 0, 0, 0, 255, 255, 255])
-        extra = mapping.OFF_JOYSTICK_EXTRA + side * mapping.JOYSTICK_EXTRA_ENTRY
+        extra = layout.OFF_JOYSTICK_EXTRA + side * layout.JOYSTICK_EXTRA_ENTRY
         blob[extra : extra + 12] = bytes(
             [0, 50, 62, 75, 87, 100, 112, 125, 137, 150, 0, 0])
     # The motion block and its response curve, likewise off the hardware. The
@@ -108,10 +111,10 @@ def blank_blob(title="Profile", proto=PROTO_V31):
     # keys unset, which is tidier than the truth: the pad ships with Lt in the
     # first enable-key byte and 0 -- D-pad Up -- in the second, and with the two
     # sensitivity axes at different values. See docs/protocol/profiles.md.
-    blob[mapping.OFF_MOTION : mapping.OFF_MOTION + 8] = bytes(
+    blob[layout.OFF_MOTION : layout.OFF_MOTION + 8] = bytes(
         [0, 12, 0, 4, 25, 20, 0, 0])
-    blob[mapping.OFF_MOTION_CURVE : mapping.OFF_MOTION_CURVE
-         + mapping.MOTION_CURVE_ENTRY] = bytes([0, 63, 63, 127, 127, 127])
+    blob[layout.OFF_MOTION_CURVE : layout.OFF_MOTION_CURVE
+         + layout.MOTION_CURVE_ENTRY] = bytes([0, 63, 63, 127, 127, 127])
     # The macro page and its repeat intervals, as a real pad holds them: a
     # six-byte header of zeroes and 0xFF behind it, and 3 -- 30 ms -- in all
     # five interval slots. Read off the hardware, like the curves above; the
@@ -123,12 +126,12 @@ def blank_blob(title="Profile", proto=PROTO_V31):
     # `ProtoVersion < 770`, so both are left at the 0xFF fill -- which is what a
     # region the firmware does not write actually holds. A fake that filled them
     # in anyway would let a reader that ignores the version pass here.
-    if proto < mapping.PROTO_V32:
-        blob[mapping.OFF_MACROS : mapping.OFF_MACROS + mapping.MACRO_HEADER] = (
-            bytes(mapping.MACRO_HEADER))
-        blob[mapping.OFF_MACRO_CYCLE : mapping.OFF_MACRO_CYCLE
-             + mapping.MACRO_SLOTS] = bytes([3] * mapping.MACRO_SLOTS)
-    config = mapping.MappingConfig(blob)
+    if proto < legacy.PROTO_V32:
+        blob[layout.OFF_MACROS : layout.OFF_MACROS + macro_codec.MACRO_HEADER] = (
+            bytes(macro_codec.MACRO_HEADER))
+        blob[layout.OFF_MACRO_CYCLE : layout.OFF_MACRO_CYCLE
+             + macro_codec.MACRO_SLOTS] = bytes([3] * macro_codec.MACRO_SLOTS)
+    config = legacy.MappingConfig(blob)
     config.title = title
     return bytearray(config.blob)
 
@@ -401,17 +404,17 @@ class FakePad:
             lighting.CMD_READ: self._read_led,
             lighting.CMD_WRITE_START: self._write_start_led,
             lighting.CMD_WRITE_PACK: self._write_pack_led,
-            mapping.CMD_READ: self._read,
-            mapping.CMD_STATUS: self._status,
-            mapping.CMD_APPLY: self._apply,
-            mapping.CMD_SAVE: self._save,
-            mapping.CMD_SAVE_SWITCH: self._save_switch,
-            mapping.CMD_RESET: self._reset,
-            mapping.CMD_WRITE_START: self._write_start,
-            mapping.CMD_WRITE_PACK: self._write_pack,
-            mapping.CMD_READ_MACROS: self._read_macros,
-            mapping.CMD_WRITE_MACROS_START: self._write_macros_start,
-            mapping.CMD_WRITE_MACROS_PACK: self._write_macros_pack,
+            layout.CMD_READ: self._read,
+            layout.CMD_STATUS: self._status,
+            layout.CMD_APPLY: self._apply,
+            layout.CMD_SAVE: self._save,
+            layout.CMD_SAVE_SWITCH: self._save_switch,
+            layout.CMD_RESET: self._reset,
+            layout.CMD_WRITE_START: self._write_start,
+            layout.CMD_WRITE_PACK: self._write_pack,
+            layout.CMD_READ_MACROS: self._read_macros,
+            layout.CMD_WRITE_MACROS_START: self._write_macros_start,
+            layout.CMD_WRITE_MACROS_PACK: self._write_macros_pack,
             screen.CMD_UPLOAD_START: self._upload_start,
             screen.CMD_UPLOAD_DATA: self._upload_data,
             screen.CMD_UPLOAD_END: self._upload_end,
@@ -594,7 +597,7 @@ class FakePad:
         self.reads_answered += 1
         if self.fail_reads:
             return []                  # switched anyway, then went quiet
-        return self._stream(mapping.CMD_READ, blob, cfg_id, pkg_size)
+        return self._stream(layout.CMD_READ, blob, cfg_id, pkg_size)
 
     def _force_trigger(self, payload):
         """SetForceTrigger (81): [applyFlag, side, mode, params...].
@@ -634,11 +637,11 @@ class FakePad:
         body = bytearray(32)
         body[0] = 0x04
         body[1], body[2] = framing.MAGIC1, framing.MAGIC2
-        body[3] = mapping.CMD_STATUS
+        body[3] = layout.CMD_STATUS
         body[4] = 1
         body[6] = self.active
         for slot, blob in self.blobs.items():
-            body[7 + 2 * slot:9 + 2 * slot] = blob[mapping.OFF_DATA_VERSION:mapping.OFF_DATA_VERSION + 2]
+            body[7 + 2 * slot:9 + 2 * slot] = blob[layout.OFF_DATA_VERSION:layout.OFF_DATA_VERSION + 2]
         return [bytes(body)]
 
     def _stream(self, cmd, blob, cfg_id, pkg_size):
@@ -673,23 +676,23 @@ class FakePad:
         index = start + payload[0]
         chunk = payload[1:]
         blob = self.led_slots.get(slot, self.led_blob)
-        blob[index * mapping.PKG_SIZE : index * mapping.PKG_SIZE + len(chunk)] = chunk
+        blob[index * legacy.PKG_SIZE : index * legacy.PKG_SIZE + len(chunk)] = chunk
         self.packets_received += 1
         return [self._ack(lighting.CMD_WRITE_PACK)]
 
     def _apply(self, payload):
         self.active = payload[0]
-        return [self._ack(mapping.CMD_APPLY)]
+        return [self._ack(layout.CMD_APPLY)]
 
     def _save(self, payload):
         # 166 commits only the running slot and updates the tag in RAM.
         self.saved_version = payload[0] | (payload[1] << 8) if len(payload) > 1 else 0
         blob = self.blobs[self.active]
-        blob[mapping.OFF_DATA_VERSION:mapping.OFF_DATA_VERSION + 2] = self.saved_version.to_bytes(2, "little")
+        blob[layout.OFF_DATA_VERSION:layout.OFF_DATA_VERSION + 2] = self.saved_version.to_bytes(2, "little")
         self._before_stage = None
         self.saved[self.active] = bytes(blob)
         self.saved_macros[self.active] = bytes(self.macro_blobs[self.active])
-        return [self._ack(mapping.CMD_SAVE)]
+        return [self._ack(layout.CMD_SAVE)]
 
     def _reset(self, payload):
         """Command 175: put **every** slot back to factory, names included.
@@ -712,7 +715,7 @@ class FakePad:
             # A factory pad has no macros, wherever it keeps them.
             self.macro_blobs[cfg_id] = self._empty_macros()
             self.saved_macros[cfg_id] = bytes(self.macro_blobs[cfg_id])
-        return [self._ack(mapping.CMD_RESET)]
+        return [self._ack(layout.CMD_RESET)]
 
     def _save_switch(self, payload):
         """Command 171: commit the *running* config into a Switch slot.
@@ -724,13 +727,13 @@ class FakePad:
         version = payload[0] | (payload[1] << 8)
         cfg_id = payload[2]
         self.switch_saved[cfg_id] = (bytes(self.blobs[self.active]), version)
-        return [self._ack(mapping.CMD_SAVE_SWITCH)]
+        return [self._ack(layout.CMD_SAVE_SWITCH)]
 
     def _write_start(self, payload):
         cfg_id, start, count, _size = payload[0], payload[1], payload[2], payload[3]
         self._stage(cfg_id)
         self._pending_write = (cfg_id, start, count)
-        return [self._ack(mapping.CMD_WRITE_START)]
+        return [self._ack(layout.CMD_WRITE_START)]
 
     def _write_pack(self, payload):
         if self._pending_write is None:
@@ -739,16 +742,16 @@ class FakePad:
         offset, chunk = payload[0], payload[1:]
         index = start + offset
         blob = self.blobs[cfg_id]
-        blob[index * mapping.PKG_SIZE : index * mapping.PKG_SIZE + len(chunk)] = chunk
+        blob[index * legacy.PKG_SIZE : index * legacy.PKG_SIZE + len(chunk)] = chunk
         self.packets_received += 1
-        return [self._ack(mapping.CMD_WRITE_PACK)]
+        return [self._ack(layout.CMD_WRITE_PACK)]
 
     # -- the v3.2 macro store ----------------------------------------------
     #
 
     @staticmethod
     def _empty_macros():
-        return bytearray(b"\0\x01\0\0".ljust(mapping.MACRO_STORE_BYTES, b"\xff"))
+        return bytearray(b"\0\x01\0\0".ljust(macro_codec.MACRO_STORE_BYTES, b"\xff"))
 
     def _read_macros(self, payload):
         cfg_id, pkg_size = payload[0], payload[1]
@@ -759,28 +762,28 @@ class FakePad:
         self.reads_answered += 1
         if self.fail_reads:
             return []
-        return self._stream(mapping.CMD_READ_MACROS, blob, cfg_id, pkg_size)
+        return self._stream(layout.CMD_READ_MACROS, blob, cfg_id, pkg_size)
 
     def _write_macros_start(self, payload):
         cfg_id, start, count, _size = payload[0], payload[1], payload[2], payload[3]
         self._stage(cfg_id)
         self._pending_macro_write = (cfg_id, start, count)
-        return [self._ack(mapping.CMD_WRITE_MACROS_START, b"\0")]
+        return [self._ack(layout.CMD_WRITE_MACROS_START, b"\0")]
 
     def _write_macros_pack(self, payload):
         if self._pending_macro_write is None:
             return []
         cfg_id, start, count = self._pending_macro_write
         offset, chunk = payload[0], payload[1:]
-        if offset >= count or len(chunk) != mapping.PKG_SIZE:
+        if offset >= count or len(chunk) != legacy.PKG_SIZE:
             return []
         index = start + offset
         blob = self.macro_blobs[cfg_id]
-        if len(blob) == mapping.MACRO_STORE_BYTES:
-            chunk = chunk[:max(0, mapping.MACRO_STORE_DATA_BYTES - index * mapping.PKG_SIZE)]
-        blob[index * mapping.PKG_SIZE : index * mapping.PKG_SIZE + len(chunk)] = chunk
+        if len(blob) == macro_codec.MACRO_STORE_BYTES:
+            chunk = chunk[:max(0, macro_codec.MACRO_STORE_DATA_BYTES - index * legacy.PKG_SIZE)]
+        blob[index * legacy.PKG_SIZE : index * legacy.PKG_SIZE + len(chunk)] = chunk
         self.packets_received += 1
-        return [self._ack(mapping.CMD_WRITE_MACROS_PACK, bytes([offset]))]
+        return [self._ack(layout.CMD_WRITE_MACROS_PACK, bytes([offset]))]
 
     # -- screen ------------------------------------------------------------
 

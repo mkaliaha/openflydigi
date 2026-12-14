@@ -111,7 +111,7 @@ This section covers legacy firmware. The [profile footer](../../gui/qml/componen
 | Action | Commands | Result |
 |---|---|---|
 | **Apply** | 164/165 for profile changes, 173/174 for v3.2 macro changes, 162 for changed Apex 5 macros | Updates working memory. Apex 5 discards unsaved edits on sleep or power loss. Vader 5 Pro can show updated macro bytes before the new triggers work. |
-| **Apply and save** | Apply sequence followed by 166 | Commits the active configuration to flash and rebuilds the Vader 5 Pro playback table on [emulated 7.1.5.4](../protocol/profiles.md#vader-5-pro-firmware-replay). `mapping.save_config()` waits up to 2 seconds for the acknowledgement. |
+| **Apply and save** | Apply sequence followed by 166 | Commits the active configuration to flash and rebuilds the Vader 5 Pro playback table on [emulated 7.1.5.4](../protocol/profiles.md#vader-5-pro-firmware-replay). `drivers.legacy_profiles.save_config()` waits up to 2 seconds for the acknowledgement. |
 
 Both buttons require a ready pad and no profile write in progress.
 
@@ -165,7 +165,7 @@ overwriting them is intentional.
 
 The per-slot version reported by status is the cache-invalidation key. Before a
 flash save, the profile writer generates a fresh value with
-`mapping.next_data_version()` and passes it to command 166. Reusing the old
+`drivers.legacy_profiles.next_data_version()` and passes it to command 166. Reusing the old
 value would leave other clients' cached profiles looking current.
 
 ## QML model registration
@@ -192,7 +192,7 @@ maintained in [gui/README.md](../../gui/README.md#tests).
   Kirigami reparents the scrolling area.
 - The Buttons page binds its list model only for a loaded legacy profile.
   Otherwise `KeyMapModel` would expose editable placeholder rows for every
-  [model key](../../flydigi/mapping.py), 23 on Apex 5 or 25 on Vader 5 Pro.
+  [model key](../../flydigi/codecs/legacy/keys.py), 23 on Apex 5 or 25 on Vader 5 Pro.
   Apex 6 uses a separate editor.
 - `GameFilterModel.total` distinguishes an unavailable game list from a filter
   with no matches.

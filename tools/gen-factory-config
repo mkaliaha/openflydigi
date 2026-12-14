@@ -42,7 +42,10 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import mapping_bean
-from flydigi import factory_config, identity, mapping, registry
+from flydigi import factory_config, identity, registry
+from flydigi.codecs import legacy
+from flydigi.codecs.legacy import layout
+from flydigi.drivers import legacy_profiles as transfers
 
 # Where a Wine-installed Space Station keeps them. Only ever read.
 DEFAULT_CONFIGS = os.path.expanduser(
@@ -95,10 +98,10 @@ def read_beans(root, code, device_type=None):
                  f"       Point --space-station at an installed Space Station's "
                  f"Configs/Controller directory.")
     beans = mapping_bean.beans(data)
-    if len(beans) != mapping.SLOTS:
+    if len(beans) != legacy.SLOTS:
         sys.exit(f"error: {path} holds {len(beans)} config beans, not "
-                 f"{mapping.SLOTS}. The file is not the shape this reads.")
-    if [mapping_bean.one(bean, mapping_bean.CFG_ID) for bean in beans] != list(range(mapping.SLOTS)):
+                 f"{legacy.SLOTS}. The file is not the shape this reads.")
+    if [mapping_bean.one(bean, mapping_bean.CFG_ID) for bean in beans] != list(range(legacy.SLOTS)):
         sys.exit(f"error: unexpected slot IDs in {path}")
     return beans
 
@@ -149,7 +152,7 @@ def slot_digits(blobs, what):
     the profile, so it is normalised rather than treated as a difference.
     """
     base = blobs[0]
-    offset = mapping.OFF_TITLE + 4
+    offset = layout.OFF_TITLE + 4
     differing = sorted({i for other in blobs[1:]
                         for i in range(len(base)) if base[i] != other[i]})
     if differing != [offset]:
@@ -172,7 +175,7 @@ def normalise(blobs):
     out = []
     for blob in blobs:
         blob = bytearray(blob)
-        blob[mapping.OFF_DATA_VERSION : mapping.OFF_DATA_VERSION + 2] = b"\xff\xff"
+        blob[layout.OFF_DATA_VERSION : layout.OFF_DATA_VERSION + 2] = b"\xff\xff"
         out.append(blob)
     return out
 
@@ -182,7 +185,7 @@ def read_from_pad(args):
     ctrl = registry.open_pad(args.device)
     with ctrl:
         found = identity.require(ctrl)
-        status = mapping.read_status(ctrl)
+        status = transfers.read_status(ctrl)
         if status is None:
             sys.exit("error: the pad did not answer command 161")
         untouched = all(v == 0xFFFF for v in status["versions"])
@@ -190,8 +193,8 @@ def read_from_pad(args):
             sys.exit(f"error: tags are {status['versions']}, so at least one "
                      f"slot has been written since it left the factory. Reset "
                      f"the pad first, or pass --i-know to read it anyway.")
-        blobs = [bytearray(mapping.read_config(ctrl, cfg).blob)
-                 for cfg in range(mapping.SLOTS)]
+        blobs = [bytearray(transfers.select_and_read(ctrl, cfg).blob)
+                 for cfg in range(legacy.SLOTS)]
     return found["code"], blobs
 
 
@@ -253,7 +256,7 @@ def main():
             source = "read off the pad"
         elif code == "k5":
             blobs = [factory_config.for_slot(slot, code)
-                     for slot in range(mapping.SLOTS)]
+                     for slot in range(legacy.SLOTS)]
             source = "read off the pad"
         else:
             blobs = normalise(translate(args.space_station, code))
@@ -270,7 +273,7 @@ def main():
         f'    # {identity.PRODUCT_NAMES.get(code, code)} -- {source}.\n'
         f'    "{code}": bytes.fromhex(\n{hexdump(blob)}\n    ),'
         for code, (blob, source) in sorted(models.items()))
-    print(HEADER.format(digits=digits, offset=mapping.OFF_TITLE + 4,
+    print(HEADER.format(digits=digits, offset=layout.OFF_TITLE + 4,
                         blocks=blocks, lighting=vader_lighting(args.space_station)))
     return 0
 

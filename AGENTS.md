@@ -24,8 +24,8 @@ profile module and its generators have a separate license from most backend code
   [migration record](docs/development/architecture-progress.md). Keep
   domain and codec code pure. CLI and Qt share application operations.
   Verify the original full identity on the claimed handle before effects.
-  Add tests to `ci/test-suites` and check new contracts with `ci/check-types`.
-
+  Register shipped commands in `flydigi/host/commands.py`. Add tests to
+  `ci/test-suites` and check new contracts with `ci/check-types`.
 - [GUI guide](gui/README.md) covers PySide6 models, the device worker,
   Kirigami pages, QML bindings, scrolling and tests. Keep blocking device I/O
   off the GUI thread. Preserve the selected device and profile across async

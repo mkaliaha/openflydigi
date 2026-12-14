@@ -31,7 +31,16 @@ except ImportError:
 
 from flydigi import lighting as led
 from flydigi import dsmode as ds_backend
-from flydigi import effects, host_client, mapping, prefs, profile_write
+from flydigi import effects, host_client, prefs, profile_write
+from flydigi.application.legacy_profiles import ResetResult
+from flydigi.codecs import legacy
+from flydigi.codecs.legacy import curves
+from flydigi.codecs.legacy import keys as legacy_keys
+from flydigi.codecs.legacy import layout
+from flydigi.codecs.legacy import macros as macro_codec
+from flydigi.codecs.legacy import motion as legacy_motion
+from flydigi.domain import controls
+from flydigi.drivers import legacy_profiles as transfers
 from flydigi import setup as system_setup
 from gui import models
 from flydigi.mock import pad as mock_pad
@@ -109,16 +118,32 @@ def test_reset_and_switch_copy_act_on_the_open_profile():
     user is not looking at and copy the wrong one. 175 is merely destructive,
     which is a weaker reason for the same rule.
     """
-    profile, _ = make_profile()
+    profile, _ = make_profile(load=False)
+    profile.clear("ab" * 13)
+    profile.setActive(0)
+    profile.select(0)
+    profile.profileLoaded(0, bytes(blank_blob("Profile 1")), "Profile 1")
     resets, copies = [], []
     profile.resetRequested.connect(resets.append)
     profile.switchCopyRequested.connect(copies.append)
 
     profile.copyToSwitch()
+    profile.copyToSwitch()
     profile.resetToFactory()
+    profile.select(1)
+    profile.forget()
+    check("copy owns the source until restoration completes",
+          profile.writing and not resets and len(copies) == 1 and profile.cfgId == 0 and profile.loaded)
+    profile.finishSwitchCopy(copies[0], source_verified=True)
+    profile.resetToFactory()
+    profile.finishSwitchCopy(copies[0], source_verified=False)
+    check("a duplicate copy completion cannot retire or block a new reset",
+          profile.writing and not profile.reloadRequired)
     check("reset asks for the open slot",
           len(resets) == 1 and resets[0].cfg_id == 0 and not resets[0].all_slots, str(resets))
-    check("so does the switch copy", copies == [0], str(copies))
+    check("Switch copy carries the reviewed bytes and target",
+          len(copies) == 1 and copies[0].cfg_id == 0 and copies[0].uid == "ab" * 13
+          and copies[0].reviewed == profile.slots.stored(0), str(copies))
 
     check("the open profile knows which Switch slot it copies into",
           profile.switchSlot == 4, str(profile.switchSlot))
@@ -162,12 +187,12 @@ def test_editing_a_key_marks_dirty_and_lands_in_the_blob():
           str(role(keys, row, b"target")))
 
 
-RECORDED = [{"delay": 0, "key": "a", "event": mapping.MACRO_PRESS},
-            {"delay": 80, "key": "a", "event": mapping.MACRO_RELEASE}]
+RECORDED = [{"delay": 0, "key": "a", "event": controls.MACRO_PRESS},
+            {"delay": 80, "key": "a", "event": controls.MACRO_RELEASE}]
 
 
 def key_index(name):
-    return mapping.APEX5_KEYS.index(name)
+    return legacy_keys.APEX5_KEYS.index(name)
 
 
 def test_a_recording_becomes_a_macro_row():
@@ -220,9 +245,9 @@ def test_a_macros_type_and_interval_write_through():
     macros.recorded(RECORDED)
 
     macros.setType(0, models.MACRO_TYPES.index(("While held",
-                                                mapping.MACRO_WHILE_HELD)))
+                                                macro_codec.MACRO_WHILE_HELD)))
     check("the type reaches the blob",
-          profile.config.macros()[0]["type"] == mapping.MACRO_WHILE_HELD,
+          profile.config.macros()[0]["type"] == macro_codec.MACRO_WHILE_HELD,
           str(profile.config.macros()[0]["type"]))
     macros.setInterval(0, 300)
     check("the interval reaches the blob",
@@ -249,7 +274,7 @@ def test_the_page_stops_offering_more_than_the_pad_holds():
     for name in ("m1", "m2", "m3", "m4", "m5"):
         macros.record(key_index(name))
         macros.recorded(RECORDED)
-    check("all five slots are used", macros.count == mapping.MACRO_SLOTS,
+    check("all five slots are used", macros.count == macro_codec.MACRO_SLOTS,
           str(macros.count))
     check("and a sixth is not offered", not macros.canAdd)
     check("the budget is reported", macros.stepsUsed == 10, str(macros.stepsUsed))
@@ -303,7 +328,7 @@ def test_editing_a_step_updates_rows_rather_than_rebuilding_them():
     steps.dataChanged.connect(
         lambda _top, _bottom, roles: changed.append(set(roles)))
 
-    macros.setStepKey(0, mapping.XINPUT_TARGETS.index("x"))
+    macros.setStepKey(0, legacy_keys.XINPUT_TARGETS.index("x"))
     check("the edit reaches the blob",
           profile.config.macro("m1")["steps"][0]["key"] == "x",
           str(profile.config.macro("m1")["steps"][0]))
@@ -367,7 +392,7 @@ def test_a_macro_that_leaves_a_key_held_says_so_and_can_be_fixed():
           macros.stepEditor.warning)
     check("by appending a release, not by deleting the press",
           [(s["key"], s["event"]) for s in profile.config.macro("m1")["steps"]]
-          == [("a", mapping.MACRO_PRESS), ("a", mapping.MACRO_RELEASE)],
+          == [("a", controls.MACRO_PRESS), ("a", controls.MACRO_RELEASE)],
           str(profile.config.macro("m1")["steps"]))
 
 
@@ -383,12 +408,12 @@ def test_a_macro_from_other_software_is_shown_and_quarantined():
     profile, _ = make_profile()
     macros = profile.macros
     # Written straight into the blob, the way another application would have.
-    profile.config.blob[mapping.OFF_MACROS] = 1
-    profile.config.blob[mapping.OFF_MACROS + 1] = 0
-    body = mapping.OFF_MACROS + mapping.MACRO_HEADER
+    profile.config.blob[layout.OFF_MACROS] = 1
+    profile.config.blob[layout.OFF_MACROS + 1] = 0
+    body = layout.OFF_MACROS + macro_codec.MACRO_HEADER
     profile.config.blob[body : body + 8] = bytes(
-        [mapping.KEY_IDS["m2"], 1, 0, mapping.MACRO_ONCE,
-         0, 0, mapping.KEY_IDS["m1"], mapping.MACRO_PRESS])
+        [legacy_keys.KEY_IDS["m2"], 1, 0, macro_codec.MACRO_ONCE,
+         0, 0, legacy_keys.KEY_IDS["m1"], controls.MACRO_PRESS])
     macros.refresh()
 
     check("the macro is read rather than hidden", macros.count == 1,
@@ -477,7 +502,7 @@ def test_remapping_a_macros_key_drops_the_macro_and_tells_the_page():
 def _v32_profile():
     """A profile model holding a v3.2 config and its macro store.
 
-    Loaded through `profileLoaded` with `mapping.pack_config`'s bytes, which is
+    Loaded through `profileLoaded` with `legacy.pack_config`'s bytes, which is
     exactly what the worker emits -- so this exercises the packing as well as
     the model, and a model that dropped the store on the way in would fail here
     rather than on a pad nobody owns.
@@ -487,9 +512,9 @@ def _v32_profile():
     profile.setActive(0)
     profile.select(0)
     blob = bytearray(blank_blob("Profile 1", mock_pad.PROTO_V32))
-    config = mapping.MappingConfig(blob, 0)
-    config.macro_store = mapping.MacroStore(cfg_id=0)
-    profile.profileLoaded(0, mapping.pack_config(config), "Profile 1")
+    config = legacy.MappingConfig(blob, 0)
+    config.macro_store = legacy.MacroStore(cfg_id=0)
+    profile.profileLoaded(0, legacy.pack_config(config), "Profile 1")
     return profile
 
 
@@ -554,13 +579,13 @@ def test_vader_recording_edit_and_backup():
     profile.write(True)
     request, = writes
     result = profile_write.write_profile(
-        pad, 0, mapping.unpack_config(request.blob, 0),
-        mapping.unpack_config(request.previous, 0), code="f5",
+        pad, 0, legacy.unpack_config(request.blob, 0),
+        legacy.unpack_config(request.previous, 0), code="f5",
         save=request.save, expected_active=request.active)
     profile.finishWrite(request, result)
-    saved = mapping.pack_config(mapping.read_config(pad, 0))
+    saved = legacy.pack_config(transfers.select_and_read(pad, 0))
     check("the completed save caches the new version without needing a reload",
-          saved == profile.slots.stored(0) == mapping.pack_config(profile.config) and not profile.dirty)
+          saved == profile.slots.stored(0) == legacy.pack_config(profile.config) and not profile.dirty)
     profile.profileLoaded(0, saved, "Profile 1")
     check("the new macro survives a fresh read with millisecond steps and gap",
           result.saved and macros.count == 2 and role(macros, 1, b"key") == "m2"
@@ -594,19 +619,19 @@ def test_restore_obeys_the_target_playback_limit_before_replacing_a_draft():
     profile = _v32_profile()
     profile.modelCode = "f5"
     profile.title = "Keep this"
-    old = mapping.pack_config(profile.config)
+    old = legacy.pack_config(profile.config)
     source = profile.config.copy()
     source.macro_store.blob = source.macro_store.blob[:1620]
     source.set_macro("z", RECORDED * 33)
     failures = []
     profile.restoreFailed.connect(failures.append)
     with tempfile.NamedTemporaryFile() as backup:
-        backup.write(mapping.pack_config(source))
+        backup.write(legacy.pack_config(source))
         backup.flush()
         profile.restore(backup.name)
     check("SDK backups cannot bypass firmware playback limits",
           failures and "64 steps" in failures[-1] and profile.dirty
-          and mapping.pack_config(profile.config) == old, str(failures))
+          and legacy.pack_config(profile.config) == old, str(failures))
 
 
 def test_pending_save_matches_device_slot_and_ram():
@@ -635,24 +660,24 @@ def test_legacy_profile_formats_stay_separate():
     apex, _ = make_profile()
     vader = _v32_profile()
     check("a full Apex 5 timeline still allows the full repeat gap",
-          apex.macros.maxIntervalForDuration(655350) == mapping.MACRO_INTERVAL_MAX)
+          apex.macros.maxIntervalForDuration(655350) == macro_codec.MACRO_INTERVAL_MAX)
     check("Vader 5 repeat gap shares the event timeline",
           vader.macros.maxIntervalForDuration(65530) == 5)
     with tempfile.TemporaryDirectory() as folder:
         path = os.path.join(folder, "profile.bin")
         for target, source, sizes in ((apex, vader, (840, 2460, 2500)), (vader, apex, (840,))):
-            before = mapping.pack_config(target.config)
+            before = legacy.pack_config(target.config)
             errors = []
             target.restoreFailed.connect(errors.append)
             for size in sizes:
-                data = mapping.pack_config(source.config)[:size]
+                data = legacy.pack_config(source.config)[:size]
                 with open(path, "wb") as fh:
                     fh.write(data)
                 errors.clear()
                 target.restore(path)
                 check(f"refuse a {size}-byte backup from a different profile format",
                       len(data) == size and errors and not target.dirty
-                      and mapping.pack_config(target.config) == before)
+                      and legacy.pack_config(target.config) == before)
 
 
 def test_an_apex_5_profile_is_not_marked_experimental():
@@ -664,7 +689,7 @@ def test_an_apex_5_profile_is_not_marked_experimental():
           macros.slots == 5 and macros.stepBudget == 128,
           f"{macros.slots}/{macros.stepBudget}")
     check("with the 10 ms interval ceiling",
-          macros.intervalMax == mapping.MACRO_INTERVAL_MAX,
+          macros.intervalMax == macro_codec.MACRO_INTERVAL_MAX,
           str(macros.intervalMax))
 
 
@@ -687,10 +712,10 @@ def test_the_limits_move_when_the_open_profile_does():
     check("starts at the v3.1 numbers", macros.slots == 5, str(macros.slots))
 
     profile.select(1)
-    config = mapping.MappingConfig(
+    config = legacy.MappingConfig(
         bytearray(blank_blob("Profile 2", mock_pad.PROTO_V32)), 1)
-    config.macro_store = mapping.MacroStore(cfg_id=1)
-    profile.profileLoaded(1, mapping.pack_config(config), "Profile 2")
+    config.macro_store = legacy.MacroStore(cfg_id=1)
+    profile.profileLoaded(1, legacy.pack_config(config), "Profile 2")
     check("opening a v3.2 profile moves them", macros.slots == 10, str(macros.slots))
     check("and says so exactly once", moved == [10], str(moved))
 
@@ -700,18 +725,18 @@ def test_onboard_recording_replaces_a_remap_and_clears_on_reload():
     profile, _ = make_profile()
     keys, macros = profile.keys, profile.macros
     row = keys.rowForKey("m1")
-    pad = mapping.MappingConfig(blank_blob())
+    pad = legacy.MappingConfig(blank_blob())
     pad.set_mapping("m1", "a")
-    profile.profileLoaded(0, mapping.pack_config(pad), "Profile 1")
+    profile.profileLoaded(0, legacy.pack_config(pad), "Profile 1")
     check("one tap leaves M1 editable in Buttons",
           role(keys, row, b"isEditable") and role(keys, row, b"target") == "a"
           and macros.count == 0 and not profile.dirty)
 
     # Onboard recordings can report the last release as another press.
-    steps = RECORDED + [{"delay": 100, "key": "b", "event": mapping.MACRO_PRESS},
-                        {"delay": 80, "key": "b", "event": mapping.MACRO_PRESS}]
+    steps = RECORDED + [{"delay": 100, "key": "b", "event": controls.MACRO_PRESS},
+                        {"delay": 80, "key": "b", "event": controls.MACRO_PRESS}]
     pad.set_macro("m1", steps)
-    recorded = mapping.pack_config(pad)
+    recorded = legacy.pack_config(pad)
     profile.profileLoaded(0, recorded, "Profile 1")
     check("multiple taps move M1 editing to Macros",
           not role(keys, row, b"isEditable") and role(keys, row, b"special") == "macro"
@@ -723,13 +748,13 @@ def test_onboard_recording_replaces_a_remap_and_clears_on_reload():
           macros.stepEditor.warning)
     check("opening the recording preserves the final press and all timings",
           profile.config.macro("m1")["steps"] == steps
-          and mapping.pack_config(profile.config) == recorded and not profile.dirty)
+          and legacy.pack_config(profile.config) == recorded and not profile.dirty)
 
     # An empty recording clears the binding and count but leaves the body.
-    offset = mapping.OFF_KEY_TABLE + mapping.KEY_IDS["m1"] * mapping.KEY_ENTRY
-    pad.blob[offset] = mapping.TARGET_IDENTITY
-    pad.blob[mapping.OFF_MACROS] = 0
-    profile.profileLoaded(0, mapping.pack_config(pad), "Profile 1")
+    offset = layout.OFF_KEY_TABLE + legacy_keys.KEY_IDS["m1"] * layout.KEY_ENTRY
+    pad.blob[offset] = legacy_keys.TARGET_IDENTITY
+    pad.blob[layout.OFF_MACROS] = 0
+    profile.profileLoaded(0, legacy.pack_config(pad), "Profile 1")
     check("clearing on the pad closes the editor and ignores inactive steps",
           macros.count == 0 and macros.editingRow == -1 and role(keys, row, b"isEditable")
           and not role(keys, row, b"isRemapped") and not profile.dirty)
@@ -738,9 +763,9 @@ def test_onboard_recording_replaces_a_remap_and_clears_on_reload():
 def test_onboard_turbo_stays_editable_after_reload():
     for code, profile in (("k5", make_profile()[0]), ("f5", _v32_profile())):
         profile.modelCode = code
-        original = mapping.pack_config(profile.config)
+        original = legacy.pack_config(profile.config)
         blob = bytearray(original)
-        offset = mapping.OFF_KEY_TABLE + mapping.KEY_IDS["b"] * mapping.KEY_ENTRY
+        offset = layout.OFF_KEY_TABLE + legacy_keys.KEY_IDS["b"] * layout.KEY_ENTRY
         blob[offset:offset + 3] = b"\xff\x01\x0f"
         profile.profileLoaded(0, bytes(blob), "Profile 1")
         keys = profile.keys
@@ -750,7 +775,7 @@ def test_onboard_turbo_stays_editable_after_reload():
               and role(keys, row, b"turbo") == 15 and not profile.dirty)
         keys.setTurbo(row, 0)
         check(f"{code}: turning off Turbo restores just that button",
-              profile.dirty and mapping.pack_config(profile.config) == original)
+              profile.dirty and legacy.pack_config(profile.config) == original)
 
 
 def test_turbo_survives_a_target_change():
@@ -951,7 +976,7 @@ def test_confirming_a_write_clears_dirty():
 
 
 def test_reset_all_clears_every_remap():
-    seeded = mapping.MappingConfig(blank_blob())
+    seeded = legacy.MappingConfig(blank_blob())
     seeded.set_mapping("m3", "x")
     seeded.set_mapping("m4", "y")
 
@@ -988,7 +1013,7 @@ def test_the_key_table_follows_the_pad_it_is_editing():
 
     check("it starts on the pad this project drives", profile.modelCode == "k5")
     apex_rows = profile.keys.count
-    check("and shows that pad's keys", apex_rows == len(mapping.APEX5_KEYS),
+    check("and shows that pad's keys", apex_rows == len(legacy_keys.APEX5_KEYS),
           str(apex_rows))
     check("with no C or Z among them",
           not {"c", "z"} & set(profile.padKeys), str(profile.padKeys))
@@ -1008,7 +1033,7 @@ def test_the_key_table_follows_the_pad_it_is_editing():
           str(len(profile.macros.triggerKeys)))
 
     # The bug this is really for.
-    seeded = mapping.MappingConfig(blank_blob())
+    seeded = legacy.MappingConfig(blank_blob())
     seeded.set_mapping("c", "a")
     seeded.set_mapping("m3", "x")
     profile.profileLoaded(0, bytes(seeded.blob), "Profile 1")
@@ -1022,7 +1047,7 @@ def test_the_key_table_follows_the_pad_it_is_editing():
     # The default really is Apex-5-only, which is why the call above passes the
     # pad's keys and why `remapped` says so. Asserted rather than assumed: it
     # is the difference between a UI that marks C and one that never mentions it.
-    seeded_again = mapping.MappingConfig(blank_blob())
+    seeded_again = legacy.MappingConfig(blank_blob())
     seeded_again.set_mapping("c", "a")
     check("and the unqualified call cannot see it",
           seeded_again.remapped() == {}, str(seeded_again.remapped()))
@@ -1208,7 +1233,7 @@ def test_no_trigger_motor_controls_are_offered():
     before = bytes(profile.config.blob)
     profile.triggers.side("right").effect = 1
     profile.triggers.side("right").strokeStart = 12
-    block = slice(mapping.OFF_TRIGGER_MOTOR, mapping.OFF_TRIGGER_MOTOR + 29)
+    block = slice(layout.OFF_TRIGGER_MOTOR, layout.OFF_TRIGGER_MOTOR + 29)
     check("editing a trigger leaves the motor block alone",
           bytes(profile.config.blob)[block] == before[block],
           str(list(profile.config.blob[block])))
@@ -1231,7 +1256,7 @@ def test_a_stick_edit_recompiles_the_bank():
     check("the source form is stored", profile.config.stick("left")["center"] == 30)
     check("the bank moved with it", list(left.bank) != factory, str(left.bank))
     check("and it is what the compiler produces",
-          list(left.bank) == mapping.stick_bank(center=30), str(left.bank))
+          list(left.bank) == curves.stick_bank(center=30), str(left.bank))
     check("editing a stick is a change", profile.dirty)
     check("the other stick is untouched", list(profile.sticks.right.bank) == factory)
 
@@ -1303,8 +1328,8 @@ def test_a_stick_bound_to_a_key_is_not_offered_a_curve():
     profile, _ = make_profile()
     check("a real stick says so", profile.sticks.left.isStick)
 
-    base = mapping.OFF_JOYSTICK_CURVE
-    profile.config.blob[base + 1] = mapping.CENTER_NOT_A_STICK
+    base = layout.OFF_JOYSTICK_CURVE
+    profile.config.blob[base + 1] = curves.CENTER_NOT_A_STICK
     profile.sticks.refresh()
     check("the sentinel is recognised", not profile.sticks.left.isStick)
     check("and no impossible dead zone is reported",
@@ -1338,7 +1363,7 @@ def test_picking_a_stick_picks_the_motion_mode_with_it():
     motion.target = 1
     check("the left stick is Racing", motion.useMode == "Racing", motion.useMode)
     check("and the block agrees",
-          profile.config.motion()["use_mode"] == mapping.MOTION_RACER)
+          profile.config.motion()["use_mode"] == legacy_motion.MOTION_RACER)
 
     motion.target = 2
     check("the right stick is FPS", motion.useMode == "FPS", motion.useMode)
@@ -1384,7 +1409,7 @@ def test_the_second_enable_key_is_offered_only_where_it_would_write():
 def test_the_gyro_sliders_are_the_ones_space_station_shows():
     profile, _ = make_profile()
     motion = profile.motion
-    check("both run to 100", motion.maximum == mapping.MOTION_SENSITIVITY_MAX)
+    check("both run to 100", motion.maximum == legacy_motion.MOTION_SENSITIVITY_MAX)
 
     motion.sensitivity = 70
     motion.deadZone = 5
@@ -1398,7 +1423,7 @@ def test_the_gyro_sliders_are_the_ones_space_station_shows():
 def test_a_mouse_mapping_is_named_rather_than_shown_as_off():
     """A profile brought over from Windows can hold one; this cannot honour it."""
     profile, _ = make_profile()
-    profile.config.blob[mapping.OFF_MOTION] = mapping.MOTION_MOUSE
+    profile.config.blob[layout.OFF_MOTION] = controls.MOTION_MOUSE
     profile.motion.refresh()
     check("the page can say so", profile.motion.isMouse)
     check("the combo falls back to Off, having nothing else to show",
@@ -1408,7 +1433,7 @@ def test_a_mouse_mapping_is_named_rather_than_shown_as_off():
     profile.motion.target = 2
     check("choosing a stick takes", not profile.motion.isMouse)
     check("and it really is the right stick",
-          profile.config.motion()["target"] == mapping.MOTION_RIGHT_STICK)
+          profile.config.motion()["target"] == controls.MOTION_RIGHT_STICK)
 
 
 def test_the_gyro_editor_leaves_the_response_curve_alone():
@@ -1428,8 +1453,8 @@ def test_the_gyro_editor_leaves_the_response_curve_alone():
     before = bytes(profile.config.blob)
     profile.motion.target = 2
     profile.motion.sensitivity = 80
-    block = slice(mapping.OFF_MOTION_CURVE,
-                  mapping.OFF_MOTION_CURVE + mapping.MOTION_CURVE_ENTRY)
+    block = slice(layout.OFF_MOTION_CURVE,
+                  layout.OFF_MOTION_CURVE + layout.MOTION_CURVE_ENTRY)
     check("editing the gyro leaves the curve block alone",
           bytes(profile.config.blob)[block] == before[block],
           str(list(profile.config.blob[block])))
@@ -3799,7 +3824,7 @@ def test_a_reported_setup_worker_is_still_there_to_be_waited_on():
         model.wait(2000)
 
 
-class CountingConfig(mapping.MappingConfig):
+class CountingConfig(legacy.MappingConfig):
     """A profile that says how often it was asked to decode itself."""
 
     def __init__(self, blob, cfg_id=None):
@@ -4742,8 +4767,9 @@ def test_worker_reconnects_only_for_passive_reads():
         check("invalid settings never reach a setter",
               not setter.called and "invalid value" in replies[-1].error)
 
-    with patch.object(worker, "_controller", return_value=object()), \
-         patch("gui.worker.mapping.read_config", side_effect=OSError("sleep")) as select:
+    worker._uid = pad.uid
+    with patch.object(worker, "_controller", return_value=pad), \
+         patch("flydigi.drivers.legacy_profiles.select_and_read", side_effect=OSError("sleep")) as select:
         worker.load_profile(1)
         check("a profile read that selects the slot cannot replay", select.call_count == 1)
 
@@ -4890,10 +4916,10 @@ def test_factory_reset_is_one_pending_write_and_preserves_a_later_draft():
     profile.forget()
     check("competing resets, selection and reload are blocked", len(requests) == 1 and reads == [0])
 
-    result = models.profile.LegacyResetResult(0, factory, False)
+    result = ResetResult(0, factory, True)
     profile.finishReset(requests[0], result)
-    check("a reset advances only its baseline and exposes an unacknowledged Save",
-          not profile.writing and profile.slots.stored(0) == factory and profile.saveNeeded
+    check("a confirmed reset advances only its baseline",
+          not profile.writing and profile.slots.stored(0) == factory and not profile.saveNeeded
           and profile.title == "AfterReset" and profile.dirty)
     profile.resetAllProfiles()
     check("resetting all profiles owns a distinct request",
@@ -4919,6 +4945,18 @@ def test_factory_reset_is_one_pending_write_and_preserves_a_later_draft():
           profile.title == "Factory" and not profile.dirty and not profile.reloadRequired)
 
 
+def test_switch_copy_refuses_a_later_selection_before_opening():
+    from unittest.mock import patch
+    from gui.worker import DeviceWorker
+    from gui.models.profile import LegacySwitchCopy
+    worker = DeviceWorker()
+    worker._selector = "uid:" + "bb" * 13
+    request = LegacySwitchCopy(0, "aa" * 13, bytes(blank_blob()))
+    with patch.object(worker, "_controller") as open_controller:
+        worker.copy_to_switch(request)
+        check("no replacement handle is opened for a queued Switch copy", not open_controller.called)
+
+
 def test_factory_reset_rechecks_the_target_before_writing():
     from unittest.mock import patch
     from gui.worker import DeviceWorker
@@ -4931,7 +4969,7 @@ def test_factory_reset_rechecks_the_target_before_writing():
     worker.profile_reset_finished.connect(lambda *args: replies.append(args))
     with patch.object(worker, "_controller", return_value=pad), \
          patch("gui.worker.identity.read_uid", return_value="bb" * 13), \
-         patch("gui.worker.mapping.reset_all_configs") as reset:
+         patch("flydigi.drivers.legacy_profiles.reset_all_configs") as reset:
         request = LegacyReset(0, selected, 0, True)
         worker.reset_profile(request)
         check("a controller replacement refuses reset before dispatch",
@@ -4942,6 +4980,7 @@ def main():
     QCoreApplication.instance() or QCoreApplication([])
     for test in (test_factory_reset_is_one_pending_write_and_preserves_a_later_draft,
                  test_factory_reset_rechecks_the_target_before_writing,
+                 test_switch_copy_refuses_a_later_selection_before_opening,
                  test_dock_errors_never_disconnect_a_pad,
                  test_dock_requests_belong_to_one_selection,
                  test_dock_switch_coalesces_until_the_first_reply,

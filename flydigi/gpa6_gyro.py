@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: MIT
 
 """Native XMUL gyro record, separate from the legacy motion wire format."""
-from . import gpa6, mapping
+from . import gpa6
+from .domain import controls
 from .gpa6_actions import BUTTONS
 
 KEYS = {**BUTTONS, "lt": 22, "rt": 23}
@@ -24,19 +25,19 @@ def key_id(value):
 
 def target_id(value):
     if isinstance(value, str):
-        value = mapping.MOTION_TARGET_IDS.get(value)
-    if type(value) is not int or value not in mapping.MOTION_TARGETS:
+        value = controls.MOTION_TARGET_IDS.get(value)
+    if type(value) is not int or value not in controls.MOTION_TARGETS:
         raise ValueError("gyro target must be off, left stick, right stick or mouse")
     return value
 
 
 def activation_id(value):
     if isinstance(value, str):
-        value = mapping.MOTION_ENABLE_TYPE_IDS.get(value)
-    if type(value) is not int or value not in mapping.MOTION_ENABLE_TYPES:
+        value = controls.MOTION_ENABLE_TYPE_IDS.get(value)
+    if type(value) is not int or value not in controls.MOTION_ENABLE_TYPES:
         raise ValueError("gyro enable type must be hold or click")
     # The legacy facade's hold/click numbers are reversed on the native wire.
-    return 0 if value == mapping.MOTION_PRESS else 1
+    return 0 if value == controls.MOTION_PRESS else 1
 
 
 def offsets(raw):
@@ -59,7 +60,7 @@ def offsets(raw):
 def decode(raw):
     curve, flags = offsets(raw)
     names = {v: k for k, v in KEYS.items()}
-    slots = [{"enable_type": mapping.MOTION_PRESS if raw[p] == 0 else mapping.MOTION_CLICK,
+    slots = [{"enable_type": controls.MOTION_PRESS if raw[p] == 0 else controls.MOTION_CLICK,
               "key": names[raw[p + 1]]} if raw[p + 1] != 255 else None
              for p in range(flags + 2, flags + 10, 2)]
     modes = {slot["enable_type"] for slot in slots if slot is not None}

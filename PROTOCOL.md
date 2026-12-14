@@ -369,7 +369,7 @@ Which effect uses which parameter slot (`ControllerRepository.SaveTriggerAdapter
 
 **`Normal`'s `start`/`end` are inert on an Apex 5** — the pair at blob offsets 195/196 and 215/216.
 The trigger travel window this pad plays is the **curve block at blob offset 123**
-(`mapping.OFF_TRIGGER_CURVE`; the force-trigger block is `OFF_FORCE_TRIGGER = 185`). Measured with
+(`layout.OFF_TRIGGER_CURVE`; the force-trigger block is `OFF_FORCE_TRIGGER = 185`). Measured with
 `tools/trigger-stroke-probe`: a degenerate 0..16 window in the curve block gave 17 distinct evdev
 values against the other trigger's 240 in the same run, while the same window in the parameter pair
 gave 238 against 239. The probe takes exactly one of `--curve`, `--param`, `--lock` or `--baseline`
@@ -851,9 +851,11 @@ power cycle is *contraindicated* only during the ~15 s resource sync after a suc
 
 Mapping profiles and RGB lighting use the same base transfer. Protocol v3.2 adds a separate macro
 store with the same framing and its own command family. The
-framing is in `flydigi/blobs.py`; the mapping commands and blob accessors are in
-`flydigi/mapping.py` with the macro page in `flydigi/macros.py`, driven by `tools/flydigi-mapping`;
-lighting is `flydigi/lighting.py`. The layouts are in
+[legacy codecs](flydigi/codecs/legacy/) define frame construction, layout offsets,
+profile edits and macro storage. [Blob transfers](flydigi/blobs.py) serve both
+[profile commands](flydigi/drivers/legacy_profiles.py) and [lighting](flydigi/lighting.py).
+The CLI and desktop use the same [profile operations](flydigi/application/legacy_profiles.py).
+The layouts are in
 [docs/protocol/profiles.md](docs/protocol/profiles.md).
 
 | Cmd | Family | What | Payload |
@@ -869,17 +871,18 @@ lighting is `flydigi/lighting.py`. The layouts are in
 | `168` | lighting | write start | `[cfgId, startIdx, nPkts, pkgSize]` |
 | `169` | lighting | write pack | `[pktNum, data…]` × N |
 
-**161 is the cheap read.** It has no side effect, and neither does lighting read 167; 163 is the one
-that moves the pad. `data[5]` is the raw active slot. Values 0..3 identify the XInput bank and 4..7
+**161 is the passive status read.** Command 163 selects a slot. Lighting read 167 is global
+on Apex 5, but can also switch profiles on legacy Vader 5 Pro. `data[5]` is the raw active slot. Values 0..3 identify the XInput bank and 4..7
 identify the corresponding logical slot while the separate Switch bank is active. Mapping reads
 alias 4→0, 5→1 and so on, but command 171 writes distinct Switch-bank storage; the bank is not a
-second readable set of profiles. `mapping.read_status` normalises 4..7 to 0..3 for callers.
+second readable set of profiles. `legacy_profiles.read_status` exposes both the raw ID
+and the logical slot (0..3).
 `data[6 + 2i]` is slot *i*'s `data_version` as a little-endian 16-bit. `0xFFFF` means the XInput slot
 has never been written. A cached copy can be checked for staleness without reading the config.
 
 The same field lives in the blob at **offset 225**, little-endian uint16
-(`mapping.OFF_DATA_VERSION`), and command 166 writes the supplied value as that slot's cache tag.
-After a mapping mutation, pass `mapping.next_data_version(config.data_version)`: reusing the old tag
+(`layout.OFF_DATA_VERSION`), and command 166 writes the supplied value as that slot's cache tag.
+After a mapping mutation, pass `drivers.legacy_profiles.next_data_version(config.data_version)`: reusing the old tag
 writes the change while telling another application that its cached copy is still current. Update
 the local blob only after the save ACK. Preserve the current tag when committing a lighting-only
 change because the mapping profile did not change. What the pad does with 0 remains unconfirmed.
@@ -887,10 +890,10 @@ Observed values — 23224, 65078, and 65535 for an untouched slot — are consis
 change-detection tags rather than a counter.
 
 **163 switches the pad**, and it switches on the *first* reply packet, before the reader knows
-whether the whole config arrived. A read that raises has therefore still moved the pad, and a retry
-launders it: the next status read truthfully reports the browsed slot as active, so the restore is
-skipped. Which slot to return to has to be decided before the read
-(`mapping.read_config_preserving`).
+whether the whole config arrived. Even a failed read can leave the browsed slot active.
+`application.legacy_profiles.browse_restoring` records the running bank and slot before
+the first request and attempts restoration even if a transfer fails. Selection can discard
+unsaved edits on legacy Vader 5 Pro. Restoring the slot cannot recover those bytes.
 
 **166 commits whichever config the pad is running**, not a slot you name — it carries a version and
 nothing else. Command 171 supplies a destination and is exposed only for Switch-bank slots 4..7;

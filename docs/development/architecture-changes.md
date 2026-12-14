@@ -21,12 +21,31 @@ Existing backup locations, command names and slot numbering remain in use.
 - The Apex 6 command refuses an ambiguous default and keeps the originally
   verified UUID through reconnect. Use an explicit selector with several
   Apex 6 controllers. A legacy UID cannot select a native device by prefix.
-
+  Interrupting a configuration write now returns 130, even after the
+  device may have received Save. Check the active state before retrying.
+  Stopping live playback still returns success after normal cleanup.
+- On legacy Vader 5 Pro receivers, a missing reply no longer causes the
+  transport to resend settings, restart, activation, Save, Switch copy or
+  reset commands. The controller may already have acted on the first
+  request. Known reads and indexed mapping, lighting and macro transfer
+  packets retain their retries.
 - The desktop no longer retries a whole write when verification fails.
   It preserves edits made during a factory reset. Reload the selected
-  controller to resolve an uncertain reset before saving. A failed
+  controller before saving after an uncertain profile or lighting write,
+  reset or Switch source restoration. The desktop blocks even queued
+  writes until it reads both the profile and lighting. A failed
   verification read keeps the draft. Dock replies apply only to the
   original request and dock.
+- `flydigi-screen on`, `off` and `statusbar` now require a matching
+  settings readback. A CD2 switch also reports a mismatch as failure.
+  Both return 1 for an unconfirmed setting.
+- Legacy profile browsing tries to restore the prior selection. Visiting
+  other slots can still discard unsaved working data. Switch copy reports
+  the destination and source separately. Check the original profile before
+  retrying an interrupted copy.
+- `flydigi-mapping list` returns 1 for an unreadable slot. Activation,
+  Save, reset and Switch copy also return 1 for unconfirmed operations.
+  Scripts should inspect the controller before issuing another command.
 
 ## Games and feedback
 

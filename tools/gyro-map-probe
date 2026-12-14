@@ -63,7 +63,9 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from flydigi import device, effects, evdev, identity, mapping, motion, registry
+from flydigi import device, effects, evdev, identity, motion, registry
+from flydigi.codecs import legacy
+from flydigi.drivers import legacy_profiles as transfers
 
 # The mapped stick and the untouched one beside it.
 STICKS = {"right": (evdev.ABS_RX, evdev.ABS_RY),
@@ -499,11 +501,11 @@ def restore(ctrl, cfg_id, original, edited):
     a probe that leaves its own settings behind poisons the next run's idea of
     what "original" was.
     """
-    sent = mapping.write_config(ctrl, cfg_id, original, old=edited)
-    mapping.apply_config(ctrl, cfg_id)
+    sent = transfers.write_config(ctrl, cfg_id, original, old=edited)
+    transfers.apply_config(ctrl, cfg_id)
     try:
-        back = mapping.read_config(ctrl, cfg_id)
-    except mapping.ProtocolError as exc:
+        back = transfers.select_and_read(ctrl, cfg_id)
+    except legacy.ProtocolError as exc:
         print(f"\nrestored profile {cfg_id + 1} ({sent} packets) but could not "
               f"read it back to check: {exc}")
         return
@@ -542,12 +544,12 @@ def main():
         ctrl.close()
         sys.exit(f"error: {exc}")
 
-    status = mapping.read_status(ctrl)
+    status = transfers.read_status(ctrl)
     if status is None:
         ctrl.close()
         sys.exit("the pad did not answer -- press a button to wake it")
     cfg_id = status["active"]
-    original = mapping.read_config(ctrl, cfg_id)
+    original = transfers.select_and_read(ctrl, cfg_id)
     print(f"profile {cfg_id + 1} ({original.title!r}) -- applied only, never "
           f"saved, restored at the end")
     print(f"as it stands: {original.motion()}")
@@ -566,8 +568,8 @@ def main():
             edited = original.copy()
             if window["setup"] is not None:
                 window["setup"](edited)
-                mapping.write_config(ctrl, cfg_id, edited, old=original)
-                mapping.apply_config(ctrl, cfg_id)
+                transfers.write_config(ctrl, cfg_id, edited, old=original)
+                transfers.apply_config(ctrl, cfg_id)
                 time.sleep(0.5)
                 print(f"  wrote: {edited.motion()}")
             else:
@@ -579,8 +581,8 @@ def main():
             verdict(window, readings[index])
             # Back to the profile as found between windows, so the next one
             # starts from the pad's own state rather than the last window's.
-            mapping.write_config(ctrl, cfg_id, original, old=edited)
-            mapping.apply_config(ctrl, cfg_id)
+            transfers.write_config(ctrl, cfg_id, original, old=edited)
+            transfers.apply_config(ctrl, cfg_id)
             pulse(ctrl, index + 1)
     finally:
         restore(ctrl, cfg_id, original, edited)

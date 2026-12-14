@@ -191,8 +191,8 @@ the full expected UID on the opened handle.
 
 ### Model-specific controls and permissions
 
-The desktop and `flydigi-mapping show` use `mapping.keys_for(model_code)`
-to select the appropriate buttons from `mapping.MODEL_KEYS`, including C and Z
+The desktop and `flydigi-mapping show` use `keys.keys_for(model_code)`
+to select the appropriate buttons from `keys.MODEL_KEYS`, including C and Z
 on Vader 5 Pro. The CLI still lists Apex 5 buttons in `set` help.
 
 `udev/72-flydigi-apex5.rules` covers hidraw access for Apex 5 (`37d7:2501`),

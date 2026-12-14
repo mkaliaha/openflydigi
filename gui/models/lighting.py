@@ -14,7 +14,8 @@ from PySide6.QtCore import (Property, QAbstractListModel, QModelIndex, QObject,
                             Qt, Signal, Slot)
 from PySide6.QtQml import QmlElement
 
-from flydigi import lighting, mapping
+from flydigi import lighting
+from flydigi.codecs import legacy
 from ..apex6 import LightingConfig as Apex6LightingConfig, LIGHT_EFFECTS
 
 # See gui/models/device.py for what these two names do.
@@ -217,7 +218,7 @@ class LightingModel(QObject):
     def canWrite(self):
         # A Vader reply carries the raw bank ID. The picker shows 0–3.
         return (self.loaded and not self.writing and not self._profile_blocked
-                and (self._slot < 0 or mapping.logical_slot(self._slot) == self._active))
+                and (self._slot < 0 or legacy.logical_slot(self._slot) == self._active))
 
     @Property(bool, notify=effectChanged)
     def hasBrightness(self):

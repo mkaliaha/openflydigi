@@ -6,7 +6,10 @@
 from PySide6.QtCore import Property, QAbstractListModel, QModelIndex, Qt, Signal, Slot
 from PySide6.QtQml import QmlElement
 
-from flydigi import mapping
+from flydigi.codecs import legacy
+from flydigi.codecs.legacy import keys as legacy_keys
+from flydigi.codecs.legacy import macros as macro_codec
+from flydigi.domain import controls
 from .profile_common import Decodes, key_label
 
 QML_IMPORT_NAME = "Apex5"
@@ -14,20 +17,20 @@ QML_IMPORT_MAJOR_VERSION = 1
 
 
 # What pressing a macro's key does, in the order the picker shows them.
-MACRO_TYPES = [("Once per press", mapping.MACRO_ONCE),
-               ("While held", mapping.MACRO_WHILE_HELD),
-               ("Toggle", mapping.MACRO_TOGGLE)]
+MACRO_TYPES = [("Once per press", macro_codec.MACRO_ONCE),
+               ("While held", macro_codec.MACRO_WHILE_HELD),
+               ("Toggle", macro_codec.MACRO_TOGGLE)]
 
-MACRO_EVENT_LABELS = {mapping.MACRO_PRESS: "press",
-                      mapping.MACRO_RELEASE: "release",
-                      mapping.MACRO_HOLD: "hold"}
+MACRO_EVENT_LABELS = {controls.MACRO_PRESS: "press",
+                      controls.MACRO_RELEASE: "release",
+                      controls.MACRO_HOLD: "hold"}
 
 # What the editor will *write*, which is deliberately smaller than what it will
 # *read*. `MACRO_EVENT_LABELS` above has to name hold and the two stick
 # pseudo-events because a profile written by Space Station can contain them and
 # this page has to say what is in it; this list is the set a person may choose.
 #
-# Press and release only, and not for want of names. `mapping.MACRO_HOLD` and
+# Press and release only, and not for want of names. `controls.MACRO_HOLD` and
 # the two stick events exist in the enum, but nothing in this project has ever
 # written a 2, 3 or 5 -- not the recorder, not the CLI -- and Flydigi's own
 # editor does not either: their "Duration" is a UI field their encoder expands
@@ -35,13 +38,13 @@ MACRO_EVENT_LABELS = {mapping.MACRO_PRESS: "press",
 # nobody can say the pad reads, with no way to tell an ignored step from a
 # stored one. "Add a tap" gives the same behaviour under a name that describes
 # what is stored.
-MACRO_STEP_EVENTS = [("Press", mapping.MACRO_PRESS),
-                     ("Release", mapping.MACRO_RELEASE)]
+MACRO_STEP_EVENTS = [("Press", controls.MACRO_PRESS),
+                     ("Release", controls.MACRO_RELEASE)]
 
 # The longest gap a single step may carry. Flydigi's own editor caps a step
 # here; the backend imposes no limit at all, and the 16-bit cumulative tick
 # means a runaway value is silently saturated rather than refused
-# (`flydigi/mapping.py`, `min(0xFFFF, ...)`). Eight seconds is past any combo
+# (`flydigi/codecs/legacy/macros.py`, `min(0xFFFF, ...)`). Eight seconds is past any combo
 # and short enough that a mistyped number is obvious.
 STEP_DELAY_MAX = 8000
 
@@ -146,13 +149,13 @@ class MacroStepsModel(QAbstractListModel):
         for row, step in enumerate(self._steps()):
             key = step.get("key")
             event = step.get("event")
-            if event == mapping.MACRO_PRESS:
+            if event == controls.MACRO_PRESS:
                 if key in down:
                     complaints.append(
                         f"Step {row + 1} repeats the {key_label(key)} press "
                         "without a release in between")
                 down[key] = row
-            elif event == mapping.MACRO_RELEASE:
+            elif event == controls.MACRO_RELEASE:
                 if key in down:
                     del down[key]
                 else:
@@ -203,8 +206,8 @@ class MacroStepsModel(QAbstractListModel):
             # else -- but a macro read off a profile Space Station wrote can
             # carry one, and a combo box told to show index 0 would quietly
             # rename that step to "A".
-            return (mapping.XINPUT_TARGETS.index(key)
-                    if key in mapping.XINPUT_TARGETS else -1)
+            return (legacy_keys.XINPUT_TARGETS.index(key)
+                    if key in legacy_keys.XINPUT_TARGETS else -1)
         if role == self.EventRole:
             return next((i for i, (_l, v) in enumerate(MACRO_STEP_EVENTS)
                          if v == step.get("event")), -1)
@@ -304,7 +307,7 @@ class MacroModel(QAbstractListModel):
         self._shown = []
         # And which limits it is showing them under. Starts at v3.1's, which is
         # what `_limits` answers with no profile open.
-        self._limits_shown = (mapping.MACRO_LIMITS_V31, mapping.MACRO_LIMITS_V31.steps)
+        self._limits_shown = (macro_codec.MACRO_LIMITS_V31, macro_codec.MACRO_LIMITS_V31.steps)
 
     def modelChanged(self):
         """The pad on screen is a different model.
@@ -426,7 +429,7 @@ class MacroModel(QAbstractListModel):
         field already decoded.
         """
         config = self._profile.config
-        return (mapping.MACRO_LIMITS_V31 if config is None
+        return (macro_codec.MACRO_LIMITS_V31 if config is None
                 else config.macro_limits)
 
     @Property(int, notify=limitsChanged)
@@ -441,7 +444,7 @@ class MacroModel(QAbstractListModel):
     def stepsPerMacro(self):
         config = self._profile.config
         if config is not None and config.macro_store is not None and config.macro_store.firmware_layout:
-            return mapping.MACRO_RECORD_STEPS
+            return macro_codec.MACRO_RECORD_STEPS
         return self.stepBudget
 
     @Property(bool, notify=limitsChanged)
@@ -509,7 +512,7 @@ class MacroModel(QAbstractListModel):
         every model this project drives, because a Vader's extra C and Z are
         themselves extra keys with no XInput id.
         """
-        return [key_label(key) for key in mapping.XINPUT_TARGETS]
+        return [key_label(key) for key in legacy_keys.XINPUT_TARGETS]
 
     @Property("QStringList", constant=True)
     def stepEvents(self):
@@ -588,10 +591,10 @@ class MacroModel(QAbstractListModel):
         down = []
         for step in steps:
             key = step.get("key")
-            if step.get("event") == mapping.MACRO_PRESS:
+            if step.get("event") == controls.MACRO_PRESS:
                 if key not in down:
                     down.append(key)
-            elif step.get("event") == mapping.MACRO_RELEASE and key in down:
+            elif step.get("event") == controls.MACRO_RELEASE and key in down:
                 down.remove(key)
         return down
 
@@ -616,7 +619,7 @@ class MacroModel(QAbstractListModel):
         macros = self._macros()
         if not 0 <= row < len(macros):
             return False
-        return any(step.get("key") not in mapping.XINPUT_TARGETS
+        return any(step.get("key") not in legacy_keys.XINPUT_TARGETS
                    for step in macros[row]["steps"])
 
     def _write(self, macros):
@@ -625,7 +628,7 @@ class MacroModel(QAbstractListModel):
             return False
         try:
             config.set_macros(macros)
-        except (ValueError, KeyError, mapping.ProtocolError) as exc:
+        except (ValueError, KeyError, legacy.ProtocolError) as exc:
             # KeyError as well, because a step dict carrying a key name the pad
             # does not have reaches `_macro_key_name` and raises one -- and an
             # exception leaving a @Slot is caught nowhere at all.
@@ -687,8 +690,8 @@ class MacroModel(QAbstractListModel):
         _row, macros, steps = editing
         if not 0 <= step < len(steps):
             return
-        index = max(0, min(len(mapping.XINPUT_TARGETS) - 1, int(key_index)))
-        steps[step]["key"] = mapping.XINPUT_TARGETS[index]
+        index = max(0, min(len(legacy_keys.XINPUT_TARGETS) - 1, int(key_index)))
+        steps[step]["key"] = legacy_keys.XINPUT_TARGETS[index]
         self._write(macros)
 
     @Slot(int, int)
@@ -745,8 +748,8 @@ class MacroModel(QAbstractListModel):
         _row, macros, steps = editing
         tick = self._limits().tick_ms
         at = len(steps) if after < 0 else max(0, min(len(steps), after + 1))
-        steps[at:at] = [{"delay": tick, "key": "a", "event": mapping.MACRO_PRESS},
-                        {"delay": tick, "key": "a", "event": mapping.MACRO_RELEASE}]
+        steps[at:at] = [{"delay": tick, "key": "a", "event": controls.MACRO_PRESS},
+                        {"delay": tick, "key": "a", "event": controls.MACRO_RELEASE}]
         self._write(macros)
 
     @Slot(int)
@@ -781,7 +784,7 @@ class MacroModel(QAbstractListModel):
                 f"{len(held)} release(s) are needed and the profile has room "
                 f"for {room} more step(s). Shorten or delete another macro.")
             return
-        steps.extend({"delay": tick, "key": key, "event": mapping.MACRO_RELEASE}
+        steps.extend({"delay": tick, "key": key, "event": controls.MACRO_RELEASE}
                      for key in held)
         self._write(macros)
 
@@ -803,14 +806,14 @@ class MacroModel(QAbstractListModel):
         try:
             config.set_macro(
                 key,
-                [{"delay": 0, "key": "a", "event": mapping.MACRO_PRESS},
+                [{"delay": 0, "key": "a", "event": controls.MACRO_PRESS},
                  {"delay": max(tick, 50 - 50 % tick), "key": "a",
-                  "event": mapping.MACRO_RELEASE}],
+                  "event": controls.MACRO_RELEASE}],
                 # Explicit, because None means "leave this slot's byte alone"
                 # and a new macro may be landing in a slot a deleted one
                 # vacated -- it would report that macro's repeat gap.
                 interval=MACRO_DEFAULT_INTERVAL)
-        except (ValueError, KeyError, mapping.ProtocolError) as exc:
+        except (ValueError, KeyError, legacy.ProtocolError) as exc:
             self.refused.emit(str(exc))
             return
         self.refresh()
@@ -829,7 +832,7 @@ class MacroModel(QAbstractListModel):
         config = self._profile.edited()
         try:
             config.clear_macro(key)
-        except (ValueError, KeyError, mapping.ProtocolError) as exc:
+        except (ValueError, KeyError, legacy.ProtocolError) as exc:
             self.refused.emit(str(exc))
             return
         self.refresh()
@@ -872,7 +875,7 @@ class MacroModel(QAbstractListModel):
             # "leave this slot's byte alone", and a recording may be landing in
             # a slot a deleted macro vacated.
             config.set_macro(key, steps, interval=MACRO_DEFAULT_INTERVAL)
-        except (ValueError, KeyError, mapping.ProtocolError) as exc:
+        except (ValueError, KeyError, legacy.ProtocolError) as exc:
             self.refused.emit(str(exc))
             return
         self.refresh()

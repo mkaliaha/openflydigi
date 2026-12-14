@@ -4,10 +4,9 @@
 
 """Desktop foundation against the native fake controller and real Qt models."""
 from collections import deque
-from contextlib import ExitStack, redirect_stderr, redirect_stdout
+from contextlib import ExitStack
 from functools import partial
 from io import StringIO
-import runpy
 import os
 import json
 from pathlib import Path
@@ -30,7 +29,14 @@ except ImportError:
     sys.exit(0)
 
 from flydigi import gpa6, gpa6_actions, gpa6_backup, gpa6_config, gpa6_profile, identity, vader5_backup
-from flydigi import screen_ota, ds5_session, dsmode, host_client, mapping, mock, prefs, registry, settings
+from flydigi import screen_ota, ds5_session, dsmode, host_client, mock, prefs, registry, settings
+from flydigi.application import legacy_profiles as profiles
+from flydigi.cli import apex6 as apex_cli, settings as settings_cli, vader5 as vader_cli
+from flydigi.cli.common import Context
+from flydigi.codecs import legacy as legacy_codec
+from flydigi.codecs.legacy import keys
+from flydigi.codecs.legacy import layout
+from flydigi.drivers import legacy_profiles
 from flydigi.drivers.settings import ApexSettings, LegacySettings, VaderSettings
 from flydigi.mock.apex6 import FakeApex6, FakeVader5
 from gui.app import App
@@ -126,17 +132,13 @@ class SettingsParityTests(MockBusTests):
 
         with patch.object(driver, "execute", trace):
             cli = mock.instance("mock:pad0")
-            path = Path(__file__).resolve().parents[1] / "tools" / ("flydigi-" + command)
-            module = runpy.run_path(str(path))
-            argv = [str(path), "--device", "uid:" + cli.uid, *args]
-            with patch.object(sys, "argv", argv), redirect_stdout(StringIO()), redirect_stderr(StringIO()):
-                if driver is VaderSettings:
-                    edits = self.bus.with_name("changes.json")
-                    edits.write_text(json.dumps({"settings": {"quick_switch": wanted}}))
-                    argv.extend([str(edits), "--slot", "1", "--yes", "--recovery", str(recovery)])
-                    module["run"](module["arguments"]())
-                else:
-                    self.assertEqual(module["main"](), 0)
+            argv = ["--device", "uid:" + cli.uid, *args]
+            if driver is VaderSettings:
+                edits = self.bus.with_name("changes.json")
+                edits.write_text(json.dumps({"settings": {"quick_switch": wanted}}))
+                argv.extend([str(edits), "--slot", "1", "--yes", "--recovery", str(recovery)])
+            context = Context(stdout=StringIO(), stderr=StringIO())
+            self.assertEqual(command(argv, context), 0, context.stderr.getvalue())
             self.assertEqual(len(runs), 1)
             mock.reset()
             qt = mock.instance("mock:pad0")
@@ -195,15 +197,15 @@ class SettingsParityTests(MockBusTests):
                     self.assertNotIn(0xa0, [cmd for cmd, _ in pad.history])
 
     def test_quick_switch_legacy(self):
-        self.compare_adapters({"code": "k5"}, LegacySettings, "settings", "quick-switch", "off")
+        self.compare_adapters({"code": "k5"}, LegacySettings, settings_cli.main, "quick-switch", "off")
 
     def test_quick_switch_apex(self):
-        self.compare_adapters({"code": "k6"}, ApexSettings, "apex6",
+        self.compare_adapters({"code": "k6"}, ApexSettings, apex_cli.main,
                               "--experimental", "set-setting", "quick_switch", "off")
 
     def test_quick_switch_vader(self):
         # The Vader firmware fixture starts with the switch disabled.
-        self.compare_adapters({"code": "f5", "dialect": "gpa6"}, VaderSettings, "vader5",
+        self.compare_adapters({"code": "f5", "dialect": "gpa6"}, VaderSettings, vader_cli.main,
                               "apply", wanted=True)
 
 
@@ -1759,7 +1761,7 @@ class QueuedProfileTests(MockBusTests):
         self.select(1, second)
         refusals = []
         self.worker.profile_write_refused.connect(refusals.append)
-        with patch("gui.worker.mapping.write_config") as legacy_write, \
+        with patch.object(legacy_profiles, "write_config") as legacy_write, \
                 patch("gui.apex6.gpa6_backup.write_config") as native_write:
             signal.emit(*request)
             until(lambda: refusals)
@@ -1789,17 +1791,17 @@ class QueuedProfileTests(MockBusTests):
         row = profile.keys.rowForKey("b")
         profile.keys.setTurbo(row, 10)
         signal, request = self.hold_apply(save)
-        submitted = mapping.pack_config(profile.config)
+        submitted = legacy_codec.pack_config(profile.config)
         profile.keys.setTurbo(row, 20)
         profile.title = "Later edit"
         signal.emit(*request)
         until(lambda: profile.slots.stored(0) != before)
 
-        self.assertEqual(mapping.MappingConfig(self.first.blobs[0]).mapping("b")[2], 10)
-        expected = mapping.unpack_config(submitted)
+        self.assertEqual(legacy_codec.MappingConfig(self.first.blobs[0]).mapping("b")[2], 10)
+        expected = legacy_codec.unpack_config(submitted)
         if save:
             expected.data_version = self.first.saved_version
-        self.assertEqual(profile.slots.stored(0), mapping.pack_config(expected))
+        self.assertEqual(profile.slots.stored(0), legacy_codec.pack_config(expected))
         self.assertEqual(profile.keys.turboAt(row), 20)
         self.assertEqual(profile.title, "Later edit")
         self.assertTrue(profile.dirty)
@@ -1808,7 +1810,7 @@ class QueuedProfileTests(MockBusTests):
 
         profile.write(True)
         until(lambda: not profile.dirty)
-        saved = mapping.MappingConfig(self.first.saved[0])
+        saved = legacy_codec.MappingConfig(self.first.saved[0])
         self.assertEqual(saved.mapping("b")[2], 20)
         self.assertEqual(saved.title, "Later edit")
 
@@ -1830,7 +1832,7 @@ class QueuedProfileTests(MockBusTests):
         self.assertTrue(profile.writing)
         signal.emit(*request)
         until(lambda: not profile.writing)
-        self.assertEqual(mapping.MappingConfig(self.first.blobs[0]).title, "Edited")
+        self.assertEqual(legacy_codec.MappingConfig(self.first.blobs[0]).title, "Edited")
         self.assertEqual(profile.title, original)
         self.assertTrue(profile.dirty)
 
@@ -1853,6 +1855,36 @@ class QueuedProfileTests(MockBusTests):
         self.assertEqual(self.first.saved[0], self.first.blobs[0])
         self.assertNotEqual(self.first.saved[0], before[0])
 
+    def test_legacy_save_refuses_an_identical_profile_in_the_other_bank(self):
+        self.launch_pads("k5")
+        signal, request = self.hold_apply(save=True)
+        self.first.blobs[4] = self.first.blobs[0].copy()
+        self.first.macro_blobs[4] = self.first.macro_blobs[0].copy()
+        self.first.active = 4
+        signal.emit(*request)
+        until(lambda: not self.app.profile.writing)
+        self.assertFalse(self.first.saved)
+        self.assertEqual(self.first.active, 4)
+        self.assertEqual(self.first.blobs[0], self.first.blobs[4])
+        self.assertTrue(self.app.profile.dirty)
+        self.assertFalse(self.app.profile.reloadRequired)
+
+    def test_switch_alias_read_retains_the_exact_bank_for_apply(self):
+        self.launch_pads("k5")
+        self.first.blobs[4] = self.first.blobs[0].copy()
+        self.first.macro_blobs[4] = self.first.macro_blobs[0].copy()
+        read = self.first._read
+        profile = self.app.profile
+        with patch.object(self.first, "_read", side_effect=lambda packet: read([4, *packet[1:]])):
+            profile.forget()
+            until(lambda: profile.loaded)
+        self.assertEqual((profile.cfgId, profile.config.cfg_id), (0, 4))
+        profile.title = "Switch"
+        profile.write(True)
+        until(lambda: not profile.writing)
+        self.assertFalse(profile.dirty)
+        self.assertEqual(set(self.first.saved), {4})
+
     def test_legacy_apply_cannot_verify_an_inactive_slot_without_switching(self):
         self.launch_pads("k5")
         before = {slot: bytes(blob) for slot, blob in self.first.blobs.items()}
@@ -1870,8 +1902,8 @@ class QueuedProfileTests(MockBusTests):
     def test_external_turbo_change_is_not_lost_to_an_adjacent_key(self):
         self.launch_pads("k5")
         profile = self.app.profile
-        other = mapping.MappingConfig(self.first.blobs[0])
-        other.set_mapping("b", "b", mapping.TURBO_WHILE_HELD, 15)
+        other = legacy_codec.MappingConfig(self.first.blobs[0])
+        other.set_mapping("b", "b", keys.TURBO_WHILE_HELD, 15)
         self.first.blobs[0][:] = other.blob
         profile.keys.setTurbo(profile.keys.rowForKey("a"), 10)
         profile.write(True)
@@ -1968,7 +2000,7 @@ class QueuedProfileTests(MockBusTests):
 
     def test_slot_change_during_legacy_write_skips_save_and_live_effects(self):
         self.launch_pads("k5")
-        write = mapping.write_config
+        write = legacy_profiles.write_config
 
         def switch_after_write(*args, **kwargs):
             sent = write(*args, **kwargs)
@@ -1978,7 +2010,7 @@ class QueuedProfileTests(MockBusTests):
         refusals = []
         self.worker.profile_write_refused.connect(refusals.append)
         self.app.profile.title = "Bench"
-        with patch.object(mapping, "write_config", switch_after_write), \
+        with patch.object(legacy_profiles, "write_config", switch_after_write), \
                 patch("gui.worker.effects.engage_stored") as engage:
             self.app.profile.write(True)
             until(lambda: refusals)
@@ -2036,7 +2068,7 @@ class LightingWriteTests(MockBusTests):
 
         pad = FakePad(slots=8, device_type=130)
         pad.active = 6
-        pad.blobs[6][mapping.OFF_DATA_VERSION:mapping.OFF_DATA_VERSION + 2] = b"\x57\x13"
+        pad.blobs[6][layout.OFF_DATA_VERSION:layout.OFF_DATA_VERSION + 2] = b"\x57\x13"
         worker, light = DeviceWorker(), LightingModel()
         worker._ctrl, worker._code, worker._uid = pad, "f5", pad.uid
         worker.lighting_loaded.connect(light.configLoaded)
@@ -2075,13 +2107,124 @@ class LightingWriteTests(MockBusTests):
         until(lambda: self.app.profile.cfgId == 1 and self.light.canWrite)
         self.assertFalse(self.light.dirty)
 
+    def test_unverified_switch_source_blocks_even_a_queued_global_lighting_save(self):
+        self.open_lighting("k5")
+        profile = self.app.profile
+        self.light.brightness = 33
+        before = bytes(self.pad.led_blob)
+        copies, replies = [], []
+        profile.switchCopyRequested.connect(copies.append)
+        self.worker.lighting_written.connect(lambda *args: replies.append(True))
+        self.worker.lighting_write_failed.connect(lambda *args: replies.append(False))
+        with patch("flydigi.application.legacy_profiles._restore", side_effect=OSError("lost source")), \
+                patch.object(legacy_profiles, "save_config", wraps=legacy_profiles.save_config) as save:
+            profile.copyToSwitch()
+            pending = self.light.canWrite
+            profile.copyToSwitch()
+            # Simulate delivery of an earlier click already queued behind
+            # the copy. No model-side check can recall that message.
+            self.light.writeRequested.emit(bytes(self.light._edited.blob), before, True, self.pad.uid, -1)
+            until(lambda: replies and not profile.writing)
+            save.assert_not_called()
+        self.assertEqual((len(copies), pending, replies), (1, False, [False]))
+        self.assertTrue(profile.reloadRequired and self.light.dirty)
+        self.assertFalse(self.light.canWrite)
+        self.assertTrue(self.app.device.connected)
+        self.assertEqual(self.pad.led_blob, before)
+        self.app.reload()
+        until(lambda: not profile.reloadRequired and self.light.canWrite)
+        self.light.write(True)
+        until(lambda: not self.light.writing)
+        self.assertFalse(self.light.dirty)
+
+    def test_lost_switch_commit_only_leaves_the_destination_unconfirmed(self):
+        self.open_lighting("k5")
+        profile = self.app.profile
+        with patch.object(legacy_profiles, "save_switch_config", return_value=False) as save:
+            profile.copyToSwitch()
+            until(lambda: "copy unconfirmed" in self.app.device.error and not profile.writing)
+            save.assert_called_once()
+        self.assertIn("Running profile verified", self.app.device.error)
+        self.assertTrue(self.app.device.connected and self.light.canWrite)
+        self.assertFalse(profile.reloadRequired)
+
+    def test_lost_profile_save_keeps_the_reviewed_baseline_and_blocks_lighting(self):
+        self.open_lighting("k5")
+        profile = self.app.profile
+        before = profile.slots.stored(0)
+        profile.title = "Maybe"
+        self.light.brightness = 33
+        with patch.object(legacy_profiles, "save_config", return_value=False) as save:
+            profile.write(True)
+            until(lambda: not profile.writing)
+            self.light.write(True)
+            until(lambda: not self.light.writing)
+            save.assert_called_once()
+        self.assertEqual(profile.slots.stored(0), before)
+        self.assertTrue(profile.reloadRequired and profile.dirty and self.light.dirty)
+        self.assertIn("unconfirmed", self.app.device.error)
+
+    def test_lost_lighting_save_blocks_queued_profile_save_until_both_reads_succeed(self):
+        self.open_lighting("k5")
+        profile = self.app.profile
+        profile.title = "Queued"
+        self.light.brightness = 33
+        with patch.object(legacy_profiles, "save_config", return_value=False) as save:
+            self.light.write(True)
+            profile.write(True)
+            until(lambda: not self.light.writing and not profile.writing)
+            save.assert_called_once()
+        self.assertTrue(profile.reloadRequired and profile.dirty and self.light.dirty)
+        self.assertFalse(profile.canApply or self.light.canWrite)
+        with patch("flydigi.application.legacy_profiles.read_lighting",
+                   side_effect=profiles.ProfileWriteRefused("lighting unavailable")):
+            failures = []
+            self.worker.profile_load_failed.connect(failures.append)
+            self.app.reload()
+            until(lambda: failures)
+        self.assertTrue(profile.reloadRequired and profile.dirty and self.light.dirty)
+        self.app.reload()
+        until(lambda: profile.canApply and self.light.canWrite)
+        self.assertFalse(profile.dirty or self.light.dirty)
+        self.assertEqual(self.light.brightness, 33)
+
+    def test_lost_factory_save_cannot_be_committed_by_a_later_lighting_save(self):
+        self.open_lighting("k5")
+        profile = self.app.profile
+        profile.title = "Keep"
+        with patch.object(legacy_profiles, "save_config", return_value=False):
+            profile.resetToFactory()
+            until(lambda: not profile.writing)
+        self.assertTrue(profile.reloadRequired and profile.dirty)
+        self.assertEqual(profile.title, "Keep")
+        self.assertFalse(self.light.canWrite)
+
+    def test_partial_apply_prevents_saving_the_profile_via_lighting(self):
+        self.open_lighting("k5")
+        profile = self.app.profile
+        profile.title = "Next"
+        self.light.brightness = 33
+        write = legacy_profiles.write_config
+
+        def lost_reply(*args, **kwargs):
+            write(*args, **kwargs)
+            raise OSError("lost apply reply")
+
+        with patch.object(legacy_profiles, "write_config", lost_reply):
+            profile.write(False)
+            until(lambda: not profile.writing)
+        self.assertTrue(profile.reloadRequired and profile.dirty)
+        self.assertFalse(self.light.canWrite)
+        self.assertTrue(self.light.dirty)
+        self.assertFalse(self.pad.saved)
+
     def test_reset_also_guards_the_shared_lighting_save(self):
         self.open_lighting("k5")
         profile = self.app.profile
         self.light.brightness = 33
         writes = []
         self.light.writeRequested.connect(lambda *args: writes.append(args))
-        with patch("gui.worker.mapping.reset_config", side_effect=OSError("lost reset reply")):
+        with patch.object(legacy_profiles, "reset_config", side_effect=OSError("lost reset reply")):
             profile.resetToFactory()
             pending = self.light.canWrite
             self.light.write(True)
@@ -2166,7 +2309,7 @@ class LightingWriteTests(MockBusTests):
         self.app.reload()
         until(lambda: light.canWrite and light.brightness == 50)
         light.brightness = 17
-        with patch("gui.worker.lighting.write_config", return_value=1):
+        with patch("flydigi.lighting.write_config", return_value=1):
             light.write(True)
             until(lambda: not light.writing)
         self.assertFalse(self.pad.saved)
@@ -2588,8 +2731,7 @@ class FoundationTests(unittest.TestCase):
         self.app.profile.title = "Apex Five"
         self.app.profile.write(False)
         until(lambda: not self.app.profile.dirty)
-        from flydigi import mapping
-        self.assertEqual(mapping.MappingConfig(legacy.blobs[0]).title, "Apex Five")
+        self.assertEqual(legacy_codec.MappingConfig(legacy.blobs[0]).title, "Apex Five")
 
     def test_refused_profile_switch_can_be_retried(self):
         self.pad.faults[0xa2] = deque(["packet_error"])

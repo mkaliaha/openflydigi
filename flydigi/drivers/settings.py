@@ -26,8 +26,9 @@ def _check_selection(cancelled: Event | None) -> None:
 class LegacySettings:
     driver = Driver.LEGACY
 
-    def __init__(self, ctrl: Handle, *, cancelled: Event | None = None) -> None:
+    def __init__(self, ctrl: Handle, *, cancelled: Event | None = None, wait: float = 0.5) -> None:
         self.ctrl = ctrl
+        self.wait = wait
         self.cancelled = cancelled
 
     def execute(self, changes: tuple[SettingChange, ...]) -> SettingResult[None]:
@@ -36,7 +37,7 @@ class LegacySettings:
             target = verify_handle(self.ctrl, expected_uid=change.uid,
                                    driver=self.driver, operation=Operation.SETTING)
             _check_selection(self.cancelled)
-            state = settings.apply(self.ctrl, change.name, change.value)
+            state = settings.apply(self.ctrl, change.name, change.value, self.wait)
         return SettingResult(target, changes, tuple(state.items()), None)
 
 

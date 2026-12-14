@@ -8,7 +8,6 @@ from collections import deque
 from pathlib import Path
 import errno
 import math
-import runpy
 import socket
 import struct
 import sys
@@ -1320,15 +1319,13 @@ class WiringTests(unittest.TestCase):
                 link.close()
 
     def test_cli_opt_in_validation_before_root_or_attach(self):
-        main = runpy.run_path(str(ROOT / "tools/flydigi-ds5-usbip"))["main"]
+        from flydigi.cli.ds5_usbip import main
         for argv in (["--experimental-apex6"],
                      ["--experimental-apex6", "--device", "test", "--dump"],
                      ["--experimental-apex6", "--device", "test", "--gain", "nan"]):
             with patch("sys.argv", ["flydigi-ds5-usbip"] + argv), \
                     patch("sys.stderr"), patch.object(bridge.usbip.Server, "attach") as attach:
-                with self.assertRaises(SystemExit) as exc:
-                    main()
-                self.assertEqual(exc.exception.code, 2)
+                self.assertEqual(main(argv), 2)
                 attach.assert_not_called()
 
     def test_runtime_startup_failure_detaches_and_drops_privilege_before_open(self):

@@ -261,7 +261,7 @@ with the switch off.
 `ResetMappingConfigByCfgIdCommandFactory`, the `cfgId` argument is ignored. A measured run sent 175
 with one slot id and all four profiles returned to factory state, including their names and
 `0xFFFF` tags. The command uses the 10 s flash timeout and is gated on the more accurate capability
-name `ResetAllMappingUsable`. Treat it as destructive and global; `mapping.reset_all_configs` sends
+name `ResetAllMappingUsable`. Treat it as destructive and global; `drivers.legacy_profiles.reset_all_configs` sends
 the neutral slot byte 0 and the CLI names the operation `reset-all`.
 
 **Restore one profile slot — write the factory blob, then commit with 166.** This separate path is
@@ -474,8 +474,8 @@ as part of either lighting write flow. Its builder is internally inconsistent: a
 puts `cfgId` where command 166 puts the checksum, followed by a checksum at offset 8 over a range
 that excludes that id.
 
-`mapping._build_save_switch` reproduces the reference bytes because those exact bytes ACKed; it does
-not include 171 in the lighting sequence.
+`framing.build_save_switch` reproduces the exact bytes acknowledged on hardware.
+Lighting changes never send command 171.
 
 ## The Switch bank: four more profiles the host can write and never read
 
@@ -488,13 +488,13 @@ All of the following is **measured on an Apex 5**.
   * **Command 171 is command 166 with a destination.** 166 commits the running profile into the slot
     it came from; 171 commits it into the slot named in the packet. The source is whatever is
     running either way, which is why a caller has to read the profile it means first.
-  * **Reads alias; only writes are addressed.** `read_config` for slot 4 returns slot 0 byte for
+  * **Reads alias.** Command 163 for slot 4 returns slot 0 byte for
     byte, and slot 5 returns slot 1 — same sha, same title, same tag. The firmware masks the high
-    bit on the read path, so `mapping.read_status`'s long-standing comment that "the second bank
-    reports 4..7 for the same profiles" is right about what a *reader* sees.
+    bit on the read path. `legacy_profiles.read_status` retains both the logical slot (0..3)
+    and the raw slot (0..7) for bank checks.
   * **In Switch mode the pad is not a Flydigi device at all.** It enumerates as `057e:2009`,
     Nintendo's own Switch Pro Controller, with no `37d7` and no `06 a0 ff` vendor collection.
-    `find_device` cannot match it and neither can Space Station, whose transport is hidapi and
+    Legacy discovery cannot match it and neither can Space Station, whose transport is hidapi and
     nothing else. So the Switch bank is **write-only from any host**: configured in XInput mode,
     observable only on a Switch. That is why their UI offers "apply to Switch configuration" rather
     than an editor for those profiles — there is no way to fetch one.
@@ -506,12 +506,14 @@ All of the following is **measured on an Apex 5**.
     an unmapped M1 emitted nothing. M1..M6 can therefore provide inputs absent from the physical
     Pro Controller layout.
 
-`mapping.normalise_for_switch` applies the reference normalization before writing a config:
-keyboard-bound keys revert to their controller inputs and both sticks revert to stick output,
-because Switch mode supports neither keyboard bindings nor alternate stick roles. This remains
-necessary when copying a profile created outside this project.
+`MappingConfig.normalise_for_switch` returns keyboard-bound keys to controller input
+and restores stick output on both sticks. Switch mode supports neither keyboard bindings
+nor alternate stick roles. The [copy operation](../../flydigi/application/legacy_profiles.py)
+stages these edits in working memory, sends command 171 once and restores the source
+only if the controller identity, bank and intermediate bytes still match. Cleanup never
+sends command 166. Destination acknowledgement and source verification are independent.
 
-**`OldLedConfig` is mapping-profile bytes 3..13**, ten bytes `flydigi/mapping.py` skips entirely —
+**`OldLedConfig` is mapping-profile bytes 3..13**, ten bytes the [legacy layout](../../flydigi/codecs/legacy/layout.py) skips —
 it goes from offset 2 straight to the key table at 13. The measured Apex 5 reads
 `[32, 4, 40, 160, 0, 0, 255, 0, 0, 0]`; the `4` matches the LED config's `cycle_time` and `255, 0, 0`
 looks like a colour, so it is probably a stale mirror of the older LED format. Nothing outside

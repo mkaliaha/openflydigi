@@ -40,6 +40,32 @@ rollback. Vader requires the reviewed profile and recovery publication.
 Check retirement before dispatch. After dispatch, finish verification and
 any needed recovery even if the request has retired.
 
+## Command adapters and legacy profiles
+
+[The command inventory](../../flydigi/host/commands.py) identifies the
+adapter, script, package name and source-installed host subset. Every
+public tool imports a `main(argv, context)`. Each parser leaf registers a
+handler and an effect with the [command boundary](../../flydigi/cli/common.py).
+Resolve the effect from parsed values before opening a controller. In
+particular, an Apex query with `--save` requires permission to persist even
+when the data edit is empty. The Steam wrapper preserves its literal
+separator and child exit code.
+
+Use [legacy codecs](../../flydigi/codecs/legacy/) for byte layouts and
+lossless edits. Keep builders private to an edit. One packed value carries
+a profile and any separate macro transfer. The [operation layer](../../flydigi/application/legacy_profiles.py)
+distinguishes passive status, selecting reads and browsing with restoration.
+[Claimed sessions](../../flydigi/drivers/legacy_sessions.py) implement its
+port using [packet transfers](../../flydigi/drivers/legacy_profiles.py)
+and the [verified writer](../../flydigi/profile_write.py). The caller
+supplies the separately licensed factory data for a reset.
+
+Switch copy normalizes the running source one packet at a time. A lost
+acknowledgement permits cleanup only from the old bytes or the expected
+step result on the original device and bank. The outcome records source
+verification separately from acknowledgement of command 171. Recovery
+never saves the normalized source to flash.
+
 ## Desktop development
 
 Development setup, QML architecture, type generation, and static checks are in

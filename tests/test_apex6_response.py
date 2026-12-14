@@ -13,7 +13,9 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from flydigi import gpa6, gpa6_config, gpa6_profile, mapping
+from flydigi import gpa6, gpa6_config, gpa6_profile
+from flydigi.codecs.legacy import curves
+from flydigi.domain import controls
 from test_apex6_editing import captured_pad
 
 VENDOR = json.loads((ROOT / "tests/fixtures/apex6-config.json").read_text())
@@ -53,7 +55,7 @@ class ResponseTests(unittest.TestCase):
             config = gpa6_profile.MappingConfig(blob, cfg_id=2)
             copied = config.copy()
             self.assertEqual(copied.cfg_id, 2)
-            for side in mapping.SIDES:
+            for side in controls.SIDES:
                 for control in ("stick", "trigger"):
                     copied.response_curve(control, side)
                     copied.set_response_curve(control, side)
@@ -100,20 +102,20 @@ class ResponseTests(unittest.TestCase):
         self.assertEqual(bare(config.blob)[start + 7:start + 14], bytes([80, 90, 150, 170, 0xa5, 0x5a, 0xfd]))
 
     def test_stick_facade_matches_existing_ui_units_and_presets(self):
-        for preset in mapping.STICK_PRESETS:
-            if preset == mapping.CURVE_CUSTOM:
+        for preset in controls.STICK_PRESETS:
+            if preset == controls.CURVE_CUSTOM:
                 continue
             self.config.set_stick("left", curve_type=preset)
             result = self.config.stick("left")
             self.assertEqual(result["type"], preset)
             self.assertEqual((result["center"], result["edge"]), (0, 0))
             self.assertTrue(result["bank_is_preview"])
-            self.assertEqual(len(result["bank"]), mapping.BANK_POINTS)
-        self.config.set_stick("left", curve_type=mapping.CURVE_DEFAULT)
-        self.assertEqual(self.config.stick("left")["bank"], mapping.stick_bank())
+            self.assertEqual(len(result["bank"]), controls.BANK_POINTS)
+        self.config.set_stick("left", curve_type=controls.CURVE_DEFAULT)
+        self.assertEqual(self.config.stick("left")["bank"], curves.stick_bank())
         self.config.set_stick("left", center=20, edge=10, invert_y=True)
         result = self.config.stick("left")
-        self.assertEqual((result["center"], result["edge"], result["type"]), (20, 10, mapping.CURVE_CUSTOM))
+        self.assertEqual((result["center"], result["edge"], result["type"]), (20, 10, controls.CURVE_CUSTOM))
         self.assertTrue(result["invert_y"])
         self.assertEqual(result["curve"]["start"], (51, 0))
         self.assertEqual(self.config.stick("right")["curve"], {"start": (0, 0), "end": (255, 255), "points": []})

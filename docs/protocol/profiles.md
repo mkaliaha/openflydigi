@@ -6,20 +6,22 @@ see [XMUL](gpa6.md#configuration-format-reference). Offsets come
 from Space Station 4.2.0.9's `MappingConfigParser` and struct names from
 `data.model.config/`. The decompiled sources are excluded from the repository.
 Byte ranges are half-open unless specified. For example, `109..123` covers
-bytes 109 through 122. `flydigi/mapping.py` preserves uninterpreted bytes.
+bytes 109 through 122. The [legacy codec](../../flydigi/codecs/legacy/profile.py) preserves uninterpreted bytes.
 
 ## Reading, editing and backups
 
 **Reading a slot activates it.** On Apex 5, even an interrupted profile read
-can switch slots. `tools/flydigi-mapping list` reads each slot in sequence.
+can switch slots. `tools/flydigi-mapping list` uses the shared
+[browsing operation](../../flydigi/application/legacy_profiles.py) to read
+each slot and attempt to restore the previous bank, slot and effects.
+On legacy Vader 5 Pro switching slots can discard unsaved changes.
 `show`, `backup` and `macros` leave the requested slot active and replay its
-stored trigger effects on capable pads. Backend callers can use
-`mapping.read_config_preserving` to attempt to restore the original slot.
+stored trigger effects on capable pads.
 
 | Interface | v3.1 backup | v3.2 backup |
 |---|---|---|
 | CLI `backup` and `restore` | 840-byte profile | 840-byte profile only. Restore leaves the existing macro store in place. |
-| Desktop `mapping.pack_config` | 840-byte profile | 2,500 bytes on Vader 5 Pro 7.1.5.4, including the 1,660-byte macro transfer. Older 2,460-byte files are accepted. Applying a bare v3.2 profile writes an empty macro store. |
+| Desktop `legacy.pack_config` | 840-byte profile | 2,500 bytes on Vader 5 Pro 7.1.5.4, including the 1,660-byte macro transfer. Older 2,460-byte files are accepted. Applying a bare v3.2 profile writes an empty macro store. |
 
 Both interfaces reject a restore when the backup's protocol version differs
 from the target slot. The 840-byte length alone cannot distinguish v3.1 from v3.2.
@@ -211,7 +213,7 @@ where it should be silent.
 The sampler `ct(x, nodes, p1)` also handles boundary cases. It takes the remapped `p1`
 as its third argument: it returns the end node's y for any x past the last node, treats an equal-x
 pair as a step rather than lerping across a zero span, and skips the first segment when `p1.y` is 0.
-`mapping._along` reimplements the step and the extrapolation, and `stick_nodes` drops both interior
+`curves._along` reimplements the step and the extrapolation, and `stick_nodes` drops both interior
 points when the two ends leave no span. A naive lerp reports full output across the whole travel for
 a dead zone of 100.
 
@@ -592,7 +594,7 @@ prevent this stale association. This deliberate divergence from Flydigi's writer
 cycle block at 820; the macro page at 230 retains the reference's byte-for-byte 0xFF fill.
 
 `MacroEnableType` is `None=0, Once=1, Press=2, Click=3` — 2 repeats while the key is held and 3
-toggles, which `mapping.MACRO_WHILE_HELD` and `MACRO_TOGGLE` name by behaviour. `MacroActionEvent`
+toggles, which `macros.MACRO_WHILE_HELD` and `MACRO_TOGGLE` name by behaviour. `MacroActionEvent`
 is `Release=0, Press=1, LeftJoystick=2, RightJoystick=3, Hold=5` — the enum **skips 4**, and
 guessing it from position would write an event the firmware does not know.
 
@@ -715,15 +717,15 @@ one, and calls the v3.2 layer for values of at least two.
 | `GetMaxMacroActionCount` | 128 | **256** |
 | `GetMinMacroInterval` | 10 ms | **1 ms** |
 
-The bodies move out of the profile blob into commands 172/173/174. `mapping.MacroStore` implements
+The bodies move out of the profile blob into commands 172/173/174. `legacy.MacroStore` implements
 that store, laid out in [PROTOCOL.md](../../PROTOCOL.md) §9a, and `MappingConfig.macro_store` attaches it
 to the profile abstraction. Reading a v3.2 profile fetches both transfers; writing sends the profile
 first and the macro store second, matching the reference order. `MappingConfig.macros_in_blob`
 refuses to write the v3.1 page at 230..768 for v3.2.
 
-`mapping.macro_limits(proto_version)` and `MappingConfig.macro_limits` provide the versioned limits;
+`macros.macro_limits(proto_version)` and `MappingConfig.macro_limits` provide the versioned limits;
 the Macros page does not hard-code the v3.1 values. The desktop app carries a profile and its store
-through `mapping.pack_config`, including in app-created backup files. The CLI's `backup` command is
+through `legacy.pack_config`, including in app-created backup files. The CLI's `backup` command is
 the documented exception: it still writes only the bare profile blob.
 
 ### Vader 5 Pro firmware boundary
@@ -887,13 +889,13 @@ python3 - profile.bin <<'PY'
 from pathlib import Path
 import struct
 import sys
-from flydigi import mapping
+from flydigi.codecs import legacy
 
 data = Path(sys.argv[1]).read_bytes()
 print("Backup bytes", len(data))
 if len(data) not in (840, 2460, 2500):
     sys.exit("Unexpected backup size.")
-profile = mapping.unpack_config(data)
+profile = legacy.unpack_config(data)
 print("Profile version", hex(profile.proto_version))
 if profile.macro_store is None:
     print("Separate store absent from backup")

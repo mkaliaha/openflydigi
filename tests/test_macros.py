@@ -10,7 +10,10 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from flydigi import evdev, macros, mapping
+from flydigi import evdev, macros
+from flydigi.codecs import legacy
+from flydigi.codecs.legacy import macros as macro_codec
+from flydigi.domain import controls
 from tests.fake_pad import blank_blob
 
 PASSED = []
@@ -100,10 +103,10 @@ def test_a_press_and_release_becomes_two_steps():
     steps = record([{evdev.BTN_SOUTH: 1}, {evdev.BTN_SOUTH: 0}], step=0.1)
     check("two steps", len(steps) == 2, str(steps))
     check("the first is a press",
-          steps[0] == {"delay": 0, "key": "a", "event": mapping.MACRO_PRESS},
+          steps[0] == {"delay": 0, "key": "a", "event": controls.MACRO_PRESS},
           str(steps[0]))
     check("the second is a release",
-          steps[1]["event"] == mapping.MACRO_RELEASE and steps[1]["key"] == "a")
+          steps[1]["event"] == controls.MACRO_RELEASE and steps[1]["key"] == "a")
     check("and carries the gap in milliseconds", steps[1]["delay"] == 100,
           str(steps[1]["delay"]))
 
@@ -129,8 +132,8 @@ def test_a_trigger_is_a_button_at_half_travel():
     steps = record([{evdev.ABS_Z: 0.2}, {evdev.ABS_Z: 0.8}, {evdev.ABS_Z: 0.1}])
     check("a light touch is not a press", len(steps) == 2, str(steps))
     check("crossing the threshold presses",
-          steps[0]["key"] == "lt" and steps[0]["event"] == mapping.MACRO_PRESS)
-    check("falling back releases", steps[1]["event"] == mapping.MACRO_RELEASE)
+          steps[0]["key"] == "lt" and steps[0]["event"] == controls.MACRO_PRESS)
+    check("falling back releases", steps[1]["event"] == controls.MACRO_RELEASE)
 
 
 def test_a_key_still_held_is_released_at_the_end():
@@ -139,7 +142,7 @@ def test_a_key_still_held_is_released_at_the_end():
     events = [(step["key"], step["event"]) for step in steps]
     check("both presses and both releases are there", len(steps) == 4, str(events))
     check("releases come in the order the keys went down",
-          events[2:] == [("a", mapping.MACRO_RELEASE), ("lb", mapping.MACRO_RELEASE)],
+          events[2:] == [("a", controls.MACRO_RELEASE), ("lb", controls.MACRO_RELEASE)],
           str(events))
 
 
@@ -155,8 +158,8 @@ def test_native_limit_preserves_presses_and_only_adds_releases_that_fit():
 def test_a_recording_goes_straight_into_a_profile():
     steps = record([{evdev.BTN_SOUTH: 1}, {evdev.BTN_SOUTH: 0},
                     {evdev.BTN_EAST: 1}, {evdev.BTN_EAST: 0}], step=0.05)
-    config = mapping.MappingConfig(blank_blob())
-    config.set_macro("m1", steps, macro_type=mapping.MACRO_ONCE)
+    config = legacy.MappingConfig(blank_blob())
+    config.set_macro("m1", steps, macro_type=macro_codec.MACRO_ONCE)
     stored = config.macros()[0]
     check("the macro is bound to the paddle", stored["key"] == "m1")
     check("every recorded step survives", len(stored["steps"]) == len(steps),

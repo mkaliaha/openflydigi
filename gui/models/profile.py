@@ -18,7 +18,14 @@ from dataclasses import dataclass
 from PySide6.QtCore import (Property, QAbstractListModel, QModelIndex, QObject,
                             Qt, QUrl, Signal, Slot)
 from PySide6.QtQml import QmlElement
-from flydigi import effects, gpa6_backup, gpa6_profile, mapping
+from flydigi import effects, gpa6_backup, gpa6_profile
+from flydigi.codecs import legacy
+from flydigi.codecs.legacy import curves
+from flydigi.codecs.legacy import keys as legacy_keys
+from flydigi.codecs.legacy import layout
+from flydigi.codecs.legacy import macros as macro_codec
+from flydigi.codecs.legacy import motion as legacy_motion
+from flydigi.domain import controls
 from .apex6_buttons import Apex6ButtonsModel
 from .apex6_analog import Apex6AnalogModel
 from .apex6_macros import Apex6MacrosModel
@@ -46,10 +53,10 @@ def local_path(where):
 # "(default)" is not a target the pad stores -- it means "this key does what the
 # shell says", which the pad encodes as 255 rather than as the key's own id.
 DEFAULT_TARGET = "(default)"
-TARGETS = [DEFAULT_TARGET] + mapping.XINPUT_TARGETS
+TARGETS = [DEFAULT_TARGET] + legacy_keys.XINPUT_TARGETS
 
-TURBO_MODES = [("While held", mapping.TURBO_WHILE_HELD),
-               ("Toggle", mapping.TURBO_TOGGLE)]
+TURBO_MODES = [("While held", legacy_keys.TURBO_WHILE_HELD),
+               ("Toggle", legacy_keys.TURBO_TOGGLE)]
 
 # Effect ids as stored in the profile, using the same vocabulary as the live
 # SetForceTrigger command. The whole of Flydigi's AdapterTriggerType, in their
@@ -62,7 +69,7 @@ TURBO_MAX_HZ = 40
 # The pad stores a profile title as 20 bytes of UTF-16 and truncates anything
 # longer without saying so. Enforced here rather than in a text field, so the
 # limit holds whatever sets the title.
-TITLE_MAX_CHARS = mapping.TITLE_BYTES // 2
+TITLE_MAX_CHARS = layout.TITLE_BYTES // 2
 
 # Physical grouping, so the list reads like the shell in your hands rather than
 # like the key table's storage order.
@@ -158,7 +165,7 @@ class VibrationModel(QObject):
         super().__init__(profile)
         self._profile = profile
         self._sides = {side: VibrationSideModel(profile, side)
-                       for side in mapping.SIDES}
+                       for side in controls.SIDES}
 
     @Property(VibrationSideModel, constant=True)
     def left(self):
@@ -453,7 +460,7 @@ class TriggerModel(QObject):
     def __init__(self, profile):
         super().__init__(profile)
         self._profile = profile
-        self._sides = {side: TriggerSideModel(profile, side) for side in mapping.SIDES}
+        self._sides = {side: TriggerSideModel(profile, side) for side in controls.SIDES}
 
     # No trigger-motor properties. The blob has a trigger-vibration block and
     # this pad has no such motors -- see MappingConfig.trigger_motor and the
@@ -482,26 +489,26 @@ class TriggerModel(QObject):
 
 # The curve presets, in the order a picker shows them. Space Station's own
 # labels: the enum calls the middle two Quick and Slow, the UI does not.
-CURVE_PRESETS = [("Default", mapping.CURVE_DEFAULT),
-                 ("Instant", mapping.CURVE_QUICK),
-                 ("Delay", mapping.CURVE_SLOW),
-                 ("Custom", mapping.CURVE_CUSTOM)]
+CURVE_PRESETS = [("Default", controls.CURVE_DEFAULT),
+                 ("Instant", controls.CURVE_QUICK),
+                 ("Delay", controls.CURVE_SLOW),
+                 ("Custom", controls.CURVE_CUSTOM)]
 
 # Both are percentages, and both refuse their negative half -- see
-# mapping.BIPOLAR_MAX for why only one half has an encoding we trust.
-STICK_MAX = mapping.BIPOLAR_MAX
+# curves.BIPOLAR_MAX for why only one half has an encoding we trust.
+STICK_MAX = curves.BIPOLAR_MAX
 
 # Where the gyro can be pointed. Named the way Space Station names them --
 # the stick first, the genre it suits in parentheses ("Left joystick (racing
 # games)", "Right joystick (shooting games)") -- since the thing that actually
 # moves belongs in the label and the genre is the hint. Mouse is not offered --
-# the pad cannot do it, see mapping.MOTION_TARGETS.
-MOTION_TARGETS = [("Off", mapping.MOTION_OFF),
-                  ("Left stick (racing)", mapping.MOTION_LEFT_STICK),
-                  ("Right stick (aiming)", mapping.MOTION_RIGHT_STICK)]
+# the pad cannot do it, see controls.MOTION_TARGETS.
+MOTION_TARGETS = [("Off", controls.MOTION_OFF),
+                  ("Left stick (racing)", controls.MOTION_LEFT_STICK),
+                  ("Right stick (aiming)", controls.MOTION_RIGHT_STICK)]
 
-MOTION_ENABLE_TYPES = [("Press to toggle", mapping.MOTION_CLICK),
-                       ("While held", mapping.MOTION_PRESS)]
+MOTION_ENABLE_TYPES = [("Press to toggle", controls.MOTION_CLICK),
+                       ("While held", controls.MOTION_PRESS)]
 
 # What may turn the gyro on. Every button the shell has, unlike a remap target:
 # an enable key is read by the pad itself and never sent anywhere, so the
@@ -541,7 +548,7 @@ class StickSideModel(QObject):
         config = self._profile.config
         if config is None:
             return {"type": 0, "center": 0, "edge": 0, "circular": False,
-                    "bank": list(mapping.stick_bank()), "is_stick": True}
+                    "bank": list(curves.stick_bank()), "is_stick": True}
         return config.stick(self._side)
 
     def _stick(self):
@@ -632,7 +639,7 @@ class StickModel(QObject):
     def __init__(self, profile):
         super().__init__(profile)
         self._sides = {side: StickSideModel(profile, side)
-                       for side in mapping.SIDES}
+                       for side in controls.SIDES}
 
     @Property(StickSideModel, constant=True)
     def left(self):
@@ -682,10 +689,10 @@ class MotionModel(QObject):
         if config is None:
             # Space Station's own starting numbers, so a page with no profile
             # open shows the same sliders it will show a moment later.
-            return {"target": mapping.MOTION_OFF,
-                    "enable_type": mapping.MOTION_CLICK,
+            return {"target": controls.MOTION_OFF,
+                    "enable_type": controls.MOTION_CLICK,
                     "keys": (None, None), "sensitivity": 50, "dead_zone": 15,
-                    "use_mode": mapping.MOTION_FPS}
+                    "use_mode": legacy_motion.MOTION_FPS}
         return config.motion()
 
     def _motion(self):
@@ -716,7 +723,7 @@ class MotionModel(QObject):
 
     @Property(int, constant=True)
     def maximum(self):
-        return mapping.MOTION_SENSITIVITY_MAX
+        return legacy_motion.MOTION_SENSITIVITY_MAX
 
     @Property(int, notify=changed)
     def target(self):
@@ -733,7 +740,7 @@ class MotionModel(QObject):
     @Property(bool, notify=changed)
     def enabled(self):
         """Whether the gyro drives anything -- what the page's controls hang on."""
-        return self._motion()["target"] != mapping.MOTION_OFF
+        return self._motion()["target"] != controls.MOTION_OFF
 
     @Property(bool, notify=changed)
     def isMouse(self):
@@ -743,7 +750,7 @@ class MotionModel(QObject):
         Space Station can be in. The page says so rather than showing Off,
         which is what the target combo has to fall back to.
         """
-        return self._motion()["target"] == mapping.MOTION_MOUSE
+        return self._motion()["target"] == controls.MOTION_MOUSE
 
     @Property(int, notify=changed)
     def enableType(self):
@@ -800,7 +807,7 @@ class MotionModel(QObject):
         that silently does nothing. Space Station reveals its second-key row on
         the same condition.
         """
-        return self._motion()["enable_type"] == mapping.MOTION_PRESS
+        return self._motion()["enable_type"] == controls.MOTION_PRESS
 
     @Property(str, notify=changed)
     def strandedKey(self):
@@ -837,8 +844,8 @@ class MotionModel(QObject):
     @Property(str, notify=changed)
     def useMode(self):
         """Shown and not offered: it follows the target, as it does in theirs."""
-        return {mapping.MOTION_FPS: "FPS",
-                mapping.MOTION_RACER: "Racing"}.get(self._motion()["use_mode"], "")
+        return {legacy_motion.MOTION_FPS: "FPS",
+                legacy_motion.MOTION_RACER: "Racing"}.get(self._motion()["use_mode"], "")
 
     def refresh(self):
         self._decoded.clear()
@@ -924,7 +931,7 @@ class KeyMapModel(QAbstractListModel):
 
         def decode():
             if config is None:
-                return [(key, key, mapping.TURBO_OFF, 0)
+                return [(key, key, legacy_keys.TURBO_OFF, 0)
                         for key in self._profile.padKeys]
             return [(key,) + tuple(config.mapping(key))
                     for key in self._profile.padKeys]
@@ -964,19 +971,19 @@ class KeyMapModel(QAbstractListModel):
             # the row could not tell them apart.
             if target == key and not frequency:
                 return 0
-            if target in mapping.XINPUT_TARGETS:
-                return mapping.XINPUT_TARGETS.index(target) + 1
+            if target in legacy_keys.XINPUT_TARGETS:
+                return legacy_keys.XINPUT_TARGETS.index(target) + 1
             return 0
         if role == self.SpecialRole:
             return target if target in ("macro", "keyboard") else ""
         if role == self.TurboRole:
             return frequency
         if role == self.TurboModeRole:
-            return 1 if mode == mapping.TURBO_TOGGLE else 0
+            return 1 if mode == legacy_keys.TURBO_TOGGLE else 0
         if role == self.RemappedRole:
             return target != key or bool(frequency)
         if role == self.EditableRole:
-            return target == key or target in mapping.XINPUT_TARGETS
+            return target == key or target in legacy_keys.XINPUT_TARGETS
         return None
 
     def setData(self, index, value, role=Qt.EditRole):
@@ -1197,6 +1204,14 @@ class LegacyProfileWrite:
     save: bool
     uid: str
     active: int
+    raw: int
+
+
+@dataclass(frozen=True, eq=False)
+class LegacySwitchCopy:
+    cfg_id: int
+    uid: str
+    reviewed: bytes
 
 
 @dataclass(frozen=True, eq=False)
@@ -1205,13 +1220,6 @@ class LegacyReset:
     uid: str
     revision: int
     all_slots: bool
-
-
-@dataclass(frozen=True)
-class LegacyResetResult:
-    cfg_id: int
-    blob: bytes
-    saved: bool
 
 
 @QmlElement
@@ -1236,7 +1244,7 @@ class ProfileModel(QObject):
     loadRequested = Signal(int)
     loadCurrentRequested = Signal(object)
     resetRequested = Signal(object)      # LegacyReset
-    switchCopyRequested = Signal(int)    # cfg_id -- command 171
+    switchCopyRequested = Signal(object) # LegacySwitchCopy
     restoreFailed = Signal(str)
     saveRefused = Signal(str)
 
@@ -1253,7 +1261,7 @@ class ProfileModel(QObject):
         self._generation = 0
         self._dirty = False
         self._legacy_pending = None
-        self._reset_pending = None
+        self._maintenance_pending = None
         self._native_pending = None
         self._mapping_before_migration = None
         self._uid = ""
@@ -1299,7 +1307,7 @@ class ProfileModel(QObject):
         KeyMapModel, and shadowing it made every row count ask a list model for
         its length. Python-side only -- QML gets `keyLabels`.
         """
-        return mapping.keys_for(self._model_code)
+        return legacy_keys.keys_for(self._model_code)
 
     @Property(str, notify=keysChanged)
     def modelCode(self):
@@ -1335,7 +1343,7 @@ class ProfileModel(QObject):
         self._uid = uid
         self._replace(None)
         self._legacy_pending = None
-        self._reset_pending = None
+        self._maintenance_pending = None
         self._native_pending = None
         self.writingChanged.emit()
         self._native_buttons.clear()
@@ -1358,7 +1366,7 @@ class ProfileModel(QObject):
 
     def _pack(self):
         return (gpa6_backup.pack_config(self._edited) if self.apex6
-                else mapping.pack_config(self._edited))
+                else legacy.pack_config(self._edited))
 
     @Slot(int)
     def loadFailed(self, cfg_id):
@@ -1524,7 +1532,7 @@ class ProfileModel(QObject):
     @Property(bool, notify=writingChanged)
     def writing(self):
         return (self._native_pending is not None or self._legacy_pending is not None
-                or self._reset_pending is not None)
+                or self._maintenance_pending is not None)
 
     @Slot(int, bytes)
     def apex6WriteFailed(self, slot, blob):
@@ -1732,10 +1740,12 @@ class ProfileModel(QObject):
                     "Update or discard the draft on the Macros page before applying." if self._native_macros.draftDirty else
                     "Unapplied edits. Applied changes may persist without saving." if self.dirty else
                     "Applied changes may persist without saving. Save commits the active profile.")
-        if self._reset_pending is not None:
+        if isinstance(self._maintenance_pending, LegacySwitchCopy):
+            return "Copying to Switch…"
+        if isinstance(self._maintenance_pending, LegacyReset):
             return "Restoring factory settings…"
         if self.reloadRequired:
-            return "Reset outcome unknown. Reload from the controller before editing."
+            return "Profile state unverified. Reload from the controller before editing."
         if self._edited is None:
             return "Reading this profile from the pad…"
         if self._legacy_pending is not None:
@@ -1762,7 +1772,7 @@ class ProfileModel(QObject):
 
     @Slot(int)
     def select(self, cfg_id):
-        if self.reloadRequired or self._reset_pending is not None:
+        if self.reloadRequired or self._maintenance_pending is not None:
             return
         self._load(cfg_id, current=False)
 
@@ -1786,7 +1796,7 @@ class ProfileModel(QObject):
             return
         self._cfg_id = cfg_id
         self._legacy_pending = None
-        self._reset_pending = None
+        self._maintenance_pending = None
         self._native_pending = None
         self.writingChanged.emit()
         self._slots.setCurrent(cfg_id)
@@ -1812,14 +1822,14 @@ class ProfileModel(QObject):
         self._current_read = object()
         self.loadCurrentRequested.emit(self._current_read)
 
-    def _open(self, blob):
+    def _open(self, blob, raw):
         self._replace(gpa6_backup.unpack_config(blob, self._cfg_id) if self.apex6
-                      else mapping.unpack_config(blob, self._cfg_id))
+                      else legacy.unpack_config(blob, raw))
         # A read sees RAM, not flash. Retain the pending Save across
         # Reload only for this controller, slot and exact staged contents.
-        self._saved = self.apex6 or self._staged.get(self._cfg_id) != mapping.profile_contents(self.config)
+        self._saved = self.apex6 or self._staged.get(raw) != legacy.profile_contents(self.config)
         if self._saved:
-            self._staged.pop(self._cfg_id, None)
+            self._staged.pop(raw, None)
         self.loadedChanged.emit()
         self.titleChanged.emit()
         self._keys.refresh()
@@ -1840,7 +1850,7 @@ class ProfileModel(QObject):
         read, and `setActive` opens it. Falling back to slot 0 here would read
         the wrong profile and switch the pad away from the one in use.
         """
-        if self._reset_pending is not None:
+        if self._maintenance_pending is not None:
             return
         if self.reloadRequired and not self.apex6:
             # Keep the draft and verified baseline until a replacement arrives.
@@ -1860,8 +1870,11 @@ class ProfileModel(QObject):
             self._load(target, current=self.apex6)
 
     @Slot(int, bytes, str)
-    def profileLoaded(self, cfg_id, blob, title):
-        if self._reset_pending is not None:
+    def profileLoaded(self, raw, blob, title):
+        # The picker shows 0–3 even when the response came from bank 4–7.
+        # The draft, staged edits and writes must retain that exact bank.
+        cfg_id = raw if self.apex6 else legacy.logical_slot(raw)
+        if self._maintenance_pending is not None:
             return
         if self.reloadRequired and cfg_id == self._cfg_id:
             if not self.apex6 and (self._reading_slot != cfg_id or self._reload_revision != self.generation):
@@ -1873,7 +1886,7 @@ class ProfileModel(QObject):
         self._slots.setStored(cfg_id, blob, title)
         self._finish_read(cfg_id)
         if cfg_id == self._cfg_id:
-            self._open(blob)
+            self._open(blob, raw)
 
     def currentProfileLoaded(self, request, config):
         if request is not self._current_read:
@@ -1899,7 +1912,7 @@ class ProfileModel(QObject):
         # already loaded on the pad, so reading it switches nothing -- whereas
         # opening slot 0 by default would switch the pad away from the profile
         # in use and back again, for nothing.
-        if self._cfg_id < 0 and cfg_id >= 0 and self._reset_pending is None:
+        if self._cfg_id < 0 and cfg_id >= 0 and self._maintenance_pending is None:
             self._load(cfg_id, current=self.apex6)
 
     # -- editing -----------------------------------------------------------
@@ -1973,31 +1986,36 @@ class ProfileModel(QObject):
             self.apex6WriteRequested.emit(slot, blob, previous, bool(save), uid)
         else:
             request = LegacyProfileWrite(self._cfg_id, self._pack(), previous, bool(save),
-                                         self._uid, self._slots.active)
+                                         self._uid, self._slots.active, self.config.cfg_id)
             self._legacy_pending = request
             self.writingChanged.emit()
             self.dirtyChanged.emit()
             self.writeRequested.emit(request)
 
-    def finishWrite(self, request, result):
+    def finishWrite(self, request, result, *, reload_required=False):
         """Only the submitted profile was written. Later edits stay in the draft."""
         # A reload or a picker change can supersede even a byte-identical write.
         if request is not self._legacy_pending:
             return False
         self._legacy_pending = None
+        if reload_required or (result is not None and request.save and not result.saved):
+            self.requireReload(request.cfg_id)
+            if result is not None:
+                self.saveRefused.emit("Profile save unconfirmed. Reload the controller before writing.")
+            result = None
         if result is not None:
-            submitted = mapping.unpack_config(request.blob, request.cfg_id)
+            submitted = legacy.unpack_config(result.verified or request.blob, request.cfg_id)
             # 166 changes the version in the live profile. Advance the
             # baseline and the draft tag without replacing newer edits.
             if result.data_version is not None:
                 submitted.data_version = result.data_version
                 self.edited().data_version = result.data_version
-            self._slots.setStored(request.cfg_id, mapping.pack_config(submitted), submitted.title)
+            self._slots.setStored(request.cfg_id, legacy.pack_config(submitted), submitted.title)
             self._saved = result.saved
             if result.saved:
-                self._staged.pop(request.cfg_id, None)
+                self._staged.pop(request.raw, None)
             else:
-                self._staged[request.cfg_id] = mapping.profile_contents(submitted)
+                self._staged[request.raw] = legacy.profile_contents(submitted)
         self.markChanged()
         self.writingChanged.emit()
         return result is not None
@@ -2031,39 +2049,38 @@ class ProfileModel(QObject):
         if self.writing or self.reloadRequired or self._reading_slot is not None:
             return
         request = LegacyReset(self._cfg_id, self._uid, self.generation, all_slots)
-        self._reset_pending = request
+        self._maintenance_pending = request
         self.writingChanged.emit()
         self.dirtyChanged.emit()
         self.resetRequested.emit(request)
 
     def finishReset(self, request, result):
         """Install the returned slot once. Edits made during reset stay local."""
-        if request is not self._reset_pending:
+        if request is not self._maintenance_pending:
             return False
-        self._reset_pending = None
-        if result is None:
+        self._maintenance_pending = None
+        if result is None or not result.saved:
             self.requireReload(request.cfg_id)
+            if result is not None:
+                self.saveRefused.emit("Factory save unconfirmed. Reload the controller before writing.")
             self.dirtyChanged.emit()
             self.writingChanged.emit()
             return False
-        slot, blob = result.cfg_id, result.blob
+        slot, blob = result.slot, result.profile
         if request.all_slots:
             self._slots.setCount(self._slots.count)
             self._staged.clear()
-        actual = mapping.unpack_config(blob, slot)
+        actual = legacy.unpack_config(blob, result.raw)
         self._slots.setStored(slot, blob, actual.title)
-        if result.saved:
-            self._staged.pop(slot, None)
-        else:
-            self._staged[slot] = mapping.profile_contents(actual)
-        self._saved = result.saved
+        self._staged.pop(result.raw, None)
+        self._saved = True
         if self.generation == request.revision:
             self._cfg_id = slot
             self._slots.setCurrent(slot)
             self.cfgIdChanged.emit()
-            self._open(blob)
+            self._open(blob, result.raw)
         else:
-            if slot == self._cfg_id and actual.proto_version == self.config.proto_version:
+            if result.raw == self.config.cfg_id and actual.proto_version == self.config.proto_version:
                 self.edited().data_version = actual.data_version
             else:
                 self.requireReload(self._cfg_id)
@@ -2081,17 +2098,37 @@ class ProfileModel(QObject):
         """
         if self.apex6 or self._cfg_id < 0 or self._edited is None or self.writing or self.reloadRequired:
             return
+        if self.config.cfg_id != self._cfg_id:
+            self.saveRefused.emit("Open the XInput profile before copying to Switch.")
+            return
         if self.dirty:
             self.saveRefused.emit("Apply your edits before copying the running profile.")
             return
-        self.switchCopyRequested.emit(self._cfg_id)
+        reviewed = self._slots.stored(self._cfg_id)
+        if reviewed:
+            request = LegacySwitchCopy(self._cfg_id, self._uid, reviewed)
+            self._maintenance_pending = request
+            self.writingChanged.emit()
+            self.dirtyChanged.emit()
+            self.switchCopyRequested.emit(request)
+
+    def finishSwitchCopy(self, request, *, source_verified):
+        """A missing destination reply need not invalidate a verified source."""
+        if request is not self._maintenance_pending:
+            return False
+        self._maintenance_pending = None
+        if not source_verified:
+            self.requireReload(request.cfg_id)
+        self.dirtyChanged.emit()
+        self.writingChanged.emit()
+        return True
 
     @Property(int, notify=cfgIdChanged)
     def switchSlot(self):
         """Which Switch slot the open profile copies into, for the label."""
         if self._cfg_id < 0:
             return -1
-        return mapping.switch_cfg_id(self._cfg_id)
+        return legacy.switch_cfg_id(self._cfg_id)
 
     # -- backup and restore ------------------------------------------------
 
@@ -2102,7 +2139,7 @@ class ProfileModel(QObject):
         # Packed, so a v3.2 pad's backup carries its macros too -- they are
         # not in the profile blob, and a backup without them would restore a
         # profile whose macros were somebody else's.
-        blob = self._slots.stored(self._cfg_id) or mapping.pack_config(self._edited)
+        blob = self._slots.stored(self._cfg_id) or legacy.pack_config(self._edited)
         with open(local_path(where), "wb") as fh:
             fh.write(blob)
 
@@ -2120,14 +2157,14 @@ class ProfileModel(QObject):
         # made from a full 7.1.5.4 read has 83 packets, even in beta 1.
         blob_len = len(self._edited.blob)
         accepted = [blob_len]
-        if blob_len == mapping.PROFILE_BYTES and self._edited.macro_store is not None:
-            accepted.extend(blob_len + size for size in mapping.MACRO_STORE_SIZES)
+        if blob_len == legacy.PROFILE_BYTES and self._edited.macro_store is not None:
+            accepted.extend(blob_len + size for size in macro_codec.MACRO_STORE_SIZES)
         if len(blob) not in accepted:
             self.restoreFailed.emit(
                 f"That file is {len(blob)} bytes; this pad's profiles are "
                 f"{' or '.join(str(n) for n in accepted)}. Refusing to write it.")
             return
-        restored = mapping.unpack_config(blob, self._cfg_id)
+        restored = legacy.unpack_config(blob, self.config.cfg_id)
         if restored.proto_version != self._edited.proto_version:
             self.restoreFailed.emit("This backup uses a different profile format from the controller.")
             return
@@ -2145,7 +2182,7 @@ class ProfileModel(QObject):
                 if len(source) > len(target.blob):
                     self.restoreFailed.emit("This backup has a larger macro store than the controller.")
                     return
-                end = min(len(source), mapping.MACRO_STORE_DATA_BYTES)
+                end = min(len(source), macro_codec.MACRO_STORE_DATA_BYTES)
                 # The leading version belongs to the target firmware.
                 # 7.1.5.4 sets it back to 0x0100 during command 166.
                 target.blob[2:end] = source[2:end]

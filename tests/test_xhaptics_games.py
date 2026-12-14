@@ -7,7 +7,6 @@ import hashlib
 import io
 import json
 from pathlib import Path
-import runpy
 import sys
 import tempfile
 import unittest
@@ -166,7 +165,8 @@ class GamePackages(unittest.TestCase):
         ]:
             with patch("sys.argv", ["fetch-configs", *flags]), patch("sys.stdout", io.StringIO()) as out, \
                     patch("urllib.request.urlopen", side_effect=[io.BytesIO(b) for b in replies]):
-                runpy.run_path(str(ROOT / "tools/fetch-configs"), run_name="__main__")
+                from flydigi.cli.fetch_configs import main
+                self.assertEqual(main(flags), 0)
             self.assertIn(expected, out.getvalue())
 
 

@@ -20,7 +20,8 @@ import uuid
 import zlib
 
 from . import (gpa6, gpa6_backup, gpa6_config, gpa6_haptics, gpa6_macros,
-               gpa6_profile, identity, mapping, vader5)
+               gpa6_profile, identity, vader5)
+from .domain import controls
 from .domain.settings import validate_global
 
 SCHEMA = "openflydigi.vader5.backup.v1"
@@ -159,7 +160,7 @@ def _validate_mapping(config):
         # A4 rejects sparse old layouts and normalizes old left-stick gyro
         # records. Neither can be promised as a byte-exact rollback.
         if (config.mapping.layer_ids() != list(range(decoded["layer_count"]))
-                or config.mapping.motion()["target"] == mapping.MOTION_LEFT_STICK):
+                or config.mapping.motion()["target"] == controls.MOTION_LEFT_STICK):
             raise gpa6.ProtocolError("older XMUL mapping cannot be restored exactly")
     for layer in decoded["layers"]:
         for macro in config.mapping.macros(layer=layer["id"]):

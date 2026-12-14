@@ -18,8 +18,12 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from flydigi import (blobs, device, gpa6, gpa6_backup, gpa6_config, gpa6_profile,
-                     identity, mapping, profile_write, registry, vader5, vader5_backup, vader5_edit)
+from flydigi import (blobs, device, factory_config, gpa6, gpa6_backup, gpa6_config,
+                     gpa6_profile, identity, profile_write, registry, settings, vader5, vader5_backup,
+                     vader5_edit)
+from flydigi.codecs import legacy
+from flydigi.codecs.legacy import layout
+from flydigi.drivers import legacy_profiles as transfers
 from flydigi.mock.apex6 import FakeApex6, FakeVader5
 from flydigi.mock.pad import FakePad
 
@@ -47,7 +51,7 @@ class FirmwareTests(unittest.TestCase):
                         with self.assertRaisesRegex(identity.WrongDevice, "7.1.x.x"):
                             identity.require(pad, "f5")
                         with self.assertRaises(identity.WrongDevice):
-                            mapping.reset_config(pad, 0)
+                            transfers.reset_config(pad, 0, factory=factory_config, expected_uid=pad.uid)
                         self.assertEqual([call.args[0][3] for call in send.call_args_list], [1, 1, 1])
 
     def test_native_vader_is_inventory_only_even_with_a_legacy_version(self):
@@ -314,13 +318,13 @@ class MacroTests(unittest.TestCase):
         self.pad.blobs[2][73:76] = b"\x07\0\0"  # unrelated M3 -> X
 
     def read(self):
-        config = mapping.read_config(self.pad, 2)
-        return mapping.unpack_config(mapping.pack_config(config), 2)
+        config = transfers.select_and_read(self.pad, 2)
+        return legacy.unpack_config(legacy.pack_config(config), 2)
 
     def test_raw_restore_refuses_other_profile_format_before_writing(self):
         apex = FakePad()
-        old = mapping.read_config(apex, 2)
-        vader = mapping.MappingConfig(self.pad.blobs[2], 2)
+        old = transfers.select_and_read(apex, 2)
+        vader = legacy.MappingConfig(self.pad.blobs[2], 2)
         with patch.object(apex, "send", wraps=apex.send) as send:
             with self.assertRaisesRegex(profile_write.ProfileWriteRefused, "different format"):
                 profile_write.write_profile(
@@ -333,9 +337,9 @@ class MacroTests(unittest.TestCase):
         self.pad.macro_blobs[1] = other.copy()
         self.assertIsNone(self.read().macro_store)
 
-        restored, saved = mapping.reset_config(self.pad, 2)
+        restored, saved = transfers.reset_config(self.pad, 2, factory=factory_config, expected_uid=self.pad.uid)
         self.assertTrue(saved)
-        self.assertEqual(restored.proto_version, mapping.PROTO_V32)
+        self.assertEqual(restored.proto_version, legacy.PROTO_V32)
         self.assertIsNotNone(restored.macro_store)
         self.assertEqual(self.pad.saved_macros[2], restored.macro_store.blob)
         self.assertEqual(self.pad.saved_macros[2][-4:], b"tail")
@@ -347,7 +351,7 @@ class MacroTests(unittest.TestCase):
         self.pad.blobs[2][:2] = b"\x01\x03"
         with patch.object(self.pad, "_read_macros", return_value=[]):
             with self.assertRaises(blobs.ProtocolError):
-                mapping.reset_config(self.pad, 2)
+                transfers.reset_config(self.pad, 2, factory=factory_config, expected_uid=self.pad.uid)
         self.assertEqual(self.pad.packets_received, 0)
         self.assertFalse(self.pad.saved)
 
@@ -433,7 +437,7 @@ class MacroTests(unittest.TestCase):
         self.assertEqual(len(profile.blob), 840)
         self.assertEqual(profile.macro("c")["interval"], 100)
         profile.clear_macro("c")
-        self.assertEqual(len(mapping.pack_config(profile)), 2460)
+        self.assertEqual(len(legacy.pack_config(profile)), 2460)
         self.assertEqual(profile.macro("m1")["name"], "Macro18")
 
     def test_apply_stages_without_saving_or_switching(self):
@@ -446,7 +450,7 @@ class MacroTests(unittest.TestCase):
                 self.pad, 2, edited, before, code="f5", save=False, expected_active=1)
         self.assertEqual(self.pad.packets_received, 0)
         self.assertEqual(self.pad.active, 1)
-        mapping.read_macro_store(self.pad, 2)
+        transfers.select_and_read_macros(self.pad, 2)
         self.assertEqual(self.pad.active, 2)
         result = profile_write.write_profile(
             self.pad, 2, edited, before, code="f5", save=False, expected_active=2)
@@ -479,8 +483,8 @@ class MacroTests(unittest.TestCase):
         edited.clear_macro("c")
         profile_write.write_profile(
             self.pad, 2, edited, before, code="f5", save=False, expected_active=2)
-        mapping.apply_config(self.pad, 3)
-        mapping.apply_config(self.pad, 2)
+        transfers.apply_config(self.pad, 3)
+        transfers.apply_config(self.pad, 2)
         with self.assertRaisesRegex(profile_write.ProfileWriteRefused, "changed on the pad"):
             profile_write.write_profile(
                 self.pad, 2, edited.copy(), edited, code="f5", save=True, expected_active=2)
@@ -525,16 +529,16 @@ class MacroTests(unittest.TestCase):
         packets = self.pad._read_macros([2, 20])
         with patch.object(self.pad, "send", return_value=packets):
             with self.assertRaises(blobs.ProtocolError):
-                mapping.read_macro_store(self.pad, 1, retries=1)
+                transfers.select_and_read_macros(self.pad, 1, retries=1)
             # The Switch bank can report slot 6 for logical slot 2, but
             # mixing fragments from the two banks would corrupt the store.
             last = packets[-1]
             packets[-1] = last[:6] + b"\x06" + last[7:]
             with self.assertRaises(blobs.ProtocolError):
-                mapping.read_macro_store(self.pad, 2, retries=1)
+                transfers.select_and_read_macros(self.pad, 2, retries=1)
             packets.pop()
             with self.assertRaises(blobs.ProtocolError):
-                mapping.read_macro_store(self.pad, 2, retries=1)
+                transfers.select_and_read_macros(self.pad, 2, retries=1)
         self.pad.macro_blobs[2] = bytearray(82 * 20)
         with self.assertRaisesRegex(blobs.ProtocolError, "macro store size"):
             self.read()
@@ -587,8 +591,10 @@ class ReceiverTests(unittest.TestCase):
         self.assertEqual(len(frame), 32)
         self.assertEqual(frame[:3], b"\x00\x5a\xa5")
         end = 3 + frame[4]
-        self.assertEqual(frame[end], sum(frame[3:end]) & 255)
         cmd = frame[3]
+        # 171's length and checksum both exclude the destination slot.
+        checksum_index = end + 1 if cmd == layout.CMD_SAVE_SWITCH else end
+        self.assertEqual(frame[checksum_index], sum(frame[3:end]) & 255)
         if self.drop_next:
             self.drop_next -= 1
             return len(frame)
@@ -680,10 +686,52 @@ class ReceiverTests(unittest.TestCase):
         self.assertTrue(all(len(frame) == 33 and frame[:3] == b"\0\x5a\xa5" for frame in self.frames))
         self.assertEqual({frame[3] for frame in self.frames}, {1, 4, 7, 0xa1, 0xa2, 0xa3, 0xa4, 0x53, 0xa7})
 
+    def test_lost_ack_never_repeats_a_setting_restart_selection_or_flash_command(self):
+        operations = (
+            (19, settings.set_feature, (1, True)),
+            (20, settings.set_report_rate, (1,)),
+            (21, settings.set_precision, (1,)),
+            (22, settings.set_sensitivity, (1,)),
+            (23, settings.set_sleep_minutes, (15,)),
+            (29, settings.restart, ()),
+            (162, transfers.apply_config, (1,)),
+            (166, transfers.save_config, (123,)),
+            (171, transfers.save_switch_config, (5, 123)),
+            (175, transfers.reset_all_configs, ()),
+        )
+        with device.Controller(self.path) as ctrl:
+            for cmd, operation, args in operations:
+                with self.subTest(cmd=cmd):
+                    self.frames.clear()
+                    self.drop_next = 3
+                    self.assertFalse(operation(ctrl, *args, wait=0.005))
+                    self.assertEqual([frame[3] for frame in self.frames], [cmd])
+
+    def test_other_commands_including_unknown_commands_default_to_one_attempt(self):
+        with device.Controller(self.path) as ctrl:
+            for cmd in (17, 24, 81, 82, 254):
+                with self.subTest(cmd=cmd):
+                    self.frames.clear()
+                    self.drop_next = 3
+                    self.assertFalse(ctrl.send(blobs.build(cmd), wait=0.005, until=blobs.answers(cmd)))
+                    self.assertEqual([frame[3] for frame in self.frames], [cmd])
+
+    def test_retry_uses_a_separator_only_for_receiver_reads(self):
+        reads = (1, 2, 3, 4, 16, 161, 163, 167, 172)
+        indexed = (164, 165, 168, 169, 173, 174)
+        with device.Controller(self.path) as ctrl:
+            for cmd in (*reads, *indexed):
+                with self.subTest(cmd=cmd):
+                    self.frames.clear()
+                    self.drop_next = 1
+                    self.assertTrue(ctrl.send(blobs.build(cmd), wait=0.005, until=blobs.answers(cmd)))
+                    separator = [1 if cmd == 16 else 16] if cmd in reads else []
+                    self.assertEqual([frame[3] for frame in self.frames], [cmd, *separator, cmd])
+
     def test_writes_retain_legacy_bytes_and_retry_only_missing_acks(self):
         with device.Controller(self.path) as ctrl:
             self.assertEqual(ctrl.dialect, "legacy")
-            packet = blobs.build(mapping.CMD_WRITE_MACROS_PACK, bytes([1]) + bytes(range(20)))
+            packet = blobs.build(layout.CMD_WRITE_MACROS_PACK, bytes([1]) + bytes(range(20)))
             self.drop_next = 1
             self.assertTrue(ctrl.send(packet, wait=0.01, until=blobs.answers(packet[3])))
             self.assertEqual(self.frames, [b"\0" + packet[1:]] * 2)

@@ -16,8 +16,8 @@ before closing each phase.
 |---|---|---|
 | 0 | Verified | Register omitted cases, check minimum Python and test inventory. Reproduce and fix selection, input validation, job lifetime, storage, session projection, Auto and feedback failures. Run all seven suites. |
 | 1 | Verified | Separate framing, bus and observation from authorization. Verify targets on the claimed handle. Compare legacy, Apex and native Vader settings across CLI and Qt including lost readback. |
-| 2 | In progress | Importable command handlers, explicit effects and exit status, pure legacy edits and shared reads, reset, Apply, Save and guarded Switch copy. Check subprocess output and failure traces. |
-| 3 | Pending | Separate native codecs, issues, planning, execution and package storage. Compare byte-exact proposals, recovery, conflict and rollback paths. |
+| 2 | Verified | Importable command handlers, explicit effects and exit status, pure legacy edits and shared reads, reset, Apply, Save and guarded Switch copy. Check subprocess output and failure traces. |
+| 3 | In progress | Separate native codecs, issues, planning, execution and package storage. Compare byte-exact proposals, recovery, conflict and rollback paths. |
 | 4 | Pending | Plain edit sessions, scoped jobs, Qt coordinators, editor projections and discard behavior. Run pure, Qt, Kirigami and static checks. |
 | 5 | Pending | Verify locked preferences, reviewed packages, raw macro choice, screen handover and dock catalog and updates. |
 | 6 | Pending | Exercise Auto, relay and renderer ownership, control events, failure and timing contracts. Compare synthetic streams and run Go checks. |
@@ -79,3 +79,39 @@ Ten model scripts passed including 901 custom checks. The shell passed
 480 checks and QML passed 181. Generated 38 QML types and ran qmllint
 with zero warnings. Python 3.9 imports and help, mypy, REUSE, actionlint,
 version selection and a temporary Fedora installation all passed.
+
+### Phase 2
+
+- Replaced public launchers with importable CLI adapters. Bound every parser
+  leaf to a handler and an effect. The shared command inventory was brought
+  forward from phase 7 so tests and packaging use the same list. Compared
+  help on the 19 public commands and nested Apex commands. Mapping help now
+  calls out browsing and restoration. Subprocess tests hide all real devices.
+- Split legacy profile fields, motion, curves, motors, keys and macro storage
+  into pure codecs. The same vocabulary now serves native and legacy readers.
+  Injected factory data and separated profile transfers from intent.
+- Shared the legacy read, Apply, Save, lighting, reset and Switch copy paths.
+  Tested inactive selection, unchanged Save, lost replies, interrupted
+  recovery and a third-party edit. Tracked destination and source separately.
+- Review found a replacement during the trigger delay, a lost setting
+  confirmation on the screen commands and leaked process signal handlers.
+  The replay tests failed before the per-side guard. The shell check now
+  distinguishes its initial poll from safety checks on the running bank.
+- Integration review reproduced a queued lighting Save committing an
+  uncertain mapping, a switched bank with identical content, and an
+  interrupt just after native Save reporting success. Guarded the raw bank
+  and subsequent jobs and added a separate interruption result.
+- Receiver-level tests counted actual simulated hidraw writes. On a missing
+  acknowledgement, the unnumbered legacy transport could transmit command
+  171 three times. Restricted its retries to known reads and indexed
+  transfers. Rechecked each Switch cleanup packet against the expected
+  state after simulating a changed UID, bank and external edit.
+
+Phase 2 passed through `224824e`. Integrated runs covered 55 backend
+scripts, ten model scripts including 904 custom checks, 481 shell checks
+and 181 QML passes. Repeated model and shell suites after the last changes
+to raw bank identity and uncertain Save handling. Also passed generated
+QML types and lint, Python 3.9, mypy (17 files), REUSE, actionlint, version
+selection, staged installation, focused operation checks and whitespace.
+Captured a local pre-migration comparison of 72 native CLI traces on the
+existing simulated profiles, including Save timeouts and rejected edits.

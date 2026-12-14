@@ -6,7 +6,8 @@
 from PySide6.QtCore import QObject, Property, Signal, Slot
 from PySide6.QtQml import QmlElement
 
-from flydigi import gpa6, mapping
+from flydigi import gpa6
+from flydigi.domain import controls
 from .apex6_buttons import SOURCES
 from .apex6_target import BUTTON_LABELS
 from .profile_common import curve_nodes, move_coordinate, resize_midpoints
@@ -15,7 +16,7 @@ QML_IMPORT_NAME = "Apex5"
 QML_IMPORT_MAJOR_VERSION = 1
 KEYS = [None, *SOURCES, "lt", "rt"]
 KEY_LABELS = {**BUTTON_LABELS, "lt": "Left trigger", "rt": "Right trigger", None: "Not set"}
-ENABLE_TYPES = (mapping.MOTION_PRESS, mapping.MOTION_CLICK)
+ENABLE_TYPES = (controls.MOTION_PRESS, controls.MOTION_CLICK)
 
 
 def activation_keys(sources):
@@ -161,7 +162,7 @@ class Apex6GyroModel(QObject):
     @Property(str, notify=changed)
     def additionalKeys(self):
         slots = self._read()["motion"].get("activation_slots", [])
-        return ", ".join(f"{self._labels[slot['key']]} ({'hold' if slot['enable_type'] == mapping.MOTION_PRESS else 'toggle'})"
+        return ", ".join(f"{self._labels[slot['key']]} ({'hold' if slot['enable_type'] == controls.MOTION_PRESS else 'toggle'})"
                          for slot in slots[2:] if slot)
 
     @Property(str, notify=changed)

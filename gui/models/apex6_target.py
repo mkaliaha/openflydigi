@@ -4,7 +4,8 @@
 """Shared native output fields for button actions, analog zones and macro steps."""
 from copy import deepcopy
 
-from flydigi import gpa6_actions as actions, gpa6_profile, mapping
+from flydigi import gpa6_actions as actions, gpa6_profile
+from flydigi.domain import controls
 
 BUTTON_LABELS = {
     "a": "A", "b": "B", "x": "X", "y": "Y", "lb": "Left bumper",
@@ -114,7 +115,7 @@ class TargetFields:
         if name in ("simulate_linear_left", "simulate_linear_right"):
             # Match the recorder's trigger Press. Zero cancels physical
             # pressure while a button or zone is active on both tested engines.
-            if entry.get("event") != mapping.MACRO_RELEASE:
+            if entry.get("event") != controls.MACRO_RELEASE:
                 target["linear_value"] = 255
         if name in ("layer_hold", "layer_toggle"):
             layers = self._read()["layers"]

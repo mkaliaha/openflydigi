@@ -189,7 +189,7 @@ def test_everything_that_opens_a_pad_to_write_takes_the_guard():
                 # The inventory CLI passes its only raw handle to the
                 # restricted native reader. Nickname writes re-open through
                 # the checked legacy path after the confirmation.
-                if (rel == "tools/flydigi-devices" and body.count("registry.open_pad(") == 1
+                if (rel == "flydigi/cli/devices.py" and body.count("registry.open_pad(") == 1
                         and "vader5.snapshot(ctrl, expected_uid=" in body
                         and "registry.open_verified_legacy(" in body):
                     continue

@@ -4,31 +4,12 @@
 #
 # SPDX-License-Identifier: MIT
 
-"""Start and supervise the selected game auto-mode engines."""
-import argparse
 from pathlib import Path
 import sys
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
-
-from flydigi.auto_engines import ENGINES  # noqa: E402
-from flydigi.auto_mode import stop_on_signal, supervise  # noqa: E402
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--engine", action="append", choices=ENGINES,
-                        help="engine to supervise (repeatable, defaults to all registered engines)")
-    for engine in ENGINES.values():
-        if engine.add_options:
-            engine.add_options(parser)
-    args = parser.parse_args()
-    selected = dict.fromkeys(args.engine or ENGINES)
-    commands = {name: ENGINES[name].command(args) for name in selected}
-    with stop_on_signal() as stopped:
-        supervise(commands, stopped, cwd=ROOT)
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from flydigi.cli.daemon import main
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

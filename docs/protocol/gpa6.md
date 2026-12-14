@@ -636,7 +636,7 @@ establishes physical firmware capacity.
 `gpa6_profile.MappingConfig` adds `macros(layer=0)`, `macro(macro_id, layer=0)`,
 `set_macro(macro_id, steps=None, macro_type=None, interval=None, name=None,
 layer=0)`, `set_macros(definitions, layer=0)` and `clear_macro(macro_id, layer=0)`.
-The layer arguments are keyword-only. `macro_limits` reuses `mapping.MacroLimits`
+The layer arguments are keyword-only. `macro_limits` reuses `domain.controls.MacroLimits`
 with native values; its step limit is per macro, not the shared Apex 5 budget.
 All setters are atomic. `None` preserves a field; empty steps clear the body,
 and an empty name removes that name. New definitions default to an empty
@@ -651,7 +651,7 @@ Bindings refer to definitions in the selected layer. The desktop uses
 and macro ID. Legacy profiles identify macros by key.
 
 Steps reuse the existing recorder's relative `delay` and `event` conventions:
-`mapping.MACRO_PRESS == 1`, `MACRO_RELEASE == 0`. The wire values are the reverse
+`domain.controls.MACRO_PRESS == 1`, `MACRO_RELEASE == 0`. The wire values are the reverse
 and are translated explicitly. A step carries either `key` or native `target`.
 Gamepad keys, keyboard/modifiers, mouse buttons, consumer actions, trigger
 values and stick vectors use the shared four-byte action codec. Recorder

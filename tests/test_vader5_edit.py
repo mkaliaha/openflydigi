@@ -4,12 +4,10 @@
 
 """Vader 5 Pro GPA6 edit files and command-line recovery on an isolated bus."""
 from collections import deque
-from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
 import os
 from pathlib import Path
-import runpy
 import sys
 import tempfile
 import unittest
@@ -422,15 +420,13 @@ class CliTests(unittest.TestCase):
         self.recovery = self.root / "recovery.json"
 
     def cli(self, *args, error=False):
-        tool = str(ROOT / "tools/flydigi-vader5")
+        from flydigi.cli.common import Context
+        from flydigi.cli.vader5 import main
         out, err = StringIO(), StringIO()
-        with patch.object(sys, "argv", [tool, *map(str, args)]), patch.object(sys, "path", sys.path.copy()), \
-                redirect_stdout(out), redirect_stderr(err):
-            try:
-                runpy.run_path(tool, run_name="__main__")
-            except SystemExit as exc:
-                self.assertTrue(error and exc.code != 0, err.getvalue())
-                return err.getvalue()
+        status = main(list(map(str, args)), Context(out, err))
+        if status:
+            self.assertTrue(error, err.getvalue())
+            return err.getvalue()
         self.assertFalse(error, args)
         self.stderr = err.getvalue()
         return out.getvalue()

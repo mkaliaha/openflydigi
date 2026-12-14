@@ -1,0 +1,253 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
+# SPDX-License-Identifier: MIT
+
+"""CLI contracts, independent of the installed package and real devices."""
+import argparse
+from importlib import import_module
+import runpy
+import json
+import os
+import signal
+import subprocess
+import tempfile
+from unittest.mock import patch
+from io import StringIO
+from pathlib import Path
+import sys
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from flydigi.cli.common import Context, Effect, register, resolve, run
+
+
+class Dispatch(unittest.TestCase):
+    def setUp(self):
+        self.context = Context(StringIO(), StringIO(), StringIO("yes\n"))
+
+    def test_incomplete_registration_fails_before_handler(self):
+        parser = argparse.ArgumentParser()
+        sub = parser.add_subparsers()
+        sub.add_parser("missing")
+        sub.add_parser("unsafe").set_defaults(handler=self.fail)
+        register(sub.add_parser("safe"), self.fail, Effect.INSPECT)
+
+        def command(argv, context):
+            args = parser.parse_args(argv)
+            self.assertIs(resolve(parser, args), Effect.INSPECT)
+            self.assertEqual(context.prompt("Confirm? "), "yes")
+            return 0
+
+        for name in ("missing", "unsafe"):
+            self.assertEqual(run([name], self.context, command), 2)
+        self.assertIn("missing command handler", self.context.stderr.getvalue())
+        self.assertIn("missing command effect", self.context.stderr.getvalue())
+        self.assertEqual(run(["safe"], self.context, command), 0)
+        self.assertEqual(self.context.stdout.getvalue(), "Confirm? ")
+
+    def test_every_shipped_parser_leaf_declares_a_handler_and_intent(self):
+        from flydigi.host.commands import COMMANDS
+
+        class Parsed(Exception):
+            pass
+
+        def capture(parser, *args, **kwargs):
+            raise Parsed(parser)
+
+        def leaves(parser):
+            for action in parser._actions:
+                if isinstance(action, argparse._SubParsersAction):
+                    for child in action.choices.values():
+                        yield from leaves(child)
+                    return
+            yield parser
+
+        installed = set()
+        for item in COMMANDS:
+            with self.subTest(script=item.script):
+                self.assertNotIn(item.installed, installed)
+                installed.add(item.installed)
+                adapter = import_module("flydigi.cli." + item.adapter)
+                launcher = runpy.run_path(str(ROOT / "tools" / item.script))
+                self.assertIs(launcher["main"], adapter.main)
+                if item.script == "flydigi-run":
+                    # The Steam wrapper passes everything after -- to the game.
+                    self.assertIs(adapter.EFFECT, Effect.LIVE)
+                    self.assertEqual(adapter.main([], self.context), 1)
+                    continue
+                with patch.object(argparse.ArgumentParser, "parse_args", capture), \
+                        self.assertRaises(Parsed) as stopped:
+                    adapter.main(["--help"], self.context)
+                root, = stopped.exception.args
+                commands = list(leaves(root))
+                self.assertTrue(commands)
+                for leaf in commands:
+                    handler = leaf.get_default("handler")
+                    effect = leaf.get_default("effect")
+                    self.assertTrue(callable(handler), leaf.prog)
+                    self.assertTrue(isinstance(effect, Effect) or callable(effect), leaf.prog)
+                    self.assertNotIn("<lambda>", handler.__qualname__, leaf.prog)
+                    self.assertIn("usage:", leaf.format_help())
+
+    def test_failed_live_commands_restore_process_handlers(self):
+        from flydigi.cli import ds5, ds5_usbip, run as launch
+        signals = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
+        before = tuple(map(signal.getsignal, signals))
+        for module in (ds5, ds5_usbip):
+            with patch("os.geteuid", return_value=0), patch.object(module, "serve", side_effect=KeyboardInterrupt):
+                with self.assertRaises(KeyboardInterrupt):
+                    module.main([], self.context)
+                self.assertEqual(tuple(map(signal.getsignal, signals)), before)
+        with patch.object(launch, "apply_config"), patch("subprocess.Popen") as proc:
+            proc.return_value.wait.return_value = 7
+            self.assertEqual(launch.main(["Game", "--", "game"], self.context), 7)
+            self.assertEqual(tuple(map(signal.getsignal, signals)), before)
+
+    def test_apex_interruption_after_save_is_not_success(self):
+        from types import SimpleNamespace
+        from flydigi import registry
+        from flydigi.cli import apex6
+        from flydigi.mock.apex6 import FakeApex6
+
+        pad = FakeApex6()
+        send = pad.send
+
+        def interrupt(report, *args, **kwargs):
+            result = send(report, *args, **kwargs)
+            if report[3] == 0xA7:
+                raise KeyboardInterrupt
+            return result
+
+        with patch.object(registry, "open_apex6", return_value=(pad, SimpleNamespace(uid=pad.uid))), \
+                patch.object(pad, "send", interrupt):
+            self.assertEqual(apex6.main(["--experimental", "save"], self.context), 130)
+        self.assertEqual(sum(cmd == 0xA7 for cmd, _ in pad.history), 1)
+        self.assertIn("unconfirmed", self.context.stderr.getvalue())
+        self.assertNotIn("acknowledged", self.context.stdout.getvalue())
+        with patch("flydigi.cli.apex6.playback.tone", side_effect=KeyboardInterrupt):
+            self.assertEqual(apex6.main(["--experimental", "tone"], self.context), 0)
+
+    def test_native_mismatched_readback_keeps_json_and_fails(self):
+        from types import SimpleNamespace
+        from flydigi import registry
+        from flydigi.cli import apex6
+        from flydigi.mock.apex6 import FakeApex6
+
+        pad = FakeApex6()
+        result = SimpleNamespace(confirmed=False, observed={"quick_switch": False})
+        with patch.object(registry, "open_apex6", return_value=(pad, SimpleNamespace(uid=pad.uid))), \
+                patch("flydigi.cli.apex6.controller.change_setting", return_value=result) as edit:
+            args = ["--experimental", "set-setting", "quick_switch", "on"]
+            self.assertEqual(apex6.main(args, self.context), 1)
+            edit.assert_called_once()
+        self.assertEqual(json.loads(self.context.stdout.getvalue()), result.observed)
+        self.assertIn("unconfirmed", self.context.stderr.getvalue())
+
+    def test_only_declared_errors_are_process_failures(self):
+        def command(argv, context):
+            raise ValueError("unconfirmed")
+
+        with self.assertRaises(ValueError):
+            run([], self.context, command)
+        self.assertEqual(run([], self.context, command, errors=(ValueError,)), 1)
+        self.assertEqual(self.context.stderr.getvalue(), "unconfirmed\n")
+        self.assertEqual(self.context.stdout.getvalue(), "")
+
+
+class CommandTests(unittest.TestCase):
+    def setUp(self):
+        self.home = tempfile.TemporaryDirectory()
+        self.addCleanup(self.home.cleanup)
+        home = self.home.name
+        bus = Path(home, "devices.json")
+        bus.write_text(json.dumps({"hide_real": True, "devices": [
+            {"code": "k5", "nickname": "Desk"}, {"kind": "dock"}]}))
+        self.env = dict(os.environ, HOME=home, XDG_CONFIG_HOME=home, XDG_CACHE_HOME=home,
+                        XDG_DATA_HOME=home, FLYDIGI_MOCK_BUS=str(bus))
+        self.context = Context(StringIO(), StringIO(), StringIO("no\n"))
+
+    def launch(self, name, *args, answer=""):
+        return subprocess.run([sys.executable, ROOT / "tools" / name, *args],
+                              input=answer, text=True, capture_output=True,
+                              cwd=self.home.name, env=self.env, timeout=15)
+
+    def test_isolated_mock_and_prompt(self):
+        result = self.launch("flydigi-devices", "name", "New", "--device", "Desk", answer="n\n")
+        self.assertEqual(result.returncode, 1, result)
+        self.assertTrue(result.stdout.endswith("Go ahead? [y/N] nothing sent\n"), result)
+        self.assertEqual(result.stderr, "")
+        result = self.launch("flydigi-settings", "quick-switch", "off")
+        self.assertEqual(result.returncode, 0, result)
+        self.assertIn("quick-switch", result.stdout)
+        self.assertEqual(result.stderr, "")
+        result = self.launch("flydigi-settings", "sleep", "61")
+        self.assertEqual(result.returncode, 2, result)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(result.stderr, "bad value: invalid value for sleep_minutes\n")
+
+    def test_mapping_launcher_preflight_and_interrupted_prompt(self):
+        for args in (["set", "0", "m1", "m1"], ["show", "8"]):
+            result = self.launch("flydigi-mapping", *args)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, "")
+            self.assertNotIn("Traceback", result.stderr)
+        result = self.launch("flydigi-mapping", "reset", "0", answer="no\n")
+        self.assertIn("Type yes to continue: nothing sent", result.stdout)
+        self.assertEqual(result.stderr, "")
+
+    def test_legacy_profile_launcher_on_hidden_bus(self):
+        file = Path(self.home.name, "raw.bin")
+        result = self.launch("flydigi-mapping", "backup", "0", str(file))
+        self.assertEqual(result.returncode, 0, result)
+        self.assertEqual(file.stat().st_size, 840)
+        result = self.launch("flydigi-mapping", "rename", "0", "Test", "--save")
+        self.assertEqual(result.returncode, 0, result)
+        self.assertIn("saved to flash", result.stdout)
+        self.assertEqual(result.stderr, "")
+
+    def test_native_json_stays_on_stdout_and_save_is_opt_in(self):
+        bus = Path(self.env["FLYDIGI_MOCK_BUS"])
+        bus.write_text(json.dumps({"hide_real": True, "devices": [{"code": "k6"}]}))
+        result = self.launch("flydigi-apex6", "info")
+        self.assertEqual(result.returncode, 0, result)
+        self.assertIs(json.loads(result.stdout)["mock"], True)
+        self.assertEqual(result.stderr, "")
+        result = self.launch("flydigi-apex6", "light", "--save")
+        self.assertEqual(result.returncode, 2, result)
+        self.assertIn("require --experimental", result.stderr)
+        self.assertEqual(result.stdout, "")
+
+    def test_screen_switch_requires_observed_state(self):
+        from flydigi import registry, settings
+        from flydigi.cli import screen
+        from flydigi.mock.pad import FakePad
+
+        for argv in (["on"], ["statusbar", "on"]):
+            pad = FakePad()
+            with patch.object(registry, "open_pad", return_value=pad), \
+                    patch.object(settings, "set_feature", return_value=True) as write:
+                self.assertEqual(screen.main([*argv, "--wait", "0.13"], self.context), 1)
+                write.assert_called_once()
+                self.assertEqual(write.call_args.args[-1], 0.13)
+        self.assertIn("unconfirmed", self.context.stderr.getvalue())
+
+    def test_dock_write_rechecks_claim_and_reports_mismatch(self):
+        from flydigi import charger, registry
+        from flydigi.cli import charger as cli
+        from flydigi.mock.dock import FakeDock
+
+        for swapped in (True, False):
+            dock = FakeDock()
+            uid = "ff" * 13 if swapped else dock.uid.hex()
+            with patch.object(registry, "open_verified_legacy", return_value=(dock, {"uid": uid})), \
+                    patch.object(dock, "_switch", return_value=dock._reply(charger.CMD_LED_SYNC)) as write:
+                self.assertEqual(cli.main(["lighting-sync", "off"], self.context), 1)
+                self.assertEqual(write.call_count, int(not swapped))
+        self.assertIn("lighting-sync is on", self.context.stdout.getvalue())
+        self.assertIn("unconfirmed", self.context.stderr.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()
