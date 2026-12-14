@@ -17,6 +17,11 @@ def is_mock(path: str) -> bool:
     return mock.is_mock(path)
 
 
+def simulation_summary() -> str:
+    """Describe whether the chosen bus exposes hardware alongside test fixtures."""
+    return mock.summary()
+
+
 def find_nodes(family: int = device.FAMILY_PAD) -> Iterator[str]:
     """Keep physical nodes first, followed by mock nodes in fixture order."""
     simulated = mock.enabled()

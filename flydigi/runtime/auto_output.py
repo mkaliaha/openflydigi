@@ -16,6 +16,7 @@ from typing import Any, Callable, Iterator, Sequence
 from .. import device, effects, games, identity, registry
 from ..domain.devices import Driver as Family, Operation, OperationCancelled
 from ..drivers import access, bus
+from ..host import commands
 from .auto import Cleanup, Node, Session, Target
 from .processes import Game
 from .supervisor import report
@@ -63,13 +64,13 @@ def driver_argv(game: Game, route: str) -> list[str] | None:
         config = monitor_config(game)
         if config is None:
             return None
-        return [sys.executable, os.path.join(TOOLS, "flydigi-monitor"),
+        return [sys.executable, os.path.join(TOOLS, commands.MONITOR),
                 config, "--quiet"]
     if route == "telemetry":
-        return [sys.executable, os.path.join(TOOLS, "flydigi-forza"),
+        return [sys.executable, os.path.join(TOOLS, commands.FORZA),
                 "--quiet"]
     if route == "bespoke":
-        return [sys.executable, os.path.join(TOOLS, "flydigi-dsx"),
+        return [sys.executable, os.path.join(TOOLS, commands.DSX),
                 "--quiet"]
     # DualSense mode is not here, and is not a route at all. It is a switch for
     # each controller (flydigi/dsmode.py, and the app's DualSense page): the

@@ -132,6 +132,16 @@ class TransferTests(unittest.TestCase):
                 self.assertEqual(chip.packets[-2].hex(), case["last_write"])
                 self.assertEqual(chip.packets[-1].hex(), case["reset"])
 
+    def test_progress_starts_before_any_serial_command(self):
+        seen = []
+
+        def progress(done, total):
+            seen.append((done, total, len(self.chip.packets)))
+
+        screen_ota.transfer(self.chip, Picture(Driver.APEX6, self.frames), progress)
+        self.assertEqual(seen[0], (0, seen[-1][1], 0))
+        self.assertGreater(seen[0][1], 0)
+
     def test_short_tail_and_round_half_up(self):
         self.upload(interval_ms=25)
         self.assertEqual(self.chip.config, (2, 1, 3, 0))

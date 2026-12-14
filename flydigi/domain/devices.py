@@ -7,7 +7,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 
-from . import models
+from . import builds, models
 from .selectors import is_hex
 
 
@@ -94,33 +94,13 @@ class RecoveryPort:
     path: str
 
 
-@dataclass(frozen=True)
-class VaderBuild:
-    """Evidence in docs/research/vader5.md and tests/test_vader5.py."""
-    device_type: int = 130
-    firmware: int = 0x7228
-    features: int = 0x27
-    versions: tuple[int, int, int] = (22, 110, 10)
-
-    def matches(self, sku: int | None, firmware: str | None, flags: int | None) -> bool:
-        return (sku == self.device_type and firmware == firmware_name(self.firmware)
-                and flags == self.features)
-
-
-VADER = VaderBuild()
-
-
-def firmware_name(value: int) -> str:
-    return ".".join(str((value >> shift) & 15) for shift in (12, 8, 4, 0))
-
-
 def valid_uid(uid: str | None, driver: Driver) -> bool:
     size = 32 if driver in (Driver.APEX6, Driver.VADER5) else 2 * models.UID_LEN
     return (isinstance(uid, str) and len(uid) == size and uid == uid.lower() and is_hex(uid)
             and int(uid, 16) != 0 and (driver != Driver.VADER5 or uid.endswith("000000")))
 
 
-def driver_for(obs: Observation, build: VaderBuild = VADER) -> Driver | None:
+def driver_for(obs: Observation) -> Driver | None:
     if obs.kind == "dock":
         return Driver.DOCK if not obs.native and obs.device_type in models.DOCK_TYPES else None
     if obs.kind != "pad" or obs.device_type is None or obs.code != models.code_for(obs.device_type):
@@ -128,7 +108,7 @@ def driver_for(obs: Observation, build: VaderBuild = VADER) -> Driver | None:
     if obs.native:
         if obs.code == "k6":
             return Driver.APEX6
-        if obs.code == "f5" and build.matches(obs.device_type, obs.firmware, obs.features):
+        if obs.code == "f5" and builds.vader_for(obs.device_type, obs.firmware, obs.features):
             return Driver.VADER5
     elif obs.code in models.SUPPORTED and not models.firmware_error(
             dict(code=obs.code, firmware=obs.firmware, native=False)):
@@ -136,7 +116,7 @@ def driver_for(obs: Observation, build: VaderBuild = VADER) -> Driver | None:
     return None
 
 
-def support(obs: Observation, operation: Operation, build: VaderBuild = VADER) -> Support:
+def support(obs: Observation, operation: Operation) -> Support:
     """Advisory on discovery. Call again on freshly verified observations."""
     yes = Support(Availability.AVAILABLE)
     no, verify = Availability.UNAVAILABLE, Availability.VERIFY
@@ -153,7 +133,7 @@ def support(obs: Observation, operation: Operation, build: VaderBuild = VADER) -
         return Support(no, "Only the running relay is available for this identity")
     if obs.probe is not Probe.OBSERVED:
         return Support(no, obs.error or obs.probe.value)
-    driver = driver_for(obs, build)
+    driver = driver_for(obs)
     if driver is None:
         return Support(no, obs.error or "Unqualified model, firmware or protocol")
     if operation in (Operation.LIVE, Operation.RELAY):
@@ -185,7 +165,8 @@ def support(obs: Observation, operation: Operation, build: VaderBuild = VADER) -
     if driver is Driver.VADER5:
         if obs.versions is None:
             return Support(verify, "Verify Vader configuration versions")
-        if obs.versions != build.versions:
+        build = builds.vader_for(obs.device_type, obs.firmware, obs.features)
+        if build is None or obs.versions != build.versions:
             return Support(no, "Unsupported Vader configuration versions")
     if driver is Driver.APEX6 and operation in (Operation.SETTING, Operation.EDIT,
                                               Operation.SAVE, Operation.RESTORE):

@@ -13,7 +13,7 @@ from test_apex6_gui import MockBusTests, QT, until
 from test_apex6_editing import captured_pad
 from flydigi import mock
 from flydigi.drivers import apex_profiles
-from flydigi.codecs.gpa6 import actions, blocks, layout as native_layout, migration, profile as xmul
+from flydigi.codecs.gpa6 import actions, targets, blocks, layout as native_layout, migration, profile as xmul
 from flydigi.codecs import legacy as legacy_codec
 from flydigi.mock.apex6 import FakeApex6
 from gui.app import App
@@ -128,8 +128,8 @@ class AnalogModelTests(unittest.TestCase):
                             if editor.isStick:
                                 editor.direction = native_layout.DIRECTIONS.index(zone["dir"])
                             target = actions.decode_target(actions.encode_target(zone["target"]))
-                            editor.target = list(actions.TARGETS).index(target["type"])
-                            for field_index, (field, _, _) in enumerate(actions.TARGETS[target["type"]][1]):
+                            editor.target = list(targets.CATALOG).index(target["type"])
+                            for field_index, (field, _, _) in enumerate(targets.CATALOG[target["type"]].fields):
                                 choices = editor._targets._choices(field)
                                 value = target[field]
                                 if choices:
@@ -248,19 +248,19 @@ class AnalogModelTests(unittest.TestCase):
     def test_targets_bind_only_existing_layers_and_macros(self):
         self.triggers.addZone()
         before = self.model._snapshot()
-        self.triggers.target = list(actions.TARGETS).index("macro")
+        self.triggers.target = list(targets.CATALOG).index("macro")
         self.assertIn("no macros", self.triggers.error)
         self.assertEqual(self.model._snapshot(), before)
         self.sticks.layer = 2
         self.sticks.createLayer()
-        self.triggers.target = list(actions.TARGETS).index("layer_hold")
+        self.triggers.target = list(targets.CATALOG).index("layer_hold")
         self.assertEqual(self.triggers.fields[0]["choices"], ["Base", "Shift 2"])
         self.assertEqual(self.triggers.fields[0]["selected"], 1)
         config = self.model.nativeConfig.mapping.copy()
         config.set_macro(7, steps=[{"delay": 0, "event": 1, "key": "a"},
                                    {"delay": 10, "event": 0, "key": "a"}])
         self.model.setNativeMapping(config)
-        self.triggers.target = list(actions.TARGETS).index("macro")
+        self.triggers.target = list(targets.CATALOG).index("macro")
         self.assertEqual(self.model.nativeConfig.mapping.trigger_zones("left")[0]["target"]["macro_id"], 7)
 
     def test_late_write_keeps_newer_analog_edits_and_clear_resets_selection(self):

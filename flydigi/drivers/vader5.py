@@ -8,31 +8,34 @@ Command 7 advertises mapping protocol 110 even with factory XMUL 1.8 in RAM.
 """
 from __future__ import annotations
 
+from functools import partial
 from threading import Event
 from typing import Callable
 import zlib
 
 from .. import device, gpa6, identity
+from ..codecs.gpa6 import inspection, rules
 from ..codecs.gpa6.blocks import inspect_block, RAM_BLOCKS
 from ..codecs.gpa6.motors import MotorConfig
-from ..domain.devices import VADER, Driver, firmware_name, valid_uid as valid_device_uid
+from ..domain import builds
+from ..domain.devices import Driver, valid_uid as valid_device_uid
 from ..domain.vader5 import (
-    Config, MappingRefused, SOURCE_FIELDS, inspect_mapping, plan, validate,
+    Config, MappingRefused, SOURCE_FIELDS, plan, validate,
 )
 from . import bus
 from .journal import write_profile_steps
 from .native import read_snapshot
 
-VERSIONS = VADER.versions
-DEVICE_TYPE = VADER.device_type
-MAIN_FIRMWARE = VADER.firmware
-FEATURES = VADER.features
+
+def _build(found):
+    if not found["native"]:
+        return None
+    info = found["info"]
+    return builds.vader_for(info["device_type"], info["firmware"][0], info["features_raw"])
 
 
 def matches(found):
-    info = found["info"]
-    return found["native"] and VADER.matches(
-        info["device_type"], firmware_name(info["firmware"][0]), info["features_raw"])
+    return _build(found) is not None
 
 
 class ReadOnly:
@@ -74,8 +77,9 @@ def reader(ctrl, found=None):
     transport = ReadOnly(ctrl)
     if found is None:
         found = identity.identify(transport)
-    if not matches(found):
-        raise identity.WrongDevice("Vader 5 Pro GPA6 snapshots require DeviceType 130 on 7.2.2.8")
+    build = _build(found)
+    if build is None:
+        raise identity.WrongDevice("Vader 5 Pro GPA6 snapshots require a qualified controller build")
     protocol = gpa6.Protocol(transport)
     uid = protocol.uid()
     # Keep the entire wire UUID for selection, including the three padding
@@ -83,14 +87,14 @@ def reader(ctrl, found=None):
     if not valid_uid(uid):
         raise identity.WrongDevice("unexpected Vader 5 Pro GPA6 UUID")
     versions = protocol.versions()
-    if versions != VERSIONS:
+    if versions != build.versions:
         raise gpa6.ReloadRequired(f"unsupported Vader 5 Pro GPA6 formats {versions}")
     return protocol, uid, versions
 
 
-def _decode(ram_id, data, versions):
+def _decode(ram_id, data, versions, *, build):
     if ram_id == 5:
-        return inspect_mapping(data)
+        return inspection.describe(data, rules=build)
     result = inspect_block(ram_id, data, versions)
     if ram_id == 6:
         motors = MotorConfig(data)
@@ -119,8 +123,9 @@ def snapshot(ctrl, *, expected_uid):
         protocol, uid, versions = reader(ctrl, found)
         if uid != expected_uid:
             raise identity.WrongDevice("selected Vader 5 Pro UUID changed before snapshot")
+        decode = partial(_decode, build=rules.from_info(found["info"]))
         data = read_snapshot(protocol, uid, found["info"], versions,
-                             schema="openflydigi.vader5.snapshot.v1", decode=_decode, recheck_info=True)
+                             schema="openflydigi.vader5.snapshot.v1", decode=decode, recheck_info=True)
         if any(not block["length"] for block in data["blocks"].values()):
             raise gpa6.ProtocolError("empty Vader 5 Pro configuration block")
         data["mock"] = bus.is_mock(getattr(ctrl, "path", ""))
@@ -331,7 +336,7 @@ def write_config(ctrl, config: Config, *, expected_uid: str, expected_slot: int,
                     enumerate(captured["slot_crc16"]) if i != expected_slot):
                 raise gpa6.ReloadRequired("Vader active slot or another profile changed during write")
             # Keep the versions check between this A1 and Save's own slot query.
-            if reader.versions() != VERSIONS:
+            if reader.versions() != tuple(captured["format_versions"]):
                 raise gpa6.ReloadRequired("Vader configuration formats changed during write")
             if blocks is not None:
                 _check_ram(reader, expected_slot, blocks)
@@ -358,6 +363,8 @@ def write_config(ctrl, config: Config, *, expected_uid: str, expected_slot: int,
             result = read_config(ctrl, expected_uid=expected_uid)
         except Exception as exc:
             raise gpa6.ReloadRequired(f"Vader write verification failed. Reload before continuing. {exc}") from exc
-        if result.blocks() != proposal.wanted.blocks():
+        # A receiver can switch to another qualified build with the same
+        # active bytes during this last read. The reviewed metadata matters.
+        if not result.freeze().same_baseline(proposal.wanted):
             raise gpa6.ReloadRequired("Vader configuration changed after write. Reload before continuing.")
         return result

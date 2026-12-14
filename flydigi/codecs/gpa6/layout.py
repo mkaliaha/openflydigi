@@ -10,7 +10,7 @@ from types import MappingProxyType
 from typing import Mapping, NamedTuple
 
 from ...domain import controls
-from . import curves, gyro
+from . import curves, gyro, targets
 from .actions import MAX_TURBO_110
 from .blocks import mapping_header, unwrap_blob, wrap_blob
 from .wire import ProtocolError
@@ -83,7 +83,7 @@ def check_zone_targets(raw, count, stride, macros):
         kind, value, low, high = zone[-4:]
         if zone[0] >= zone[1] or (stride == 7 and zone[2] >= len(DIRECTIONS)):
             raise ProtocolError("invalid XMUL 1.10 zone interval or direction")
-        if kind not in (0, 1, 2, 3, 10, 30, 40, 41, 42, 43, 44, 45, 46):
+        if not any(spec.kind == kind and spec.v110_zone for spec in targets.CATALOG.values()):
             raise ProtocolError("unsupported XMUL 1.10 zone target")
         if (kind in (0, 10) and value > 23 and value != 255) or (kind == 2 and value > 4):
             raise ProtocolError("invalid XMUL 1.10 zone button")

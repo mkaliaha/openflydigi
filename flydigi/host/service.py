@@ -7,7 +7,8 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 
 from gi.repository import Gio, GLib
-from flydigi import ds5_session, dsmode, host_client as api, setup
+from flydigi import ds5_session, dsmode, host_client as api
+from . import environment, services, templates
 
 XML = f"""
 <node>
@@ -51,18 +52,18 @@ XML = f"""
 
 def reply(method, args):
     if method == "GetInfo":
-        return GLib.Variant("(us)", (api.VERSION, setup.HELPER_UPDATE))
+        return GLib.Variant("(us)", (api.VERSION, environment.HELPER_UPDATE))
     if method == "GetGameDetection":
-        return GLib.Variant("(bb)", (setup.detector_state("is-active"),
-                                     setup.detector_state("is-enabled")))
+        return GLib.Variant("(bb)", (services.detector_state("is-active"),
+                                     services.detector_state("is-enabled")))
     if method in ("SetGameDetection", "SetStartAtLogin"):
         wanted, = args
         if method == "SetGameDetection":
-            setup.systemctl("start" if wanted else "stop", setup.SERVICE)
-            state = setup.detector_state("is-active")
+            services.systemctl("start" if wanted else "stop", templates.SERVICE)
+            state = services.detector_state("is-active")
         else:
-            setup.systemctl("enable" if wanted else "disable", setup.SERVICE)
-            state = setup.detector_state("is-enabled")
+            services.systemctl("enable" if wanted else "disable", templates.SERVICE)
+            state = services.detector_state("is-enabled")
         return GLib.Variant("(b)", (state,))
     if method in ("StopRelay", "StopEmulation"):
         uid, = args

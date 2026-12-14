@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from flydigi.application.restore import preview
-from flydigi.codecs.gpa6 import blocks
+from flydigi.codecs.gpa6 import blocks, inspection, rules
 from flydigi.domain.native import RestoreScope
 from flydigi.drivers import apex_profiles, restore, vader5
 from flydigi.mock.apex6 import FakeApex6, FakeVader5
@@ -127,6 +127,29 @@ class RestoreTests(unittest.TestCase):
 
     def assert_no_changes(self):
         self.assertFalse({0x53, 0xa0, 0xa2, 0xa4, 0xa7}.intersection(c for c, _ in self.pad.history))
+
+    def test_apex_verification_and_retention_are_independent_of_measured_playback(self):
+        for sku, version, crc, retained, measured in (
+            (150, 0x9068, True, None, False),
+            (150, 0x9086, True, (110, "1.9"), True),
+            (150, 0x9087, False, None, False),
+            (152, 0x9086, False, None, False),
+        ):
+            with self.subTest(sku=sku, version=version):
+                build = rules.from_info(dict(device_type=sku, firmware=[version]))
+                self.assertEqual((build.verify_mapping_crc, build.retained_mapping, build.measured),
+                                 (crc, retained, measured))
+
+    def test_apex_review_uses_the_destination_playback_rule(self):
+        self.prepare(RestoreScope.APEX_PROFILE)
+        info = self.original.source
+        key = info["device_type"], info["firmware"][0]
+        build = replace(rules.from_info(info), long_press_ms=450, evidence="synthetic timing")
+        with patch.object(rules, "QUALIFIED_BUILDS", {**rules.QUALIFIED_BUILDS, key: build}), \
+                patch.object(inspection, "playback_issues", return_value=()) as inspect:
+            preview(self.load(self.path), self.original.freeze())
+            self.assertIs(inspect.call_args.kwargs["rules"], build)
+        self.assert_no_changes()
 
     def test_scopes_and_verified_recovery(self):
         for scope in RestoreScope:

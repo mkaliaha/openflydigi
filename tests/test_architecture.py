@@ -14,27 +14,29 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 MODULES = {".".join(path.relative_to(ROOT).with_suffix("").parts).removesuffix(".__init__"): path
            for package in ("flydigi", "gui") for path in (ROOT / package).rglob("*.py")}
-# Remove an edge when its last caller migrates. Even within an existing cycle
-# every other edge must still form an acyclic graph.
-DEFERRED = {
-    ("host_client", "dsmode"), ("host_client", "setup"),
-    ("xhaptics_presets", "xhaptics_games"),
-}
+
+
+def annotation_imports(tree):
+    """GUI reports and jobs annotate their receiving ports under TYPE_CHECKING."""
+    return {item for guard in ast.walk(tree) if isinstance(guard, ast.If)
+            and isinstance(guard.test, ast.Name) and guard.test.id == "TYPE_CHECKING"
+            for branch in guard.body for item in ast.walk(branch)
+            if isinstance(item, (ast.Import, ast.ImportFrom))}
 
 
 def imports(tree, package):
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                yield alias.name, None
+                yield node, alias.name, None
         elif isinstance(node, ast.ImportFrom):
             parent = resolve_name("." * node.level + (node.module or ""), package)
             for alias in node.names:
                 child = parent + "." + alias.name
                 if child in MODULES:
-                    yield child, None
+                    yield node, child, None
                 else:
-                    yield parent, alias.name
+                    yield node, parent, alias.name
 
 
 class ArchitectureTests(unittest.TestCase):
@@ -52,7 +54,7 @@ assert flydigi.device.Controller
 """], cwd=ROOT, check=True)
 
     def test_no_private_module_helpers_across_boundaries(self):
-        layers = {"application", "codecs", "domain", "drivers", "storage"}
+        layers = {"application", "codecs", "domain", "drivers", "storage", "runtime", "host"}
         for module, path in MODULES.items():
             package = module if path.stem == "__init__" else module.rpartition(".")[0]
             tree = ast.parse(path.read_bytes(), str(path))
@@ -78,16 +80,20 @@ assert flydigi.device.Controller
                     self.assertFalse(node.attr.startswith("_"), (module, node.lineno, target, node.attr))
 
     def test_dependencies(self):
-        graph, deferred = TopologicalSorter(), set()
+        graph = TopologicalSorter()
         for module, path in MODULES.items():
             package = module if path.stem == "__init__" else module.rpartition(".")[0]
             source = module.removeprefix("flydigi.")
             layer = source.split(".")[0]
-            for target, name in imports(ast.parse(path.read_bytes(), str(path)), package):
+            tree = ast.parse(path.read_bytes(), str(path))
+            annotations = annotation_imports(tree) if module.startswith("gui.") else set()
+            for node, target, name in imports(tree, package):
                 root = target.split(".")[0]
                 dependency = target.removeprefix("flydigi.")
                 other = dependency.split(".")[0]
                 edge = source, dependency
+                if other == "mock" and root == "flydigi" and layer != "mock":
+                    self.assertEqual(source, "drivers.bus", edge)
                 if module.startswith("gui."):
                     self.assertFalse(target.startswith("flydigi.cli"), edge)
                     if module.startswith("gui.jobs."):
@@ -95,8 +101,8 @@ assert flydigi.device.Controller
                     if module in {"gui.jobs.requests", "gui.navigation_policy", "gui.models.mapping_editor"}:
                         self.assertNotIn(root, {"PySide6", "PyQt6"}, edge)
                 if module.startswith("flydigi"):
-                    if source in {"device", "blobs", "charger"}:
-                        self.assertNotIn(other, {"mock", "drivers", "registry"}, edge)
+                    if source in {"device", "blobs", "charger", "gpa6", "usbip", "uhid"}:
+                        self.assertNotIn(other, {"drivers", "registry"}, edge)
                     self.assertNotIn(root, {"gui", "PySide6", "PyQt6", "tools"}, edge)
                     if root == "flydigi" and layer != "cli":
                         self.assertNotEqual(other, "cli", edge)
@@ -110,14 +116,10 @@ assert flydigi.device.Controller
                         self.assertNotIn(root, {"argparse", "os", "pathlib", "subprocess", "fcntl"}, edge)
                     if root == "flydigi" and layer == "storage":
                         self.assertIn(other, {"storage", "domain", "codecs"}, edge)
-                if other in {"application", "domain", "codecs", "storage", "drivers"} and layer != other:
+                if other in {"application", "domain", "codecs", "storage", "drivers", "runtime", "host"} and layer != other:
                     self.assertFalse((name or "").startswith("_"), (edge, name))
-                if root == "flydigi" and module != target:
-                    if edge in DEFERRED:
-                        deferred.add(edge)
-                    else:
-                        graph.add(source, dependency)
-        self.assertEqual(DEFERRED, deferred, "retire unused cycle exceptions")
+                if target in MODULES and module != target and node not in annotations:
+                    graph.add(module, target)
         graph.prepare()
 
 

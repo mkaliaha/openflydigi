@@ -18,7 +18,7 @@ suites in parallel on GitHub's test merge commit.
 | Suite | Coverage |
 | --- | --- |
 | `backend` | Each backend `tests/test_*.py` script, including mock controllers and the private D-Bus host helper |
-| `models` | Headless model tests and each Apex 6 GUI script |
+| `models` | Headless model tests and the native controller GUI scripts |
 | `shell` | Offscreen Kirigami window, navigation and worker integration |
 | `qml` | QtQuickTest interaction tests |
 | `audio`, `voice` | Go tests and vet, including Silero inference through Fedora's ONNX Runtime in the voice build |
@@ -134,3 +134,26 @@ if it is outside the loader's search path.
 With the local 5.0.2.12 engine and presets, the [Windows reference comparisons](../research/xhaptics.md#reproduce-the-comparisons)
 also exercise the complete audio mix, including all 15 HPSS grip and trigger
 combinations. These checks run offline on Fedora.
+
+## Architecture checks
+
+Run `python3 tests/test_architecture.py` from the checkout. It checks
+imports inside functions as well as module imports. GUI type annotations
+inside `TYPE_CHECKING` blocks are subject to layer checks and do not add
+runtime edges. Run `ci/check-types` for the request, result, job, build,
+session and host interfaces.
+
+The [staging check](../../packaging/check-stage.py) runs outside the checkout
+with an isolated home and real controllers hidden. It tests the installed
+tool names, a settings change and subsequent read on one mock bus, a screen
+codec round trip, renderer discovery and AppDir dispatch. The package
+[test script](../../packaging/test-installed) also runs the installed Qt
+launcher and loads its pages, checks the singleton and compares a live
+D-Bus session record with the fallback on a second private bus. Run that
+script only in the package test environment.
+
+For timing investigations, use `python3 tests/bench_relay.py` on an idle
+machine. Compare paired runs and inspect the longest gap under a burst.
+[Deterministic playback](../../tests/test_playback_workload.py) and the
+[renderer subprocess tests](../../tests/test_renderer.py) cover timing and
+failure handling without depending on loaded-system wall-clock thresholds.

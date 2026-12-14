@@ -7,7 +7,7 @@ from copy import deepcopy
 from PySide6.QtCore import QObject, Property, Signal, Slot
 from PySide6.QtQml import QmlElement
 
-from flydigi.codecs.gpa6 import actions, blocks, playback, wire
+from flydigi.codecs.gpa6 import actions, targets, blocks, playback, wire
 
 from .mapping_editor import MappingEditor
 from .apex6_target import TargetFields, BUTTON_LABELS, TARGET_LABELS
@@ -170,7 +170,7 @@ class Apex6ButtonsModel(QObject):
             name = target["type"]
             if name == "btn_gamepad":
                 name = self._targets.buttonLabel(target["id"])
-            elif name in actions.TARGETS:
+            elif name in targets.CATALOG:
                 name = TARGET_LABELS.get(name, name)
             else:
                 name = "Unknown target " + target.get("hex", "")
@@ -250,7 +250,7 @@ class Apex6ButtonsModel(QObject):
         if value in range(len(actions.ACTIVATORS)):
             self.change_target_entry(type=actions.ACTIVATORS[value])
 
-    @Property("QStringList", constant=True)
+    @Property("QStringList", notify=changed)
     def targetNames(self):
         return self._targets.targetNames
 

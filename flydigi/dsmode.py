@@ -7,7 +7,7 @@
 The relay itself is `tools/flydigi-ds5-usbip`; this is what a caller needs to
 know around it -- whether the machine can run it, whether it is running, and how
 to start and stop it. `tools/apex5-setup` and the desktop app share it, the way
-they share `flydigi.setup`.
+they share `flydigi.host.environment`.
 
 **It is a switch, not a per-game route.** Tiers 1-3 need per-game data, which is
 why the gamelist exists and why the daemon picks a route per game. This tier
@@ -36,11 +36,12 @@ import signal
 import subprocess
 import time
 
-from . import ds5_session, pad_mask, setup, usbip
+from . import ds5_session, pad_mask, usbip
+from .host import commands, environment
 from .ds5_usbip import feature_reports
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-RELAY = os.path.join(ROOT, "tools", "flydigi-ds5-usbip")
+ROOT = environment.ROOT
+RELAY = os.path.join(ROOT, "tools", commands.RELAY)
 
 # Where the relay's own output goes. State rather than cache or config: it is
 # reproducible only by running the thing again, and it is what a failure has to
@@ -172,7 +173,7 @@ def relay_argv(haptics=True, motors=True, quiet=True, extra=(), device=None,
 
 def start_argv(**kwargs):
     """The full command the app runs: pkexec (or host-spawn) plus the relay."""
-    return setup.escalation_for(*relay_argv(**kwargs))
+    return environment.escalation_for(*relay_argv(**kwargs))
 
 
 RELAY_NAME = os.path.basename(RELAY).encode()
@@ -408,15 +409,12 @@ def state(device=None, *, sessions=None):
         pids = running_pids()
         details = {}
     else:
-        session = ds5_session.current(device) if sessions is None else sessions.get(device, {})
+        session = ds5_session.current(device) if sessions is None else sessions.get(device.lower(), {})
         pids = [session["pid"]] if session.get("usb") else []
         details = {}
         if pids:
-            details["motors"] = session["motors"]
-            details["logged"] = session["logged"]
-            details["hide_physical"] = session.get("hide_physical", False)
-            details["fusion_triggers"] = session.get("fusion_triggers", False)
-            details["masked"] = session.get("masked", False)
+            status = ds5_session.public_status(session)
+            details = {key: status[key] for key in ("motors", "logged", "hide_physical", "fusion_triggers", "masked")}
     return {
         **details,
         "available": usbip.module_available(),

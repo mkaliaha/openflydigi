@@ -27,6 +27,21 @@ class Dispatch(unittest.TestCase):
     def setUp(self):
         self.context = Context(StringIO(), StringIO(), StringIO("yes\n"))
 
+    def test_private_host_only_installs_the_daemon_and_its_live_dependencies(self):
+        from flydigi.host import commands
+        from flydigi.runtime import auto_output
+        from flydigi import xhaptics_desktop
+
+        with patch.object(auto_output, "monitor_config", return_value="sample.json"):
+            tools = {Path(auto_output.driver_argv({}, route)[1]).name
+                     for route in ("monitor", "telemetry", "bespoke")}
+        audio = xhaptics_desktop.command("uid:" + "ab" * 16, "default", "1", True, False)
+        tools.add(Path(audio[1]).name)
+        self.assertEqual(set(commands.HOST_SCRIPTS), tools | {"flydigid", "openflydigi-host"})
+        self.assertEqual(set(commands.dependencies(*commands.SCRIPTS)), set(commands.SCRIPTS))
+        self.assertEqual(len(commands.INSTALLED), len(set(commands.INSTALLED)))
+        self.assertEqual(set(commands.HOST_ACTIONS.values()), {"apex5-setup", "flydigi-ds5-usbip"})
+
     def test_incomplete_registration_fails_before_handler(self):
         parser = argparse.ArgumentParser()
         sub = parser.add_subparsers()

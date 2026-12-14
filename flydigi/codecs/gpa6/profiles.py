@@ -54,9 +54,13 @@ class ProfileConfig:
                                    "sha256": hashlib.sha256(blocks[ram]).hexdigest()}
                            for name, ram in DOMAINS.items()}}
 
+    def issues_for(self, build: rules.BuildRules):
+        """Evaluate the mapping with the destination engine's playback rules."""
+        return inspection.playback_issues(self.mapping.blob, rules=build)
+
     def playback_issues(self):
-        """Preview for the measured Pro engine, regardless of the capture firmware."""
-        return inspection.playback_issues(self.mapping.blob, rules=rules.APEX_PRO_9086)
+        """Offline Apex library previews use the measured Pro engine."""
+        return self.issues_for(rules.APEX_PRO_9086)
 
     def playback_warnings(self):
         return [issue.message for issue in self.playback_issues()]

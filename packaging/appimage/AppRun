@@ -15,21 +15,27 @@ case "${1:-}" in
     --version) cat "$root/version"; exit ;;
     --help)
         echo 'Run without arguments for the desktop, or choose a command:'
-        cat "$root/commands"
+        while read -r name _; do echo "$name"; done < "$root/commands"
         exit ;;
-    flydigi-ds5-usbip)
-        shift
-        case " $* " in
-            *' --help '*|*' -h '*) exec "$python" -s "$root/tools/flydigi-ds5-usbip" "$@" ;;
-        esac
-        exec /usr/bin/python3 -I "$root/host-action.py" relay "$@" ;;
-    xhaptics-render) shift; exec "$root/bin/xhaptics-render" "$@" ;;
-    openflydigi-fetch-configs) shift; exec "$python" -s "$root/tools/fetch-configs" "$@" ;;
 esac
 command=$1
 shift
-if grep -Fxq -- "$command" "$root/commands"; then
-    exec "$python" -s "$root/tools/$command" "$@"
-fi
+# Use only manifest paths. The original CLI arguments are never evaluated.
+mode=
+while read -r name kind file; do
+    if [ "$name" = "$command" ]; then
+        mode=$kind
+        break
+    fi
+done < "$root/commands"
+case "$mode" in
+    binary) exec "$root/bin/$file" "$@" ;;
+    relay)
+        case " $* " in
+            *' --help '*|*' -h '*) exec "$python" -s "$root/tools/$file" "$@" ;;
+        esac
+        exec /usr/bin/python3 -I "$root/host-action.py" relay "$@" ;;
+    python) exec "$python" -s "$root/tools/$file" "$@" ;;
+esac
 echo "Unknown OpenFlydigi command: $command (see --help)" >&2
 exit 2

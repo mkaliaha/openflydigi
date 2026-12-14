@@ -7,12 +7,13 @@ Steps share the recorder's delay-before-step and MACRO_PRESS/MACRO_RELEASE
 conventions. Native targets cover keyboard, mouse, triggers and stick movement.
 Playback modes are native strings: they are not the legacy numeric macro types.
 """
+from collections import Counter
 import struct
 
 from .rules import APEX
 from .wire import ProtocolError
 from ...domain import controls
-from .actions import BUTTONS, decode_target, encode_target
+from .actions import BUTTONS, decode_target, encode_target, preserve_reserved
 
 MODES = ("press_once", "press_loop_immediate", "press_loop_wait", "press_hold")
 STICKS = ("simulate_joystick_left", "simulate_joystick_right")
@@ -118,11 +119,10 @@ def encode_record(macro_id, steps, mode, interval, previous=None, *, rules=APEX,
     record = bytearray(struct.pack("<BBHBB", macro_id, MODES.index(mode), interval,
                                    len(steps), previous[5] if previous else 0))
     # Inserting or removing earlier steps moves a stored stick Release.
-    # Match each event, stick and coordinate pair once, retaining its reserved byte.
-    stored = {}
+    # Allow each existing event, stick and coordinate pair only once.
+    stored = Counter()
     if rules.measured and previous:
-        for offset in range(6, len(previous), 7):
-            stored.setdefault(bytes(previous[offset:offset + 4]), []).append(previous[offset + 1:offset + 5])
+        stored.update(bytes(previous[offset:offset + 4]) for offset in range(6, len(previous), 7))
     # Space Station stops recording at the event limit, even mid-chord.
     # Its Hold recorder omits releases and may record the same button twice.
     # Neither exception applies to shorter timelines or keyboard/mouse actions.
@@ -133,9 +133,7 @@ def encode_record(macro_id, steps, mode, interval, previous=None, *, rules=APEX,
         target = step_target(step)
         when += integer(step.get("delay"), 65535, "macro step delay")
         integer(when, 65535, "macro total duration")
-        offset = 6 + index * 7
-        old = previous[offset + 1:offset + 5] if previous else None
-        raw = encode_target(target, previous=old)
+        raw = encode_target(target)
         decoded = decode_target(raw)
         kind = decoded["type"]
         if kind not in TARGET_TYPES:
@@ -144,11 +142,10 @@ def encode_record(macro_id, steps, mode, interval, previous=None, *, rules=APEX,
         linear = kind in ("simulate_linear_left", "simulate_linear_right")
         event = bytes([0 if step["event"] == controls.MACRO_PRESS else 1])
         pressed = is_press(step["event"], decoded)
-        if rules.measured and stick:
-            matches = stored.get(event + raw[:3])
-            if matches:
-                raw = matches.pop(0)
-            elif nonzero_release(step["event"], decoded):
+        if rules.measured and nonzero_release(step["event"], decoded):
+            key = event + raw[:3]
+            stored[key] -= 1
+            if stored[key] < 0:
                 raise ValueError(f"Step {index + 1}. {STICK_RELEASE_WARNING}")
         if mode == "press_hold" and stick:
             raise ValueError("press_hold does not support stick movement")
@@ -173,6 +170,8 @@ def encode_record(macro_id, steps, mode, interval, previous=None, *, rules=APEX,
         raise ValueError("macro contains a repeated press without release")
     if mode != "press_hold" and down and not capped:
         raise ValueError("macro is missing a release")
+    if previous:
+        record[6:] = preserve_reserved(record[6:], previous[6:], prefix=1, suffix=2)
     return bytes(record)
 
 

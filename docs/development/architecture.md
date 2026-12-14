@@ -76,6 +76,19 @@ in [edits](../../flydigi/codecs/gpa6/edits.py). Loader acceptance and
 predicted playback are separate [inspection results](../../flydigi/codecs/gpa6/inspection.py).
 Use issue identities for matching and messages for presentation.
 
+[Build rules](../../flydigi/codecs/gpa6/rules.py) separate CRC verification,
+retaining a previously working layout, loader behavior and measured timing.
+[Live qualification](../../flydigi/domain/builds.py) additionally requires
+exact model, firmware, flags and evidence for a Vader configuration.
+The driver checks the full UID and versions under claim. A matching file
+or playback rule alone cannot authorize a write.
+
+Define native action fields, model restrictions and individual playback
+warnings in the [target catalog](../../flydigi/codecs/gpa6/targets.py).
+Keep interactions between multiple actions in the playback checks.
+For local edits, match surviving records before reusing positions so
+deleting one record cannot transfer its reserved bytes to another.
+
 [Immutable snapshots](../../flydigi/domain/native.py) retain their source
 and working slot separately. A [pure Apex plan](../../flydigi/application/apex_profiles.py)
 declares the required reads and orders changes to RAM and trigger modes.
@@ -195,3 +208,24 @@ handles diagnostics and classifies exits. Keep JSON and log writes off
 the packet path. Fusion has an 8 ms schedule and Horizon acknowledges
 each complete record. See [xHaptics](xhaptics.md) for compatibility and
 replay checks.
+
+## Installation
+
+The [command inventory](../../flydigi/host/commands.py) maps public names
+to scripts and importable adapters. The private source runtime contains the
+helper, daemon and the daemon's dependencies. A locally built renderer
+and its speech library are optional. The AppImage has its own interpreter
+and forwards USB/IP attachment to the host. Native packages install system
+files and own their updates. See [distribution](distribution.md).
+
+- [Environment](../../flydigi/host/environment.py) resolves package and
+  checkout paths, XDG directories, host bridges and the AppImage mount.
+- [Templates](../../flydigi/host/templates.py) render units, activation
+  files and menu entries from explicit arguments. Retain the original
+  installer ownership marker across upgrades.
+- [Probes](../../flydigi/host/probes.py) collect facts. [Readiness](../../flydigi/host/readiness.py)
+  turns a snapshot into stable check IDs for both clients.
+- [Services](../../flydigi/host/services.py) talks to the user manager.
+  [Installation](../../flydigi/host/install.py) owns changes to user files,
+  registrations and rules. [Runtime generations](../../flydigi/host/runtime.py)
+  keep the last working source installation until activation succeeds.

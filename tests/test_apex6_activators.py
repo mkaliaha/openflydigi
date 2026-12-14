@@ -72,6 +72,27 @@ class ActivatorTests(unittest.TestCase):
         expected[start + 6] = 2
         self.assertEqual(bare(config.blob), expected)
 
+    def test_reserved_bytes_follow_surviving_actions_when_rows_move(self):
+        self.config.set_activators("m1", [binding(target="a"), binding(target="b")])
+        parsed = layout.parse(self.config.blob)
+        entry = next(e for e in parsed.layer(0).entries if e.source == actions.BUTTONS["m1"])
+        raw = bytearray(parsed.data)
+        raw[entry.start + 8], raw[entry.start + 13] = 0xc4, 0x4c
+        config = profile.MappingConfig(layout.pack(raw))
+
+        def records():
+            return next(e.actions for e in layout.parse(config.blob).layer(0).entries
+                        if e.source == actions.BUTTONS["m1"])
+
+        config.set_activators("m1", [binding(target="b"), binding(target="a")])
+        self.assertEqual(records()[4::5], b"\x4c\xc4")
+        config.set_activators("m1", [binding(target="a")])
+        self.assertEqual(records()[4::5], b"\xc4")
+        config.set_activators("m1", [binding(target="b"), binding(target="a")])
+        self.assertEqual(records()[4::5], b"\0\xc4")
+        config.set_activators("m1", [binding(target="a")] * 3)
+        self.assertEqual(records()[4::5], b"\0\xc4\0")
+
     def test_unrelated_unknown_actions_layers_zones_macros_and_tail_survive(self):
         parsed = layout.parse(self.original)
         data, layers, extensions = parsed.data, parsed.layers, parsed.extensions

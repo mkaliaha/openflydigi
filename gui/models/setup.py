@@ -4,7 +4,7 @@
 
 """System setup as state a view can bind to.
 
-Every fact and every action comes from `flydigi.setup`, so this page and
+Every fact and every action comes from `flydigi.host`, so this page and
 `tools/apex5-setup` cannot disagree about whether a machine is set up.
 
 Nothing here runs on the UI thread. The systemd calls are subprocesses, and
@@ -18,13 +18,13 @@ Starting at login and running now are separate switches because systemd keeps
 them separate, and conflating them would mean "start it now" silently signed
 you up for every login after that.
 """
-import subprocess
 
 from PySide6.QtCore import (Property, QAbstractListModel, QModelIndex, QObject,
                             QSettings, QThread, Qt, Signal, Slot)
 from PySide6.QtQml import QmlElement
 
-from flydigi import setup
+from flydigi import host_client
+from flydigi.host import environment, install, probes, readiness
 
 # See gui/models/device.py for what these two names do.
 QML_IMPORT_NAME = "Apex5"
@@ -34,14 +34,14 @@ QML_IMPORT_MAJOR_VERSION = 1
 # opinions of its own and the set of things a view may ask for is one list.
 ACTIONS = {
     "refresh": lambda: None,
-    "installUnit": setup.install_unit,
-    "removeUnit": setup.remove_unit,
-    "start": lambda: setup.set_running(True),
-    "stop": lambda: setup.set_running(False),
-    "enable": lambda: setup.set_enabled(True),
-    "disable": lambda: setup.set_enabled(False),
-    "installDesktop": setup.install_desktop,
-    "removeDesktop": setup.remove_desktop,
+    "installUnit": install.install_unit,
+    "removeUnit": install.remove_unit,
+    "start": lambda: host_client.set_detection(True),
+    "stop": lambda: host_client.set_detection(False),
+    "enable": lambda: host_client.set_login(True),
+    "disable": lambda: host_client.set_login(False),
+    "installDesktop": install.install_desktop,
+    "removeDesktop": install.remove_desktop,
 }
 
 
@@ -51,13 +51,7 @@ def install_rules():
     A non-zero return is usually someone pressing Cancel, which is a choice
     rather than a fault, so it is reported as plain text and not as an error.
     """
-    argv = setup.escalation("install-rules")
-    try:
-        proc = subprocess.run(argv, capture_output=True, text=True, timeout=300)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise RuntimeError(
-            f"could not run {' '.join(argv)}: {exc}. Install the rules by hand:"
-            f" sudo cp {setup.RULES_SOURCE} {setup.RULES_TARGET}")
+    proc = install.request_rules(capture=True)
     if proc.returncode and proc.returncode not in (126, 127):
         detail = proc.stderr.strip() or proc.stdout.strip()
         raise RuntimeError(detail or f"Device rule installation exited with status {proc.returncode}.")
@@ -86,7 +80,7 @@ class SetupWorker(QThread):
             error = str(exc)
         try:
             # Only the standalone Apex 5 CLI launches the legacy HID relay.
-            checks = setup.checks(include_uhid=False)
+            checks = probes.checks(include_uhid=False)
         except Exception as exc:
             checks = []
             error = " ".join(filter(None, (error, f"Could not check setup: {exc}")))
@@ -152,13 +146,13 @@ class SetupChecksModel(QAbstractListModel):
         self.countChanged.emit()
 
     def state(self, check_id):
-        return self._state_by_id.get(check_id, setup.UNKNOWN)
+        return self._state_by_id.get(check_id, readiness.UNKNOWN)
 
     def has_fix(self, check_id, fix):
         return any(c.id == check_id and c.fix == fix for c in self._checks)
 
     def needs(self, fix):
-        return any(check.state == setup.FAIL and check.fix == fix for check in self._checks)
+        return any(check.state == readiness.FAIL and check.fix == fix for check in self._checks)
 
     @Property(int, notify=countChanged)
     def count(self):
@@ -217,23 +211,23 @@ class SetupModel(QObject):
 
     @Property(bool, notify=changed)
     def unitInstalled(self):
-        return self._checks.state("unit") == setup.OK
+        return self._checks.state("unit") == readiness.OK
 
     @Property(bool, notify=changed)
     def running(self):
-        return self._checks.state("running") == setup.OK
+        return self._checks.state("running") == readiness.OK
 
     @Property(bool, notify=changed)
     def startAtLogin(self):
-        return self._checks.state("enabled") == setup.OK
+        return self._checks.state("enabled") == readiness.OK
 
     @Property(bool, constant=True)
     def packaged(self):
-        return setup.PACKAGED
+        return environment.PACKAGED
 
     @Property(bool, notify=changed)
     def desktopInstalled(self):
-        return self._checks.state("desktop") == setup.OK
+        return self._checks.state("desktop") == readiness.OK
 
     @Property(str, notify=changed)
     def desktopCommand(self):
@@ -244,7 +238,7 @@ class SetupModel(QObject):
         wrong checkout after a move.
 
         **Worked out once, because working it out touches the filesystem.**
-        `setup.desktop_exec` opens /run/.containerenv to name the box and then
+        `environment.desktop_exec` opens /run/.containerenv to name the box and then
         asks `shutil.which` for distrobox's helper, which walks every directory
         on PATH. That is a syscall-per-read getter on the UI thread, in the one
         file whose whole shape is an argument for keeping blocking work off it,
@@ -254,11 +248,10 @@ class SetupModel(QObject):
         Holding the answer for the life of the process is honest because none
         of its inputs can move while the process runs: which container we are
         inside, and where this checkout is. Installing does not read it either
-        -- `setup.desktop_text` calls `desktop_exec` itself, on the worker
-        thread -- so the file that gets written is never taken from here.
+        since installation resolves the command on the worker thread.
         """
         if not self._desktop_command:
-            self._desktop_command = setup.desktop_exec()
+            self._desktop_command = environment.desktop_exec()
         return self._desktop_command
 
     @Property(bool, notify=changed)
@@ -271,12 +264,12 @@ class SetupModel(QObject):
 
     @Property(bool, notify=changed)
     def unitPresent(self):
-        return self._checks.state("unit") in (setup.OK, setup.FAIL)
+        return self._checks.state("unit") in (readiness.OK, readiness.FAIL)
 
     @Property(bool, notify=changed)
     def rulesInstalled(self):
         """So the page can say "installed" rather than guessing "not needed"."""
-        return self._checks.state("rules") == setup.OK
+        return self._checks.state("rules") == readiness.OK
 
     # -- actions -----------------------------------------------------------
 

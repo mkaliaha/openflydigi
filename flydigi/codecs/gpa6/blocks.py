@@ -7,7 +7,7 @@ import binascii
 import struct
 
 from ...domain.settings import GLOBAL_VALUES
-from . import wire
+from . import rules, wire
 
 
 RAM_BLOCKS = {1: "global", 4: "lighting", 5: "mapping", 6: "motors"}
@@ -21,14 +21,20 @@ def supports_mapping_features(protocol_version):
     return 10 in MAPPING_LAYOUTS.get(protocol_version, ())
 
 
+def require_mapping_features(protocol_version):
+    if not supports_mapping_features(protocol_version):
+        raise wire.ProtocolError("these mappings require Apex 6 mapping protocol 110")
+
+
 def can_retain_mapping(info, protocol_version, blob):
     """Pro 9.0.8.6 can save and replay its original 1.9 bytes on protocol 110.
 
     A local Turbo clear can leave an extra button bound to itself. That
     binding loads on 1.9 and fails activation if converted to 1.10.
     """
-    return (info["device_type"] == 150 and info["firmware"][0] == 0x9086
-            and protocol_version == 110 and mapping_header(blob)["version"] == "1.9")
+    retained = rules.from_info(info).retained_mapping
+    return (retained is not None and protocol_version == retained[0]
+            and mapping_header(blob)["version"] == retained[1])
 
 
 def wrap_blob(data):

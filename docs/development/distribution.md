@@ -7,6 +7,18 @@ renderer. Each desktop uses its distribution’s Qt and Kirigami packages. The
 helper and desktop use the same installed runtime, so one transaction updates
 both. Game detection remains a per-user choice.
 
+The [command inventory](../../flydigi/host/commands.py) supplies native
+launcher names, the AppImage command table and the scripts needed by
+the source-installed daemon. Keep each daemon dependency in its
+`requires` declaration. Source installations copy the renderer and speech
+library when available. The AppImage bundles them and runs USB/IP host
+actions with the host interpreter. Distribution recipes continue to
+declare distribution-specific package names.
+
+Run `ci/run-suite stage` after changing the command inventory. See
+[architecture checks](testing.md#architecture-checks) for the distinction
+between a simulated AppDir launch and the installed desktop checks.
+
 ## Fedora and openSUSE
 
 On an x86_64 Linux host with Git and rootless Podman, build and test each target

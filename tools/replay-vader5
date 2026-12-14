@@ -32,10 +32,13 @@ from flydigi.codecs.gpa6 import blocks as ram_blocks, inspection, migration, pro
 from flydigi.codecs.gpa6.actions import BUTTONS
 from flydigi.codecs.gpa6.layout import ANGLE_MODES
 from flydigi.codecs.gpa6.motors import MotorConfig
-from flydigi.codecs.gpa6.playback import CONSUMER_IDS, zone_playback_warnings
+from flydigi.codecs.gpa6.playback import zone_playback_warnings
+from flydigi.codecs.gpa6.targets import CONSUMER_IDS
 from flydigi.domain import vader5 as drafts
 from flydigi.drivers import vader5
 from flydigi.storage import vader5 as backup, vader5_library
+
+describe_vader = partial(inspection.describe, rules=rules.VADER_7228)
 
 DIGEST = "16f5c6e953fa14758bc337e9f61c5ecad75dd7a01918b7a72a66763d82a542db"
 FLASH, SRAM = 0x08000000, 0x20000000
@@ -291,7 +294,7 @@ def inventory(fw, factory, web, apex):
         status = replay(fw, suite, raw)
         results[suite, status] += 1
         try:
-            decoded = drafts.inspect_mapping(ram_blocks.wrap_blob(raw))
+            decoded = describe_vader(ram_blocks.wrap_blob(raw))
         except gpa6.ProtocolError:
             flag = "decode error"
         else:
@@ -1028,7 +1031,7 @@ def shortcuts(fw, base, root):
         p = fw.boot()
         p.set_global(23, b"\1")
         assert gesture(*sequence) == [0]
-        return drafts.inspect_mapping(p.read_ram(5))["layers"][0]
+        return describe_vader(p.read_ram(5))["layers"][0]
 
     for bit, source in enumerate(("c", "z", "m1", "m2", "m3", "m4", "m5", "m6"), 16):
         layer = record([(turbo | (1 << bit) | a, 1600)])
@@ -1062,7 +1065,7 @@ def shortcuts(fw, base, root):
     for key in (m1, m2):
         assert gesture((turbo | key, 1700), (0, 400)) == [0]
     original = vader5.read_config(fw, expected_uid=p.uid())
-    assert drafts.inspect_mapping(original.mapping.blob)["layers"][0]["overrides"] == {"m1": "m1", "m2": "m2"}
+    assert describe_vader(original.mapping.blob)["layers"][0]["overrides"] == {"m1": "m1", "m2": "m2"}
     wanted = vader5_edit.edited(original, {"bindings": [
         {"source": key, "activators": None} for key in ("m1", "m2")]})
     assert wanted.mapping.blob == base
@@ -1117,7 +1120,7 @@ def shortcuts(fw, base, root):
             else:
                 raise AssertionError("concurrent on-pad mapping was missed")
         expected = {"m1": "x", "m2": "a"} if when == "committed" else {"m2": "a"}
-        assert drafts.inspect_mapping(p.read_ram(5))["layers"][0]["overrides"] == expected
+        assert describe_vader(p.read_ram(5))["layers"][0]["overrides"] == expected
         if when == "matching":
             assert p.read_ram(5) == wanted.mapping.blob and fw.step(m2) == 1
         fw.call(0x22e34)
@@ -1166,7 +1169,7 @@ def shortcuts(fw, base, root):
         assert switches == p.slot() == int(when != "before")
         assert backup.load_config(recovery).blocks() == before.blocks()
         changed = fw.store[b"dev_map_0"] if when == "ack" else p.read_ram(5)
-        assert drafts.inspect_mapping(changed)["layers"][0]["overrides"] == {"m2": "a"}
+        assert describe_vader(changed)["layers"][0]["overrides"] == {"m2": "a"}
     print("On-pad remap detected before A2, at dispatch and during the queued switch")
 
 
@@ -1581,7 +1584,7 @@ def output_ids(fw, base, apex):
     """Test wire-encodable outputs independently of the two editor policies."""
     def compare(cfg, expected, *, disable=False):
         assert apply_mapping(fw.boot(), cfg.blob) == ([0] if expected else [5])
-        assert bool(drafts.inspect_mapping(cfg.blob).get("activation_warnings")) != expected
+        assert bool(describe_vader(cfg.blob).get("activation_warnings")) != expected
         if apex:
             assert apex.load(cfg.blob) == (0 if expected or disable else 5)
             assert apex_accepts(cfg.blob) == (expected or disable)

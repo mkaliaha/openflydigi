@@ -7,7 +7,7 @@ from copy import deepcopy
 from PySide6.QtCore import QObject, Property, Signal, Slot
 from PySide6.QtQml import QmlElement
 
-from flydigi.codecs.gpa6 import actions, blocks, macros, playback, wire
+from flydigi.codecs.gpa6 import actions, targets, blocks, macros, playback, wire
 from .mapping_editor import MappingEditor
 from .apex6_target import TargetFields, TARGET_LABELS, FIELD_LABELS
 
@@ -25,7 +25,7 @@ class Apex6MacrosModel(QObject):
     def __init__(self, profile: MappingEditor, *, check_mapping=None):
         super().__init__(profile)
         self._profile = profile
-        self._targets = TargetFields(self, profile)
+        self._targets = TargetFields(self, profile, macro=True)
         self.changed.connect(self._targets.fieldsChanged)
         self._check_mapping = check_mapping
         self._layer = 0
@@ -398,7 +398,7 @@ class Apex6MacrosModel(QObject):
                 value = step["target"]
                 kind = value["type"]
                 label = (TARGET_LABELS.get(kind, kind)
-                         if kind in actions.TARGETS else "Unknown output")
+                         if kind in targets.CATALOG else "Unknown output")
                 fields = ", ".join(f"{FIELD_LABELS.get(k, k)}: {self._targets.buttonLabel(v)}"
                                    for k, v in value.items() if k != "type")
                 target = f"{label} ({fields})"
@@ -472,20 +472,17 @@ class Apex6MacrosModel(QObject):
         if value in (0, 1):
             self.change_target_entry(event=1 - value)
 
-    @Property("QStringList", constant=True)
+    @Property("QStringList", notify=changed)
     def targetNames(self):
-        return [TARGET_LABELS.get(t, t) for t in macros.TARGET_TYPES]
+        return self._targets.targetNames
 
     @Property(int, notify=changed)
     def target(self):
-        entry = self.target_entry()
-        kind = entry["target"]["type"] if entry else None
-        return macros.TARGET_TYPES.index(kind) if kind in macros.TARGET_TYPES else -1
+        return self._targets.target
 
     @target.setter
     def target(self, value):
-        if value in range(len(macros.TARGET_TYPES)):
-            self._targets.target = list(actions.TARGETS).index(macros.TARGET_TYPES[value])
+        self._targets.target = value
 
     @Property("QVariantList", notify=changed)
     def fields(self):

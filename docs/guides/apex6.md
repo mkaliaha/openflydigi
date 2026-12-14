@@ -201,7 +201,8 @@ and reconnect the pad to the same port. If the bootloader appears, verify its
 tty and follow the recovery instructions below. If the controller returns
 in normal mode, try another port or hub. A wired Apex 6 Pro switched
 automatically on a port where an [Apex 5](screen.md#safety-requirements)
-needed a reconnect. The workaround remains unverified on Apex 6.
+took longer than the detection timeout. Cable recovery remains unverified
+on the Apex 6 and Apex 6 Pro.
 
 An interrupted upload can be restarted with the complete source file and
 `--experimental-apex6 --port /dev/ttyACM0` (use the actual bootloader port),

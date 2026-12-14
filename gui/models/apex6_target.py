@@ -7,7 +7,7 @@ from copy import deepcopy
 from PySide6.QtCore import QObject, Property, Signal, Slot
 from PySide6.QtQml import QmlElement, QmlUncreatable
 
-from flydigi.codecs.gpa6 import actions, edits, playback, rules
+from flydigi.codecs.gpa6 import actions, edits, rules, targets
 from flydigi.domain import controls
 
 from .mapping_editor import MappingEditor, TargetEditor
@@ -52,11 +52,12 @@ class TargetFields(QObject):
 
     fieldsChanged = Signal()
 
-    def __init__(self, editor: TargetEditor, profile: MappingEditor, *, zone=False):
+    def __init__(self, editor: TargetEditor, profile: MappingEditor, *, zone=False, macro=False):
         super().__init__(editor)
         self._profile = profile
         self._editor = editor
         self._zone = zone
+        self._macro = macro
 
     @property
     def _v110(self):
@@ -79,9 +80,7 @@ class TargetFields(QObject):
 
     @property
     def _types(self):
-        if self._zone and self._v110:
-            return [kind for kind in actions.TARGETS if kind not in ("layer_toggle", "layer_hold")]
-        return list(actions.TARGETS)
+        return self.policy.target_types(zone=self._zone, macro=self._macro, v110=self._v110)
 
     @property
     def targetNames(self):
@@ -100,7 +99,7 @@ class TargetFields(QObject):
         name = self._types[value]
         entry = self._editor.target_entry() or {}
         target = dict(type=name)
-        for field, low, _ in actions.TARGETS[name][1]:
+        for field, low, _ in targets.CATALOG[name].fields:
             target[field] = max(0, low)
         if name == "btn_keyboard" and self.playbackLimits:
             target["key_id"] = 4  # HID usage A, instead of an empty keystroke.
@@ -131,7 +130,8 @@ class TargetFields(QObject):
 
     def field(self, index):
         entry = self._editor.target_entry()
-        fields = actions.TARGETS.get(entry["target"]["type"], (0, ()))[1] if entry else ()
+        spec = targets.CATALOG.get(entry["target"]["type"]) if entry else None
+        fields = spec.fields if spec else ()
         if index not in range(len(fields)):
             return dict(visible=False, label="", minimum=0, maximum=0, value=0, step=1,
                         choices=[], selected=-1, storedLabel="", warning="")
@@ -160,7 +160,7 @@ class TargetFields(QObject):
                 warning = f"XMUL 1.10 requires a Turbo interval of {low * scale}–{high * scale} ms."
             elif name == "key_id" and value == 255:
                 warning = "XMUL 1.10 requires a modifier for usage 255. Choose another key or set a modifier."
-        return dict(visible=True, label=FIELD_LABELS[name], minimum=low * scale, maximum=high * scale,
+        return dict(visible=True, label=FIELD_LABELS.get(name, name), minimum=low * scale, maximum=high * scale,
                     value=value * scale if type(value) is int else 0, step=scale,
                     storedLabel=stored, warning=warning,
                     choices=[label for _, label in choices], selected=values.index(value) if value in values else -1)
@@ -176,7 +176,7 @@ class TargetFields(QObject):
                 outputs = (*outputs, "none")
             return [(key, self.buttonLabel(key)) for key in outputs]
         if field == "consumer_id" and self.playbackLimits:
-            return [(key, str(key)) for key in playback.CONSUMER_IDS]
+            return [(key, str(key)) for key in targets.CONSUMER_IDS]
         if field == "layer_id":
             return [(i, "Base" if i == 0 else f"Shift {i}") for i in self._editor.target_context()["layers"]
                     if i or not self.playbackLimits]
@@ -191,7 +191,7 @@ class TargetFields(QObject):
         if not self._editor.editable or entry is None:
             return
         target = deepcopy(entry["target"])
-        fields = actions.TARGETS[target["type"]][1]
+        fields = targets.CATALOG[target["type"]].fields
         if index not in range(len(fields)):
             return
         field = fields[index][0]

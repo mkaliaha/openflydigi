@@ -6,6 +6,8 @@ set -euo pipefail
 export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
+cd "$scratch"
+unset PYTHONPATH
 if [[ ${1:-} == --optional ]]; then
     xhaptics-render -check-voice
     for cmd in pw-dump pw-record pactl parec; do "$cmd" --version >/dev/null; done
@@ -18,17 +20,63 @@ fi
 export FLYDIGI_MOCK_BUS="$scratch/bus.json"
 echo '{"hide_real":true,"devices":[{"kind":"pad","code":"k5","nickname":"PackageTest"}]}' > "$FLYDIGI_MOCK_BUS"
 flydigi-devices list | grep -F PackageTest
-openflydigi-fetch-configs --help >/dev/null
-flydigid --help >/dev/null
+# The settings tool prints the subsequent readback from its mock handle.
+flydigi-settings --device mock:pad0 sleep 30 | grep -E 'sleep +30 min'
+flydigi-run 'Test launch' -- /usr/bin/true
 if ! status=$(xhaptics-render -check-voice 2>&1); then
     grep -F 'Install the optional ONNX Runtime package' <<< "$status"
 fi
 busctl --user call org.openflydigi.HostHelper /org/openflydigi/HostHelper org.openflydigi.HostHelper GetInfo | grep -F 'latest OpenFlydigi package'
-python3 - <<'PY'
+python3 -I - <<'PY'
+from pathlib import Path
+import os
+import subprocess
 import sys
 sys.path.insert(0, "/usr/libexec/openflydigi")
-from flydigi import setup
-assert setup.PACKAGED and setup.rules_installed() and setup.desktop_installed()
+from flydigi import ds5_session, host_client, xhaptics_desktop
+from flydigi.codecs import panel
+from flydigi.host import commands, environment, probes
+assert environment.PACKAGED and probes.rules_installed() and probes.desktop_installed()
+for name in commands.INSTALLED:
+    if name not in ("flydigi-run", commands.RENDERER):
+        subprocess.run(["/usr/bin/" + name, "--help"], stdout=subprocess.DEVNULL, check=True, timeout=15)
+assert xhaptics_desktop.RENDERER.samefile("/usr/bin/xhaptics-render")
+Path("black.bin").write_bytes(panel.encode_frame(bytes(160 * 80 * 3)))
+subprocess.run(["flydigi-screen", "check", "black.bin"], check=True, timeout=15)
+
+# Compare the activated service with the local fallback on a second bus
+# that has no activation directories. Both see the same locked test record.
+selector = "uid:" + "ab" * 16
+config = Path("bus.conf")
+config.write_text("""<busconfig>
+  <type>session</type><listen>unix:tmpdir=/tmp</listen>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/><allow receive_sender="*" eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>""")
+with ds5_session.claim(selector, native=True, fusion_triggers=True) as publish:
+    publish(dict(model="Test pad"))
+    remote = host_client.sessions()
+    assert remote[selector]["fusion_triggers"] and "start" not in remote[selector]
+    assert host_client.sessions(include_hid=True) == remote
+    with subprocess.Popen(["dbus-daemon", "--nofork", "--print-address=1", "--config-file=bus.conf"],
+                          stdout=subprocess.PIPE, text=True) as bus:
+        try:
+            address = bus.stdout.readline().strip()
+            assert address.startswith("unix:")
+            os.environ["DBUS_SESSION_BUS_ADDRESS"] = address
+            try:
+                host_client.info()
+            except host_client.MissingHelper:
+                pass
+            else:
+                raise AssertionError("private bus activated a service")
+            assert host_client.sessions() == remote == host_client.sessions(include_hid=True)
+        finally:
+            bus.terminate()
+            bus.wait(timeout=5)
+print("Installed commands, service activation and private bus fallback passed")
 PY
 # Quit the actual launcher once its QML window has been created.
 cat > "$scratch/sitecustomize.py" <<'PY'
@@ -45,6 +93,8 @@ def check_window():
         try:
             window = next(w for w in QApplication.topLevelWindows() if qmlEngine(w))
             engine = qmlEngine(window)
+            from gui.main import app_singleton
+            assert app_singleton(engine) is not None, "Apex5.App was not registered"
             pages = sorted(Path("/usr/libexec/openflydigi/gui/qml/pages").glob("*.qml"))
             assert pages, "no installed QML pages"
             for page in pages:
@@ -55,6 +105,7 @@ def check_window():
             print(f"Installed QML check failed: {exc!r}", file=sys.stderr)
             QApplication.exit(1)
         else:
+            print(f"Installed Qt singleton and {len(pages)} pages passed")
             QApplication.exit(0)
     QTimer.singleShot(0, check_pages)
     return _original()

@@ -9,13 +9,14 @@ import subprocess
 import sys
 
 from .codecs import renderer
+from .host import commands
 from .runtime.processes import candidate_names, executable
 from .storage import files
 from .storage.preferences import MAX_PREFERENCES_SIZE
 from . import ds5_session, games, xhaptics_games, xhaptics_presets, xhaptics_profiles as profiles
 
 ROOT = Path(__file__).resolve().parents[1]
-RENDERER = ROOT / "bin/xhaptics-render"
+RENDERER = ROOT / "bin" / commands.RENDERER
 GAME_EXIT_GRACE = 3.0
 
 
@@ -23,7 +24,7 @@ def command(selector, game, source, grips, triggers, *, automatic=False):
     """Launch a PipeWire serial or one of Horizon's two named UDP presets."""
     if not ds5_session.full_selector(selector) or not (grips or triggers):
         raise ValueError("Select an Apex 6 with a supported output")
-    launcher = [sys.executable, str(ROOT / "tools/flydigi-apex6"), "--device", selector.lower(), "--experimental"]
+    launcher = [sys.executable, str(ROOT / "tools" / commands.APEX6), "--device", selector.lower(), "--experimental"]
     mode = "Auto" if automatic else "Manual"
     if source in xhaptics_games.RACING_PRESETS:
         if game not in xhaptics_games.HORIZON_GAMES or not triggers:

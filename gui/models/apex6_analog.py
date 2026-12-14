@@ -7,7 +7,7 @@ from copy import deepcopy
 from PySide6.QtCore import QObject, Property, Signal, Slot
 from PySide6.QtQml import QmlElement
 
-from flydigi.codecs.gpa6 import actions, layout, migration, playback, wire
+from flydigi.codecs.gpa6 import actions, targets, layout, migration, playback, wire
 from flydigi.domain import controls
 from .mapping_editor import MappingEditor
 from .apex6_target import TargetFields, TARGET_LABELS
@@ -339,7 +339,7 @@ class Apex6AnalogModel(QObject):
             target = zone["target"]
             kind = target["type"]
             label = (self._targets.buttonLabel(target["id"]) if kind == "btn_gamepad" else
-                     TARGET_LABELS.get(kind, kind) if kind in actions.TARGETS else
+                     TARGET_LABELS.get(kind, kind) if kind in targets.CATALOG else
                      "Unknown target " + target.get("hex", ""))
             direction = zone.get("dir")
             prefix = (DIRECTION_LABELS[layout.DIRECTIONS.index(direction)]

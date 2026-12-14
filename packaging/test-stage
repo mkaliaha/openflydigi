@@ -14,15 +14,18 @@ test -x "$commands/openflydigi"
 grep -Fx "cd $runtime || exit 1" "$commands/openflydigi"
 grep -Fx 'exec /usr/bin/python3 -m gui "$@"' "$commands/openflydigi"
 test -s "$tree/gui/qml/Main.qml"
-for name in flydigi-devices flydigi-vader5 flydigid openflydigi-fetch-configs; do
-    target=${name#openflydigi-}
-    test -x "$commands/$name"
-    grep -Fx "exec /usr/bin/python3 $runtime/tools/$target \"\$@\"" "$commands/$name"
-    test -x "$tree/tools/$target"
-done
 export FLYDIGI_MOCK_BUS="$stage/mock.json"
 echo '{"hide_real":true,"devices":[{"kind":"pad","code":"k5","nickname":"StagePad"}]}' > "$FLYDIGI_MOCK_BUS"
-"$tree/tools/flydigi-devices" list | grep -F StagePad
+export HOME="$stage/home" XDG_CONFIG_HOME="$stage/config" XDG_DATA_HOME="$stage/data"
+export XDG_RUNTIME_DIR="$stage/run" XDG_CACHE_HOME="$stage/cache" XDG_STATE_HOME="$stage/state"
+unset PYTHONPATH
+mkdir -m 700 "$HOME" "$XDG_RUNTIME_DIR"
+cp packaging/appimage/AppRun "$stage/"
+check="$PWD/packaging/check-stage.py"
+(
+    cd "$HOME"
+    python3 -I "$check" "$stage"
+)
 
 echo '{"hide_real":true,"devices":[{"code":"f5","dialect":"gpa6"}]}' > "$FLYDIGI_MOCK_BUS"
 "$tree/tools/flydigi-vader5" --device mock:pad0 backup "$stage/vader.json"

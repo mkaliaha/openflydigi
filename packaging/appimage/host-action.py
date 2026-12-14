@@ -9,8 +9,11 @@ import sys
 import tempfile
 
 root = Path(__file__).resolve().parent
+sys.path.insert(0, str(root))  # The host interpreter runs with -I.
+from flydigi.host.commands import HOST_ACTIONS
+
 action, *args = sys.argv[1:]
-tool = {"setup": "apex5-setup", "relay": "flydigi-ds5-usbip"}.get(action)
+tool = HOST_ACTIONS.get(action)
 if tool is None:
     sys.exit("Unknown host action")
 

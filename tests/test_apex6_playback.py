@@ -4,17 +4,19 @@
 
 """Playback guards for Vader 7.2.2.8 and Pro 9.0.8.6, separate from the wire codec."""
 from dataclasses import replace
+from functools import partial
 import json
 import unittest
 
 from test_apex6_firmware import pad_for, run_cli
 from flydigi.application import vader5_edit
-from flydigi.domain import vader5
 from flydigi.drivers.vader5 import read_config
 from flydigi.storage import vader5 as vader5_backup
 from flydigi.codecs.gpa6 import actions as native_actions, inspection, layout, migration, playback, profile, rules
 from flydigi.mock.apex6 import FakeVader5
 
+
+describe_vader = partial(inspection.describe, rules=rules.VADER_7228)
 
 TURBO = dict(type="turbo_gamepad", button_id="x", turbo_interval_10ms=3)
 SHIFT = dict(type="layer_hold", layer_id=1)
@@ -104,7 +106,7 @@ class PlaybackTests(unittest.TestCase):
         self.assertIn("only one Toggle", first.message)
         self.assertIn("only one Double press", second.message)
         self.assertNotEqual(first.identity, second.identity)
-        self.assertEqual(vader5.inspect_mapping(config.blob)["playback_warnings"],
+        self.assertEqual(describe_vader(config.blob)["playback_warnings"],
                          [first.message, second.message])
         self.assertIn("only one Toggle", playback.button_edit_error(actions, previous=[]))
         # Repairing just Toggle must preserve the remaining Double press issue.
@@ -138,7 +140,7 @@ class PlaybackTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "only one"):
                     self.bind(invalid)
             self.current = self.bind(actions[2:])
-            self.assertNotIn("playback_warnings", vader5.inspect_mapping(self.current.mapping.blob))
+            self.assertNotIn("playback_warnings", describe_vader(self.current.mapping.blob))
 
     def test_shift_requires_base_and_a_different_destination_on_measured_images(self):
         self.current.mapping.ensure_layer(2)
@@ -151,10 +153,10 @@ class PlaybackTests(unittest.TestCase):
                 self.current.mapping.set_activators(**binding)
                 copy = vader5_backup.unpack_config(vader5_backup.pack_config(self.current))
                 self.assertEqual(copy.blocks(), self.current.blocks())
-                self.assertIn("Base", vader5.inspect_mapping(copy.mapping.blob)["playback_warnings"][0])
+                self.assertIn("Base", describe_vader(copy.mapping.blob)["playback_warnings"][0])
                 self.current = vader5_edit.edited(copy, dict(bindings=[dict(binding, activators=None)]))
         valid = self.bind([dict(type="simple", target=SHIFT)])
-        self.assertNotIn("playback_warnings", vader5.inspect_mapping(valid.mapping.blob))
+        self.assertNotIn("playback_warnings", describe_vader(valid.mapping.blob))
 
     def test_immediate_shift_on_a_shared_button_is_advisory_in_either_order(self):
         for target in (SHIFT, TOGGLE_SHIFT):
@@ -162,7 +164,7 @@ class PlaybackTests(unittest.TestCase):
                 actions = [dict(type=when, target=target), dict(type="timing_single", target="x")]
                 for order in (actions, actions[::-1]):
                     cfg = self.bind(order).mapping
-                    warnings = vader5.inspect_mapping(cfg.blob)["playback_warnings"]
+                    warnings = describe_vader(cfg.blob)["playback_warnings"]
                     self.assertTrue(any("M1" in w and "Long press" in w for w in warnings))
                     self.assertNotIn("playback_warnings", inspection.describe(cfg.blob))
         shared = [dict(type="simple", target=TOGGLE_SHIFT), dict(type="toggle", target="x")]
@@ -170,7 +172,7 @@ class PlaybackTests(unittest.TestCase):
         self.assertFalse(playback.button_playback_warnings([shared[0], dict(type="simple", target="none")]))
         cfg = self.bind([dict(type="timing_long", target=SHIFT), dict(type="timing_single", target="x")]).mapping
         cfg.set_activators("m2", [shared[0]])
-        self.assertNotIn("playback_warnings", vader5.inspect_mapping(cfg.blob))
+        self.assertNotIn("playback_warnings", describe_vader(cfg.blob))
 
     def test_pro_cli_copy_preserves_stored_release_with_overrides(self):
         pad = pad_for(110)
@@ -203,7 +205,7 @@ class PlaybackTests(unittest.TestCase):
                     stored.mapping.set_macro(7, bad)
                     copy = vader5_backup.unpack_config(vader5_backup.pack_config(stored))
                     self.assertEqual(copy.mapping.macro(7)["steps"], bad)
-                    self.assertIn("Release centres", vader5.inspect_mapping(copy.mapping.blob)["playback_warnings"][0])
+                    self.assertIn("Release centres", describe_vader(copy.mapping.blob)["playback_warnings"][0])
                     with self.assertRaisesRegex(ValueError, "Release centres"):
                         copy.mapping.set_macro(7, bad + bad, rules=rules.VADER_7228)
                 with self.assertRaisesRegex(ValueError, "Release centres"):
@@ -211,7 +213,7 @@ class PlaybackTests(unittest.TestCase):
                 for event in (0, 1):
                     repaired = dict(macro_id=7, steps=[first, dict(last, event=event)])
                     self.current = vader5_edit.edited(copy, dict(macros=[repaired]))
-                    self.assertNotIn("playback_warnings", vader5.inspect_mapping(self.current.mapping.blob))
+                    self.assertNotIn("playback_warnings", describe_vader(self.current.mapping.blob))
                 warnings = playback.macro_playback_warnings([first, dict(release, delay=0)])
                 self.assertTrue(any("same time" in w for w in warnings))
 
@@ -228,7 +230,7 @@ class PlaybackTests(unittest.TestCase):
                     if mode != "press_hold":
                         steps.append(dict(delay=25, key="x", event=0))
                     cfg.set_macro(7, steps, mode, layer=1)
-                    reported = vader5.inspect_mapping(cfg.blob).get("playback_warnings", [])
+                    reported = describe_vader(cfg.blob).get("playback_warnings", [])
                     draft = playback.macro_binding_warnings(cfg, cfg.macro(7, layer=1), layer=1)
                     clipped = kind != "simple" and mode in ("press_loop_immediate", "press_hold")
                     self.assertEqual(bool(reported), clipped)
@@ -240,7 +242,7 @@ class PlaybackTests(unittest.TestCase):
         cfg.set_macro(7, [dict(delay=0, key="x", event=1), dict(delay=12, key="x", event=0)],
                       "press_loop_immediate", layer=1)
         cfg.set_activators("c", [dict(type="pulse_press", target=ref)], layer=1)
-        self.assertNotIn("playback_warnings", vader5.inspect_mapping(cfg.blob))
+        self.assertNotIn("playback_warnings", describe_vader(cfg.blob))
 
     def test_hold_release_and_remaining_output_under_a_pulse(self):
         steps = [dict(key="x", delay=0, event=1), dict(key="x", delay=10, event=0)]
@@ -252,7 +254,7 @@ class PlaybackTests(unittest.TestCase):
                 cfg.set_macro(1, [steps[0], dict(steps[1], delay=delay)])
                 self.assertEqual(bool(playback.macro_binding_warnings(cfg, cfg.macro(1), layer=0)), clipped)
             cfg.set_macro(1, [*steps, dict(key="b", delay=5, event=1)])
-            self.assertIn("19 ms", vader5.inspect_mapping(cfg.blob)["playback_warnings"][0])
+            self.assertIn("19 ms", describe_vader(cfg.blob)["playback_warnings"][0])
             restored = vader5_backup.unpack_config(vader5_backup.pack_config(self.current))
             self.assertEqual(restored.mapping.blob, cfg.blob)
             restored.mapping.set_macro(2, copy_of=1, rules=rules.VADER_7228)
@@ -313,13 +315,13 @@ class PlaybackTests(unittest.TestCase):
         self.current.mapping.set_activators("m1", custom)
         blob = bytes(self.current.mapping.blob)
         self.assertNotIn("playback_warnings", inspection.describe(blob))
-        warnings = vader5.inspect_mapping(blob)["playback_warnings"]
+        warnings = describe_vader(blob)["playback_warnings"]
         self.assertEqual(len(warnings), 3)
         self.assertTrue(all("Layer 0 M1" in w and "after release" in w for w in warnings))
         self.assertEqual(vader5_backup.unpack_config(vader5_backup.pack_config(self.current)).mapping.blob, blob)
         for i in range(1, 4):
             self.current = self.bind(custom[i:])
-            warnings = vader5.inspect_mapping(self.current.mapping.blob).get("playback_warnings", [])
+            warnings = describe_vader(self.current.mapping.blob).get("playback_warnings", [])
             self.assertEqual(len(warnings), 3 - i)
         self.assertEqual(self.current.mapping.activators("m1")[0]["target"]["id"], "x")
 
@@ -329,12 +331,12 @@ class PlaybackTests(unittest.TestCase):
             self.current.mapping.set_activators("m1", [stored])
             copy = vader5_backup.unpack_config(vader5_backup.pack_config(self.current))
             self.assertEqual(copy.blocks(), self.current.blocks())
-            warnings = vader5.inspect_mapping(copy.mapping.blob)["playback_warnings"]
+            warnings = describe_vader(copy.mapping.blob)["playback_warnings"]
             self.assertIn("While held with Toggle Shift", warnings[0])
             self.current = self.bind([dict(stored, type="simple")])
-            self.assertNotIn("playback_warnings", vader5.inspect_mapping(self.current.mapping.blob))
+            self.assertNotIn("playback_warnings", describe_vader(self.current.mapping.blob))
         edited = self.bind([dict(type="toggle", target=TOGGLE_SHIFT)])
-        self.assertIn("skip a press", vader5.inspect_mapping(edited.mapping.blob)["playback_warnings"][0])
+        self.assertIn("skip a press", describe_vader(edited.mapping.blob)["playback_warnings"][0])
 
     def test_shift_on_release_can_alternate_or_leave_on_a_long_press(self):
         pad = pad_for(110)
@@ -373,12 +375,12 @@ class PlaybackTests(unittest.TestCase):
                                (5, [dict(type="btn_mouse", mouse_id=i) for i in range(5)]),
                                (5, keys)):
             actions = [dict(type="simple", target=t) for t in targets]
-            self.assertNotIn("playback_warnings", vader5.inspect_mapping(self.bind(actions[:limit]).mapping.blob))
+            self.assertNotIn("playback_warnings", describe_vader(self.bind(actions[:limit]).mapping.blob))
             if limit < 5:
                 repeated = [actions[0], *actions[:limit]]
-                self.assertNotIn("playback_warnings", vader5.inspect_mapping(self.bind(repeated).mapping.blob))
+                self.assertNotIn("playback_warnings", describe_vader(self.bind(repeated).mapping.blob))
             for order in (actions, actions[::-1]):
-                decoded = vader5.inspect_mapping(self.bind(order).mapping.blob)
+                decoded = describe_vader(self.bind(order).mapping.blob)
                 self.assertEqual("playback_warnings" in decoded, limit < 5)
         self.assertIn("physical hold", playback.button_playback_warnings([dict(type="toggle", target=SHIFT)])[0])
 
@@ -397,7 +399,7 @@ class PlaybackTests(unittest.TestCase):
             config.set_trigger_zones("left", [zone])
             config.set_stick_zones("right", [dict(zone, dir="up")])
             config.set_macro(1, [dict(target=silent, event=1, delay=0), dict(target=silent, event=0, delay=20)])
-            warnings = vader5.inspect_mapping(config.blob)["playback_warnings"]
+            warnings = describe_vader(config.blob)["playback_warnings"]
             self.assertEqual(len(warnings), 4)
             self.assertTrue(all("no output" in w for w in warnings))
 
@@ -419,7 +421,7 @@ class PlaybackTests(unittest.TestCase):
             for kind in ("timing_long", "toggle", "pulse_press"):
                 actions[0]["type"] = kind
                 cfg = self.bind(actions).mapping
-                warnings = vader5.inspect_mapping(cfg.blob).get("playback_warnings", [])
+                warnings = describe_vader(cfg.blob).get("playback_warnings", [])
                 slower = replace(rules.VADER_7228, long_press_ms=450)
                 predicted = inspection.playback_issues(cfg.blob, rules=slower)
                 self.assertEqual(bool(predicted), kind != "timing_long" or duration >= 450)
@@ -440,7 +442,7 @@ class PlaybackTests(unittest.TestCase):
                     cfg.set_macro(i, steps)
                     actions.append(dict(type="simple", target=dict(type="macro", macro_id=i)))
                 cfg.set_activators("m1", actions)
-                warnings = vader5.inspect_mapping(cfg.blob).get("playback_warnings", [])
+                warnings = describe_vader(cfg.blob).get("playback_warnings", [])
                 self.assertEqual(any(label in w for w in warnings), delay < 20)
                 draft = cfg.macro(0)
                 draft["steps"][0]["delay"] = 20 if delay < 20 else 0
@@ -461,7 +463,7 @@ class PlaybackTests(unittest.TestCase):
                            for i in range(5)]
                 edited = self.bind(actions)
                 self.assertEqual(edited.mapping.activators("m1"), actions)
-                warnings = vader5.inspect_mapping(edited.mapping.blob)["playback_warnings"]
+                warnings = describe_vader(edited.mapping.blob)["playback_warnings"]
                 self.assertEqual(len(warnings), 1)
                 self.assertIn("500 ms or less", warnings[0])
                 self.assertIn("4 macros", warnings[0])
@@ -493,7 +495,7 @@ class PlaybackTests(unittest.TestCase):
                 result = vader5_edit.edited(self.current, dict(macros=[dict(macro_id=1, steps=steps)]))
                 copy = vader5_backup.unpack_config(vader5_backup.pack_config(result))
                 self.assertEqual(copy.mapping.macro(1)["steps"], steps)
-                issues = vader5.inspect_mapping(copy.mapping.blob).get("playback_warnings", [])
+                issues = describe_vader(copy.mapping.blob).get("playback_warnings", [])
                 self.assertEqual(any("zero trigger press" in w for w in issues), press == 0)
                 self.assertEqual(any("Release ignores" in w for w in issues), release != 0)
 
@@ -577,7 +579,7 @@ class PlaybackTests(unittest.TestCase):
         steps = [dict(key=key, event=e, delay=0) for e in (1, 0) for key in ("x", "y")]
         for mode in ("press_once", "press_loop_immediate"):
             self.current.mapping.set_macro(1, steps, mode)
-            warnings = vader5.inspect_mapping(self.current.mapping.blob)["playback_warnings"]
+            warnings = describe_vader(self.current.mapping.blob)["playback_warnings"]
             self.assertEqual(len(warnings), 2)
             self.assertIn("macro 1. Step 3", warnings[0])
             self.assertEqual(self.current.mapping.macro(1)["steps"], steps)

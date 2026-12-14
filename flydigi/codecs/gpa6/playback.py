@@ -5,7 +5,7 @@
 from dataclasses import dataclass, field, replace
 
 from ...domain import controls
-from . import layout
+from . import layout, targets
 from . import macros as macro_codec
 from .actions import BUTTONS, decode_activators, decode_target, encode_target
 from .layout import DIRECTIONS
@@ -16,7 +16,6 @@ from .wire import ProtocolError
 
 PULSE_MS = 19
 _PULSES = ("pulse_press", "pulse_release", "timing_single")
-CONSUMER_IDS = (*range(13), *range(100, 113))
 
 
 @dataclass(frozen=True)
@@ -58,12 +57,9 @@ def _target_problem(target):
     """Silent outputs in the two measured engines. Keep the wire codec lossless."""
     if isinstance(target, str):
         return None
-    if target["type"] == "btn_consumer" and target["consumer_id"] not in CONSUMER_IDS:
-        return _Problem("silent_consumer", f"Consumer key ID {target['consumer_id']} produces no output. "
-                        "Choose an ID from 0–12 or 100–112.")
-    if target["type"] == "btn_keyboard" and not target["key_id"] and not target.get("modifier"):
-        return _Problem("silent_keyboard", "Keyboard usage 0 without a modifier produces no output. "
-                        "Choose a key or set a modifier.")
+    spec = targets.CATALOG.get(target["type"])
+    if spec and spec.warning and (warning := spec.warning(target)):
+        return _Problem(warning.code, warning.message)
     return None
 
 
@@ -145,12 +141,12 @@ def macro_binding_warnings(config, macro, *, layer, rules=APEX_PRO_9086):
     return bindings
 
 
-def _key_chord_problems(targets):
+def _key_chord_problems(outputs):
     keys, consumer = set(), set()
-    for target in targets:
+    for target in outputs:
         if target["type"] == "btn_keyboard" and target["key_id"] not in (0, 255):
             keys.add(target["key_id"])
-        elif target["type"] == "btn_consumer" and target["consumer_id"] in CONSUMER_IDS:
+        elif target["type"] == "btn_consumer" and target["consumer_id"] in targets.CONSUMER_IDS:
             consumer.add(target["consumer_id"])
     if len(keys) > 3:
         yield _Problem("keyboard_chord", "The controller can emit only 3 keyboard keys at a time.")

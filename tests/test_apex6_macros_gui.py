@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test_apex6_gui import MockBusTests, QT, until
 from flydigi import evdev, macros, mock
 from flydigi.drivers import apex_profiles
-from flydigi.codecs.gpa6 import actions, blocks, macros as native_macros, profile as xmul
+from flydigi.codecs.gpa6 import actions, targets, blocks, macros as native_macros, profile as xmul
 from flydigi.codecs import legacy as legacy_codec
 from flydigi.mock.apex6 import FakeApex6
 from gui.app import App
@@ -59,7 +59,7 @@ class MacroModelTests(unittest.TestCase):
             editor.delay, editor.event = step["delay"], 1 - step["event"]
             target = actions.decode_target(actions.encode_target(native_macros.step_target(step)))
             editor.target = native_macros.TARGET_TYPES.index(target["type"])
-            for i, (field, _, _) in enumerate(actions.TARGETS[target["type"]][1]):
+            for i, (field, _, _) in enumerate(targets.CATALOG[target["type"]].fields):
                 choices = editor._targets._choices(field)
                 value = [v for v, _ in choices].index(target[field]) if choices else target[field]
                 editor.setField(i, value)
@@ -546,9 +546,9 @@ class MacroWorkerTests(unittest.TestCase):
         editor.interval = 123
         editor.commit()
         profile.nativeButtons.addAction()
-        profile.nativeButtons.target = list(actions.TARGETS).index("macro")
+        profile.nativeButtons.target = list(targets.CATALOG).index("macro")
         profile.nativeTriggers.addZone()
-        profile.nativeTriggers.target = list(actions.TARGETS).index("macro")
+        profile.nativeTriggers.target = list(targets.CATALOG).index("macro")
         profile.write(False)
         until(lambda: not profile.writing)
         self.assertFalse(self.errors)

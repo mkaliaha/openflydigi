@@ -7,6 +7,9 @@ Names follow the native target model; gamepad IDs also accept our button names.
 This is a wire codec, not a claim that every target works in every USB mode.
 """
 
+from . import targets
+
+
 BUTTONS = {name: i for i, name in enumerate((
     "a", "b", "x", "y", "lb", "rb", "back", "start", "ls", "rs",
     "up", "down", "left", "right", "c", "z", "m1", "m2", "m3", "m4", "m5", "m6"))}
@@ -14,25 +17,6 @@ ONBOARD_OUTPUTS = tuple(name for name, number in BUTTONS.items() if number < 14)
 MAX_TURBO_110 = 6553  # units of 10 ms
 ACTIVATORS = ("simple", "timing_single", "timing_long", "timing_double",
               "pulse_press", "pulse_release", "toggle")
-
-# Wire kind, then (field, minimum, maximum). All unused target bytes are reserved.
-TARGETS = {
-    "btn_gamepad": (0, (("id", 0, 255),)),
-    "btn_keyboard": (1, (("key_id", 0, 255), ("modifier", 0, 255))),
-    "btn_mouse": (2, (("mouse_id", 0, 4),)),
-    "btn_consumer": (3, (("consumer_id", 0, 255),)),
-    "turbo_gamepad": (10, (("button_id", 0, 255), ("turbo_interval_10ms", 1, 65535))),
-    "layer_hold": (20, (("layer_id", 0, 3),)),
-    "layer_toggle": (21, (("layer_id", 0, 3),)),
-    "macro": (30, (("macro_id", 0, 255),)),
-    "simulate_mouse_move": (40, (("delta_x", -128, 127), ("delta_y", -128, 127))),
-    "simulate_mouse_wheel": (41, (("delta_wheel", -128, 127),)),
-    "simulate_joystick_left": (42, (("axis_x", -128, 127), ("axis_y", -128, 127))),
-    "simulate_joystick_right": (43, (("axis_x", -128, 127), ("axis_y", -128, 127))),
-    "simulate_linear_left": (44, (("linear_value", 0, 255),)),
-    "simulate_linear_right": (45, (("linear_value", 0, 255),)),
-    "simulate_moto": (46, (("motor_value_left", 0, 255), ("motor_value_right", 0, 255))),
-}
 
 
 def encode_target(target, *, previous=None):
@@ -43,9 +27,10 @@ def encode_target(target, *, previous=None):
     """
     if isinstance(target, str):
         target = {"type": "btn_gamepad", "id": target}
-    if not isinstance(target, dict) or not isinstance(target.get("type"), str) or target["type"] not in TARGETS:
+    if not isinstance(target, dict) or not isinstance(target.get("type"), str) or target["type"] not in targets.CATALOG:
         raise ValueError("unsupported action target type")
-    kind, fields = TARGETS[target["type"]]
+    spec = targets.CATALOG[target["type"]]
+    kind, fields = spec.kind, spec.fields
     if set(target) - {"type", *(field[0] for field in fields)}:
         raise ValueError("unknown action target field")
     raw = bytearray(previous) if previous is not None and len(previous) == 4 and previous[0] == kind else bytearray(4)
@@ -69,7 +54,7 @@ def decode_target(raw):
     """Describe known targets; retain unknown targets as read-only raw bytes."""
     if len(raw) != 4:
         raise ValueError("an action target must contain four bytes")
-    found = next(((name, fields) for name, (kind, fields) in TARGETS.items() if kind == raw[0]), None)
+    found = next(((name, spec.fields) for name, spec in targets.CATALOG.items() if spec.kind == raw[0]), None)
     if found is None:
         return {"type": "unknown", "hex": bytes(raw).hex()}
     name, fields = found
@@ -90,3 +75,42 @@ def decode_target(raw):
 def decode_activators(raw):
     return [{"type": ACTIVATORS[raw[i]] if raw[i] < len(ACTIVATORS) else raw[i],
              "target": decode_target(raw[i + 1:i + 5])} for i in range(0, len(raw), 5)]
+
+
+def preserve_reserved(records, previous, *, prefix, suffix=0):
+    """Match surviving actions before inheriting reserved bytes on in-place edits.
+
+    The prefix is a gesture, zone or macro event. A macro's trailing timestamp
+    may change when an earlier step is removed. Match each occurrence once,
+    preferring unchanged positions for indistinguishable duplicates.
+    """
+    if not previous or not records:
+        return bytes(records)
+    stride = prefix + 4 + suffix
+
+    def decoded(raw):
+        return {offset: (raw[offset - prefix:offset], decode_target(raw[offset:offset + 4]))
+                for offset in range(prefix, len(raw), stride)}
+
+    old, new = decoded(previous), decoded(records)
+    matches = {}
+    for offset, row in new.items():
+        if old.get(offset) == row:
+            matches[offset] = offset
+            del old[offset]
+    for offset, row in new.items():
+        if offset in matches:
+            continue
+        moved = next((pos for pos, entry in old.items() if entry == row), None)
+        if moved is not None:
+            matches[offset] = moved
+            del old[moved]
+
+    result = bytearray(records)
+    for offset, (_, target) in new.items():
+        if offset in matches:
+            start = matches[offset]
+            result[offset:offset + 4] = previous[start:start + 4]
+        elif offset in old:
+            result[offset:offset + 4] = encode_target(target, previous=previous[offset:offset + 4])
+    return bytes(result)

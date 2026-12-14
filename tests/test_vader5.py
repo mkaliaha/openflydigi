@@ -21,8 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from flydigi import blobs, device, factory_config, gpa6, identity, profile_write, registry, settings
 from flydigi.application import vader5_edit
-from flydigi.codecs.gpa6 import blocks, inspection, migration, profile as xmul
-from flydigi.domain import vader5 as drafts
+from flydigi.codecs.gpa6 import blocks, inspection, migration, profile as xmul, rules
 from flydigi.drivers import apex_profiles, vader5
 from flydigi.storage import apex6, vader5 as backup
 from flydigi.codecs import legacy
@@ -214,12 +213,12 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(bytes(config.blob), before)
         self.assertEqual(upgraded.layer_ids(), [0, 1, 2, 3])
         self.assertEqual(upgraded.activators("c", layer=3), config.activators("c", layer=3))
-        self.assertNotIn("activation_warnings", drafts.inspect_mapping(upgraded.blob))
+        self.assertNotIn("activation_warnings", inspection.describe(upgraded.blob, rules=rules.VADER_7228))
 
     def test_110_diagnostics_distinguish_sources_from_unloadable_outputs(self):
         config = xmul.MappingConfig(self.pad.ram(5))
         config.set_activators("m1", [{"type": "simple", "target": "none"}])
-        self.assertNotIn("activation_warnings", drafts.inspect_mapping(config.blob))
+        self.assertNotIn("activation_warnings", inspection.describe(config.blob, rules=rules.VADER_7228))
         config = xmul.MappingConfig(migration.upgrade_to_110(config.blob))
         config.set_activators("c", [])
         config.set_activators("z", [{"type": "simple", "target": "m2"}])
@@ -254,7 +253,7 @@ class SnapshotTests(unittest.TestCase):
             self.assertEqual(copy.blocks(), stored.blocks())
             edit = {"source": "c", "layer": 1, "activators": actions[:1]}
             repaired = vader5_edit.edited(copy, {"bindings": [edit, dict(edit, layer=0)]})
-            self.assertNotIn("playback_warnings", drafts.inspect_mapping(repaired.mapping.blob))
+            self.assertNotIn("playback_warnings", repaired.describe_mapping())
             with self.assertRaisesRegex(ValueError, "only one"):
                 vader5_edit.edited(repaired, {"bindings": [dict(edit, activators=actions)]})
             cleared = vader5_edit.edited(copy, {"bindings": [dict(edit, activators=None)]})
@@ -267,7 +266,7 @@ class SnapshotTests(unittest.TestCase):
             actions = [{"type": kind, "target": key} for kind, key in zip(kinds, "abxy")]
             edited = vader5_edit.edited(current, {"bindings": [{"source": "c", "activators": actions}]})
             self.assertEqual([a["type"] for a in edited.mapping.activators("c")], list(kinds))
-            self.assertNotIn("playback_warnings", drafts.inspect_mapping(edited.mapping.blob))
+            self.assertNotIn("playback_warnings", edited.describe_mapping())
 
     def test_fixed_long_press_preserves_the_stored_header_while_double_press_is_editable(self):
         self.pad.configs[0][5] = xmul.timing(self.pad.ram(5), long_ms=725)
@@ -275,7 +274,7 @@ class SnapshotTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "300 ms"):
             vader5_edit.edited(current, {"timing": {"long_ms": 120, "double_ms": 89}})
         edited = vader5_edit.edited(current, {"timing": {"double_ms": 89}})
-        decoded = drafts.inspect_mapping(edited.mapping.blob)
+        decoded = edited.describe_mapping()
         self.assertEqual(decoded["long_press_ms"], 725)
         self.assertEqual(decoded["effective_long_press_ms"], 300)
         self.assertEqual(decoded["double_press_ms"], 89)

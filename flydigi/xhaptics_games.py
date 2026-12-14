@@ -29,7 +29,7 @@ class Game:
 
     @property
     def path(self):
-        return presets.game_profile("default")
+        return presets.default_profile()
 
 
 @dataclass(frozen=True)
@@ -44,7 +44,7 @@ class Package(Game):
 
     @property
     def path(self):
-        return self.override if self.override.is_file() else presets.game_profile("default")
+        return self.override if self.override.is_file() else presets.default_profile()
 
 
 @dataclass(frozen=True)
@@ -265,7 +265,7 @@ def validate_profile(config, gid):
 
 def install(package):
     """Verify the published archive before replacing the active game JSON."""
-    default = json.loads(presets.game_profile("default").read_bytes())
+    default = json.loads(presets.default_profile().read_bytes())
     blob = _download(package.url, MAX_PACKAGE)
     if hashlib.sha256(blob).hexdigest() != package.digest:
         raise ValueError(f"SHA-256 mismatch for game {package.gid}")
