@@ -77,7 +77,7 @@ class App(QObject):
         self._setup = SetupModel(self)
         self._xhaptics = XHapticsModel(self)
         self._xhaptics.refreshDevices.connect(self._devices.refresh)
-        self.selection = Selection(self._devices, self._device, self._settings, self._screen,
+        self.selection = Selection(self._devices, self._device, self._dock, self._settings, self._screen,
                                    self._vader5, self._xhaptics)
         self.selection.readyChanged.connect(self.padReadyChanged)
         self.selection.selectionChanged.connect(self.padSelectionChanged)
@@ -128,15 +128,6 @@ class App(QObject):
 
         self._profile.setSlotCount(PROFILE_COUNT)
         self._games.load()
-
-        # The picker feeding the worker, and the worker feeding it back. The
-        # dock model asks for its own reads, because which dock it is showing
-        # is its own state and nothing else needs to know.
-        #
-        # The pad's re-read is deliberately *not* hung off the picker's signal:
-        # see `worker.select_pad`. It is hung off the worker's reply, in
-        # `start()`, so the reads are queued behind a switch that has happened.
-        self._devices.dockSelected.connect(self._dock.setSelector)
 
         self._navigation = Navigation(self, controllers, select_device=self._select_device)
         self._vader5.openRequested.connect(self._navigation.controllerRequested)
@@ -225,8 +216,8 @@ class App(QObject):
         self.selection.beginPolling()
 
     @Slot(bool)
-    def setWindowVisible(self, visible):
-        self.selection.setWindowVisible(visible)
+    def setWindowActive(self, active):
+        self.selection.setWindowActive(active)
 
     @Slot()
     def refreshSettings(self):

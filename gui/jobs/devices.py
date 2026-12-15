@@ -7,6 +7,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from flydigi import ds5_session, host_client
 from flydigi.drivers import vader5
+from flydigi.runtime import inventory
 from flydigi.storage import packages
 
 from . import reports
@@ -42,11 +43,18 @@ class ScanDevices(Task):
     what the list should show.
     """
     needs_ready = False
+    nodes_only: bool = False
 
     def run(self, io: DeviceExecutor):
         try:
+            if self.nodes_only:
+                remaining = io.nodes.removals()
+                if remaining is not None:
+                    io.publish(reports.DevicesChanged(remaining))
+                return
             ScanRelays().run(io)
             entries = ds5_session.discover(io._sessions, helper_error=io._session_error)
+            io.nodes = inventory.NodeWatch(entries)
         except OSError as exc:
             io.publish(reports.Failed(f"looking for devices: {exc}"))
         else:

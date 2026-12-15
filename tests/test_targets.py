@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 from threading import Event
 import unittest
 from unittest.mock import patch
@@ -21,10 +22,23 @@ from flydigi.drivers.settings import read_settings
 from flydigi.mock.apex6 import FakeApex6, FakeVader5
 from flydigi.mock.pad import FakePad
 from flydigi.mock.dock import FakeDock
-from flydigi.runtime import controller
+from flydigi.runtime import controller, inventory
 
 
 class Targets(unittest.TestCase):
+    def test_passive_node_check_retires_reused_paths_but_preserves_session_rows(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "hidraw0"
+            path.touch()
+            owner = dict(path="uid:" + "ab" * 16, relay_only=True)
+            watch = inventory.NodeWatch([dict(path=str(path)), owner])
+            self.assertIsNone(watch.removals())
+            replacement = path.with_name("new")
+            replacement.touch()
+            replacement.replace(path)
+            self.assertEqual(watch.removals(), [owner])
+            self.assertIsNone(watch.removals())
+
     def test_selected_binding_uses_one_identification_and_never_switches_protocol(self):
         for pad, driver in ((FakePad(), Driver.LEGACY), (FakeApex6(), Driver.APEX6)):
             with self.subTest(driver=driver), patch.object(registry, "find", return_value={
