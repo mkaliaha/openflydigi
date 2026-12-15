@@ -16,10 +16,13 @@ Enable in game: HUD and Gameplay -> Data Out -> ON, IP 127.0.0.1, port 5300.
 import json
 import socket
 import struct
-import time
+from time import monotonic
+
+from . import effects
 
 
 FORZA_DATA_OUT_PORT = 5300
+TELEMETRY_TIMEOUT = 0.5
 
 # Packet length -> offset applied to post-sled fields. Anything else is ignored.
 BUFFER_OFFSETS = {311: 0, 324: 12}
@@ -216,9 +219,6 @@ def _match(action, packet, last):
     return result
 
 
-from .effects import common_effect_payload as effect_payload  # noqa: E402
-
-
 class Engine:
     """Evaluates the rule config and emits trigger effects.
 
@@ -231,23 +231,40 @@ class Engine:
         self.ctrl = controller
         self.verbose = verbose
         self.last_packet = None
+        self.expires_at = None
         self.applied = {}       # side -> (mode, params tuple)
-        self.pending = []       # [(due_timestamp, side, mode, params, name)]
+        self.pending = None     # one delayed (due, side, mode, params, name)
 
     def _emit(self, side, mode, params, label):
         key = (mode, tuple(params))
         if self.applied.get(side) == key:
             return False
-        self.ctrl.send(effect_payload(side, mode, params), wait=0.0)
+        self.ctrl.send(effects.common_effect_payload(side, mode, params), wait=0.0)
         self.applied[side] = key
         if self.verbose:
             name = "left" if side == 1 else "right"
             print(f"  [{name}] mode={mode} params={list(params)}  ({label})", flush=True)
         return True
 
+    def _pause(self, reason):
+        if self.expires_at is None:
+            return
+        self.expires_at = None
+        self.pending = None
+        self.last_packet = None
+        self.applied.clear()
+        result = effects.reset_triggers(self.ctrl)
+        if self.verbose or not result.confirmed:
+            print(f"[forza] {reason} — trigger reset acknowledgements: {result.summary()}", flush=True)
+
     def feed(self, packet):
-        """Process one telemetry packet."""
-        self.flush_pending()
+        """Menu packets stop playback before any delayed effect can fire."""
+        if not packet["IsRaceOn"]:
+            self._pause("menu")
+            return
+        now = monotonic()
+        self.flush_pending(now)
+        self.expires_at = now + TELEMETRY_TIMEOUT
         for action in self.actions:
             if not _match(action, packet, self.last_packet):
                 continue
@@ -261,20 +278,34 @@ class Engine:
             if duration and after and not self.pending:
                 after_side = SIDE_BY_NAME.get((after.get("side") or "").lower())
                 if after_side:
-                    self.pending.append((
-                        time.time() + float(duration), after_side,
+                    self.pending = (
+                        now + float(duration), after_side,
                         after.get("mode", 0), after.get("params") or [],
                         (action.get("name", "?") + " (after)"),
-                    ))
+                    )
             break  # first match wins, as in TryParseData
         self.last_packet = packet
 
-    def flush_pending(self):
-        now = time.time()
-        due = [p for p in self.pending if p[0] <= now]
-        self.pending = [p for p in self.pending if p[0] > now]
-        for _, side, mode, params, label in due:
+    def flush_pending(self, now=None):
+        """Expiry takes precedence even if a new driving packet has arrived."""
+        if now is None:
+            now = monotonic()
+        if self.expires_at is not None and now >= self.expires_at:
+            self._pause("telemetry timeout")
+        elif self.pending and now >= self.pending[0]:
+            _, side, mode, params, label = self.pending
+            self.pending = None
             self._emit(side, mode, params, label)
+
+    def receive_timeout(self):
+        """Unrecognized traffic must not extend the last driving packet's lifetime."""
+        if self.expires_at is None:
+            return TELEMETRY_TIMEOUT
+        deadline = self.expires_at
+        if self.pending:
+            deadline = min(deadline, self.pending[0])
+        # A zero socket timeout switches recvfrom to nonblocking mode.
+        return max(0.001, deadline - monotonic())
 
 
 def load_config(path):
@@ -286,5 +317,5 @@ def listen(port=FORZA_DATA_OUT_PORT, bind="127.0.0.1"):
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     sock.bind((bind, port))
-    sock.settimeout(0.5)
+    sock.settimeout(TELEMETRY_TIMEOUT)
     return sock

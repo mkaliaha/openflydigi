@@ -187,6 +187,10 @@ tools/flydigi-monitor --probe "$monitor_dir/GAME.json"
 tools/flydigi-monitor "$monitor_dir/GAME.json"
 ~~~
 
+On Apex 5, Forza returns both triggers to Normal when you enter a menu or
+when 500 ms pass without valid telemetry. The listener stays open and resumes
+effects when driving data returns. This works in Auto and standalone mode.
+
 The Forza parser has built-in layouts for 311-byte packets at offset 0 and
 324-byte packets at offset 12. Use `--accept LEN:OFFSET` only after verifying a
 newer packet layout.
