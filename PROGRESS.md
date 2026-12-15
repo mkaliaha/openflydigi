@@ -164,7 +164,7 @@ See the [xHaptics coverage and limits](docs/development/xhaptics.md#coverage-and
 | Apex 5 route | Evidence |
 |---|---|
 | Vibration binding | Death Stranding 2 drove the triggers with game rumble. |
-| Forza telemetry | Forza Data Out drove the rule engine over UDP port 5300. |
+| Forza telemetry | Forza Horizon 6 drove the triggers over UDP port 5300. The operator confirmed menu handling on Apex 5. A loopback test with a mock pad verified the 500 ms timeout. |
 | DSX listener | [Simulated packets](tests/test_dsx.py) on UDP port 7878. Third-party mods are separate. |
 | Memory monitor | Dark Souls: Remastered worked with its matching game configuration. |
 | Virtual DualSense | Deathloop worked over uhid and USB/IP. USB/IP adds haptic audio. The virtual pad and audio stream survived physical-pad sleep and reconnect. |

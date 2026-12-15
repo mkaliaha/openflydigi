@@ -12,13 +12,17 @@ to exercise the downloaded Flydigi rules with the same packets.
     python3 tests/test_forza.py
 """
 import os
+import socket
 import struct
 import sys
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from flydigi import forza, games  # noqa: E402
+from flydigi.cli import forza as cli
 from tests import game_data
+from tests.fake_pad import FakePad
 
 
 def make_packet(length=324, **values):
@@ -33,16 +37,19 @@ def make_packet(length=324, **values):
     return bytes(buf)
 
 
-class Recorder:
-    """Stands in for a Controller, capturing packets instead of writing them."""
+class Recorder(FakePad):
+    """Record both the live effects and acknowledged Normal commands."""
 
     def __init__(self):
+        super().__init__()
         self.sent = []
 
-    def send(self, buf, wait=0.0):
-        # payload layout: [4]=10, [5]=applyFlag, [6]=side, [7]=mode, [8..]=params
+    def send(self, buf, wait=0.3, until=None):
         self.sent.append((buf[3], buf[6], buf[7], list(buf[8:13])))
-        return []
+        return super().send(buf, wait=wait, until=until)
+
+    def modes(self):
+        return [(side, mode) for _cmd, side, mode, _params in self.sent]
 
 
 def run_case(cfg, name, packets, expect=None, forbid=None):
@@ -58,7 +65,7 @@ def run_case(cfg, name, packets, expect=None, forbid=None):
         parsed = forza.parse(raw)
         assert parsed is not None, "packet failed to parse"
         engine.feed(parsed)
-    got = [(side, mode) for _cmd, side, mode, _p in rec.sent]
+    got = rec.modes()
     ok = True
     if expect is not None:
         ok = ok and expect in got
@@ -68,6 +75,99 @@ def run_case(cfg, name, packets, expect=None, forbid=None):
     if not ok:
         print(f"        expected={expect} forbid={forbid} got={got}")
     return ok
+
+
+def test_menu(cfg):
+    for length in (311, 324):
+        pad = Recorder()
+        engine = forza.Engine(cfg, pad)
+        slip = forza.parse(make_packet(length, Gear=3, TireSlipRatioRearRight=0.9))
+        brake = forza.parse(make_packet(length, Gear=3, Speed=40, Brake=120, TireSlipRatioRearRight=0.9))
+        menu = forza.parse(make_packet(length, IsRaceOn=0, Gear=4, Accelerator=180))
+        engine.feed(menu)
+        assert not pad.sent
+        engine.feed(slip)
+        engine.feed(brake)
+        engine.feed(menu)
+        engine.feed(menu)
+        assert pad.live_effects == {1: (0, []), 2: (0, [])}
+        # The held brake matches on resume. The next frame reaches the slip rule.
+        engine.feed(brake)
+        engine.feed(brake)
+        assert pad.modes() == [(2, 2), (1, 2), (1, 0), (2, 0), (1, 2), (2, 2)], pad.sent
+    print("  PASS  menu releases both sides once and driving resumes with fresh rules")
+    return True
+
+
+def test_delayed_effects():
+    cfg = {"actions": [{
+        "filters": [{"key": "Brake", "changed": True}],
+        "trigger": {"side": "left", "mode": 2},
+        "duration": 0.25, "afterTrigger": {"side": "left", "mode": 1},
+    }]}
+    pad = Recorder()
+    engine = forza.Engine(cfg, pad)
+    brake = forza.parse(make_packet(Brake=100))
+    with patch.object(forza, "monotonic", return_value=0.0) as clock:
+        engine.feed(brake)
+        assert engine.receive_timeout() == 0.25
+        clock.return_value = 0.25
+        engine.feed(forza.parse(make_packet(IsRaceOn=0)))
+        clock.return_value = 1.0
+        engine.flush_pending()
+        assert pad.modes() == [(1, 2), (1, 0), (2, 0)]
+        engine.feed(brake)
+        # A late packet arrives before the socket reports a timeout.
+        clock.return_value = 1.6
+        engine.feed(brake)
+        assert pad.modes()[3:] == [(1, 2), (1, 0), (2, 0), (1, 2)]
+        clock.return_value = 1.85
+        engine.flush_pending()
+        assert pad.modes()[-1] == (1, 1)
+    print("  PASS  menu and expiry cancel delayed effects, fresh timers still fire")
+    return True
+
+
+def test_listener(path):
+    pad = Recorder()
+    drive = make_packet(Gear=3, TireSlipRatioRearRight=0.9)
+    menu = make_packet(IsRaceOn=0)
+    # None means recvfrom timed out. Junk must neither refresh nor mask expiry.
+    events = [(0, None), (1, drive), (1.25, drive), (1.749, b"?"), (1.75, None),
+              (2.25, None), (3, drive), (3.5, b"?"), (3.6, drive), (3.7, menu)]
+
+    with patch.object(forza, "monotonic", return_value=0) as clock, \
+            patch.object(forza, "listen") as listen, \
+            patch.object(cli.registry, "open_capable_pad", return_value=pad) as open_pad, \
+            patch.object(cli, "log"):
+        def receive(_size):
+            waits[clock.return_value] = listen.return_value.settimeout.call_args.args[0]
+            try:
+                clock.return_value, raw = next(events_left)
+            except StopIteration:
+                raise KeyboardInterrupt
+            if raw is None:
+                raise socket.timeout
+            return raw, None
+
+        listen.return_value.recvfrom.side_effect = receive
+        args = ["--config", str(path), "--quiet"]
+        waits = {}
+        events_left = iter(events)
+        status = cli.main(args)
+        assert status == 0
+        assert 0 < waits[1.749] < 0.002, waits
+        assert waits[1.75] == waits[3.5] == 0.5, waits
+        reset = [(1, 0), (2, 0)]
+        # Three pauses (silence, junk, menu) plus the independent exit cleanup.
+        assert pad.modes() == ([(2, 2)] + reset) * 3 + reset, pad.sent
+        open_pad.reset_mock()
+        events_left = iter(events)
+        status = cli.main(args + ["--dump"])
+        assert status == 0
+        open_pad.assert_not_called()
+    print("  PASS  listener expires at 500 ms despite junk, stays idle and keeps dump read-only")
+    return True
 
 
 def main():
@@ -133,6 +233,10 @@ def main():
     print(f"  {'PASS' if dedup_ok else 'FAIL'}  identical effect sent once, not per packet"
           f" ({len(rec.sent)} write(s))")
     results.append(dedup_ok)
+
+    results.append(test_menu(cfg))
+    results.append(test_delayed_effects())
+    results.append(test_listener(path))
 
     print(f"\n{sum(results)}/{len(results)} passed")
     return 0 if all(results) else 1

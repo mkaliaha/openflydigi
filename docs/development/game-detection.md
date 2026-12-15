@@ -82,6 +82,13 @@ to motor frequencies.
 The Apex 5 engine owns its game list, preferences, process scanner, trigger
 bindings and per-game helpers.
 
+On Apex 5, [the Forza engine](../../flydigi/forza.py) evaluates the downloaded
+rules only while `IsRaceOn` is set. The first menu packet after driving or
+500 ms without a recognized packet resets both triggers to Normal once.
+The engine cancels delayed effects and clears its previous packet and
+per-side effect cache. The next drive starts with the same rule state as
+a fresh listener. Unknown packet sizes do not extend the timeout.
+
 The [Apex 6 engine](../../flydigi/auto_apex6.py) reads the [xHaptics Auto preferences](xhaptics.md#automatic-playback).
 With no games enabled it skips process, device and audio scans. A failed
 catalog reload retains the last readable list, while the engine still checks

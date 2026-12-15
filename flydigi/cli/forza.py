@@ -87,21 +87,21 @@ def execute(args, ap, context):
 
     packets = 0
     unknown = set()
-    last_report = time.time()
-    started = time.time()
+    last_report = started = time.monotonic()
     warned_silent = False
     try:
         while True:
-            engine.flush_pending()
+            sock.settimeout(engine.receive_timeout())
             try:
                 data, _ = sock.recvfrom(2048)
             except socket.timeout:
+                engine.flush_pending()
                 # A listener that has heard nothing looks exactly like one
                 # that is working. It matters more now that the daemon starts
                 # this unattended: nobody is watching a terminal, so silence
                 # has to announce itself once.
                 if (not warned_silent and packets == 0
-                        and time.time() - started > SILENT_AFTER):
+                        and time.monotonic() - started > SILENT_AFTER):
                     warned_silent = True
                     log(f"nothing received in {SILENT_AFTER:.0f}s -- the game "
                         f"has to be told to send it: Settings -> HUD and "
@@ -110,6 +110,7 @@ def execute(args, ap, context):
                 continue
             packet = forza.parse(data)
             if packet is None:
+                engine.flush_pending()
                 if len(data) not in unknown:
                     unknown.add(len(data))
                     log(f"unknown packet size {len(data)} -- telemetry IS arriving, "
@@ -122,11 +123,9 @@ def execute(args, ap, context):
             packets += 1
             if packets == 1:
                 log(f"telemetry flowing ({len(data)}-byte format)")
-            if not packet.get("IsRaceOn"):
-                continue
             if args.dump:
-                if time.time() - last_report >= 0.5:
-                    last_report = time.time()
+                if packet["IsRaceOn"] and time.monotonic() - last_report >= 0.5:
+                    last_report = time.monotonic()
                     log(
                         f"gear={packet['Gear']} speed={packet['Speed']:.1f} "
                         f"accel={packet['Accelerator']} brake={packet['Brake']} "
