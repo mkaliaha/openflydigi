@@ -49,11 +49,12 @@ Kirigami.ApplicationWindow {
     onSectionsChanged: if (sectionId !== "") followSelection()
 
     readonly property bool showing: visible && visibility !== Window.Minimized
+    readonly property bool foreground: showing && active
     onShowingChanged: {
         if (!showing)
             App.navigation.leavePage()
-        App.setWindowVisible(showing)
     }
+    onForegroundChanged: App.setWindowActive(foreground)
 
     property int closeReview: 0
 
@@ -434,7 +435,7 @@ Kirigami.ApplicationWindow {
     Timer {
         interval: 2000
         repeat: true
-        running: root.showing && root.sectionId === "controller"
+        running: root.foreground && root.sectionId === "controller"
                  && (App.padReady || App.navigation.currentGpa6?.connected === true)
         onTriggered: App.pollProfile()
     }
@@ -463,6 +464,7 @@ Kirigami.ApplicationWindow {
         // and asks the pad how it is doing; the answer is what fills the window,
         // and a pad that is not there yet fills it whenever it arrives instead.
         // One path for both, so the second one cannot quietly stop working.
+        App.setWindowActive(foreground)
         App.start()
     }
 }

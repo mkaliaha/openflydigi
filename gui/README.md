@@ -147,9 +147,13 @@ the worker to acknowledge it before requesting device info.
 | Pad info | Every 30 seconds when connected, every 2 seconds when searching | The selected pad or a discovery scan if none is selected. Manual xHaptics playback suspends pad reads. |
 | Running profile | Every 2 seconds on Controller while connected | Legacy status 161 or GPA6 A1. See [slot changes and recovery](../docs/development/desktop.md). |
 
-Screen uploads and hidden or minimized windows pause background HID polling.
-Showing the window refreshes discovery and the selected controller. Relays
-and game detection run independently.
+While another window has focus, including when OpenFlydigi is minimized
+or in the tray, the desktop stops sending periodic HID requests. Every two
+seconds it checks the Linux node metadata for previously identified devices.
+Removing or recreating a node retires the old selection. New devices wait
+for identification until the window regains focus. The desktop then refreshes
+discovery, battery and the running profile, preserving unsaved edits.
+Screen uploads pause polling. Playback, relays and game detection run independently.
 
 The picker remembers the last explicit, unique controller choice in
 `desktop/lastPad` in QSettings. Startup can use the only available pad

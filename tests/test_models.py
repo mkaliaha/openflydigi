@@ -2430,6 +2430,12 @@ def test_device_reports_a_failure():
     device.failed("no reply -- press a button to wake the pad")
     check("a failure clears connectedness", not device.connected)
     check("a failure is reported", "wake the pad" in device.error, device.error)
+    device.infoReceived({})
+    check("a successful poll clears the connection failure", not device.error)
+    device.failed("lost connection")
+    device.error = "Unable to stop the relay"
+    device.infoReceived({})
+    check("a focus refresh preserves a newer tray error", device.error == "Unable to stop the relay")
 
 
 def test_battery_is_clamped():

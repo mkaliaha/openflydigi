@@ -141,11 +141,7 @@ class Driver:
 
 
 def node_key(path: str) -> Node:
-    """A recreated hidraw node can reuse the old name and device number."""
-    if bus.is_mock(path):
-        return Node(path)
-    st = os.stat(path)
-    return Node(path, (st.st_dev, st.st_ino, st.st_ctime_ns))
+    return Node(path, bus.node_stamp(path))
 
 
 def attached_nodes() -> tuple[Node, ...]:

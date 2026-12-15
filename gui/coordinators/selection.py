@@ -24,13 +24,17 @@ class Selection(QObject):
     requestInfo = Signal()
     requestProfileStatus = Signal()
     requestDevices = Signal()
+    requestNodes = Signal()
     requestSettings = Signal()
     requestScreenUpload = Signal(list, int, bool, str, str)
 
-    def __init__(self, devices, device, settings, screen, vader5, xhaptics):
+    def __init__(self, devices, device, dock, settings, screen, vader5, xhaptics):
         super().__init__()
         self._devices = devices
         self._device = device
+        self._dock = dock
+        self._deferred_dock = ""
+        devices.dockSelected.connect(self.select_dock)
         self._settings = settings
         self._screen = screen
         self._vader5 = vader5
@@ -43,12 +47,16 @@ class Selection(QObject):
         self.devices_timer = QTimer(self)
         self.devices_timer.setInterval(DEVICES_INTERVAL_MS)
         self.devices_timer.timeout.connect(self.scan_devices)
+        self.nodes_timer = QTimer(self)
+        self.nodes_timer.setInterval(SEARCH_INTERVAL_MS)
+        self.nodes_timer.timeout.connect(self.check_nodes)
         self._devices.refreshRequested.connect(partial(self.scan_devices, explicit=True))
         self.scan_pending = False
         self._scan_again = False
         self._scan_target = None
         self.polling = False
-        self._window_visible = True
+        self._active = True
+        self._resume_info = False
         # Our own copy, because `connectedChanged` is not an edge: both
         # `infoReceived` and `failed` emit it unconditionally so that `summary`
         # re-evaluates, which makes it "the pad reported in" rather than "the
@@ -68,6 +76,7 @@ class Selection(QObject):
         self.attached = True
         worker.set_pad_ready(self.ready)
         self.requestProfileStatus.connect(worker.poll_profile_status)
+        self.requestNodes.connect(worker.check_nodes)
         self.dispatchReady.connect(worker.set_pad_ready)
         self._device.thirdPartyRequested.connect(worker.set_third_party)
         self._screen.uploadRequested.connect(self.screen_upload_starting)
@@ -97,6 +106,7 @@ class Selection(QObject):
         self.polling = False
         self.info_timer.stop()
         self.devices_timer.stop()
+        self.nodes_timer.stop()
         self.set_ready(False)
 
     @Slot()
@@ -114,34 +124,54 @@ class Selection(QObject):
         has gone missing and so is the first thing to rot.
         """
         self.polling = True
-        self.resume_polling()
-        # Discovery restores or adopts a UUID. Its worker acknowledgement
-        # triggers the first info read, including on a single-pad bus.
-        if self._window_visible:
-            self.devices_timer.start()
-            self._devices.refreshRequested.emit()
+        self.resume_discovery(refresh=True)
 
     @Slot(bool)
-    def setWindowVisible(self, visible):
-        """Pause background HID discovery without stopping tray services."""
-        if self._window_visible == visible:
+    def setWindowActive(self, active):
+        """Watch for removals without querying controllers while a game has focus."""
+        if self._active == active:
             return
-        self._window_visible = visible
-        if not visible:
+        if active and self.nodes_timer.isActive():
+            # A brief unplug can recreate the same path between timer ticks.
+            # Retire the old handle before probing the returning controller.
+            self.check_nodes()
+        self._active = active
+        if self.polling:
+            self._resume_info = active
+            self.resume_discovery()
+
+    def resume_discovery(self, *, refresh=False):
+        if not self._active:
             self.info_timer.stop()
             self.devices_timer.stop()
-        elif self.polling and not self._screen.busy:
-            self.resume_polling()
-            self.devices_timer.start()
+            self._scan_again = False
+            if not self._screen.busy:
+                self.nodes_timer.start()
+            return
+        self.nodes_timer.stop()
+        if self._screen.busy:
+            return
+        self.resume_polling()
+        self.devices_timer.start()
+        if refresh or self._resume_info:
             self._devices.refresh()
-            if self.requested_pad:
-                self.poll_pad()
+
+    def check_nodes(self):
+        if self.attached and not self._active and not self.scan_pending and not self._screen.busy:
+            self.scan_pending = True
+            self.requestNodes.emit()
+
+    def select_dock(self, selector):
+        # Removing a dock can make the picker adopt a second one. Retire
+        # the old session immediately, but wait for discovery to read its replacement.
+        self._deferred_dock = selector if not self._active or self._resume_info else ""
+        self._dock.setSelector("" if self._deferred_dock else selector)
 
     def scan_devices(self, *, explicit=False):
         # A legacy timeout followed by a GPA6 receiver probe can take
         # longer than the search interval. Both timers share one request.
         # Keep a manual refresh made during a scan so it sees new hotplugs.
-        if not self.attached:
+        if not self.attached or not self._active:
             return
         if self.scan_pending:
             if explicit:
@@ -157,10 +187,21 @@ class Selection(QObject):
     def scan_finished(self):
         self.scan_pending = False
         before, self._scan_target = self._scan_target, None
+        if not self._active:
+            return
         if self._scan_again:
             self._scan_again = False
             self.scan_devices(explicit=True)
-        elif before and before == self._devices.selected_target():
+            return
+        # Reconcile the picker first. The old handle may have gone away or
+        # been taken by playback. New selections request their own info.
+        if self._resume_info:
+            self._resume_info = False
+            if self._deferred_dock:
+                self.select_dock(self._deferred_dock)
+            if self.requested_pad and not self.pending_selections:
+                self.poll_pad()
+        if before and before == self._devices.selected_target():
             self.poll_profile(full=True)
 
     def vader_target_changed(self):
@@ -170,7 +211,7 @@ class Selection(QObject):
             self.resume_polling()
 
     def poll_pad(self, *, explicit=False):
-        if self.pending_selections or self._xhaptics.running:
+        if not self._active or self.pending_selections or self._xhaptics.running:
             return
         if self.requested_pad:
             self.requestInfo.emit()
@@ -188,7 +229,7 @@ class Selection(QObject):
     def poll_profile(self, *, full=False):
         # GPA6 editors both start with A1. Only a change or an outstanding
         # verification needs a full read of the active slot.
-        if (not self.polling or not self._window_visible or self.pending_selections
+        if (not self.polling or not self._active or self.pending_selections
                 or self._devices.currentIsDock or self._screen.busy or self._xhaptics.running):
             return
         owner = self.active_controller()
@@ -207,7 +248,7 @@ class Selection(QObject):
         again.
 
         """
-        if self._screen.busy or not self._window_visible:
+        if self._screen.busy or not self._active:
             return
         connected = self._device.connected or self._vader5.available
         self.info_timer.start(INFO_INTERVAL_MS if connected else SEARCH_INTERVAL_MS)
@@ -278,7 +319,7 @@ class Selection(QObject):
             self.backend_key = None
             self.resetEditors.emit(self._devices.currentCode, "")
         self.selectionChanged.emit()
-        if selector:
+        if selector and self._active:
             self.requestInfo.emit()
         elif self._vader5.available:
             # The worker may have reported an old handle's failure while
@@ -316,6 +357,7 @@ class Selection(QObject):
         code, uid = self.backend_key
         self.info_timer.stop()
         self.devices_timer.stop()
+        self.nodes_timer.stop()
         self.requestScreenUpload.emit(frames, interval, restore, f"uid:{uid}", code)
 
     def settings_failed(self, message, disconnected):
@@ -333,9 +375,8 @@ class Selection(QObject):
         landing in the middle would report a healthy pad as broken.
         """
         self._screen.uploadFinished(ok)
-        if self.polling and self._window_visible:
-            self.devices_timer.start()
-            self.resume_polling()
+        if self.polling:
+            self.resume_discovery()
         if (ok and self.backend_key
                 and panel_for(self.backend_key[0]).after_upload is AfterUpload.REFRESH_SETTINGS):
             self.requestSettings.emit()

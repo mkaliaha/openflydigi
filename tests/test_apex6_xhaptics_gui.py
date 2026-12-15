@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tests import test_shell as shell
 from tests.test_xhaptics_profiles import ProfileFixture
 from PySide6.QtCore import QEvent, QPointF, Qt
+from PySide6.QtGui import QWindow
 from PySide6.QtTest import QTest
 from flydigi import ds5_session, gpa6, mock, xhaptics_desktop as desktop, xhaptics_profiles as profiles
 
@@ -324,6 +325,69 @@ class PageTests(ProfileFixture):
             self.assertIn("--no-grips", argv)
             self.assertNotIn("--no-triggers", argv)
 
+    def focus_game(self):
+        self.until(lambda: not self.app.thread.worker._pending)
+        game = QWindow()
+        self.addCleanup(game.close)
+        game.show()
+        game.requestActivate()
+        selection = self.app.selection
+        self.until(lambda: selection.nodes_timer.isActive())
+        self.assertTrue(self.window.isVisible())
+        self.assertFalse(selection.info_timer.isActive() or selection.devices_timer.isActive())
+        self.pad.history.clear()
+
+    def focus_app(self):
+        self.window.requestActivate()
+        selection = self.app.selection
+        self.until(lambda: selection.info_timer.isActive() and selection.devices_timer.isActive()
+                   and not selection.scan_pending and not self.app.thread.worker._pending)
+        self.assertFalse(selection.nodes_timer.isActive())
+
+    def test_unfocused_window_only_watches_nodes_and_refreshes_on_return(self):
+        self.window.openSection(shell.ALL_SECTIONS.index("Controller"))
+        self.focus_game()
+        self.pad.change_profile(1)
+        self.pad._info_status = bytes((3, 0, 0, 0))
+        selection = self.app.selection
+        # A late timer or session notification must not restart a deep scan.
+        with patch("flydigi.registry.probe") as probe:
+            selection.info_timer.timeout.emit()
+            selection.devices_timer.timeout.emit()
+            self.app.devices.refresh()
+            self.app.pollProfile()
+            selection.nodes_timer.timeout.emit()
+            self.until(lambda: not selection.scan_pending and not self.app.thread.worker._pending)
+            probe.assert_not_called()
+        self.assertFalse(self.pad.history)
+        self.assertEqual(self.app.profile.cfgId, 0)
+        self.focus_app()
+        self.assertIn(4, [cmd for cmd, _ in self.pad.history])
+        self.assertEqual(self.app.device.battery, 3)
+        self.assertEqual(self.app.profile.cfgId, 1)
+        self.assertFalse(shell.WARNINGS)
+
+    def test_unfocused_unplug_retires_selection_and_reconnect_verifies_draft(self):
+        selector = self.app.devices.pad
+        profile = self.app.profile
+        profile.gpa6Buttons.addAction()
+        draft = profile.gpa6Config.freeze()
+        self.focus_game()
+        mock.entry_for(self.pad.path)["present"] = False
+        self.app.selection.nodes_timer.timeout.emit()
+        self.until(lambda: not self.app.padReady and not self.app.thread.worker._pending)
+        self.assertEqual(self.app.devices.pad, selector)
+        self.assertFalse(profile.canApply)
+        mock.entry_for(self.pad.path)["present"] = True
+        self.app.selection.nodes_timer.timeout.emit()
+        self.until(lambda: not self.app.selection.scan_pending)
+        self.assertFalse(self.app.padReady or self.pad.history)
+        self.focus_app()
+        self.assertTrue(self.app.padReady and profile.dirty and profile.canApply)
+        self.assertEqual(self.app.devices.pad, selector)
+        self.assertEqual(profile.gpa6Config.freeze(), draft)
+        self.assertFalse(shell.WARNINGS)
+
     def test_capture_refresh_keeps_the_busy_controller_and_stop_action(self):
         picker = self.app.devices
         selector = picker.pad
@@ -350,6 +414,12 @@ class PageTests(ProfileFixture):
             self.assertIs(self.app.navigation.currentGpa6, controller)
             self.assertIsNone(picker.selected_target())
             self.assertFalse(self.app.padReady or controller.canWriteProfile or self.app.dsmode.canStart)
+            self.focus_game()
+            self.app.selection.nodes_timer.timeout.emit()
+            self.until(lambda: not self.app.selection.scan_pending)
+            self.focus_app()
+            self.assertTrue(self.model.running)
+            self.assertFalse(self.pad.history)
             # A second scan can miss the node entirely during shutdown.
             with patch.object(mock, "nodes", return_value=[]):
                 picker.refresh()

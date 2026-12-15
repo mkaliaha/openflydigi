@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Display facts for one discovery row. Selection still requires a unique target."""
+"""Desktop observations of device nodes. Selection still requires a unique target."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -9,7 +9,43 @@ from dataclasses import dataclass
 from .. import ds5_session, factory_config, registry
 from ..domain.devices import Driver, Operation, driver_for, support
 from ..domain.models import CAPABILITIES
+from ..drivers import bus
 from ..drivers.access import observation
+
+
+class NodeWatch:
+    """Retire vanished nodes between probes. Only discovery can add a device."""
+
+    def __init__(self, entries: list[dict]) -> None:
+        self.entries = entries
+        self.stamps: dict[str, tuple[int, ...] | None] = {}
+        for entry in entries:
+            # An owner row keeps Stop available even without a physical node.
+            if entry.get("relay_only"):
+                continue
+            path = entry["path"]
+            try:
+                self.stamps[path] = bus.node_stamp(path)
+            except OSError:
+                self.stamps[path] = None
+
+    def removals(self) -> list[dict] | None:
+        def present(entry: dict) -> bool:
+            if entry.get("relay_only"):
+                return True
+            path = entry["path"]
+            if bus.is_mock(path):
+                return path in registry.nodes(entry["kind"])
+            try:
+                return bus.node_stamp(path) == self.stamps[path]
+            except OSError:
+                return False
+
+        remaining = [entry for entry in self.entries if present(entry)]
+        if len(remaining) == len(self.entries):
+            return None
+        self.entries = remaining
+        return remaining
 
 
 @dataclass(frozen=True)

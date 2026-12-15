@@ -802,6 +802,38 @@ def test_dock_reload_follows_worker_order(qt_app):
             app.shutdown()
 
 
+def test_background_removal_defers_the_replacement_dock_read(qt_app):
+    from flydigi import registry
+
+    with isolated_pad_bus("k6", dict(kind="dock", type=0), dict(kind="dock", type=1)):
+        app, engine, window = load_shell(qt_app)
+        try:
+            def settle():
+                for _ in range(150):
+                    pump(qt_app, 1)
+                    if not app.selection.scan_pending and not app.thread.worker._pending:
+                        return
+                raise AssertionError("Dock selection did not settle")
+
+            settle()
+            first = app.dock.selector
+            check("the first dock is available", first and app.dock.present)
+            window.hide()
+            mock.entry_for("mock:dock1")["present"] = False
+            with patch.object(registry, "probe", wraps=registry.probe) as probe:
+                app.selection.nodes_timer.timeout.emit()
+                settle()
+                check("the old dock is retired without probing a replacement",
+                      not app.dock.selector and not app.dock.present and not probe.called)
+            window.show()
+            window.requestActivate()
+            settle()
+            check("focus refresh reads the remaining dock", app.dock.present
+                  and app.dock.selector != first and app.dock.selector == app.devices.dock)
+        finally:
+            app.shutdown()
+
+
 def test_dock_swatch_closes_when_discovery_replaces_the_dock(qt_app):
     first, second = (dict(kind="dock", type=i) for i in (0, 1))
     with isolated_pad_bus(first, second):
@@ -3483,6 +3515,7 @@ def main():
                      test_profile_library_follows_the_selected_controller,
                      test_the_sidebar_follows_the_selected_device,
                      test_dock_reload_follows_worker_order,
+                     test_background_removal_defers_the_replacement_dock_read,
                      test_dock_swatch_closes_when_discovery_replaces_the_dock,
                      test_dock_lighting_notices,
                      test_choosing_another_pad_does_not_move_the_page,

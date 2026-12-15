@@ -17,6 +17,14 @@ def is_mock(path: str) -> bool:
     return mock.is_mock(path)
 
 
+def node_stamp(path: str) -> tuple[int, ...]:
+    """A recreated hidraw node can reuse both the name and the device number."""
+    if is_mock(path):
+        return ()
+    st = os.stat(path)
+    return st.st_dev, st.st_ino, st.st_ctime_ns
+
+
 def simulation_summary() -> str:
     """Describe whether the chosen bus exposes hardware alongside test fixtures."""
     return mock.summary()

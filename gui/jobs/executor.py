@@ -10,7 +10,7 @@ from flydigi import blobs, device, identity
 from flydigi.application import legacy_profiles as profiles
 from flydigi.domain.devices import Driver, OperationCancelled
 from flydigi.drivers.legacy_sessions import LegacyProfiles
-from flydigi.runtime import controller
+from flydigi.runtime import controller, inventory
 from flydigi.runtime.gpa6_sessions import lost_connection, require_verified
 from flydigi.runtime.settings import settings_failure
 from ..apex6 import Backend as Apex6Backend
@@ -24,6 +24,7 @@ class DeviceExecutor:
         self.stopping = stopping
         self._sessions = {}
         self._session_error = ""
+        self.nodes = inventory.NodeWatch([])
         self._ctrl = None
         self._binding = None
         # The open pad's DeviceCode, learned by the identify read `_controller`

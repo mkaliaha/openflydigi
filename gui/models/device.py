@@ -246,9 +246,12 @@ class DeviceModel(QObject):
         precisely when the most is on screen to invalidate. The fields are
         written first and the notifications go out afterwards, once each.
         """
+        # A focus refresh can arrive after a tray or setup failure. Only
+        # the previous connection failure is resolved by a successful poll.
+        error = "" if self._error == self._last_failure else self._error
         self._commit(
             (("_connected", True, self.connectedChanged),
-             ("_error", "", self.errorChanged),
+             ("_error", error, self.errorChanged),
              ("_battery_steps", int(info.get("battery_steps", BATTERY_STEPS)), self.batteryChanged),
              ("_battery", max(0, min(int(info.get("battery_steps", BATTERY_STEPS)), int(info.get("battery_level", 0)))),
               self.batteryChanged),

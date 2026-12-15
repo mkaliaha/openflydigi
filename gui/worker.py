@@ -124,6 +124,10 @@ class DeviceWorker(QObject):
     def refresh_devices(self):
         self._submit(devices.ScanDevices(), None)
 
+    @Slot()
+    def check_nodes(self):
+        self._submit(devices.ScanDevices(nodes_only=True), None)
+
     @Slot(str, str, str)
     def export_vader_snapshot(self, path, uid, destination):
         self._submit(devices.SaveDiagnostics(path, uid, destination), None)
