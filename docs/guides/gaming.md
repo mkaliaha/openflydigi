@@ -89,9 +89,12 @@ wait for the app to read the pad again.
    checkout, [build it first](setup.md#build-the-renderer-from-a-checkout).
    Select the controller and open **xHaptics → Downloads**. Choose **Download shared presets**
    and **Update game list**.
-2. For **Forza Horizon 4, 5 or 6**, select the game, then
-   **Downloads → Download racing presets**. Choose **Balanced (UDP)** or
-   **Enhanced (UDP)**. In the game's HUD and Gameplay settings, enable
+2. For **Forza Horizon 4, 5 or 6**, select the game, then choose
+   **Downloads → Download racing presets**. This installs **Balanced (UDP)**
+   and **Enhanced (UDP)** for the selected game. All three games use the
+   same racing samples from the shared presets. Choose a UDP preset and
+   use the button below **Start** if a warning asks you to install or
+   update either download. In the game's HUD and Gameplay settings, enable
    **Data Out** at `127.0.0.1:5300`. One listener can use that port at a time.
 3. Press **Start** and drive. Active effects fade in menus. Driving resumes feedback.
    For **Audio and rumble** or another audio game, start game audio, choose

@@ -98,11 +98,16 @@ def streams(process=None):
     return renderer.listing(result.stdout)
 
 
-def _racing_ready(path):
+def _racing_samples_status() -> str:
+    """All Horizon games use the waveforms installed by the shared download."""
+    bank = xhaptics_presets.directory() / "racing/samples.bin"
     try:
-        return path.is_file() and path.with_name("samples.bin").stat().st_size == xhaptics_presets.RACING_SAMPLE_SIZE
+        size = bank.stat().st_size
     except FileNotFoundError:
-        return False
+        return "missing"
+    except OSError:
+        return "unavailable"
+    return "ready" if size == xhaptics_presets.RACING_SAMPLE_SIZE else "outdated"
 
 
 def titles():
@@ -110,12 +115,15 @@ def titles():
     custom = [dict(key=g["name"], label=g["name"] + " (custom)", process=g["process"] or "")
               for g in inventory["custom"]]
     catalog = []
+    samples = _racing_samples_status()
     for game in xhaptics_games.catalog(include_telemetry=True):
         audio = isinstance(game, xhaptics_games.Package)
         racing = isinstance(game, xhaptics_games.RacingPackage) and game.gid in xhaptics_games.HORIZON_GAMES
+        installed = racing and game.racing_path.is_file()
         catalog.append(dict(key=game.gid, label=game.name if audio or racing else game.name + " (audio only)",
                             process=game.process, audioPackage=audio, telemetry=not audio, racing=racing,
-                            racingReady=racing and _racing_ready(game.racing_path)))
+                            racingInstalled=installed, racingSamples=samples if racing else "",
+                            racingReady=installed and samples == "ready"))
     return custom + sorted(catalog, key=lambda g: g["label"].casefold()), inventory["saved"]
 
 

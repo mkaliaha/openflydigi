@@ -208,6 +208,41 @@ class PageTests(ProfileFixture):
                  profilePackages={"racing-telemetry": racing})])))
         return root
 
+    def test_horizon_warning_offers_each_missing_download_and_clears_after_install(self):
+        root = self.horizon_catalog()
+        tool = root / "tools/fetch-configs"
+        tool.parent.mkdir()
+        tool.write_text("import sys, pathlib\n"
+                        f"folder = pathlib.Path({str(root / 'racing')!r})\n"
+                        "folder.mkdir(exist_ok=True)\n"
+                        "if sys.argv[1:] == ['--xhaptics']:\n"
+                        "    (folder / 'samples.bin').write_bytes(bytes(800))\n"
+                        "else:\n"
+                        "    assert sys.argv[1:] == ['--xhaptics-game', '3230']\n"
+                        "    (folder / '3230.json').touch()\n")
+        self.change("select", "3230")
+        warning = self.control("xhRacingWarning")
+        action = self.control("xhRacingDownload")
+        self.assertIn("Horizon 4, 5 and 6", self.control("xhGetPresets").property("description"))
+        self.assertIn("Forza Horizon 6 only", self.control("xhGetGame").property("description"))
+        with patch.object(desktop, "ROOT", root):
+            for kind, label in (("presets", "Download shared presets (61 MB)"), ("game", "Download racing presets")):
+                self.assertTrue(warning.property("visible"))
+                self.assertIn("racing presets", warning.property("text"))
+                self.assertEqual("shared presets" in warning.property("text"), kind == "presets")
+                self.assertEqual(action.property("text"), label)
+                self.assertFalse(self.control("xhPlay").property("enabled"))
+                self.assertFalse(self.control("xhAuto").property("enabled"))
+                action.trigger(warning)
+                self.assertEqual(self.model.editor["fetching"], kind)
+                self.assertFalse(action.property("enabled"))
+                self.until(lambda: not self.model.editor["busy"])
+                self.assertFalse(self.model.editor["error"])
+        self.assertFalse(warning.property("visible"))
+        self.assertTrue(self.control("xhPlay").property("enabled"))
+        self.assertTrue(self.control("xhAuto").property("enabled"))
+        self.assertFalse(shell.WARNINGS)
+
     def test_horizon_manual_and_auto_use_the_selected_racing_preset(self):
         root = self.horizon_catalog()
         self.change("select", "3230")
@@ -218,12 +253,25 @@ class PageTests(ProfileFixture):
         (root / "racing").mkdir()
         (root / "racing/3230.json").touch()
         bank = root / "racing/samples.bin"
+        self.change("load")
+        warning = self.control("xhRacingWarning")
+        self.assertIn("shared racing samples are missing", warning.property("text"))
         bank.write_bytes(bytes(704))
         self.change("load")
         self.assertFalse(self.model.editor["racingReady"])
+        self.assertTrue(warning.property("visible"))
+        self.assertIn("outdated", warning.property("text"))
+        self.assertEqual(self.control("xhRacingDownload").property("text"), "Update shared presets (61 MB)")
+        self.assertFalse(self.control("xhPlay").property("enabled"))
+        self.assertFalse(self.control("xhAuto").property("enabled"))
+        self.change("racing", "", "audio")
+        self.assertFalse(warning.property("visible"))
+        self.change("racing", "", "balanced")
+        self.assertTrue(warning.property("visible"))
         bank.write_bytes(bytes(800))
         self.base.unlink()  # UDP works without the shared audio mix.
         self.change("load")
+        self.assertFalse(warning.property("visible"))
         self.assertFalse(self.model.editor["error"])
         self.control("xhHorizonMode").activated.emit(1)
         self.until(lambda: self.model.editor["mode"] == "enhanced")

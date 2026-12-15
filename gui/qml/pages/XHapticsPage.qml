@@ -27,6 +27,7 @@ Kirigami.ScrollablePage {
     readonly property bool udp: editor.mode === "balanced" || editor.mode === "enhanced"
     readonly property var owner: caps.playback || ({})
     readonly property bool automatic: !!editor.auto && (editor.auto[App.devices.pad] || []).includes(editor.game)
+    readonly property bool needsRacingSetup: udp && !editor.racingReady && !engine.running && !owner.path
 
     Component.onCompleted: engine.refresh()
     Timer {
@@ -131,9 +132,40 @@ Kirigami.ScrollablePage {
                     }
                 }
             }
+            Kirigami.InlineMessage {
+                id: racingWarning
+                objectName: "xhRacingWarning"
+                Layout.fillWidth: true
+                visible: page.needsRacingSetup
+                type: Kirigami.MessageType.Warning
+                readonly property bool needsSamples: page.editor.racingSamples !== "ready"
+                text: {
+                    if (!needsSamples)
+                        return "UDP playback needs this game’s racing presets."
+                    if (page.editor.racingSamples === "unavailable")
+                        return "OpenFlydigi can’t read the shared racing samples required for UDP playback."
+                    if (page.editor.racingSamples === "outdated")
+                        return page.editor.racingInstalled
+                            ? "The shared racing samples are outdated. Update them to enable UDP playback."
+                            : "For UDP playback, update the outdated shared samples, then download this game’s racing presets."
+                    return page.editor.racingInstalled
+                        ? "The shared racing samples are missing. Download the shared presets to enable UDP playback."
+                        : "To enable UDP playback, download the shared presets, then this game’s racing presets."
+                }
+                actions: [
+                    Kirigami.Action {
+                        objectName: "xhRacingDownload"
+                        icon.name: "download"
+                        text: racingWarning.needsSamples ? sharedPresets.text : gamePresets.text
+                        enabled: page.needsRacingSetup && !page.locked
+                        onTriggered: page.engine.download(racingWarning.needsSamples ? "presets" : "game")
+                    }
+                ]
+            }
             Controls.Label {
                 objectName: "xhConfigurationNotice"
                 Layout.fillWidth: true
+                visible: !page.needsRacingSetup
                 wrapMode: Text.Wrap
                 text: page.udp ? "Stop playback before changing the racing preset or controller settings."
                     : "Controller settings are unavailable while xHaptics runs. You can still adjust the mix."
@@ -164,20 +196,22 @@ Kirigami.ScrollablePage {
                 onClicked: downloads.fetch("catalog")
             }
             FormCard.FormButtonDelegate {
+                id: sharedPresets
                 objectName: "xhGetPresets"
                 Layout.fillWidth: true
                 icon.name: "download"
-                text: "Download shared presets (61 MB)"
-                description: "Install the default audio mix, DSP presets and Horizon racing samples."
+                text: page.editor.racingSamples === "outdated" ? "Update shared presets (61 MB)" : "Download shared presets (61 MB)"
+                description: "Install the default audio mix, DSP presets and racing samples shared by Horizon 4, 5 and 6."
                 onClicked: downloads.fetch("presets")
             }
             FormCard.FormButtonDelegate {
+                id: gamePresets
                 objectName: "xhGetGame"
                 Layout.fillWidth: true
                 icon.name: "applications-games"
                 enabled: !!page.editor.racing || (!!page.editor.audioPackage && !!page.editor.values)
                 text: page.editor.racing ? "Download racing presets" : "Check for game tuning"
-                description: page.editor.racing ? "Install Balanced and Enhanced for " + games.currentText + "."
+                description: page.editor.racing ? "Install Balanced and Enhanced for " + games.currentText + " only. UDP playback also requires the shared presets."
                     : !page.editor.audioPackage ? "Select a catalog game with an audio package first."
                     : !page.editor.values ? "Download shared presets first."
                     : "Download and verify the audio mix for " + games.currentText + "."
@@ -336,6 +370,7 @@ Kirigami.ScrollablePage {
             wrapMode: Text.Wrap
             text: page.editor.fetching === "catalog" ? "Updating the Flydigi game list…"
                 : page.editor.fetching === "presets" ? "Downloading and verifying shared presets…"
+                : page.editor.fetching === "game" && page.editor.racing ? "Downloading and verifying racing presets…"
                 : page.editor.fetching === "game" ? "Checking game tuning…"
                 : page.editor.notice || ""
         }
@@ -347,9 +382,11 @@ Kirigami.ScrollablePage {
         }
         Controls.Label {
             Layout.fillWidth: true
+            visible: !!text
             wrapMode: Text.Wrap
             text: App.dsmode.running || App.dsmode.busy ? "Stop DualSense before starting xHaptics."
                 : page.owner.path && !page.engine.running ? "Another session is playing " + page.owner.game + " on stream " + page.owner.stream + "."
+                : page.needsRacingSetup ? ""
                 : page.engine.status || (page.udp ? "Enable Data Out in the game and start driving."
                     : "Experimental playback combines game audio and rumble. Changes save on this computer and apply live.")
         }
@@ -364,9 +401,7 @@ Kirigami.ScrollablePage {
             Layout.fillWidth: true
             visible: !!text
             wrapMode: Text.Wrap
-            text: page.udp && !page.editor.racingReady
-                ? "Open Downloads and install the shared presets and this game’s racing presets."
-                : page.editor.telemetry && !page.udp && !(page.triggers && page.editor.racing)
+            text: page.editor.telemetry && !page.udp && !(page.triggers && page.editor.racing)
                 ? "This controller and game use the shared audio mix."
                 : !page.editor.catalogCount ? "Open Downloads → Update game list to add catalog games."
                 : ""
