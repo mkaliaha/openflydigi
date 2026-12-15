@@ -14,9 +14,8 @@ authentication prompt is the worst possible moment to look broken. Each action
 runs on a short-lived thread, the way `FetchThread` handles the game-list
 download.
 
-Starting at login and running now are separate switches because systemd keeps
-them separate, and conflating them would mean "start it now" silently signed
-you up for every login after that.
+Running now and starting at login are separate systemd states. Starting on
+app launch is a local desktop preference, like keeping the window in the tray.
 """
 
 from PySide6.QtCore import (Property, QAbstractListModel, QModelIndex, QObject,
@@ -30,13 +29,20 @@ from flydigi.host import environment, install, probes, readiness
 QML_IMPORT_NAME = "OpenFlydigi"
 QML_IMPORT_MAJOR_VERSION = 1
 
+
+def start_detection():
+    if not host_client.set_detection(True):
+        raise RuntimeError("Game detection did not start.")
+
+
 # What each action does, off the UI thread. Kept as data so the worker has no
 # opinions of its own and the set of things a view may ask for is one list.
 ACTIONS = {
     "refresh": lambda: None,
     "installUnit": install.install_unit,
     "removeUnit": install.remove_unit,
-    "start": lambda: host_client.set_detection(True),
+    "start": start_detection,
+    "launch": start_detection,
     "stop": lambda: host_client.set_detection(False),
     "enable": lambda: host_client.set_login(True),
     "disable": lambda: host_client.set_login(False),
@@ -64,7 +70,7 @@ ACTIONS["installRules"] = install_rules
 
 
 class SetupWorker(QThread):
-    """One action, then a fresh reading of the checklist."""
+    """Run a host action and refresh the checklist for Setup page actions."""
 
     done = Signal(str, object, str)   # action, checks, error
 
@@ -78,6 +84,10 @@ class SetupWorker(QThread):
             ACTIONS[self.action]()
         except Exception as exc:                  # subprocess, permissions, OS
             error = str(exc)
+        if self.action == "launch":
+            # Opening the app should not probe every controller a second time.
+            self.done.emit(self.action, None, error)
+            return
         try:
             # Only the standalone Apex 5 CLI launches the legacy HID relay.
             checks = probes.checks(include_uhid=False)
@@ -166,6 +176,7 @@ class SetupModel(QObject):
     changed = Signal()
     busyChanged = Signal()
     keepInTrayChanged = Signal()
+    startOnLaunchChanged = Signal()
     failed = Signal(str)
 
     def __init__(self, parent=None):
@@ -175,9 +186,11 @@ class SetupModel(QObject):
         # The one that has reported but may not have exited -- see `_run`.
         self._previous = None
         self._loaded = False
+        self._refresh_after_launch = False
         self._desktop_command = ""
         self._settings = QSettings("openflydigi", "openflydigi")
         self._keep_in_tray = self._settings.value("desktop/keepInTray", False, type=bool)
+        self._start_on_launch = self._settings.value("desktop/startOnLaunch", False, type=bool)
 
     # -- state -------------------------------------------------------------
 
@@ -192,6 +205,17 @@ class SetupModel(QObject):
             self._settings.setValue("desktop/keepInTray", enabled)
             self.keepInTrayChanged.emit()
 
+    @Property(bool, notify=startOnLaunchChanged)
+    def startOnLaunch(self):
+        return self._start_on_launch
+
+    @startOnLaunch.setter
+    def startOnLaunch(self, enabled):
+        if self._start_on_launch != enabled:
+            self._start_on_launch = enabled
+            self._settings.setValue("desktop/startOnLaunch", enabled)
+            self.startOnLaunchChanged.emit()
+
     @Property(SetupChecksModel, constant=True)
     def checks(self):
         return self._checks
@@ -202,7 +226,7 @@ class SetupModel(QObject):
 
     @property
     def changingService(self):
-        return self.busy and self._thread.action in ("start", "stop", "installUnit", "removeUnit")
+        return self.busy and self._thread.action in ("launch", "start", "stop", "installUnit", "removeUnit")
 
     @Property(bool, notify=changed)
     def loaded(self):
@@ -273,8 +297,16 @@ class SetupModel(QObject):
 
     # -- actions -----------------------------------------------------------
 
+    def apply_launch_preference(self):
+        if self.startOnLaunch:
+            self._run("launch")
+
     @Slot()
     def refresh(self):
+        # Setup can open while the launch request is still in flight.
+        if self.busy and self._thread.action == "launch":
+            self._refresh_after_launch = True
+            return
         self._run("refresh")
 
     @Slot()
@@ -331,10 +363,16 @@ class SetupModel(QObject):
         # and `wait`. Nulling `_thread` without keeping the handle is what left
         # `wait` with nothing to wait on.
         self._thread, self._previous = None, self._thread
-        self._loaded = True
-        self._checks.setChecks(checks)
-        self.busyChanged.emit()
-        self.changed.emit()
+        if self._refresh_after_launch:
+            self._refresh_after_launch = False
+            self.refresh()
+        elif checks is None:
+            self.busyChanged.emit()
+        else:
+            self._loaded = True
+            self._checks.setChecks(checks)
+            self.busyChanged.emit()
+            self.changed.emit()
         if error:
             self.failed.emit(error)
 
@@ -344,6 +382,7 @@ class SetupModel(QObject):
         Probes and installer actions have their own timeouts. A caller that
         needs a bounded wait retains outstanding handles for a later join.
         """
+        self._refresh_after_launch = False
         for name in ("_thread", "_previous"):
             thread = getattr(self, name)
             if thread is not None and (thread.wait() if msecs is None else thread.wait(msecs)):

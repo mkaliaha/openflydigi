@@ -156,6 +156,14 @@ Kirigami.ScrollablePage {
                 onToggled: App.setup.setStartAtLogin(checked)
             }
 
+            Controls.Switch {
+                objectName: "startOnLaunchSwitch"
+                Kirigami.FormData.label: "Detect games at app launch:"
+                checked: App.setup.startOnLaunch
+                enabled: !App.setup.busy && (App.setup.unitInstalled || checked)
+                onToggled: App.setup.startOnLaunch = checked
+            }
+
             Kirigami.Separator {
                 Kirigami.FormData.isSection: true
                 Kirigami.FormData.label: "Desktop"

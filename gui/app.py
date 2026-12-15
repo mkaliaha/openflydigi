@@ -182,6 +182,7 @@ class App(QObject):
         worker.dock_progress.connect(self._dock.progressReceived)
         worker.dock_finished.connect(self._dock.writeFinished)
 
+        self._setup.apply_launch_preference()
         if poll:
             self.beginPolling()
 

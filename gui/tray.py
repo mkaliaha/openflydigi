@@ -40,17 +40,13 @@ def game_detection(*, stop):
 def stop_background(target, name=None):
     """Stop one feature or stop all and verify. Return failures for the window."""
     errors = []
-    if target in ("detection", "quit"):
+    if target == "quit":
         try:
             if game_detection(stop=True):
                 errors.append("Game auto mode is still running.")
         except (RuntimeError, OSError, ValueError) as exc:
             errors.append(f"Game auto mode: {exc}")
 
-    if target == "detection":
-        return errors
-
-    if target == "quit":
         try:
             targets = relay_labels(host_client.sessions(include_hid=True))
         except (RuntimeError, OSError, ValueError) as exc:
@@ -85,7 +81,7 @@ def stop_background(target, name=None):
 class DesktopTray(QObject):
     quitRequested = Signal()
     _finished = Signal(str, str)
-    _sessions = Signal(object, str)
+    _sessions = Signal(object, str, object)
 
     def __init__(self, app, window):
         super().__init__(window)
@@ -97,7 +93,7 @@ class DesktopTray(QObject):
         self._quit_revision = -1
         self._pool = QThreadPool(self)
         self._pool.setMaxThreadCount(1)
-        self._finished.connect(self._stopped)
+        self._finished.connect(self._completed)
         self._sessions.connect(self._update_sessions)
         self._watch = QTimer(self)
         self._watch.setInterval(5000)
@@ -111,7 +107,8 @@ class DesktopTray(QObject):
         self.menu = QMenu()
         self.menu.addAction("Open OpenFlydigi", self._show_window)
         self.menu.addSeparator()
-        self._detection = self.menu.addAction("Stop game auto mode", lambda: self._stop("detection"))
+        self._detection = self.menu.addAction("Checking game detection…", self._change_detection)
+        self._detection.setEnabled(False)
         self._end_relays = self.menu.addSeparator()
         self._quit = self.menu.addAction("Stop everything and quit", self._request_quit)
         app.trayQuitConfirmed.connect(self._quit_confirmed)
@@ -125,6 +122,7 @@ class DesktopTray(QObject):
         self.icon.activated.connect(self._activated)
         self.icon.messageClicked.connect(self._show_window)
         app.setup.keepInTrayChanged.connect(self._apply_preference)
+        app.setup.busyChanged.connect(self._setup_busy_changed)
         window.installEventFilter(self)
         self._apply_preference()
 
@@ -154,17 +152,22 @@ class DesktopTray(QObject):
             if not self.window.isVisible():
                 self._show_window()
             return
-        if self._refreshing or self._busy or self._quitting:
+        if self._refreshing or self._busy or self._quitting or self.app.setup.changingService:
             return
         self._refreshing = True
 
         def read():
+            # A relay can be available even when the detector query fails.
+            try:
+                running = host_client.detection()[0]
+            except Exception:
+                running = None
             try:
                 sessions = host_client.sessions(include_hid=True)
             except Exception as exc:
-                self._sessions.emit({}, str(exc))
+                self._sessions.emit({}, str(exc), running)
             else:
-                self._sessions.emit(sessions, "")
+                self._sessions.emit(sessions, "", running)
 
         self._pool.start(read)
 
@@ -181,11 +184,32 @@ class DesktopTray(QObject):
         self.window.raise_()
         self.window.requestActivate()
 
-    @Slot(object, str)
-    def _update_sessions(self, sessions, error):
+    def _setup_busy_changed(self):
+        if self.app.setup.changingService:
+            self._detection.setEnabled(False)
+        elif not self.app.setup.busy:
+            self.refresh()
+
+    def _show_detection(self, running):
+        if running is None:
+            self._detection.setText("Game detection unavailable — see Setup")
+            self._detection.setEnabled(False)
+            return
+        self._detection.setData("stop" if running else "start")
+        self._detection.setText("Stop game detection" if running else "Start game detection")
+        self._detection.setEnabled(not self._busy and not self.app.setup.changingService)
+
+    def _change_detection(self):
+        # Send the action the user saw, even if another client changed the service.
+        self._run_action(self._detection.data())
+
+    @Slot(object, str, object)
+    def _update_sessions(self, sessions, error, running):
         self._refreshing = False
         if not self.app.setup.keepInTray:
             return
+        if not self._busy:
+            self._show_detection(running)
         labels = relay_labels(sessions)
         for uid in self._relays.keys() - labels.keys():
             action = self._relays.pop(uid)
@@ -195,7 +219,7 @@ class DesktopTray(QObject):
             if uid not in self._relays:
                 action = QAction(self.menu)
                 self.menu.insertAction(self._end_relays, action)
-                action.triggered.connect(lambda checked=False, uid=uid: self._stop(uid))
+                action.triggered.connect(lambda checked=False, uid=uid: self._run_action(uid))
                 self._relays[uid] = action
             action = self._relays[uid]
             action.setData(label)
@@ -213,9 +237,9 @@ class DesktopTray(QObject):
     def _quit_confirmed(self, revision):
         if not self._busy and self.app.navigation.trayReviewValid(revision):
             self._quit_revision = revision
-            self._stop("quit")
+            self._run_action("quit")
 
-    def _stop(self, target):
+    def _run_action(self, target):
         if self._busy:
             return
         self._busy = True
@@ -225,7 +249,12 @@ class DesktopTray(QObject):
 
         def run():
             try:
-                error = "\n".join(stop_background(target, name))
+                if target in ("start", "stop"):
+                    wanted = target == "start"
+                    running = host_client.set_detection(wanted)
+                    error = "" if running == wanted else f"Game detection did not {target}."
+                else:
+                    error = "\n".join(stop_background(target, name))
             except Exception as exc:
                 error = f"Could not complete the tray action: {exc}"
             self._finished.emit(target, error)
@@ -233,9 +262,10 @@ class DesktopTray(QObject):
         self._pool.start(run)
 
     @Slot(str, str)
-    def _stopped(self, target, error):
+    def _completed(self, target, error):
         self._busy = False
-        self._detection.setEnabled(True)
+        if target in ("start", "stop") and not error:
+            self._show_detection(target == "start")
         self._quit.setEnabled(True)
         for action in self._relays.values():
             action.setEnabled(not self._unavailable.isVisible())
@@ -253,16 +283,17 @@ class DesktopTray(QObject):
             return
         self.refresh()
         self.app.devices.refresh()
-        if target in ("detection", "quit") and self.app.setup.loaded:
+        if target in ("start", "stop", "quit") and self.app.setup.loaded:
             self.app.setup.refresh()
         if error:
             self._show_window()
             self.app.device.error = error
-        elif target == "detection":
+        elif target in ("start", "stop"):
+            message = "Game detection started." if target == "start" else "Game detection stopped."
             if self.window.isVisible():
-                self.app.device.status = "Game auto mode stopped."
+                self.app.device.status = message
             else:
-                self.icon.showMessage("OpenFlydigi", "Game auto mode stopped.")
+                self.icon.showMessage("OpenFlydigi", message)
 
     def shutdown(self):
         self._watch.stop()

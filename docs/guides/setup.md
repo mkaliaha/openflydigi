@@ -71,7 +71,7 @@ Pillow and the voice-enabled renderer.
    and host Python 3.9+ with PyGObject/Gio (`python-gobject` on Arch).
    The helper, game detector and renderer then run from
    `~/.local/lib/openflydigi/current` after the AppImage exits.
-   **Game detection** and **Detect games at login** are separate switches.
+   Choose when to start detection under [Host helper](#host-helper).
    Live xHaptics capture uses the host’s `pw-dump` and `pw-record`.
    DualSense emulation uses the host kernel’s `vhci-hcd`.
 
@@ -95,7 +95,7 @@ Launch **OpenFlydigi** from the menu or run `openflydigi`. Reconnect devices
 after installation to apply the udev rules. The package supplies the host helper
 on demand and includes the xHaptics renderer with voice filtering. To enable
 game detection now, turn on **Game detection** under **Setup → Host helper**.
-Use **Detect games at login** for future sessions.
+Use **Detect games at login** or **Detect games at app launch** to start it automatically.
 For Apex 6, fetch the shared presets in **xHaptics → Downloads**.
 
 For the CLI examples in these guides, omit `tools/` from installed commands.
@@ -330,7 +330,11 @@ For automatic game detection, open **Setup → Host helper**.
   **Reinstall** after a renderer, local speech library or daemon change. The
   checkout CLI equivalent is `tools/apex5-setup install-unit`.
 
-**Detect games at login** controls future sessions. [Game detection and per-game settings](gaming.md#optional-game-detection)
+**Detect games at login** starts detection when you sign in, even if you
+never open OpenFlydigi. **Detect games at app launch** starts it each time
+you launch OpenFlydigi. This option is off by default. You can enable either
+or both without changing whether detection is running now.
+[Game detection and per-game settings](gaming.md#optional-game-detection)
 
 To check audio capture, run the [installed renderer](#apex-6-xhaptics)
 with `-list` while game audio is playing.
@@ -362,10 +366,13 @@ the window when you close it. Hiding keeps drafts and active relays. Click
 the icon to reopen the app. Quitting waits for pending writes and can take
 longer while a setup authorization is open.
 
-The tray menu can stop game auto mode, stop DualSense emulation for one controller,
-or stop everything and quit. It covers both USB and legacy HID-only relays.
-If a stop fails, the window reopens with the details so you can retry. These
-actions preserve your game detection preference for the next login.
+The tray menu offers **Start game detection** or **Stop game detection** based
+on the current service state. Both actions preserve your startup preferences
+and leave DualSense sessions running. You can also stop DualSense emulation
+for one controller or choose **Stop everything and quit**. With **Detect
+games at app launch** on, the next launch starts detection again. Reopening
+a hidden window leaves detection as you set it. The tray supports USB and
+legacy HID-only relays. If an action fails, the window reopens with the details.
 
 If the tray asks for a helper update, use **Setup → Host helper → Reinstall**
 for a source installation.
