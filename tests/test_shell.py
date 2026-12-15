@@ -65,7 +65,7 @@ except ImportError:
     sys.exit(0)
 
 from flydigi import gpa6, host_client, mock, prefs
-from flydigi.host import probes
+from flydigi.host import probes, readiness
 from flydigi.codecs.gpa6 import blocks, migration, profile as xmul
 from gui import app as gui_app
 from gui.coordinators import selection as polling
@@ -3282,7 +3282,7 @@ def test_vader5_write_blocks_quit(qt_app):
                 tray._quit.trigger()
                 tray._quit_confirmed(app.draftRevision)
                 check("tray quit waits before stopping services", not tray._busy and not stop.called)
-                tray._stopped("quit", "")
+                tray._completed("quit", "")
                 check("tray quit rechecks writes after stopping services", not quits)
                 resume.set()
                 wait_for_vader(qt_app, editor)
@@ -3357,6 +3357,7 @@ def test_discard_on_exit(qt_app):
 def test_dirty_tray_quit(qt_app):
     with (isolated_pad_bus({"kind": "pad", "code": "f5", "dialect": "gpa6"}),
           patch.object(host_client, "sessions", return_value={}),
+          patch.object(host_client, "detection", return_value=[False, False]),
           patch.object(QSystemTrayIcon, "isSystemTrayAvailable", return_value=True),
           patch("gui.tray.stop_background", return_value=[]) as stop):
         app, engine, root = load_shell(qt_app)
@@ -3400,6 +3401,65 @@ def test_dirty_tray_quit(qt_app):
             app.shutdown()
 
 
+def test_detection_at_launch(qt_app):
+    def wait_for_setup():
+        deadline = time.monotonic() + 5
+        while app.setup.busy and time.monotonic() < deadline:
+            pump(qt_app, 1)
+        assert not app.setup.busy, "timed out waiting for Setup"
+
+    installed = [readiness.Check("unit", "Host helper", readiness.OK, ""),
+                 readiness.Check("enabled", "Login", readiness.OK, "")]
+    with (tempfile.TemporaryDirectory() as directory,
+          patch("gui.models.setup.QSettings", side_effect=lambda *_: QSettings(
+              os.path.join(directory, "desktop.ini"), QSettings.IniFormat)),
+          patch.object(probes, "checks", return_value=installed) as checks,
+          patch.object(host_client, "set_detection", return_value=True) as change,
+          patch.object(host_client, "set_login") as login):
+        app, engine, root = load_shell(qt_app)
+        try:
+            root.openSection(ALL_SECTIONS.index("Setup"))
+            wait_for_setup()
+            switch = root.findChild(QObject, "startOnLaunchSwitch")
+            check("launch detection defaults off even with login enabled",
+                  app.setup.startAtLogin and not switch.property("checked") and not change.called)
+            switch.click()
+            check("opting in leaves the current session alone",
+                  app.setup.startOnLaunch and not change.called)
+        finally:
+            app.shutdown()
+
+        checks.reset_mock()
+        app, engine, root = load_shell(qt_app)
+        try:
+            wait_for_setup()
+            check("relaunch starts detection without probing all hardware",
+                  change.call_count == 1 and change.call_args.args == (True,) and not checks.called)
+            app.start()
+            root.openSection(ALL_SECTIONS.index("Setup"))
+            wait_for_setup()
+            check("returning to Setup leaves detection alone",
+                  app.setup.startOnLaunch and app.setup.startAtLogin and change.call_count == 1)
+        finally:
+            app.shutdown()
+
+        checks.return_value = []
+        change.return_value = False
+        app, engine, root = load_shell(qt_app)
+        try:
+            # Opening Setup before the launch result arrives still needs a checklist.
+            root.openSection(ALL_SECTIONS.index("Setup"))
+            wait_for_setup()
+            switch = root.findChild(QObject, "startOnLaunchSwitch")
+            check("a failed launch reports the error and still loads Setup",
+                  "did not start" in app.device.error and app.setup.loaded)
+            switch.click()
+            check("opting out works even if the helper is gone",
+                  not gui_app.SetupModel().startOnLaunch and change.call_count == 2 and not login.called)
+        finally:
+            app.shutdown()
+
+
 def test_tray_controls(qt_app):
     first, second = "uid:" + "12" * 13, "uid:" + "34" * 16
     active = {uid: {"pad": {"nickname": "Desk"}, "usb": usb, "native": usb,
@@ -3408,7 +3468,7 @@ def test_tray_controls(qt_app):
     detector = [True, True]  # running now, enabled at login
     quits = []
 
-    def stop_game(running):
+    def set_game_detection(running):
         detector[0] = running
         return running
 
@@ -3427,8 +3487,8 @@ def test_tray_controls(qt_app):
             pump(qt_app, 1)
         assert predicate(), "timed out waiting for tray update"
 
-    with (patch.object(host_client, "detection", return_value=detector),
-          patch.object(host_client, "set_detection", side_effect=stop_game),
+    with (patch.object(host_client, "detection", return_value=detector) as detection,
+          patch.object(host_client, "set_detection", side_effect=set_game_detection) as change,
           patch.object(host_client, "set_login", side_effect=AssertionError("changed login")),
           patch.object(probes, "checks", return_value=[]),
           patch.object(host_client, "sessions", side_effect=list_sessions) as sessions,
@@ -3460,10 +3520,40 @@ def test_tray_controls(qt_app):
             check("show resumes device polls", app.selection.info_timer.isActive()
                   and app.selection.devices_timer.isActive())
             root.close()
+            check("a running detector offers Stop", tray._detection.text() == "Stop game detection")
             tray._detection.trigger()
             wait_for(lambda: not tray._busy)
             check("stopping detection preserves both relays and login",
-                  not root.isVisible() and detector == [False, True] and len(active) == 2)
+                  not root.isVisible() and detector == [False, True] and len(active) == 2
+                  and tray._detection.text() == "Start game detection")
+            tray._detection.trigger()
+            wait_for(lambda: not tray._busy)
+            check("the same tray action restarts detection without changing relays or login",
+                  not root.isVisible() and detector == [True, True] and len(active) == 2
+                  and tray._detection.text() == "Stop game detection")
+            wait_for(lambda: not tray._refreshing and not app.setup.busy)
+            detector[0] = False
+            tray.menu.aboutToShow.emit()
+            wait_for(lambda: not tray._refreshing)
+            check("the tray notices detection stopped elsewhere",
+                  tray._detection.text() == "Start game detection")
+            detection.side_effect = host_client.HelperError("No detector")
+            tray.refresh()
+            wait_for(lambda: not tray._refreshing)
+            check("unknown detection state leaves relay controls usable",
+                  not tray._detection.isEnabled() and tray._relays[first].isEnabled())
+            detection.side_effect = None
+            tray.refresh()
+            wait_for(lambda: tray._detection.isEnabled())
+            change.side_effect = lambda wanted: False
+            tray._detection.trigger()
+            wait_for(lambda: not tray._busy and tray._detection.isEnabled())
+            check("a failed start reports the actual state and permits retry",
+                  root.isVisible() and "did not start" in app.device.error
+                  and tray._detection.text() == "Start game detection")
+            root.findChild(QObject, "dismissError").trigger(None)
+            change.side_effect = set_game_detection
+            root.close()
             tray._relays[first].trigger()
             wait_for(lambda: set(tray._relays) == {second} and not tray._busy)
             check("tray stops exactly the selected UUID", list(active) == [second])
@@ -3562,6 +3652,7 @@ def main():
                      test_vader5_retry_and_dock_visit,
                      test_discard_on_exit,
                      test_dirty_tray_quit,
+                     test_detection_at_launch,
                      test_tray_controls,
                      test_loading_the_window_is_warning_free):
             try:
