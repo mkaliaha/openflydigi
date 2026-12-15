@@ -50,6 +50,8 @@ def edit(game, selector, action, field, value):
                     catalogCount=sum(t["key"].isdecimal() for t in titles),
                     audioPackage=selected.get("audioPackage", False),
                     telemetry=selected.get("telemetry", False), racing=selected.get("racing", False),
+                    racingInstalled=selected.get("racingInstalled", False),
+                    racingSamples=selected.get("racingSamples", ""),
                     racingReady=selected.get("racingReady", False), modes=desktop.racing_modes())
         try:
             profile = profiles.Profile(data["game"])
