@@ -5,7 +5,8 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any, NamedTuple
+from typing import Any, Mapping, NamedTuple
+import zlib
 
 from .. import gpa6, identity
 from ..codecs.gpa6 import inspection, rules
@@ -47,6 +48,11 @@ def verified_uid(protocol: gpa6.Protocol, driver: Driver, expected_uid: str | No
     return uid
 
 
+def build_id(info: Mapping[str, Any]) -> tuple[int, int, tuple[int, ...]]:
+    """Compare command 1 with either a live reply or a serialized review."""
+    return info["device_type"], info["features_raw"], tuple(info["firmware"])
+
+
 class Reader(NamedTuple):
     """Model-qualified protocol and evidence from the original claimed handle."""
     protocol: gpa6.Protocol
@@ -77,7 +83,7 @@ def qualify(ctrl: Any, driver: Driver, *, expected_uid: str | None = None,
     uid = verified_uid(protocol, driver, expected_uid)
     if confirm_build:
         current = protocol.info()
-        if any(current[key] != info[key] for key in ("device_type", "firmware", "features_raw")):
+        if build_id(current) != build_id(info):
             raise identity.WrongDevice("Controller or firmware changed before snapshot")
         found = dict(found, info=current)
     versions = protocol.versions()
@@ -105,20 +111,33 @@ def read(ctrl: Any, *, expected_uid: str | None, driver: Driver,
         return capture
 
 
+def read_domains(protocol: gpa6.Protocol, domains: tuple[int, ...], *,
+                 expected_slot: int | None) -> tuple[int, Blocks]:
+    """Bind the requested A3 blocks to one slot and check for edits across transfers."""
+    fingerprints = {ram: protocol.ram_info(ram) for ram in domains}
+    slot = fingerprints[domains[0]][0]
+    if ((expected_slot is not None and slot != expected_slot)
+            or any(fp[0] != slot for fp in fingerprints.values())):
+        raise gpa6.ReloadRequired("active slot changed before snapshot")
+    blocks = {ram: protocol.read_ram(ram, expected=fp) for ram, fp in fingerprints.items()}
+    # read_ram already brackets one transfer with matching fingerprints.
+    if len(blocks) > 1 and any(protocol.ram_info(ram) != fp for ram, fp in fingerprints.items()):
+        raise gpa6.ReloadRequired("configuration changed during snapshot")
+    return slot, blocks
+
+
 def _read_snapshot(reader: Reader, schema: str, recheck_info: bool) -> Capture:
     protocol, uid, found, versions = reader
     info = found["info"]
     build = rules.from_info(info)
     state = protocol.config_state()
-    fingerprints = {ram_id: protocol.ram_info(ram_id) for ram_id in RAM_BLOCKS}
-    if any(fp[0] != state[0] for fp in fingerprints.values()):
-        raise gpa6.ReloadRequired("active slot changed before snapshot")
+    _, data_by_ram = read_domains(protocol, tuple(RAM_BLOCKS), expected_slot=state[0])
     blocks: dict[str, dict[str, Any]] = {}
     for ram_id, name in RAM_BLOCKS.items():
-        data = protocol.read_ram(ram_id, expected=fingerprints[ram_id])
+        data = data_by_ram[ram_id]
         block: dict[str, Any] = {
             "ram_id": ram_id, "length": len(data),
-            "crc32": f"{fingerprints[ram_id][2]:08x}", "data_hex": data.hex(),
+            "crc32": f"{zlib.crc32(data):08x}", "data_hex": data.hex(),
         }
         try:
             block["decoded"] = inspection.describe_block(ram_id, data, versions, rules=build)
@@ -131,16 +150,13 @@ def _read_snapshot(reader: Reader, schema: str, recheck_info: bool) -> Capture:
                 except gpa6.ProtocolError:
                     pass
         blocks[name] = block
-    for ram_id, fingerprint in fingerprints.items():
-        if protocol.ram_info(ram_id) != fingerprint:
-            raise gpa6.ReloadRequired("configuration changed during snapshot")
     if protocol.config_state() != state or protocol.versions() != versions:
         raise gpa6.ReloadRequired("configuration state/versions changed during snapshot")
     # Finish with the UUID so a fresh command 1 after the recovery backup
     # doesn't incur the GPA6 transport's 100 ms repeat delay.
     if recheck_info:
         final = protocol.info()
-        if any(final[key] != info[key] for key in ("device_type", "firmware", "features_raw")):
+        if build_id(final) != build_id(info):
             raise identity.WrongDevice("controller identity or firmware changed during snapshot")
     if protocol.uid() != uid:
         raise identity.WrongDevice("selected controller UUID changed during snapshot")

@@ -45,7 +45,7 @@ class Gpa6Config(ABC):
 
     @classmethod
     @abstractmethod
-    def thaw(cls, value: Snapshot) -> Gpa6Config:
+    def thaw(cls: type[Draft], value: Snapshot) -> Draft:
         """Restore a private working copy of a review without authorizing edits."""
 
     @classmethod

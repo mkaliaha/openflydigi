@@ -9,6 +9,7 @@ from .. import gpa6
 from ..domain.devices import OperationCancelled
 from ..codecs.gpa6.blocks import RAM_BLOCKS, global_field
 from ..codecs.gpa6.motors import MotorConfig, SIDES
+from .gpa6_write import read_retry
 
 
 class RolledBack(gpa6.ProtocolError):
@@ -62,27 +63,24 @@ def _save_slot(protocol, slot, *, verify, expected_mapping):
         raise error(f"Save unconfirmed. Reload and verify after reconnect. {exc}") from exc
 
 
-def write_profile_steps(protocol, slot, initial, steps, *, check_identity, read_ram, save=False,
-                        verify_staged=False, arm_step_guard=None, verify_mapping_crc=False):
-    """Apply ordered global, mapping, lighting and trigger writes under the caller's claim.
+def write_profile_steps(protocol, initial, steps, *, save=False):
+    """Apply ordered writes on a claim-bound editor, including narrow Apply.
 
-    The caller supplies its participating blocks and read/identity guards.
-    For verify_mapping_crc, include RAM 5 and return A1 from check_identity.
-    Journal each mutation before sending it, since a lost ACK can follow a
-    successful write. A guarded transport calls the supplied callback after
-    its final check, just before transmission. An aborted staging transfer
-    cannot own a concurrent change even if the bytes match the proposal.
+    Record a mutation after the final dispatch guard, before transmission.
+    A lost acknowledgement can follow a successful write, but an aborted
+    staging transfer cannot own an external edit with matching bytes.
     """
-
-    if save and arm_step_guard is None:
+    slot = protocol.expected_slot
+    verify_mapping_crc = 5 in initial and protocol.rules.verify_mapping_crc
+    if save and initial.keys() != RAM_BLOCKS.keys():
         raise ValueError("A full-slot dispatch guard is required for Save")
 
     def read_state():
-        check_identity()
-        state = {ram: read_ram(ram) for ram in initial}
+        protocol.verify_identity()
+        state = {ram: read_retry(protocol.read_ram, ram) for ram in initial}
         # A local remap can finish while RAM 6 is being read. Use the
         # guard's A1 reply to catch it on builds with a known checksum.
-        active = check_identity()
+        active = protocol.verify_identity()
         if verify_mapping_crc:
             gpa6.check_mapping_crc(active, state[5], "during profile verification")
         return state
@@ -97,26 +95,20 @@ def write_profile_steps(protocol, slot, initial, steps, *, check_identity, read_
         def record():
             journal.append((ram, selector, prior, after))
 
-        if arm_step_guard is not None:
-            # Arm any transport-level guards for this direction of the step,
-            # including a rollback after a lost acknowledgment.
-            arm_step_guard(prior, None if rollback else record)
-        on_dispatch = record if arm_step_guard is None and not rollback else None
+        protocol.arm_step_guard(prior, None if rollback else record)
         old, new = prior[ram], after[ram]
         if ram == 1:
             field, region = global_field(selector)
-            protocol.set_global(field, new[region], on_dispatch=on_dispatch)
+            protocol.set_global(field, new[region])
         elif ram == 6:
             trigger = MotorConfig(new).trigger(selector)
-            protocol.configure_trigger(SIDES.index(selector), trigger["mode"], trigger["params"],
-                                       on_dispatch=on_dispatch)
+            protocol.configure_trigger(SIDES.index(selector), trigger["mode"], trigger["params"])
         else:
             # Only measured builds can guarantee A3 preserves A4 staging.
             # Keep the final dispatch guard after the full comparison.
             protocol.write_ram(ram, new, expected=(slot, len(old), zlib.crc32(old)),
-                               before_commit=(lambda: verify(prior)) if verify_staged else None,
-                               previous_mapping=prior.get(5),
-                               on_commit=on_dispatch)
+                               before_commit=(lambda: verify(prior)) if protocol.rules.verify_staged else None,
+                               previous_mapping=prior.get(5))
 
     expected = initial
     journal = []
@@ -124,10 +116,8 @@ def write_profile_steps(protocol, slot, initial, steps, *, check_identity, read_
         for ram, old, new, selector in steps:
             if old != expected[ram]:
                 raise gpa6.ProtocolError("inconsistent configuration write sequence")
-            # Full-profile writes recheck every fingerprint at dispatch, so
-            # reuse the preceding read-back between adjacent guarded steps.
-            # Narrow edits without such a guard still need a fresh preflight.
-            if arm_step_guard is None or expected is initial:
+            # Each dispatch rechecks every participating fingerprint.
+            if expected is initial:
                 verify(expected)
             prior = expected
             expected = {**prior, ram: new}
@@ -155,6 +145,6 @@ def write_profile_steps(protocol, slot, initial, steps, *, check_identity, read_
         # Even a failed A7 can follow already persisted edits. Keep Save
         # outside rollback, re-read before it, and arm a last check inside
         # dispatch in case another writer acts after the full read.
-        arm_step_guard(expected, None)
+        protocol.arm_step_guard(expected)
         _save_slot(protocol, slot, verify=lambda: verify(expected),
                    expected_mapping=expected[5] if verify_mapping_crc else None)

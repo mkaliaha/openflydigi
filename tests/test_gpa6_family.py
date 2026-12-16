@@ -230,8 +230,7 @@ class Gpa6FamilyTests(unittest.TestCase):
             driver = self.family(self.pad, self.uid)
             sent = Event()
             with self.subTest(spec=spec), self.pad.claim():
-                port = driver.write_protocol(driver.snapshot(), check_cancelled=None, dispatched=sent)
-                writer = port.writer
+                writer = driver.write_protocol(driver.snapshot(), check_cancelled=None, dispatched=sent)
                 blocks = self.before.freeze().blocks()
                 self.pad.history.clear()
                 with self.assertRaises(gpa6.ProtocolError):
@@ -239,12 +238,12 @@ class Gpa6FamilyTests(unittest.TestCase):
                 with self.assertRaises(gpa6.ProtocolError):
                     writer.save_slot(0)
                 with self.assertRaises(gpa6.ProtocolError):
-                    port.arm_step_guard({1: blocks[1]}, None)
+                    writer.arm_step_guard({1: blocks[1]}, None)
                     writer.save_slot(0)
                 self.assertFalse(sent.is_set())
                 self.assertFalse(self.mutations())
 
-                port.arm_step_guard(blocks, None)
+                writer.arm_step_guard(blocks, None)
                 writer.save_slot(0)
                 self.assertTrue(sent.is_set())
                 with self.assertRaises(gpa6.ProtocolError):
@@ -257,14 +256,14 @@ class Gpa6FamilyTests(unittest.TestCase):
             driver = self.family(self.pad, self.uid)
             sent = Event()
             with self.subTest(spec=spec), self.pad.claim():
-                port = driver.write_protocol(driver.snapshot(), check_cancelled=None, dispatched=sent)
+                writer = driver.write_protocol(driver.snapshot(), check_cancelled=None, dispatched=sent)
                 blocks = self.before.freeze().blocks()
                 # A1 alone cannot detect an intervening change in lighting.
                 blocks[4] = bytes([blocks[4][0] ^ 1]) + blocks[4][1:]
-                port.arm_step_guard(blocks, None)
+                writer.arm_step_guard(blocks, None)
                 for _ in range(2):
                     with self.assertRaises(gpa6.ReloadRequired):
-                        port.writer.save_slot(0)
+                        writer.save_slot(0)
                 self.assertFalse(sent.is_set())
                 self.assertFalse(self.mutations())
 

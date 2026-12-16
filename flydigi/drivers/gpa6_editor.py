@@ -9,8 +9,9 @@ from .. import identity, gpa6
 from ..codecs.gpa6 import rules
 from ..codecs.gpa6.blocks import RAM_BLOCKS
 from ..domain.devices import Driver
-from .gpa6_capture import verified_uid
-from .gpa6_write import MutationGate, WriteProtocol, check_active, check_ram, read_retry
+from . import journal
+from .gpa6_capture import build_id, read_domains, source, verified_uid
+from .gpa6_write import MutationGate, check_active, check_ram, read_retry
 
 
 class Gpa6Editor(gpa6.Protocol):
@@ -28,37 +29,47 @@ class Gpa6Editor(gpa6.Protocol):
             info = self.info()
         self.selected_uid = verified_uid(self, driver, expected_uid)
         self.formats = self.versions()
-        self.build = self._build(info)
+        self.device_info = info
+        self.build = build_id(info)
         self.expected_slot = None
-        self._other_slots = None  # Only whole-profile transactions bind a slot table.
+        self._other_slots = {}
+        self._domains = None
         self.rules = rules.from_info(info)
         self.arm_step_guard(None)
 
-    def bind(self, capture, *, recovery_required):
-        """Freeze authority for a whole-slot transaction on this handle."""
-        if not self.matches_capture(capture):
+    def check_source(self, origin):
+        if (self.selected_uid != origin["uid"] or self.build != build_id(origin)
+                or self.formats != tuple(origin["format_versions"])):
             raise gpa6.ReloadRequired("Controller or configuration formats changed before write")
+
+    def bind(self, capture):
+        """Freeze authority for a whole-slot transaction on this handle."""
+        if self.expected_slot is not None:
+            raise ValueError("A controller editor can only be bound once")
+        self.check_source(source(capture))
+        self._domains = RAM_BLOCKS.keys()
         self.expected_slot = capture["active_slot"]
         self._other_slots = {i: crc for i, crc in enumerate(capture["slot_crc16"]) if i != self.expected_slot}
         self.arm_step_guard(None)
-        return WriteProtocol(self, self._verify_identity, lambda ram: read_retry(self.read_ram, ram),
-                             build=self.rules, arm_step_guard=self.arm_step_guard,
-                             recovery_required=recovery_required)
+
+    def apply_steps(self, initial, steps, *, save=False):
+        """Use the same journal for full reviews and standalone Apex edits."""
+        journal.write_profile_steps(self, initial, steps, save=save)
 
     def _checked_state(self, when):
         state = self.config_state()
-        if state[0] != self.expected_slot or any(state[i + 1] != crc for i, crc in (self._other_slots or {}).items()):
+        if state[0] != self.expected_slot or any(state[i + 1] != crc for i, crc in self._other_slots.items()):
             raise gpa6.ReloadRequired(f"active profile changed {when} or another slot changed")
         return state
 
-    def _verify_identity(self):
+    def verify_identity(self):
         # The journal brackets each full readback with a coherent identity.
         # A timeout here may repeat the reads, never the command itself.
         def verify():
             state = self._checked_state("during write")
             if self.versions() != self.formats:
                 raise gpa6.ReloadRequired("Configuration formats changed during write")
-            if self._build(self.info()) != self.build or self.uid() != self.selected_uid:
+            if build_id(self.info()) != self.build or self.uid() != self.selected_uid:
                 raise identity.WrongDevice("Controller or firmware changed during write")
             return state
         return read_retry(verify)
@@ -84,41 +95,27 @@ class Gpa6Editor(gpa6.Protocol):
         self._gate.arm(record)
 
     def check_commit(self, ram_id, expected):
-        if self.rules.verify_staged:
-            if self._expected_blocks is not None:
-                # Another edit can land during the staged full comparison.
-                check_ram(self, self.expected_slot, self._expected_blocks)
-            elif self.ram_info(ram_id) != expected:
-                # A narrow Apply guards only the block it is replacing.
-                raise gpa6.ReloadRequired(f"{RAM_BLOCKS[ram_id]} changed before commit")
+        if self.rules.verify_staged and self._expected_blocks is not None:
+            # Another edit can land during the staged comparison.
+            check_ram(self, self.expected_slot, self._expected_blocks)
         return super().check_commit(ram_id, expected)
 
     def check_dispatch(self, *, staging=False):
         # Both Begin and Commit have a fresh A1. Chunks need no additional
         # reads. Abort intentionally skips dispatch guards to discard the
         # staging buffer even after a local remap or settings change.
-        if self._other_slots is not None and (
-                self._expected_blocks is None or self._expected_blocks.keys() != RAM_BLOCKS.keys()):
-            raise gpa6.ProtocolError("A bound write requires a fresh check of all profile RAM")
-        if self._expected_blocks is not None:
-            if self._state is not None:
-                check_active(self._state, self.expected_slot, self._expected_blocks, self.rules)
-            elif not staging:
-                raise gpa6.ProtocolError("Missing active profile check before mutation")
-            if not staging:
-                self._expected_blocks = None
+        if self._expected_blocks is None or self._expected_blocks.keys() != self._domains:
+            raise gpa6.ProtocolError("A write requires a fresh check of all reviewed RAM")
+        if self._state is not None:
+            check_active(self._state, self.expected_slot, self._expected_blocks, self.rules)
+        elif not staging:
+            raise gpa6.ProtocolError("Missing active profile check before mutation")
+        if not staging:
+            self._expected_blocks = None
         self._gate.before_send(staging=staging)
         # A failed preflight must not consume the next attempt's fingerprints.
         # After A4 Begin, only qualified builds can repeat A3 before commit.
         self._read_fingerprints = False
-
-    @staticmethod
-    def _build(info):
-        return info["device_type"], info["features_raw"], tuple(info["firmware"])
-
-    def matches_capture(self, capture):
-        return (self.selected_uid == capture["uid"] and self.build == self._build(capture["info"])
-                and self.formats == tuple(capture["format_versions"]))
 
     def check_destination(self, when="before dispatch", *, staging=False):
         # Recovery publication, user transforms and staging can all outlive
@@ -129,7 +126,7 @@ class Gpa6Editor(gpa6.Protocol):
             raise gpa6.ReloadRequired("Configuration formats changed before dispatch")
         if self._read_fingerprints:
             check_ram(self, self.expected_slot, self._expected_blocks)
-        if self._build(self.info()) != self.build:
+        if build_id(self.info()) != self.build:
             raise identity.WrongDevice("Controller model, capabilities or firmware changed before dispatch")
         state = self._checked_state(when) if self.expected_slot is not None and not staging else None
         self._state = state
@@ -145,3 +142,12 @@ class ApexEditor(Gpa6Editor):
         info = identity.require(ctrl, "k6")["info"]
         super().__init__(ctrl, expected_uid, info, driver=Driver.APEX6,
                          check_cancelled=check_cancelled, dispatched=dispatched)
+
+    def read_domains(self, *domains, expected_slot=None):
+        """A low-level Apply can work even when unrelated blocks are unreadable."""
+        if domains not in ((4,), (5,), (5, 6)) or self.expected_slot is not None:
+            raise ValueError("Expected a fresh lighting, mapping or feedback editor")
+        self.expected_slot, blocks = read_domains(self, domains, expected_slot=expected_slot)
+        self._domains = blocks.keys()
+        self.verify_identity()
+        return blocks

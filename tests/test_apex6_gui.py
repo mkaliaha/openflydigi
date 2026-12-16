@@ -32,6 +32,7 @@ except ImportError:
 from flydigi import gpa6, identity
 from flydigi.drivers import gpa6_capture
 from flydigi.storage import vader5 as vader_packages
+from flydigi.storage.gpa6_packages import Backup
 from flydigi.domain.vader5 import MappingRefused
 from flydigi.storage import apex6 as apex_library
 from flydigi.drivers import apex_profiles
@@ -535,7 +536,7 @@ class SettingsParityTests(MockBusTests):
                 until(lambda: app.vader5.available)
                 app.vader5.gpa6Controller.reload(app.vader5.gpa6Controller.revision)
                 until(lambda: app.vader5.gpa6Controller.loaded and not app.vader5.busy)
-                with patch.object(vader_packages, "recovery_path", return_value=self.bus.with_name("ui.json")):
+                with patch.object(Backup, "recovery_path", return_value=self.bus.with_name("ui.json")):
                     app.vader5.gpa6Controller.settings.gpa6Settings.write("quick_switch", wanted)
                     until(lambda: not app.vader5.busy)
                 self.assertEqual(app.vader5.gpa6Config.settings()["quick_switch"], wanted, app.vader5.gpa6Controller.message)

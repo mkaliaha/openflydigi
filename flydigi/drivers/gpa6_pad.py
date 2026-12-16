@@ -13,11 +13,12 @@ from ..application.gpa6_profiles import BatchWrite, EditorWrite, FactoryReset, p
 from ..application.restore import Preview
 from ..application.settings import SettingChange, plan_settings
 from ..codecs.gpa6 import rules
+from ..codecs.gpa6.blocks import RAM_BLOCKS
 from ..codecs.gpa6.profiles import Gpa6Config
 from ..domain.devices import Driver, Operation
 from ..domain.gpa6_profile import Package, Plan, RestoreScope, Snapshot
 from . import gpa6_capture, gpa6_write
-from .gpa6_capture import Capture, ReadOnly, active_state, checked_global, ram, source, verified_uid
+from .gpa6_capture import Capture, ReadOnly, active_state, build_id, checked_global, ram, source, verified_uid
 from .gpa6_editor import Gpa6Editor
 
 C = TypeVar("C", bound=Gpa6Config)
@@ -61,9 +62,7 @@ class _Selection(gpa6.Protocol):
             raise gpa6.ReloadRequired("Profile formats changed after recovery backup")
         # A shortcut can complete during the build query. Keep A1 directly
         # before the full UID, which also rejects a peer with identical RAM.
-        info = self.info()
-        if (any(info[key] != capture["info"][key] for key in ("device_type", "features_raw"))
-                or list(info["firmware"]) != capture["info"]["firmware"]):
+        if build_id(self.info()) != build_id(capture["info"]):
             raise identity.WrongDevice("Controller or firmware changed before profile switch")
         if self.config_state() != active_state(capture):
             raise gpa6.ReloadRequired("Profile state changed after recovery backup")
@@ -124,6 +123,14 @@ class Gpa6Pad(ABC, Generic[C]):
         if baseline is not None and baseline.uid != self.uid:
             raise identity.WrongDevice("Selected controller differs from the reviewed profile")
 
+    def _recheck_after_backup(self, capture: Capture, baseline: Snapshot, operation: Operation) -> Capture:
+        """File I/O can outlive a wireless peer. Recheck all bytes and A1 before A2 or AF."""
+        fresh = self.snapshot(operation=operation)
+        if (active_state(fresh) != active_state(capture)
+                or not self.from_snapshot(fresh).freeze().same_baseline(baseline)):
+            raise gpa6.ReloadRequired("Configuration changed during backup. Review the controller again.")
+        return fresh
+
     @final
     def factory_reset(self, review: FactoryReset, *, publish_recovery: Callable[[C], object],
                       check_cancelled: Check, dispatched: Event) -> None:
@@ -138,12 +145,7 @@ class Gpa6Pad(ABC, Generic[C]):
             if not before.freeze().same_baseline(baseline):
                 raise gpa6.ReloadRequired("Controller or profile changed. Review Factory Reset again.")
             publish_recovery(before)
-            # File I/O can outlive a wireless peer. The second capture ends
-            # with a build check and a full wire UUID on this same claim.
-            fresh = self.snapshot(operation=Operation.FACTORY_RESET)
-            if (active_state(fresh) != active_state(capture)
-                    or not self.from_snapshot(fresh).freeze().same_baseline(baseline)):
-                raise gpa6.ReloadRequired("Configuration changed during backup. Review Factory Reset again.")
+            self._recheck_after_backup(capture, baseline, Operation.FACTORY_RESET)
             protocol = gpa6.Protocol(_OneShot(self.ctrl, gpa6.frame(0xaf, b"\xff")))
             check_cancelled()
             dispatched.set()
@@ -156,11 +158,12 @@ class Gpa6Pad(ABC, Generic[C]):
 
     @final
     def write_protocol(self, capture: Capture, *, check_cancelled: Check | None,
-                       dispatched: Event | None) -> gpa6_write.WriteProtocol:
+                       dispatched: Event | None) -> Gpa6Editor:
         # Retry only identification. Binding a stale capture and dispatching
         # persistent commands remain outside the retry boundary.
         editor = gpa6_write.read_retry(self._editor, check_cancelled=check_cancelled, dispatched=dispatched)
-        return editor.bind(capture, recovery_required=self.recovery_required)
+        editor.bind(capture)
+        return editor
 
     @final
     def read(self, *, verify_global: bool = False) -> C:
@@ -179,12 +182,8 @@ class Gpa6Pad(ABC, Generic[C]):
             raise identity.WrongDevice("Controller changed. Reload before writing.")
         if not callable(publish_recovery):
             raise ValueError("A recovery backup is required before writing")
-        with self.ctrl.claim(timeout=0):
-            capture = self.snapshot()
-            plan = plan_active(self.driver, edit)
-            return self._execute(capture, plan, publish_recovery=publish_recovery,
-                                 check_cancelled=check_cancelled, cancelled=cancelled,
-                                 dispatched=dispatched)
+        return self._write(lambda _: plan_active(self.driver, edit), publish_recovery=publish_recovery,
+                           check_cancelled=check_cancelled, cancelled=cancelled, dispatched=dispatched)
 
     @final
     def write_settings(self, changes: tuple[SettingChange, ...], *, baseline: Snapshot | None,
@@ -192,18 +191,17 @@ class Gpa6Pad(ABC, Generic[C]):
                        save: bool, cancelled: Event | None, dispatched: Event | None) -> C:
         if type(save) is not bool or not callable(publish_recovery):
             raise ValueError("A settings transaction requires explicit Save intent and recovery")
-        with self.ctrl.claim(timeout=0):
-            capture = self.snapshot()
-            checked_global(capture)
-            current = self.from_snapshot(capture).freeze()
+
+        def prepare(current: Snapshot) -> Plan:
             if ((baseline is not None and not current.same_baseline(baseline))
                     or (expected_slot is not None and current.slot != expected_slot)):
                 raise gpa6.ReloadRequired("Configuration or slot changed before settings edit. Reload the profile.")
             # A7 may require a layout migration. An ordinary A0 never does.
             save_plan = plan_active(self.driver, EditorWrite(current, current, False, True)) if save else None
-            plan = plan_settings(current, changes, save_plan=save_plan)
-            return self._execute(capture, plan, publish_recovery=publish_recovery,
-                                 cancelled=cancelled, dispatched=dispatched)
+            return plan_settings(current, changes, save_plan=save_plan)
+
+        return self._write(prepare, publish_recovery=publish_recovery, verify_global=True,
+                           cancelled=cancelled, dispatched=dispatched)
 
     @final
     def restore(self, review: Preview, *, load: Callable[[str], Package], publish_recovery: Callable[[C], object],
@@ -224,26 +222,68 @@ class Gpa6Pad(ABC, Generic[C]):
             if load(package.path) != package:
                 raise ValueError("Profile package changed during recovery. Review it again before restoring.")
 
-        with self.ctrl.claim(timeout=0):
-            capture = self.snapshot()
-            live = self.from_snapshot(capture).freeze()
+        def prepare(before: Snapshot) -> Plan:
             # Even a no-op must verify the exact file and destination.
-            plan = review.verify(load(package.path), live)
-            result = self._execute(capture, plan, publish_recovery=publish, check_cancelled=check_cancelled,
-                                   cancelled=cancelled, dispatched=dispatched)
-            return result.freeze()
+            return review.verify(load(package.path), before)
+
+        result = self._write(prepare, publish_recovery=publish, check_cancelled=check_cancelled,
+                             cancelled=cancelled, dispatched=dispatched)
+        return result.freeze()
 
     @final
-    def _execute(self, capture: Capture, plan: Plan, *,
-                 publish_recovery: Callable[[C], object] | None = None,
+    def _write(self, prepare: Callable[[Snapshot], Plan], *,
+               publish_recovery: Callable[[C], object] | None, verify_global: bool = False,
+               check_cancelled: Check | None = None, cancelled: Event | None = None,
+               dispatched: Event | None = None) -> C:
+        """Review and execute on a fresh capture under a single claim."""
+        with self.ctrl.claim(timeout=0):
+            capture = self.snapshot()
+            if verify_global:
+                checked_global(capture)
+            return self._execute(capture, prepare, publish_recovery=publish_recovery,
+                                 check_cancelled=check_cancelled, cancelled=cancelled, dispatched=dispatched)
+
+    @final
+    def _execute(self, capture: Capture, build_plan: Callable[[Snapshot], Plan], *,
+                 publish_recovery: Callable[[C], object] | None,
                  check_cancelled: Check | None = None, cancelled: Event | None = None,
                  dispatched: Event | None = None) -> C:
-        """Apply a model-validated plan under the same claim as capture."""
+        """Plan, publish recovery, apply and verify under the original capture's claim."""
+        before = self.from_snapshot(capture)
+        reviewed = before.freeze()
+        plan = build_plan(reviewed)
         if plan.save:
             checked_global(capture)
-        return gpa6_write.execute(self, capture, plan, publish_recovery=publish_recovery,
-                                  check_cancelled=check_cancelled, cancelled=cancelled,
-                                  dispatched=dispatched)
+        slot = plan.before.slot
+        if slot is None or self.uid != plan.before.uid or not reviewed.same_baseline(plan.before):
+            raise gpa6.ReloadRequired("Configuration or slot changed before write. No changes were sent.")
+        initial = reviewed.blocks()
+        if initial.keys() != RAM_BLOCKS.keys() or set(plan.required_reads) != initial.keys():
+            raise ValueError("A full profile write requires all four active RAM blocks")
+        expected = {**initial, **plan.wanted.blocks()}
+        check = gpa6_write.cancellation(check_cancelled, cancelled)
+        editor = self.write_protocol(capture, check_cancelled=check, dispatched=dispatched)
+        if plan.steps or plan.save:
+            if self.recovery_required and publish_recovery is None:
+                raise ValueError("A recovery backup is required before writing")
+            if publish_recovery is not None:
+                publish_recovery(before.copy())
+
+        editor.apply_steps(initial, plan.steps, save=plan.save)
+
+        # A7 may already be queued. A failed or mismatched final read can never
+        # justify repeating it or reversing the preceding verified RAM changes.
+        try:
+            editor.verify_identity()
+            final = self.snapshot()
+            verified = self.from_snapshot(final)
+            state = active_state(final)
+            gpa6_write.check_active(state, slot, expected, editor.rules)
+        except Exception as exc:
+            raise gpa6.ReloadRequired(f"Write verification failed. Reload before continuing. {exc}") from exc
+        if ram(final) != expected or not verified.freeze().same_baseline(plan.wanted):
+            raise gpa6.ReloadRequired("Configuration changed after write. Reload before continuing.")
+        return verified
 
     @final
     def switch(self, slot: int, *, expected_config: Snapshot | None,
@@ -265,13 +305,7 @@ class Gpa6Pad(ABC, Generic[C]):
             if verify_crc:
                 gpa6.check_mapping_crc(active_state(capture), mapping, "before switch")
             publish_recovery(before.copy())
-
-            # A user prompt or file write can outlive the controller. Check
-            # the full bytes again before granting a transport permission.
-            fresh = self.snapshot()
-            if (not self.from_snapshot(fresh).freeze().same_baseline(baseline)
-                    or original != checked_global(fresh) or active_state(capture) != active_state(fresh)):
-                raise gpa6.ReloadRequired("Configuration changed after recovery backup")
+            fresh = self._recheck_after_backup(capture, baseline, Operation.SWITCH)
 
             transport = _OneShot(self.ctrl, gpa6.frame(0xa2, bytes([slot])))
             protocol = _Selection(transport, fresh, check_cancelled, dispatched)

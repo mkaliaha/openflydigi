@@ -50,10 +50,13 @@ to decide which layout to send.
    [recovery copy](../guides/controllers.md#gpa6-recovery-files) before
    mutation. Recheck cancellation before dispatch. After dispatch, finish
    verification or rollback even if the request has retired.
-5. [The writer](../../flydigi/drivers/gpa6_write.py) verifies the planned
-   changes. A failed operation can reverse journaled steps only while the
-   observed state matches the expected bytes. An uncertain Save leaves
-   verified RAM intact.
+5. [The writer](../../flydigi/drivers/gpa6_pad.py) uses one live review
+   to plan the operation and publish recovery. The [editor](../../flydigi/drivers/gpa6_editor.py)
+   checks every participating block immediately before dispatch. Direct Apex
+   Apply can read just lighting, mapping, or mapping and motors. Save always
+   requires all four blocks. Both paths use the same [journal](../../flydigi/drivers/journal.py).
+   Rollback requires an attempted mutation and the exact expected bytes.
+   An uncertain Save leaves verified RAM intact.
 6. [Factory Reset](../../flydigi/runtime/gpa6_reset.py) can acknowledge
    before the controller changes storage. Retire the handle and find the
    same UUID again. Only reads may repeat. Report what changed after two

@@ -343,6 +343,27 @@ class SaveTests(unittest.TestCase):
         self.assertIsNone(pad.transfer)
         self.assertFalse(any(cmd == 0xa4 and data[0] == 2 for cmd, data in pad.history))
 
+    def test_narrow_apply_cannot_own_identical_external_bytes_before_commit(self):
+        pad = pro()
+        pad.history = deque()
+        lights = LightingConfig(pad.ram(4))
+        lights.mode = 2
+        wanted = lights.encode()
+        self.assertNotEqual(pad.ram(4), wanted)
+        send = pad.send
+
+        def shortcut(report, **kwargs):
+            result = send(report, **kwargs)
+            if report[3] == 0xa4 and report[5] == 1:
+                pad.configs[0][4] = wanted
+            return result
+
+        with patch.object(pad, "send", shortcut), self.assertRaises(gpa6.ReloadRequired):
+            apex_profiles.edit_ram(pad, 4, lambda _: wanted)
+        self.assertEqual(pad.ram(4), wanted)
+        self.assertIsNone(pad.transfer)
+        self.assertEqual([data[0] for cmd, data in pad.history if cmd == 0xa4 and data[0] != 1], [0, 3])
+
     def test_late_shortcut_during_build_query_cannot_authorize_save(self):
         for factory, driver in ((pro, apex_profiles), (FakeVader5, vader5)):
             for ram in (1, 5):

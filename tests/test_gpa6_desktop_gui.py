@@ -8,7 +8,7 @@ import json
 import unittest
 from unittest.mock import patch
 
-from test_apex6_gui import App, MockBusTests, QUrl, apex_library, mock, until, vader_packages
+from test_apex6_gui import App, Backup, MockBusTests, QUrl, apex_library, mock, until, vader_packages
 from test_gpa6_family import VARIANTS
 
 
@@ -181,7 +181,6 @@ class DesktopEdits(MockBusTests):
         pad.history = deque()
         before = {ram: pad.ram(ram) for ram in (1, 4, 5, 6)}
         directory = self.bus.parent / "data/openflydigi" / ("vader5" if vader else "apex6") / "recovery"
-        storage = vader_packages if vader else apex_library
         load_recovery = vader_packages.load_config if vader else apex_library.load_backup
 
         controller = nav.currentGpa6
@@ -267,7 +266,7 @@ class DesktopEdits(MockBusTests):
         self.assertEqual(backup.freeze().blocks(), before)
 
         pad.history.clear()
-        with patch.object(storage, "publish_recovery", side_effect=OSError("read-only storage")):
+        with patch.object(Backup, "publish_recovery", side_effect=OSError("read-only storage")):
             nav.proceed(review(False, True))
             until(lambda: not controller.writing)
         self.assertFalse(changes())
