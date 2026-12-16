@@ -51,9 +51,10 @@ These controls apply to **Apex 6**, **Apex 6 Pro** and **Vader 5 Pro
 Open **Profile library** from **Controller** or **Devices**. Choose
 **Back up active slot**, switch to the destination and review **Restore
 selected profile…**. Check any format conversion and playback warnings.
-Apex 6 and Pro share a library, but transfers require a compatible model
-and firmware. GPA6 Vader has its own library. With no pad selected, choose
-a family to import, export or remove saved profiles.
+Apex 6 and Pro share a library. You can copy profiles between Pro editions
+with [compatible features and formats](../reference/apex6-cli.md#back-up-and-restore).
+Base Apex 6 profiles stay on base models. GPA6 Vader has its own library.
+With no pad selected, choose a family to import, export or remove saved profiles.
 
 Library operations use the profile only, even when you import a full
 backup. Keep the original file for [full recovery](#gpa6-recovery-files).
@@ -90,7 +91,7 @@ Vader recording and vibration tests used simulated Linux input and output.
 
 ### Button actions, Shift and zones
 
-On **Vader 5 Pro 7.2.2.8** and **Apex 6 Pro SKU 150, 9.0.8.6**, long
+On **Vader 5 Pro 7.2.2.8** and **Apex 6 Pro 9.0.8.6**, long
 press takes 300 ms regardless of the stored value. For each button in a
 layer, use at most one Toggle and one of each timed action. Two Toggles can
 leave a button held. Remove the extra Toggle before changing the target.

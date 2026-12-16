@@ -67,9 +67,10 @@ with the original file to recover globals. The [recovery directory](../guides/co
 depends on the operation.
 
 Restore targets the active slot. Use `--from-slot 1..4` to check it. The
-older Apex `--slot 0..3` spelling is zero-based. Portable transfer requires
-matching SKU and profile capability bits. Format versions must match except
-for the verified upgrade from `22/19/10` to `25/110/10`. When the destination
+older Apex `--slot 0..3` spelling is zero-based. Portable profiles can move
+between Pro editions. The base Apex 6 keeps a separate compatibility check.
+Profile capability bits must match. Format versions must match except for
+the verified upgrade from `22/19/10` to `25/110/10`. When the destination
 requires [XMUL 1.10](../protocol/gpa6.md#xmul-110-on-pro-firmware-9086),
 the planner converts 1.9 before writing. There is no reverse conversion.
 

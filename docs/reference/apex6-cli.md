@@ -103,7 +103,9 @@ tools/flydigi-apex6 --device uid:YOUR_UUID library restore ENTRY_ID --from-slot 
 tools/flydigi-apex6 library remove ENTRY_ID
 ~~~
 
-A portable restore requires the same SKU and profile-related capabilities.
+A portable profile can move between Apex 6 Pro editions (150, 152 and 153).
+Base Apex 6 profiles can only move to another base Apex 6. The destination
+must report the same profile-related capabilities as the source.
 Formats must match, with one verified forward migration from `22/19/10`
 to `25/110/10`. The tool rejects diagnostic snapshots, legacy binary
 backups and vendor browser exports.
