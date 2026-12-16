@@ -418,19 +418,18 @@ and repaired individually.
 | A4 mapping, RAM 5 | Includes layer-local macros. No legacy 172–174 store. A1 slot CRC16 covers mapping, so verify lighting and motors separately. |
 | 0x53 area 0, RAM 6 | All 124 left/right changes matched the expected 64 bytes, covering off, binding and 60 scene payloads per side. Acceptance does not demonstrate motor output or justify exposing scene controls. |
 
-A7 acknowledged before storage changed. Running the save task flushed the
-80-byte global payload, first 32 motor bytes, wrapped lighting and wrapped
-mapping to emulated storage. The next initialization read all four changed
-blocks and played a C macro. Slots 2–4 retained their initial per-slot blocks.
-Restoring the original settings and reloading reproduced all four original
-blocks exactly. **Switching slots with A2 also persisted a pending mapping
-without A7.** Its acknowledgement preceded the actual slot change. Do not
-cycle slots for a read-only export.
+**Storage behavior in 7.2.2.8 firmware replay**
 
-Without A2 or A7, the task at `0x08022108` stored the edited lighting,
-mapping and global settings after 10,000 calls and the persistent trigger
-record after 30,000 calls. The stored bytes matched the A7 run. These are
-emulated task counts. Physical write timing remains unverified.
+| Operation | Persistent state |
+|---|---|
+| A2 slot selection | The switch task stores the outgoing slot index, globals, lighting, mapping and the first 32 motor bytes. A pending mapping can persist without A7. The destination index persists on the next Save or switch. |
+| A7 whole-profile Save | The acknowledgement precedes the storage task. The task writes the 80-byte global payload, the first 32 motor bytes, wrapped lighting and wrapped mapping. A reboot before the task can lose pending edits. |
+| No A2 or A7 | Task `0x08022108` stores edited lighting, mapping and globals after 10,000 calls and the persistent trigger record after 30,000 calls. The bytes match those from A7. Physical write timing remains unverified. |
+
+After initialization, slot 1 contains all four edited blocks and plays
+the C macro. Slots 2–4 retain their per-slot blocks. Restore reproduces
+all four original blocks byte for byte. A read-only export must stay on
+the active slot.
 
 The [mock](../../flydigi/mock/apex6.py) builds synthetic defaults from the
 7.2.2.8 field values. These include the command 1 version tuple, a 182-byte
@@ -444,13 +443,9 @@ accepted the tested linear grip stream. Acceptance of bytes alone gives
 no evidence of physical scene playback or of a matching motor on Vader.
 
 The mock advances queued tasks after dispatch by default.
-With `FakeVader5(auto_advance=False)`, `run_tasks()`
-lets tests separate the reply from storage. In replay, a reboot before
-the save task lost pending changes. A2 echoed the destination with the
-outgoing checksums. Its task persisted the outgoing slot index, globals,
-lighting, mapping and the first 32 motor bytes. The destination index
-became persistent on the next Save or switch. The [A1 checksums](../protocol/gpa6.md)
-can change before the new mapping activates.
+`FakeVader5(auto_advance=False)` separates the reply from storage until
+`run_tasks()`. The [A1 checksums](../protocol/gpa6.md) can change before
+the new mapping activates.
 
 ## Guarded configuration
 
@@ -460,16 +455,15 @@ on DeviceType 130 with main 7.2.2.8, features `0x27` and command 7 formats
 and the automatic recovery copy include any pending RAM changes and
 the global settings shared by all profiles.
 
-- Only the explicit slot selector sends A2. The [shared GPA6 selector](../protocol/gpa6.md)
-  waits for the firmware's queued A1 status. A2 itself only echoes the
-  requested slot with outgoing checksums. The selector never repeats or
-  reverses A2. If a recovery file was requested, the driver checks the
-  outgoing RAM after writing it and compares any nonzero outgoing mapping
-  CRC16 in the queued A1 with the backup. Zero in an inactive slot is
-  ambiguous. A clean factory slot had no stored record. An edited profile
-  with a left trigger midpoint of (138, 189) and a 329 ms double-press window
-  had a stored record with CRC16 zero. Both switched back byte-for-byte in
-  the replay.
+- Only explicit slot selection sends A2. Its reply contains the requested
+  slot and outgoing checksums. The [shared GPA6 selector](../protocol/gpa6.md#profile-selection-and-storage)
+  waits for the queued A1 status and never repeats or reverses A2.
+  With `--recovery NEW_FILE`, the CLI checks the outgoing RAM after writing
+  the file and compares any nonzero outgoing mapping CRC16 in A1 with the
+  backup. A zero CRC16 can mean either a factory slot without a stored
+  record or a valid stored mapping. The replay covers both cases, including
+  a stored mapping with a left trigger midpoint of (138, 189) and a 329 ms
+  double-press window. Both round trips preserve the mapping bytes.
 - [Full backups](../../flydigi/storage/gpa6_packages.py) use
   `openflydigi.gpa6.backup.v2` with scope `vader-backup`. They contain
   raw blocks 1, 4, 5 and 6, the
@@ -495,19 +489,17 @@ the global settings shared by all profiles.
   for one trigger at a time, allowing off and the observed `00 40 01` and
   `00 40 06` bindings. Scene records and changes to other global or motor
   bytes are refused.
-- The CLI verifies a recovery file before a write. The writer checks
+- CLI edits, Save and restore require a verified recovery file. The writer checks
   the active slot and RAM on the original open handle. A local connection
-  check between chunks adds no traffic. The dispatcher accepted A3 reads
+  check between chunks adds no traffic. The dispatcher accepts A3 reads
   during staging. The [desktop](../development/gpa6-session.md#profile-writes-from-click-to-readback)
   therefore checks the upload target, globals and mapping just before A4
   Commit. It checks mapping last to catch late remaps. A4 Abort discards
   an unfinished upload without touching the live mapping.
-  These checks narrow the race. In both replay and the mock, a switch
-  after the final check left A4 staging intact. Commit changed the newly
-  active slot and identified it in the reply. The writer detected this
-  only after the change. A7 accepted the old slot number and the queued
-  task saved the active slot. The firmware has no atomic comparison and
-  write operation.
+  A slot change between the final check and Commit preserves the staging
+  buffer. Commit writes to the newly active slot and names it in the reply.
+  A7 also saves the active slot even if the request names another slot.
+  The firmware has no atomic comparison and write operation.
 - Each mutation enters the rollback journal after the final check and
   immediately before transmission. For A4 this means the commit packet.
   A begin or data packet only changes the staging buffer. If a disconnect
@@ -518,35 +510,24 @@ the global settings shared by all profiles.
   and slot. An uncertain A7 leaves verified RAM in place. Check persistence
   after reconnect before deciding whether to restore.
 
-The replay exercised the production writer at all five rotary grip levels,
-then turned each trigger off and back on at level 3 while checking the other
-side. A combined edit changed global settings, lighting, a named C → X
-macro, gyro activation on Z and the right trigger. Dropping the last trigger
-reply after its write exercised rollback both before and after the mapping
-task ran. When both transfers finished before the task, the queued results
-were 5 then 0. Both schedules restored all four blocks and stopped the new
-macro. No Save followed the failed edit.
+**Writer checks in [firmware replay](../../tools/replay-vader5)**
 
-While the CLI published the recovery file, an independent command
-changed the sleep timer from 15 to 28. The proposed change to 17 stopped
-before dispatch. Separate runs changed each of globals, lighting, mapping
-and motors during publication. All eight attempts to switch or save
-stopped before A2 or A7. The recovery file and simulated restart retained
-the original configuration.
+| Test condition | Result |
+|---|---|
+| All five rotary grip levels and independent trigger changes | Turning a trigger off and back on at level 3 preserves the opposite side. |
+| Lost final trigger reply during a combined edit of settings, lighting, C → X macro, Z gyro activation and right trigger | Rollback restores all four blocks and stops the macro whether the mapping task runs before or after rollback. Two transfers before the task yield results 5 then 0. No A7. |
+| Sleep time changes independently from 15 to 28 during recovery file creation | The proposed change to 17 stops before dispatch. |
+| A change to globals, lighting, mapping or motors during recovery file creation | All eight guarded switch and Save cases stop before A2 or A7. The recovery file and simulated restart retain the original configuration. |
 
-With local mapping enabled, replay completed Turbo + M2 + A while the
-writer read RAM 6, after it had already read RAM 5. During staging, the
-writer aborted the pending M1 → X change and kept M2 → A in RAM. When
-the same gesture followed commit, both changes remained in RAM and
-the writer withheld A7. Both paths required a reload.
+**On-pad remapping during a write.** The shortcut Turbo + M2 + A assigns
+M2 → A. Each conflict requires a reload.
 
-When the pending edit was itself M2 → A, the shortcut produced bytes
-identical to the proposal. Aborting before commit preserved those bytes
-and M2 still produced A. A separate slot-switch replay injected the same
-shortcut at three points. A change during the last source read stopped
-A2. The queued A1 exposed a change at dispatch and a change while the
-switch was queued. All three required a reload. The requested backup
-still described the original reviewed profile.
+| Shortcut timing | Result |
+|---|---|
+| During staging, including a shortcut identical to the pending edit | A4 Abort preserves M2 → A. A pending M1 → X change stays out of RAM. |
+| After Commit | Both mappings remain in RAM. The writer withholds A7. |
+| Final source read for a switch with a requested backup | The driver stops before A2. |
+| A2 dispatch or while selection is queued | The outgoing CRC16 in the queued A1 reveals the remap. The backup contains the pre-remap profile. |
 
 An XMUL 1.8 profile with custom curves and zones on both triggers loaded
 successfully. Explicitly clearing both zone lists before conversion kept
@@ -564,44 +545,24 @@ with zones. In a separate 1.8 example, resetting the left trigger from
 (10, 0)–(235, 255) to (0, 0)–(255, 255) before conversion preserved its
 30–192 → X zone through a guarded write, Save and reinitialization.
 
-A separate Apply activated the 17 ms macro. Save queued persistence, then
-the storage task ran. A fresh initialization reproduced the edit and macro
-playback. Restoring the original backup, saving and initializing again
-reproduced the four factory blocks byte for byte. On each of slots 2–4,
-the writer applied a Z → Y binding, disabled both triggers and turned off
-lighting. Each slot retained the changes and played Y after initialization.
-Restoring each recovery file reproduced the original slot after a second
-initialization. The harness ran the production slot selector for each
-switch, running the queued switch task and the status report service
-after the early A2 reply. The selector received the firmware's A1 without
-sending a status request.
+**Save, switch and restore results**
 
-The replay also exported and reimported a named C → X macro from slot 4.
-Switching to slot 1 persisted the slot 4 mapping without A7. The replay
-set sleep to 17 minutes, copied the profile into slot 1 and saved it.
-After initialization the macro played and the global sleep value was still
-17. Restoring the destination’s recovery file removed the macro from slot 1.
-
-A separate run connected the Qt model and device worker to the same
-dispatcher. A synthetic recording stayed in the draft while Device and
-Lighting wrote their changes. After binding C and applying, a library
-copy from slot 1 to 4 retained the new global sleep setting and played
-X after Save and reload. All seven automatic recovery files validated.
+| Coverage | Result |
+|---|---|
+| 17 ms macro | Apply activates playback. Save preserves the edit and playback across initialization. Restoring the original backup reproduces all four factory blocks. |
+| Slots 2–4 | Each slot retains Z → Y, disabled triggers and lighting off across initialization. Each recovery file restores the original slot. |
+| Slot selection | The production selector consumes the status service's queued A1 without sending a status request. |
+| Named C → X macro from slot 4 | Switching to slot 1 persists slot 4 without A7. A portable copy to slot 1 plays after Save and initialization and preserves the 17-minute sleep setting. Restoring slot 1 removes the copied macro. |
+| Qt model and worker | A recording draft survives Device and Lighting writes. A library copy from slot 1 to 4 preserves the destination sleep setting and plays X after Save and reload. |
+| Simulated unnumbered 2401 receiver | Apply, Save, fresh load, C → X playback, restore and guarded selection of all four slots pass through the Linux adapter. |
 
 Desktop recording and the ten-second vibration test use the selected Linux
-gamepad. A separate dispatcher run used synthetic evdev input and rumble
-output. Recording produced a draft and the test requested a 150 ms rumble
-effect. Recording processes each Linux input frame, preserving a 19 ms tap
-even when both edges share a read. The original run checked the UUID and
-slot at each rumble refresh. Both tests left all four blocks and emulated
-storage unchanged. The shared GPA6 test now checks the UUID and slot before
-each hold and polls the open descriptor during the hold. A profile shortcut
-on the pad can go undetected until the next hold. Physical input
-routing, rumble smoothness and an onboard recording gesture remain unverified.
-
-A separate run through a simulated unnumbered 2401 receiver and the same
-dispatcher also passed Apply, Save, fresh load, C → X, restore and guarded
-selection of all four slots.
+gamepad. Synthetic input preserves a 19 ms tap even when both edges share
+a read. The rumble request lasts 150 ms. Both tests leave all four RAM
+blocks and emulated storage unchanged. The vibration test checks UUID
+and slot before each hold and polls the open descriptor during the hold.
+An on-pad profile shortcut can go undetected until the next hold. Physical
+input routing, rumble smoothness and onboard recording remain unverified.
 
 ## Remaining work for issue 13
 

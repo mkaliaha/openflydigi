@@ -43,11 +43,11 @@ alone when the mapping is unchanged. Editing a 1.9 mapping upgrades it to
 1.10. Grip output follows the controller's feature flags.
 
 The desktop asks for confirmation only when switching would discard a
-draft. A2 selects an absolute slot. The [shared selector](../protocol/gpa6.md)
+draft. A2 selects an absolute slot. The [shared selector](../protocol/gpa6.md#profile-selection-and-storage)
 sends it once and waits for the controller's queued A1 to name the
 destination. The CLI reads the slot number first to handle an already
 active slot and check any source guard. The desktop has the slot in its
-open profile. Neither issues a confirmation request.
+open profile. Both use the queued status as the sole confirmation.
 
 Once A1 arrives the desktop loads the destination for editing. On builds
 with a known global checksum, matching settings need only a new RAM 1

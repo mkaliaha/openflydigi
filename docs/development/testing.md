@@ -165,19 +165,17 @@ identity, UUID and format replies. Vader boots its dispatcher. Both use
 in-memory storage and explicitly scheduled tasks. This check needs no Qt
 session and does not measure USB latency.
 
-The main sequence uses one connection and a private library per board. The test
-changes the sleep timer, saves portable and full backups, restores settings,
-lighting and mappings, forces a write, switches away and back and edits a
-trigger. It compares each successful job with an independent download of all
-four RAM blocks and checks that the firmware loads the mapping. It verifies
-recovery files against the outgoing bytes. A stale review or a slot change
-during recovery must stop the restore. A lost lighting commit reply during
-a two-step restore must roll back both lighting and the earlier settings
-change. Separate runs drop the A0 and A4 Commit replies after the firmware
-handles a single edit. The worker must stop immediately and leave that edit
-in place. Reload must show the applied value. Another run completes the M1 + Turbo + A shortcut
-during a mapping upload. The editor must abort staging and preserve the
-firmware's remap.
+Each board uses one connection and a private library. Jobs cover sleep
+time, portable and full backups, settings, lighting and mapping restores,
+Force write, switching in both directions and trigger edits.
+
+| Acceptance case | Required result |
+|---|---|
+| Successful job | The result matches an independent download of all four RAM blocks. The firmware loads the mapping. Recovery files match the outgoing bytes. |
+| Stale review or slot change during backup for a restore | No restore writes. |
+| Lost lighting Commit reply during a two-step restore | Rollback restores both lighting and the earlier settings change. |
+| Lost A0 or A4 Commit reply for a single edit | The worker stops. Reload shows the applied value. |
+| M1 + Turbo + A during mapping upload | The editor aborts staging and preserves the on-pad remap. |
 
 `desktop_requests` counts only the worker's reports. Opening the connection,
 test setup, independent RAM reads and injected failures are excluded.

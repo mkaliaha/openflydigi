@@ -49,15 +49,12 @@ write or switch is unconfirmed, use **Reload from pad** and verify what
 persisted. Avoid on-pad remapping during a write. A change after the final
 check can still reach storage.
 
-[Desktop tests](tests/test_shell.py) and [firmware replay](docs/development/testing.md#local-firmware-acceptance)
-cover stale writes and reloads. A physical [two-pad test](docs/research/apex6.md#two-pad-desktop-acceptance)
-with an Apex 5 and Pro covered both discovery orders, per-pad lighting,
-reconnect with an unsent edit and a slot change during refresh. On an
-Apex 6 Pro running 9.0.8.6 over the receiver, eight quick switches using
-the [queued A1 status](docs/protocol/gpa6.md) completed without duplicate
-replies. All four RAM blocks matched the starting snapshot on return to
-Profile 1. Base Apex 6 and GPA6 Vader switch coverage comes from firmware
-replay.
+| Switch coverage | Verified result |
+|---|---|
+| Apex 6 Pro 9.0.8.6 over the receiver | 8/8 quick switches confirmed by [queued A1](docs/protocol/gpa6.md#profile-selection-and-storage). No duplicate replies. All four RAM blocks matched their initial values on return to Profile 1. |
+| [Apex 5 and Apex 6 Pro together](docs/research/apex6.md#two-pad-desktop-acceptance) | Both discovery orders, per-pad lighting, reconnect with an unsent edit and a slot change during refresh. |
+| [Apex 6, Apex 6 Pro and GPA6 Vader firmware replay](docs/development/testing.md#local-firmware-acceptance) | Slot activation and destination RAM. Physical receiver timing for base Apex 6 and GPA6 Vader remains unverified. |
+| [Desktop tests](tests/test_shell.py) | Stale writes and reloads. |
 
 ### Apex 5
 
