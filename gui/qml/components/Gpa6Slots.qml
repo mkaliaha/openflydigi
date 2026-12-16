@@ -20,35 +20,14 @@ ColumnLayout {
         controller: root.controller
     }
 
-    // Use inventory roles so battery and charging updates follow the selected
-    // device without opening another handle or selecting an inactive slot.
-    Repeater {
-        model: App.devices
-        Controls.Label {
-            required property int index
-            required property bool mock
-            required property string selector
-            required property string firmware
-            required property int battery
-            required property int batterySteps
-            required property bool charging
-            Layout.fillWidth: true
-            Layout.margins: Kirigami.Units.largeSpacing
-            visible: index === App.devices.currentIndex && root.controller === App.navigation.currentGpa6
-            textFormat: Text.PlainText
-            wrapMode: Text.Wrap
-            text: (mock ? "Simulated · " : "") + selector
-                + (firmware ? " · Firmware " + firmware : "")
-                + (charging ? " · Charging" : battery >= 0 ? " · Battery " + battery + "/" + batterySteps : "")
-        }
-    }
-
     FormCard.FormHeader { title: "Profiles" }
 
     Kirigami.InlineMessage {
         objectName: "profileMismatch"
         Layout.fillWidth: true
-        Layout.margins: Kirigami.Units.largeSpacing
+        Layout.alignment: Qt.AlignHCenter
+        Layout.maximumWidth: Kirigami.Units.gridUnit * 30
+        Layout.bottomMargin: Kirigami.Units.largeSpacing
         visible: root.controller.verifyRequired || root.controller.reloadRequired
         type: Kirigami.MessageType.Warning
         text: root.controller.verifyRequired
@@ -64,7 +43,7 @@ ColumnLayout {
                 id: row
                 required property int index
                 objectName: "profileSlot" + index
-                width: parent ? parent.width : implicitWidth
+                Layout.fillWidth: true
                 autoExclusive: false
                 checkable: false
                 // After a lost switch reply the draft still has a slot,
@@ -73,8 +52,21 @@ ColumnLayout {
                     && !root.controller.verifyRequired && root.controller.slot === index + 1
                 enabled: root.controller.canSwitch && root.controller === App.navigation.currentGpa6
                 text: "Profile " + (index + 1)
-                    + (checked ? " · Active" : "")
-                    + (checked && root.controller.dirty ? " · Unsaved changes" : "")
+                Accessible.description: checked ? status.text : ""
+                contentItem: RowLayout {
+                    spacing: Kirigami.Units.largeSpacing
+                    Controls.Label { text: row.text }
+                    Controls.Label {
+                        id: status
+                        visible: row.checked
+                        text: root.controller.dirty ? "Running on the pad · Unsaved changes" : "Running on the pad"
+                        font: Kirigami.Theme.smallFont
+                        color: Kirigami.Theme.disabledTextColor
+                        Layout.fillWidth: true
+                        horizontalAlignment: Text.AlignRight
+                        wrapMode: Text.Wrap
+                    }
+                }
                 onClicked: if (!checked) discard.request(row.index)
             }
         }

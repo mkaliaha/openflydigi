@@ -695,7 +695,9 @@ def test_profile_library_without_a_selected_pad(qt_app):
             wait_for_library(qt_app, app.library)
             check(f"offline family {index} permits file operations only",
                   app.library.familyIndex == chooser.property("currentIndex") == index
+                  and dialog.findChild(QObject, "libraryImport").isVisible()
                   and dialog.findChild(QObject, "libraryImport").isEnabled()
+                  and not dialog.findChild(QObject, "libraryBackupName").isVisible()
                   and not dialog.findChild(QObject, "libraryBackup").isEnabled()
                   and not dialog.findChild(QObject, "libraryRestore").isEnabled())
         QMetaObject.invokeMethod(dialog, "close")
@@ -756,13 +758,19 @@ def test_profile_library_follows_the_selected_controller(qt_app):
             if index not in saved:
                 check("the other family's backups are not offered for restore",
                       entries.property("count") == 0 and not dialog.findChild(QObject, "libraryRestore").isEnabled())
+                check("an empty library offers backup and import without selection actions",
+                      backup.isVisible() and dialog.findChild(QObject, "libraryImport").isVisible()
+                      and not entries.isVisible() and not dialog.findChild(QObject, "libraryRemove").isVisible())
                 dialog.findChild(QObject, "libraryBackupName").setProperty("text", names[index])
                 QMetaObject.invokeMethod(backup, "click")
                 wait_for_library(qt_app, library)
                 row, = library.entries
                 saved[index] = row["id"]
             check(f"{names[index]} is the only compatible backup after selection",
-                  entries.property("count") == len(library.entries) == 1
+                  entries.isVisible() and entries.property("count") == len(library.entries) == 1
+                  and dialog.findChild(QObject, "libraryRestore").isVisible()
+                  and dialog.findChild(QObject, "libraryExport").isVisible()
+                  and dialog.findChild(QObject, "libraryRemove").isVisible()
                   and library.entries[0]["id"] == saved[index]
                   and library.entries[0]["name"] == names[index]
                   and library.entries[0]["source"]["uid"] == pad.uid

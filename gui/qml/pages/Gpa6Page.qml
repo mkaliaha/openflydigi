@@ -20,6 +20,7 @@ Kirigami.ScrollablePage {
     title: label
 
     readonly property bool overview: sectionId === "controller"
+    readonly property real messageWidth: overview ? Kirigami.Units.gridUnit * 30 : Infinity
     readonly property bool settings: sectionId === "device"
     readonly property bool lighting: sectionId === "lighting"
     readonly property bool repairing: !lighting && !settings && controller.repairing
@@ -45,12 +46,6 @@ Kirigami.ScrollablePage {
         function onErrorsChanged() {
             root.editError = root.controller.editError(root.sectionId)
         }
-    }
-
-    DiscardProfileDialog {
-        id: reload
-        objectName: "gpa6ReloadDialog"
-        controller: root.controller
     }
 
     Kirigami.PromptDialog {
@@ -121,17 +116,22 @@ Kirigami.ScrollablePage {
     }
 
     ColumnLayout {
-        spacing: Kirigami.Units.largeSpacing
+        spacing: root.overview ? 0 : Kirigami.Units.largeSpacing
         enabled: root.controller.active && !root.replacing
 
         Kirigami.InlineMessage {
             Layout.fillWidth: true
+            Layout.alignment: Qt.AlignHCenter
+            Layout.maximumWidth: root.messageWidth
             visible: text !== "" && (root.overview || root.settings || !root.controller.loaded)
             type: Kirigami.MessageType.Warning
             text: root.controller.warning
         }
         Kirigami.InlineMessage {
             Layout.fillWidth: true
+            Layout.alignment: Qt.AlignHCenter
+            Layout.maximumWidth: root.messageWidth
+            Layout.topMargin: root.overview && root.controller.warning ? Kirigami.Units.largeSpacing : 0
             visible: root.repairing && !root.recovery
             type: Kirigami.MessageType.Warning
             text: root.controller.mappingIssue
@@ -151,32 +151,17 @@ Kirigami.ScrollablePage {
                 : "The active profile is unconfirmed. The editor shows the previous data and any local edits. "
                   + "Reload from the controller before continuing."
         }
-        Flow {
+        Gpa6DeviceCard {
             Layout.fillWidth: true
-            spacing: Kirigami.Units.smallSpacing
+            controller: root.controller
+            overview: root.overview
             visible: !root.controller.restoring && (root.overview || !root.controller.loaded || root.recovery)
-            enabled: root.controller.canReload
-            Controls.Button {
-                objectName: "gpa6Read"
-                text: root.controller.verifyRequired ? "Check again"
-                      : root.controller.loaded ? "Reload" : "Read active profile"
-                icon.name: "view-refresh"
-                onClicked: {
-                    if (root.controller.verifyRequired)
-                        root.controller.checkAgain()
-                    else
-                        reload.request(-1)
-                }
-            }
-            Controls.Button {
-                objectName: "gpa6DiscardAndReload"
-                visible: root.controller.verifyRequired
-                text: root.controller.dirty ? "Discard and reload…" : "Reload"
-                onClicked: reload.request(-1)
-            }
         }
         Controls.Label {
             Layout.fillWidth: true
+            Layout.alignment: Qt.AlignHCenter
+            Layout.maximumWidth: root.messageWidth
+            Layout.topMargin: root.overview ? Kirigami.Units.largeSpacing : 0
             wrapMode: Text.Wrap
             textFormat: Text.PlainText
             visible: text !== ""
@@ -244,14 +229,6 @@ Kirigami.ScrollablePage {
             wrapMode: Text.Wrap
             visible: root.settings && text !== ""
             text: root.controller.resetMessage
-        }
-        Loader {
-            Layout.fillWidth: true
-            active: root.overview
-            visible: active && !root.controller.restoring
-            sourceComponent: ProfileLibraryCard {
-                enabled: !root.controller.busy
-            }
         }
     }
 }

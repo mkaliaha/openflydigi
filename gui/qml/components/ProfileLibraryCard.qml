@@ -11,7 +11,7 @@ ColumnLayout {
         FormCard.FormButtonDelegate {
             objectName: "openProfileLibrary"
             text: "Profile library…"
-            description: "Back up the active slot, import, export or restore a saved profile."
+            description: "Back up, import, export or restore a profile. Settings stay on the pad."
             icon.name: "folder-open"
             onClicked: library.open()
         }
