@@ -416,6 +416,9 @@ is unmeasured or ambiguous on the reference hardware.
 
 ## Apex 5 display
 
+To put the original animation back, follow the
+[Apex 5 stock restore instructions](screen.md#restore-the-apex-5-stock-animation).
+
 The Apex 5 display upload must be wired. A wireless upload can switch the
 display chip into bootloader mode without exposing the serial device needed to
 finish the transfer.

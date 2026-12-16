@@ -158,6 +158,16 @@ class TransferTests(unittest.TestCase):
                     screen_ota.transfer(self.chip, Picture(Driver.APEX6, data, interval))
         self.assertEqual(self.chip.packets, [])
 
+    def test_only_legacy_stock_restores_accept_zero(self):
+        for driver, restore, interval in [
+            (Driver.LEGACY, False, 0), (Driver.APEX6, True, 0),
+            (Driver.LEGACY, True, False), (Driver.LEGACY, True, -1),
+            (Driver.LEGACY, True, float("nan")),
+        ]:
+            with self.subTest(driver=driver, restore=restore, interval=interval):
+                with self.assertRaises(screen_ota.OtaError):
+                    Picture(driver, self.frames, interval, restore)
+
     def test_error_result_stops_before_next_command(self):
         for target in (11,10,3,5,12):
             self.chip = ScreenChip()
@@ -549,13 +559,40 @@ class CliTests(unittest.TestCase):
             self.assertFalse(any(call.args[0][3] == 31 for call in sent.call_args_list))
             scan.assert_not_called()
 
-    def test_zero_interval_is_rejected_before_open(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path=Path(tmp)/"image.bin"; path.write_bytes(frames(1)[0])
-            with patch.object(self.cli.registry,"open_pad") as opened:
-                self.assertEqual(self.run_cli("send",str(path),"--experimental-apex6",
-                    "--device","/dev/hidraw9","--interval","0"),1)
-                opened.assert_not_called()
+    def test_apex5_stock_restore_timing_on_the_wire(self):
+        port = "/dev/ttyACM8"
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(screen_ota, "find_ports", return_value=[port]), \
+                patch("flydigi.evdev.usb_device", return_value="/sys/usb/3-3"):
+            path = Path(tmp) / "stock.bin"
+            path.write_bytes(b"".join(frames(2)))
+            for options, rate in [((), 10), (("--interval", "0"), 0),
+                                  (("--interval", "1"), 1), (("--interval", "40"), 4)]:
+                chip = FakeScreenChip()
+                with self.subTest(options=options), patch.object(screen_ota, "OtaLink", return_value=chip):
+                    self.assertEqual(self.run_cli("send", str(path), "--restore-default",
+                                                  "--port", port, *options), 0)
+                    self.assertEqual(chip.config, (1, 2, rate, 1))
+                    self.assertEqual(chip.contents(), path.read_bytes())
+
+    def test_zero_interval_requires_serial_apex5_stock_bin_before_open(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(self.cli.registry, "open_verified_legacy") as legacy, \
+                patch.object(self.cli.registry, "open_apex6") as apex6, \
+                patch.object(self.cli, "frames_from_image", return_value=(frames(2), 100)):
+            path = Path(tmp) / "image.bin"
+            path.write_bytes(b"".join(frames(2)))
+            for command, options in [
+                ("send", ()), ("send", ("--experimental-apex6",)),
+                ("send", ("--experimental-apex6", "--restore-default")),
+                ("send", ("--via", "hid", "--restore-default")),
+                ("animate", ("--restore-default",)),
+            ]:
+                with self.subTest(command=command, options=options):
+                    self.assertEqual(self.run_cli(command, str(path), "--device", "/dev/hidraw9",
+                                                  "--interval", "0", *options), 1)
+                    legacy.assert_not_called()
+                    apex6.assert_not_called()
 
 
 class SerialLinkTests(unittest.TestCase):

@@ -583,9 +583,18 @@ On a stock restore, Space Station [4.2.3.1 for Windows](https://tencent-android.
 sets `frameInterval` to 4 for Apex 5 EVA (129) and 1 for the other Apex 5
 editions. The serial upload path uses `Math.round(frameInterval / 10)`, so both
 cases pass `--frame_rate 0` to the updater with `--is_restore_default 1`.
-Versions 4.2.1.5 and 4.2.2.3 do the same. The resulting playback speed on
-the panel is unknown. OpenFlydigi keeps the [Apex 5 CLI](docs/guides/screen.md#serial-upload-path)
-default of 100 ms per frame and accepts an explicit positive interval.
+Versions 4.2.1.5 and 4.2.2.3 do the same.
+
+The [Apex 5 CLI](docs/guides/screen.md#restore-the-apex-5-stock-animation)
+accepts `send --restore-default --interval 0` over serial to reproduce that
+request. For the standard 137-frame file, `PicGetBaseAddr` is
+`0b 04 00 01 89 00 01`. The last two bytes are the raw frame rate and the
+restore flag. Positive intervals still encode at least one tick. Omitting
+`--interval` still selects 100 ms (10 ticks).
+
+Simulated restores of all six stock files preserved the frame bytes and
+sent a zero rate with the restore flag set. The panel’s playback speed
+with this value remains unverified.
 
 ### 8b. Picture upload — the SDK's HID path, which puts no picture on the panel
 
