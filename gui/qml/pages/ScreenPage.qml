@@ -31,8 +31,7 @@ Kirigami.ScrollablePage {
     Timer {
         objectName: "screenPreviewTimer"
         running: App.screen.animated && page.visible
-        // Apex 5 stock timing is a device setting. Its preview uses a positive delay.
-        interval: App.screen.previewInterval
+        interval: App.screen.interval
         repeat: true
         onTriggered: page.previewFrame =
             (page.previewFrame + 1) % Math.max(1, App.screen.frameCount)
@@ -49,17 +48,9 @@ Kirigami.ScrollablePage {
         id: fileDialog
         objectName: "screenFileDialog"
         title: "Choose an image or animation"
-        nameFilters: ["Images and animations (*.png *.jpg *.jpeg *.gif *.bmp *.webp)",
+        nameFilters: ["Images and animations (*.png *.jpg *.jpeg *.gif *.bmp *.webp *.bin)",
                       "All files (*)"]
         onAccepted: App.screen.open(selectedFile)
-    }
-
-    Dialogs.FileDialog {
-        id: stockDialog
-        objectName: "screenStockDialog"
-        title: "Choose the stock screen image for your controller"
-        nameFilters: ["Stock screen resources (*.bin)"]
-        onAccepted: App.screen.openStock(selectedFile)
     }
 
     ColumnLayout {
@@ -144,14 +135,6 @@ Kirigami.ScrollablePage {
                         }
 
                         Controls.Button {
-                            objectName: "screenStockButton"
-                            text: "Choose stock file…"
-                            visible: App.screen.acceptsStock
-                            enabled: !App.screen.busy && !App.screen.downloading
-                            onClicked: stockDialog.open()
-                        }
-
-                        Controls.Button {
                             objectName: "screenClearButton"
                             text: "Clear"
                             icon.name: "edit-clear"
@@ -162,7 +145,17 @@ Kirigami.ScrollablePage {
                 }
             }
 
-            FormCard.FormDelegateSeparator { visible: App.screen.stockDownloadHint !== "" }
+            FormCard.FormDelegateSeparator { visible: App.screen.acceptsStock }
+
+            FormComboBox {
+                objectName: "screenStockEdition"
+                visible: App.screen.acceptsStock
+                enabled: !App.screen.busy && !App.screen.downloading
+                text: "Animation to download"
+                model: App.screen.stockEditions
+                currentIndex: App.screen.stockIndex
+                onActivated: index => App.screen.stockIndex = index
+            }
 
             FormCard.FormButtonDelegate {
                 objectName: "screenDownloadStock"
@@ -175,7 +168,7 @@ Kirigami.ScrollablePage {
                 onClicked: App.screen.downloadStock()
             }
 
-            FormCard.FormDelegateSeparator { visible: App.screen.frameCount > 0 && !App.screen.stock }
+            FormCard.FormDelegateSeparator { visible: App.screen.frameCount > 0 }
 
             // Where the picture sits under the panel. Above the fit picker
             // rather than below it because the fit is where a framing starts
@@ -185,12 +178,13 @@ Kirigami.ScrollablePage {
                 objectName: "screenCropRow"
                 background: null
                 hoverEnabled: false
-                visible: App.screen.frameCount > 0 && !App.screen.stock
+                visible: App.screen.frameCount > 0
 
                 contentItem: CropStage {
                     prefix: "screen"
                     frame: App.screen
                     currentFrame: page.previewFrame
+                    frameSource: App.screen.sourceFrames[page.previewFrame] || ""
                     // 320x160 model units drawn at 640 real pixels: two pixels
                     // per unit. What is on the stage is the source picture
                     // rather than the encoded frame, so the extra resolution is
@@ -204,35 +198,33 @@ Kirigami.ScrollablePage {
 
             FormComboBox {
                 objectName: "screenFitMode"
-                visible: !App.screen.stock
                 text: "How it fits"
                 description: "The panel is 160x80 — twice as wide as it is tall, "
                              + "so most pictures have to give something up."
                 model: App.screen.fitModes
                 currentIndex: App.screen.fitMode
                 enabled: App.screen.frameCount > 0 && !App.screen.busy
-                onCurrentIndexChanged: App.screen.fitMode = currentIndex
+                onActivated: index => App.screen.fitMode = index
             }
 
-            FormCard.FormDelegateSeparator { visible: !App.screen.stock }
+            FormCard.FormDelegateSeparator { visible: App.screen.animated }
 
             FormCard.FormTextDelegate {
                 objectName: "screenStockTiming"
-                visible: App.screen.fixedStockTiming
-                text: "Space Station stock timing"
-                description: "The preview uses 100 ms per frame. Playback speed on the controller may differ."
+                visible: App.screen.stock
+                text: "Factory timing"
             }
 
             FormSpinBox {
                 objectName: "screenInterval"
-                visible: !App.screen.fixedStockTiming
-                label: "Milliseconds per frame"
+                visible: App.screen.animated && !App.screen.stock
+                label: "Milliseconds per frame · " + Number((1000 / App.screen.interval).toFixed(2)) + " FPS"
                 from: App.screen.intervalMin
                 to: App.screen.intervalMax
                 stepSize: App.screen.intervalStep
                 value: App.screen.interval
-                enabled: App.screen.animated && !App.screen.fixedStockTiming && !App.screen.busy
-                onValueChanged: App.screen.interval = value
+                enabled: visible && !App.screen.busy
+                onValueModified: App.screen.interval = value
             }
 
             FormCard.FormDelegateSeparator {}
@@ -246,7 +238,8 @@ Kirigami.ScrollablePage {
                         return "Nothing loaded";
                     if (App.screen.frameCount === 1)
                         return "One still picture";
-                    return App.screen.frameCount + " frames";
+                    const kind = App.screen.stock ? "Factory animation" : "Custom animation";
+                    return kind + " · " + App.screen.frameCount + " frames";
                 }
                 description: {
                     if (App.screen.downloading)
@@ -254,7 +247,7 @@ Kirigami.ScrollablePage {
                     if (App.screen.message !== "")
                         return App.screen.message;
                     if (App.screen.frameCount === 0)
-                        return "Choose a PNG, JPEG or GIF.";
+                        return "Choose an image, animation or .bin file.";
                     // The estimate is the point of this line. An upload cannot
                     // be stopped once the pad is switched over, so the cost
                     // belongs on screen before the button is pressed.

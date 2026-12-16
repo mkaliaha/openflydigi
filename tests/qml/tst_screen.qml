@@ -104,23 +104,36 @@ TestCase {
     }
 
     function test_apex5_stock_timing_is_separate_from_preview() {
-        verify(findChild(page, "screenStockButton").visible);
+        const editions = findChild(page, "screenStockEdition");
+        verify(editions.visible && editions.enabled);
+        compare(editions.model.length, 10);
         const download = findChild(page, "screenDownloadStock");
         verify(download.visible && download.enabled);
         verify(download.description.includes("Apex 5"));
-        verify(App.screen.openStock(Fixture.stockImage()));
+        editions.activated(1);
+        verify(download.description.includes("Custom"));
+        editions.activated(0);
+        verify(Fixture.loadStockImage());
         tryCompare(App.screen, "frameCount", 2);
         verify(findChild(page, "screenStockTiming").visible);
         verify(!findChild(page, "screenInterval").visible);
-        verify(!findChild(page, "screenCropRow").visible);
-        compare(findChild(page, "screenCropImage").source.toString(), "");
-        compare(findChild(page, "screenPreviewTimer").interval, 100);
+        compare(findChild(page, "screenStockTiming").text, "Factory timing");
+        verify(findChild(page, "screenCropRow").visible);
+        verify(findChild(page, "screenCropImage").source.toString().endsWith(".png"));
+        compare(findChild(page, "screenPreviewTimer").interval, 40);
         compare(findChild(page, "screenUploadButton").text, "Restore stock image");
         verify(App.screen.canUpload);
+        App.screen.zoom = 5;
+        App.screen.framingSettled();
+        tryCompare(App.screen, "encoding", false);
+        compare(findChild(page, "screenUploadButton").text, "Send to the pad");
+        verify(findChild(page, "screenInterval").label.includes("25 FPS"));
         verify(App.screen.open(Fixture.testImage(4)));
         tryCompare(App.screen, "frameCount", 4);
         verify(!findChild(page, "screenStockTiming").visible);
         verify(findChild(page, "screenInterval").visible);
+        verify(findChild(page, "screenInterval").label.includes("8.33 FPS"));
+        compare(findChild(page, "screenPreviewTimer").interval, 120);
         compare(uploadSpy.count, 0);
     }
 

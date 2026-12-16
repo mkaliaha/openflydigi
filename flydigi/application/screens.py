@@ -15,6 +15,9 @@ from ..domain.models import code_for
 
 APEX6_MAX_FRAMES = 150
 LEGACY_MAX_FRAMES = 255
+TICK_MS = 10
+MAX_INTERVAL_MS = 2500
+APEX6_STOCK_MS = 40  # Also the editor preview approximation for Apex 5.
 Progress = Callable[[int, int], None]
 
 
@@ -35,7 +38,12 @@ def frame_rate(interval_ms: float) -> int:
     """Round half up to 10 ms ticks. Only an Apex 5 stock restore can request zero."""
     if interval_ms == 0:
         return 0
-    return max(1, min(255, int((interval_ms + 5) // 10)))
+    return max(1, min(255, int((interval_ms + TICK_MS // 2) // TICK_MS)))
+
+
+def editor_interval(value: int) -> int:
+    """Expose only positive intervals representable on both panels."""
+    return TICK_MS * frame_rate(max(TICK_MS, min(MAX_INTERVAL_MS, value)))
 
 
 class AfterUpload(Enum):
@@ -48,20 +56,11 @@ class PanelFormat:
     """Accepted frame count, interval controls and panel-specific operations."""
     driver: Driver
     max_frames: int
-    minimum_ms: int
-    maximum_ms: int
-    step_ms: int
     after_upload: AfterUpload
-    fixed_stock_interval_ms: int | None  # The editor follows Space Station. CLI overrides remain explicit.
+    stock_interval_ms: int
     idle_settings: bool
     requires_report: bool
     strict_limits: bool
-
-    def bound_interval(self, value: int) -> int:
-        return max(self.minimum_ms, min(self.maximum_ms, int(value)))
-
-    def preview_ms(self, value: int) -> int:
-        return 10 * frame_rate(self.bound_interval(value))
 
     @property
     def overflow_error(self) -> str:
@@ -69,13 +68,13 @@ class PanelFormat:
 
 
 # Apex 5 clamps positive delays. Apex 6 rejects out-of-range delays before handover.
-LEGACY_PANEL = PanelFormat(Driver.LEGACY, LEGACY_MAX_FRAMES, 10, 2550, 10,
+LEGACY_PANEL = PanelFormat(Driver.LEGACY, LEGACY_MAX_FRAMES,
                            after_upload=AfterUpload.REFRESH_SETTINGS,
-                           fixed_stock_interval_ms=0, idle_settings=True,
+                           stock_interval_ms=0, idle_settings=True,
                            requires_report=False, strict_limits=False)
-APEX6_PANEL = PanelFormat(Driver.APEX6, APEX6_MAX_FRAMES, 1, 2500, 1,
+APEX6_PANEL = PanelFormat(Driver.APEX6, APEX6_MAX_FRAMES,
                           after_upload=AfterUpload.RECONNECT,
-                          fixed_stock_interval_ms=None, idle_settings=False,
+                          stock_interval_ms=APEX6_STOCK_MS, idle_settings=False,
                           requires_report=True, strict_limits=True)
 _PANELS = {"k5": LEGACY_PANEL, "k6": APEX6_PANEL}
 _FORMATS = {spec.driver: spec for spec in _PANELS.values()}
@@ -113,10 +112,11 @@ class Picture:
                 or not math.isfinite(interval_ms) or interval_ms < 0):
             raise OtaError("frame interval must be finite and nonnegative")
         # Space Station passes a raw zero to the updater for Apex 5 stock images.
-        if interval_ms == 0 and not (spec.fixed_stock_interval_ms == 0 and restore_default is True):
+        if interval_ms == 0 and not (spec.stock_interval_ms == 0 and restore_default is True):
             raise OtaError("frame interval 0 requires an Apex 5 stock restore")
-        if spec.strict_limits and not spec.minimum_ms <= interval_ms <= spec.maximum_ms:
-            raise OtaError(f"Apex 6 frame interval must be {spec.minimum_ms}..{spec.maximum_ms} ms")
+        # Keep the existing CLI input range. The editor always supplies whole ticks.
+        if spec.strict_limits and not 1 <= interval_ms <= MAX_INTERVAL_MS:
+            raise OtaError(f"Apex 6 frame interval must be 1..{MAX_INTERVAL_MS} ms")
         maximum = spec.max_frames
         if isinstance(frames, (bytes, bytearray, memoryview)):
             raise OtaError("provide a sequence of encoded screen frames")

@@ -147,9 +147,9 @@ The files contain only frames. On December 16, 2026 the web client supplied
 carries one `frameInterval` for the whole animation. The November 7 capture
 and the standard Pro hardware test above used 100 ms per frame.
 
-The desktop [stock download](../guides/apex6.md#apex-6-screen-uploads)
-uses 40 ms for Apex 6 and Pro. Manually opened `.bin` files and the CLI
-default to 100 ms. The [Apex 5 restore path](../../PROTOCOL.md#apex-5-stock-animation-timing)
+The desktop [stock restore](../guides/apex6.md#apex-6-screen-uploads)
+uses 40 ms for matching Apex 6 and Pro files, downloaded or opened locally.
+The CLI defaults to 100 ms. The [Apex 5 restore path](../../PROTOCOL.md#apex-5-stock-animation-timing)
 passes a different value to the updater even though the standard models
 share the same file.
 

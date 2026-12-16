@@ -59,31 +59,27 @@ class ScreenDraft:
         self.frame = CropFrame(panel.WIDTH, panel.HEIGHT, STAGE_WIDTH, STAGE_HEIGHT)
         self.panel = LEGACY_PANEL
         self.interval = DEFAULT_INTERVAL_MS
-        self.preview_files = ()
+        self.preview_files = self.source_files = ()
         self.replace()
 
-    @property
-    def stock(self):
-        return self.stock_device_type is not None
-
-    @property
-    def stock_interval(self):
-        return self.panel.fixed_stock_interval_ms if self.stock else None
-
-    def replace(self, path="", images=(), *, stock_device_type=None):
-        self.stock_device_type = stock_device_type
+    def replace(self, path="", images=(), *, stock_editions=()):
+        self.close()
+        self.source_urls = []
+        self.stock_editions = stock_editions
         self.source = path
-        # Only editable sources belong in the crop stage's AnimatedImage.
+        # Qt can open ordinary images. Binary sources use the original preview PNGs.
         self.source_url = QUrl.fromLocalFile(path).toString() if images else ""
         self.source_name = os.path.basename(path)
+        self.set_images(images)
+        self.publish((), ())
+
+    def set_images(self, images):
         self.images = tuple(images)
         self.natural = (images[0].width(), images[0].height()) if images else (0, 0)
         self.frame.set_natural(*self.natural)
-        self.publish((), ())
 
     def select_panel(self, spec):
         self.panel = spec
-        self.interval = spec.bound_interval(self.interval)
         self._estimate()
 
     def _estimate(self):
@@ -91,15 +87,22 @@ class ScreenDraft:
         self.estimate_prefix = timing.prefix
         self.estimate = estimate_text(len(self.frames), timing)
 
-    def publish(self, frames, paths):
+    def publish(self, frames, paths, sources=()):
         self.frames = tuple(frames)
         self.unsettled = False
         self._estimate()
-        self.close()
+        if self.preview_files != self.source_files:
+            unlink_all(self.preview_files)
         self.preview_files = tuple(paths)
         self.preview_urls = [QUrl.fromLocalFile(path).toString() for path in paths]
         self.preview = self.preview_urls[0] if self.preview_urls else ""
 
+        if sources:
+            # At the original framing, the preview doubles as the crop source.
+            self.set_images(sources)
+            self.source_files = self.preview_files
+            self.source_urls = self.preview_urls
+
     def close(self):
-        unlink_all(self.preview_files)
-        self.preview_files = ()
+        unlink_all(set(self.preview_files) | set(self.source_files))
+        self.preview_files = self.source_files = ()

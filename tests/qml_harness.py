@@ -522,15 +522,22 @@ class Fixture(QObject):
         self._profile_folder = tempfile.TemporaryDirectory(prefix="apex5-profile-")
         return QUrl.fromLocalFile(os.path.join(self._profile_folder.name, "Profile #1.bin"))
 
-    @Slot(result=QUrl)
-    def stockImage(self):
-        from flydigi.codecs import panel
+    @Slot(result=bool)
+    def loadStockImage(self):
+        import hashlib
         import tempfile
+        from unittest.mock import patch
+        from flydigi import screen_stock
+        from flydigi.codecs import panel
+
         self._stock_folder = tempfile.TemporaryDirectory(prefix="screen-stock-")
-        path = os.path.join(self._stock_folder.name, "stock.bin")
+        path = os.path.join(self._stock_folder.name, "renamed.bin")
+        data = (panel.frame_header() + bytes(panel.FRAME_LEN - 4)) * 2
         with open(path, "wb") as stream:
-            stream.write((panel.frame_header() + bytes(panel.FRAME_LEN - 4)) * 2)
-        return QUrl.fromLocalFile(path)
+            stream.write(data)
+        image = screen_stock.StockImage(2, hashlib.sha256(data).hexdigest(), "test.bin")
+        with patch.dict(screen_stock.IMAGES, {128: image}):
+            return self._app.screen.open(QUrl.fromLocalFile(path))
 
     @Slot(int, result=str)
     def testImage(self, frames):

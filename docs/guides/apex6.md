@@ -200,11 +200,11 @@ adjust its crop and timing, then choose **Send to the pad**.
 **An upload replaces the stored animation.** The controller cannot export it,
 and even a full backup excludes it. Keep your original file.
 
-To restore the factory animation, choose **Download stock from Flydigi**.
-OpenFlydigi uses `curl` to fetch the selected edition, checks its SHA-256
-and opens a preview at **40 ms per frame**. Adjust the interval if needed.
-Only **Restore stock image** writes to the controller. You can also use
-**Choose stock file…** with an existing `.bin` or one of these downloads.
+To restore the factory animation, leave **Animation to download** on your
+edition and choose **Download stock from Flydigi**. OpenFlydigi uses `curl`
+to fetch and verify the image. You can also use **Choose picture…** to
+open a local `.bin`. A matching factory image previews at **40 ms per
+frame**. Check the preview and click **Restore stock image** to write it.
 
 | Controller | Stock LCD animation |
 |---|---|
@@ -212,9 +212,10 @@ Only **Restore stock image** writes to the controller. You can also use
 | Apex 6 Pro Phantom Blade Zero (152) | [PBZ animation, 11 frames](https://space_station.flydigi.com/assets/default_screen_image_152-DseUPZv5.bin) |
 | Apex 6 Pro Zenless Zone Zero (153) | [ZZZ animation, 109 frames](https://space_station.flydigi.com/assets/default_screen_image_153-jnkQHoFE.bin) |
 
-The `.bin` files contain frames only. Manually opened files start at
-**100 ms per frame**. Set **Milliseconds per frame** to **40** to match
-the web app’s December 16, 2026 timing.
+The editor recognizes factory files by size and SHA-256. You can
+[use another edition’s artwork](screen.md#use-another-editions-animation)
+or change the crop to send a custom animation. The interval control shows
+10–2500 ms in 10 ms steps and the equivalent FPS.
 
 For a CLI download, run `tools/flydigi-screen fetch-stock 150`, replacing
 `150` with the type in the table. The GUI and CLI store the file in
@@ -242,7 +243,7 @@ tools/flydigi-screen show picture.png --experimental-apex6 --device uid:YOUR_UUI
 tools/flydigi-screen animate animation.gif --interval 100 --experimental-apex6 --device uid:YOUR_UUID
 ~~~
 
-Apex 6 accepts 1–150 frames and frame intervals of 1–2500 ms, rounded to
+The Apex 6 CLI accepts 1–150 frames and intervals of 1–2500 ms, rounded to
 the nearest 10 ms with a 10 ms minimum.
 It checks identity and connection before switching the screen chip, binds the
 bootloader to the selected USB port, and validates each erase/write reply.
