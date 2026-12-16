@@ -381,11 +381,6 @@ class GyroWorkerTests(unittest.TestCase):
         self.pad.change_profile(1)
         self._refuse_stale_edit()
 
-    def test_stale_uid_never_writes(self):
-        self.editor.target = 2
-        self.pad.uid = "ff" * 16
-        self._refuse_stale_edit()
-
     def test_lost_commit_ack_rolls_back_and_retry_retains_edits(self):
         before = self.pad.ram(5)
         self.editor.target = 2

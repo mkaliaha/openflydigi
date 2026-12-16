@@ -9,8 +9,7 @@ import QtQuick.Controls as Controls
 import org.kde.kirigami as Kirigami
 import OpenFlydigi
 
-// Each action submits one editor. Save also commits other changes already
-// applied to the active profile, even when this editor has no pending edits.
+// Each editor sends its own draft. A forced write covers the active slot.
 RowLayout {
     id: root
     required property Gpa6Controller controller
@@ -21,45 +20,48 @@ RowLayout {
     readonly property bool pending: lighting ? controller.lightingDirty : controller.profileDirty
     readonly property bool canWrite: !numberInput?.invalid
         && (lighting ? controller.canWriteLighting : controller.canWriteProfile)
+    readonly property bool canSubmit: canWrite
+        && (pending || typingProfile || (forceWrite.checked && controller.saveNeeded))
     spacing: Kirigami.Units.largeSpacing
 
-    function request(save: bool) {
+    function request() {
         // Keep focus through the click. A valid number can still be rejected
         // by the mapping rules, or undo the last change when committed.
         if (!canWrite || numberInput?.commitEdit() === false)
             return
-        if (canWrite && (save || pending))
-            confirm.request(save)
+        if (!canSubmit)
+            return
+        const review = App.navigation.requestGpa6Write(controller, lighting, forceWrite.checked)
+        if (review)
+            App.navigation.proceed(review)
     }
 
-    Gpa6WriteDialog {
-        id: confirm
-        controller: root.controller
-        lighting: root.lighting
-    }
-
-    Controls.Button {
-        objectName: root.lighting ? "lightingApplyButton" : "applyButton"
+    Controls.CheckBox {
+        id: forceWrite
+        objectName: "forceWriteCheckBox"
         focusPolicy: Qt.TabFocus
-        text: "Apply"
-        icon.name: "dialog-ok-apply"
-        enabled: root.canWrite && (root.pending || root.typingProfile)
-        onClicked: root.request(false)
-        Controls.ToolTip.visible: hovered
-        Controls.ToolTip.text: "Takes effect at once. The controller may retain applied changes without saving."
+        text: "Force write"
+        checked: root.controller.forceWrite
+        enabled: root.canWrite
+        onToggled: root.controller.forceWrite = checked
+        Accessible.description: "Ask the controller to save immediately. "
+            + "When unchecked, changes may be lost if you turn off the controller too soon."
+        Controls.ToolTip.visible: hovered || visualFocus
+        Controls.ToolTip.text: Accessible.description
     }
 
     Controls.Button {
         objectName: root.lighting ? "lightingSaveButton" : "saveButton"
         focusPolicy: Qt.TabFocus
-        text: !root.lighting ? "Save profile" : root.pending ? "Apply and save" : "Save applied changes"
+        text: root.lighting ? "Save lighting" : "Save profile"
         icon.name: "document-save"
-        enabled: root.canWrite
-        onClicked: root.request(true)
+        enabled: root.canSubmit
+        onClicked: root.request()
         Controls.ToolTip.visible: hovered
-        Controls.ToolTip.text: root.lighting
-            ? "Save this lighting and the mapping and motor settings already on the pad. "
-              + "Unapplied profile edits stay in the editor."
-            : "Queue a save of the entire running profile. Keep it active until the save finishes."
+        Controls.ToolTip.text: (forceWrite.checked
+            ? "Write the active profile now, including earlier changes on the controller."
+            : "Apply changes now. The controller saves them automatically.")
+            + (root.lighting && root.controller.profileDirty ? " Unapplied profile edits stay in the app."
+               : !root.lighting && root.controller.lightingDirty ? " Unapplied lighting edits stay in the app." : "")
     }
 }

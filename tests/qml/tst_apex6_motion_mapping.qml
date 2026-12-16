@@ -82,8 +82,7 @@ TestCase {
         choose(sticksPage, "gpa6MouseStick", 0);
         choose(sticksPage, "gpa6ZoneOutput", 2);
         choose(triggerPage, "gpa6ZoneOutput", 1);
-        findChild(gyroPage, "applyButton").clicked();
-        findChild(gyroPage, "gpa6WriteDialog").customFooterActions[0].trigger();
+        findChild(gyroPage, "saveButton").clicked();
         tryCompare(App.profile, "writing", false, 5000);
         verify(!App.profile.dirty);
         let saved = Fixture.gpa6MappingFeatures();
@@ -95,8 +94,8 @@ TestCase {
         compare(saved.zone_suspend["0"].trigger_left, false);
         compare(saved.zone_suspend["0"].stick_left, true);
         choose(triggerPage, "gpa6ZoneOutput", 0);
+        findChild(triggerPage, "forceWriteCheckBox").click();
         findChild(triggerPage, "saveButton").clicked();
-        findChild(triggerPage, "gpa6WriteDialog").customFooterActions[0].trigger();
         tryCompare(App.profile, "writing", false, 5000);
         compare(Fixture.gpa6SaveCount(), 1);
         compare(Fixture.gpa6MappingFeatures().zone_suspend["0"].trigger_left, undefined);

@@ -4,6 +4,7 @@
 """Run a validated edit on one existing handle and verify the resulting state."""
 from __future__ import annotations
 
+import zlib
 from pathlib import Path
 from threading import Event
 from typing import Callable, Generic, TypeVar
@@ -12,10 +13,13 @@ from .. import gpa6, identity, settings
 from ..application.settings import SettingCancelled, SettingChange, SettingResult
 from ..domain.devices import Driver, Operation
 from ..domain.gpa6_profile import Snapshot
-from ..codecs.gpa6.blocks import global_config
+from ..codecs.gpa6.blocks import global_config, global_field, restorable_global
 from ..codecs.gpa6.profiles import Gpa6Config
-from .gpa6_pad import Gpa6Pad
 from .access import Handle, verify_handle
+from .gpa6_capture import build_id, qualify
+from .gpa6_pad import Gpa6Pad
+from .journal import report_restored, rollback_error
+from .targets import verified_target
 
 
 def _check_selection(cancelled: Event | None) -> None:
@@ -24,7 +28,7 @@ def _check_selection(cancelled: Event | None) -> None:
 
 
 def read_settings(ctrl: Handle, *, driver: Driver, expected_uid: str) -> dict:
-    """Read a standalone settings page and reject a peer swap during the read.
+    """Read standalone settings and verify the identity on the supplied handle.
 
     The restricted GPA6 reader projects settings from its complete profile review.
     It cannot use this endpoint, even on a handle with the same report framing.
@@ -39,9 +43,8 @@ def read_settings(ctrl: Handle, *, driver: Driver, expected_uid: str) -> dict:
         if driver is Driver.APEX6:
             protocol = gpa6.Protocol(ctrl)
             slot, data = protocol.read_bank(1)
-            state = global_config(data, protocol.versions()[0], slot=slot)
-        else:
-            state = settings.read_status(ctrl)
+            return global_config(data, protocol.versions()[0], slot=slot)
+        state = settings.read_status(ctrl)
         if identity.read_uid(ctrl) != expected_uid:
             raise identity.WrongDevice("Selected controller UID changed while reading settings")
         return state
@@ -66,6 +69,123 @@ class LegacySettings:
             _check_selection(self.cancelled)
             state = settings.apply(self.ctrl, change.name, change.value, self.wait)
         return SettingResult(target, changes, tuple(state.items()), None)
+
+
+class _GlobalEditor(gpa6.Protocol):
+    """A0 changes one global field. No profile selection, A1 or Save."""
+
+    def __init__(self, ctrl: Handle, uid: str, info: dict, versions: tuple[int, int, int],
+                 cancelled: Event | None, dispatched: Event) -> None:
+        super().__init__(ctrl)
+        self.expected_uid = uid
+        self.build = build_id(info)
+        self.formats = versions
+        self.cancelled = cancelled
+        self.dispatched = dispatched
+        self.expected: bytes | None = None
+
+    def read_settings(self) -> bytes:
+        bank, data = self.read_bank(1)
+        global_config(data, self.formats[0], slot=bank)
+        return data
+
+    def matching_settings(self, expected: bytes) -> bytes | None:
+        # A profile shortcut can change the RAM header without changing a
+        # single setting. Compare the payload with the current bank header.
+        bank, size, crc = self.ram_info(1)
+        data = bytes((1, bank)) + expected[2:]
+        if size == len(data) and crc == zlib.crc32(data):
+            return data
+        # A concurrent change or a delayed update needs the actual bytes.
+        observed = self.read_settings()
+        return observed if observed[2:] == expected[2:] else None
+
+    def check_destination(self, when: str = "before dispatch", *, staging: bool = False) -> None:
+        # A fresh read_bank already verified the full payload and final CRC.
+        if self.expected is not None and self.matching_settings(self.expected) is None:
+            raise gpa6.ReloadRequired("Controller settings changed before dispatch.")
+
+    def check_dispatch(self, *, staging: bool = False) -> None:
+        self.ctrl.check_connected()
+        if not self.dispatched.is_set():
+            _check_selection(self.cancelled)
+            self.dispatched.set()
+
+    def edit(self, change: SettingChange, baseline: Snapshot | None) -> bytes:
+        if baseline is None:
+            before = self.read_settings()
+        else:
+            # The page already has all 80 bytes. Check the entire expected
+            # block by length and CRC on each side of the field write.
+            source = baseline.source()
+            if (baseline.uid != self.expected_uid or build_id(source) != self.build
+                    or tuple(source["format_versions"]) != self.formats
+                    or baseline.global_data is None):
+                raise gpa6.ReloadRequired("Controller settings changed since review. Reload before writing.")
+            before = baseline.global_data
+            global_config(before, self.formats[0], slot=baseline.slot)
+        field, region = global_field(change.name)
+        old = restorable_global(before, change.name)
+        new = int(change.value).to_bytes(len(old), "little")
+        if old == new:
+            observed = self.matching_settings(before) if baseline is not None else before
+            if observed is None:
+                raise gpa6.ReloadRequired("Controller settings changed since review.")
+            return observed
+        wanted = bytearray(before)
+        wanted[region] = new
+        self.expected = before if baseline is not None else None
+        try:
+            self.set_global(field, new)
+            observed = self.matching_settings(bytes(wanted))
+            if observed is None:
+                raise gpa6.ProtocolError("Settings read-back differed.")
+            return observed
+        except BaseException as exc:
+            if not self.dispatched.is_set():
+                raise
+            # A lost acknowledgement can follow a successful A0. Reverse
+            # only our exact edit after reading the actual bytes.
+            try:
+                current = self.read_settings()
+                if current[2:] == wanted[2:]:
+                    self.expected = None
+                    self.set_global(field, old)
+                    current = self.read_settings()
+                if current[2:] != before[2:]:
+                    raise gpa6.ProtocolError("Original settings could not be verified.")
+            except Exception as cleanup:
+                raise rollback_error(exc, cleanup) from exc
+            report_restored(exc)
+            raise
+
+
+class GlobalSettings:
+    """One desktop Device edit on the selected, qualified GPA6 handle."""
+
+    def __init__(self, pad: Gpa6Pad, *, baseline: Snapshot | None,
+                 cancelled: Event | None, dispatched: Event) -> None:
+        self.pad = pad
+        self.driver = pad.driver
+        self.baseline = baseline
+        self.cancelled = cancelled
+        self.dispatched = dispatched
+
+    def execute(self, changes: tuple[SettingChange, ...]) -> SettingResult[None]:
+        change, = changes
+        ctrl = self.pad.ctrl
+        if self.dispatched.is_set():
+            raise ValueError("A settings operation can only be dispatched once.")
+        with ctrl.claim(timeout=0):
+            reader = self.pad.bound_reader() or qualify(ctrl, self.driver, expected_uid=self.pad.uid)
+            target = verified_target(ctrl, reader.found, reader.uid, driver=self.driver,
+                                     expected_uid=change.uid, operation=Operation.SETTING, versions=reader.versions)
+            _check_selection(self.cancelled)
+            editor = _GlobalEditor(ctrl, target.uid, reader.found["info"], reader.versions,
+                                   self.cancelled, self.dispatched)
+            observed = editor.edit(change, self.baseline)
+            fields = global_config(observed, reader.versions[0])
+            return SettingResult(target, changes, tuple(fields.items()), None, global_data=observed)
 
 
 C = TypeVar("C", bound=Gpa6Config)

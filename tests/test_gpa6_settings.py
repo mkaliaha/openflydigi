@@ -132,7 +132,7 @@ class GlobalRecoveryTests(unittest.TestCase):
         self.assertFalse(self.mutations())
 
     def test_publication_does_not_authorize_another_target_or_overwrite_a_later_edit(self):
-        for reason in ("setting", "unrelated", "uid", "firmware", "slot", "retired"):
+        for reason in ("setting", "unrelated", "firmware", "slot", "retired"):
             with self.subTest(reason=reason):
                 self.pad = FakeApex6()
                 self.retired.clear()
@@ -143,8 +143,6 @@ class GlobalRecoveryTests(unittest.TestCase):
                         self.pad.global_data[6] = 0
                     elif reason == "unrelated":
                         self.pad.global_data[5] = 19
-                    elif reason == "uid":
-                        self.pad.uid = "ff" * 16
                     elif reason == "firmware":
                         self.pad.main_firmware ^= 1
                     elif reason == "slot":

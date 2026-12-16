@@ -247,7 +247,7 @@ class Navigation(QObject):
             return 0
         intent = Intent.RELOAD if slot < 0 else Intent.SLOT
         number = self._prepare(intent, slot)
-        if number and not self.requiresConfirmation and not (controller and intent == Intent.SLOT):
+        if number and not self.requiresConfirmation:
             self.proceed(number)
             return 0
         return number

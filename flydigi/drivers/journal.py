@@ -9,7 +9,7 @@ from .. import gpa6
 from ..domain.devices import OperationCancelled
 from ..codecs.gpa6.blocks import RAM_BLOCKS, global_field
 from ..codecs.gpa6.motors import MotorConfig, SIDES
-from .gpa6_write import read_retry
+from .gpa6_write import check_active, check_ram, read_retry
 
 
 class RolledBack(gpa6.ProtocolError):
@@ -52,7 +52,8 @@ def _save_slot(protocol, slot, *, verify, expected_mapping):
     # This stage is outside the rollback journal. Even a refused Save can
     # follow changes that are already active in RAM.
     try:
-        verify()
+        if verify is not None:
+            verify()
         protocol.save_slot(slot, expected_mapping=expected_mapping)
     except (OperationCancelled, gpa6.ReloadRequired):
         # Keep the more specific stale-state or cancellation report.
@@ -86,6 +87,11 @@ def write_profile_steps(protocol, initial, steps, *, save=False):
         return state
 
     def verify(expected):
+        if protocol.bound:
+            # Verify every block by slot, length and CRC32.
+            check_ram(protocol, slot, expected, motors_first=True)
+            check_active(protocol.verify_identity(), slot, expected, protocol.rules)
+            return
         observed = read_state()
         changed = [RAM_BLOCKS[ram] for ram, value in expected.items() if observed[ram] != value]
         if changed:
@@ -95,7 +101,8 @@ def write_profile_steps(protocol, initial, steps, *, save=False):
         def record():
             journal.append((ram, selector, prior, after))
 
-        protocol.arm_step_guard(prior, None if rollback else record)
+        protocol.arm_step_guard(prior, None if rollback else record,
+                                verified_ram=None if rollback else verified_ram)
         old, new = prior[ram], after[ram]
         if ram == 1:
             field, region = global_field(selector)
@@ -104,26 +111,33 @@ def write_profile_steps(protocol, initial, steps, *, save=False):
             trigger = MotorConfig(new).trigger(selector)
             protocol.configure_trigger(SIDES.index(selector), trigger["mode"], trigger["params"])
         else:
-            # Only measured builds can guarantee A3 preserves A4 staging.
-            # Keep the final dispatch guard after the full comparison.
+            # Connected editors check staging in check_commit on qualified builds.
+            compare_staging = protocol.rules.verify_staged and not protocol.bound
             protocol.write_ram(ram, new, expected=(slot, len(old), zlib.crc32(old)),
-                               before_commit=(lambda: verify(prior)) if protocol.rules.verify_staged else None,
+                               before_commit=(lambda: verify(prior)) if compare_staging else None,
                                previous_mapping=prior.get(5))
 
     expected = initial
     journal = []
+    verified_ram = None
     try:
         for ram, old, new, selector in steps:
             if old != expected[ram]:
                 raise gpa6.ProtocolError("inconsistent configuration write sequence")
-            # Each dispatch rechecks every participating fingerprint.
-            if expected is initial:
+            if expected is initial and not protocol.bound:
                 verify(expected)
             prior = expected
             expected = {**prior, ram: new}
             write(ram, selector, prior, expected)
-            verify(expected)
-        if not steps:
+            if protocol.cached_review:
+                # A4 checks its own result. Area-0 trigger changes use a
+                # separate command and need a fingerprint of RAM 6.
+                if ram == 6:
+                    check_ram(protocol, slot, {ram: new})
+                verified_ram = ram
+            else:
+                verify(expected)
+        if not steps and (not protocol.bound or (protocol.cached_review and not save)):
             verify(expected)
     except BaseException as exc:
         try:
@@ -142,9 +156,8 @@ def write_profile_steps(protocol, initial, steps, *, save=False):
         raise
 
     if save:
-        # Even a failed A7 can follow already persisted edits. Keep Save
-        # outside rollback, re-read before it, and arm a last check inside
-        # dispatch in case another writer acts after the full read.
-        protocol.arm_step_guard(expected)
-        _save_slot(protocol, slot, verify=lambda: verify(expected),
+        # A7 stays outside rollback. The desktop checks all fingerprints
+        # and the active slot in save_slot immediately before dispatch.
+        protocol.arm_step_guard(expected, verified_ram=verified_ram)
+        _save_slot(protocol, slot, verify=None if protocol.bound else lambda: verify(expected),
                    expected_mapping=expected[5] if verify_mapping_crc else None)

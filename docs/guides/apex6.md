@@ -22,20 +22,20 @@ map can prevent restoration even after successful playback.
 
 ## Desktop profiles and settings
 
-**Back up before editing.** On Pro 9.0.6.8 an applied mapping survived a
-slot change and restart without an explicit Save. To undo an edit, reapply
-the original values or restore your backup.
+**Back up before editing.** On Pro 9.0.6.8 a mapping survived a slot
+change and restart without a forced write. To undo an edit, reapply the
+original values or restore your backup.
 
 1. Choose the pad under **Devices**. Open **Controller → Profile library →
    Back up active slot**. To include global settings, choose **Controller →
    Back up from pad…** and a new filename.
-2. **Device** applies global settings immediately. **Lighting** offers
-   six effects and up to eight colours. It has its own **Apply** action.
-   The other profile editors apply mappings and feedback together.
-3. Before confirming **Save profile** or a lighting save, check the
-   controller and slot. The controller can save earlier applied changes
-   and convert an older mapping format. See [saving, switching and
-   recovery](controllers.md#apply-save-and-switch-profiles).
+2. On **Device**, switches and menus apply immediately across all profiles.
+   To set **Sleep after**, click **Apply** beside the number or press **Enter**.
+   **Lighting** offers six effects and up to eight colours.
+3. Check the controller and slot. Choose **Save lighting** for lights or
+   **Save profile** for mappings and feedback. Both take effect immediately.
+   If you plan to turn off the pad soon, check **Force write** before saving.
+   See [saving, switching and recovery](controllers.md#save-and-switch-profiles).
 
 In **Buttons**, assign up to five actions per button in each layer (Base
 and three Shift layers). Choose from seven press behaviors. Macro actions
@@ -98,19 +98,19 @@ Check the final releases if you reach the step limit.
    gap. Steps support gamepad, keyboard, mouse and consumer buttons, trigger
    positions and stick movement. Compatible profiles also support names.
 2. Choose **Update macro**. Assign it on **Buttons**, **Sticks** or
-   **Triggers** in the same layer, then choose **Apply** or **Save profile**.
+   **Triggers** in the same layer, then choose **Save profile**.
    Deleting a macro removes its matching bindings only in that layer.
 
-An unfinished macro survives navigation and reconnects. It blocks **Apply**
-and **Save profile** until updated or discarded. A lighting save can still
-save the active slot without this draft. Renaming an unsupported stored
+An unfinished macro survives navigation and reconnects. It blocks
+**Save profile** until updated or discarded. You can still save lighting
+without this draft. Renaming an unsupported stored
 sequence or editing its repeat gap preserves the sequence itself.
 
 ## Profile library and reconnects
 
 The app retains unsent mapping, feedback and lighting edits on reconnect.
 If the pad is running a different profile, switch back and use **Check
-again** when prompted. [Reloading or switching](controllers.md#apply-save-and-switch-profiles)
+again** when prompted. [Reloading or switching](controllers.md#save-and-switch-profiles)
 can discard drafts.
 
 Use **Controller → Profile library** to [copy a profile](controllers.md#copy-a-profile).

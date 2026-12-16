@@ -255,7 +255,7 @@ ColumnLayout {
         visible: root.editor.macroId >= 0
         FormCard.FormTextDelegate {
             text: root.editor.draftDirty ? "Draft changes" : "Definition in the open profile"
-            description: "Update macro validates this draft and puts it in the open profile. Apply or Save profile then writes the profile to the controller. Reload discards local edits and drafts."
+            description: "Update macro validates this draft and puts it in the open profile. Choose Save profile to send it to the controller. Reload discards local edits and drafts."
         }
         FormCard.FormButtonDelegate {
             objectName: "gpa6MacroCommit"

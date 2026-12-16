@@ -32,7 +32,7 @@ class ResetResult:
 
 
 def _read_back(pad: Gpa6Pad[Any], before: Snapshot) -> Snapshot:
-    # A receiver can survive the reboot, and USB can get a different node.
+    # A reset can re-enumerate the interface under a different hidraw path.
     # Never infer a restart from the handle alone or reuse a path selector.
     entry = registry.find("uid:" + before.uid, registry.KIND_PAD, skip_busy=True)
     with bus.open_gpa6_pad(entry["path"]) as ctrl:

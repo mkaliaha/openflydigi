@@ -36,7 +36,7 @@ ColumnLayout {
         }
         FormCard.FormTextDelegate {
             text: "Response · all layers"
-            description: "Input and output use 0–255 units: 0 is released or centred, 255 is full travel. Changes stay in this editor until you Apply or Save profile."
+            description: "Input and output use 0–255 units: 0 is released or centred, 255 is full travel. Choose Save profile to send your changes to the controller."
         }
         FormCard.FormTextDelegate {
             visible: root.editor.responseIssue !== ""

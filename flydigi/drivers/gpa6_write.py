@@ -78,12 +78,15 @@ def check_active(state: Sequence[int], slot: int, expected: Blocks, build: Build
         raise gpa6.ReloadRequired("Active slot, settings or mapping changed. Reload the active profile.")
 
 
-def check_ram(reader: gpa6.Protocol, slot: int, expected: Blocks) -> None:
+def check_ram(reader: gpa6.Protocol, slot: int, expected: Blocks, *, motors_first: bool = False) -> None:
     """A1 misses lighting and motor edits. Check XMUL last for late remaps."""
     # The editor requires the exact set bound by the review at dispatch.
     if not expected or not expected.keys() <= RAM_BLOCKS.keys():
         raise ValueError("Expected known profile RAM")
-    for ram in (4, 6, 1, 5):
+    # A4 starts by checking lighting or mapping. Avoid an identical A3
+    # immediately afterwards on a full-slot write.
+    order = (6, 4, 1, 5) if motors_first else (4, 6, 1, 5)
+    for ram in order:
         if ram not in expected:
             continue
         data = expected[ram]

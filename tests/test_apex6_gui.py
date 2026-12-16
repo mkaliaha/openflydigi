@@ -32,7 +32,6 @@ except ImportError:
 from flydigi import gpa6, identity
 from flydigi.drivers import gpa6_capture
 from flydigi.storage import vader5 as vader_packages
-from flydigi.storage.gpa6_packages import Backup
 from flydigi.domain.vader5 import MappingRefused
 from flydigi.storage import apex6 as apex_library
 from flydigi.drivers import apex_profiles
@@ -46,7 +45,7 @@ from flydigi.codecs import legacy as legacy_codec
 from flydigi.codecs.legacy import keys
 from flydigi.codecs.legacy import layout
 from flydigi.drivers import legacy_profiles
-from flydigi.drivers.settings import LegacySettings, ProfileSettings
+from flydigi.drivers.settings import GlobalSettings, LegacySettings, ProfileSettings
 from flydigi.mock.apex6 import FakeApex6, FakeVader5
 from gui.app import App
 from gui.models.lighting import LightingModel
@@ -478,8 +477,8 @@ class DeviceQueueTests(unittest.TestCase):
 class SettingsParityTests(MockBusTests):
     """Trace the real operation after the parser or desktop has selected a pad.
 
-    Device discovery, an initial page load and CLI output differ. From the
-    first claimed identity check through verification packets must match.
+    Legacy uses the same packets on both routes. Desktop GPA6 changes
+    the same field as a CLI transaction without capturing a profile.
     """
 
     def compare_adapters(self, spec, driver, command, *args, wanted=False):
@@ -492,7 +491,7 @@ class SettingsParityTests(MockBusTests):
         def trace(port, changes):
             ctrl = port.ctrl if driver is LegacySettings else port.pad.ctrl
             with patch.object(ctrl, "send", wraps=ctrl.send) as send:
-                result = execute(port, changes)
+                result = (desktop_execute if isinstance(port, GlobalSettings) else execute)(port, changes)
             packets = [bytes(call.args[0]) for call in send.call_args_list]
             self.assertTrue(packets)
             self.assertTrue(result.confirmed)
@@ -500,7 +499,10 @@ class SettingsParityTests(MockBusTests):
             self.assertEqual(result.observed["quick_switch"], wanted)
             self.assertFalse(result.save_acknowledged)
             backup = None
-            if vader:
+            if isinstance(port, GlobalSettings):
+                self.assertIsNone(result.recovery_path)
+                self.assertEqual(result.global_data, ctrl.ram(1))
+            elif vader:
                 backup = vader_packages.load_config(result.recovery_path).blocks()
             elif driver is ProfileSettings:
                 backup = apex_library.load_backup(result.recovery_path).freeze().blocks()
@@ -515,7 +517,8 @@ class SettingsParityTests(MockBusTests):
                 return settings.read_status(pad)
             return bytes(pad.global_data), pad.configs, pad.stored_configs, pad.slot
 
-        with patch.object(driver, "execute", trace):
+        desktop_execute = GlobalSettings.execute
+        with patch.object(driver, "execute", trace), patch.object(GlobalSettings, "execute", trace):
             cli = mock.instance("mock:pad0")
             argv = ["--device", "uid:" + cli.uid, *args]
             if vader:
@@ -536,9 +539,8 @@ class SettingsParityTests(MockBusTests):
                 until(lambda: app.vader5.available)
                 app.vader5.gpa6Controller.reload(app.vader5.gpa6Controller.revision)
                 until(lambda: app.vader5.gpa6Controller.loaded and not app.vader5.busy)
-                with patch.object(Backup, "recovery_path", return_value=self.bus.with_name("ui.json")):
-                    app.vader5.gpa6Controller.settings.gpa6Settings.write("quick_switch", wanted)
-                    until(lambda: not app.vader5.busy)
+                app.vader5.gpa6Controller.settings.gpa6Settings.write("quick_switch", wanted)
+                until(lambda: not app.vader5.busy)
                 self.assertEqual(app.vader5.gpa6Config.settings()["quick_switch"], wanted, app.vader5.gpa6Controller.message)
             else:
                 self.launch()
@@ -548,7 +550,13 @@ class SettingsParityTests(MockBusTests):
                 until(lambda: observed)
                 self.assertEqual(observed[-1]["quick_switch"], wanted)
             self.assertEqual(len(runs), 2)
-            self.assertEqual(runs[0], runs[1])
+            if driver is LegacySettings:
+                self.assertEqual(runs[0], runs[1])
+            else:
+                self.assertEqual(runs[0][:3], runs[1][:3])
+                self.assertEqual([p for p in runs[0][-1] if p[3] == 0xa0],
+                                 [p for p in runs[1][-1] if p[3] == 0xa0])
+                self.assertLess(len(runs[1][-1]), len(runs[0][-1]))
             self.assertEqual(state(cli), state(qt))
 
     def test_retirement_while_waiting_for_a_claim_cancels_the_setting(self):
@@ -676,8 +684,7 @@ class VaderGpa6Tests(MockBusTests):
         staged = editor.gpa6Config.blocks()
         self.owner.settings.gpa6Settings.write("sleep_time", 23)
         until(lambda: not editor.busy)
-        recovery, = (self.bus.parent / "openflydigi/vader5/recovery").glob("*.json")
-        self.assertEqual(vader_packages.load_config(recovery).blocks(), original)
+        self.assertFalse(list((self.bus.parent / "openflydigi/vader5/recovery").glob("*.json")))
         self.assertEqual(editor.gpa6Config.settings()["sleep_time"], 23)
         for ram in (4, 5, 6):
             self.assertEqual(editor.gpa6Config.blocks()[ram], staged[ram])
@@ -694,9 +701,12 @@ class VaderGpa6Tests(MockBusTests):
         self.assertFalse(self.owner.dirty, self.owner.message)
         self.assertEqual({ram: self.vader.ram(ram) for ram in original}, wanted)
         self.assertNotIn(0xa7, [cmd for cmd, _ in self.vader.history])
+        notifications = []
+        self.owner.writeSucceeded.connect(notifications.append)
         self.owner.write(lighting=False, save=True, revision=self.owner.revision)
         until(lambda: not editor.busy)
-        self.assertIn("save acknowledged", self.owner.message)
+        self.assertEqual(notifications, ["Profile 3 · Save accepted"])
+        self.assertEqual(self.owner.message, "")
         self.owner.chooseFile(self.owner.revision, self.url, True)
         until(lambda: not editor.busy)
         self.assertIn(self.vader.uid, self.owner.restoreInfo)
@@ -721,7 +731,7 @@ class VaderGpa6Tests(MockBusTests):
                 self.vader.change_profile(1)
             return send(report, **kwargs)
 
-        for action in ("backup", "setting", "switch"):
+        for action in ("backup", "switch"):
             with self.subTest(action=action):
                 self.vader.change_profile(2)
                 self.owner.reload(self.owner.revision)
@@ -732,8 +742,6 @@ class VaderGpa6Tests(MockBusTests):
                 with patch.object(self.vader, "send", switch):
                     if action == "backup":
                         self.owner.chooseFile(self.owner.revision, self.url, False)
-                    elif action == "setting":
-                        self.owner.settings.gpa6Settings.write("sleep_time", 23)
                     else:
                         self.owner.switch(0, self.owner.revision)
                     until(lambda: not editor.busy)
@@ -2427,7 +2435,7 @@ class ApexQuickSwitchTests(MockBusTests):
         self.assertFalse(profile.dirty or lights.dirty)
         self.assertEqual(pad.slot, 1)
 
-    def check_replaced_receiver(self, refresh, trigger):
+    def check_disconnected_receiver(self, refresh, trigger):
         pad = self.open_pad(150, "9.0.8.6")
         self.app.selection.info_timer.stop()
         self.app.selection.devices_timer.stop()
@@ -2442,33 +2450,32 @@ class ApexQuickSwitchTests(MockBusTests):
         worker.versions_changed.connect(received.append)
         send = pad.send
 
-        def replace_on_reply(report, **kwargs):
+        def disconnect_on_reply(report, **kwargs):
             result = send(report, **kwargs)
             if report[3] == trigger:
-                # A peer can have the same model, slot and RAM on this path.
-                pad.uid = "ab" * 16
+                pad.present = False
             return result
 
         pad.history.clear()
-        with patch.object(pad, "send", replace_on_reply):
+        with patch.object(pad, "send", disconnect_on_reply):
             getattr(worker, refresh)()
             until(lambda: not worker._pending)
         self.assertFalse(received)
         self.assertFalse(self.app.selection.ready or profile.canApply or self.app.lighting.canWrite)
         self.assertTrue(profile.dirty)
         self.assertEqual(profile.gpa6Config.freeze(), draft)
-        self.assertIn("UUID", self.app.device.error)
-        self.assertEqual(pad.history[-1][0], 4)
-        self.assertFalse(set(cmd for cmd, _ in pad.history) - {1, 0xa1, 4})
+        self.assertIn("disconnected", self.app.device.error)
+        self.assertEqual(pad.history[-1][0], trigger)
+        self.assertFalse(set(cmd for cmd, _ in pad.history) - {1, 0xa1})
 
     def test_status_poll_rechecks_receiver_before_reporting_an_unchanged_slot(self):
-        self.check_replaced_receiver("refresh_status", 0xa1)
+        self.check_disconnected_receiver("refresh_status", 0xa1)
 
     def test_info_poll_rechecks_receiver_before_publishing_either_report(self):
-        self.check_replaced_receiver("refresh_info", 0xa1)
+        self.check_disconnected_receiver("refresh_info", 0xa1)
 
     def test_transport_poll_rechecks_receiver_before_reporting_firmware(self):
-        self.check_replaced_receiver("refresh_transport", 1)
+        self.check_disconnected_receiver("refresh_transport", 1)
 
     def test_failed_reload_status_does_not_transfer_discard_to_a_later_poll(self):
         pad = self.open_pad(150, "9.0.8.6")
@@ -3552,8 +3559,11 @@ class FoundationTests(unittest.TestCase):
         self.assertFalse(self.app.lighting.dirty)
         original = [dict(c) for c in self.pad.configs]
         self.pad.history.clear()
+        notifications = []
+        self.app.profile.gpa6Controller.writeSucceeded.connect(notifications.append)
         self.app.profile.write(True)
-        until(lambda: "save acknowledged" in self.app.device.status)
+        until(lambda: not self.app.profile.writing)
+        self.assertEqual(notifications, ["Profile 3 · Save accepted"])
         self.assertEqual(self.pad.configs, original)
         self.assertEqual(sum(cmd == 0xa7 for cmd, _ in self.pad.history), 1)
         self.assertFalse(any(cmd == 0xa4 for cmd, _ in self.pad.history))
@@ -3602,6 +3612,10 @@ class FoundationTests(unittest.TestCase):
         model.brightness = 40
         model.speed = 72
         model.gripSync = True
+        notifications = []
+        self.app.profile.gpa6Controller.writeSucceeded.connect(notifications.append)
+        statuses = []
+        self.app.device.statusChanged.connect(lambda: statuses.append(self.app.device.status))
         model.write(False)
         until(lambda: model.saveNeeded and not model.dirty)
         actual = blocks.lighting_config(self.pad.ram(4))
@@ -3610,7 +3624,10 @@ class FoundationTests(unittest.TestCase):
         self.assertEqual(actual["base"]["config"]["colors"][0], dict(r=16, g=32, b=48))
         self.assertEqual(self.app.profile._edited.lighting, self.pad.ram(4))
         self.app.profile.write(True)
-        until(lambda: "save acknowledged" in self.app.device.status)
+        until(lambda: not self.app.profile.writing)
+        self.assertEqual(notifications, ["Profile 1 · Changes applied", "Profile 1 · Save accepted"])
+        self.assertEqual(self.app.profile.gpa6Controller.message, "")
+        self.assertFalse(statuses)
         self.assertFalse(self.errors)
 
     def test_same_bytes_in_a_different_slot_do_not_accept_stale_lighting(self):
@@ -3623,13 +3640,6 @@ class FoundationTests(unittest.TestCase):
         self.assertEqual(self.pad.ram(4), before)
         self.assertTrue(model.dirty)
         self.assertFalse(any(cmd in (0xa4, 0xa7) for cmd, _ in self.pad.history))
-
-    def test_changed_uuid_rejects_settings_and_lighting(self):
-        self.pad.uid = "ff" * 16
-        self.app.settings.quickSwitch = False
-        until(lambda: bool(self.errors))
-        self.assertTrue(self.app.settings.quickSwitch)
-        self.assertFalse(any(cmd == 0xa0 for cmd, _ in self.pad.history))
 
     def test_concurrent_lighting_edit_is_not_overwritten(self):
         model = self.app.lighting
@@ -3784,6 +3794,8 @@ class FoundationTests(unittest.TestCase):
         self.assertTrue(self.app.profile.saveNeeded)
         self.pad.history.clear()
         self.pad.faults[0xa7] = deque(["drop"])
+        notifications = []
+        self.app.profile.gpa6Controller.writeSucceeded.connect(notifications.append)
         self.app.profile.write(True)
         until(lambda: not self.app.profile.writing)
         self.assertTrue(self.errors)
@@ -3792,7 +3804,9 @@ class FoundationTests(unittest.TestCase):
         self.app.profile.write(True)
         self.assertFalse(self.app.profile.writing)
         self.assertEqual(sum(cmd == 0xa7 for cmd, _ in self.pad.history), 1)
-        self.assertNotIn("save acknowledged", self.app.device.status)
+        self.assertFalse(notifications)
+        self.assertIn("Save unconfirmed", self.app.profile.gpa6Controller.message)
+        self.assertNotIn("Recovery copy at ", self.app.profile.gpa6Controller.message)
 
     def test_lost_gpa6_profile_save_blocks_lighting_save_and_preserves_edits(self):
         profile, lights = self.app.profile, self.app.lighting
@@ -3992,11 +4006,6 @@ class FoundationTests(unittest.TestCase):
         self.pad.change_profile(1)
         self._refuse_stale_gpa6_apply()
         self.assertFalse(self.app.profile.canApply or self.app.lighting.canWrite)
-
-    def test_gpa6_apply_refuses_stale_uid(self):
-        self.app.profile.gpa6Buttons.addAction()
-        self.pad.uid = "ff" * 16
-        self._refuse_stale_gpa6_apply()
 
     def test_gpa6_apply_refuses_stale_mapping(self):
         self.app.profile.gpa6Buttons.addAction()
@@ -4323,7 +4332,7 @@ class ButtonModelTests(unittest.TestCase):
 
 
 class ValueTests(unittest.TestCase):
-    def test_cached_telemetry_reuses_verified_uid_and_checks_each_sample_once(self):
+    def test_cached_telemetry_reuses_verified_uid_until_disconnect(self):
         from gui.apex6 import Backend
 
         for verified in (False, True):
@@ -4337,7 +4346,7 @@ class ValueTests(unittest.TestCase):
                 backend.refresh_info()
                 backend.refresh_status()
                 backend.refresh_transport()
-                self.assertEqual([cmd for cmd, _ in pad.history], [1, 0xa1, 4, 0xa1, 4, 1, 4])
+                self.assertEqual([cmd for cmd, _ in pad.history], [1, 0xa1, 0xa1, 1])
                 info, first, second, versions = [call.args[0] for call in worker.publish.call_args_list]
                 self.assertEqual(info.info["battery_steps"], 10)
                 self.assertEqual(first, second)

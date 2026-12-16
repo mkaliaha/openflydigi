@@ -150,10 +150,11 @@ class Gpa6Profile(QObject):
         self.tilt.discardDraft()
         self.mouse.discardDraft()
 
-    def replace(self, snapshot, *, reset=False):
+    def replace(self, snapshot, *, reset=False, applied=False):
         """Install an authoritative read or discard on selection change."""
         if snapshot is not None:
             self.session.opened(snapshot, snapshot.slot, snapshot.slot)
+            self.session.saved = not applied
         self.gpa6Config = gpa6_profiles.draft(self.driver, snapshot) if snapshot is not None else None
         self.mappingIssue = ""
         self._discard_motion()

@@ -4,8 +4,6 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
-import QtQuick.Controls as Controls
-import QtQuick.Layouts
 import org.kde.kirigamiaddons.formcard as FormCard
 import OpenFlydigi
 
@@ -37,10 +35,8 @@ FormCard.FormCard {
     }
 
     FormCard.FormTextDelegate {
-        text: "Controller-wide settings"
-        description: root.editor.pending.length
-            ? "Waiting for the controller to confirm the change…"
-            : "Changes take effect immediately for every profile. A recovery copy is saved before each write."
+        text: root.editor.pending.length && !root.editor.pending.includes("sleep_time")
+            ? "Applying…" : "These settings apply to all profiles."
     }
 
     SettingSwitch {
@@ -57,26 +53,11 @@ FormCard.FormCard {
         description: root.mappingGuidance + "\nReload from the pad to see profile changes."
     }
 
-    FormCard.AbstractFormDelegate {
-        background: null
-        contentItem: RowLayout {
-            Controls.Label { text: "Sleep after (minutes)"; Layout.fillWidth: true; wrapMode: Text.WordWrap }
-            SleepTimer {
-                objectName: root.visible ? "sleepMinutes" : ""
-                enabled: !root.editor.pending.includes("sleep_time")
-                to: root.editor.sleepMax
-                minutes: root.editor.sleepMinutes
-                onWriteRequested: wanted => root.editor.write("sleep_time", wanted)
-            }
-        }
-    }
-
-    FormCard.FormTextDelegate {
-        objectName: root.visible ? "sleepExplanation" : ""
-        text: root.editor.sleepMinutes
-            ? "Sleeps after " + root.editor.sleepMinutes + " min idle"
-            : "The pad never sleeps on its own"
-        description: "Zero disables automatic sleep."
+    SleepTimer {
+        minutes: root.editor.sleepMinutes
+        maximum: root.editor.sleepMax
+        writing: root.editor.pending.includes("sleep_time")
+        onWriteRequested: wanted => root.editor.write("sleep_time", wanted)
     }
 
     SettingSwitch {

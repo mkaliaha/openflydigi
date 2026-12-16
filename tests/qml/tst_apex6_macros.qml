@@ -71,7 +71,6 @@ TestCase {
         number(page, "gpa6MacroInterval", 123);
         choose(page, "gpa6FieldChoice0", 1); // Press B, release A is invalid.
         verify(findChild(page, "gpa6MacroValidation").visible);
-        verify(!findChild(page, "applyButton").enabled);
         verify(!findChild(page, "saveButton").enabled);
         verify(!findChild(page, "gpa6MacroCommit").enabled);
         verify(!findChild(page, "gpa6MacroLayer").enabled);
@@ -86,8 +85,7 @@ TestCase {
         findChild(binding, "gpa6AddAction").clicked();
         choose(binding, "gpa6Target", 7);
         compare(App.profile.gpa6Buttons.fields[0].choices[0], "0 · Combo");
-        findChild(binding, "applyButton").clicked();
-        findChild(binding, "gpa6WriteDialog").customFooterActions[0].trigger();
+        findChild(binding, "saveButton").clicked();
         tryCompare(App.profile, "writing", false, 5000);
         compare(App.profile.dirty, false);
         let stored = Fixture.gpa6Macros(0)[0];
@@ -97,16 +95,15 @@ TestCase {
         compare(stored.steps[0].key, "b");
         compare(stored.steps[1].delay, 75);
         compare(Fixture.gpa6Actions(0, "a")[0].target.macro_id, 0);
+        findChild(binding, "forceWriteCheckBox").click();
         findChild(binding, "saveButton").clicked();
-        findChild(binding, "gpa6WriteDialog").customFooterActions[0].trigger();
         tryVerify(() => Fixture.gpa6SaveCount() === 1, 5000);
         tryCompare(App.profile, "writing", false, 5000);
         binding.destroy();
         findChild(page, "gpa6MacroDelete").clicked();
         compare(editor.macroId, -1);
         compare(App.profile.gpa6Buttons.actionNames.length, 0);
-        findChild(page, "applyButton").clicked();
-        findChild(page, "gpa6WriteDialog").customFooterActions[0].trigger();
+        findChild(page, "saveButton").clicked();
         tryCompare(App.profile, "writing", false, 5000);
         compare(Fixture.gpa6Macros(0).length, 0);
         compare(Fixture.gpa6Actions(0, "a").length, 0);
@@ -243,7 +240,7 @@ TestCase {
         page = createTemporaryObject(macros, suite);
         waitForRendering(page);
         compare(findChild(page, "gpa6MacroInterval").value, 123);
-        verify(!findChild(page, "applyButton").enabled);
+        verify(!findChild(page, "saveButton").enabled);
         Fixture.useLegacy();
         tryCompare(App.profile, "loaded", true, 5000);
         verify(!App.profile.gpa6Macros.draftDirty);

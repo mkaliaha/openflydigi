@@ -66,7 +66,7 @@ def bind_gpa6_views(app):
         editable=lambda: pad.available,
         components=rotary,
         warning="Experimental GPA6 support for firmware 7.2.2.8. Tested in emulation only. "
-                "Back up before editing. Apply can persist and a matching read-back does not guarantee playback.",
+                "Back up before editing and check playback on the controller.",
     ))
     app.devices.currentChanged.connect(pad.gpa6Controller.changed)
     return profile.gpa6Controller, pad.gpa6Controller

@@ -8,7 +8,7 @@ import org.kde.kirigami as Kirigami
 import OpenFlydigi
 
 // The KDE style submits every acceptable prefix from its content item.
-// Leave Return and focus loss to SpinBox itself. An unsubmitted
+// Leave whole-number edits to SpinBox. An unsubmitted
 // number belongs only to the editor and controller where typing started.
 Controls.SpinBox {
     id: root
@@ -17,7 +17,8 @@ Controls.SpinBox {
     readonly property Gpa6Controller controller: App.navigation.currentGpa6
     signal inputRetired()
     property int multiple: 1
-    property bool immediate: false
+    property bool explicitApply: false
+    signal applyRequested()
     readonly property bool pending: input.activeFocus && input.text !== textFromValue(value, locale)
     readonly property real typed: parse(input.text, locale)
     readonly property bool invalid: pending && (!Number.isInteger(typed) || typed < from || typed > to
@@ -78,14 +79,14 @@ Controls.SpinBox {
     function finishBeforeDiscard() {
         // Opening the discard prompt takes focus. Never let that send a
         // controller-wide setting, or change the draft after asking.
-        if (immediate)
-            cancelEdit()
+        if (explicitApply)
+            inputRetired()
         else
             commitEdit()
     }
 
     // SpinBox normally steps its last committed value. While typing, step
-    // the visible number once instead, including for immediate pad writes.
+    // the visible number once instead.
     function stepTyped(direction: int) {
         if (invalid)
             return
@@ -137,9 +138,12 @@ Controls.SpinBox {
         Accessible.name: root.Accessible.name
         Accessible.description: root.Accessible.description
 
-        Keys.onEscapePressed: root.cancelEdit()
+        Keys.onEscapePressed: root.explicitApply ? root.inputRetired() : root.cancelEdit()
         Keys.onPressed: event => {
-            if (root.pending && (event.key === Qt.Key_Up || event.key === Qt.Key_Down)) {
+            if (root.explicitApply && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
+                event.accepted = true
+                root.applyRequested()
+            } else if (root.pending && (event.key === Qt.Key_Up || event.key === Qt.Key_Down)) {
                 event.accepted = true
                 root.stepTyped(event.key === Qt.Key_Up ? 1 : -1)
             }

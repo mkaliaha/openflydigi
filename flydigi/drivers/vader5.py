@@ -53,11 +53,15 @@ class Gpa6Vader5(Gpa6Pad[Config]):
 
     def _editor(self, *, check_cancelled, dispatched):
         return Gpa6Editor(_WriteTransport(self.ctrl), self.uid, driver=self.driver,
-                          check_cancelled=check_cancelled, dispatched=dispatched)
+                          check_cancelled=check_cancelled, dispatched=dispatched, reader=self.bound_reader())
 
 
 class _WriteTransport(ReadOnly):
     """Keep the editor on the qualified configuration command subset."""
+
+    def __init__(self, ctrl):
+        super().__init__(ctrl)
+        self.check_connected = ctrl.check_connected
 
     def send(self, report, wait, until=None):
         command = report[3]

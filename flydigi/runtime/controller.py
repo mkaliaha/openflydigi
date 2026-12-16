@@ -9,8 +9,8 @@ from threading import Event
 from typing import Any, Callable
 
 from .. import device, identity, registry
-from ..domain.devices import Driver, Operation, ResolvedTarget, selected_driver, valid_uid
-from ..drivers import access, bus
+from ..domain.devices import Driver, ResolvedTarget, selected_driver, valid_uid
+from ..drivers import bus, gpa6_capture
 from ..drivers.apex_profiles import Apex6
 from ..drivers.legacy_sessions import LegacyProfiles
 
@@ -33,6 +33,7 @@ class Binding:
     driver: Driver
     code: str
     uid: str
+    gpa6: gpa6_capture.Connection | None = None
 
     def __post_init__(self) -> None:
         expected = (Driver.VADER5 if self.code == "f5" and getattr(self.ctrl, "dialect", "") == "gpa6"
@@ -79,9 +80,9 @@ def open_selected(selector: str, *, skip_busy: bool, selected: ResolvedTarget | 
         ctrl = bus.open_gpa6_pad(selected.observation.path)
         try:
             with ctrl.claim(timeout=0 if skip_busy else device.CLAIM_TIMEOUT):
-                verified = access.verify_handle(ctrl, expected_uid=uid, driver=selected.driver,
-                                                operation=Operation.CONNECT)
-            return Binding(ctrl, verified.driver, verified.observation.code or "", verified.uid)
+                connection = gpa6_capture.Connection(ctrl, selected.driver, uid)
+            verified = connection.target
+            return Binding(ctrl, verified.driver, verified.observation.code or "", verified.uid, connection)
         except BaseException:
             ctrl.close()
             raise

@@ -526,9 +526,9 @@ class ProfileModel(QObject):
             return ("Reload from pad to verify the active profile." if self.reloadRequired else
                     "Select a profile to read it." if not self.loaded else
                     "Switch back on the pad to recheck your edits, or reload." if not self.canSaveToFlash else
-                    "Update or discard the draft on the Macros page before applying." if self.gpa6.macros.draftDirty else
-                    "Unapplied edits. Applied changes may persist without saving." if self.dirty else
-                    "Applied changes may persist without saving. Save commits the active profile.")
+                    "Update or discard the draft on the Macros page before saving." if self.gpa6.macros.draftDirty else
+                    "Save profile to send your changes to the controller." if self.dirty else
+                    "Editing the active profile.")
         if isinstance(self._maintenance_pending, LegacySwitchCopy):
             return "Copying to Switch…"
         if isinstance(self._maintenance_pending, LegacyReset):
@@ -740,7 +740,7 @@ class ProfileModel(QObject):
                 or self.reloadRequired or self.fileBusy or self.macroReviewId):
             return
         if self.activeController is not None and self.activeController.macroDraft:
-            self.saveRefused.emit("Update or discard the draft on the Macros page before applying.")
+            self.saveRefused.emit("Update or discard the draft on the Macros page before saving.")
             return
         # Refuse rather than commit the wrong slot -- see canSaveToFlash. The
         # guard is here and not only in the view because `write` is a public

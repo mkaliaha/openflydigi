@@ -77,6 +77,9 @@ class Firmware(Machine):
     def claim(self, timeout=None):
         return contextlib.nullcontext()
 
+    def check_connected(self):
+        """The emulated interface stays open for the entire replay."""
+
     def send(self, buf, wait=0, until=None):
         assert len(buf) == 33 and buf[0] == 0
         self.cpu.mem_write(TX, bytes(buf[1:]))

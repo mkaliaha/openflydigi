@@ -25,7 +25,7 @@ ColumnLayout {
         }
         FormCard.FormTextDelegate {
             text: "Returning to Normal"
-            description: "Leaving a scene resets that trigger's response curve and clears its Base-layer action zones. Shift-layer zones stay in place. To turn off trigger-bound feedback, use the Vibration page. All edits wait for Apply or Save profile."
+            description: "Leaving a scene resets that trigger's response curve and clears its Base-layer action zones. Shift-layer zones stay in place. To turn off trigger-bound feedback, use the Vibration page. Choose Save profile to send your changes."
         }
     }
     FormCard.FormHeader { title: "Left trigger scene" }

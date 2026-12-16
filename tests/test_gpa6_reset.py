@@ -128,13 +128,12 @@ class ResetTests(unittest.TestCase):
             self.assertNotIn("Type RESET", self.command("RESET\n"))
             self.assertFalse(self.mutations())
 
-    def test_peer_build_and_cancellation_rechecked_after_backup(self):
+    def test_build_slot_and_cancellation_rechecked_after_backup(self):
         def cancel():
             raise OperationCancelled("retired")
 
         for sku in (150, 130):
-            for field, value in (("uid", "ab" * 13 + "000000"), ("main_firmware", 0x1234),
-                                 ("versions", (25, 111, 10)), ("slot", 2)):
+            for field, value in (("main_firmware", 0x1234), ("versions", (25, 111, 10)), ("slot", 2)):
                 ctrl = self.prepare(sku)
                 with self.assertRaises((identity.WrongDevice, ValueError)):
                     self.reset(publish=lambda _: setattr(ctrl, field, value))

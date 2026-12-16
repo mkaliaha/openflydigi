@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Mikalai Kaliaha
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Desktop-only Apex settings recovery on the isolated device queue."""
+"""Apex Device edits and rollback on the isolated device queue."""
 from collections import deque
 from pathlib import Path
 import sys
@@ -33,26 +33,22 @@ class SettingsQueueTests(MockBusTests):
         reply, = self.replies
         return reply
 
-    def test_success_reports_its_own_copy_and_failure_never_disconnects_usb(self):
-        with patch.object(packages, "publish_bytes", side_effect=OSError("no space")):
-            failed = self.change()
-        self.assertFalse(failed.confirmed or failed.disconnected)
-        self.assertTrue(self.app.device.connected and self.app.settings.quickSwitch)
-        self.assertFalse(self.app.profile.reloadRequired)
-        self.assertIn("recovery", failed.error.lower())
-        self.assertFalse(any(c == 0xa0 for c, _ in self.pad.history))
-        self.replies.clear()
-        verified = self.change()
+    def test_device_setting_needs_no_profile_or_disk_io(self):
+        with patch.object(packages, "publish_bytes", side_effect=OSError("no space")) as publish:
+            verified = self.change()
+            publish.assert_not_called()
         self.assertTrue(verified.confirmed)
-        self.assertTrue(Path(verified.recovery_path).is_file())
+        self.assertFalse(verified.recovery_path)
+        self.assertTrue(self.app.device.connected and not self.app.settings.quickSwitch)
+        self.assertEqual({p[1] for c, p in self.pad.history if c == 0xa3}, {1})
         self.assertEqual(sum(c == 0xa0 for c, _ in self.pad.history), 1)
 
-    def test_verified_rollback_keeps_authority_and_reports_recovery(self):
+    def test_verified_rollback_keeps_authority_without_a_recovery_file(self):
         self.pad.faults[0xa0] = deque(["drop"])
         failed = self.change()
         self.assertFalse(failed.confirmed)
-        self.assertTrue(Path(failed.recovery_path).is_file())
-        self.assertIn(failed.recovery_path, failed.error)
+        self.assertFalse(failed.recovery_path)
+        self.assertIn("rollback", failed.error.lower())
         self.assertEqual(sum(c == 0xa0 for c, _ in self.pad.history), 2)
         self.assertFalse(self.app.profile.reloadRequired)
         self.assertTrue(self.app.settings.loaded and self.app.settings.quickSwitch)
@@ -60,8 +56,8 @@ class SettingsQueueTests(MockBusTests):
     def test_failed_rollback_blocks_save_until_complete_reread(self):
         self.pad.faults[0xa0] = deque(["drop", "packet_error"])
         failed = self.change()
-        self.assertTrue(Path(failed.recovery_path).is_file())
-        self.assertIn(failed.recovery_path, failed.error)
+        self.assertFalse(failed.recovery_path)
+        self.assertIn("rollback", failed.error.lower())
         self.assertEqual(self.pad.global_data[6], 0)
         self.assertTrue(self.app.profile.reloadRequired)
         self.assertFalse(self.app.settings.loaded or self.app.profile.canApply or self.app.lighting.canWrite)

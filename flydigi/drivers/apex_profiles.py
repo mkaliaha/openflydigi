@@ -87,7 +87,8 @@ class Apex6(Gpa6Pad[ProfileConfig]):
     recovery_required = False
 
     def _editor(self, *, check_cancelled, dispatched):
-        return ApexEditor(self.ctrl, self.uid, check_cancelled=check_cancelled, dispatched=dispatched)
+        return ApexEditor(self.ctrl, self.uid, check_cancelled=check_cancelled, dispatched=dispatched,
+                          reader=self.bound_reader())
 
 
 def edit_ram(ctrl, ram_id, transform, *, save=False, expected_uid=None, require_v110=False,

@@ -339,8 +339,8 @@ class Controller:
         report = b"\0" + bytes(buf[1:])
         command = report[3]
         retryable = command in _RECEIVER_READS or command in _RECEIVER_TRANSFERS
-        # A dropped status check after a UID check ends the pair. Retrying
-        # only status could authorize a new peer on the same slot.
+        # A dropped status check ends the pair. Retry the complete
+        # verification sequence on transfers that require it.
         attempts = 3 if retryable and not single_attempt and until is not None and wait > 0 else 1
         with self.claim():
             for attempt in range(attempts):

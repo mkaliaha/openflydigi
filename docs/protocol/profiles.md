@@ -772,13 +772,14 @@ running 7.0.4.5 and on Vader 5 Pro DeviceType 130 running 7.1.5.4, the
 [driver](../../flydigi/drivers/legacy_profiles.py) checks UID (4)
 and raw bank (161) before every data packet and receiver retry. These
 reads preserved the working data and transfer index in replay. Command 4
-uses the actual controller code with a simulated chip serial. The tests
-include a replacement peer with the same active bank. A missing status
-reply cannot authorize a retry on another peer or a subsequent Save.
+uses the actual controller code with a simulated chip serial. Fault injection
+changes that serial while keeping the same bank. The physical receiver
+[pairs one-to-one](../development/controller-families.md#receiver-pairing-and-connection-lifetime).
+A missing status reply cannot authorize a retry or a subsequent Save.
 
 Other builds keep checks at run boundaries. The host cannot make the last
-check and the next command atomic. A shortcut or a receiver switching
-peers during that interval can still redirect a packet. Stop on any
+check and the next command atomic. A profile shortcut during that
+interval can still redirect a packet. Stop on any
 uncertainty and reload the intended pad before continuing.
 
 ### Apex 5 firmware replay

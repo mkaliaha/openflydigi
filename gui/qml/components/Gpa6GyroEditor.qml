@@ -26,7 +26,7 @@ ColumnLayout {
     FormCard.FormCard {
         FormCard.FormTextDelegate {
             text: "Gyro · all layers"
-            description: "These settings apply throughout the profile. Changes stay in this editor until you Apply or Save profile."
+            description: "These settings apply throughout the profile. Choose Save profile to send your changes to the controller."
         }
         FormCard.FormTextDelegate {
             objectName: "gpa6GyroIssue"

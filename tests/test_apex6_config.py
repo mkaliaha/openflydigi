@@ -308,18 +308,10 @@ class SnapshotTests(unittest.TestCase):
             self.assertIn("decode_error", block)
             self.assertEqual(bytes.fromhex(block["data_hex"]), self.pad.ram(block["ram_id"]))
 
-    def test_uuid_mismatch_before_and_after_read(self):
+    def test_uuid_mismatch_before_read(self):
         with self.assertRaises(identity.WrongDevice):
             apex_profiles.snapshot(self.pad, expected_uid="f" * 32)
         self.assertFalse(any(cmd == 0xa3 for cmd, _ in self.pad.history))
-        original = self.pad.ram
-        def replaced(ram_id):
-            data = original(ram_id)
-            self.pad.uid = "f" * 32
-            return data
-        with patch.object(self.pad, "ram", side_effect=replaced):
-            with self.assertRaises(identity.WrongDevice):
-                apex_profiles.snapshot(self.pad)
 
     def test_profile_changes_are_rejected(self):
         original = self.pad.ram

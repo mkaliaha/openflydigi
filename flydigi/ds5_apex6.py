@@ -238,7 +238,7 @@ class DualSenseSession(waveform.GripSession):
             output.close()
 
     def _stop_raw_motion(self):
-        # A receiver can outlive its peer. Verify before each cleanup attempt.
+        # Verify the original session target before each cleanup attempt.
         for attempt in range(2):
             try:
                 if self.protocol.uid() != self.uid:

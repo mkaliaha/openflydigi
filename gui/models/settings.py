@@ -266,10 +266,10 @@ class SettingsModel(QObject):
                 message = "Controller setting" if profile else describe_setting(name, self._state)
                 self.failed.emit(message + " (change not confirmed)", False)
             elif fresh and (not follow or profile):
-                message = "Controller setting verified" if profile else describe_setting(name, self._state)
-                if reply.recovery_path:
-                    message += f". Recovery copy at {reply.recovery_path}"
-                self.status.emit(message)
+                if profile and self._controller is not None:
+                    self._controller.writeSucceeded.emit("Device settings applied")
+                else:
+                    self.status.emit("Device settings applied" if profile else describe_setting(name, self._state))
         self.changed.emit()
 
     @Property(bool, notify=changed)
@@ -403,6 +403,10 @@ class SettingsModel(QObject):
         return self._usable("mapping_switch")
 
     # -- sleep --------------------------------------------------------------
+
+    @Property(bool, notify=changed)
+    def sleepPending(self):
+        return self._controls.field("sleep_minutes") in self._edits.wanted
 
     @Property(int, notify=changed)
     def sleepMinutes(self):

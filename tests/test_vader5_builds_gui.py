@@ -77,7 +77,7 @@ class ActiveLightingTests(MockBusTests):
             pad.history.clear()
             app.selection.poll_pad()
             until(lambda: not editor.gpa6.session.probe and not editor.busy)
-            self.assertEqual([cmd for cmd, _ in pad.history], [0xa1, 4])
+            self.assertEqual([cmd for cmd, _ in pad.history], [0xa1])
             editor.gpa6.lights.effect = 1
             editor.gpa6Controller.write(lighting=True, save=True, revision=editor.gpa6Controller.revision)
             until(lambda: not editor.busy)

@@ -122,7 +122,7 @@ Kirigami.Dialog {
             Layout.fillWidth: true
             visible: App.library.dirty
             type: Kirigami.MessageType.Warning
-            text: "Backups read the slot on the controller. Apply or discard your pending edits before restoring."
+            text: "Backups read the slot on the controller. Save or discard your pending edits before restoring."
         }
 
         Kirigami.Separator {

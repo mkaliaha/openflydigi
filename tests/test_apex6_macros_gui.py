@@ -482,7 +482,7 @@ class SelectedRecordingTests(MockBusTests):
         self.assertEqual(self.gpa6_pad.slot, 1)
         self.assertIn("Reload", self.app.device.error)
 
-    def test_gpa6_recording_drops_transient_controller_change(self):
+    def test_gpa6_recording_drops_capture_on_disconnect(self):
         self.select(1, self.gpa6_pad)
         with patch.object(macros, "time") as clock:
             clock.monotonic.return_value = 10
@@ -490,7 +490,7 @@ class SelectedRecordingTests(MockBusTests):
             def capture(ctrl, seconds, should_stop, ready, step_limit):
                 should_stop()
                 ready()
-                with patch.object(ctrl, "uid", "03" * 16):
+                with patch.object(ctrl, "present", False):
                     clock.monotonic.return_value += .1
                     should_stop()
                 return [dict(key="x", event=1, delay=0), dict(key="x", event=0, delay=50)]
@@ -498,7 +498,7 @@ class SelectedRecordingTests(MockBusTests):
             with patch.object(macros, "record_from_pad", capture):
                 self.live.begin("record")
                 until(lambda: not self.live.running)
-        self.assertIn("UUID changed", self.app.device.error)
+        self.assertIn("disconnected", self.app.device.error)
         self.assertFalse(self.app.profile.gpa6Macros.draftDirty)
 
     def test_selected_pad_supplies_each_recording_and_gpa6_stop_stages_a_draft(self):

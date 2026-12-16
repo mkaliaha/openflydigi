@@ -140,11 +140,11 @@ class DeviceExecutor:
             binding.check_peer(self._apex6_backend.pad, uid)
         return self._apex6_backend
 
-    def editor_handle(self, driver, uid, path):
-        """Lend the original handle only to the editor that selected it."""
+    def editor_binding(self, uid):
+        """Lend only the original selection, including its qualified handle."""
         if not controller.matches_uid(self._selector, uid):
             raise identity.WrongDevice("Controller changed. Reload before applying the profile.")
-        return self.connection().editor_handle(driver, uid, path)
+        return self.connection()
 
     def gpa6_failure(self, exc, *, probe=False):
         if lost_connection(exc):

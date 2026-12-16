@@ -64,8 +64,7 @@ TestCase {
         invert.toggled();
         choose(page, "gpa6GyroMidpointCount", 2);
         setNumber(page, "gpa6GyroCurveY1", 70);
-        findChild(page, "applyButton").clicked();
-        findChild(page, "gpa6WriteDialog").customFooterActions[0].trigger();
+        findChild(page, "saveButton").clicked();
         tryCompare(App.profile, "writing", false, 5000);
         compare(App.profile.dirty, false);
         let stored = Fixture.gpa6Gyro();
@@ -75,8 +74,8 @@ TestCase {
         compare(stored.invert_y, true);
         compare(stored.curve.points.length, 2);
         compare(stored.curve.points[0][1], 70);
+        findChild(page, "forceWriteCheckBox").click();
         findChild(page, "saveButton").clicked();
-        findChild(page, "gpa6WriteDialog").customFooterActions[0].trigger();
         tryVerify(() => Fixture.gpa6SaveCount() === 1, 5000);
         tryCompare(App.profile, "writing", false, 5000);
     }

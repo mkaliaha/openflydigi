@@ -93,6 +93,8 @@ TestCase {
         mouseClick(findChild(page, "profileSlot" + target))
         let prompt = findChild(page, "discardProfileDialog")
         tryCompare(prompt, "visible", true)
+        compare(prompt.subtitle, "Unapplied edits to profile " + (current + 1) + " will be discarded.")
+        compare(prompt.customFooterActions[0].text, "Discard and switch")
         compare(App.profile.cfgId, current)
         compare(findChild(page, "profileSlot" + target).checked, false)
         compare(findChild(page, "profileSlot" + current).checked, true)
@@ -127,34 +129,46 @@ TestCase {
         verify(!findChild(page, "switchCopyButton"));
         verify(!findChild(page, "backupButton"));
         verify(!findChild(page, "resetAllButton"));
-        let seen = Fixture.profileReads;
         mouseClick(findChild(page, "profileSlot2"));
         let prompt = findChild(page, "discardProfileDialog");
-        tryCompare(prompt, "visible", true);
-        verify(prompt.subtitle.includes("recovery backup"));
-        compare(prompt.customFooterActions[0].text, "Switch profile");
-        prompt.customFooterActions[0].trigger();
-        tryVerify(() => Fixture.profileReads > seen, 5000);
-        // Switching can complete before the modal finishes closing.
-        tryCompare(prompt, "visible", false);
+        verify(!prompt.visible);
+        tryCompare(App.profile, "cfgId", 2, 5000);
+        compare(App.profile.gpa6Controller.message, "");
         compare(Fixture.gpa6Slot, 2);
-        compare(App.profile.cfgId, 2);
         let save = findChild(page, "saveButton");
+        const force = findChild(page, "forceWriteCheckBox");
+        verify(!findChild(page, "applyButton"));
+        compare(force.text, "Force write");
+        verify(!force.checked);
+        verify(force.Accessible.description.includes("turn off the controller too soon"));
         compare(save.text, "Save profile");
+        verify(!save.enabled);
+        mouseClick(force);
+        verify(force.checked && !save.enabled);
+        save.clicked();
+        verify(!App.profile.writing);
+        compare(Fixture.gpa6SaveCount(), 0);
+        App.profile.gpa6Buttons.addAction();
         verify(save.enabled);
         mouseClick(save);
-        let write = findChild(page, "gpa6WriteDialog");
-        tryCompare(write, "visible", true);
-        verify(write.customFooterActions[0].enabled);
-        write.customFooterActions[0].trigger();
-        tryVerify(() => Fixture.gpa6SaveCount() === 1, 5000);
+        tryCompare(App.profile, "dirty", false, 5000);
+        compare(Fixture.gpa6SaveCount(), 1);
+        verify(!save.enabled);
+        compare(findChild(page, "gpa6FooterMessage").text, "");
+        compare(findChild(page, "profileHint").text, "Profile 3");
     }
 
-    function test_lighting_uses_gpa6_effects_and_apply_save() {
+    function test_lighting_save_and_optional_force_write() {
         let page = createTemporaryObject(lighting, suite);
         verify(page);
         waitForRendering(page);
         compare(App.lighting.effectNames.length, 6);
+        let save = findChild(page, "lightingSaveButton");
+        const force = findChild(page, "forceWriteCheckBox");
+        compare(save.text, "Save lighting");
+        verify(!findChild(page, "lightingApplyButton"));
+        verify(!force.checked);
+        verify(!save.enabled);
         let combo = findChild(page, "effectCombo");
         combo.currentIndex = 2;
         combo.activated(2);
@@ -162,20 +176,49 @@ TestCase {
         findChild(page, "brightness").moved(37);
         findChild(page, "speed").moved(61);
         verify(App.lighting.dirty);
-        mouseClick(findChild(page, "lightingApplyButton"));
-        findChild(page, "gpa6WriteDialog").customFooterActions[0].trigger();
+        verify(save.enabled);
+        mouseClick(save);
         tryCompare(App.lighting, "dirty", false, 5000);
         compare(Fixture.gpa6Lighting.base.mode, 2);
         compare(Fixture.gpa6Lighting.base.config.brightness, 37);
         compare(Fixture.gpa6Lighting.base.config.speed, 61);
-        compare(findChild(page, "lightingSaveButton").text, "Save applied changes");
-        // A fast mock can finish before the modal Apply dialog has closed.
-        tryCompare(findChild(page, "gpa6WriteDialog"), "visible", false);
-        mouseClick(findChild(page, "lightingSaveButton"));
-        verify(findChild(page, "gpa6WriteDialog").review > 0);
-        findChild(page, "gpa6WriteDialog").customFooterActions[0].trigger();
+        compare(Fixture.gpa6SaveCount(), 0);
+        verify(!save.enabled);
+        compare(findChild(page, "lightingHint").text, "Profile 1");
+        mouseClick(force);
+        verify(force.checked && save.enabled);
+        compare(Fixture.gpa6SaveCount(), 0);
+        mouseClick(save);
         tryCompare(App.lighting, "saveNeeded", false, 5000);
         compare(Fixture.gpa6SaveCount(), 1);
+        verify(!save.enabled);
+        compare(findChild(page, "lightingHint").text, "Profile 1");
+        findChild(page, "brightness").moved(43);
+        mouseClick(save);
+        tryCompare(App.lighting, "dirty", false, 5000);
+        compare(Fixture.gpa6Lighting.base.config.brightness, 43);
+        compare(Fixture.gpa6SaveCount(), 2);
+    }
+
+    function test_save_respects_the_other_editors_draft() {
+        const profile = createTemporaryObject(buttons, suite);
+        const lights = createTemporaryObject(lighting, suite);
+        const save = findChild(profile, "saveButton");
+        const saveLights = findChild(lights, "lightingSaveButton");
+        App.lighting.effect = 2;
+        verify(saveLights.enabled && !save.enabled);
+        saveLights.clicked();
+        tryCompare(App.lighting, "saveNeeded", true, 5000);
+        verify(!save.enabled && !saveLights.enabled);
+        findChild(profile, "forceWriteCheckBox").click();
+        verify(findChild(lights, "forceWriteCheckBox").checked);
+        verify(save.enabled && saveLights.enabled);
+        App.lighting.effect = 3;
+        save.clicked();
+        tryCompare(App.lighting, "saveNeeded", false, 5000);
+        compare(Fixture.gpa6SaveCount(), 1);
+        compare(Fixture.gpa6Lighting.base.mode, 2);
+        verify(App.lighting.dirty && saveLights.enabled && !save.enabled);
     }
 
     function choose(page, name, index) {
@@ -230,8 +273,7 @@ TestCase {
             choose(page, "gpa6ZoneDirection", 5);
         }
         choose(page, "gpa6FieldChoice0", 1); // B
-        findChild(page, "applyButton").clicked();
-        findChild(page, "gpa6WriteDialog").customFooterActions[0].trigger();
+        findChild(page, "saveButton").clicked();
         tryCompare(App.profile, "writing", false, 5000);
         compare(App.profile.dirty, false);
         let stored = Fixture.gpa6Analog(data.stick ? "stick" : "trigger", "right", 2);
@@ -250,8 +292,8 @@ TestCase {
             compare(zones[0].dir, "up_right");
             compare(stored.zones.angle_mode, "8way");
         }
+        findChild(page, "forceWriteCheckBox").click();
         findChild(page, "saveButton").clicked();
-        findChild(page, "gpa6WriteDialog").customFooterActions[0].trigger();
         tryVerify(() => Fixture.gpa6SaveCount() === 1, 5000);
         choose(page, "gpa6AnalogSide", 0);
         compare(editor.nodes[0].x, 0);
@@ -324,6 +366,9 @@ TestCase {
         verify(page);
         waitForRendering(page);
         verify(findChild(page, "gpa6AnalogSide").visible);
+        const force = findChild(page, "forceWriteCheckBox");
+        mouseClick(force);
+        verify(force.checked);
         Fixture.useLegacy();
         tryCompare(App.profile, "loaded", true, 5000);
         waitForRendering(page);
@@ -332,12 +377,14 @@ TestCase {
         verify(!findChild(page, "leftTrigger"));
         let legacy = createTemporaryObject(legacyTriggers, suite);
         waitForRendering(legacy);
+        verify(!findChild(legacy, "forceWriteCheckBox"));
         verify(findChild(legacy, "leftTrigger").visible);
         verify(findChild(legacy, "rightTrigger").visible);
         legacy.visible = false;
         Fixture.useApex6();
         tryCompare(App.profile, "loaded", true, 5000);
         waitForRendering(page);
+        verify(!force.checked);
         verify(findChild(page, "gpa6AnalogSide").visible);
         verify(!findChild(page, "leftTrigger"));
         verify(!App.profile.dirty);
@@ -361,22 +408,22 @@ TestCase {
         choose(page, "gpa6Target", 5); // Hold Shift
         compare(App.profile.gpa6Buttons.fields[0].choices.length, 2);
         compare(App.profile.gpa6Buttons.fields[0].selected, 1);
-        let apply = findChild(page, "applyButton");
-        verify(apply.visible && apply.enabled);
-        mouseClick(apply);
-        findChild(page, "gpa6WriteDialog").customFooterActions[0].trigger();
+        let save = findChild(page, "saveButton");
+        verify(save.visible && save.enabled);
+        mouseClick(save);
         tryCompare(App.profile, "writing", false, 5000);
         compare(App.profile.dirty, false);
         compare(Fixture.gpa6Actions(0, "m4")[0].target.type, "layer_hold");
         compare(Fixture.gpa6Actions(0, "m4")[0].target.layer_id, 1);
         compare(Fixture.gpa6Actions(1, "a")[0].target.id, "y");
-        // A fast mock can finish before the modal Apply dialog has closed.
-        tryCompare(findChild(page, "gpa6WriteDialog"), "visible", false);
-        mouseClick(findChild(page, "saveButton"));
-        verify(findChild(page, "gpa6WriteDialog").review > 0);
-        findChild(page, "gpa6WriteDialog").customFooterActions[0].trigger();
+        verify(!save.enabled);
+        compare(Fixture.gpa6SaveCount(), 0);
+        mouseClick(findChild(page, "forceWriteCheckBox"));
+        verify(save.enabled);
+        mouseClick(save);
         tryCompare(App.profile, "writing", false, 5000);
         compare(Fixture.gpa6SaveCount(), 1);
+        verify(!findChild(page, "saveButton").enabled);
     }
 
     function test_buttons_action_parameters_and_press_timing() {
@@ -399,8 +446,7 @@ TestCase {
         choose(page, "gpa6Target", 7); // No macros: retain the existing action.
         verify(findChild(page, "gpa6MappingError").visible);
         compare(App.profile.gpa6Buttons.target, 4);
-        findChild(page, "applyButton").clicked();
-        findChild(page, "gpa6WriteDialog").customFooterActions[0].trigger();
+        findChild(page, "saveButton").clicked();
         tryCompare(App.profile, "writing", false, 5000);
         compare(App.profile.dirty, false);
         let stored = Fixture.gpa6Actions(0, "a")[0];

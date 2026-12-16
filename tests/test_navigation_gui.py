@@ -42,6 +42,7 @@ class NavigationReviewTests(MockBusTests):
         nav, owner = self.app.navigation, self.app.profile.gpa6Controller
         until(lambda: owner.canSwitch and not self.app.thread.worker._pending)
         before = pad.slot
+        owner.profile.buttons.addAction()
         number = nav.requestGpa6Profile(owner, 1)
         self.assertTrue(number)
         self.app.devices.select(1)
@@ -116,6 +117,7 @@ class NavigationReviewTests(MockBusTests):
 
     def test_preparing_a_review_cannot_return_another_destinations_consent(self):
         self.open_editor("k6")
+        self.profile.gpa6Buttons.addAction()
         replacement = []
 
         def replace():

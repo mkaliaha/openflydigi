@@ -14,9 +14,11 @@ from flydigi.application.settings import SettingChange
 from flydigi.codecs.gpa6.profiles import Gpa6Config
 from flydigi.domain.devices import Driver, OperationCancelled, valid_uid
 from flydigi.domain.gpa6_profile import Snapshot
+from flydigi.drivers.gpa6_capture import Connection
 from flydigi.storage.catalog import Catalog
 
 from . import gpa6_jobs as jobs
+from .controller import Binding
 from .gpa6_jobs import (Backup, EditorWrite, FactoryReset, Gpa6Request, Poll, Publish, Read, Restore, Result,
                         Session, Setting, Switch)
 from .settings import SettingsRequest, settings_failure
@@ -42,14 +44,22 @@ class Recovery:
         return save
 
 
-EditorHandle = Callable[[Driver, str, str], Any]
+EditorHandle = Callable[[str], Binding]
 
 
 def _pad(request: Gpa6Request, cached: EditorHandle, path: str) -> jobs.Gpa6Pad[Any]:
     pad_type = jobs.PAD_TYPES.get(request.driver)
     if pad_type is None or not valid_uid(request.uid, request.driver):
         raise identity.WrongDevice("Expected the selected controller's complete UUID.")
-    return pad_type(cached(request.driver, request.uid, path), request.uid)
+    binding = cached(request.uid)
+    ctrl = binding.editor_handle(request.driver, request.uid, path)
+    # Restore and reset verify the destination build independently of the editor.
+    connection = None if isinstance(request.operation, (Restore, FactoryReset)) else binding.gpa6
+    if connection is None and isinstance(request.operation, EditorWrite):
+        # A binding opened by selector alone has no cached qualification.
+        with ctrl.claim(timeout=0):
+            connection = Connection(ctrl, request.driver, request.uid)
+    return pad_type(ctrl, request.uid, connection=connection)
 
 
 def run_effect(request: Gpa6Request, *, cached: EditorHandle, stop: Event,
@@ -171,7 +181,7 @@ class Gpa6Job:
                 require_verified(self.uid, unverified)
             op = self.operation
             publish = None
-            if self.mutates:
+            if isinstance(op, (Switch, Restore, FactoryReset)):
                 action = "switch" if isinstance(op, Switch) else "restore" if isinstance(op, Restore) else "edit"
                 publish = recovery.publisher(self.driver, action)
             pad = _pad(self.request, cached, self.path)
@@ -210,8 +220,10 @@ class Gpa6Job:
         if isinstance(self.operation, Setting):
             if not isinstance(reply, jobs.Observation):
                 raise ValueError("Missing controller settings read-back.")
-            if not reply.confirmed:
+            if not reply.confirmed or reply.global_data is None:
                 raise gpa6.ReloadRequired("Controller setting read-back differed.")
+            if isinstance(self.operation, jobs.CurrentSetting):
+                return reply
             if reply.snapshot is None or reply.snapshot.uid != self.uid:
                 raise identity.WrongDevice("Controller changed during settings read-back.")
             return reply

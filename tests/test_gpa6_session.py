@@ -269,6 +269,20 @@ class SessionCases:
         self.assert_write(self.write(lighting=False, save=True), 5)
         self.assertFalse(self.owner.dirty)
 
+    def test_save_needed_follows_the_applied_bytes_on_reload(self):
+        self.assertFalse(self.owner.saveNeeded)
+        self.buttons.addAction()
+        self.assert_write(self.write(lighting=False, save=False), 5)
+        self.assertTrue(self.owner.saveNeeded)
+        self.owner.reload(self.owner.revision)
+        self.finish(gpa6.Read)
+        self.assertTrue(self.owner.saveNeeded)
+        self.pad.change_profile(1)
+        self.owner.reload(self.owner.revision)
+        self.finish(gpa6.Read)
+        self.assertEqual(self.owner.slot, 2)
+        self.assertFalse(self.owner.saveNeeded)
+
     def test_identical_reply_cannot_retire_a_write_or_erase_subsequent_edits(self):
         self.lights.effect = 2
         edit = self.write(lighting=True, save=True)
@@ -416,6 +430,29 @@ class SessionCases:
         self.assertTrue(self.owner.profileDirty and self.owner.lightingDirty)
         self.assertEqual(self.owner.profile.gpa6Config.freeze(), draft)
         self.assertFalse(any(cmd in (0xa0, 0xa2, 0xa4, 0xa7) for cmd, _ in self.pad.history))
+
+    def test_device_edits_work_while_another_profile_is_running(self):
+        self.buttons.addAction()
+        original = self.owner.session.baseline
+        self.pad.change_profile(1)
+        self.app.pollProfile()
+        self.finish(gpa6.Poll)
+        self.assertEqual(self.owner.session.recovery, Recovery.AWAY)
+        editor = self.owner.featureProperties("device")["editor"]
+        self.assertTrue(editor.editable)
+        self.pad.history.clear()
+        editor.write("sleep_time", 21)
+        editor.write("quick_switch", not editor.values["quick_switch"])
+        until(lambda: not editor.pending and not self.worker._pending)
+        self.assertEqual(self.pad.ram(1)[5], 21)
+        self.assertEqual(editor.sleepMinutes, 21)
+        self.assertEqual(self.pad.slot, 1)
+        self.assertEqual(self.owner.session.slot, original.slot)
+        self.assertTrue(self.owner.profileDirty)
+        self.assertEqual(self.owner.session.recovery, Recovery.AWAY)
+        self.assertFalse(self.owner.canWriteProfile)
+        self.assertEqual([c for c, _ in self.pad.history], [0xa3, 0xa0, 0xa3] * 2)
+        self.assertEqual({p for c, p in self.pad.history if c == 0xa3}, {b"\x01\x01"})
 
     def test_failed_return_verification_keeps_drafts_until_full_recheck(self):
         self.buttons.addAction()

@@ -24,7 +24,7 @@ Kirigami.ScrollablePage {
     readonly property bool settings: sectionId === "device"
     readonly property bool lighting: sectionId === "lighting"
     readonly property bool repairing: !lighting && !settings && controller.repairing
-    readonly property bool recovery: controller.reloadRequired || controller.verifyRequired
+    readonly property bool recovery: controller.reloadRequired && !(settings && controller.profileAway)
     property bool replacing: false
     property string editError
 
@@ -100,10 +100,7 @@ Kirigami.ScrollablePage {
                     Layout.fillWidth: true
                     Layout.preferredWidth: 0
                     elide: Text.ElideRight
-                    text: !root.lighting || root.recovery ? root.controller.hint
-                        : root.controller.busy ? "Working…"
-                        : writeActions.pending ? "Unsaved changes. Apply may persist on the controller."
-                        : "Applied changes may persist without an explicit save."
+                    text: root.lighting ? root.controller.lightingHint : root.controller.hint
                 }
                 Gpa6WriteActions {
                     id: writeActions
@@ -147,7 +144,7 @@ Kirigami.ScrollablePage {
             visible: root.recovery && !root.overview
             type: Kirigami.MessageType.Warning
             text: root.controller.verifyRequired
-                ? "Check again with the original profile active. Apply and Save require a matching profile and controller settings."
+                ? "Check again with the original profile active. Saving requires a matching profile and controller settings."
                 : "The active profile is unconfirmed. The editor shows the previous data and any local edits. "
                   + "Reload from the controller before continuing."
         }
@@ -166,6 +163,7 @@ Kirigami.ScrollablePage {
             textFormat: Text.PlainText
             visible: text !== ""
             text: root.controller.resetting ? "Waiting for the controller to restart and checking profile 1…"
+                : root.settings && root.controller.writingSetting ? ""
                 : root.controller.busy ? "Working…" : root.controller.message
         }
 

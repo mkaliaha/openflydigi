@@ -70,6 +70,7 @@ class Gpa6SettingsTests(MockBusTests):
                 before = editor.values
                 index = 0 if options[0] != before[name] else len(options) - 1
                 wanted = options[index]
+                self.pad.history.clear()
                 if name in ("usb_report_rate_hz", "stick_resolution"):
                     editor.choose(name, index)
                 else:
@@ -80,6 +81,8 @@ class Gpa6SettingsTests(MockBusTests):
                 until(lambda: not editor.pending)
                 self.assertEqual(editor.values, {**before, name: wanted})
                 self.assertTrue(editor.editable)
+                self.assertEqual([p for cmd, p in self.pad.history if cmd == 0xa3], [b"\x01\x01"] * 2)
+                self.assertEqual([cmd for cmd, _ in self.pad.history], [0xa3, 0xa0, 0xa3])
         self.assertEqual(self.sent, [])
 
         before = editor.values
@@ -148,7 +151,7 @@ class Gpa6SettingsTests(MockBusTests):
         lights = self.controller.featureProperties("lighting")["lights"]
         buttons = self.controller.featureProperties("buttons")["editor"]
         baseline = self.controller.session.baseline
-        # A transient disable cancels the sleep control's independent timer.
+        # A transient disable would cancel a number still being edited.
         editable = []
         editor.changed.connect(lambda: editable.append(editor.editable))
         editor.write("sleep_time", 21)

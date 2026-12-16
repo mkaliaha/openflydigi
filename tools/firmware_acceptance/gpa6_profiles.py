@@ -18,12 +18,13 @@ from unicorn import UC_HOOK_CODE
 from unicorn import arm_const as arm
 
 from flydigi import gpa6
-from flydigi.application.gpa6_profiles import EditorWrite, FactoryReset
+from flydigi.application.gpa6_profiles import EditorWrite, FactoryReset, draft
 from flydigi.application.restore import preview
 from flydigi.application.settings import SettingChange, set_setting
 from flydigi.codecs.gpa6 import blocks, feedback, profile
 from flydigi.codecs.gpa6.motors import MotorConfig
 from flydigi.drivers.apex_profiles import Apex6
+from flydigi.drivers.gpa6_capture import Connection
 from flydigi.drivers.gpa6_write import check_ram
 from flydigi.drivers.settings import ProfileSettings
 from flydigi.drivers.vader5 import Gpa6Vader5
@@ -93,6 +94,9 @@ class ApexProfiles(ApexLoader):
 
     def claim(self, timeout=None):
         return nullcontext()
+
+    def check_connected(self):
+        """The emulated interface stays open for the entire replay."""
 
     def send(self, report, wait=0, until=None):
         assert len(report) == 33 and report[0] == 0
@@ -349,6 +353,28 @@ def _reviewed_edits(chip, *, switch_task, save_task, global_key):
           "Only fresh reviews reached storage.")
 
 
+def _desktop_saves(chip, save_task):
+    """Compare the desktop's checksum-verified review with full firmware reads."""
+    protocol = chip.boot()
+    pad_type = Apex6 if isinstance(chip, ApexProfiles) else Gpa6Vader5
+    uid = protocol.uid()
+    pad = pad_type(chip, uid, connection=Connection(chip, pad_type.driver, uid))
+    before = pad.read().freeze()
+    for force, brightness, timing in ((False, 27, 341), (True, 39, 345)):
+        base = {"mode": 4, "config": {"brightness": brightness, "speed": 36}}
+        lighting = blocks.encode_lighting({"base": base, "vibration": False})
+        before = pad.write_editor(EditorWrite.for_lighting(before, lighting, save=force)).freeze()
+        assert before.block(4) == lighting and before.blocks() == _read(protocol)
+        candidate = draft(pad.driver, before)
+        candidate.upgrade_mapping()
+        candidate.mapping.blob[:] = profile.timing(candidate.mapping.blob, double_ms=timing)
+        before = pad.write_editor(EditorWrite.for_profile(before, candidate.freeze(), save=force)).freeze()
+        assert before.block(5) == candidate.mapping.blob and before.blocks() == _read(protocol)
+        if force:
+            chip.call(save_task)
+    return before.blocks()
+
+
 def _compare_orders(chip, *, switch_task, save_task, mapping_key, lighting_key):
     """The application stages lighting first. Check both orders through storage and reload."""
     fixtures = Path(__file__).resolve().parents[2] / "tests" / "fixtures"
@@ -476,6 +502,8 @@ def _exercise(chip, *, switch_task, save_task, index_key, global_key, mapping_ke
     print(type(chip).__name__, "deferred A2, stale-slot A7, shared globals and slot-local storage passed")
     _reviewed_setting(chip, save_task=save_task)
     _reviewed_edits(chip, switch_task=switch_task, save_task=save_task, global_key=global_key)
+    saved = _desktop_saves(chip, save_task)
+    assert chip.store[lighting_key(0)] == saved[4] and chip.store[mapping_key(0)] == saved[5]
 
 
 def _abort(chip):

@@ -14,9 +14,9 @@ and [hardware support](../../PROGRESS.md#hardware-support) for evidence.
 
 ## Editing and leaving a page
 
-- Finish pending keyboard input before asking for confirmation. Cancel
-  delayed immediate writes, including the [600 ms sleep timer](../../gui/qml/components/SleepTimer.qml).
-  Cancelling a prompt preserves the draft.
+- Finish pending profile input before asking for confirmation. Both Device
+  pages keep the [sleep time](../../gui/qml/components/SleepTimer.qml) local
+  until Apply or Enter. Focus loss and navigation never send it.
 - Bind approval to the controller, destination and draft revision. If
   discovery reorders the list, resolve the saved selector again. A new
   selection retires queued work and invalidates late replies.
@@ -35,13 +35,20 @@ and [hardware support](../../PROGRESS.md#hardware-support) for evidence.
 
 The [GPA6 editors](gpa6-desktop.md) share one [transaction model](gpa6-session.md).
 The live review includes global settings, lighting, mapping and motor data.
-An immediate device setting writes one field and verifies it before using the
-result as the next baseline. Profile and lighting Apply each submit only their
-own changes. **Save** can persist all changes already on the controller.
-Unsubmitted edits in the other editor stay local.
+Device writes one global field and checks RAM 1 independently of the active
+profile. A draft held on a different profile stays there. The settings
+result updates only the shared bytes in the editor's review.
+**Save profile** and **Save lighting** each submit only their own changes.
+The controller can persist those changes automatically. **Force write**
+also requests immediate storage of pending changes on the active slot.
+Both editors verify changes with controller checksums and skip automatic
+backups for normal and forced saves.
 
-Both editors require a ready controller on the reviewed slot. Apply also
-requires changes. Save remains available on an unchanged, verified profile.
+Both editors require a ready controller on the reviewed slot. Save normally
+requires changes in that editor. With **Force write** checked, either editor
+can also flush changes sent by an earlier save or restore. Reloading the
+same verified bytes preserves that option. A successful forced write clears
+it for both editors.
 An unfinished macro or mapping repair blocks profile submissions. Lighting
 can still use the verified baseline.
 
@@ -49,18 +56,19 @@ can still use the verified baseline.
 
 A1 reports the active slot and mapping and global checksums. Same-slot
 lighting or motor changes can leave those values unchanged. Use Reload to
-inspect all blocks. Status polling, reconnect and Reload read the running
-profile without selecting another slot.
+inspect all blocks. A status poll sends A1 on the [verified connection](controller-families.md#receiver-pairing-and-connection-lifetime).
+Reconnect and Reload read the running profile without selecting another slot.
 
 | Observation | Desktop response |
 |---|---|
 | The controller switched slots with a clean editor | Read the new active profile and lighting together. |
-| The controller switched away from a draft | Keep it on its original slot and block writes. On return, verify the full baseline before unlocking. |
+| The controller switched away from a draft | Keep it on its original slot and block profile and lighting writes. Device settings remain available. On return, verify the full baseline before unlocking. |
 | A passive read failed or a draft conflicts with live bytes | Preserve edits. Use **Check again** to verify the original state or explicitly discard and reload. A failed reload retires the discard approval. |
 | The controller explicitly refused A2 | Keep the reviewed profile available. The user can retry selection. |
 | Slot selection, Save or rollback is uncertain | Block writes until an explicit Reload succeeds. Do not retry the operation or automatically switch back. |
 
-Only deliberate slot selection can send A2. Verify a
+Only deliberate slot selection can send A2. Ask for confirmation only
+when the switch would discard an unapplied draft. Verify a
 [recovery copy](../guides/controllers.md#gpa6-recovery-files) before
 leaving the outgoing profile. Recheck the slot, controller and full
 configuration after publishing the copy, then verify the destination.
@@ -77,7 +85,8 @@ profile with those warnings. The worker rechecks them before writing.
 ### Vader 5 Pro on GPA6
 
 The [Vader editor](../../gui/models/vader5.py) uses the selected GPA6
-handle and rechecks the build for full reads and writes.
+handle and rechecks the build when loading the profile. Both save modes
+compare the review with that build on the same connection.
 Returning to the window, refreshing the list or
 choosing Configure rechecks the selected controller even if its device
 path is unchanged. Back up from pad also checks the reviewed baseline.

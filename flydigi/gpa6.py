@@ -394,9 +394,18 @@ class Protocol:
         on the original caller still being active.
         """
 
+    def check_begin(self, ram_id, expected):
+        if self.ram_info(ram_id) != expected:
+            raise ReloadRequired("configuration changed before write")
+        self.check_destination()
+
     def check_commit(self, ram_id, expected):
         """A4 editors may recheck the original RAM before the final dispatch."""
         return self.check_destination("before commit")
+
+    def verify_written(self, ram_id, data, expected):
+        if self.read_ram(ram_id, expected=expected) != data:
+            raise ProtocolError("configuration write read-back mismatch")
 
     def set_global(self, field, data):
         if not 0 <= field <= 255 or not 1 <= len(data) <= 26:
@@ -468,10 +477,7 @@ class Protocol:
         if ram_id not in (4, 5) or not 1 <= len(data) <= MAX_RAM_SIZE:
             raise ValueError("only bounded lighting and mapping RAM writes are supported")
         with self.ctrl.claim():
-            before = self.ram_info(ram_id)
-            if before != expected:
-                raise ReloadRequired("configuration changed before write")
-            slot, _, _ = before
+            slot, _, _ = expected
             crc = zlib.crc32(data)
 
             def exchange(payload):
@@ -492,7 +498,7 @@ class Protocol:
                 return struct.unpack_from("<HI", ack, 4)
 
             # A preflight refusal cannot own a staging buffer to abort.
-            self.check_destination()
+            self.check_begin(ram_id, expected)
             self.check_dispatch(staging=True)
             try:
                 if exchange(bytes([0, ram_id]) + struct.pack("<HI", len(data), crc)) != (len(data), crc):
@@ -504,7 +510,7 @@ class Protocol:
                         raise ProtocolError("A4 chunk offset mismatch")
                 if before_commit is not None:
                     before_commit()
-                state = self.check_commit(ram_id, before)
+                state = self.check_commit(ram_id, expected)
                 if before_commit is None:
                     state = state or self.config_state()
                     if state[0] != slot:
@@ -513,8 +519,7 @@ class Protocol:
                 self.check_dispatch()
                 if exchange(bytes([2]) + struct.pack("<HI", len(data), crc)) != (len(data), crc):
                     raise ProtocolError("A4 commit length/CRC mismatch")
-                if self.read_ram(ram_id, expected=(slot, len(data), crc)) != data:
-                    raise ProtocolError("configuration write read-back mismatch")
+                self.verify_written(ram_id, data, (slot, len(data), crc))
             except BaseException as exc:
                 # Begin passed both guards. A lost ACK can still leave staging active.
                 try:

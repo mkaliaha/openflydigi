@@ -195,8 +195,8 @@ DualSense PCM. It uses a 769-tap Blackman-windowed sinc low-pass at 350 Hz befor
 48:1 decimation, with 8 ms group delay. Packet pacing is nominally 8 ms. The
 40 ms queue cap, stale-data discard and neutral underruns are tested using a
 fake clock. During playback the open hidraw descriptor reports hangups and
-errors without UUID or slot queries. A live receiver handle cannot signal
-a silent peer swap or onboard profile change. Sessions check identity on
+errors without UUID or slot queries. An onboard profile change keeps
+the same connection open. Sessions check identity on
 open and before motor cleanup, then read the current motor map. Claims exclude this project's other
 writers for the whole session. Hardware timing and third-party software that
 does not honor advisory locks remain untested.
